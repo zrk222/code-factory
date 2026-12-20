@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from copy import deepcopy
@@ -43,38 +44,27 @@ def _rel(path: Path, root: Path) -> str:
         return str(path)
 
 
-def _coerce_paths(value: object) -> list[str]:
-    if value is None:
-        return []
+def _declared_paths(value: object, declared: bool = False) -> list[str]:
     if isinstance(value, (str, Path)):
-        return [str(value)]
+        return [str(value)] if declared else []
     if isinstance(value, list):
-        out: list[str] = []
-        for item in value:
-            out.extend(_coerce_paths(item))
-        return out
-    return []
-
-
-def _declared_paths(container: object) -> list[str]:
-    if not isinstance(container, dict):
+        return [path for item in value for path in _declared_paths(item, declared)]
+    if not isinstance(value, dict):
         return []
-    out: list[str] = []
-    for key, value in container.items():
-        if "path" in key or key in {"file", "files", "artifact", "artifacts"}:
-            out.extend(_coerce_paths(value))
-        elif isinstance(value, dict):
-            out.extend(_declared_paths(value))
-    return out
+    paths = []
+    for key, item in value.items():
+        is_path = "path" in key or key in {"file", "files", "artifact", "artifacts"}
+        paths.extend(_declared_paths(item, is_path))
+    return paths
 
 
 def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
     artifacts: list[dict] = []
     for kind, container in (("input", receipt.inputs), ("output", receipt.outputs)):
         for raw in _declared_paths(container):
-            path = Path(raw)
-            if not path.is_absolute():
-                path = root / path
+            path = _resolved_trace_path(root, raw)
+            if kind == "input" and not path.is_file():
+                raise ValueError(f"missing declared input: {raw}")
             if path.is_file():
                 artifacts.append(
                     {
@@ -87,9 +77,10 @@ def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
 
 
 def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
-    receipt_dir = root / LAYOUT["receipts"]
-    latest: dict[tuple[str, str], tuple[float, Path, Receipt, dict]] = {}
+    receipt_dir = _resolved_trace_path(root, LAYOUT["receipts"])
+    latest: dict[tuple[str, str], tuple[float, Path, Receipt]] = {}
     for path in feature_receipt_paths(receipt_dir, feature):
+        path = _resolved_trace_path(root, str(path))
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             receipt = Receipt.from_dict(payload)
@@ -103,18 +94,16 @@ def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
         key = (receipt.module, receipt.stage)
         current = latest.get(key)
         if current is None or path.stat().st_mtime >= current[0]:
-            latest[key] = (path.stat().st_mtime, path, receipt, payload)
+            latest[key] = (path.stat().st_mtime, path, receipt)
 
-    rows = []
-    for _, path, receipt, payload in latest.values():
-        rows.append(
-            {
-                "path": path,
-                "receipt": receipt,
-                "payload": payload,
-                "order": _stage_order(receipt.module, receipt.stage)[0],
-            }
-        )
+    rows = [
+        {
+            "path": path,
+            "receipt": receipt,
+            "order": _stage_order(receipt.module, receipt.stage)[0],
+        }
+        for _, path, receipt in latest.values()
+    ]
     return sorted(
         rows,
         key=lambda row: (row["order"], row["receipt"].module, row["receipt"].stage),
@@ -136,7 +125,7 @@ def _stage_command(feature: str, module: str, stage: str) -> str | None:
 
 def build_trace(root: Path, feature: str, *, out: Path | None = None) -> dict:
     """Build and persist a tamper-evident trace from latest feature receipts."""
-    root = Path(root)
+    root = Path(root).resolve()
     ensure_layout(root)
     rows = _load_latest_receipts(root, feature)
     if not rows:
@@ -229,27 +218,39 @@ def _stage_order_errors(node: dict, previous_order: int) -> tuple[int, list[str]
 def _resolved_trace_path(root: Path, value: str) -> Path:
     path = Path(value)
     if not path.is_absolute():
-        return root / path
-    return path
+        path = root / path
+    try:
+        root = root.resolve()
+        Path(os.path.abspath(path)).relative_to(root)
+        resolved = path.resolve()
+        resolved.relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"path escapes workspace: {value}") from exc
+    return resolved
 
 
-def _verify_artifact_paths(root: Path, node: dict) -> list[str]:
-    errors: list[str] = []
-    for artifact in node.get("artifacts", []):
-        path = _resolved_trace_path(root, artifact["path"])
-        if not path.exists():
-            errors.append(f"missing artifact: {artifact['path']}")
-        elif _sha256(path) != artifact.get("sha256"):
-            errors.append(f"artifact hash mismatch: {artifact['path']}")
-    return errors
+def _trace_workspace(trace_path: Path, root: Path | None) -> Path:
+    if root is not None:
+        return Path(root).resolve()
+    parent = trace_path.absolute().parent
+    if parent.name == "traces" and parent.parent.name == LAYOUT["state"]:
+        return parent.parent.parent.resolve()
+    return parent.resolve()
 
 
 def _verify_receipt_path(root: Path, node: dict) -> tuple[bool, list[str]]:
-    path = _resolved_trace_path(root, node["receipt_path"])
-    if not path.exists():
-        return False, [f"missing receipt: {node['receipt_path']}"]
-    if _sha256(path) != node.get("receipt_sha256"):
-        return True, [f"receipt hash mismatch: {node['receipt_path']}"]
+    try:
+        path = _resolved_trace_path(root, node["receipt_path"])
+        if not path.is_file():
+            return False, [f"missing receipt: {node['receipt_path']}"]
+        if _sha256(path) != node.get("receipt_sha256"):
+            return False, [f"receipt hash mismatch: {node['receipt_path']}"]
+        receipt = Receipt.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        declared = _artifact_hashes(root, receipt)
+    except (OSError, TypeError, ValueError) as exc:
+        return False, [f"invalid receipt evidence: {exc}"]
+    if declared != node.get("artifacts", []):
+        return True, [f"declared artifact mismatch: {node['receipt_path']}"]
     return True, []
 
 
@@ -277,7 +278,6 @@ def _verify_trace_nodes(trace: dict, trace_root: Path) -> tuple[list[str], str]:
         errors.extend(receipt_errors)
         if not receipt_exists:
             continue
-        errors.extend(_verify_artifact_paths(trace_root, node))
         node_hash = _sha256_bytes(_canonical(_node_core(node, previous_hash)))
         if node_hash != node.get("node_sha256"):
             errors.append(f"node hash mismatch: {node['module']}:{node['stage']}")
@@ -299,15 +299,6 @@ def _trace_digest_errors(trace: dict, previous_hash: str) -> list[str]:
     return errors
 
 
-def _trace_structure_errors(trace: dict) -> list[str]:
-    errors: list[str] = []
-    if trace.get("schema") != TRACE_SCHEMA:
-        errors.append(f"unsupported trace schema: {trace.get('schema')!r}")
-    if not trace.get("nodes"):
-        errors.append("trace contains no proof nodes")
-    return errors
-
-
 def _trace_result(trace_path: Path, trace: dict, errors: list[str]) -> dict:
     return {
         "trace": str(trace_path),
@@ -324,13 +315,21 @@ def verify_trace(trace_path: Path, *, root: Path | None = None) -> dict:
     """Verify trace hash chain, receipt hashes, artifact hashes, and H=0 boundary."""
     trace_path = Path(trace_path)
     trace = load_trace(trace_path)
-    trace_root = Path(root or trace.get("root") or trace_path.parent)
-    errors = _trace_structure_errors(trace)
+    trace_root = _trace_workspace(trace_path, root)
+    errors: list[str] = []
+    if trace.get("schema") != TRACE_SCHEMA:
+        errors.append(f"unsupported trace schema: {trace.get('schema')!r}")
+    if not trace.get("nodes"):
+        errors.append("trace contains no proof nodes")
+    if trace.get("root") and Path(trace["root"]).absolute() != trace_root:
+        errors.append("trace workspace root mismatch")
+        return _trace_result(trace_path, trace, errors)
     node_errors, previous_hash = _verify_trace_nodes(trace, trace_root)
     errors.extend(node_errors)
     errors.extend(_trace_digest_errors(trace, previous_hash))
 
     try:
+        _resolved_trace_path(trace_root, "registry")
         assert_build_metadata_locations(trace_root)
     except ValueError as exc:
         errors.append(f"H=0 boundary violation: {exc}")
@@ -624,6 +623,7 @@ def challenge_trace(trace_path: Path, root: Path | None = None) -> dict:
     """Mutate a proof trace and report whether each invalid variant is rejected."""
     trace_path = Path(trace_path)
     trace = load_trace(trace_path)
+    root = _trace_workspace(trace_path, root)
     baseline = verify_trace(trace_path, root=root)
     mutations = []
     variants = []
