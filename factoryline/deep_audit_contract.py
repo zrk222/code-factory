@@ -1972,7 +1972,6 @@ def _native_version(
     cancelled=None,
 ) -> dict:
     from .runtime_audit_process import run_bounded_command
-    import re
 
     capture = scratch / "version.txt"
     options = (
@@ -2078,7 +2077,6 @@ def _gitleaks_rule_ids(config: bytes) -> list[str]:
 
 
 def _gitleaks_disable_rule(config: bytes, detector_rule_id: str) -> bytes:
-    import re
 
     toml = _deep_audit_io._toml_parser()
 
@@ -2345,7 +2343,6 @@ def _trivy_ignore_ids(config):
 
 
 def _trivy_rule_id_valid(rule_id):
-    import re
 
     return (
         isinstance(rule_id, str)
@@ -2603,7 +2600,6 @@ def verify_codeql_query_isolation(baseline, mutated, target_query):
 
 
 def _codeql_query_ids(queries):
-    import re
 
     identifiers = {}
     root = _deep_audit_io.Path("/opt/codeql/codeql/qlpacks")
@@ -2847,7 +2843,6 @@ def _runtime_mutation_valid(baseline, effective, rule_id):
 
 
 def _runtime_disable_rule(config, rule_id):
-    import re
 
     if rule_id != "RUNTIME_TEST_FAILURE" or _deep_audit_io._runtime_rule_ids(
         config

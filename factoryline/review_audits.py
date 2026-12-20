@@ -88,6 +88,7 @@ from . import (
     type_intent_provider_provenance,
 )
 from .review_integrity import security_call_name as security_call_name
+import builtins
 
 _SECURITY_ONLY_SCAN = ContextVar("security_only_scan", default=False)
 
@@ -3412,7 +3413,6 @@ def _oracle_context_cache_key(
     retention_limit: int = DEFAULT_ORACLE_SOURCE_RETENTION_BYTES,
 ) -> str:
     retention_limit = _validate_oracle_source_retention_limit(retention_limit)
-    import builtins
     from . import test_oracle_misuse as oracle_misuse
     from . import test_callback_closure
     from . import mock_fixture_provenance

@@ -24,6 +24,10 @@ from .deep_audit_sarif import (
 )
 from .deep_audit_io import digest
 from .runtime_audit_common import RuntimeAuditError
+from urllib.parse import unquote
+import base64
+import sys
+import xml.etree.ElementTree as ET
 
 
 def _hash(value):
@@ -334,7 +338,6 @@ def _fuzz_snapshot(
 
 
 def _fuzz_record_input(state, data):
-    import base64
 
     fingerprint = _deep_audit_io.sha256_bytes(data)
     new_bytes = len(data) if fingerprint not in state["inputs"] else 0
@@ -371,7 +374,6 @@ def _fuzz_corpus_document(state, harness, source_sha):
 
 
 def _fuzz_corpus_entry(entry):
-    import base64
 
     if not isinstance(entry, dict) or set(entry) != {"sha256", "bytes", "data_base64"}:
         raise ValueError("exact corpus entry fields required")
@@ -492,7 +494,6 @@ def _fuzz_replay_expected(request, validated_controls=None):
 
 def _fuzz_replay_inputs_main(request_path, source):
     """Image-owned driver; replay unique retained inputs in canonical hash order."""
-    import base64
     import importlib.util
 
     with _deep_audit_io.Path(request_path).open("rb") as stream:
@@ -826,7 +827,6 @@ def native_fuzz_main(argv: list[str]) -> int:
     import atheris
     import coverage
     import importlib.util
-    import sys
 
     harness_path, output = _deep_audit_io.Path(argv[0]), _deep_audit_io.Path(argv[1])
     contract = _deep_audit_io.strict_json(
@@ -2217,7 +2217,6 @@ def _codeql_csharp_reference_inputs(source, inventory):
 
 
 def _codeql_csharp_reference_main():
-    import sys
 
     try:
         with Path("/factory-contract.json").open("rb") as stream:
@@ -2443,7 +2442,6 @@ def _codeql_replay_query_digest(old, new, left, right, coverage):
 
 
 def _codeql_compiler_message_rows(values, required):
-    from urllib.parse import unquote
 
     if (
         set(values) != {"#select"}
@@ -2474,7 +2472,6 @@ def _codeql_compiler_message_rows(values, required):
 
 
 def _codeql_extracted_file_rows(values, required):
-    from urllib.parse import unquote
 
     if (
         set(values) != {"#select"}
@@ -3688,7 +3685,6 @@ def _runtime_challenge(
 
 
 def _runtime_encoded_argv(argv):
-    import base64
 
     result = list(argv)
     try:
@@ -3763,7 +3759,6 @@ def _runtime_challenge_report(junit, coverage_path, manifest, lane, challenge):
 
 
 def _runtime_has_sentinel(junit, target_path):
-    import xml.etree.ElementTree as ET
 
     root = ET.fromstring(junit)
     target = _deep_audit_io.relative_path(target_path)

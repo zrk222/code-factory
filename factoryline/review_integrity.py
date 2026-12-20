@@ -86,6 +86,7 @@ from .captured_security_audit import (
     _security_local_provider_identity_uncertain as _security_local_provider_identity_uncertain,
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
+from functools import partial
 
 _valid_source_span = valid_source_span
 source_signature, bind_source_call = _package_source_binding_helpers()
@@ -3739,7 +3740,6 @@ def _security_analyze_source_sink_block(
             relative, expr, scope, aliases, state[0], *state[2:], helpers
         )
 
-    from functools import partial
 
     bind_targets = partial(_security_bind_flow_targets, aliases=aliases)
     invalidate_structural_statement = _mod(

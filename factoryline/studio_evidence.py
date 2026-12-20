@@ -10,6 +10,8 @@ from threading import Lock
 from typing import Any
 
 from . import sha256_hex as _guided_digest
+import ast
+import re
 
 
 _ORACLE_INPUTS = {
@@ -172,7 +174,6 @@ def _decision_coverage(challenge: dict, workflow: str, rows: list[str]) -> list[
 
 
 def _workflow_id(text: str) -> str | None:
-    import re
     import yaml
 
     try:
@@ -193,7 +194,6 @@ def _workflow_id(text: str) -> str | None:
 
 def _compile_parity(artifact: bytes) -> dict:
     """Compare the normal and optimized AST compilation without executing either."""
-    import ast
 
     name = "<hsf-decision>"
     try:
@@ -378,7 +378,6 @@ def _oracle_object(pairs: list[tuple[str, object]]) -> dict:
 
 
 def _oracle_pins(raw: bytes, source_hash: str) -> dict:
-    import re
 
     data = json.loads(raw, object_pairs_hook=_oracle_object)
     digests = {"source_sha256", "expected_output_sha256", *_ORACLE_INPUTS}

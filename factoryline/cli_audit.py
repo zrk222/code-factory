@@ -8,6 +8,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+import os
 
 COMMAND_GROUP = "audit"
 OWNER = "quality-security"
@@ -202,7 +203,6 @@ def _jev_workspace_path(root, value, *, required=False):
 
 
 def _jev_review_command(args, root):
-    import os
 
     from .live_activity import jev_report_name
 

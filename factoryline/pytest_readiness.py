@@ -41,6 +41,7 @@ from .runtime_audit_contract import (
     _typecheck_path_chain_linked as _typecheck_path_chain_linked,
     _challenge_runtime_context as _contract_runtime_context,
 )
+import argparse
 
 
 def _mutation_failure_visible(excinfo, path, line, qualname, firstlineno):
@@ -3724,7 +3725,6 @@ def _probe_cli_result(probe, args):
 
 
 def _cli_parser():
-    import argparse
 
     parser = argparse.ArgumentParser(
         description=(

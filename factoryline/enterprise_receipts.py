@@ -23,6 +23,7 @@ from typing import NoReturn
 from . import utc_iso as _now
 from . import sha256_hex as _sha256
 from . import PrefixedCodedRuntimeError
+import hashlib as _hashlib
 
 serialization: Any = None
 Ed25519PrivateKey: Any = None
@@ -1226,7 +1227,6 @@ PINNED_COMMERCIAL_TRUST_DIGEST = (
 
 
 def _canonical_root_digest(trust_root: dict[str, Any]) -> str:
-    import hashlib as _hashlib
 
     body = json.dumps(trust_root, sort_keys=True, separators=(",", ":"))
     return _hashlib.sha256(body.encode("utf-8")).hexdigest()

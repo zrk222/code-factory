@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 from copy import deepcopy
+import sys
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -28,7 +29,6 @@ def protocol_call_context(
     )
 
     from . import review_audits as audit
-    import sys
 
     limit = MAX_AST_NODES if max_nodes is None else max_nodes
     if (

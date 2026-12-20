@@ -18,6 +18,7 @@ from .cli_ide import (
     _print_repo_result,
     _paint,
 )
+import os
 
 
 def add_parser(sub: Any) -> None:
@@ -415,7 +416,6 @@ def _first_proof_preflight(args: Any) -> int | None:
 
 def _open_t3_thread(args: Any) -> int:
     """Open the installed T3 reader or an explicitly requested repair."""
-    import os
     import subprocess
     import sysconfig
 

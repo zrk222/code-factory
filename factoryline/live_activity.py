@@ -29,6 +29,9 @@ import threading
 import time
 from typing import Any
 from . import __version__, check_exit_code, compat_sha, utc_iso as _now
+from decimal import Decimal
+from threading import Thread
+from time import monotonic as _real_monotonic
 
 
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
@@ -753,7 +756,6 @@ def _sample_files(record: Path, active: dict) -> None:
 @lru_cache(maxsize=1)
 def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
-    from threading import Thread
 
     if not _OPERATION_FILE.fullmatch(operation):
         return None
@@ -1760,7 +1762,6 @@ def _host_rows(store):
 
 def _detail_totals(rows):
     from .savings import _MODEL_COUNTERS
-    from decimal import Decimal
 
     keys = set.intersection(*(set(row[3]) for row in rows)).difference(_MODEL_COUNTERS)
     return {
@@ -3844,7 +3845,6 @@ class _LiveTransport:
         )
 
     def _serve_ops_health(self) -> None:
-        from time import monotonic as _real_monotonic
 
         if (
             not self._has_local_host()
@@ -3878,7 +3878,6 @@ class _LiveTransport:
     def _serve_live_stream(self) -> None:
         """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
         global _LIVE_SSE_CLIENTS
-        from time import monotonic as _real_monotonic
 
         if (
             not self._has_local_host()

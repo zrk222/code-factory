@@ -25,6 +25,7 @@ from .proof_reuse import (
     validate_schedule_manifest,
 )
 from .runtime_audit_common import canonical_bytes
+import shutil
 
 
 def compare_shadow(
@@ -895,7 +896,6 @@ def _pre_pr_executable_identity(check: dict) -> str | None:
 
 def _pre_pr_executable_observation(check: dict) -> dict | None:
     """Observe runner resolution and stable native executable bytes, without execution."""
-    import shutil
     from .proof_reuse import ProofReuseError, _stable_file_read
     from .senior_assurance import _process_environment
 

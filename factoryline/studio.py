@@ -86,6 +86,12 @@ from .studio_evidence import (
 )
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
+from collections import Counter
+from contextlib import nullcontext
+from inspect import signature
+from itertools import islice
+from tempfile import TemporaryDirectory
+import tempfile
 
 STUDIO_SCHEMA = "factory.studio.v1"
 MAX_BODY_BYTES = 64 * 1024
@@ -484,7 +490,6 @@ def _decisions_in_force(root: Path) -> list[dict]:
 
 def _latest_reviewed_proof(root: Path) -> dict:
     """Recheck the newest default-path reviewed receipt without executing project code."""
-    from itertools import islice
 
     try:
         folder = _guided_path(root, ".factory/first-proof")
@@ -1680,8 +1685,6 @@ def _guided_compile(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _guided_spec_draft(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
-    from inspect import signature
-    from tempfile import TemporaryDirectory
 
     if set(payload) != {"action", "name", "prompt"}:
         raise StudioRequestError("REQUEST_INVALID", "spec draft fields are invalid")
@@ -1748,7 +1751,6 @@ def _prestige_intake_for_studio(root: Path, feature: str) -> dict:
 
 def scaffold_prestige(root: Path, feature: str) -> dict:
     """Generate one local Prestige draft only after the project's intake passes."""
-    import tempfile
     from .assembly_process import run_cli_detailed
 
     intake = _prestige_intake_for_studio(root, feature)
@@ -2944,7 +2946,6 @@ def _studio_tracker_target(provider, payload):
 
 
 def _tracker_import(root, provider, target, issue, criteria):
-    from contextlib import nullcontext
     from . import integrations as api
 
     site = target.get("site", "")
@@ -2973,7 +2974,6 @@ def _tracker_import(root, provider, target, issue, criteria):
 
 
 def _tracker_preview(root, provider, target, payload):
-    from collections import Counter
     from .integrations import sync_proof_issues
 
     fields = ("team",) if provider == "linear" else ("project", "issue_type")

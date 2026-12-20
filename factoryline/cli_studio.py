@@ -34,6 +34,12 @@ from .studio_evidence import (
     _shadow_receipt_path,
     _workflow_id,
 )
+from threading import Lock
+from time import monotonic
+from urllib.parse import urlsplit
+import errno
+import re
+import stat
 
 
 def add_parser(sub) -> None:
@@ -105,7 +111,6 @@ def add_parser(sub) -> None:
 
 
 def _decision_sources(root: Path, base: str | None) -> list[Path]:
-    import re
     import subprocess
 
     demo = list((root / "examples" / "decision-tables" / "specs").glob("*.yaml"))
@@ -813,7 +818,6 @@ def _phone_open(url):
 
 
 def _show_live(root, directory, destination, url, *, explicit=False, trigger=None):
-    from urllib.parse import urlsplit
     from .live_activity import activity_identity, write_live_record
 
     port = urlsplit(url).port
@@ -1243,8 +1247,6 @@ def _terminal_view(root, directory):
 @contextmanager
 def _claim_staged_check(directory):
     """Hold a kernel lock for the check, even when a session outlives a lease TTL."""
-    import errno
-    import stat
 
     path = directory / "recheck.lock"
     if path.is_symlink():
@@ -1273,7 +1275,6 @@ def _claim_staged_check(directory):
 
 def _local_check_policy(root, update=None):
     """Share a local operator preference across scopes, failing closed on bad state."""
-    import stat
     from .contract import write_atomic_json
     from .live_activity import _local_directory, live_record
     from .repo_coordination import install_local_ignore
@@ -1321,7 +1322,6 @@ class LiveAssistant:
     DEFAULT_BREAKER_THRESHOLD = 3
 
     def __init__(self, root, directory, host, request, pool, index):
-        from threading import Lock
         from .live_activity import live_app
 
         self.root, self.directory, self.host = root, directory, host
@@ -1664,7 +1664,6 @@ class LiveAssistant:
 def _assisted_live(root, directory, options):
     """Serve one foreground workspace with a fixed, offline staged action."""
     from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic
     from .cli_first_lap import staged_session
     from .repo_coordination import _check_git
 
@@ -1937,7 +1936,6 @@ def _factoryd_session(root, options):
 def _factoryd_options(argv):
     """Entry point for the local foreground daemon. No service installation."""
     import argparse
-    import re
 
     parser = argparse.ArgumentParser(
         prog="factoryd",

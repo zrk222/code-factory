@@ -19,6 +19,9 @@ from . import credential_role_constructor_provider as _class_binding
 from . import credential_role_identity_effects as _identity_effects
 from . import credential_role_constructor_provider as _scope_bindings
 from .import_context import bind_fingerprint_epoch
+from dataclasses import replace
+from string import Formatter
+from types import FunctionType
 
 
 @dataclass(frozen=True)
@@ -743,7 +746,6 @@ def _structural_scalar_format(node, aliases):
         and not node.keywords
     ):
         return None
-    from string import Formatter
 
     try:
         fields = list(Formatter().parse(node.func.value.value))
@@ -880,7 +882,6 @@ def _value_with_trace(value, node, operation):
 
 
 def _unproved_return_binding(value, call):
-    from dataclasses import replace
 
     return replace(
         _value_with_trace(value, call, "UNPROVED_HELPER_PROVIDER"),
@@ -5730,7 +5731,6 @@ def _structural_consumer_writes_closed(function, name, origin, assignments):
 
 def _module_function_binding_epoch(module):
     """Capture module bindings and code for functions and owned class methods."""
-    from types import FunctionType
 
     namespace = vars(module)
     bindings = []

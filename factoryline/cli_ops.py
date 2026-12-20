@@ -32,6 +32,24 @@ from .the_janitor_core import (
     _janitor_release_findings as _janitor_release_findings,
     _janitor_complete_guard as _janitor_complete_guard,
 )
+from collections import Counter
+from contextlib import ExitStack
+from dataclasses import asdict
+from datetime import datetime
+from hashlib import sha256
+from io import BytesIO
+from itertools import chain
+from itertools import islice
+from subprocess import TimeoutExpired
+from tempfile import TemporaryDirectory
+from time import monotonic
+from types import SimpleNamespace
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import time
 
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
@@ -555,7 +573,6 @@ def _janitor_key_directory() -> Path:
 
 
 def _janitor_key(path: Path | None, *, pre_commit: bool = False) -> Any:
-    import os
 
     from .enterprise_receipts import _load_private_key
 
@@ -738,7 +755,6 @@ def _janitor_history_git_env() -> dict:
 
 
 def _janitor_safe_metadata(value: str) -> str:
-    import re
 
     from .the_janitor_core import LEAD_FAMILIES
 
@@ -838,7 +854,6 @@ def _janitor_commit(root: Path, revision: str) -> str:
 
 
 def _janitor_sandbox_git() -> dict:
-    import os
 
     env = {
         key: value for key, value in os.environ.items() if not key.startswith("GIT_")
@@ -900,7 +915,6 @@ def _janitor_capture_sizes(
 def _janitor_capture_blobs(
     root: Path, rows: list[tuple[str, str, int]], env: dict[str, str] | None
 ) -> Iterator[tuple[str, bytes]]:
-    from io import BytesIO
 
     if not rows:
         return
@@ -973,7 +987,6 @@ def _janitor_classify(
 
 
 def _janitor_admitted(indexed: dict, matches: dict) -> list[dict]:
-    from itertools import chain
 
     findings = []
     for entry in chain.from_iterable(indexed.values()):
@@ -1016,8 +1029,6 @@ def _janitor_review_text(value: Any, limit: int) -> bool:
 def _janitor_allowlist_fields(
     fingerprint: str, who: str, why: str, expires: str
 ) -> dict:
-    import re
-    from datetime import datetime
 
     if re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
         raise ValueError("Use the exact lead fingerprint from a Janitor guard receipt")
@@ -1152,8 +1163,6 @@ def _janitor_lead_reviews(
 
 
 def _janitor_core_guard(stage: Path) -> list[dict]:
-    import os
-    import subprocess
 
     from .the_janitor_core import guard
 
@@ -1268,7 +1277,6 @@ def _janitor_history_objects(
 
 
 def _janitor_history_paths(source: bytes, limits: set[str]) -> dict[bytes, str]:
-    import re
 
     rows: dict[bytes, str] = {}
     commits = 0
@@ -1289,7 +1297,6 @@ def _janitor_history_paths(source: bytes, limits: set[str]) -> dict[bytes, str]:
 
 
 def _janitor_historical_leads(raw: bytes, path: str) -> list[dict]:
-    from dataclasses import asdict
 
     from .the_janitor_core import (
         _DESIGN_TOKEN_HEAD,
@@ -1324,7 +1331,6 @@ def _janitor_historical_leads(raw: bytes, path: str) -> list[dict]:
 
 
 def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) -> dict:
-    from subprocess import TimeoutExpired
 
     unknown = {
         "coverage": "INCOMPLETE",
@@ -1404,7 +1410,6 @@ def _janitor_head_blob(root: Path, head: bytes, path: str) -> str | None:
 
 
 def _janitor_blame_head_leads(root: Path, snapshot: bytes, path: str) -> dict:
-    from subprocess import TimeoutExpired
 
     from . import sha256_hex
 
@@ -1571,8 +1576,6 @@ def _janitor_history_role_snapshot(
     root: Path, commit: str, leads: list[dict]
 ) -> tuple[str, dict, dict]:
     """Run the existing passive classifier on the bounded introducing tree."""
-    from subprocess import TimeoutExpired
-    from tempfile import TemporaryDirectory
 
     from . import sha256_hex
 
@@ -1641,7 +1644,6 @@ def _janitor_history_role_reviews(
 
 def _janitor_history_capture(root: Path, blobs: list, limits: set[str]) -> Iterator:
     """Read matched object bytes once and preserve capture limitations."""
-    from io import BytesIO
 
     selected = _janitor_history_byte_budget(blobs, limits)
     request = "".join(f"{oid}\n" for oid, _, _ in selected).encode("ascii")
@@ -1733,7 +1735,6 @@ def _janitor_guard(
     history: bool = False,
     allowlist: dict | None = None,
 ) -> dict:
-    from tempfile import TemporaryDirectory
 
     if history:
         return _janitor_history(root)
@@ -1814,7 +1815,6 @@ def _janitor_inventory(scope: Path) -> tuple[set[str], list[Path]]:
 
 
 def _janitor_scope_paths(scope: Path):
-    import os
 
     count = 0
     pending = [scope]
@@ -1938,7 +1938,6 @@ def _janitor_confirm(challenge: str, prompt: str) -> None:
 
 
 def _janitor_posix_parent(path: Path, held: Any) -> int:
-    import os
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open("/", flags)
@@ -1950,9 +1949,6 @@ def _janitor_posix_parent(path: Path, held: Any) -> int:
 
 
 def _janitor_posix_remove(path: Path, expected: str) -> bool:
-    import hashlib
-    import os
-    from contextlib import ExitStack
 
     with ExitStack() as held:
         parent = _janitor_posix_parent(path, held)
@@ -2001,7 +1997,6 @@ def _janitor_windows_api() -> Any:
 
 def _janitor_windows_hash(dll: Any, handle: Any) -> str:
     import ctypes as c
-    import hashlib
     from ctypes import wintypes as w
 
     digest = hashlib.sha256()
@@ -2016,7 +2011,6 @@ def _janitor_windows_hash(dll: Any, handle: Any) -> str:
 
 def _janitor_windows_remove(path: Path, expected: str) -> bool:
     import ctypes as c
-    import os
     from ctypes import wintypes as w
 
     kernel = _janitor_windows_api()
@@ -2048,7 +2042,6 @@ def _janitor_windows_remove(path: Path, expected: str) -> bool:
 
 
 def _janitor_remove(scope: Path, name: str, expected: str) -> bool:
-    import os
 
     try:
         path = _janitor_inside(scope, Path(name))
@@ -2181,8 +2174,6 @@ def _janitor_quarantine_file(
 
 
 def _janitor_move_quarantine(source: Path, target: Path) -> None:
-    import os
-    from contextlib import ExitStack
 
     if os.name == "nt":
         os.rename(source, target)
@@ -2256,7 +2247,6 @@ def _janitor_ledger(path: Path) -> tuple[list[dict], str]:
 
 
 def _janitor_metadata(row: Any) -> dict:
-    import re
 
     if (
         not isinstance(row, dict)
@@ -2296,7 +2286,6 @@ def _janitor_time(value: str | None) -> Any:
 
 
 def _janitor_hsf_command(executable: str, directory: Path, arguments: list[str]) -> Any:
-    import subprocess
 
     result = subprocess.run(
         [executable, *arguments],
@@ -2338,7 +2327,6 @@ def _janitor_hsf_stage(directory: Path, key: Any) -> tuple[Path, Path, Path]:
 
 
 def _janitor_secure_file(path: str, flags: int) -> int:
-    import os
 
     return os.open(path, flags, 0o600)
 
@@ -2385,8 +2373,6 @@ def _janitor_hsf_compile(
 
 
 def _janitor_rotation_policy(ages: set) -> tuple[dict, dict]:
-    import shutil
-    from tempfile import TemporaryDirectory
 
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -2447,7 +2433,6 @@ def _janitor_bound_ledger(root: Path, args: Any) -> tuple[list[dict], str, dict]
 
 
 def _janitor_rotation(root: Path, args: Any) -> dict:
-    from collections import Counter
 
     from .the_janitor_core import rotation_check
 
@@ -2502,7 +2487,6 @@ def _janitor_ir_phases(guard: dict) -> list[dict]:
 
 
 def _janitor_run_directory(root: Path, run_id: str) -> Path:
-    import re
 
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", run_id):
         raise ValueError(
@@ -2763,7 +2747,6 @@ def _janitor_resume_ir(
 def _janitor_ir_replacement_binding(
     root: Path, state: dict, args: Any
 ) -> tuple[dict, list]:
-    from types import SimpleNamespace
 
     if not args.updated_ledger or not args.ledger_public_key:
         raise ValueError(
@@ -3107,7 +3090,6 @@ def _janitor_dispatch(root: Path, args: Any, key: Any) -> dict:
 
 
 def _run_janitor(args: Any) -> int:
-    from subprocess import TimeoutExpired
 
     from . import CodedRuntimeError
     from .enterprise_receipts import EnterpriseReceiptError
@@ -3148,7 +3130,6 @@ def _run_janitor(args: Any) -> int:
 
 
 def _janitor_verify_command(args: Any) -> int:
-    import re
 
     envelope = _janitor_load(args.receipt)
     schema = re.fullmatch(r"factory\.janitor\.([a-z-]+)\.v1", envelope["schema"])
@@ -3194,7 +3175,6 @@ def _janitor_guard_entry(root: Path, args: Any) -> int:
 
 
 def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
-    from subprocess import TimeoutExpired
 
     allowlist = _janitor_load_allowlist(root, args)
     try:
@@ -3301,7 +3281,6 @@ def _janitor_readiness(args: Any, evaluate: Any) -> dict:
 
 def janitor_workspace_summary(root: Path) -> dict:
     """Provide a small read-only projection checked against the operator's key."""
-    import os
 
     from . import CodedRuntimeError
 
@@ -3350,7 +3329,6 @@ def janitor_workspace_summary(root: Path) -> dict:
 
 def _janitor_recent_receipts(root: Path) -> list[Path]:
     from heapq import nlargest
-    from itertools import islice
 
     base = _janitor_inside(root, Path(".factory", "janitor"), missing=True)
     files = list(_janitor_recent_json(base / "receipts"))
@@ -3367,7 +3345,6 @@ def _janitor_recent_receipts(root: Path) -> list[Path]:
 
 
 def _janitor_recent_json(directory: Path, pattern: str = "*.json") -> list[Path]:
-    from itertools import islice
 
     if not directory.is_dir() or _janitor_link(directory):
         return []
@@ -3459,7 +3436,6 @@ def _audit_directory(root):
 
 
 def _publish_audit(directory, summary, staged=None):
-    import time
     from .live_activity import write_live_record
 
     root = directory.parents[2]
@@ -3497,8 +3473,6 @@ def _save_python(root, names):
 
 
 def _save_scan(root, names, cache):
-    from hashlib import sha256
-    from tempfile import TemporaryDirectory
     from .live_activity import _scope
     from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
@@ -3541,7 +3515,6 @@ def _save_scan(root, names, cache):
 
 
 def _save_feedback(root, names, cache=None):
-    import time
 
     start = time.monotonic()
     try:
@@ -3606,8 +3579,6 @@ def _audit_stamp(path):
 
 
 def _audit_git_paths(root):
-    import os
-    from time import monotonic
     from .repo_coordination import _check_git
 
     raw = _check_git(
@@ -3654,8 +3625,6 @@ def _audit_source(relative):
 
 def _audit_poll(root):
     """No watcher extra installed. Use Git's own tracked and untracked inventory."""
-    import os
-    import time
     from .repo_coordination import _check_git
 
     before = {}
@@ -3705,8 +3674,6 @@ def _assembly_result(result):
 
 def _audit_handoff(root, directory, feature, report):
     """Dispatch at most one selected feature. Never replay a telemetry projection."""
-    import time
-    from hashlib import sha256
     from .assembly_process import run_cli_detailed
     from .repo_coordination import _check_snapshot, _check_digest
     from .live_activity import write_live_record
@@ -3864,7 +3831,6 @@ class AutoAudit:
 
     def publish(self):
         """Persist a bounded snapshot and refresh the local heartbeat."""
-        import time
 
         _publish_audit(self.directory, self.current, self.staged)
         self.last_update = time.monotonic()
@@ -3909,7 +3875,6 @@ class AutoAudit:
 
     def tick(self, names, *, once=False):
         """Process one change batch and reconcile staged evidence with the index."""
-        import time
 
         stamp = _audit_revision(*self.git)
         if stamp != self.stamp:

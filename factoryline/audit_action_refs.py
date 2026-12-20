@@ -43,6 +43,10 @@ from .agent_contract import (
     _DENOMINATOR_STATES as _DENOMINATOR_STATES,
     _CODE_RULES as _CODE_RULES,
 )
+from collections import defaultdict
+from tempfile import TemporaryDirectory
+from types import MappingProxyType
+import os
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -671,7 +675,6 @@ def _security_fixture_verifier_bindings(audit, core, root, verified):
 
 def _security_fixture_snapshot_bindings(audit, core, verified):
     """Replay detached, hash-checked bytes through the canonical static verifier."""
-    from tempfile import TemporaryDirectory
 
     try:
         with TemporaryDirectory(prefix="factory-fixture-replay-") as directory:
@@ -3290,7 +3293,6 @@ def ast_dump_digest(node):
 
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
-    import os
 
     if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
         return 1
@@ -3370,7 +3372,6 @@ def note_scan_dispatch(**fields):
 
 def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     """Spawn pool size on Windows and macOS above the measured break-even; 1 is serial."""
-    import os
 
     from .worker_budget import optimal_worker_count, spawn_pool_running
 
@@ -3752,7 +3753,6 @@ _PROTOCOL_CATALOG_CACHE: dict = {}
 
 
 def _cached_protocol_catalog(raw, expected_sha, reader):
-    from types import MappingProxyType
 
     if not isinstance(raw, bytes):
         return (), {}
@@ -3847,7 +3847,6 @@ def _foreign_batch_file_facts(
 def _build_foreign_provider_batch_entry(
     fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
 ):
-    from collections import defaultdict
     from . import import_context
 
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()

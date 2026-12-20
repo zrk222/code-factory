@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from . import SCAN_LEGEND
+import os
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -111,7 +112,6 @@ def main(argv=None) -> int:
             shell_host=_terminal_host(),
             launch_policy=apply_launch_default_mode,
         )
-    import os
 
     if _unobserved(values, os.environ):
         return _run_command(values)
@@ -153,7 +153,6 @@ def _dispatch_local(values, host):
 
 def _terminal_host():
     """Match local shell integrations without importing any IDE or browser SDK."""
-    import os
 
     env = os.environ
     if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
@@ -180,7 +179,6 @@ def _editor_host(env):
 
 
 def _auto_panel(values, host):
-    import os
 
     env = os.environ
     mode = env.get("FACTORY_LIVE_AUTO", "auto").lower()
@@ -291,7 +289,6 @@ def _bundled_policy_mode(
     now: datetime | None, env: dict[str, str] | None
 ) -> str | None:
     """Resolve the bundled-policy mode, or None when the full resolver is needed."""
-    import os
     from datetime import date, datetime, timezone
 
     selected = os.environ if env is None else env
@@ -333,7 +330,6 @@ def apply_launch_default_mode() -> str:
     this call. Safe to call on every CLI invocation: before the launch date
     it changes nothing.
     """
-    import os
 
     if os.environ.get("FACTORY_COMMERCIAL_MODE", "").strip():
         # An explicit operator mode always wins; resolving it changes nothing.

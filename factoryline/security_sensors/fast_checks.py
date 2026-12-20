@@ -25,6 +25,11 @@ from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
 from . import library_breaches as lb
 from .core import EXT_LANG, iter_source_files, scan_tree
+from collections import Counter
+from io import StringIO
+from itertools import chain
+import codecs
+import hashlib
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -1250,7 +1255,6 @@ def _table_records(reader, headers, columns, row):
 
 def _table_policy(text, suffix, row):
     import csv
-    from io import StringIO
 
     reader = csv.reader(
         StringIO(text, newline=""),
@@ -1329,7 +1333,6 @@ def _json_records(data, row):
 
 
 def _json_policy(text, suffix, row):
-    from itertools import chain
 
     data = json.loads(
         text,
@@ -1504,8 +1507,6 @@ def _policy_plist(raw):
 
 
 def _policy_format(raw, name, row):
-    import codecs
-    import hashlib
 
     row["sha256"] = hashlib.sha256(raw).hexdigest()
     path = Path(name)
@@ -1681,7 +1682,6 @@ def _policy_rows(
 
 def policy_receipt(files, leads):
     """Bind the policy ledger including every omission. No authority is inherited."""
-    from collections import Counter
     from .. import compat_sha
 
     counts = dict(Counter(r["handling"] for r in files))

@@ -31,6 +31,11 @@ from .hosted_storage import (
 from .integrations import principal_from_verified_oidc
 from .pr_assurance import PRAssuranceError, verify_oidc_token
 from . import utc_now as _utcnow
+from hashlib import sha256
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import sys
 
 
 CONTROL_SCHEMA = "factory.hosted-control.postgres.v1"
@@ -1847,7 +1852,6 @@ def _isolation_passes(report, nodes):
 
 
 def _isolation_sources(root):
-    from hashlib import sha256
     from .enterprise_receipts import EnterpriseReceiptError
 
     paths = (
@@ -1877,17 +1881,12 @@ def _isolation_sources(root):
 
 def _tenant_isolation_audit(*, postgres_test_port=None):
     import subprocess
-    import sys
-    from pathlib import Path
-    from hashlib import sha256
-    from tempfile import TemporaryDirectory
     from .enterprise_receipts import (
         EnterpriseReceiptError,
         generate_key_material,
         sign_payload,
     )
 
-    from importlib.util import find_spec
 
     root = Path(__file__).resolve().parent.parent
     if (

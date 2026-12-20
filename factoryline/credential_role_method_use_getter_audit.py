@@ -65,6 +65,7 @@ from .credential_role_identity_effects import (
     security_value_helper_epoch,
 )
 from types import FunctionType
+from pathlib import Path
 
 
 _HOOKS = {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
@@ -4393,7 +4394,6 @@ class CapturedOriginProjection:
 
     def _symbol_bindings(self, chain, inventory=None):
         """Close captured incoming object and callable exports with one bounded graph."""
-        from pathlib import Path
         from .mock_fixture_provenance import _django_name
 
         bindings = {
@@ -5559,7 +5559,6 @@ class _SourceTestScope:
 
     def configured_settings_invocation_profile(self):
         """Project the shared invocation profile from captured source bytes."""
-        import hashlib
         from .pytest_collection_audit import captured_test_invocation_profile
 
         configs = self.index.get("configuration_bytes", {})
@@ -5613,7 +5612,6 @@ class _SourceTestScope:
 
     def configured_settings_invocations(self, selected, profile=None):
         """Collect source-bound test owners selected by the declared runner."""
-        from pathlib import Path
 
         from . import pytest_collection_audit as collection
 

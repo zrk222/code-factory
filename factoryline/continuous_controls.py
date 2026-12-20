@@ -24,6 +24,8 @@ from . import sha256_hex as _sha_bytes
 from . import utc_now as _now
 from . import check_exit_code
 from . import compat_sha as _sha
+from functools import partial
+from io import BytesIO
 
 
 PACK_SCHEMA = "factory.policy-pack.v1"
@@ -1453,7 +1455,6 @@ def _fleet_input_digest(directory, project, snapshot, deadline):
 
 
 def _fleet_blob_hashes(directory, rows, deadline):
-    from io import BytesIO
     from .cli_ops import _JANITOR_FILE_BYTES, _JANITOR_LIMIT
 
     _require(
@@ -1779,7 +1780,6 @@ def fleet_check(
     state_key: str | None = None,
 ) -> dict[str, Any]:
     """Run bounded staged checks in descending declared risk order."""
-    from functools import partial
     from .worker_budget import optimal_worker_count
 
     _require(

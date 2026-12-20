@@ -1967,7 +1967,6 @@ def _unique_json_members(pairs: list[tuple[str, Any]]) -> dict:
 
 
 def _read(workspace: Path, path: Path, digest: str) -> object:
-    from hashlib import sha256
 
     try:
         target = (workspace / path).resolve()

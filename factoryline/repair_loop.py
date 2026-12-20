@@ -27,6 +27,9 @@ from .protocol import RepairConsequence, RepairSeverity
 from . import utc_stamp as _now
 from . import file_sha256 as _file_sha
 from . import CodedError
+from collections import Counter
+from time import monotonic
+import ast
 
 
 MANIFEST_SCHEMA = "factory.repair-loop-manifest.v1"
@@ -716,7 +719,6 @@ def checked_expectations(root: Path, oracle: Path, pin: str) -> dict:
 
 def _compound_assertion(source, stmt, call, indent, end):
     """Keep an existing type or truth assertion and evaluate the call only once."""
-    import ast
 
     if not isinstance(stmt, ast.Assert):
         raise ValueError("Select a direct call or assertion.")
@@ -864,7 +866,6 @@ def verified_regression(candidate, activation):
 
 def _repair_assertion(source, name, function, expected):
     """Strengthen one unambiguous direct call, without repeating it or learning from output."""
-    import ast
 
     nodes = [
         n
@@ -1019,7 +1020,6 @@ def _repair_candidate_files(workspace, candidate):
 def _repair_control(copied, subject, candidate, deadline, before, after):
     from .e2e_proof import _first_proof_copy
     from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
-    from time import monotonic
 
     if deadline <= monotonic():
         raise ValueError("Repair re-proof deadline exhausted.")
@@ -1110,7 +1110,6 @@ def verify_assertion_candidate(original, rerun, candidate, copied, *, deadline):
 
 
 def _module_imported(tree, module):
-    import ast
 
     names = list(ast.walk(tree))
     imports = [
@@ -1123,7 +1122,6 @@ def _module_imported(tree, module):
 
 
 def _rebinds(node, name):
-    import ast
 
     if isinstance(node, ast.Name):
         return node.id == name and not isinstance(node.ctx, ast.Load)
@@ -1180,7 +1178,6 @@ def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]
     flagged node and the rewrite is behaviour-preserving apart from the risk.
     The result must parse, or the source comes back unchanged.
     """
-    import ast
 
     try:
         tree = ast.parse(source)
@@ -1212,7 +1209,6 @@ def safe_fix_source(source: str, findings: list[dict]) -> tuple[str, list[dict]]
 
 
 def _eligible_fix_rules(tree):
-    import ast
 
     rules = {
         rule
@@ -1233,7 +1229,6 @@ def _eligible_fix_rules(tree):
 
 
 def _finding_edit(source, encoded, nodes, starts, finding):
-    import ast
 
     code, line, column = (finding.get(k) for k in ("code", "line", "column"))
     if code not in _FIXABLE_RULES or type(line) is not int or line < 1:
@@ -1262,7 +1257,6 @@ def _finding_edit(source, encoded, nodes, starts, finding):
 
 
 def _yaml_fix(source, call):
-    import ast
 
     func = call.func
     if (
@@ -1282,7 +1276,6 @@ def _yaml_fix(source, call):
 
 
 def _replaceable_loader(keyword) -> bool:
-    import ast
 
     value = keyword.value
     return (
@@ -1295,7 +1288,6 @@ def _replaceable_loader(keyword) -> bool:
 
 
 def _shell_fix(source, call):
-    import ast
 
     func = call.func
     if not (
@@ -1342,7 +1334,6 @@ def _program_name(value):
 
 
 def _literal_program(node):
-    import ast
 
     return (
         isinstance(node, ast.Constant)
@@ -1352,7 +1343,6 @@ def _literal_program(node):
 
 
 def _is_true(node) -> bool:
-    import ast
 
     return isinstance(node, ast.Constant) and node.value is True
 
@@ -1369,7 +1359,6 @@ def _splice_edits(encoded: bytes, edits: list) -> str | None:
 
 def _line_fixes(raw: bytes, rows: list[dict]) -> list[dict]:
     """Parse once per file. A line with competing suggestions stays untouched."""
-    from collections import Counter
 
     def lines(data: bytes) -> list[str]:
         return [
@@ -1593,7 +1582,6 @@ def launch_writes(root, edits, journal):
 
 def show_launch_recheck(before, after):
     """Count disappeared signals only after complete checks on both sides."""
-    from collections import Counter
 
     def signals(result):
         checks = result.get("fast_checks") or {}

@@ -18,6 +18,8 @@ from .security_effect_audit import (
     SECURITY_EFFECT_WITNESS_SCHEMA as SECURITY_EFFECT_WITNESS_SCHEMA,
 )
 from importlib import import_module
+from itertools import islice
+import copy
 
 _WORKSPACES = OrderedDict()
 _LOCK = threading.RLock()
@@ -311,7 +313,6 @@ class _NativeEndpointFacts(dict):
         return dict(self)
 
     def __deepcopy__(self, memo):
-        import copy
 
         return copy.deepcopy(dict(self), memo)
 
@@ -4336,7 +4337,6 @@ class _CredentialHandlerIndex:
                 statement.value, ast.Constant
             )
         from .import_context import security_literal_branch_blocks
-        from itertools import islice
 
         nodes = tuple(islice(ast.walk(statement.test), 129))
         if len(nodes) > 128:

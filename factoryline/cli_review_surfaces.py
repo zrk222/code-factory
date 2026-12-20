@@ -20,6 +20,9 @@ from .cli_coordination import (
     _write_batch,
     _write_reviewed,
 )
+from collections import defaultdict
+import ast
+import time
 
 
 def add_parser(sub: Any) -> None:
@@ -603,7 +606,6 @@ def record_cli_check(root, report):
 
 
 def _terminal_pulse(args, root):
-    import time
     from .live_activity import app_scope, client_app, live_pulse, _weekly_view
 
     with app_scope(args.app or client_app(args.host)):
@@ -635,7 +637,6 @@ def _terminal_pulse(args, root):
 
 def _mechanical_change(call, lines, imports):
     """Single-line direct calls. Never interpret a command or evaluate user code."""
-    import ast
 
     if not isinstance(call, ast.Call) or call.lineno != call.end_lineno:
         return
@@ -660,7 +661,6 @@ def _local_module_shadow(root, name, module):
 
 
 def _source_edits(root, source, matching):
-    import ast
     from .repair_loop import _module_imported
 
     name = source.get("path", "")
@@ -806,8 +806,6 @@ def _show_patch(change):
 
 def _apply_reviewed(root, changes, baseline=None, launch=()):
     """Group line changes so each file has one validated preimage."""
-    import ast
-    from collections import defaultdict
 
     plans = defaultdict(list)
     for change in changes:

@@ -17,6 +17,7 @@ from typing import Any
 
 from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
 from . import CodedError
+from itertools import islice
 
 
 PAIR_SCHEMA = "factory.savings-pair.v1"
@@ -696,7 +697,6 @@ def _cached_context(directory, started, read, window):
 
 
 def _context_totals(directory, started, read):
-    from itertools import islice
 
     groups = {unit: LivePairs(started) for unit in ("tokens", "bytes")}
     try:

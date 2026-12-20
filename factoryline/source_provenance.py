@@ -16,6 +16,7 @@ from .finite_capture import (
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
 )
+from collections import deque
 
 
 @lru_cache(maxsize=512)
@@ -3132,7 +3133,6 @@ class _LiteralConsumers(_FiniteInputCapture):
         ]
 
     def _walk(self, node):
-        from collections import deque
 
         skip = (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
         ast_cls, list_cls = ast.AST, list
@@ -3268,8 +3268,6 @@ def _symbolic_finding_facts(relative, node, facts, evidence, raw, profile):
 
 def public_symbolic_binding(finding, sources, bindings):
     """Verify retained evidence integrity, without granting execution authority."""
-    import hashlib
-    import json
     from .review_integrity import _valid_source_span
 
     facts = finding.get("facts", {})
@@ -3421,7 +3419,6 @@ def finite_template_witness(relative, node, call_name, root, sources, profile):
 
 
 def _finite_template_facts(relative, node, call_name, profile):
-    import ast
 
     if call_name not in {"exec", "builtins.exec"} or not isinstance(node, ast.Call):
         return None
@@ -3458,7 +3455,6 @@ def _finite_template_sources_match(facts, root, sources):
 
 def finite_template_binding(finding, sources, bindings):
     """Check the stated input-closure envelope, not runtime harmlessness."""
-    import re
     from .review_integrity import _valid_source_span
 
     facts = finding.get("facts", {})
@@ -3840,8 +3836,6 @@ def _bind_public_symbolic_evidence(
     root, inventory, contexts, graph, templates, witnesses, demand_enum_only
 ):
     """Seal captured template and consumer facts to their shared source inventory."""
-    import hashlib
-    import json
 
     workspace = hashlib.sha256(
         json.dumps(

@@ -34,6 +34,7 @@ from .product_missions import (
     execute_mission_repair,
     verify_mission_candidate,
 )
+from itertools import islice
 
 APP_SCHEMA = "factory.app_blueprint.v1"
 STUDIO_JOURNEY_SCHEMA = "factory.studio.journey.v1"
@@ -2940,7 +2941,6 @@ def run_turbo_batch_launch_check(
 ) -> dict:
     """Run bounded parallel Launch Check + smoke-test preview across multiple generated apps/services."""
     from concurrent.futures import ThreadPoolExecutor
-    from itertools import islice
 
     settings = resolve_factory_settings(
         mode=mode,

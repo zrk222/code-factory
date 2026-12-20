@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+import sys
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
@@ -554,7 +555,6 @@ _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['ag
 
 def _stop_gate_command() -> str:
     import shutil
-    import sys
 
     if factory := shutil.which("factory"):
         return f'"{Path(factory).resolve()}" agent stop-gate'
@@ -636,7 +636,6 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
-    import sys
 
     if args.install:
         return _install_stop_gate(args.root)

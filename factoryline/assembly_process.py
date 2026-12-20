@@ -26,6 +26,10 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 from . import sha256_hex
+from importlib.machinery import ExtensionFileLoader
+from importlib.util import find_spec
+from itertools import islice
+import io
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
@@ -1063,7 +1067,6 @@ def _source_digest(path, deadline):
 
 def _watch_package(folder, digest, deadline, batch_hash=None):
     """Use the same ordered byte identity for watch reuse and worker restarts."""
-    from itertools import islice
     from .repo_coordination import _remaining
 
     entries = _watch_entries(folder, deadline)
@@ -1089,8 +1092,6 @@ def _watch_package(folder, digest, deadline, batch_hash=None):
 
 def _scanner_stamp(folder, deadline):
     """A changed extension, missing binary or failed batch cannot match Rust credit."""
-    from importlib.machinery import ExtensionFileLoader
-    from importlib.util import find_spec
     from . import worker_budget as budget
 
     digest = hashlib.sha256()
@@ -1187,7 +1188,6 @@ class _StagedScanWorker:
             unit.close()
 
     def _start_locked(self, package: Path, key: tuple[str, ...]) -> bool:
-        import io
 
         child, unit, _error = _launch(
             sys.executable,

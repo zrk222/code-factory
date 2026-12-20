@@ -5,6 +5,8 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+from time import sleep
+import os
 
 
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
@@ -401,7 +403,6 @@ def _t3_settings(target: Path) -> tuple[bytes | None, dict]:
 
 def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) -> None:
     """Retry transient Windows sharing conflicts only while settings are unchanged."""
-    from time import sleep
 
     for delay in (0.003, 0.012, 0.035, 0.075, 0.125, 0):
         if target.is_symlink() or _t3_settings(target)[0] != original:
@@ -425,7 +426,6 @@ def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) 
 def _install_t3_config(
     workspace: Path, home: Path | None, project_id: str | None
 ) -> dict:
-    import os
     from tempfile import NamedTemporaryFile
 
     directory = (

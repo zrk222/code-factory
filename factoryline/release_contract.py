@@ -19,6 +19,7 @@ from .oracle_firewall import verify_oracle_contract
 from .protocol import ASSEMBLY_STAGE_KEYS
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
+from subprocess import TimeoutExpired
 
 
 SCHEMA = "factory.release-contract.v1"
@@ -281,7 +282,6 @@ def _janitor_evidence_reference(evidence: Any) -> bool:
 
 
 def _janitor_evidence(workspace: Path, evidence: Any, candidate: dict | None):
-    from subprocess import TimeoutExpired
 
     from . import CodedRuntimeError
     from .signed_receipts import verify_janitor_release_guard

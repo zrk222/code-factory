@@ -6,6 +6,11 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
+from contextlib import ExitStack
+from hashlib import sha256
+import os
+import stat
+import time
 
 COMMAND_GROUP = "coordination"
 OWNER = "coordination-maintainers"
@@ -389,7 +394,6 @@ def run(args: Any) -> int:
 # Human-directed changes are recorded outside the worktree. The editor and
 # repository cannot mint undo records by planting files below .factory.
 def _review_dir(root):
-    from hashlib import sha256
 
     key = sha256(str(root.resolve()).encode()).hexdigest()
     path = Path.home() / ".factoryline" / "review" / key
@@ -400,7 +404,6 @@ def _review_dir(root):
 
 
 def _review_target(root, name):
-    import os
 
     part = Path(name)
     if not part.parts or part.anchor or ".." in part.parts or ":" in str(name):
@@ -420,7 +423,6 @@ def _review_target(root, name):
 
 
 def _private_replace(path, data, mode=0o600):
-    import os
     import tempfile
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -439,7 +441,6 @@ def _private_replace(path, data, mode=0o600):
 
 
 def _edit_digest(raw):
-    from hashlib import sha256
 
     return sha256(raw).hexdigest() if raw is not None else None
 
@@ -519,7 +520,6 @@ def _display_value(value):
 
 def _pin_parent(path, held):
     """Keep a directory handle during replacement, including Windows rename guards."""
-    import os
 
     if os.name != "nt":
         from .cli_ops import _janitor_posix_parent
@@ -549,8 +549,6 @@ def _pin_parent(path, held):
 
 def _pinned_preimage(path, parent, before):
     """Read through the same directory used by rename, including after a parent swap."""
-    import os
-    import stat
 
     if parent is not None and not os.path.samestat(
         os.fstat(parent), path.parent.lstat()
@@ -580,8 +578,6 @@ def _pinned_preimage(path, parent, before):
 
 def _review_mode(fd, info):
     """Do not transfer ownership or discard special permissions during replacement."""
-    import os
-    import stat
 
     if info is None or os.name == "nt":
         return
@@ -594,7 +590,6 @@ def _review_mode(fd, info):
 
 
 def _publish_review(temp, target, parent, info):
-    import os
 
     if info is None:
         # Publish a new review file only if the target is still absent.
@@ -621,9 +616,7 @@ def _publish_review(temp, target, parent, info):
 
 
 def _replace_review(root, name, before, after):
-    import os
     import secrets
-    from contextlib import ExitStack
 
     path = _review_target(root, name)
     if not path.parent.exists():
@@ -698,7 +691,6 @@ def _write_reviewed(root, relative, before, after):
 
 
 def _write_batch(root, writes, accepted=None):
-    import time
     from .integrations import _issue_file_lock
 
     folder = _review_dir(root)
@@ -817,7 +809,6 @@ def _accepted_assertion_bytes(root, subject, contract, candidate):
 
 
 def _accept_test_edit(root, change, verify):
-    import time
     from .integrations import _issue_file_lock
 
     name, before, after = change
@@ -871,7 +862,6 @@ def _assertion_inputs(root, deadline, args, git):
 
 
 def _auto_assertion(args, child, rehearse):
-    import time
     from . import compat_sha
     from .repair_loop import (
         checked_expectations,

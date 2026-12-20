@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+import os
 
 COMMAND_GROUP = "assurance"
 OWNER = "assurance-maintainers"
@@ -296,7 +297,6 @@ def run(args: Any) -> int:
 
 class _Window:
     def __init__(self, root, folder, base, seconds):
-        import os
 
         self.folder, self.store = folder, folder / "git"
         self.deadline = time.monotonic() + seconds
@@ -422,7 +422,6 @@ class _Window:
         return target
 
     def replay(self, revision, probe, expected_error):
-        import sys
 
         from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
 
@@ -467,7 +466,6 @@ def _probe(value):
 
 
 def _window_check(window, tree, probe, run, heads):
-    import sys
 
     from . import canonical_or_bytes_sha as sha
 
@@ -527,7 +525,6 @@ def integration_window(
     root, base, heads, probes, *, run, seconds=120, trust_tests=False
 ):
     """Prove exact Python assertions against a temporary, ordered merge of pinned heads."""
-    import sys
     from tempfile import TemporaryDirectory
 
     from . import canonical_or_bytes_sha as sha

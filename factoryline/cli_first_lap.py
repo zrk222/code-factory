@@ -109,6 +109,11 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
+from datetime import datetime
+from fnmatch import fnmatchcase
+from tempfile import TemporaryDirectory
+import os
+import time
 
 
 def add_parser(sub: Any) -> None:
@@ -674,7 +679,6 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
 
 
 def _reprove_once(root, deadline, args, activation):
-    from tempfile import TemporaryDirectory
     from .adoption import _first_proof_copy
     from .repair_loop import (
         assertion_candidate,
@@ -1375,7 +1379,6 @@ def _brick_packet(
 
 def _watch_identity(root, deadline):
     """Include code, runtime, local Git config and index bytes in cache validity."""
-    import os
     from importlib.metadata import version, PackageNotFoundError
 
     digest = hashlib.sha256(sys.version.encode())
@@ -1613,7 +1616,6 @@ def _watch_requests(args, request):
 
 def _daily_economy(report, root):
     """Only count comparable outcomes. No hypothetical token conversion."""
-    import time
 
     report["token_economy"] = {
         "scope": "workspace_pairs",
@@ -2262,7 +2264,6 @@ def _run_check(args):
 
 
 def _evaluate_check(args, *, preparing=False):
-    import time
 
     if getattr(args, "require_complete", False):
         args.strict = True
@@ -2348,7 +2349,6 @@ def _emit_check(args, report):
 
 def _project_outcomes(root):
     """Use the same project-local receipts and matched pairs as Live."""
-    import time
     from .live_activity import _live_proof_outcomes
 
     projection = {}
@@ -2535,7 +2535,6 @@ def _offline_scan_child():
 
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
-    from tempfile import TemporaryDirectory
 
     from . import compat_sha
     from .adoption import run_repo_scan
@@ -2682,7 +2681,6 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
 
 
 def _scan_root_from_argv(argv: list[str]) -> Path | None:
-    import argparse
 
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     add_scan_parser(parser.add_subparsers(), telemetry=True)
@@ -2840,7 +2838,6 @@ def _review_and_scan(args, interactive, baseline):
 
 def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
-    from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
     detailed = getattr(args, "explain", False) or getattr(
@@ -2938,7 +2935,6 @@ def _precommit_configuration() -> str:
 
 
 def _run_scan(args: Any) -> int:
-    import time
 
     if getattr(args, "output_contract", False):
         try:
@@ -2965,7 +2961,6 @@ def _run_scan(args: Any) -> int:
         code = _update_scan_baseline(args, result, baseline, completed)
     if getattr(args, "sarif_out", None):
         code = _write_scan_sarif_out(args, result, code)
-    import os
 
     if os.environ.get("FACTORY_LIVE_OPERATION") or os.environ.get("FACTORY_LIVE_HOST"):
         from .live_activity import record_scan_result
@@ -3493,7 +3488,6 @@ def _daily_changes(root: Path) -> dict[str, Any]:
 
 
 def _daily_checked_at(latest: dict[str, Any]) -> float | None:
-    from datetime import datetime
 
     try:
         stamp = str(latest.get("observed_at", "")).replace("Z", "+00:00")
@@ -3825,8 +3819,6 @@ def run_entry(
     ask: Any = input,
 ) -> int | None:
     """The `factory` start screen. None means: show the regular home status instead."""
-    import argparse
-    import os
 
     from .adoption import _proof_selection
 

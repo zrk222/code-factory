@@ -38,6 +38,8 @@ import urllib.error
 import urllib.request
 
 from . import __version__
+from importlib.machinery import PathFinder
+import sys
 
 PACKAGE = "factoryline-code-factory"
 PYPI_JSON = f"https://pypi.org/pypi/{PACKAGE}/json"
@@ -103,15 +105,12 @@ def _valid_version(value: object) -> bool:
 
 def _has_pip() -> bool:
     """Look on sys.path only: a pip lookup through every finder turns off setuptools' distutils shim."""
-    import sys
-    from importlib.machinery import PathFinder
 
     return "pip" in sys.modules or PathFinder.find_spec("pip") is not None
 
 
 def _upgrade_command(latest: str) -> str:
     """Name the interpreter running factory; a bare pip may upgrade another environment."""
-    import sys
 
     if _has_pip():
         return f'"{sys.executable}" -m pip install --upgrade {PACKAGE}=={latest}'

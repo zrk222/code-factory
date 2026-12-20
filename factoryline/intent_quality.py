@@ -149,6 +149,10 @@ from .import_context import (
     import_context_metadata as import_context_metadata,
     native_import_profile as native_import_profile,
 )
+from hashlib import sha256 as _sha256
+from types import SimpleNamespace
+import inspect
+import sqlite3
 
 
 try:
@@ -2676,7 +2680,6 @@ def _sanitizer_path_overlaps(path, attribute, expected):
 
 
 def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
-    from types import SimpleNamespace
 
     from . import finite_capture, tree_index
 
@@ -3711,8 +3714,6 @@ def database_structure(
 
 def _database_structure(sources, dialect, migration_order, python_trees=None):
     """Project database facts, optionally reusing only invocation-owned trees."""
-    from hashlib import sha256 as _sha256
-    import inspect
 
     global _DB_CACHE_BYTES
 
@@ -4304,7 +4305,6 @@ def _db_parse_sql(sqlglot, text, dialect):
 
 
 def _db_parse_sqlite(sqlglot, text):
-    import sqlite3
 
     tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
     statements, start, semicolons = [], 0, 0

@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import stat
+import time
 
 
 def audit_scope(app=None) -> tuple[str, str]:
@@ -109,7 +111,6 @@ def _audit_projection(row):
 
 
 def _audit_read(path, suffix):
-    import stat
 
     for name in (".factory", "live" + suffix, "auto-audit", "status.json"):
         path = path / name
@@ -129,7 +130,6 @@ def _audit_read(path, suffix):
 
 def auto_audit_status(root: Path, suffix=None) -> dict:
     """Read bounded local telemetry. No project code, Git, registration or writes."""
-    import time
 
     try:
         if suffix is None:

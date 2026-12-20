@@ -12,6 +12,12 @@ from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_or_bytes_sha as _sha
 from . import PrefixedCodedError, file_sha256
+from functools import reduce
+from urllib.parse import urlsplit
+import math
+import re
+import sys
+import time
 
 
 MANIFEST_SCHEMA = "factory.full-stack-ux-harness.manifest.v1"
@@ -467,8 +473,6 @@ def run_visual_behavior_gate(
     root, contract_path, contract_sha256, *, execute=False, out=None
 ) -> dict[str, Any]:
     """Execute only the pinned, local visual contract in an owned child process."""
-    import sys
-    import time
     from .assembly_process import run_cli_detailed
 
     workspace = Path(root).resolve()
@@ -709,7 +713,6 @@ def _visual_text(value, maximum=512):
 
 
 def _visual_number(value, low, high, *, integer=True):
-    import math
 
     if (
         isinstance(value, bool)
@@ -721,7 +724,6 @@ def _visual_number(value, low, high, *, integer=True):
 
 
 def _visual_binding(root, binding, *, missing=False):
-    import re
 
     if not isinstance(binding, dict) or set(binding) not in (
         {"path", "sha256"},
@@ -744,7 +746,6 @@ def _visual_binding(root, binding, *, missing=False):
 
 
 def _visual_origin(url):
-    from urllib.parse import urlsplit
 
     parsed = urlsplit(url)
     if (
@@ -815,7 +816,6 @@ def _visual_contract_files(root, value):
 
 
 def _visual_browser_contract(browser):
-    import sys
 
     _visual_keys(browser, "executable version platform width height")
     for key in ("executable", "version", "platform"):
@@ -854,7 +854,6 @@ def _visual_case_contract(root, case):
 
 
 def _visual_action_contract(case):
-    from urllib.parse import urlsplit
 
     if case["action"] is not None:
         _visual_keys(case["action"], "selector")
@@ -866,7 +865,6 @@ def _visual_action_contract(case):
     _visual_keys(response["correlation"], "header value")
     for value in response["correlation"].values():
         _visual_text(value, 128)
-    import re
 
     if not re.fullmatch(r"[A-Za-z0-9-]{1,128}", response["correlation"]["header"]):
         _visual_bad("correlation header must be a simple HTTP field name")
@@ -896,7 +894,6 @@ def _visual_action_contract(case):
 
 
 def _visual_token_contract(token):
-    import re
 
     _visual_keys(token, "selector property value")
     for value in token.values():
@@ -930,7 +927,6 @@ def _visual_source_identity():
 
 def _visual_tool_identity():
     import importlib.metadata
-    import sys
     import PIL
 
     return {
@@ -1062,7 +1058,6 @@ def _visual_child(root, contract_path, pin, directory):
 
 
 def _visual_capture(browser, root, output, contract, case, index):
-    import time
 
     settings = contract["browser"]
     setup = time.monotonic()
@@ -1166,8 +1161,6 @@ def _visual_capture_failure(observed, stage, error):
 
 
 def _visual_route(route, target, deadline):
-    import time
-    from urllib.parse import urlsplit
     from playwright.sync_api import Error as BrowserError
 
     parsed = urlsplit(route.request.url)
@@ -1192,7 +1185,6 @@ def _visual_route(route, target, deadline):
 
 
 def _visual_budget(page, deadline):
-    import time
     from playwright.sync_api import TimeoutError as BrowserTimeout
 
     remaining = int((deadline - time.monotonic()) * 1000)
@@ -1246,7 +1238,6 @@ def _visual_action(page, case, target, deadline, responses):
 
 
 def _visual_click(page, case, target, deadline, responses):
-    from urllib.parse import urlsplit
 
     if case["action"] is None:
         return
@@ -1340,7 +1331,6 @@ def _visual_style(page, token):
 
 
 def _visual_pixel(root, baseline, screenshot, threshold):
-    from functools import reduce
 
     from PIL import Image, ImageChops
 
@@ -1584,7 +1574,6 @@ def _visual_partial_artifacts(root, directory):
 
 
 def _visual_accessible(snapshot, expected):
-    import re
 
     match = re.match(r'^- ([a-z][a-z0-9-]*)\s+("(?:[^"\\]|\\.)*")', snapshot)
     return bool(

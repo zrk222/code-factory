@@ -20,6 +20,10 @@ from .runtime_audit_common import (
     require_str,
 )
 from .runtime_audit_policy import validate_lane_policy
+import os
+import re
+import sys
+import time
 
 AUTHORITATIVE = {"human_confirmed", "trusted_source", "observed_production"}
 ORIGINS = AUTHORITATIVE | {"agent_proposed"}
@@ -867,11 +871,7 @@ def generate_scan_corpus(root: Path, count: int) -> None:
 
 
 def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
-    import os
-    import re
     import subprocess
-    import sys
-    import time
 
     start = time.perf_counter()
     run = subprocess.run(
@@ -899,7 +899,6 @@ def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
 
 def _scan_measurement() -> int:
     """Generate synthetic input or measure isolated cold scans."""
-    import sys
 
     if sys.argv[1:2] == ["--generate"]:
         generate_scan_corpus(Path(sys.argv[2]), int(sys.argv[3]))

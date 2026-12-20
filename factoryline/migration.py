@@ -14,6 +14,7 @@ import subprocess
 from .failure_guidance import explain_failure
 from . import utc_iso as _now
 from . import sha256_hex as _sha_bytes
+from hashlib import sha256
 
 
 READ_ONLY_GIT_COMMANDS = frozenset({"ls-files", "log", "shortlog", "rev-parse"})
@@ -811,7 +812,6 @@ def _db_validate_autoincrement(column, constraints, exp, dialect, loc, gaps):
 
 
 def _db_column_check_fact(constraint, exp, dialect, table, loc, gaps):
-    from hashlib import sha256
 
     expression = constraint.this
     allowed = (

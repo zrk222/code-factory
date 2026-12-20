@@ -17,6 +17,7 @@ import tempfile
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
 from . import CodedError
+from functools import cache
 
 
 LINEAGE_SCHEMA = "factory.graph-lineage.v1"
@@ -74,7 +75,6 @@ def unmatched_impact_paths(
 
 def forge_workflow_nodes(root: Path):
     """Project standard Forge receipts linked to the exact native evidence lines."""
-    from functools import cache
     from .contract import Receipt
 
     hashes = cache(lambda path: _forge_line_hashes(root, path))

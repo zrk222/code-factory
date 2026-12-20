@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from hashlib import sha256
 
 
 _HARNESS_GUIDANCE = (
@@ -31,7 +32,6 @@ def _policy_file(root, name):
 
 def agent_policy(root: Path) -> dict[str, str]:
     """Bind the reviewed agent contract and current HSF seals without executing gates."""
-    from hashlib import sha256
     from .agent_contract import (
         SessionRecorderError,
         validate_agent_contract,

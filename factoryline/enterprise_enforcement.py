@@ -50,6 +50,8 @@ from .enterprise_ops import RERUN_BINDING_FIELDS
 from . import utc_now as _now
 from . import PrefixedCodedError
 from . import PrefixedCodedRuntimeError
+from uuid import uuid4
+import tempfile
 
 WORKLOAD_IDENTITY_SCHEMA = "factory.workload-identity.v1"
 WORKLOAD_IDENTITY_PAYLOAD_TYPE = "application/vnd.factory.workload-identity.v1+json"
@@ -1441,7 +1443,6 @@ def _import_service_activation_payload(
     home: str | Path | None = None,
     save_binding: bool = True,
 ) -> tuple[Any, bool]:
-    import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
         envelope_path = Path(tmp) / "entitlement.json"
@@ -2041,7 +2042,6 @@ def admit_scan(
     ``UPGRADE_REQUIRED`` / ``ENTITLEMENT_INVALID``; the refusal message is
     worded for scans. Callers refuse the start before any analysis runs.
     """
-    from uuid import uuid4
 
     if staged:
         return None
