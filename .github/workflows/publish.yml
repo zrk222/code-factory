@@ -573,17 +573,18 @@ jobs:
     with:
       candidate_sha: ${{ needs.guard.outputs.candidate_commit }}
 
-  publish:
-    name: publish verified release
+  prepare_release:
+    name: Seal the validated release files
     needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]
     if: ${{ !cancelled() && needs.guard.result == 'success' && needs.validate_recall.result == 'success' && ((inputs.core_only && needs.validate_python.result == 'success' && needs.validate_vscode.result == 'skipped' && needs.validate_intellij.result == 'skipped') || (!inputs.core_only && (needs.guard.outputs.verified_reuse_run_id != '' || (needs.validate_python.result == 'success' && needs.validate_vscode.result == 'success' && needs.validate_intellij.result == 'success')))) }}
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
       actions: read
+    outputs:
+      package_id: ${{ steps.packages.outputs.artifact-id }}
+      bundle_id: ${{ steps.bundle.outputs.artifact-id }}
+      manifest_sha256: ${{ steps.seal.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -854,6 +855,93 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Seal Python release files separately from installers
+        id: seal
+        working-directory: release-bundle/python
+        run: |
+          set -euo pipefail
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 2 ]] || exit 1
+          sha256sum -- "${wheels[0]}" "${sources[0]}" > ../SHA256SUMS.txt
+          echo "sha256=$(sha256sum ../SHA256SUMS.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: packages
+        with:
+          name: pypi-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            release-bundle/python/
+            release-bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: bundle
+        with:
+          name: release-sealed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-bundle/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  verify_clean_room:
+    needs: [prepare_release]
+    if: ${{ !cancelled() && needs.prepare_release.result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      artifact_id: ${{ needs.prepare_release.outputs.package_id }}
+      manifest_sha256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+
+  sign_release:
+    environment: pypi
+    needs: [guard, validate_python, prepare_release, verify_clean_room]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.verify_clean_room.result == 'success' }}
+    permissions:
+      contents: write
+      actions: read
+      attestations: write
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.guard.outputs.candidate_commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare_release.outputs.bundle_id }}
+          merge-multiple: true
+          path: release-bundle
+      - name: Bind signing to the verified distributions
+        working-directory: release-bundle/python
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          mv ../SHA256SUMS.txt .
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]] || exit 1
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]] || exit 1
+          done
+          sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          mv SHA256SUMS.txt ..
       - name: Sign and verify release artifacts with Sigstore
         env:
           APP_ARCHIVE: ${{ needs.guard.outputs.app_archive }}
@@ -867,7 +955,7 @@ jobs:
             app_assets=("release-bundle/app/$APP_ARCHIVE")
             [[ "$APP_SHA256" =~ ^[0-9a-f]{64}$ ]]
             printf '%s  %s\n' "$APP_SHA256" "${app_assets[0]}" | sha256sum --check --status
-            python - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
+            python -I - "${app_assets[0]}" release-bundle/python/*.whl <<'PY'
           from pathlib import Path
           import sys
           from zipfile import ZipFile
@@ -879,7 +967,7 @@ jobs:
           fi
           git show "$GITHUB_SHA:scripts/sign_release.sh" > "$RUNNER_TEMP/sign_release.sh"
           bash "$RUNNER_TEMP/sign_release.sh" --sign release-bundle/attestations \
-            release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/release-preflight.json "${app_assets[@]}"
+            release-bundle/python/*.whl release-bundle/python/*.tar.gz release-bundle/SHA256SUMS.txt release-bundle/release-preflight.json "${app_assets[@]}"
 
       - name: Attest Python release distributions with GitHub build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -887,6 +975,7 @@ jobs:
           subject-path: |
             release-bundle/python/*.whl
             release-bundle/python/*.tar.gz
+            release-bundle/SHA256SUMS.txt
 
       - name: Attest the complete application bundle
         if: ${{ needs.guard.outputs.app_archive != '' }}
@@ -916,22 +1005,57 @@ jobs:
           if [[ -n "$APP_ARCHIVE" ]]; then
             app_assets=("release-bundle/app/$APP_ARCHIVE")
           fi
-          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" "${app_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$RELEASE_TAG" release-bundle/python/* "${editor_assets[@]}" release-bundle/SHA256SUMS.txt "${app_assets[@]}" release-bundle/release-preflight.json release-bundle/attestations/*.sigstore.json docs/assets/factoryline-logo-480.png docs/assets/marketplace/factoryline-0.44-live-dashboard.png docs/assets/marketplace/factoryline-jetbrains-0.44-all-controls.jpg docs/assets/marketplace/factoryline-jetbrains-0.44-in-action.jpg docs/assets/marketplace/factoryline-60-day-personal-case-study.png docs/assets/marketplace/code-factory-60-day-personal-case-study.png docs/assets/marketplace/factory-studio-mvp-1280x800.png docs/assets/marketplace/graph-ops-studio-1280x800.png docs/assets/marketplace/graph-ops-proofsearch.png docs/assets/marketplace/graph-ops-proofsearch-controls.png docs/assets/marketplace/graph-ops-evidence-frontier.png docs/assets/*.svg docs/assets/verify-policy.gif --clobber
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
 
+  publish_pypi:
+    name: Publish distributions using PyPI Trusted Publishing
+    needs: [guard, prepare_release, sign_release]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.prepare_release.result == 'success' && needs.sign_release.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.prepare_release.outputs.package_id }}
+          merge-multiple: true
+          path: release-bundle
+      - name: Recheck the isolated Python payload
+        working-directory: release-bundle/python
+        env:
+          MANIFEST_SHA256: ${{ needs.prepare_release.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          mv ../SHA256SUMS.txt .
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  SHA256SUMS.txt\n' "$MANIFEST_SHA256" | sha256sum --check --status
+          unset GLOBIGNORE
+          shopt -s nullglob dotglob
+          wheels=(*.whl)
+          sources=(*.tar.gz)
+          files=(*)
+          [[ ${#wheels[@]} == 1 && ${#sources[@]} == 1 && ${#files[@]} == 3 ]] || exit 1
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" && "$file" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]+$ ]] || exit 1
+          done
+          sha256sum -- "${wheels[0]}" "${sources[0]}" | cmp - SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          mv SHA256SUMS.txt ..
       - name: Recheck the exact draft tag before PyPI publication
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.guard.outputs.release_tag }}
           EXPECTED_COMMIT: ${{ needs.guard.outputs.candidate_commit }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"
-          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
+          git init --bare --quiet "$RUNNER_TEMP/verify-tag"
+          git -C "$RUNNER_TEMP/verify-tag" fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
+          [[ "$(git -C "$RUNNER_TEMP/verify-tag" rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
             echo "Release tag moved after candidate validation." >&2
-            exit 1
-          }
-          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" == "true" ]] || {
-            echo "The verified GitHub release must remain a draft before PyPI publication." >&2
             exit 1
           }
 
@@ -941,6 +1065,14 @@ jobs:
           packages-dir: release-bundle/python/
           attestations: true
 
+  publish:
+    name: Publish the verified GitHub draft
+    needs: [guard, publish_pypi]
+    if: ${{ !cancelled() && needs.guard.result == 'success' && needs.publish_pypi.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
       - name: Publish the GitHub release after protected publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -948,11 +1080,13 @@ jobs:
           EXPECTED_COMMIT: ${{ needs.guard.outputs.candidate_commit }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"
-          [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
+          git init --bare --quiet "$RUNNER_TEMP/verify-tag"
+          git -C "$RUNNER_TEMP/verify-tag" fetch --quiet --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
+          [[ "$(git -C "$RUNNER_TEMP/verify-tag" rev-parse 'FETCH_HEAD^{commit}')" == "$EXPECTED_COMMIT" ]] || {
             echo "Release tag moved after candidate validation." >&2
             exit 1
           }
+          [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
 
   publish_mcp_registry:

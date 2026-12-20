@@ -2900,8 +2900,8 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
     }
     option = inputs["cadence_exception_tag"]
     assert option["type"] == "string" and option["default"] == ""
-    publish = workflow["jobs"]["publish"]
-    assert publish["environment"] == "pypi"
+    prepare = workflow["jobs"]["prepare_release"]
+    assert workflow["jobs"]["publish_pypi"]["environment"] == "pypi"
     guard = next(
         step
         for step in workflow["jobs"]["guard"]["steps"]
@@ -2913,7 +2913,7 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
     assert 'len(recent) >= policy["max_releases_30d"]' in guard["run"]
     preflight = next(
         step
-        for step in publish["steps"]
+        for step in prepare["steps"]
         if step.get("name", "").startswith("Require sealed")
     )
     assert "timedelta(hours=1)" in preflight["run"]
@@ -3327,6 +3327,7 @@ def test_forgeline_reassessment_requires_pinned_runtime_provenance(
 
 WORKFLOWS = (
     "publish.yml",
+    "release.yml",
     "openvsx.yml",
     "vscode-marketplace.yml",
     "jetbrains-marketplace.yml",
@@ -3497,6 +3498,36 @@ def test_release_integrity_rejects_unsafe_or_unbound_publish_topology(
     assert result["failed_check_ids"] == ["RELEASE_FAN_IN_EXACT"]
 
 
+@pytest.mark.parametrize(
+    ("name", "old", "new"),
+    [
+        ("publish.yml", "needs.verify_clean_room.result == 'success'", "always()"),
+        ("publish.yml", "needs.sign_release.result == 'success'", "always()"),
+        ("publish.yml", "needs.publish_pypi.result == 'success'", "always()"),
+        (
+            "publish.yml",
+            "artifact_id: ${{ needs.prepare_release.outputs.package_id }}",
+            "artifact_id: wrong",
+        ),
+        ("release.yml", "sha256sum --check --strict SHA256SUMS.txt", "true"),
+        (
+            "release.yml",
+            "/smoke/bin/factory check --help",
+            "/smoke/bin/python --version",
+        ),
+    ],
+)
+def test_release_integrity_rejects_bypassed_clean_room(
+    tmp_path: Path, name: str, old: str, new: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    path = root / ".github" / "workflows" / name
+    content = path.read_text(encoding="utf-8")
+    assert old in content
+    path.write_text(content.replace(old, new, 1), encoding="utf-8")
+    assert release_integrity(root)["failed_check_ids"] == ["RELEASE_FAN_IN_EXACT"]
+
+
 def test_release_integrity_rejects_late_openvsx_authorization(tmp_path: Path) -> None:
     root = _workflow_copy(tmp_path)
     workflow = root / ".github" / "workflows" / "openvsx.yml"
@@ -3572,7 +3603,9 @@ def test_release_integrity_rejects_publication_without_candidate_preflight(
     publish = root / ".github" / "workflows" / "publish.yml"
     content = publish.read_text(encoding="utf-8")
     start = content.index("      - name: Require sealed release candidate preflight")
-    end = content.index("      - name: Attach distributions to GitHub release", start)
+    end = content.index(
+        "      - name: Retain the cadence exception and bound preflight", start
+    )
     publish.write_text(content[:start] + content[end:], encoding="utf-8")
 
     result = release_integrity(root)

@@ -4922,3 +4922,524 @@ def test_launch_regression_rejects_changed_pin(monkeypatch):
     monkeypatch.setattr(run_metrics, "LAUNCH_CORPUS_SHA256", "0" * 64)
     with pytest.raises(BenchmarkError, match="digest changed"):
         run_metrics.run_launch_benchmark()
+
+
+def test_local_detector_requires_complete_receipts_and_preserves_scope():
+    from evals.score_benchmark import summarize
+
+    originals = [
+        {"case_id": str(i), "kind": "original", "deleted_lines": {"src.py": [3]}}
+        for i in range(7)
+    ]
+    repairs = [
+        {
+            "case_id": str(i),
+            "kind": "gold_repair",
+            "repair_of": str(i - 7),
+            "deleted_lines": {},
+        }
+        for i in range(7, 10)
+    ]
+    cases = originals + repairs
+    rows = [
+        {"case_id": c["case_id"], "status": "COMPLETE", "findings": []} for c in cases
+    ]
+    rows[0]["findings"] = [{"file": "src.py", "line": 3}]
+    rows[1]["findings"] = [{"file": "src.py", "line": 4}]
+    rows[-1]["findings"] = [{"file": "src.py", "line": 3}]
+    metrics = summarize(cases, rows)["metrics"]
+    assert metrics["line_hit_rate"] == 1 / 7
+    assert metrics["control_any_diagnostic_rate"] == 1 / 3
+    assert metrics["matched_originals_with_diagnostics"] == 2
+    assert metrics["confirmed_rate"] is metrics["false_positive_rate"] is None
+    assert summarize(cases, rows[:-1])["metrics"]["missing"] == 1
+    for status in ("INCOMPLETE", "ERROR"):
+        failed = [dict(rows[0], status=status), *rows[1:]]
+        assert summarize(cases, failed)["metrics"]["line_hit_rate"] is None
+    with pytest.raises(ValueError):
+        summarize(cases, [*rows, rows[0]])
+
+
+def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path):
+    import subprocess
+    import sys
+    from scripts import dogfood_batch_scan as batch
+
+    root = tmp_path / "toy"
+    root.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=Local",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=" + str(tmp_path / "nohooks"),
+                *args,
+            ],
+            cwd=root,
+            text=True,
+        ).strip()
+
+    git("init", "--quiet", "--template=")
+    commits = []
+    for n, strong in ((50, False), (50, True)):
+        (root / "pricing.py").write_text(
+            f"def qualifies(total):\n    return total >= {n}\n"
+        )
+        body = "    assert isinstance(qualifies(90), bool)"
+        if strong:
+            body += f"\n    assert qualifies({n})"
+        (root / "test_pricing.py").write_text(
+            "from pricing import qualifies\n\ndef test_qualifies():\n" + body + "\n"
+        )
+        git("add", "pricing.py", "test_pricing.py")
+        git("commit", "-qm", "Adjust minimum")
+        commits.append(git("rev-parse", "HEAD"))
+    (root / "pricing.py").write_text("# Uncommitted file must be left alone\n")
+
+    def snapshot():
+        return (
+            git("rev-parse", "HEAD"),
+            git("branch", "--show-current"),
+            git("status", "--porcelain", "--untracked-files=all"),
+            git("worktree", "list", "--porcelain"),
+            {
+                p.relative_to(root).as_posix(): p.read_bytes()
+                for p in root.rglob("*")
+                if p.is_file() and ".git" not in p.relative_to(root).parts
+            },
+        )
+
+    before = snapshot()
+    args = [
+        "--workspace",
+        str(tmp_path),
+        "--repo",
+        "toy",
+        "--budget",
+        "30",
+        "--commits",
+        "2",
+        "--out-dir",
+    ]
+    assert batch.main([*args, str(tmp_path / "plan")]) == 0
+    out = tmp_path / "evidence"
+    code = batch.main(
+        [
+            *args,
+            str(out),
+            "--trust-tests",
+            "--python",
+            sys.executable,
+            "--test",
+            "test_pricing.py::test_qualifies",
+        ]
+    )
+    result = json.loads((out / "dogfood_candidates.json").read_bytes())
+    assert code == 0, result["rows"]
+    assert result["counts"] == {"CAUGHT": 1, "MISSED": 1}
+    assert [row["commit"] for row in result["rows"]] == commits[::-1]
+    assert [row["parent"] for row in result["rows"]] == [commits[0], None]
+    current, prior = result["rows"]
+    assert prior["survivors"] == 1 and prior["rank"] == 90 and prior["line"] == 2
+    assert current["survivors"] == 0 and current["scope"] == "test-only"
+    assert current["source_sha256"] == prior["source_sha256"]
+    assert current["mutation_sha256"] == prior["mutation_sha256"]
+    assert not result["candidates"] and len(result["repairs"]) == 1
+    assert result["repairs"][0]["missed"] == prior["proof_sha256"]
+    assert result["repairs"][0]["caught"] == current["proof_sha256"]
+    assert batch._report([prior], 15)[0]["candidates"] == [prior]
+    assert not batch._repairs([prior, dict(current, mutation_sha256="changed")])
+    assert not result["full_suite_verified"]
+    assert snapshot() == before
+    assert not (root / ".factory").exists() and not (root / "mutant.json").exists()
+    assert (
+        root / "pricing.py"
+    ).read_text() == "# Uncommitted file must be left alone\n"
+    assert git("rev-parse", "HEAD") == commits[-1]
+
+
+def test_batch_history_missing_is_incomplete_and_execution_opt_in(tmp_path):
+    from scripts import dogfood_batch_scan as batch
+
+    args = [
+        "--workspace",
+        str(tmp_path),
+        "--repo",
+        "missing",
+        "--out-dir",
+        str(tmp_path / "plan"),
+    ]
+    for opt in (
+        ["--trust-tests"],
+        ["--test", "test_file.py::test_something"],
+        ["--budget", "0"],
+    ):
+        with pytest.raises(SystemExit):
+            batch.main(args + opt)
+    assert batch.main(args) == 2
+    saved = json.loads((tmp_path / "plan" / "dogfood_candidates.json").read_bytes())
+    assert saved["counts"] == {"UNAVAILABLE": 1} and not saved["candidates"]
+    out = tmp_path / "offline"
+    assert (
+        batch.main(["--workspace", str(tmp_path / "absent"), "--out-dir", str(out)])
+        == 2
+    )
+    status = json.loads((out / "dogfood_candidates.json").read_bytes())
+    assert status["measured"] == 0 and status["counts"] == {"UNAVAILABLE": 5}
+    assert status["unavailable"] == list(batch.PROJECTS)
+    md = (out / "dogfood_candidates.md").read_text(encoding="utf-8")
+    for repo in batch.PROJECTS:
+        assert f"UNAVAILABLE — {repo}" in md
+    with pytest.raises(ValueError):
+        batch._path("../outside.py")
+
+
+def test_batch_history_requires_actual_typescript_edit_overlap(tmp_path):
+    from scripts import dogfood_batch_scan as batch
+
+    (tmp_path / "pricing.ts").write_text("// fee\nconst free = total >= 75;\n")
+    item = dict(
+        path="pricing.ts", replace_regex="total >= 75", replacement="total > 75"
+    )
+    manifest = tmp_path / "mutant.json"
+    manifest.write_text(
+        json.dumps(dict(schema="forgeline.typescript_mutants.v1", mutants=[item]))
+    )
+    assert batch._literal_location(tmp_path, manifest.name, "pricing.ts") == (2, True)
+    trial = dict(file="pricing.ts", line=2)
+    assert batch._scope(None, None, manifest.name, {"pricing.ts": {1}}, trial) is None
+    assert (
+        batch._scope(None, None, manifest.name, {"pricing.ts": {2}}, trial) == "source"
+    )
+    (tmp_path / "pricing.ts").write_text("total >= 75\ntotal >= 75\n")
+    assert batch._literal_location(tmp_path, manifest.name, "pricing.ts") == (
+        None,
+        False,
+    )
+    assert (
+        batch._scope(
+            None, None, manifest.name, {"pricing.ts": {2}}, dict(trial, line=None)
+        )
+        is None
+    )
+
+
+def test_swe_original_lines():
+    from evals.build_dataset import _swe_lines
+
+    patch = "--- a/a.py\n+++ b/a.py\n@@ -2,4 +2,3 @@\n x\n-a\n+b\n y\n-z\n"
+    assert _swe_lines(patch) == {"a.py": [3, 5]}
+    assert _swe_lines(patch + "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+x\n") == {
+        "a.py": [3, 5]
+    }
+    with pytest.raises(ValueError):
+        _swe_lines(patch[:-3])
+
+
+def test_swe_review_separates_diagnosis_and_location():
+    from evals.score_benchmark import functional, predictions, _validate_lint
+
+    cases = [
+        dict(case_id="one", kind="original", deleted_lines={"f.py": [9]}),
+        dict(case_id="two", kind="gold_repair", deleted_lines={}),
+    ]
+    keys = {k: dict(case_id=k, lines={"f.py": 12}) for k in ("one", "two")}
+    hit = dict(
+        packet="one",
+        verdict="PRESENT",
+        locations=[dict(file="f.py", line=9)],
+        reason="wrong return",
+    )
+    clean = dict(packet="two", verdict="ABSENT", locations=[], reason="fixed")
+    near = dict(hit, locations=[dict(file="f.py", line=10)])
+    first = [hit, clean]
+    second = [near, dict(clean, verdict="UNCLEAR")]
+    m = functional(cases, keys, first, second)["metrics"]
+    assert m["exact_line_hits"] == 0 and m["issue_agreement_recall"] == 1
+    assert m["unclear"]["gold_repair"] == 1 and m["false_positive_rate"] is None
+    assert (
+        functional(cases, keys, first, [clean, hit])["metrics"]["exact_line_hits"] == 1
+    )
+    for bad in ([hit], first + [hit], [clean, dict(hit, verdict="ABSENT")]):
+        with pytest.raises(ValueError):
+            predictions(bad, keys)
+    for location in (
+        dict(file=["f.py"], line=4),
+        dict(file="../f.py", line=9),
+        dict(file="f.py", line=13),
+        dict(file="f.py", line=True),
+    ):
+        with pytest.raises(ValueError):
+            predictions([clean, dict(hit, locations=[location])], keys)
+    advisory = dict(
+        status="COMPLETE",
+        exit_code=1,
+        findings=[dict(file="f.py", rule_id="B905", line=9)],
+    )
+    _validate_lint(advisory, keys["one"]["lines"])
+    for invalid in (True, 0, 2):
+        with pytest.raises(ValueError):
+            _validate_lint(dict(advisory, exit_code=invalid), keys["one"]["lines"])
+
+
+def test_swe_review_packets_hide_scoring_key(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import sys
+    from evals import run_detector_outcomes as runner
+    from evals.score_benchmark import read_rows
+
+    args = SimpleNamespace(
+        packets=tmp_path / "packet",
+        out=tmp_path / "key.jsonl",
+        dataset=tmp_path / "input",
+        budget=1,
+    )
+    args.dataset.write_bytes(b"test")
+    monkeypatch.setattr(runner.lab, "SWE_SOURCE", runner.sha(b"test"))
+    rows = [
+        dict(instance_id="original-id", problem_statement="Returns the wrong total")
+    ]
+    parquet = SimpleNamespace(
+        read_table=lambda *a, **kw: SimpleNamespace(to_pylist=lambda: rows)
+    )
+    monkeypatch.setitem(sys.modules, "pyarrow", SimpleNamespace(parquet=parquet))
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", parquet)
+    case = dict(
+        case_id="original-id",
+        kind="original",
+        deleted_lines={"f.py": [1]},
+        patch_sha256=runner.sha(b"patch"),
+    )
+    sources = ({("original-id", "f.py"): b"total = 1\n"}, {"original-id": b"patch"})
+    runner.review_packets(args, [case], sources, {"original-id": case})
+    keys, _ = read_rows(args.out)
+    packet = args.packets / keys[0]["packet"]
+    assert sorted(p.name for p in packet.iterdir()) == ["f.py.txt", "issue.txt"]
+    assert (packet / "issue.txt").read_text() == "Returns the wrong total"
+    assert (packet / "f.py.txt").read_bytes() == b"total = 1\n"
+    # A malformed repair hash must fail before Ruff even starts.
+    result = runner.run_one(
+        dict(case, patch_sha256="bad"), sources, {"original-id": case}, args
+    )
+    assert result["status"] == "ERROR" and result["exit_code"] is None
+
+
+def test_swe_local_files_replay_with_separate_lanes():
+    from types import SimpleNamespace
+    from evals.score_benchmark import (
+        check_lint,
+        check_sources,
+        read_rows,
+        score_reviews,
+        manifest,
+    )
+    from evals.build_dataset import SWE_PATH
+
+    folder = SWE_PATH.parents[1] / "results/v1.0.0"
+    args = SimpleNamespace(
+        outcomes=folder / "functional-join.jsonl",
+        join_sha256="aac29f74ed3f17f8afc8562dd6a1a675222726156a729ac6dd1ea9b5013872ce",
+        reviews=[folder / "functional-A.jsonl", folder / "functional-B.jsonl"],
+    )
+    cases = manifest(SWE_PATH)
+    result = score_reviews(args, cases)
+    assert result["decision"] == "LOCAL_ONLY"
+    assert result["metrics"]["confirmed_recall"] is None
+    assert result["metrics"]["exact_line_hits"] == 83
+    assert result["metrics"]["controls_both_present"] == 2
+    args.reviews[1] = args.reviews[0]
+    with pytest.raises(ValueError, match="Identical"):
+        score_reviews(args, cases)
+    rows, _ = read_rows(folder / "outcomes_140.jsonl")
+    detector = "cb9cbca043788c8c5714ebdbbda03ea2ea81bf9466ca74d7728f6125532e5a1c"
+    check_lint(cases, rows, detector)
+    with pytest.raises(ValueError, match="mismatch"):
+        check_lint(cases, rows, "0" * 64)
+    rows[0]["source_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="versions"):
+        check_sources(rows)
+
+
+def test_swe_symmetric_source_gap_audit():
+    from evals.build_dataset import _scope_gaps
+
+    patch = "+++ b/main.py\n+++ b/caller.py\n+++ b/notes.md\n"
+    source = dict(
+        case_id="source",
+        deleted_lines={"main.py": [1]},
+        patch_sha256=hashlib.sha256(patch.encode()).hexdigest(),
+    )
+    repair = dict(source, case_id="repair", repair_of="source", deleted_lines={})
+    assert _scope_gaps([source, repair], {"source": patch}) == {
+        "source": ["caller.py"],
+        "repair": ["caller.py"],
+    }
+    with pytest.raises(ValueError, match="patch"):
+        _scope_gaps([source, repair], {"source": patch + "wrong data"})
+
+
+def test_swe_expanded_context_and_required_witness(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from evals import paired_review as panel
+    from evals.paired_review import prepare_panel, replay_review
+    from evals.run_detector_outcomes import sha
+
+    patch = b"+++ b/src.py\n+++ b/caller.py\n"
+    source = dict(
+        case_id="old",
+        kind="original",
+        deleted_lines={"src.py": [1]},
+        patch_sha256=sha(patch),
+    )
+    repair = dict(
+        source, kind="gold_repair", case_id="new", repair_of="old", deleted_lines={}
+    )
+    monkeypatch.setattr(
+        panel.runner, "inputs", lambda *a: ({("old", "src.py"): b"x"}, {"old": patch})
+    )
+    monkeypatch.setattr(
+        panel.runner, "fetch", lambda cache, case, path: ("old", path, b"y")
+    )
+    args = SimpleNamespace(cache_dir=tmp_path)
+    with pytest.raises(ValueError, match="scope"):
+        prepare_panel(args, [source])
+    expanded = panel._expanded([source], {"old": patch})
+    assert expanded["old"]["deleted_lines"] == {"src.py": [1], "caller.py": []}
+    assert source["deleted_lines"] == {"src.py": [1]}
+    keys = [
+        dict(
+            packet=k, case_id=k, lines={"src.py": 2}, manifest_sha256=panel.lab.SWE_PIN
+        )
+        for k in ("old", "new")
+    ]
+    yes = dict(
+        packet="old",
+        verdict="PRESENT",
+        reason="strict boundary",
+        locations=[dict(file="src.py", line=1)],
+        input="0",
+        expected="true",
+        actual="false",
+    )
+    no = dict(packet="new", verdict="ABSENT", reason="inclusive", locations=[])
+
+    def table(name, rows):
+        dest = tmp_path / name
+        dest.write_bytes(b"".join(panel.lab.canonical_bytes(r) + b"\n" for r in rows))
+        return dest
+
+    for row in keys:
+        row.update(source_sha256="a" * 64, issue_sha256="b" * 64)
+    monkeypatch.setattr(panel, "FULL_PACKET_PIN", panel.lab._packet_pin(keys))
+    key = table("key", keys)
+    pin = sha(key.read_bytes())
+    reviews = [table("a", [yes, no]), table("b", [dict(yes, reason="wrong limit"), no])]
+    result = replay_review([source, repair], key, pin, reviews)
+    for field, value in (
+        ("source_sha256", "c" * 64),
+        ("issue_sha256", "c" * 64),
+        ("lines", {"src.py": 8}),
+    ):
+        other = table("altered", [dict(keys[0], **{field: value}), keys[1]])
+        with pytest.raises(ValueError, match="mapping"):
+            replay_review([source, repair], other, sha(other.read_bytes()), reviews)
+    assert result["execution_verified"] is result["blocking_authority"] is False
+    assert result["metrics"]["exact_line_hits"] == 1
+    for changes in ({"actual": ""}, {"input": None}, {"actual": yes["expected"]}):
+        table("a", [dict(yes, **changes), no])
+        with pytest.raises(ValueError, match="witness|Identical"):
+            replay_review([source, repair], key, pin, reviews)
+
+
+def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
+    from evals import paired_review as panel
+    from evals import score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    rows = panel.runner.manifest(panel.lab.SWE_PATH)
+    expected = json.loads((root / "witness_receipt.json").read_bytes())
+    reviews = [root / "witness-A.jsonl", root / "witness-B.jsonl"]
+    ticket = root / "witness-join.jsonl"
+    assert (
+        panel.replay_review(rows, ticket, expected["join_sha256"], reviews) == expected
+    )
+    assert expected["isolation"] == "POSSIBLE_CROSS_PACKET_READ"
+    assert expected["sensitivity"]["excluded_packets"] == 35
+    shuffled = tmp_path / "reordered"
+    shuffled.write_bytes(b"\n".join(reversed(ticket.read_bytes().splitlines())) + b"\n")
+    digest = panel.runner.sha(shuffled.read_bytes())
+    assert (
+        panel.replay_review(rows, shuffled, digest, reviews)["sensitivity"]
+        == expected["sensitivity"]
+    )
+    wrong = root / "functional-join.jsonl"
+    with pytest.raises(ValueError, match="mapping"):
+        panel.replay_review(rows, wrong, panel.runner.sha(wrong.read_bytes()), reviews)
+    altered = tmp_path / "stripped"
+    stripped = score.read_rows(reviews[1])[0]
+    for item in stripped:
+        item.pop("possible_cross_packet_read", None)
+    altered.write_bytes(
+        b"".join(panel.lab.canonical_bytes(row) + b"\n" for row in stripped)
+    )
+    with pytest.raises(ValueError, match="disclosure"):
+        panel.replay_review(
+            rows, ticket, expected["join_sha256"], [reviews[0], altered]
+        )
+
+
+def test_swe_frozen(tmp_path):
+    from evals.build_dataset import SWE_PATH, swe_receipt
+
+    path = tmp_path / "results.jsonl"
+    rows = [json.loads(line) for line in SWE_PATH.read_text().splitlines()]
+    pending = swe_receipt(None)
+    assert pending["decision"] == "NOT_SCORED" and pending["missing"] == 140
+    assert len({r["base_commit"] for r in rows[:100]}) == 100
+    assert all(r["repair_of"] == p["case_id"] for p, r in zip(rows, rows[100:]))
+    outcomes = [
+        dict(
+            case_id=r["case_id"],
+            manifest_sha256=pending["manifest_sha256"],
+            detector_sha256="a" * 64,
+            independent=True,
+            confirmed=i < 81 or i == 100,
+            evidence_sha256=hashlib.sha256(str(i).encode()).hexdigest(),
+        )
+        for i, r in enumerate(rows)
+    ]
+
+    def score(items):
+        path.write_text("".join(json.dumps(item) + "\n" for item in items))
+        return swe_receipt(path, hashlib.sha256(path.read_bytes()).hexdigest())[
+            "decision"
+        ]
+
+    assert score(outcomes) == "UNVERIFIED"
+    with pytest.raises(ValueError, match="pin"):
+        swe_receipt(path)
+    assert (
+        score([*outcomes[:80], dict(outcomes[80], confirmed=False), *outcomes[81:]])
+        == "FAIL"
+    )
+    for bad in (outcomes[:-1], outcomes + outcomes[:1]):
+        with pytest.raises(ValueError):
+            score(bad)
+    for field, value in dict(
+        confirmed=1,
+        independent=False,
+        patch="leak",
+        manifest_sha256="b" * 64,
+        evidence_sha256=outcomes[1]["evidence_sha256"],
+    ).items():
+        with pytest.raises(ValueError):
+            score([dict(outcomes[0], **{field: value}), *outcomes[1:]])
+    outcomes[101]["confirmed"] = True
+    assert score(outcomes) == "FAIL"

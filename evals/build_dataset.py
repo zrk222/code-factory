@@ -1,0 +1,318 @@
+"""Freeze public SWE-bench regression inputs or evaluate an externally pinned outcome table."""
+
+from __future__ import annotations
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from factoryline.runtime_audit_common import canonical_bytes  # noqa: E402
+
+SWE_PATH = Path(__file__).resolve().parent / "datasets/swe_verified_v1.jsonl"
+SWE_SOURCE = "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd"
+SWE_PIN = "ae55b322a4fbc1f6bf25406e9f72ca70909341cab34bee898eb02257cf65776a"
+
+
+def _packet_pin(rows):
+    mapping = {
+        r["case_id"]: [r["source_sha256"], r["issue_sha256"], r["lines"]] for r in rows
+    }
+    if len(mapping) != len(rows):
+        raise ValueError("Duplicate packet binding")
+    return hashlib.sha256(canonical_bytes(mapping)).hexdigest()
+
+
+def _hunk(line, path):
+    match = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+    if not match:
+        raise ValueError("invalid hunk")
+    start, old, new = map(int, match.groups("1"))
+    if old and (not start or not path):
+        raise ValueError("missing original")
+    return start, old, new
+
+
+def _consume(line, start, old, new):
+    if not line or line[0] not in " +-":
+        raise ValueError("invalid diff body")
+    if line[0] != "+":
+        old -= 1
+        start += 1
+    new -= line[0] != "-"
+    if min(old, new) < 0:
+        raise ValueError("invalid hunk counts")
+    return start, old, new
+
+
+def _swe_lines(patch):
+    """Count both sides, recording only actual deletions on the original side."""
+    result = {}
+    path = None
+    start = old = new = 0
+    for line in patch.split("\n"):
+        if line.startswith("\\ No newline"):
+            continue
+        if old or new:
+            if line.startswith("-") and path:
+                result.setdefault(path, []).append(start)
+            start, old, new = _consume(line, start, old, new)
+        elif line.startswith("diff --git "):
+            path = None
+        elif line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else None
+        elif line.startswith("@@"):
+            start, old, new = _hunk(line, path)
+    if old or new:
+        raise ValueError("truncated hunk")
+    return result
+
+
+def _swe_freeze(source):
+    import pyarrow.parquet as pq
+
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != SWE_SOURCE:
+        raise ValueError("unexpected SWE-bench Verified parquet")
+    groups = {}
+    for row in pq.read_table(io.BytesIO(raw)).to_pylist():
+        lines = _swe_lines(row["patch"])
+        if lines and json.loads(row["FAIL_TO_PASS"]):
+            groups.setdefault(row["repo"], []).append(
+                dict(
+                    case_id=row["instance_id"],
+                    repo=row["repo"],
+                    base_commit=row["base_commit"],
+                    patch_sha256=hashlib.sha256(row["patch"].encode()).hexdigest(),
+                    deleted_lines=lines,
+                    kind="original",
+                )
+            )
+    cases = _select_cases(groups)
+    payload = b"".join(canonical_bytes(case) + b"\n" for case in cases)
+    if hashlib.sha256(payload).hexdigest() != SWE_PIN:
+        raise ValueError("unexpected cohort " + hashlib.sha256(payload).hexdigest())
+    SWE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SWE_PATH.write_bytes(payload)
+
+
+def _select_cases(groups):
+    for group in groups.values():
+        group.sort(
+            key=lambda r: hashlib.sha256(("42:" + r["case_id"]).encode()).digest()
+        )
+    selected = {}
+    while len(selected) < 100:
+        if not any(groups.values()):
+            raise ValueError("insufficient unique bases")
+        for repo in sorted(groups):
+            if groups[repo]:
+                case = groups[repo].pop()
+                selected.setdefault(case["base_commit"], case)
+                if len(selected) == 100:
+                    break
+    cases = list(selected.values())
+    for case in cases[:40]:
+        cases.append(
+            dict(
+                case,
+                case_id=case["case_id"] + "-repaired",
+                repair_of=case["case_id"],
+                kind="gold_repair",
+                deleted_lines={},
+            )
+        )
+    return cases
+
+
+def _swe_fields(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate outcome field")
+    return dict(pairs)
+
+
+def _valid_record(row):
+    fields = {
+        "manifest_sha256",
+        "case_id",
+        "confirmed",
+        "independent",
+        "evidence_sha256",
+        "detector_sha256",
+    }
+    if not isinstance(row, dict) or set(row) != fields:
+        return False
+    return (
+        row["independent"] is True
+        and row["manifest_sha256"] == SWE_PIN
+        and type(row["confirmed"]) is bool
+        and isinstance(row["case_id"], str)
+        and all(
+            isinstance(row[k], str) and re.fullmatch("[a-f0-9]{64}", row[k])
+            for k in ("evidence_sha256", "detector_sha256")
+        )
+    )
+
+
+def _validated_hits(records, cases):
+    hits = {}
+    evidence = set()
+    for row in records:
+        if (
+            not _valid_record(row)
+            or row["case_id"] not in cases
+            or row["case_id"] in hits
+            or row["evidence_sha256"] in evidence
+            or row["detector_sha256"] != records[0]["detector_sha256"]
+        ):
+            raise ValueError("invalid or duplicate independent outcome")
+        hits[row["case_id"]] = row["confirmed"]
+        evidence.add(row["evidence_sha256"])
+    if len(hits) != 140:
+        raise ValueError("incomplete independent outcomes")
+    return hits
+
+
+def swe_receipt(outcomes, expected_sha256=None):
+    """Compute rates without claiming a locally supplied digest proves independence."""
+    manifest = SWE_PATH.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(manifest).hexdigest() != SWE_PIN:
+        raise ValueError("changed SWE manifest")
+    cases = [json.loads(line)["case_id"] for line in manifest.splitlines()]
+    receipt = dict(
+        dataset="princeton-nlp/SWE-bench_Verified@c104f840cc67f8b6eec6f759ebc8b2693d585d4a",
+        split="test",
+        parquet_sha256=SWE_SOURCE,
+        manifest_sha256=SWE_PIN,
+        positives=100,
+        controls=40,
+        missing=140,
+        metrics=dict(
+            confirmed_recall=None,
+            false_positive_rate=None,
+            incomplete=0,
+            errors=0,
+            missing=140,
+        ),
+        false_positive_rate=None,
+        decision="NOT_SCORED",
+        reason="No independent detector outcomes supplied.",
+        claim_boundary="Public regression cases only. Controls apply the gold patch for the same regression. No general cleanliness, CVE, or release claim. Independent attestation required and not established by this receipt.",
+    )
+    if outcomes is None:
+        return receipt
+    with outcomes.open("rb") as f:
+        raw = f.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("oversized outcome table")
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("missing or mismatched independent outcome pin")
+    records = [
+        json.loads(line, object_pairs_hook=_swe_fields) for line in raw.splitlines()
+    ]
+    hits = _validated_hits(records, cases)
+    tp = sum(hits[key] for key in cases[:100])
+    fp = sum(hits[key] for key in cases[100:])
+    return dict(
+        receipt,
+        missing=0,
+        metrics=dict(
+            confirmed_recall=tp / 100,
+            false_positive_rate=fp / 40,
+            incomplete=0,
+            errors=0,
+            missing=0,
+        ),
+        false_positive_rate=fp / 40,
+        outcomes_sha256=hashlib.sha256(raw).hexdigest(),
+        detector_sha256=records[0]["detector_sha256"],
+        decision="UNVERIFIED" if tp > 80 and fp < 2 else "FAIL",
+        threshold_met=tp > 80 and fp < 2,
+        independently_verified=False,
+        reason="Requires >80% confirmed and <5% matched false positives.",
+    )
+
+
+def _scope_gaps(cases, patches):
+    """Count omitted files without returning any extra source or modifying the sample."""
+    gaps = {}
+    for case in cases:
+        key = case.get("repair_of", case["case_id"])
+        if key in gaps:
+            continue
+        patch = patches[key]
+        if hashlib.sha256(patch.encode()).hexdigest() != case["patch_sha256"]:
+            raise ValueError("Unexpected patch")
+        changed = {
+            line[6:]
+            for line in patch.splitlines()
+            if line.startswith("+++ b/") and line.endswith(".py")
+        }
+        gaps[key] = sorted(changed - set(case["deleted_lines"]))
+    return {
+        case["case_id"]: gaps[case.get("repair_of", case["case_id"])]
+        for case in cases
+        if gaps[case.get("repair_of", case["case_id"])]
+    }
+
+
+def _audit_context(source):
+    import pyarrow.parquet as pq
+
+    raw = source.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != SWE_SOURCE:
+        raise ValueError("Unknown source for packet audit")
+    table = pq.read_table(io.BytesIO(raw), columns=["instance_id", "patch"])
+    patches = {r["instance_id"]: r["patch"] for r in table.to_pylist()}
+    manifest = SWE_PATH.read_bytes().replace(b"\r\n", b"\n")
+    if hashlib.sha256(manifest).hexdigest() != SWE_PIN:
+        raise ValueError("Unknown manifest for packet audit")
+    cases = [json.loads(line) for line in manifest.splitlines()]
+    gaps = _scope_gaps(cases, patches)
+    return dict(
+        manifest_sha256=SWE_PIN,
+        parquet_sha256=SWE_SOURCE,
+        cases=len(cases),
+        missing_python_context=gaps,
+        decision="INCOMPLETE" if gaps else "SCOPE_MATCH",
+        scope="Only compares Python patch destinations with packet paths. No test execution or defect confirmation.",
+        blocking_authority=False,
+    )
+
+
+def main():
+    """Build the frozen set or evaluate a complete reviewer table in a new file."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--dataset", type=Path)
+    modes.add_argument(
+        "--audit-context",
+        type=Path,
+        help="Report omitted Python patch destinations without changing the frozen panel",
+    )
+    modes.add_argument("--outcomes", type=Path)
+    parser.add_argument("--outcomes-sha256")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    if args.dataset:
+        _swe_freeze(args.dataset)
+    receipt = (
+        _audit_context(args.audit_context)
+        if args.audit_context
+        else swe_receipt(args.outcomes, args.outcomes_sha256)
+    )
+    if args.out:
+        with args.out.open("xb") as dest:
+            dest.write(canonical_bytes(receipt) + b"\n")
+    print(json.dumps(receipt, indent=2))
+    if args.audit_context:
+        return 2 if receipt["missing_python_context"] else 0
+    return 0 if args.dataset else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -431,6 +431,41 @@ def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card(
     assert verify_proof_card(card)["hollow_test_detected"] is True
 
 
+def test_release_isolates_clean_room_signing_and_pypi_from_project_execution():
+    import yaml
+
+    workflows = ROOT / ".github/workflows"
+    jobs = yaml.safe_load((workflows / "publish.yml").read_bytes())["jobs"]
+    clean = yaml.safe_load((workflows / "release.yml").read_bytes())
+    assert clean[True].keys() == {"workflow_call"}
+    assert clean["permissions"] == {"contents": "read", "actions": "read"}
+    assert jobs["verify_clean_room"]["uses"] == "./.github/workflows/release.yml"
+    assert jobs["prepare_release"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+    }
+    assert "environment" not in jobs["prepare_release"]
+    assert jobs["publish_pypi"]["environment"] == "pypi"
+    assert jobs["publish_pypi"]["permissions"] == {
+        "contents": "read",
+        "actions": "read",
+        "id-token": "write",
+    }
+    assert "verify_clean_room" in jobs["sign_release"]["needs"]
+    assert "sign_release" in jobs["publish_pypi"]["needs"]
+    assert "publish_pypi" in jobs["publish"]["needs"]
+    assert jobs["publish"]["permissions"] == {"contents": "write"}
+    for job in ("verify_clean_room", "sign_release", "publish_pypi", "publish"):
+        assert "pip install ." not in str(jobs[job])
+    for steps in (clean["jobs"]["smoke"]["steps"], jobs["publish_pypi"]["steps"]):
+        script = "\n".join(step.get("run", "") for step in steps)
+        assert "sha256sum --check --strict SHA256SUMS.txt" in script
+        assert "MANIFEST_SHA256" in script
+        assert not any("actions/checkout@" in step.get("uses", "") for step in steps)
+    assert "factory check --help" in str(clean)
+    assert "factory --version" in str(clean)
+
+
 def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
     workflow = (ROOT / ".github" / "workflows" / "publish.yml").read_text(
         encoding="utf-8"
@@ -638,7 +673,11 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8")
     )
     validate = workflow["jobs"]["validate_python"]["steps"]
-    publish = workflow["jobs"]["publish"]["steps"]
+    publish = [
+        step
+        for job in ("prepare_release", "sign_release", "publish_pypi", "publish")
+        for step in workflow["jobs"][job]["steps"]
+    ]
     gate = next(
         step
         for step in validate
@@ -733,7 +772,10 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
     recheck = publish[publish.index(publisher) - 1]
     assert recheck["name"] == "Recheck the exact draft tag before PyPI publication"
     assert '== "$EXPECTED_COMMIT"' in recheck["run"]
-    assert "--json isDraft" in recheck["run"]
+    assert "--json isDraft" not in recheck["run"]
+    assert jobs["sign_release"]["environment"] == "pypi"
+    before, after = attach["run"].split("gh release upload")
+    assert "--json isDraft" in before and "--json isDraft" in after
     contract = next(
         step
         for step in publish
@@ -741,6 +783,62 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
         == "Retain the prepared release contract as a review artifact"
     )
     assert contract["with"]["include-hidden-files"] is True
+
+
+@pytest.mark.parametrize(
+    "change", ["clean", "wheel", "sdist", "manifest", "extra", "ignored", "both"]
+)
+def test_release_clean_room_binds_exact_files_and_rejects_replacement(tmp_path, change):
+    import hashlib
+    import yaml
+
+    workflows = ROOT / ".github/workflows"
+    jobs = yaml.safe_load((workflows / "publish.yml").read_bytes())["jobs"]
+    steps = yaml.safe_load((workflows / "release.yml").read_bytes())["jobs"]["smoke"][
+        "steps"
+    ]
+    seal = next(
+        s["run"] for s in jobs["prepare_release"]["steps"] if s.get("id") == "seal"
+    )
+    consumers = (steps, jobs["sign_release"]["steps"], jobs["publish_pypi"]["steps"])
+    scripts = [
+        next(s["run"] for s in commands if "MANIFEST_SHA256" in s.get("env", {}))
+        for commands in consumers
+    ]
+    # Execute one shared gate for all three consumers. Signing and PyPI also
+    # move the checksum out of the distributions directory after validation.
+    verify = scripts[0]
+    assert all(script == verify + "mv SHA256SUMS.txt ..\n" for script in scripts[1:])
+    package = tmp_path / "python"
+    package.mkdir()
+    wheel, source = package / "demo.whl", package / "demo.tar.gz"
+    wheel.write_bytes(b"wheel")
+    source.write_bytes(b"source")
+    manifest, outputs = tmp_path / "SHA256SUMS.txt", tmp_path / "out"
+    shell = [_workflow_bash(), "-c"]
+    env = dict(os.environ, GITHUB_OUTPUT="../out")
+    subprocess.run([*shell, seal], cwd=package, env=env, check=True)
+    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    assert outputs.read_text().strip() == f"sha256={digest}"
+    if change in {"wheel", "both"}:
+        wheel.write_bytes(b"other")
+    if change == "both":
+        subprocess.run([*shell, seal], cwd=package, env=env, check=True)
+    if change == "manifest":
+        manifest.write_bytes(b"")
+    if change == "sdist":
+        source.unlink()
+    if change in {"extra", "ignored"}:
+        (package / ".extra").write_bytes(b"other")
+    if change == "ignored":
+        verify = "GLOBIGNORE=.extra\n" + verify
+        seal = "GLOBIGNORE=.extra\n" + seal
+        rejected = subprocess.run([*shell, seal], cwd=package, env=env)
+        assert rejected.returncode != 0
+    result = subprocess.run(
+        [*shell, verify], cwd=package, env=dict(env, MANIFEST_SHA256=digest)
+    )
+    assert (result.returncode == 0) == (change == "clean")
 
 
 def _workflow_bash():
@@ -1832,6 +1930,18 @@ def test_security_configuration_size_guard_is_pinned_without_raising_prior_limit
     assert not file_size_guard_is_pinned(guard)
 
 
+def test_unreleased_notes_are_unique_and_internal_links_resolve():
+    raw = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert raw.count("\n## Unreleased\n") == 1
+    notes = raw.split("\n## Unreleased\n", 1)[1].split("\n## ", 1)[0]
+    bullets = [line for line in notes.splitlines() if line.startswith("- ")]
+    assert len(bullets) == len(set(bullets))
+    for target in re.findall(r"\]\(([^)]+)\)", notes):
+        path = target.split("#", 1)[0]
+        if path and ":" not in path:
+            assert (ROOT / path).is_file(), target
+
+
 def test_readme_highlights_match_latest_released_changelog():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -1852,7 +1962,7 @@ def test_both_release_paths_require_the_same_production_signer():
     for name in ("publish", "attest-release"):
         workflow = (ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8")
         job = yaml.safe_load(workflow)["jobs"][
-            "publish" if name == "publish" else "attest"
+            "sign_release" if name == "publish" else "attest"
         ]
         assert job["permissions"]["attestations"] == "write"
         steps = job["steps"]

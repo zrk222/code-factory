@@ -1,5 +1,94 @@
 # Recall and precision evidence
 
+## Local SWE-bench functional review
+
+We selected 100 distinct base commits from the public
+[Verified split](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified/tree/c104f840cc67f8b6eec6f759ebc8b2693d585d4a)
+and paired the first 40 with their reference repairs. The panel covers 11
+repositories. A repaired control tests only the reported behavior.
+
+Two same-family Codex reviews per snapshot saw the issue and selected Python
+files. Each packet omitted the reference diff, counterpart and answer key.
+The reviewers had separate assignments in a shared workspace. Isolation
+was not enforced by filesystem permissions. A positive
+requires both reviews to identify the reported problem. Exact localization
+also requires a shared file and line deleted in the fix. Reviewers could name
+up to three lines. The 10-case pilot is included once. We corrected a list
+of filenames to the single file containing the two cited lines in one record,
+preserving the line numbers, verdict and reason.
+
+| Local observation | Originals | Reference repairs |
+| --- | ---: | ---: |
+| Both reviewers reported the problem | 93/100 | 2/40 |
+| Shared exact deleted line | 83/100 | Inapplicable |
+| At least one unclear judgment | 5/100 | 1/40 |
+
+All denominators include unclear cases. The raw flag rate on repairs was
+5.0%, missing the strict below-5% target. Without a reproduction, neither flag
+establishes a residual defect. The [context audit](../evals/results/v1.0.0/context_audit.json)
+found Python files with additions but no deletions omitted from nine originals
+and five controls. For Matplotlib 14623 the reviewer saw sorting in the locator
+but missed the caller restoring direction. For pytest 5840 the reviewers
+inferred an issue with Windows path casing without testing it. The Pylint
+4551 control was unclear because a helper was missing.
+
+Ruff emitted diagnostics on 34/40 matched originals and 35/40 repairs.
+These are lint counts. The [lint receipt](../evals/results/v1.0.0/local_benchmark_receipt.json)
+leaves confirmation and false-positive rates null. Project lint policies still apply.
+
+To reproduce the [first functional receipt](../evals/results/v1.0.0/functional_receipt.json)
+from the saved votes, run from the repository root with Python 3.11 or later.
+
+```sh
+d=evals/results/v1.0.0
+python evals/score_benchmark.py --outcomes "$d/functional-join.jsonl" \
+  --join-sha256 aac29f74ed3f17f8afc8562dd6a1a675222726156a729ac6dd1ea9b5013872ce \
+  --reviews "$d/functional-A.jsonl" "$d/functional-B.jsonl" --out replay.json
+```
+
+This replays the scoring arithmetic. It cannot recreate the reviewers.
+No target code ran. Public issue text and fix-selected files make this an
+easier task than blind repository discovery. The models could have seen
+these examples before. This gives no independent, Hunter v4, Q16, CVE,
+mutation survival or release credit. The [independent receipt](../evals/results/v1.0.0/benchmark_receipt.json)
+remains unscored.
+
+### Sensitivity to missing context and stricter review
+
+The [second receipt](../evals/results/v1.0.0/witness_receipt.json) keeps the
+same 140 examples and expands source context from 117 to 129 Python files.
+Reviewers had to name an input, expected behavior and predicted failure.
+The field `actual` is the reviewer's prediction. No upstream test was run.
+Both the prompt and context changed, so this comparison cannot isolate the
+effect of either change. One invalid filename was corrected to the sole
+file containing its original line number without changing the vote.
+
+| Scope | Both flagged original | Shared deleted line | Both flagged repair | Unclear original / repair |
+| --- | ---: | ---: | ---: | ---: |
+| Full rerun | 81/100 | 72/100 | 0/40 | 16 / 2 |
+| Excluding one exposed batch | 61/75 | 54/75 | 0/30 | 11 / 2 |
+
+One reviewer reported a search that included other packets' source text.
+No access to labels was reported. All 35 judgments in that batch carry
+`possible_cross_packet_read`. The second row excludes those cases from
+both reviewer sets. The full rerun remains primary for this comparison.
+Neither run meets both strict targets. Zero joint flags in 40 controls
+does not establish a population false-positive rate below 5%.
+
+Replay the stricter review from the saved votes.
+
+```sh
+d=evals/results/v1.0.0
+python evals/paired_review.py --key "$d/witness-join.jsonl" \
+  --key-sha256 e961e0b331affde4ca1bf5dc4d5e5f19dc78186740f5630423ff84d5b4e46ffd \
+  --reviews "$d/witness-A.jsonl" "$d/witness-B.jsonl" --out replay-expanded.json
+```
+
+For a new evaluation, keep the join key with the custodian. Deliver one
+packet at a time to an isolated reviewer with no sibling directory access.
+Require a reproduced failing input before treating a prediction as a defect
+that can block delivery.
+
 ## Q9 hosted static results · 2026-12-11
 
 [Run 48727934050](https://github.com/zrk222/code-factory/actions/runs/48727934050) reproduced the frozen static lanes and prepared blinded packets at source commit a68440f5. Gemini Neon prepared Q9. Codex and Claude performed testing per maintainer attribution. Codex dispatched the hosted run.
