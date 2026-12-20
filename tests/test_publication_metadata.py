@@ -786,7 +786,7 @@ def test_offline_app_is_bound_to_the_validated_release_wheel():
 
 
 @pytest.mark.parametrize(
-    "change", ["clean", "wheel", "sdist", "manifest", "extra", "both"]
+    "change", ["clean", "wheel", "sdist", "manifest", "extra", "ignored", "both"]
 )
 def test_release_clean_room_binds_exact_files_and_rejects_replacement(tmp_path, change):
     import hashlib
@@ -828,8 +828,13 @@ def test_release_clean_room_binds_exact_files_and_rejects_replacement(tmp_path, 
         manifest.write_bytes(b"")
     if change == "sdist":
         source.unlink()
-    if change == "extra":
+    if change in {"extra", "ignored"}:
         (package / ".extra").write_bytes(b"other")
+    if change == "ignored":
+        verify = "GLOBIGNORE=.extra\n" + verify
+        seal = "GLOBIGNORE=.extra\n" + seal
+        rejected = subprocess.run([*shell, seal], cwd=package, env=env)
+        assert rejected.returncode != 0
     result = subprocess.run(
         [*shell, verify], cwd=package, env=dict(env, MANIFEST_SHA256=digest)
     )

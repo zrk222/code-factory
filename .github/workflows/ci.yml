@@ -576,7 +576,9 @@ jobs:
             brew install coreutils
           fi
           "$gnubin/sha256sum" --version
-          echo "$gnubin" >> "$GITHUB_PATH"
+          checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
+          ln -s "$gnubin/sha256sum" "$checksums/sha256sum"
+          echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
           python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=35
