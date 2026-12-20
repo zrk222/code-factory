@@ -371,7 +371,7 @@ _IMPORT_CACHE: OrderedDict[tuple[str, bytes], tuple[frozenset[str], int]] = (
 _IMPORT_LOCK = Lock()
 _DISK_CACHE_LOADED = False
 _DISK_CACHE_DIRTY = False
-_DISK_CACHE_SCHEMA = f"cf.arch-imports.v4.py{sys.version_info[0]}.{sys.version_info[1]}"
+_DISK_CACHE_SCHEMA = f"cf.arch-imports.v5.py{sys.version_info[0]}.{sys.version_info[1]}"
 
 
 def _import_disk_cache_path() -> Path:
@@ -519,17 +519,19 @@ def _parse_module_imports(
 
 def _package_bindings(node: ast.Import | ast.ImportFrom, pkg: str) -> dict[str, str]:
     """Local names an import binds to package objects, with their package paths."""
-    root = pkg.partition(".")[0] + "."
-    if isinstance(node, ast.Import):
-        names = [a for a in node.names if a.asname and a.name.startswith(root)]
-        return {a.asname: a.name[len(root) :] for a in names}
+    top = pkg.partition(".")[0]
+    if isinstance(node, ast.Import):  # unaliased ``import pkg.x`` binds ``pkg``
+        names = [a for a in node.names if a.name.partition(".")[0] == top]
+        return {
+            a.asname or top: a.name[len(top) + 1 :] if a.asname else "" for a in names
+        }
     base = _import_base(node, pkg)
     if base is None:
         return {}
     return {a.asname or a.name: f"{base}.{a.name}".lstrip(".") for a in node.names}
 
 
-_CALLEE = rb"(?<![\w.])([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?"
+_CALLEE = rb"(?<![\w.])([A-Za-z_]\w*)((?:\.[A-Za-z_]\w*)*)"
 _CANDIDATES = (  # a literal call, and an alias that may be called later
     re.compile(_CALLEE + rb"[\s\\]*\((?:[\s\\(]|#[^\n]*)*[rRuU]?['\"]"),
     re.compile(rb"=[\s\\]*" + _CALLEE + rb"[ \t]*(?:[\n;#),]|$)"),
@@ -543,9 +545,10 @@ def _literal_callees(source: bytes, bound: dict[str, str]) -> set[str]:
     patterns = [*_CANDIDATES, *([_ANY_CALL] if _NAME_KEYWORD.search(source) else [])]
     found = set()
     for pattern in patterns if bound else ():
-        for head, attr in pattern.findall(source):
-            if path := bound.get(head.decode()):
-                found.add(f"{path}.{attr.decode()}" if attr else path)
+        for head, tail in pattern.findall(source):
+            path = bound.get(head.decode())
+            if path is not None and (callee := (path + tail.decode()).lstrip(".")):
+                found.add(callee)
     return found
 
 
@@ -677,15 +680,13 @@ class _ScopeScan:
         return visits + [(part, inner) for part in parts]
 
     def _import(self, node, scope):
-        root = self.pkg.partition(".")[0] + "."
+        paths = _package_bindings(node, self.pkg)
         for alias in node.names:
             name = alias.asname or alias.name.partition(".")[0]
             if alias.name == "importlib" or (not alias.asname and name == "importlib"):
                 scope.bind(name, _IMPORTLIB)
-            elif alias.asname and alias.name.startswith(root):
-                scope.bind(name, ("object", alias.name[len(root) :]))
             else:
-                scope.bind(name, _OTHER)
+                scope.bind(name, ("object", paths[name]) if name in paths else _OTHER)
         return []
 
     def _import_from(self, node, scope):
@@ -783,12 +784,12 @@ def _meaning(expr: ast.expr | None, scope: _Scope, depth: int = 0) -> tuple | No
             for v in owner.bindings[expr.id]
         }
         return meanings.pop() if len(meanings) == 1 else None
-    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+    if isinstance(expr, ast.Attribute):  # ``pkg.mod.fn`` resolves link by link
         base = _meaning(expr.value, scope, depth + 1)
         if base == _IMPORTLIB and expr.attr == "import_module":
             return ("importer", "import_module")
         if base and base[0] == "object":
-            return ("object", f"{base[1]}.{expr.attr}")
+            return ("object", f"{base[1]}.{expr.attr}".lstrip("."))
     return None
 
 

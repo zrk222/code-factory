@@ -1588,6 +1588,7 @@ def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
 
 
 _WRAPPER = "from importlib import import_module\ndef _late(name):\n    return import_module(f'pkg.{name}')\n"
+_IMPORTER = "from importlib import import_module\n"
 
 
 @pytest.mark.parametrize(
@@ -1708,6 +1709,22 @@ _WRAPPER = "from importlib import import_module\ndef _late(name):\n    return im
         ),
         (
             "from .c import other\nX = other('a')\n",
+            _WRAPPER + "def other(n):\n    return n\n",
+            1,
+        ),
+        # An unaliased dotted import binds the package root on both scan paths.
+        ("import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\ndef f():\n    return pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        ("import pkg\nimport pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        # Shadowing the root name, or an unrelated function, adds no edge.
+        ("import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import pkg.c\ndef f(pkg):\n    return pkg.c._late('a')\n", _WRAPPER, 1),
+        (_IMPORTER + "import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        (
+            "import pkg.c\nX = pkg.c.other('a')\n",
             _WRAPPER + "def other(n):\n    return n\n",
             1,
         ),
