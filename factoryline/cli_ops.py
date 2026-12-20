@@ -3814,14 +3814,18 @@ class AutoAudit:
         with self.control:
             return {"state": "CHECKING" if self.busy or self.queued else "READY"}
 
-    def set_policy(self, *, resolution_mode=None, paused=None, reset_breaker=False):
-        """Pause or resume the local watcher without granting new execution rights."""
+    @staticmethod
+    def _validate_policy(resolution_mode, paused, reset_breaker):
         if resolution_mode not in (None, "human_approval", "auto_resolve_safe"):
             raise ValueError("Unknown audit mode")
         if paused is not None and type(paused) is not bool:
             raise ValueError("Invalid pause")
         if reset_breaker is not False:
             raise ValueError("No reset available")
+
+    def set_policy(self, *, resolution_mode=None, paused=None, reset_breaker=False):
+        """Pause or resume the local watcher without granting new execution rights."""
+        self._validate_policy(resolution_mode, paused, reset_breaker)
         with self.control:
             mode = resolution_mode or (
                 "human_approval" if self.manual else "auto_resolve_safe"
