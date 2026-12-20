@@ -1588,6 +1588,7 @@ def test_coupling_counts_nested_import_statements_once_and_detects_alias_edges(
 
 
 _WRAPPER = "from importlib import import_module\ndef _late(name):\n    return import_module(f'pkg.{name}')\n"
+_IMPORTER = "from importlib import import_module\n"
 
 
 @pytest.mark.parametrize(
@@ -1711,6 +1712,44 @@ _WRAPPER = "from importlib import import_module\ndef _late(name):\n    return im
             _WRAPPER + "def other(n):\n    return n\n",
             1,
         ),
+        # An unaliased dotted import binds the package root on both scan paths.
+        ("import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\ndef f():\n    return pkg.c._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        ("import pkg\nimport pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        (_IMPORTER + "import pkg.c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        # Parenthesised, spaced and rebound module references reach the wrapper.
+        ("import pkg.c\nX = (pkg.c._late)('a')\n", _WRAPPER, 2),
+        ("from . import c as w\nX = (w._late)('a')\n", _WRAPPER, 2),
+        ("from . import c\nX = c ._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("import pkg.c\nm = pkg.c\nX = m._late('a')\n", _WRAPPER, 2),
+        ("from . import c\nm = c\nm = None\nX = m._late('a')\n", _WRAPPER, 1),
+        # One statement binds left to right; a nested import keeps its own scope.
+        ("import pkg.c, os as pkg\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import os as pkg, pkg.c\nX = pkg.c._late('a')\n", _WRAPPER, 2),
+        ("from . import c as w, x as w\nX = w._late('a')\n", _WRAPPER, 1),
+        ("from . import x as w, c as w\nX = w._late('a')\n", _WRAPPER, 2),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\nX = pkg.c._late('a')\n",
+            _WRAPPER,
+            2,
+        ),
+        (
+            "import pkg.c\ndef f():\n    import pkg.d as pkg\n    return pkg.c._late('a')\n",
+            _WRAPPER,
+            1,
+        ),
+        # Shadowing the root name, or an unrelated function, adds no edge.
+        ("import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        ("import pkg.c\ndef f(pkg):\n    return pkg.c._late('a')\n", _WRAPPER, 1),
+        (_IMPORTER + "import pkg.c\npkg = None\nX = pkg.c._late('a')\n", _WRAPPER, 1),
+        (
+            "import pkg.c\nX = pkg.c.other('a')\n",
+            _WRAPPER + "def other(n):\n    return n\n",
+            1,
+        ),
     ],
 )
 def test_coupling_counts_dynamic_imports_and_wrappers_but_not_entry_code(
@@ -1722,6 +1761,53 @@ def test_coupling_counts_dynamic_imports_and_wrappers_but_not_entry_code(
     (package / "b.py").write_text(body)
     if helper:
         (package / "c.py").write_text(helper)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+@pytest.mark.parametrize(
+    ("body", "cycle"),
+    [
+        ("from . import _late\nX = _late('a')\n", 2),
+        ("import pkg\nX = pkg._late('a')\n", 2),
+        ("from pkg import _late\nX = _late('a')\n", 2),
+        ("from . import _late\n_late = None\nX = _late('a')\n", 1),
+    ],
+)
+def test_coupling_counts_wrappers_in_the_package_initializer(tmp_path, body, cycle):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text(_WRAPPER)
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(body)
+    measured = architecture_guard.measure_import_coupling(package)
+    assert measured["largest_import_cycle"] == cycle
+
+
+@pytest.mark.parametrize(("helper", "cycle"), [(_WRAPPER, 2), ("", 1)])
+def test_alias_chains_resolve_each_name_once_per_depth(
+    tmp_path, monkeypatch, helper, cycle
+):
+    chain = "".join(
+        f"{target} = {source}\n" * 8 for source, target in zip("spqrt", "pqrtu")
+    )
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "a.py").write_text("from . import b\n")
+    (package / "b.py").write_text(f"from . import c as s\n{chain}X = u._late('a')\n")
+    (package / "c.py").write_text(helper)
+    calls = []
+    meaning = architecture_guard._meaning
+
+    def counted(*args):
+        calls.append(args)
+        return meaning(*args)
+
+    monkeypatch.setattr(architecture_guard, "_meaning", counted)
+    source = (package / "b.py").read_bytes()
+    architecture_guard._parse_module_imports(source, package / "b.py", "pkg")
+    assert len(calls) < 200  # 8 bindings per name over 5 links, not 8 ** 5
+    monkeypatch.setattr(architecture_guard, "_meaning", meaning)
     measured = architecture_guard.measure_import_coupling(package)
     assert measured["largest_import_cycle"] == cycle
 
@@ -1906,7 +1992,7 @@ def test_read_only_evidence_does_not_import_its_executors():
         "intent_ledger": {"intent_quality"},
         "verification": {"assembly"},
         "release_contract": {"cli_ops"},
-        "e2e_proof": {"cli_ops", "adoption"},
+        "e2e_proof": {"cli_ops", "adoption", "repo_scan_lanes"},
     }
     for name, forbidden in excluded.items():
         path = root / f"{name}.py"
