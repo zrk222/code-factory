@@ -45,6 +45,7 @@ from .protocol import POLYGLOT_SUFFIXES
 from . import compat_sha as _sha
 from .runtime_audit_common import RuntimeAuditError
 from .runtime_audit_common import require_digest
+import time
 
 
 def _project_native_worker_execution(result: dict[str, Any]) -> None:
@@ -303,7 +304,6 @@ def _save_python_scan(path, key, scope, result):
 
 def _cached_python_lane(scan, root, **options):
     """CLI-only local observations. Never persist a baseline decision, worker result or gate."""
-    import time
     from .context_efficiency import _SCAN_STATS
 
     stats = _SCAN_STATS.get()

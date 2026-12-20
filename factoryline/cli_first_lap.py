@@ -118,6 +118,7 @@ from . import check_exit_code
 from . import compat_sha
 from . import file_sha256
 from .cli_coordination import _display_value
+import threading
 
 
 def add_parser(sub: Any) -> None:
@@ -2778,7 +2779,6 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
 
 def _scan_heartbeat(stop, started, stats, *, interval=5):
     """Give long jobs a heartbeat even when stdout is redirected."""
-    import time
 
     while not stop.wait(interval):
         try:
@@ -2794,8 +2794,6 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
 
 @contextmanager
 def _scan_clock(args):
-    import threading
-    import time
     from .context_efficiency import _SCAN_STATS
 
     stats = dict(
@@ -2825,7 +2823,6 @@ def _scan_clock(args):
 
 
 def _record_scan_timing(result, stats, staged):
-    from . import compat_sha
 
     core = dict(result)
     original = core.pop("run_receipt_sha256", None)
