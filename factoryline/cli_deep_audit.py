@@ -26,6 +26,7 @@ import subprocess
 import threading
 import time
 import types
+from . import sha256_hex
 
 COMMAND_GROUP = "deep-audit"
 OWNER = "senior-audit-maintainers"
@@ -3316,7 +3317,6 @@ def _lane_semgrep(ctx: dict) -> dict:
 
 def _lane_fast_checks(ctx: dict) -> dict:
 
-    from . import sha256_hex
     from .security_sensors.fast_checks import run_fast_checks
 
     if not ctx["files"]:

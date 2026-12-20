@@ -92,6 +92,10 @@ from inspect import signature
 from itertools import islice
 from tempfile import TemporaryDirectory
 import tempfile
+from .prd_grill import _parse_prd
+from .repo_coordination import _review_marker
+from .repo_coordination import _staged_review_pin
+from .revenueforge import RevenueForgeError
 
 STUDIO_SCHEMA = "factory.studio.v1"
 MAX_BODY_BYTES = 64 * 1024
@@ -631,7 +635,6 @@ def studio_dashboard(root: Path) -> dict[str, Any]:
 def studio_delivery_evidence(root: Path) -> dict:
     """Inspect release evidence only when requested by the local operator."""
     from .appforge_design import appforge_next
-    from .revenueforge import RevenueForgeError
 
     try:
         step = appforge_next(root, include_delivery=True)
@@ -1318,7 +1321,6 @@ def _guided_steps(answer):
 
 
 def _guided_replace_steps(lines, number, steps):
-    from .prd_grill import _parse_prd
 
     source = _parse_prd("\n".join(lines))
     for idx, line in enumerate(source.scenarios[number + 1 :], number + 1):
@@ -3580,7 +3582,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _scope_pulse(self):
         """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
-        from .repo_coordination import _review_marker
 
         paths = getattr(self.server, "review_paths", ())
         if not paths:
@@ -3589,7 +3590,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return hashlib.sha256(str(stamps).encode()).hexdigest()[:16]
 
     def _staged_pin(self, root, daily):
-        from .repo_coordination import _staged_review_pin
 
         if daily.get("scope", "staged") != "staged":
             return None

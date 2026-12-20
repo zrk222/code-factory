@@ -153,6 +153,11 @@ from hashlib import sha256 as _sha256
 from types import SimpleNamespace
 import inspect
 import sqlite3
+from .import_context import _db_python_local_refactor_identity_functions
+from .security_configuration import _canonical
+from .security_configuration import _relative_binding
+from .semantic_credential_sensor import literal_exec_rejected as analyze
+from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
 
 
 try:
@@ -861,7 +866,6 @@ def _canary_call_name(call, aliases):
 
 def _canary_resolve_call_name(call, aliases):
     """Resolve one uncached call after the source AST has passed its bound."""
-    from .security_configuration import _canonical
     from .review_audits import _name
 
     resolved = _canonical(call, aliases)
@@ -2298,7 +2302,6 @@ def _canary_reference_binding(context, head, aliases):
     from .review_integrity import (
         _security_scope_request_aliases as resolve_request_aliases,
     )
-    from .security_configuration import _relative_binding
 
     scope = getattr(context, "_security_lexical_scope", None)
     if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2987,7 +2990,6 @@ def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=No
 
 def project_contract_helpers():
     """Include every contract resolver in process-local cache identity."""
-    from .semantic_credential_sensor import literal_exec_rejected as exec_sensor
 
     return (
         exec_sensor,
@@ -3874,7 +3876,6 @@ def _db_code_identity(inspect, digest_fn):
         _source_call_signature,
     )
     from .credential_role_constructor_provider import _db_python_model
-    from .import_context import _db_python_local_refactor_identity_functions
 
     helpers = (
         *_db_python_local_refactor_identity_functions(),
@@ -4704,7 +4705,6 @@ def _db_python_execute(
 
 def literal_exec_rejected(node):
     """Preserve the public source-bound syntax sensor entry point."""
-    from .semantic_credential_sensor import literal_exec_rejected as analyze
 
     return analyze(node)
 

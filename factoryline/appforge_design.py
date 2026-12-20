@@ -33,6 +33,7 @@ from .appforge_mobile_evidence import (
     mobile_evidence_projection,
 )
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
+from .appforge_evidence_kit import _candidate_input
 
 
 SCHEMA = "factory.appforge.design-director.v1"
@@ -1105,7 +1106,6 @@ def _next_step(
 
 
 def _portable_inputs_match(workspace: Path, kit: dict, receipt: dict) -> bool:
-    from .appforge_evidence_kit import _candidate_input
     from .appforge_mobile_evidence import CONTRACT_SCHEMA, _read
 
     files = kit["artifacts"]

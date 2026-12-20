@@ -1835,6 +1835,28 @@ def test_module_comparison_blocks_grade_trades_and_new_debt(tmp_path):
         architecture_guard.module_regressions(tmp_path / "absent", current)
 
 
+def test_function_local_imports_cannot_grow(tmp_path):
+    base, new = tmp_path / "old", tmp_path / "new"
+    for root, count in ((base, 1), (new, 2)):
+        root.mkdir()
+        body = "def run():\n" + "    import os\n" * count
+        (root / "m.py").write_text(body, encoding="utf-8")
+    current = {}
+    architecture_guard.measure_import_coupling(new, report=current)
+    assert architecture_guard.module_regressions(new, current) == []
+    assert architecture_guard.module_regressions(base, current) == [
+        "function-local imports grew 1 -> 2"
+    ]
+    policy = Path(__file__).resolve().parents[1] / "architecture-policy.json"
+    budgets = json.loads(policy.read_bytes())["budgets"]
+    limit = budgets["max_function_local_imports"]
+    for value, codes in ((limit, []), (limit + 1, ["E_ARCH_FUNCTION_LOCAL_IMPORTS_GROWTH"])):
+        reasons = architecture_health._budget_regressions(
+            {"function_local_imports": value, "markdown_python_ratio": 0}, budgets
+        )
+        assert [item["code"] for item in reasons] == codes
+
+
 def test_coupling_refuses_unparseable_input(tmp_path):
     (tmp_path / "broken.py").write_text("def broken(:\n")
     with pytest.raises(ValueError, match="broken.py"):

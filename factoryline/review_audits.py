@@ -89,6 +89,34 @@ from . import (
 )
 from .review_integrity import security_call_name as security_call_name
 import builtins
+from . import fast_ast_nodes
+from .audit_action_refs import blocked_security_scan_report
+from .audit_action_refs import seal_security_scan
+from .audit_action_refs import static_scan_cache_clear
+from .import_context import import_source_symbol
+from .import_context import structural_ast_fingerprint
+from .intent_quality import _mock_scope_binding
+from .review_integrity import _direct_vacuous_assertions
+from .review_integrity import _source_name_aliases
+from .review_integrity import assigned_sync_function_call
+from .review_integrity import callback_argument
+from .review_integrity import decode_structural_context
+from .review_integrity import encode_structural_context
+from .review_integrity import mock_patch_dict_slot
+from .review_integrity import redirect_source_findings
+from .review_integrity import remember_direct_constant_assignment
+from .review_integrity import shell_execution_enabled
+from .review_integrity import structural_oracle_finding
+from .review_integrity import test_execution_findings
+from .runtime_audit_integrity import oracle_bound_row
+from .runtime_audit_integrity import reconcile_runtime_oracles
+from .runtime_audit_integrity import tenant_scope_read
+from .runtime_audit_integrity import validate_tenant_scopes
+from .security_configuration import _keyword
+from .semantic_credential_sensor import configuration_and_credential_findings as configuration_findings
+from .semantic_credential_sensor import security_evals as evaluate
+from .source_provenance import credential_role_witness
+from .source_provenance import literal_credential_candidate
 
 _SECURITY_ONLY_SCAN = ContextVar("security_only_scan", default=False)
 
@@ -133,7 +161,6 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_BYTES = 0
         _ORACLE_CONTEXT_CACHE_HITS = 0
         _ORACLE_CONTEXT_CACHE_MISSES = 0
-    from .audit_action_refs import static_scan_cache_clear
 
     static_scan_cache_clear(disable_disk=True)
 
@@ -149,7 +176,6 @@ def _oracle_context_cache_info() -> dict[str, int]:
 
 
 def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
-    from .review_integrity import decode_structural_context
     from .context_efficiency import oracle_context_cache_context
 
     global _ORACLE_CONTEXT_CACHE_BYTES, _ORACLE_CONTEXT_CACHE_HITS
@@ -189,7 +215,6 @@ def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
 
 
 def _oracle_context_cache_write(key: str, contexts: dict, edges: list) -> None:
-    from .review_integrity import encode_structural_context
     from .context_efficiency import oracle_context_cache_record
 
     global _ORACLE_CONTEXT_CACHE_BYTES
@@ -1257,7 +1282,6 @@ def _security_call_finding(
     call: str, relative: str, node: ast.Call
 ) -> dict[str, Any] | None:
     """Dispatch primitive rules once, preserving their specific configuration gates."""
-    from .review_integrity import shell_execution_enabled
 
     if call in {"eval", "exec", "builtins.eval", "builtins.exec"}:
         return _dynamic_execution_finding(call, relative, node)
@@ -1330,14 +1354,12 @@ def _url_quoting_charset(value: str) -> bool:
 
 def _credential_role_witness(node, target, aliases):
     """Describe a symbolic declaration; it is not a non-credential exemption."""
-    from .source_provenance import credential_role_witness
 
     return credential_role_witness(sys.modules[__name__], node, target, aliases)
 
 
 def _literal_credential_candidate(node, target):
     """Share detection eligibility without constructing or classifying a finding."""
-    from .source_provenance import literal_credential_candidate
 
     return literal_credential_candidate(sys.modules[__name__], node, target)
 
@@ -1540,7 +1562,6 @@ def _constant_binary_value(node: ast.BinOp, known: dict[str, Any]) -> Any:
 
 
 def _direct_test_vacuous_assertions(node: ast.AST, aliases=None) -> set[int]:
-    from .review_integrity import _direct_vacuous_assertions
 
     return _direct_vacuous_assertions(
         node, aliases or {}, _vacuous_assertion, _remember_direct_constant_assignment
@@ -1548,7 +1569,6 @@ def _direct_test_vacuous_assertions(node: ast.AST, aliases=None) -> set[int]:
 
 
 def _remember_direct_constant_assignment(statement, known):
-    from .review_integrity import remember_direct_constant_assignment
 
     remember_direct_constant_assignment(statement, known)
 
@@ -1760,7 +1780,6 @@ def _mock_receiver_has_provenance(assertion, aliases):
         return False
     scoped_aliases = _scope_security_aliases(aliases, scope)
     nodes = _test_oracle_body_nodes(scope, scoped_aliases)
-    from .intent_quality import _mock_scope_binding
 
     proven = _mock_scope_binding(nodes, receiver, assertion, scoped_aliases)
     module = getattr(scope, "_oracle_module", None)
@@ -1777,7 +1796,6 @@ def _mock_receiver_has_provenance(assertion, aliases):
     context_proven = _mock_context_patch_parameter(
         scope, receiver, assertion, scoped_aliases
     )
-    from .review_integrity import mock_patch_dict_slot
 
     mapping_proven = mock_patch_dict_slot(
         getattr(assertion, "func", assertion).value,
@@ -1928,7 +1946,6 @@ def _mock_getattr_selector(selector, scope):
 
 
 def _mock_root_was_mutated(scope, root, before, aliases):
-    from .review_integrity import _source_name_aliases
 
     nodes = _test_oracle_body_nodes(scope, {})
     origin = next(
@@ -2014,7 +2031,6 @@ def _injected_mock_use(assertion: ast.Call, aliases: dict[str, str]) -> bool:
 
 def _direct_mock_dependency_use(assertion, receiver, aliases, nodes):
     """Credit interaction checks after passing a mock to an executed dependency."""
-    from .review_integrity import assigned_sync_function_call
 
     for call in nodes:
         if not isinstance(call, ast.Call) or call.lineno >= assertion.lineno:
@@ -2359,7 +2375,6 @@ def _unittest_test_methods(tree: ast.Module, aliases: dict[str, str]) -> set[int
 
 
 def _empty_test_parameters(node, aliases):
-    from .security_configuration import _keyword
 
     for decorator in node.decorator_list:
         if not isinstance(decorator, ast.Call) or any(
@@ -2780,7 +2795,6 @@ def _direct_callback_parameter(function):
 
 
 def _callback_argument(call, function, parameter):
-    from .review_integrity import callback_argument
 
     return callback_argument(call, function, parameter)
 
@@ -3306,7 +3320,6 @@ def _oracle_imports(
     *,
     captured=False,
 ) -> dict:
-    from .import_context import import_source_symbol
 
     imports = {}
     for node in tree.body:
@@ -4369,7 +4382,6 @@ def _hollow_test_finding(
         node.name, test_function_patterns
     ):
         return None
-    from .review_integrity import structural_oracle_finding
     from .context_efficiency import _protocol_annotate_finding
     from . import test_oracle_misuse as oracle_misuse
 
@@ -4953,7 +4965,6 @@ def _test_oracle_findings(
     findings: list[dict[str, Any]] = []
     parents = _oracle_ancestor_map(nodes[0].body)
     collection_settings = _pytest_collection_settings(test_file_patterns)
-    from .review_integrity import test_execution_findings
 
     for node in nodes:
         if not isinstance(node, _FUNCTION_NODES) or any(
@@ -5259,7 +5270,6 @@ def _security_scan_tree(
         or (type(context_security_only) is bool and context_security_only is True)
         or _SECURITY_ONLY_SCAN.get() is True
     )
-    from . import fast_ast_nodes
 
     nodes = fast_ast_nodes(tree)
     aliases = _security_aliases(nodes)
@@ -5294,10 +5304,6 @@ def _security_scan_tree(
             if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
                 unittest_methods.update(id(method) for method in cls.body)
         class_helpers = _class_oracle_helpers(tree, oracle_aliases, unittest_methods)
-    from .review_integrity import redirect_source_findings
-    from .semantic_credential_sensor import (
-        configuration_and_credential_findings as configuration_findings,
-    )
 
     findings = _tenant_read_findings(
         relative, nodes, tenant_read_calls, aliases, tenant_read_bindings or {}
@@ -5408,7 +5414,6 @@ def _security_scan_file_snapshot(
 
 def _oracle_tree_fingerprint(tree):
     """Hash AST structure and source locations without considering sidecars."""
-    from .import_context import structural_ast_fingerprint
 
     return structural_ast_fingerprint(tree)
 
@@ -5440,7 +5445,6 @@ def _blocked_security_scan_report(
     tenant_policy_applies=False,
     source_limit=None,
 ):
-    from .audit_action_refs import blocked_security_scan_report
 
     return blocked_security_scan_report(
         sys.modules[__name__],
@@ -5643,7 +5647,6 @@ def _seal_security_scan(
     producer_source_model=None,
     _verified_runtime_rows=None,
 ) -> dict[str, Any]:
-    from .audit_action_refs import seal_security_scan
 
     return seal_security_scan(
         sys.modules[__name__],
@@ -5708,20 +5711,17 @@ def _security_scan_report(
 
 def _oracle_bound_row(workspace: Path, row: dict, sources: dict) -> None:
     """Require both original test and mutated production source in this scan."""
-    from .runtime_audit_integrity import oracle_bound_row
 
     return oracle_bound_row(sys.modules[__name__], workspace, row, sources)
 
 
 def _reconcile_runtime_oracles(workspace: Path, core: dict, evidence: tuple) -> dict:
     """Credit only signed same-test mutation observations, keeping static history."""
-    from .runtime_audit_integrity import reconcile_runtime_oracles
 
     return reconcile_runtime_oracles(sys.modules[__name__], workspace, core, evidence)
 
 
 def _validate_tenant_scopes(workspace: Path, scopes: dict | None) -> dict:
-    from .runtime_audit_integrity import validate_tenant_scopes
 
     return validate_tenant_scopes(sys.modules[__name__], workspace, scopes)
 
@@ -5733,7 +5733,6 @@ def _validate_cache_enabled(value: bool) -> bool:
 
 
 def _tenant_scope_read(call: str, bindings: dict) -> dict:
-    from .runtime_audit_integrity import tenant_scope_read
 
     return tenant_scope_read(sys.modules[__name__], call, bindings)
 
@@ -5825,6 +5824,5 @@ def _security_source_limit_report(
 
 def security_evals() -> dict[str, Any]:
     """Evaluate the same seeded security fixtures through the semantic lane."""
-    from .semantic_credential_sensor import security_evals as evaluate
 
     return evaluate()

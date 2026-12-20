@@ -66,6 +66,7 @@ import uuid
 
 from .attribution import Attribution, rollup_attributions
 from .protocol import RECEIPT_SCHEMA, package_version, provenance
+from . import file_sha256
 
 
 def write_atomic_bytes(
@@ -656,7 +657,6 @@ def _assembly_source_path(root: Path, value: str | Path) -> tuple[Path, str]:
 
 def _source_binding(root: Path, value: str | Path) -> dict[str, str]:
     """Hash one contained assembly input using the filesystem bytes."""
-    from . import file_sha256
 
     path, relative = _assembly_source_path(root, value)
     return {"path": relative, "sha256": file_sha256(path)}

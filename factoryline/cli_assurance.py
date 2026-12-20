@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 import os
+from . import canonical_or_bytes_sha as sha
 
 COMMAND_GROUP = "assurance"
 OWNER = "assurance-maintainers"
@@ -187,7 +188,6 @@ def _local_input(path):
 
 
 def _portfolio(receipts, policy):
-    from . import canonical_or_bytes_sha as sha
     from .operations_control import integration_review
 
     if not isinstance(receipts, list) or not 1 <= len(receipts) <= 128:
@@ -234,7 +234,6 @@ def _portfolio(receipts, policy):
 
 
 def _local_assurance(args):
-    from . import canonical_or_bytes_sha as sha
 
     if args.assurance_cmd == "differential":
         from .run_metrics import differential_review
@@ -467,7 +466,6 @@ def _probe(value):
 
 def _window_check(window, tree, probe, run, heads):
 
-    from . import canonical_or_bytes_sha as sha
 
     node = probe["test_nodeid"]
     record = dict(
@@ -527,7 +525,6 @@ def integration_window(
     """Prove exact Python assertions against a temporary, ordered merge of pinned heads."""
     from tempfile import TemporaryDirectory
 
-    from . import canonical_or_bytes_sha as sha
 
     targets = _window_inputs(base, heads, probes, seconds, trust_tests)
     with TemporaryDirectory(prefix="cf-window-") as folder:

@@ -45,6 +45,9 @@ from tempfile import TemporaryDirectory
 import shutil
 import stat
 import time
+from . import compat_sha
+from .contract import write_atomic_json
+from .runtime_audit_common import validate_production_mutation_trial
 
 
 E2E_PROOF_MANIFEST_SCHEMA = "factory.e2e_proof_manifest.v1"
@@ -573,7 +576,6 @@ def _native_files(root, paths):
 
 
 def _native_inputs_digest(files):
-    from . import compat_sha
 
     return compat_sha(
         [
@@ -585,7 +587,6 @@ def _native_inputs_digest(files):
 
 def native_snapshot_sha256(root: Path, snapshot_paths=None) -> str:
     """Recompute the reviewed project input binding without executing its code."""
-    from . import compat_sha
     from .runtime_audit_process import bounded_file_sha256
 
     resolved = root.resolve(strict=True)
@@ -1831,8 +1832,6 @@ def run_native_first_proof(
     root: Path, manifest_path: Path, *, out_dir: Path | None = None, snapshot_paths=None
 ) -> dict:
     """Execute baseline, reviewed mutant and clean recheck in separate disposable trees."""
-    from . import compat_sha
-    from .contract import write_atomic_json
     from .runtime_audit_process import bounded_file_sha256
 
     root = root.resolve(strict=True)
@@ -2297,7 +2296,6 @@ def _capture_pair_same_inputs(target, control):
 
 
 def _validate_unaffected_control_capture(control, target, root):
-    from .runtime_audit_common import validate_production_mutation_trial
     from .runtime_audit_process import validate_production_mutation_process
     from .runtime_audit_runner import _candidate_manifest
 
@@ -2345,7 +2343,6 @@ def _validate_unaffected_control_capture(control, target, root):
 
 
 def _validate_target_local_capture(target, root):
-    from .runtime_audit_common import validate_production_mutation_trial
     from .runtime_audit_process import validate_production_mutation_process
     from .runtime_audit_runner import _candidate_manifest
 

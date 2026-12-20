@@ -25,6 +25,7 @@ from .runtime_audit_common import (
     validate_production_mutation_origins,
     validate_production_mutation_trial,
 )
+from .runtime_audit_common import require_digest
 
 MAX_OUTPUT = 8 * 1024 * 1024
 _GO_OFFLINE_BINARY = "/usr/local/go/bin/go"
@@ -903,7 +904,6 @@ def _native_tool_environment(context, argv, cwd, scratch, *, deadline=None):
         raise RuntimeAuditError(
             "E_NATIVE_CONTEXT", "exact native tool context required"
         )
-    from .runtime_audit_common import require_digest
 
     require_digest(context["manifest_sha256"], "native manifest")
     root, executable = context["bundle_root"], context["executable"]

@@ -12,6 +12,8 @@ from typing import Any
 from . import sha256_hex as _guided_digest
 import ast
 import re
+from . import canonical_sha
+from . import sha256_hex
 
 
 _ORACLE_INPUTS = {
@@ -397,7 +399,6 @@ def _oracle_pins(raw: bytes, source_hash: str) -> dict:
 
 
 def _oracle_files(root: Path, source: Path, workflow: str, pins: dict) -> dict:
-    from . import sha256_hex
 
     folder = source.parent.parent / "oracle-evidence" / workflow
     evidence = {}
@@ -427,7 +428,6 @@ def _oracle_fields(raw: bytes) -> dict:
 def _oracle_replay(stage: Path, fields: dict, pins: dict) -> str:
     from hsf.runtime import Orchestrator
 
-    from . import canonical_sha
 
     artifact = stage / _ORACLE_INPUTS["artifact"][0]
     result = Orchestrator(
@@ -484,7 +484,6 @@ def _decision_oracle(
     expected_manifest: str | None = None,
 ) -> dict:
     """Check an opt-in oracle and emit only its checkpoint pin and replay digest."""
-    from . import sha256_hex
 
     path = source.with_name(source.name + ".oracle.json")
     relative = path.relative_to(root).as_posix()
@@ -536,7 +535,6 @@ def _shadow_read(root: Path, relative: str, limit: int = 1_048_576) -> bytes:
 
 
 def _shadow_pin(root: Path, reference: dict) -> bytes:
-    from . import sha256_hex
 
     if not isinstance(reference, dict) or set(reference) != {"path", "sha256"}:
         raise ValueError("HSF shadow requires exact evidence references")
@@ -617,7 +615,6 @@ def _shadow_inputs(root: Path, active: dict, pins: dict) -> dict:
 
 
 def _shadow_cases(raw: bytes) -> dict[str, tuple[str, str]]:
-    from . import canonical_sha
 
     cases = {}
     for line in raw.splitlines():

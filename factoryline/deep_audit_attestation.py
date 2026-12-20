@@ -40,6 +40,12 @@ import json
 import re
 import zipfile
 import zlib
+from .deep_audit import apply_retained_native_completion
+from .deep_audit_contract import _semgrep_inventory_ids
+from .deep_audit_sarif import _local_absolute_path
+from .deep_audit_sarif import _local_execution_context
+from .deep_audit_sarif import _osv_challenge_rows
+from .runtime_audit_common import _validate_runner_facts
 
 SCHEMA = "factory.deep-audit-attestation.v1"
 PAYLOAD_TYPE = "application/vnd.factory.deep-audit-attestation.v1+json"
@@ -466,7 +472,6 @@ def _review_provenance(review, coordinator, binding):
 
 
 def _review_native_lanes(plan, evidence, inventory, run_id, directory):
-    from .deep_audit import apply_retained_native_completion
     from .deep_audit_sarif import matches_recorded_findings, normalize_execution_bundle
 
     lanes = {lane["id"]: lane for lane in plan["lanes"]}
@@ -1780,7 +1785,6 @@ def _osv_source_root_prefix(source_root):
 
 def verify_osv_retained_challenge(observation, lane, bound, obligation, kind):
     """Verify pinned OSV control artifacts."""
-    from .deep_audit_sarif import _osv_challenge_rows
 
     try:
         evidence = observation["osv_native_evidence"]
@@ -1929,7 +1933,6 @@ def verify_trivy_rule_execution(
     evidence, lane, sources, report, *, disabled_rule_id=None
 ):
     """Replay Trivy applicability and outcomes from JSON and SARIF."""
-    from .runtime_audit_common import _validate_runner_facts
 
     config, ignore, observations = _deep_audit_io._trivy_evidence_inputs(
         evidence, lane, sources, disabled_rule_id
@@ -2098,7 +2101,6 @@ def _semgrep_rules_path(mode):
 
 def _semgrep_rule_inventory(config, lane):
     import yaml
-    from .deep_audit_contract import _semgrep_inventory_ids
 
     if _deep_audit_io.sha256_bytes(config) != lane["ruleset_sha256"]:
         raise RuntimeAuditError("E_SEMGREP_RULESET", "pinned Semgrep ruleset differs")
@@ -2319,7 +2321,6 @@ def _semgrep_rule_runs(
 ):
     from .runtime_audit_process import run_bounded_command
 
-    from .deep_audit_sarif import _local_execution_context
 
     execution_context = _local_execution_context(execution_context, lane)
     if execution_context:
@@ -2409,7 +2410,6 @@ def _semgrep_rule_runs(
 
 
 def _verify_semgrep_execution_facts(facts, timeout_seconds):
-    from .runtime_audit_common import _validate_runner_facts
 
     _validate_runner_facts(facts, facts.get("timeout_seconds"))
     if facts["timeout_seconds"] > timeout_seconds:
@@ -2642,7 +2642,6 @@ def _semgrep_raw_bindings(
 
 
 def _local_semgrep_raw_argv(observation, index, context, prefix):
-    from .deep_audit_sarif import _local_absolute_path
 
     prefix = list(prefix)
     prefix[0] = context["executable"]
@@ -3051,7 +3050,6 @@ def _codeql_verify_retained_sessions(execution, records, metadata):
 
 
 def _codeql_retained_invocation(invocation):
-    from .runtime_audit_common import _validate_runner_facts
 
     facts = invocation["execution"]
     _validate_runner_facts(facts, facts["timeout_seconds"])
@@ -3538,7 +3536,6 @@ def _codeql_run_info_batch(profile, source, scratch, deadline, requests, count, 
 
 def _codeql_run_session(profile, source, directory, deadline, requests, limits):
     from .runtime_audit_process import run_bounded_command
-    from .runtime_audit_common import _validate_runner_facts
 
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:
@@ -3585,7 +3582,6 @@ def _codeql_query_result_record(
     raw,
 ):
     from .runtime_audit_process import run_bounded_command
-    from .runtime_audit_common import _validate_runner_facts
 
     remaining = int(deadline - _deep_audit_io.time.monotonic())
     if remaining < 1:

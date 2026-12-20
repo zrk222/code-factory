@@ -47,6 +47,10 @@ from collections import defaultdict
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 import os
+from . import import_context
+from .import_context import binding_walker_epoch
+from .import_context import prepared_security_snapshot_batch
+from .runtime_audit_common import RuntimeAuditError
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -1235,7 +1239,6 @@ class _VerifierBindingMemo:
             SourceSnapshotIndex,
             _helper_snapshot,
         )
-        from .import_context import binding_walker_epoch
 
         index = inventory.get("index") if isinstance(inventory, dict) else None
         if (
@@ -1266,7 +1269,6 @@ class _VerifierBindingMemo:
 
     def query(self, statements, name):
         from .credential_role_constructor_provider import _binding_occurrence_events
-        from .import_context import binding_walker_epoch
 
         if (
             not self.active
@@ -1305,7 +1307,6 @@ class _VerifierBindingMemo:
             _helper_snapshot,
             _same_helper_epoch,
         )
-        from .import_context import binding_walker_epoch
 
         if self.inputs is None:
             return not self.changed
@@ -3413,7 +3414,6 @@ def _run_spawned_scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
     from .credential_role_constructor_provider import security_snapshot_model
-    from .import_context import prepared_security_snapshot_batch
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
         :7
@@ -3569,7 +3569,6 @@ def _batch_settle(source_model_out):
 
 
 def _batch_absorb(source_model_out, states):
-    from .runtime_audit_common import RuntimeAuditError
 
     current = _batch_memo(source_model_out)
     for item in states:
@@ -3847,7 +3846,6 @@ def _foreign_batch_file_facts(
 def _build_foreign_provider_batch_entry(
     fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
 ):
-    from . import import_context
 
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
     wildcard_for_all, total = False, 0

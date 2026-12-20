@@ -22,6 +22,7 @@ from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module e
 from . import compat_sha as _sha
 from . import atomic_text as _atomic_text
 from . import CodedError
+from .attribution import requirement_coverage
 
 
 CHANGE_REVIEW_SCHEMA = "factory.change_review.v1"
@@ -785,7 +786,6 @@ def review_change(
     audit_policy: str | None = None,
 ) -> dict:
     """Compile a deterministic change review without executing a gate or writing files."""
-    from .attribution import requirement_coverage
     from .graph_ops import graph_ops_impact
 
     workspace = Path(root).resolve()

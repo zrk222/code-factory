@@ -50,6 +50,25 @@ import re
 import shutil
 import subprocess
 import time
+from . import CodedRuntimeError
+from . import canonical_sha
+from . import compat_sha
+from . import file_sha256
+from . import is_sha256_hex
+from . import sha256_hex
+from . import utc_iso
+from .enterprise_receipts import EnterpriseReceiptError
+from .enterprise_receipts import _b64e
+from .enterprise_receipts import _json_loads
+from .enterprise_receipts import _load_private_key
+from .enterprise_receipts import generate_key_material
+from .repo_coordination import install_local_ignore
+from .the_janitor_core import _lead_paths
+from .the_janitor_core import guard
+from .the_janitor_core import ir_phases
+from .the_janitor_core import receipt_payload
+from .the_janitor_core import rotation_check
+from .the_janitor_core import sweep
 
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
@@ -574,7 +593,6 @@ def _janitor_key_directory() -> Path:
 
 def _janitor_key(path: Path | None, *, pre_commit: bool = False) -> Any:
 
-    from .enterprise_receipts import _load_private_key
 
     configured = os.getenv("FACTORY_JANITOR_SIGNING_KEY")
     if path is not None or configured:
@@ -593,7 +611,6 @@ def _janitor_key(path: Path | None, *, pre_commit: bool = False) -> Any:
 
 
 def _janitor_keygen(args: Any) -> int:
-    from .enterprise_receipts import generate_key_material
 
     directory = (args.out_dir or _janitor_key_directory()).expanduser().absolute()
     try:
@@ -617,9 +634,6 @@ def _janitor_keygen(args: Any) -> int:
 
 
 def _janitor_seal(body: dict, key: Any) -> dict:
-    from . import sha256_hex
-    from .enterprise_receipts import _b64e
-    from .the_janitor_core import receipt_payload
 
     packet = receipt_payload(body, actor=body["actor"])
     public = _janitor_public(key.public_key())
@@ -640,7 +654,6 @@ def _janitor_seal(body: dict, key: Any) -> dict:
 def _janitor_body(kind: str, **fields: Any) -> dict:
     from uuid import uuid4
 
-    from . import utc_iso
 
     return {
         "schema": f"{_JANITOR}.{kind}.v1",
@@ -652,7 +665,6 @@ def _janitor_body(kind: str, **fields: Any) -> dict:
 
 
 def _janitor_load(path: Path) -> Any:
-    from .enterprise_receipts import _json_loads
 
     if not path.is_file() or path.stat().st_size > 32_000_000:
         raise ValueError("Janitor JSON must be a bounded file")
@@ -676,8 +688,6 @@ def _janitor_store(
 
 
 def _janitor_blame(target: Path) -> dict:
-    from . import sha256_hex
-    from .the_janitor_core import _lead_paths
 
     requested = target.absolute()
     cwd = next(path for path in (requested, *requested.parents) if path.is_dir())
@@ -868,7 +878,6 @@ def _janitor_capture(
     *,
     source_env: dict[str, str] | None = None,
 ) -> tuple[list[dict], list[str]]:
-    from . import sha256_hex
 
     if len(rows) > _JANITOR_LIMIT:
         raise ValueError(
@@ -1120,7 +1129,6 @@ def _janitor_lead_reviews(
     allowlist: dict | None,
     sources: dict,
 ) -> list[dict]:
-    from . import canonical_sha
 
     supported = {(row["path"], row["line"]) for row in findings}
     reviews = []
@@ -1164,7 +1172,6 @@ def _janitor_lead_reviews(
 
 def _janitor_core_guard(stage: Path) -> list[dict]:
 
-    from .the_janitor_core import guard
 
     if not any(name.startswith("GIT_") for name in os.environ):
         return guard(stage)
@@ -1209,7 +1216,6 @@ def _janitor_history_snapshot(root: Path) -> bytes:
 
 
 def _janitor_history(root: Path) -> dict:
-    from . import sha256_hex
 
     snapshot = _janitor_history_snapshot(root)
     head = snapshot.partition(b"\n")[0].decode("ascii") or None
@@ -1411,7 +1417,6 @@ def _janitor_head_blob(root: Path, head: bytes, path: str) -> str | None:
 
 def _janitor_blame_head_leads(root: Path, snapshot: bytes, path: str) -> dict:
 
-    from . import sha256_hex
 
     head = snapshot.partition(b"\n")[0]
     if not head:
@@ -1577,7 +1582,6 @@ def _janitor_history_role_snapshot(
 ) -> tuple[str, dict, dict]:
     """Run the existing passive classifier on the bounded introducing tree."""
 
-    from . import sha256_hex
 
     env = _janitor_history_git_env()
     try:
@@ -1668,7 +1672,6 @@ def _janitor_history_capture(root: Path, blobs: list, limits: set[str]) -> Itera
 
 
 def _janitor_history_scan(root: Path, snapshot: bytes) -> dict:
-    from . import sha256_hex
 
     blobs, limits = _janitor_history_objects(root, snapshot)
     leads: list[dict] = []
@@ -1835,7 +1838,6 @@ def _janitor_scope_paths(scope: Path):
 
 
 def _janitor_sweep_plan(root: Path, scope_arg: Path) -> dict:
-    from .the_janitor_core import sweep
 
     scope = _janitor_inside(root, scope_arg)
     if (
@@ -1870,7 +1872,6 @@ def _janitor_sweep_plan(root: Path, scope_arg: Path) -> dict:
 
 
 def _janitor_sweep_guard(scope: Path, names: set[str]) -> tuple[dict, dict, list]:
-    from . import sha256_hex
     from .the_janitor_core import _KEYFILE_NAMES, _scan_lines_for_leads
 
     files, protected, leads = {}, {}, []
@@ -2055,7 +2056,6 @@ def _janitor_remove(scope: Path, name: str, expected: str) -> bool:
 
 
 def _janitor_sweep(root: Path, args: Any, key: Any) -> dict:
-    from .the_janitor_core import receipt_payload
 
     purge = getattr(args, "purge", None)
     if purge is not None:
@@ -2125,7 +2125,6 @@ def _janitor_apply_sweep(
 
 
 def _janitor_quarantine(root: Path, digest: str, *, create: bool = True) -> Path:
-    from . import is_sha256_hex
 
     if not is_sha256_hex(digest):
         raise ValueError("Invalid Janitor quarantine digest")
@@ -2155,7 +2154,6 @@ def _janitor_quarantine(root: Path, digest: str, *, create: bool = True) -> Path
 def _janitor_quarantine_file(
     scope: Path, quarantine: Path, name: str, expected: str
 ) -> dict | None:
-    from . import file_sha256
 
     try:
         source = _janitor_inside(scope, Path(name))
@@ -2230,8 +2228,6 @@ def _janitor_purge(root: Path, scope: Path, receipt: Path, key: Any) -> dict:
 
 
 def _janitor_ledger(path: Path) -> tuple[list[dict], str]:
-    from . import sha256_hex
-    from .enterprise_receipts import _json_loads
 
     if path.name != "mcp_full_keys.json" or path.stat().st_size > 2_000_000:
         raise ValueError("Expected a bounded mcp_full_keys.json")
@@ -2334,7 +2330,6 @@ def _janitor_secure_file(path: str, flags: int) -> int:
 def _janitor_hsf_compile(
     executable: str, directory: Path, spec: Path, cases: Path, key_path: Path
 ) -> dict:
-    from . import file_sha256
     from .studio_evidence import _decision_proof
 
     options = [
@@ -2434,7 +2429,6 @@ def _janitor_bound_ledger(root: Path, args: Any) -> tuple[list[dict], str, dict]
 
 def _janitor_rotation(root: Path, args: Any) -> dict:
 
-    from .the_janitor_core import rotation_check
 
     rows, ledger_digest, bound = _janitor_bound_ledger(root, args)
     as_of = _janitor_time(args.as_of)
@@ -2465,7 +2459,6 @@ _IR_PHASES = ("guard", "revoke", "sweep", "rotate", "verify", "lessons")
 
 
 def _janitor_ir_phases(guard: dict) -> list[dict]:
-    from .the_janitor_core import ir_phases
 
     return [
         *ir_phases(guard),
@@ -2531,7 +2524,6 @@ def _janitor_ir_step(
 
 
 def _janitor_worktree_binding(root: Path) -> dict:
-    from . import sha256_hex
 
     flags = ("diff", "--no-ext-diff", "--no-textconv", "--binary")
     return {
@@ -2673,7 +2665,6 @@ def _janitor_record_revoke(root: Path, state: dict, args: Any) -> dict:
 
 
 def _janitor_revocation_digest(path: Path) -> str:
-    from . import file_sha256
 
     if (
         not path.is_absolute()
@@ -2686,7 +2677,6 @@ def _janitor_revocation_digest(path: Path) -> str:
 
 
 def _janitor_recheck_revocation(state: dict) -> dict | None:
-    from . import is_sha256_hex
 
     target = _janitor_inside(
         state["directory"], Path("human-revocation.json"), missing=True
@@ -2982,7 +2972,6 @@ def _janitor_reuse_phase(
 
 
 def _janitor_ir(root: Path, args: Any, key: Any) -> dict:
-    from . import sha256_hex
 
     human = _janitor_trust(args.human_public_key)
     if _janitor_public(human) == _janitor_public(key.public_key()):
@@ -3091,8 +3080,6 @@ def _janitor_dispatch(root: Path, args: Any, key: Any) -> dict:
 
 def _run_janitor(args: Any) -> int:
 
-    from . import CodedRuntimeError
-    from .enterprise_receipts import EnterpriseReceiptError
 
     try:
         if args.janitor_cmd == "keygen":
@@ -3282,7 +3269,6 @@ def _janitor_readiness(args: Any, evaluate: Any) -> dict:
 def janitor_workspace_summary(root: Path) -> dict:
     """Provide a small read-only projection checked against the operator's key."""
 
-    from . import CodedRuntimeError
 
     root = root.resolve(strict=True)
     configured = os.getenv("FACTORY_JANITOR_PUBLIC_KEY")
@@ -3426,7 +3412,6 @@ def _janitor_ir_direction(body: dict) -> str:
 # Auto-audit owns observation only. A JSON projection never authorizes a build.
 def _audit_directory(root):
     from .live_activity import _local_directory, live_directory
-    from .repo_coordination import install_local_ignore
 
     directory = _local_directory(
         live_directory(root, create=True) / "auto-audit", create=True
@@ -3677,7 +3662,6 @@ def _audit_handoff(root, directory, feature, report):
     from .assembly_process import run_cli_detailed
     from .repo_coordination import _check_snapshot, _check_digest
     from .live_activity import write_live_record
-    from . import compat_sha
 
     _check_digest(report, "receipt_sha256")
     snapshot = report["snapshot"]
@@ -3725,7 +3709,6 @@ def _audit_handoff(root, directory, feature, report):
 
 def _record_auto_audit(root, directory, row, report):
     """Retain the last bounded staged projection, never feed it back as approval."""
-    from . import compat_sha
     from .live_activity import write_live_record
 
     _janitor_inside(root, directory)

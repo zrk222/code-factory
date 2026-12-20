@@ -28,6 +28,7 @@ import xml.etree.ElementTree as ET
 import base64
 import copy
 import json
+from .runtime_audit_common import sha256_bytes as common_sha256
 
 _NATIVE_REPORT_ROLES = {
     "codeql": "sarif_report",
@@ -5532,7 +5533,6 @@ def _run_semgrep_challenge(
     execution_context=None,
     cancelled=None,
 ):
-    from .runtime_audit_common import sha256_bytes as common_sha256
 
     fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
     fixture_manifest = dict(

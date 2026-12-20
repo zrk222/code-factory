@@ -21,6 +21,10 @@ from .audit_action_refs import (
     _security_scan_state,
     _verifier_signing_inventory,
 )
+from . import audit_action_refs
+from .import_context import application_configuration_names
+from .import_context import captured_symbol_imports
+from .runtime_audit_common import RuntimeAuditError
 
 _ROLE_REBUILD_CONTEXT = ContextVar("factory-role-rebuild-context", default=None)
 _RULE_SPAN_KEYS = ("code", "path", "line", "column", "end_line", "end_column")
@@ -344,7 +348,6 @@ def _trusted_core_configured_bindings(core, sources, configurations):
 def _trusted_core_source_binding(
     row, *, configuration=False, database_configuration=False
 ):
-    from .import_context import application_configuration_names
 
     if not isinstance(row, dict):
         return None
@@ -473,8 +476,6 @@ def _trusted_core_tenant_arguments(core, audit):
 def _trusted_core_native_security_rows(
     captured, tenant, audit, fixture_bindings=None, *, provisional_exclusions=None
 ):
-    from . import audit_action_refs
-    from .runtime_audit_common import RuntimeAuditError
 
     calls, argument_bindings, applies = tenant
     native_rows = []
@@ -3278,7 +3279,6 @@ def _pickle_role_callback_risk(tree, trees=None):
 def _conditional_provider_binding(finding, core, bindings, audit):
     from . import review_audits as native_audit
     from .finite_capture import provider_analysis_profile
-    from .runtime_audit_common import RuntimeAuditError
 
     profile = core.get("provider_analysis_profile")
     captured = core.get("_primitive_source_bytes")
@@ -3620,7 +3620,6 @@ def _application_fixture_use_proof(evidence, bindings, facts, source_bytes):
 
 def _application_class_source_inputs(source_bytes, bindings, configs):
     """Validate current full-source and selected configuration bytes before rebuilding class facts."""
-    from .import_context import application_configuration_names
 
     configuration_names = application_configuration_names(configs)
     if (
@@ -3668,7 +3667,6 @@ def _presentation_data_role_recomputes(evidence, bindings, facts, source_bytes):
     from .credential_role_constructor_provider import PresentationRoleIndex
     from .mock_fixture_provenance import application_test_index
     from .context_efficiency import provider_context_cache_helpers
-    from .import_context import captured_symbol_imports
 
     try:
         index = _application_role_rebuild_index(

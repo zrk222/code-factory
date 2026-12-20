@@ -33,6 +33,7 @@ from importlib import import_module
 from importlib.util import resolve_name
 from types import SimpleNamespace
 from urllib.parse import urlsplit
+from . import _bind_source_call
 
 
 def captured_django_startup_body(node):
@@ -76,7 +77,6 @@ def captured_django_startup_body(node):
 
 def _captured_hmac_operands(call):
     """Bind a one-shot HMAC constructor with explicit message and digest operands."""
-    from . import _bind_source_call
 
     signature = ast.parse("def new(key, msg, digestmod): pass").body[0]
     try:

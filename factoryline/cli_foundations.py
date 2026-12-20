@@ -13,6 +13,7 @@ from typing import Any
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES
 
 from .failure_guidance import explain_failure
+from . import __version__
 
 
 def _script_alias_suffix(entry, root: Path) -> str:
@@ -111,7 +112,6 @@ def emit_version(as_json: bool) -> int:
         from .protocol import _emit_version
 
         return _emit_version(True)
-    from . import __version__
 
     print(f"factory {__version__}")
     return 0

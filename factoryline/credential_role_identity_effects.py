@@ -22,6 +22,24 @@ from .import_context import bind_fingerprint_epoch
 from dataclasses import replace
 from string import Formatter
 from types import FunctionType
+from . import credential_role_constructor_provider as provider
+from . import credential_role_identity_effects as effects
+from . import finite_capture
+from . import review_audits
+from . import review_audits as audit
+from . import review_integrity
+from . import review_integrity as flow
+from . import semantic_credential_sensor
+from . import semantic_credential_sensor as sensor
+from .credential_role_constructor_provider import _presentation_provider_shadow
+from .credential_role_constructor_provider import _scope_scope_bindings
+from .credential_role_constructor_provider import class_chain
+from .credential_role_constructor_provider import django_user_identifier_contract
+from .finite_capture import captured_scalar_guard
+from .finite_capture import captured_value_use_closure
+from .finite_capture import evaluate_helper_flow
+from .import_context import import_resolution_helpers
+from .pytest_collection_audit import captured_pytest_configuration
 
 
 @dataclass(frozen=True)
@@ -310,10 +328,6 @@ def resolve_source_identity_call(
     if wrapper is None:
         return None
     from .mock_fixture_provenance import _app_source_symbol
-    from .credential_role_constructor_provider import (
-        _scope_scope_bindings,
-    )
-    from . import review_audits as audit
 
     lexical_scope = lexical_scope or _scope_scope_bindings(
         call, index.parents[path], None
@@ -370,7 +384,6 @@ def resolve_source_identity_call(
 def _source_identity_binding_check(
     index, call, path, callee_path, function, providers, audit, deferred
 ):
-    from . import credential_role_constructor_provider as provider
 
     terminal_provider_mutation = provider._captured_terminal_provider_mutation
 
@@ -477,7 +490,6 @@ def _bind_source_identity_call(call, index, callee_path, function):
 
 
 def _source_call_head_shadowed(call, index, path, audit):
-    from .credential_role_constructor_provider import _presentation_provider_shadow
 
     head = call.func
     while isinstance(head, ast.Attribute):
@@ -2257,7 +2269,6 @@ def own_function_nodes(function, path, index, known_scalars=None):
 def _selected_scalar_children(node, known_scalars):
     if not known_scalars or not isinstance(node, (ast.If, ast.IfExp)):
         return None
-    from .finite_capture import captured_scalar_guard
 
     truth = captured_scalar_guard(node.test, known_scalars, lambda _node: False)
     if truth is None:
@@ -2432,7 +2443,6 @@ def _module_binding_is_exact(class_ref, expression, path, index, imports, classe
 
 
 def _class_chain(index, class_ref, imports, classes, audit):
-    from .credential_role_constructor_provider import class_chain
 
     return class_chain(index, class_ref[0], class_ref[1], imports, classes, audit)
 
@@ -2861,7 +2871,6 @@ class _Analyzer:
                 else "NO_RETURN"
             )
             return
-        from .finite_capture import evaluate_helper_flow
 
         initial = {
             name: value
@@ -3384,7 +3393,6 @@ def _fixture_class_maps(index):
 
 
 def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()):
-    from . import review_audits as audit
 
     chain = _class_binding.resolve_class_chain_with_terminals(
         index["source"],
@@ -3413,7 +3421,6 @@ def _fixture_chain(index, path, owner, maps, terminal, contract, *, protected=()
 def _fixture_identity_decorators(index, path, owner, *, require_execution=False):
     """Conditional unittest skip markers preserve C3 identity; opaque decorators do not."""
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
 
     source = index["source"]
     for marker in owner.decorator_list:
@@ -3487,7 +3494,6 @@ def _fixture_literal_setting(tree, name):
 
 def _django_test_collected_methods(index, path, roots, patterns, maps):
     from . import mock_fixture_provenance as fixture
-    from . import review_audits as audit
     from .pytest_collection_audit import (
         _pytest_collection_hook_names,
         _pytest_file_matches,
@@ -3795,7 +3801,6 @@ def _django_test_consumer_record(index, path, function, call, model):
 
 def _fixture_settings(index):
     from . import mock_fixture_provenance as fixture
-    from .pytest_collection_audit import captured_pytest_configuration
 
     selection = captured_pytest_configuration(index["configuration_bytes"])
     if selection is None:
@@ -4409,7 +4414,6 @@ def django_testcase_helper_secret_evidence(index, path, literal, assignment, sec
     if credential is None:
         return None
     creation, client, login, password = credential
-    from .credential_role_constructor_provider import django_user_identifier_contract
 
     identifier_contract = django_user_identifier_contract(index)
     if identifier_contract is None:
@@ -4875,7 +4879,6 @@ def _fixture_keywords(call):
 
 def _fixture_owned_field_closure(index, path, owner, creation, methods, consumer):
     from . import mock_fixture_provenance as fixture
-    from .finite_capture import captured_value_use_closure
 
     assignment = index["source"].parents[path].get(id(creation))
     target = (
@@ -5272,11 +5275,7 @@ def module_fixture_credential_evidence(index, path, statement, secret):
 def module_fixture_helper_epoch():
     """Bind every captured module-role predicate and its reused source resolver."""
     from . import mock_fixture_provenance as fixture
-    from . import credential_role_constructor_provider as provider
     from . import credential_role_method_use_getter_audit as getter
-    from . import review_integrity
-    from . import finite_capture
-    from . import review_audits
     from . import credential_identity_audit as application_audit
     from .django_class_fixture_audit import class_fixture_helpers
 
@@ -5624,7 +5623,6 @@ def _structural_closed_consumer_uses(
     function, name, roots, parents, scope_of, transform
 ):
     """Share one complete use graph; family contracts supply permitted terminals."""
-    from .finite_capture import captured_value_use_closure
 
     origin = binding_occurrences(function.body, name)
     if len(origin) != 1 or not isinstance(origin[0], ast.Name):
@@ -5779,7 +5777,6 @@ def _security_structural_request_value(expression, leaf, value_type):
 def _security_structural_summary_context(
     call, function, roots, path, index, source_resolved, callee_path
 ):
-    from . import finite_capture
 
     if (
         not isinstance(call, ast.Call)
@@ -5829,9 +5826,6 @@ def _source_index_request_leaf_values(function, path, index):
     """Project request leaves only from the validated source node and its lexical bindings."""
     if not index.validate(path) or id(function) not in index.parents[path]:
         return {}
-    from . import review_audits as audit
-    from . import review_integrity as flow
-    from . import semantic_credential_sensor as sensor
 
     tree = index.snapshots[path]
     aliases = audit._security_aliases(tree.body)
@@ -5889,12 +5883,7 @@ def _source_request_parent_statement(expression, function, parents):
 def security_value_helper_epoch():
     """Bind cached proofs to the shared value, effect, binding and transfer kernel."""
     from . import credential_identity_audit
-    from . import finite_capture
-    from . import semantic_credential_sensor
-    from . import credential_role_identity_effects as effects
     from . import credential_role_method_use_getter_audit as getter
-    from . import review_audits as audit
-    from .import_context import import_resolution_helpers
     from .credential_role_constructor_provider import (
         _presentation_provider_shadow,
         constructor_provider_helper_epoch,

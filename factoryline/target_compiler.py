@@ -18,6 +18,7 @@ from .app_builder import (
 from .capability_packs import target_inventory
 from .app_builder import NO_EVAL, NO_NETWORK, ssat_module, ssat_yaml, write_output_map
 from . import file_sha256 as _file_sha
+from .failure_guidance import explain_failure
 
 
 TARGET_SCHEMA = "factory.target.v1"
@@ -33,7 +34,6 @@ class TargetCompileError(ValueError):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
-        from .failure_guidance import explain_failure
 
         self.guidance = explain_failure(code, message)
 

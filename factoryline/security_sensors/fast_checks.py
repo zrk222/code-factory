@@ -30,6 +30,10 @@ from io import StringIO
 from itertools import chain
 import codecs
 import hashlib
+from .. import canonical_sha
+from .. import compat_sha
+from .. import read_bounded
+from .. import sha256_hex
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -161,7 +165,6 @@ def _sensor_cache_path(root: Path) -> Path | None:
 
 
 def _captured_scan(root, files, sources):
-    from .. import sha256_hex
 
     expected = {sha256_hex(name.encode()): sources[name] for name in files}
     report = scan_tree(root, files=(root / name for name in files))
@@ -229,7 +232,6 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
 
 def captured_patterns(stage, sources, excluded):
     """Review only already captured, hash-bound Janitor bytes. No cache or network."""
-    from .. import canonical_sha
 
     files = [name for name in sources if Path(name).suffix.lower() in EXT_LANG]
     missed = sum(Path(name).suffix.lower() in EXT_LANG for name in excluded)
@@ -369,7 +371,6 @@ def _launch_kind(rel: str) -> str | None:
 
 
 def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
-    from .. import read_bounded
 
     try:
         info = path.lstat()
@@ -1682,7 +1683,6 @@ def _policy_rows(
 
 def policy_receipt(files, leads):
     """Bind the policy ledger including every omission. No authority is inherited."""
-    from .. import compat_sha
 
     counts = dict(Counter(r["handling"] for r in files))
     gaps = sum(

@@ -11,6 +11,7 @@ from hashlib import sha256
 import os
 import stat
 import time
+from . import compat_sha
 
 COMMAND_GROUP = "coordination"
 OWNER = "coordination-maintainers"
@@ -862,7 +863,6 @@ def _assertion_inputs(root, deadline, args, git):
 
 
 def _auto_assertion(args, child, rehearse):
-    from . import compat_sha
     from .repair_loop import (
         checked_expectations,
         verified_regression,

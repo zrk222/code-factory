@@ -30,6 +30,8 @@ from . import CodedError
 from collections import Counter
 from time import monotonic
 import ast
+from . import compat_sha
+from .e2e_proof import _first_proof_copy
 
 
 MANIFEST_SCHEMA = "factory.repair-loop-manifest.v1"
@@ -745,7 +747,6 @@ def _compound_assertion(source, stmt, call, indent, end):
 
 
 def _repair_activation(activation, marker):
-    from . import compat_sha
 
     proof = _hash(activation.get("receipt_sha256"), "activation digest")
     _hash(activation.get("proof_receipt_sha256"), "underlying proof digest")
@@ -787,7 +788,6 @@ def _repair_rehearsal(candidate):
 
 
 def _pinned_repair(path, expected, intent_pin):
-    from . import compat_sha
 
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
@@ -1018,7 +1018,6 @@ def _repair_candidate_files(workspace, candidate):
 
 
 def _repair_control(copied, subject, candidate, deadline, before, after):
-    from .e2e_proof import _first_proof_copy
     from .live_feedback import _INCIDENT_RUNNER, _incident_run_copy
 
     if deadline <= monotonic():

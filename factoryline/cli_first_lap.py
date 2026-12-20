@@ -114,6 +114,10 @@ from fnmatch import fnmatchcase
 from tempfile import TemporaryDirectory
 import os
 import time
+from . import check_exit_code
+from . import compat_sha
+from . import file_sha256
+from .cli_coordination import _display_value
 
 
 def add_parser(sub: Any) -> None:
@@ -563,7 +567,6 @@ def _worker_status(scan):
 
 
 def _check_scan(scan, staged):
-    from . import compat_sha
 
     if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
         "run_receipt_sha256"
@@ -844,7 +847,6 @@ def _language_result(result, code, flags):
 
 
 def _language_lane(root, deadline, report, args):
-    from . import file_sha256
 
     kind, manifest = (
         ("native", args.native_manifest)
@@ -1042,7 +1044,6 @@ def _mission_modules(root, feature, ui, run_id, result):
 def _mission_check(root, feature, report, ui, run_id=None):
     """Reuse the strict verifier, including SpecLine, ForgeLine and conditional bricks."""
     from .verification import verify_feature
-    from . import compat_sha
 
     selected = {"sequence_run_id": run_id} if run_id else {}
     result = verify_feature(root, feature, strict_release=True, **selected)
@@ -1270,7 +1271,6 @@ def _prepare_mission(root, feature):
     """Build only from current intent, then require this exact recorded sequence."""
     from .assembly import assemble, _current_spec_gate
     from .continuation import FEATURE_PATTERN
-    from . import compat_sha
 
     if not FEATURE_PATTERN.fullmatch(feature):
         return {"state": "BLOCK", "status": "halted", "reason": "feature"}
@@ -2314,7 +2314,6 @@ def _evaluate_check(args, *, preparing=False):
 
 
 def _seal_check(report):
-    from . import compat_sha
 
     report["review"] = _review_check(report)
     if report["verdict"] == "NO_CHANGES":
@@ -2324,7 +2323,6 @@ def _seal_check(report):
 
 
 def _emit_check(args, report):
-    from . import check_exit_code
     from .cli_review_surfaces import record_cli_check
 
     record_cli_check(Path(args.root).resolve(), report)
@@ -2430,7 +2428,6 @@ def _adopt_summary(packet):
 def _adopt(args):
     from .adoption import first_proof_survey
     from .cli_wrap import _HARNESS_GUIDANCE
-    from . import compat_sha
 
     root = Path(args.root).resolve()
     if not root.is_dir():
@@ -2536,7 +2533,6 @@ def _offline_scan_child():
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
 
-    from . import compat_sha
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
     from .security_sensors.fast_checks import (
@@ -2713,7 +2709,6 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
     Workspace receipts stay unchanged and verifiers skip ``gate``, as they skip
     ``fast_checks``. Staged receipts cover their whole output, so reseal them.
     """
-    from . import compat_sha
     from .adoption import scan_gate
 
     fail_on = getattr(args, "fail_on", None)
@@ -2813,7 +2808,6 @@ def _execute_scan_request(
 
 
 def _review_and_scan(args, interactive, baseline):
-    from .cli_coordination import _display_value
     from .cli_review_surfaces import review_plan, review_scan
     from .repair_loop import show_launch_recheck
 

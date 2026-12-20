@@ -34,6 +34,7 @@ from .audit_action_refs import audit_remediation_packet
 from time import monotonic
 import hashlib
 import os
+from . import __version__ as _package_version
 
 Evaluator = Callable[..., dict[str, Any]]
 EVALUATORS: dict[str, Evaluator] = {
@@ -705,7 +706,6 @@ def _commercial_admission(*, owner: str, binding: dict, verification: dict):
     """
     from datetime import datetime, timezone
 
-    from . import __version__ as _package_version
     from .enterprise_enforcement import (
         CommercialAdmissionError,
         CommercialGate,

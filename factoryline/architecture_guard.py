@@ -22,6 +22,7 @@ from .worker_budget import (
     tracked_file_sizes as tracked_file_sizes,
     find_oversized_tracked_files as find_oversized_tracked_files,
 )
+from .worker_budget import fast_python_file_stats
 
 try:
     import tomllib
@@ -912,7 +913,6 @@ def measure_import_coupling(
     package_root: Path, *, report: dict | None = None
 ) -> dict[str, int]:
     """Measure intra-package cycle size and function-local import count."""
-    from .worker_budget import fast_python_file_stats
 
     _load_import_disk_cache()
     root = Path(package_root).resolve()
@@ -974,4 +974,7 @@ def module_regressions(baseline: Path, current: dict) -> list[str]:
                 drops.append(
                     f"{name}.{key} {old} -> {new} ({before[key]} -> {after[key]})"
                 )
+    old, new = (sum(r["local_imports"] for r in s["modules"].values()) for s in (previous, current))
+    if new > old:
+        drops.append(f"function-local imports grew {old} -> {new}")
     return drops

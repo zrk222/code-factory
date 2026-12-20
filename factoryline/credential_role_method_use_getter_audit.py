@@ -66,6 +66,30 @@ from .credential_role_identity_effects import (
 )
 from types import FunctionType
 from pathlib import Path
+from . import credential_role_constructor_provider as credential_role_scope_bindings
+from . import credential_role_constructor_provider as provider
+from . import credential_role_constructor_provider as scopes
+from . import credential_role_method_use_getter_audit as consumers
+from . import finite_capture as finite
+from . import pytest_collection_audit as collection
+from . import review_audits
+from . import review_audits as audit
+from . import review_integrity as flow
+from . import semantic_credential_sensor as sensor
+from .captured_security_audit import captured_builtin_copy
+from .credential_role_identity_effects import _enclosing_function
+from .credential_role_identity_effects import nested_capture_roots
+from .credential_role_identity_effects import source_symbol_index
+from .credential_role_identity_effects import summarize_identity_effect
+from .finite_capture import _provider_paths
+from .finite_capture import security_structural_join
+from .pytest_collection_audit import NATIVE_DJANGO_RUNNER_PROVIDERS
+from .pytest_collection_audit import _pytest_name_matches
+from .pytest_collection_audit import captured_flask_fixture_configuration
+from .pytest_collection_audit import captured_test_invocation_profile
+from .runtime_audit_integrity import _conditional_module_name
+from .semantic_credential_sensor import _security_flow_step
+from .semantic_credential_sensor import _signing_source_symbols
 
 
 _HOOKS = {"__getattr__", "__getattribute__", "__setattr__", "__delattr__"}
@@ -80,7 +104,6 @@ def selected_receiver_field_value(field, index, path):
     method, owner = source_scope(field, index.parents[path])
     if not _SelectedReceiverState._owner_supported(owner, index.snapshots[path]):
         return None
-    from . import review_audits as audit
 
     memo = getattr(index, "class_chain_memo", None)
     if memo is None:
@@ -146,7 +169,6 @@ class _SelectedReceiverState:
     """Compose existing source, constructor, ownership and effect proofs."""
 
     def __init__(self, field, index, path):
-        from . import review_audits as audit
 
         self.field, self.index, self.path = field, index, path
         self.tree, self.parents = index.snapshots[path], index.parents[path]
@@ -186,7 +208,6 @@ class _SelectedReceiverState:
             for value in (self.activation_value(call),)
             if value is not None
         ]
-        from .finite_capture import security_structural_join
 
         return security_structural_join(values) if values else None
 
@@ -217,11 +238,9 @@ class _SelectedReceiverState:
 
     def binding_closed(self):
         """Verify that captured uses do not replace the selected class binding."""
-        from . import review_audits as audit
         from .credential_role_constructor_provider import (
             _captured_terminal_provider_mutation,
         )
-        from .runtime_audit_integrity import _conditional_module_name
 
         canonical = (
             _conditional_module_name(self.index.relative(self.path))
@@ -252,7 +271,6 @@ class _SelectedReceiverState:
             statement
         ) >= caller.body.index(self.parents[id(activation)]):
             return None
-        from .credential_role_identity_effects import source_symbol_index
         from .mock_fixture_provenance import _app_source_symbol
 
         selected = _app_source_symbol(
@@ -293,7 +311,6 @@ class _SelectedReceiverState:
 
     def captures_closed(self, caller, receiver):
         """Reject nested closures retaining the selected receiver identity."""
-        from .credential_role_identity_effects import nested_capture_roots
 
         # Inspect nested captures before selecting source order: a closure may
         # be declared before allocation and mutate the instance when called later.
@@ -386,7 +403,6 @@ class _SelectedReceiverState:
 
     def receiver_call(self, statement, uses, receiver):
         """Bind an exact method call with no additional receiver escape."""
-        from . import review_integrity as flow
 
         call = statement.value if isinstance(statement, ast.Expr) else None
         if (
@@ -410,8 +426,6 @@ class _SelectedReceiverState:
 
     def method_preserves(self, method, fields):
         """Require closed receiver effects before retaining the selected field."""
-        from . import finite_capture as finite
-        from .credential_role_identity_effects import summarize_identity_effect
 
         receiver = method.args.args[0].arg
         if method.decorator_list or binding_occurrences(method.body, receiver):
@@ -640,7 +654,6 @@ class _SelectedReceiverState:
 
     def input_provider_closed(self, canonical):
         """Reject captured rebinding or mutation of the input provider."""
-        from . import review_audits as audit
         from .credential_role_constructor_provider import (
             _captured_terminal_provider_mutation,
         )
@@ -653,7 +666,6 @@ class _SelectedReceiverState:
 
     def input_origin(self, node):
         """Create an input-origin value with exact captured source evidence."""
-        from .semantic_credential_sensor import _security_flow_step
 
         return _Value(
             roots=frozenset({"source:" + self.index.inventory[self.path]}),
@@ -674,7 +686,6 @@ class _SelectedReceiverState:
     @staticmethod
     def with_step(value, node, operation):
         """Append a source operation without dropping unknowns or existing trace."""
-        from .semantic_credential_sensor import _security_flow_step
 
         return (
             replace(value, trace=(*value.trace, _security_flow_step(node, operation)))
@@ -2275,9 +2286,6 @@ def record_projection(index, path, aliases):
 
 
 def _record_helpers():
-    from . import credential_role_method_use_getter_audit as consumers
-    from . import credential_role_constructor_provider as scopes
-    from . import semantic_credential_sensor as sensor
 
     values = tuple(
         value
@@ -2528,7 +2536,6 @@ def _module_capabilities(path, imports, classes):
 
 
 def _capability_helpers():
-    from . import credential_role_constructor_provider as credential_role_scope_bindings
 
     return (
         _capability_uses,
@@ -4011,7 +4018,6 @@ class CapturedOriginProjection:
     """
 
     def __init__(self, index, project_leaf, max_states=512, max_depth=12):
-        from .credential_role_identity_effects import source_symbol_index
 
         self.index, self.project_leaf = index, project_leaf
         self.max_states, self.max_depth = max_states, max_depth
@@ -4079,7 +4085,6 @@ class CapturedOriginProjection:
                 pass
             case _:
                 return False, None
-        from .credential_role_identity_effects import _enclosing_function
 
         requested_function = function
         lexical = _enclosing_function(node, self.index.parents[path])
@@ -4254,8 +4259,6 @@ class CapturedOriginProjection:
 
     def _finite_import_inventory(self):
         """Regenerate finite import names from this exact captured source generation."""
-        from . import review_audits as audit
-        from .semantic_credential_sensor import _signing_source_symbols
 
         if self._inputs is None or self._generation_inputs() != self._inputs:
             return None
@@ -4451,7 +4454,6 @@ class CapturedOriginProjection:
         readonly_call=None,
         inventory_projector=None,
     ):
-        from . import credential_role_constructor_provider as provider
 
         immutable = value.scalar_kind in {"text", "bytes", "integer", "boolean", "none"}
         covered = set()
@@ -4495,8 +4497,6 @@ class CapturedOriginProjection:
         readonly_call,
         inventory_projector,
     ):
-        from . import review_audits as audit
-        from . import credential_role_constructor_provider as provider
         from .finite_capture import (
             _provider_alias_bindings,
             _provider_mutation_facts,
@@ -4573,7 +4573,6 @@ class CapturedOriginProjection:
         self, nodes, aliases, audit, bindings, canonical, readonly_call
     ):
         """Keep calls through mutable or unresolved constructor aliases unclosed."""
-        from .finite_capture import _provider_paths
 
         for node in nodes:
             if not isinstance(node, ast.Call) or not isinstance(
@@ -4899,7 +4898,6 @@ class _SourceTestScope:
         self.pytest_owners = {}
         self.flow = None
         imports = audit._app_crypto_provider_imports(index)
-        from . import review_audits
 
         self.view = (
             PresentationRoleIndex(self.source, imports or {}, review_audits)
@@ -5099,7 +5097,6 @@ class _SourceTestScope:
 
     def pytest_owner(self, path, owner, selected, settings):
         """Close a collected plain pytest class without hooks or dynamic wrappers."""
-        from .pytest_collection_audit import _pytest_name_matches
 
         if (
             owner.decorator_list
@@ -5377,7 +5374,6 @@ class _SourceTestScope:
 
     def contract(self, flow, path, call, receiver, args, kwargs):
         """Apply supported construction or API transfers and record their witnesses."""
-        from .captured_security_audit import captured_builtin_copy
 
         self.flow = flow
         created = self.construct(flow, path, call, args, kwargs)
@@ -5415,7 +5411,6 @@ class _SourceTestScope:
 
     def exercise(self):
         """Check all captured origin uses and exercise every validated test owner."""
-        from .pytest_collection_audit import captured_flask_fixture_configuration
 
         trial = object.__new__(type(self))
         trial.__dict__ = {
@@ -5559,7 +5554,6 @@ class _SourceTestScope:
 
     def configured_settings_invocation_profile(self):
         """Project the shared invocation profile from captured source bytes."""
-        from .pytest_collection_audit import captured_test_invocation_profile
 
         configs = self.index.get("configuration_bytes", {})
         sources = {
@@ -5613,7 +5607,6 @@ class _SourceTestScope:
     def configured_settings_invocations(self, selected, profile=None):
         """Collect source-bound test owners selected by the declared runner."""
 
-        from . import pytest_collection_audit as collection
 
         maps = self.audit._legacy._fixture_class_maps(self.index)
         if maps is None:
@@ -5682,7 +5675,6 @@ class _SourceTestScope:
             _signing_provider_clear,
             _signing_provider_reads,
         )
-        from .pytest_collection_audit import NATIVE_DJANGO_RUNNER_PROVIDERS
 
         if not self.view or not self.view.complete:
             return False

@@ -42,6 +42,7 @@ from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import POLYGLOT_SUFFIXES
 from . import compat_sha as _sha
 from .runtime_audit_common import RuntimeAuditError
+from .runtime_audit_common import require_digest
 
 
 def _project_native_worker_execution(result: dict[str, Any]) -> None:
@@ -368,7 +369,6 @@ _WORKER_CONFIG = ".factory/native-worker-config.json"
 def _worker_inputs(workspace, config):
     """Resolve the same bounded files for read-only inspection and execution."""
     from .deep_audit_io import LIMIT, local_file, strict_json
-    from .runtime_audit_common import require_digest
 
     with local_file(workspace, config).open("rb") as stream:
         settings = strict_json(stream.read(LIMIT + 1))

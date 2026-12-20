@@ -21,6 +21,7 @@ from xml.etree import ElementTree as ET
 from xml.parsers import expat
 from . import sha256_hex as _sha_bytes
 from . import PrefixedCodedError
+from . import read_bounded
 
 
 BUNDLE_SCHEMA = "factory.external-runtime-bundle.v1"
@@ -383,7 +384,6 @@ def _receipt_bytes(root, value, field, read):
     if read is not None:
         return read(root, value, field)
     path, relative = _workspace_file(root, value, field)
-    from . import read_bounded
 
     try:
         with path.open("rb") as stream:

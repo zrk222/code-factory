@@ -14,6 +14,7 @@ from hashlib import sha256
 import os
 import re
 import subprocess
+from . import canonical_json_compat_bytes
 
 
 _BABYSIT_QUERY = """
@@ -290,7 +291,6 @@ def _babysit_local(a, payload: dict) -> str:
 
 def _run_babysit(a) -> int:
     from datetime import datetime, timezone
-    from . import canonical_json_compat_bytes
 
     valid = (
         1 <= a.number <= 2_147_483_647

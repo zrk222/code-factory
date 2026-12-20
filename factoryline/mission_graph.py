@@ -22,6 +22,7 @@ from .product_missions import verify_mission, verify_mission_completion
 from .proof_delta import ProofDeltaError, verify_proof_delta
 from . import utc_iso as _now
 from . import sha256_hex as _sha_bytes
+from .product_missions import verify_mission_candidate
 
 
 GRAPH_SCHEMA = "factory.mission.graph.v1"
@@ -744,7 +745,6 @@ def _verified_factory_candidate(
         return False
     if receipt.get("mission", {}).get("mission_sha256") != mission["mission_sha256"]:
         return False
-    from .product_missions import verify_mission_candidate
 
     return (
         verify_mission_candidate(receipt_file, root, owner=mission["owner"])["valid"]

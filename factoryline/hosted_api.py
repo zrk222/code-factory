@@ -35,6 +35,7 @@ from .pr_assurance import (
     verify_github_webhook,
     verify_oidc_token,
 )
+from .control_plane import authorize
 
 DECISION_BODY_MAX = 65_536
 
@@ -644,7 +645,6 @@ class HostedPRAssuranceService:
                 "E_IDENTITY_REQUIRED",
                 "current repair requester identity is unavailable",
             )
-        from .control_plane import authorize
 
         authorize(current_requester, "repair.execute", tenant_id)
         binding = _repair_dispatch_binding_or_error(
@@ -728,7 +728,6 @@ class HostedPRAssuranceService:
         }
 
     def _registered_repair_inputs(self, current, tenant_id, repair_id):
-        from .control_plane import authorize
 
         authorize(current, "repair.execute", tenant_id)
         target = self.control.get_hosted_repair(tenant_id, repair_id)
@@ -756,7 +755,6 @@ class HostedPRAssuranceService:
         _principal, current, resolver = self._repair_context(
             token, tenant_id, require_admin=True
         )
-        from .control_plane import authorize
 
         authorize(current, "repair.execute", tenant_id)
         control = self.control
@@ -845,7 +843,6 @@ class HostedPRAssuranceService:
             raise ControlPlaneError(
                 "E_IDENTITY_REQUIRED", "current repair requester identity differs"
             )
-        from .control_plane import authorize
 
         authorize(requester, "repair.execute", tenant_id)
         verifier = self.control.workflow_approval_verifier(

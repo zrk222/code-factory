@@ -40,6 +40,12 @@ from urllib.parse import urlsplit
 import errno
 import re
 import stat
+from . import __version__
+from . import compat_sha
+from . import sha256_hex
+from . import utc_iso
+from .studio_evidence import _guided_path
+from .studio_evidence import verify_hsf_decision
 
 
 def add_parser(sub) -> None:
@@ -169,7 +175,6 @@ def _decision_sources(root: Path, base: str | None) -> list[Path]:
 
 def _related_decision_sources(root: Path, diff: list[str]) -> set[Path]:
     """Resolve changes to table goldens and pinned oracle evidence."""
-    from .studio_evidence import _guided_path
 
     sources = set()
     for name in diff:
@@ -201,7 +206,6 @@ def _decision_evidence_change(path: Path) -> bool:
 
 
 def _decision_evidence_source(root: Path, path: Path) -> Path:
-    from .studio_evidence import _guided_path
 
     specs = root / path.parents[2] / "specs"
     matches = []
@@ -249,7 +253,6 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
     import tempfile
 
-    from . import sha256_hex
     from .assembly_process import run_cli_detailed
     from .contract import write_atomic_json
     from .studio_evidence import _guided_path, _guided_write
@@ -423,8 +426,6 @@ def _run_decisions(root: Path, base: str | None, selected: str | None = None) ->
 
 
 def _shadow_active(root: Path, reference: dict) -> dict:
-    from . import sha256_hex
-    from .studio_evidence import verify_hsf_decision
 
     record = json.loads(_shadow_pin(root, reference), object_pairs_hook=_oracle_object)
     source = record["source"]["path"]
@@ -884,7 +885,6 @@ class _ViewerUnavailable(OSError):
     """A safe startup diagnostic shared by doctor and the actual Live launcher."""
 
     def __init__(self, reason, state="UNREACHABLE"):
-        from . import __version__
 
         action = "Run factory doctor --strict and retry in the same workspace."
         if state != "UNREACHABLE":
@@ -986,7 +986,6 @@ def _static_scan_scope(target):
         or "--static-only" not in target[1]
     ):
         return None
-    from . import compat_sha
     from .cli_first_lap import _scan_root_from_argv
 
     selected = _scan_root_from_argv(list(target[1]))
@@ -1357,7 +1356,6 @@ class LiveAssistant:
         verdict: str | None = None,
         elapsed_ms: int | None = None,
     ) -> None:
-        from . import utc_iso
 
         self.history.append(
             {

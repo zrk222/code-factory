@@ -37,6 +37,10 @@ from .cli_foundations import (
     emit_version as _emit_version,
     project_script_inventory as _project_typescript_inventory,
 )
+from .cli_foundations import _run_canary_batch
+from .cli_foundations import _run_doctor_checks
+from .cli_foundations import add_launch_parser
+from .protocol import cached_which
 
 
 def _run_cli_bounded(cli: str, args: list[str], cwd: Path, *, timeout: float, env=None):
@@ -256,7 +260,6 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
     def compiler_path():
         return _typescript_node_path(ts_roots)
 
-    from .cli_foundations import _run_canary_batch
 
     with tempfile.TemporaryDirectory(prefix="factory-doctor-") as directory:
         base_root = Path(directory)
@@ -365,7 +368,6 @@ def _home(
 
 def _doctor_binary(cli: str) -> str | None:
     """The executable doctor actually probes, resolved, so a non-venv binary is visible."""
-    from .protocol import cached_which
 
     command = _cli_command(cli)
     located = command if os.path.sep in command else cached_which(command)
@@ -395,7 +397,6 @@ def _doctor_module_check(
 
 
 def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
-    from .cli_foundations import _run_doctor_checks
 
     return _run_doctor_checks(
         _lazy_import("assembly", "detect")(),
@@ -1588,7 +1589,6 @@ def _build_parser(
 
     add_app_parser(sub)
 
-    from .cli_foundations import add_launch_parser
 
     add_launch_parser(sub)
 

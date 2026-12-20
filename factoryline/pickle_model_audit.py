@@ -32,6 +32,7 @@ import platform
 import sys
 import sysconfig
 from pathlib import Path, PurePosixPath
+from . import _bind_source_call
 
 _PROVIDER_ASSUMPTIONS = (
     "CANONICAL_CPYTHON_PICKLE",
@@ -3644,7 +3645,6 @@ def _provider_record_block(body, environment, fields, receiver, remaining):
 
 
 def _provider_record_state(constructor, call):
-    from . import _bind_source_call
     from .review_integrity import _function_annotations, _lexical_nodes
 
     if (
@@ -4106,7 +4106,6 @@ def _provider_v2_assignment(statement, environment, fields, receiver, remaining)
 def _provider_v2_run_parent(
     chain, start, args, keywords, fields, module_tree, remaining
 ):
-    from . import _bind_source_call
 
     parent_index = next(
         (i for i in range(start, len(chain)) if chain[i]["init"] is not None), None
@@ -4138,7 +4137,6 @@ def _provider_v2_run_parent(
 
 
 def _provider_v2_construct(chain, call, initial_args, remaining):
-    from . import _bind_source_call
 
     initializer = chain[0]["init"]
     bound = _bind_source_call(call, initializer, receiver=ast.Constant(value=None))
@@ -4493,7 +4491,6 @@ def _provider_v3_constructed_state(context, instance_state, source_path):
         init, _function_annotations(init)
     ):
         return None
-    from . import _bind_source_call
 
     bound = _bind_source_call(root_call, init, receiver=ast.Constant(value=None))
     environment = {}

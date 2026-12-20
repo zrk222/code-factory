@@ -35,6 +35,7 @@ from .product_missions import (
     verify_mission_candidate,
 )
 from itertools import islice
+from .redteam_bridge import lane_sabotage
 
 APP_SCHEMA = "factory.app_blueprint.v1"
 STUDIO_JOURNEY_SCHEMA = "factory.studio.journey.v1"
@@ -2107,7 +2108,6 @@ def collect_report_facts(
     run_url: str | None = None,
 ) -> dict:
     """Gather what was built and what was verified; nothing unobserved is assumed."""
-    from .redteam_bridge import lane_sabotage
     from .security_sensors.core import RULES, scan_tree
 
     root = Path(root)

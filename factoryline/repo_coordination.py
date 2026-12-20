@@ -18,6 +18,7 @@ from . import CodedError
 from functools import partial
 from threading import Timer
 import time
+from . import compat_sha
 
 
 MANIFEST_SCHEMA = "factory.repo-coordination-manifest.v1"
@@ -491,7 +492,6 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
 
 
 def _check_digest(payload, field):
-    from . import compat_sha
 
     if payload.get(field) != compat_sha(
         {k: v for k, v in payload.items() if k != field}

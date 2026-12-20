@@ -42,6 +42,16 @@ from contextlib import nullcontext
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from .deep_audit_contract import EXECUTION_FAMILIES
+from .deep_audit_contract import _lane_owns_obligation
+from .deep_audit_contract import _zap_control_obligations
+from .deep_audit_contract import _zap_target_url
+from .deep_audit_contract import audit_remediation_packet
+from .deep_audit_sarif import _execution_finding
+from .deep_audit_sarif import _local_execution_context
+from .runtime_audit_common import _validate_runner_facts
+from .runtime_audit_common import execute_native_challenge
+from .runtime_audit_common import require_int
 
 
 _EVENT_LOCK = threading.RLock()
@@ -586,7 +596,6 @@ def _execute_lane(
 def _local_profile_context(root, snapshot, scratch, lane):
     """Resolve only verified operator-owned tool roles, never candidate configuration."""
     from .deep_audit_attestation import verify_local_tool_manifest
-    from .deep_audit_sarif import _local_execution_context
 
     binding = lane["runner_binding"]
     actual = {
@@ -1204,7 +1213,6 @@ def _zap_worker_diagnostic(path):
 
 def _zap_host_observation(observation, request):
     """Reverify native bytes instead of trusting the worker's verification label."""
-    from .deep_audit_contract import _zap_target_url
 
     target = request["target"]
     route = next(item for item in target["routes"] if item["id"] == request["route_id"])
@@ -1449,7 +1457,6 @@ def _zap_finish_controls(
     result,
     primary_report,
 ):
-    from .deep_audit_contract import _zap_control_obligations
     from .deep_audit_io import write_run_json
 
     controls = _zap_control_obligations(lane, plan["obligations"], snapshot)
@@ -1528,7 +1535,6 @@ def _zap_candidate_report(directory, lane):
 
 
 def _zap_candidate_findings(reports, lane, inventory):
-    from .deep_audit_sarif import _execution_finding
 
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
     routes = {item["id"]: item for item in lane["native_target"]["routes"]}
@@ -1746,7 +1752,6 @@ def _replay_fuzz_lane(
 
 def _fuzz_replay_receipt(raw, facts, request):
     from .deep_audit_io import _fuzz_replay_expected
-    from .runtime_audit_common import require_int
 
     replay = _native_bound_receipt(raw, facts, _fuzz_replay_expected(request), "FUZZ")
     require_int(replay["replayed_inputs"], "replayed inputs", minimum=1, maximum=4096)
@@ -2217,7 +2222,6 @@ def _native_replay_remaining(deadline, engine):
 
 
 def _codeql_replay_receipt(raw, facts, request):
-    from .runtime_audit_common import _validate_runner_facts
 
     _validate_runner_facts(facts, facts["timeout_seconds"])
     if not _osv_replay_process_valid(raw, facts):
@@ -3040,7 +3044,6 @@ def _lineage_lane_obligation_accounting(
     coverage, challenges, definition, plan, normalized
 ):
     """Bind obligations assigned to one engine lane; empty means no assigned rules."""
-    from .deep_audit_contract import _lane_owns_obligation
 
     family, engine = definition.get("family"), definition.get("engine")
     obligations = [
@@ -3118,7 +3121,6 @@ def _lineage_lane_obligation_accounting(
 
 
 def _lineage_family_accounting(plan, lanes):
-    from .deep_audit_contract import EXECUTION_FAMILIES
 
     result = []
     for family in sorted(EXECUTION_FAMILIES):
@@ -3313,7 +3315,6 @@ def _lineage_run(root: Path, run_id: str) -> tuple[dict, list[dict], list[dict]]
     if status.get("action_coverage", {}).get("state") != "VERIFIED":
         gaps.append("ACTION_COVERAGE_INCOMPLETE")
     plan_lanes = {item["id"]: item for item in plan.get("lanes", [])}
-    from .deep_audit_contract import EXECUTION_FAMILIES
 
     families = {item.get("family") for item in plan.get("lanes", [])}
     if families != set(EXECUTION_FAMILIES):
@@ -4300,7 +4301,6 @@ def _agent_actions(
     candidate_sha256: str, repair_queue: list[dict], findings=()
 ) -> list[dict]:
     """Expose the repair queue through a stable agent-facing work-item contract."""
-    from .deep_audit_contract import audit_remediation_packet
 
     rows, packets = [], {}
     contexts = {finding["finding_id"]: finding for finding in findings}
@@ -4847,7 +4847,6 @@ def _run_native_profile(
 
 
 def _native_challenge_executor():
-    from .runtime_audit_common import execute_native_challenge
 
     return execute_native_challenge
 
@@ -5116,7 +5115,6 @@ def _zap_validate_target_watch(watch):
 
 
 def _zap_target_base_url(target):
-    from .deep_audit_contract import _zap_target_url
 
     readiness_url = _zap_target_url(target)
     return readiness_url.removesuffix(target["readiness_path"])

@@ -88,6 +88,11 @@ import json
 import keyword
 from itertools import islice
 from pathlib import PurePosixPath
+from . import pickle_model_audit
+from .pickle_model_audit import closed_literal_pickle_witness as build_witness
+from .pickle_model_audit import closed_local_pickle_origin as find_origin
+from .pickle_model_audit import pickle_serializer_imports_closed
+from .pickle_model_audit import provider_native_sources_clear
 
 
 def _full_repository_workspace_store_prefix(
@@ -957,7 +962,6 @@ def workspace_builtin_profile(snapshots, files):
 
 def workspace_builtin_helpers():
     """Return workspace builtin and source-analysis helpers used by fixed-program and literal-input proofs."""
-    from . import pickle_model_audit
 
     return (
         _workspace_namespace_hazard,
@@ -1522,7 +1526,6 @@ def _oracle_bound_names(statement):
 
 def native_execution_helpers():
     """Return helpers that analyze native test execution and correlated source-bound calls."""
-    from . import pickle_model_audit
 
     return (
         assigned_sync_function_call,
@@ -1582,7 +1585,6 @@ def credential_validation_helpers():
 
 def finite_template_input_helpers():
     """Return the finite-template capture and provider-closure helpers used by source analysis."""
-    from . import pickle_model_audit
 
     return (
         credential_validation_helpers,
@@ -1697,7 +1699,6 @@ def _test_serialization_roundtrip(relative, node, aliases):
 
 def closed_literal_pickle_witness(relative, node, aliases):
     """Retain the runtime facade while delegating pickle proof to its model."""
-    from .pickle_model_audit import closed_literal_pickle_witness as build_witness
 
     return build_witness(
         relative,
@@ -1895,7 +1896,6 @@ def closed_local_pickle_origin(
     node, loaded_name, aliases, audit, *, serializer_namespace_only=False
 ):
     """Retain the runtime facade while delegating native origin proof."""
-    from .pickle_model_audit import closed_local_pickle_origin as find_origin
 
     return find_origin(
         node,
@@ -2073,7 +2073,6 @@ def _pickle_direct_serializer_imports_closed(
     *,
     serializer_namespace_only=False,
 ):
-    from .pickle_model_audit import pickle_serializer_imports_closed
 
     return pickle_serializer_imports_closed(
         module,
@@ -2278,7 +2277,6 @@ def _pickle_serializer_imports_closed(
     serializer_namespace_only=False,
 ):
     index = scope.body.index(scope_statement)
-    from .pickle_model_audit import pickle_serializer_imports_closed
 
     return pickle_serializer_imports_closed(
         module,
@@ -2777,7 +2775,6 @@ def _conditional_provider_v4_witness(
     profile, source_bytes, caller, sink_span, flow, view, binding, audit
 ):
     """Admit only independently regenerated generic source-object graphs."""
-    from .pickle_model_audit import provider_native_sources_clear
 
     if not provider_native_sources_clear(view["contract"], source_bytes):
         return None
