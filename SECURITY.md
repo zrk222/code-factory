@@ -58,8 +58,8 @@ A full independent hosted red-team assessment remains outstanding.
 The following attributed report is retained from the original PR, with invalid
 legacy text encoding normalized. Its scores, paths, manual probe commands and
 verification counts describe that historical session, not current certification.
-The former standalone probe is now covered by `tests/test_mcp_stateless.py`;
-reproduce current checks with `python -m pytest tests/test_mcp_stateless.py -q`.
+The former standalone probe is now covered by `tests/test_mcp.py`;
+reproduce current checks with `python -m pytest tests/test_mcp.py -q`.
 
 # Red team report — code-factory and its four sibling modules
 

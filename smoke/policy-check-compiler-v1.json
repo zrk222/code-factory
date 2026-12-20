@@ -3,7 +3,7 @@
     {
       "name": "policy_compiler_tests",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_first_lap.py::test_compiler_is_key_order_invariant_and_hash_bound', 'tests/test_first_lap.py::test_unknown_rules_are_visible_and_fail_closed', 'tests/test_first_lap.py::test_malformed_rules_are_visible', 'tests/test_first_lap.py::test_wrong_schema_and_workspace_escape_are_rejected', 'tests/test_first_lap.py::test_write_and_cli_emit_the_same_manifest']) == 0\nprint('POLICY_COMPILER_TESTS_PASS')\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_adoption_guide.py::test_compiler_is_key_order_invariant_and_hash_bound', 'tests/test_adoption_guide.py::test_unknown_rules_are_visible_and_fail_closed', 'tests/test_adoption_guide.py::test_malformed_rules_are_visible', 'tests/test_adoption_guide.py::test_wrong_schema_and_workspace_escape_are_rejected', 'tests/test_adoption_guide.py::test_write_and_cli_emit_the_same_manifest']) == 0\nprint('POLICY_COMPILER_TESTS_PASS')\n",
       "covers": [
         "REQ-POLICY-INPUT",
         "REQ-POLICY-MANIFEST",

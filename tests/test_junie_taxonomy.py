@@ -629,6 +629,12 @@ def test_taxonomy_role_index_routes_every_domain_to_a_specialist() -> None:
     assert routed == set(domains)
     assert all(domain["specialist_role"] for domain in domains.values())
     assert taxonomy["agent_usage_contract"]["required_agent_action_fields"]
+    for role in taxonomy["specialist_roles"]:
+        expected = dict.fromkeys(
+            domains[measurement_id]["category"]
+            for measurement_id in role["measurement_ids"]
+        )
+        assert role["categories"] == list(expected), role["specialist_role"]
 
 
 def test_taxonomy_registers_every_role_emitted_by_remediation_handoffs() -> None:

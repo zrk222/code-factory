@@ -10,7 +10,7 @@ import time
 import pytest
 
 from test_deep_audit_contract import fixture
-from test_deep_audit_sarif import report
+from test_change_review import report
 from factoryline.deep_audit import (
     execute_deep_audit,
     evaluate_deep_audit,
@@ -815,7 +815,7 @@ def test_workspace_source_cache_requires_exact_inventory_and_runtime_identity(
 
 def test_zap_source_trace_mount_preserves_isolation_and_signed_python(tmp_path):
     from factoryline.deep_audit import _zap_app_argv
-    from test_deep_audit_sarif import _host_zap_lane_fixture
+    from test_change_review import _host_zap_lane_fixture
 
     lane = _host_zap_lane_fixture()
     lane["native_target"]["argv"] = ["/usr/local/bin/python", "/src/app.py", "arg"]
@@ -831,7 +831,7 @@ def test_zap_source_trace_mount_preserves_isolation_and_signed_python(tmp_path):
 
 def test_zap_prepare_trace_activates_only_signed_bound_python_provider(tmp_path):
     from factoryline.deep_audit import _zap_prepare_trace
-    from test_deep_audit_sarif import _zap_source_trace_fixture
+    from test_change_review import _zap_source_trace_fixture
 
     request, inventory, _, _ = _zap_source_trace_fixture(tmp_path)
     inventory["candidate_sha256"] = digest(inventory["files"])
@@ -1021,7 +1021,7 @@ def test_workspace_policy319_rejects_inconsistent_native_tier_gate(
 def test_zap_source_trace_cannot_clear_unobserved_or_unreplayed_sources(mode):
     from copy import deepcopy
     from factoryline.deep_audit import _zap_source_trace_gaps
-    from test_deep_audit_sarif import _host_zap_lane_fixture
+    from test_change_review import _host_zap_lane_fixture
 
     trace = {"observations": [{"route_id": "home", "path": "app.py", "lines": [3]}]}
     primary = {"native_execution": {"source_trace": trace}}
@@ -1938,7 +1938,7 @@ def test_challenge_gap_errors_keep_only_bounded_codes():
 
 
 def test_native_empty_string_fingerprints_are_preserved_and_location_bound(tmp_path):
-    from test_deep_audit_sarif import location
+    from test_change_review import location
 
     from factoryline.deep_audit_sarif import normalize_sarif
 

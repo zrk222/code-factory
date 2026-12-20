@@ -408,7 +408,7 @@ def test_graph_ops_marks_stale_proof_and_prioritizes_rerun_without_execution(
 
 def test_graph_ops_projects_proof_delta_no_gain_halt_telemetry(tmp_path: Path):
     from test_continuity import _pipeline
-    from test_plan_proof_review import _candidate as make_candidate, _failure
+    from test_e2e_proof import _candidate as make_candidate, _failure
     from factoryline.proof_delta import create_proof_delta, verify_proof_delta
     from factoryline.proof_delta_telemetry import build_proof_delta_telemetry
 
@@ -1377,7 +1377,11 @@ def test_graph_ops_projects_sealed_admission_without_changing_its_base_graph(
 def test_graph_ops_exposes_verified_proofsearch_winner_and_candidate_controls(
     tmp_path: Path,
 ):
-    from test_continuous_proof import _candidate, _plan, _request
+    from test_e2e_proof import (
+        _candidate_continuous_proof as _candidate,
+        _plan_continuous_proof as _plan,
+        _request,
+    )
     from factoryline.proofsearch import evaluate_proofsearch
 
     plan = _plan(tmp_path)
@@ -1414,7 +1418,7 @@ def test_graph_ops_exposes_verified_proofsearch_winner_and_candidate_controls(
 def test_graph_ops_projects_a_verified_evidence_frontier_without_execution(
     tmp_path: Path,
 ):
-    from test_evidence_frontier import _evaluation, _experiment, _request
+    from test_evidence_supply_line import _evaluation, _experiment, _request
     from factoryline.evidence_frontier import plan_evidence_frontier
 
     evaluation = _evaluation(tmp_path)
@@ -1453,7 +1457,7 @@ def test_graph_ops_projects_a_verified_evidence_frontier_without_execution(
 def test_graph_ops_projects_a_supervised_reality_check_without_rerunning_it(
     tmp_path: Path,
 ):
-    from test_first_lap import _write
+    from test_adoption_guide import _write
     from factoryline.reality_check import run_reality_check
 
     receipt = run_reality_check(tmp_path, _write(tmp_path))
@@ -1476,7 +1480,7 @@ def test_graph_ops_projects_a_supervised_reality_check_without_rerunning_it(
 def test_graph_ops_projects_survival_cards_without_running_or_signing_them(
     tmp_path: Path,
 ):
-    from test_gauntlet import _admission, _proposal
+    from test_operations_control_plane import _admission, _proposal
     from factoryline.gauntlet import run_gauntlet
 
     proposal = _proposal(tmp_path)
@@ -1521,7 +1525,7 @@ def test_graph_ops_projects_counterexamples_guardrails_and_temporal_resilience_r
         _principal as guardrail_principal,
         _store as guardrail_store,
     )
-    from test_resilience import _steps as resilience_steps, _write_lineage
+    from test_operations_control_plane import _steps as resilience_steps, _write_lineage
     from factoryline.counterexample import (
         compile_counterexample_plan,
         write_counterexample_plan,
@@ -1734,7 +1738,7 @@ assert.match(text,/<script>x<\/script>/);assert.match(text,/Observed lines only/
 
 
 def _prepared_reality(root: Path) -> str:
-    from test_first_lap import _write
+    from test_adoption_guide import _write
 
     receipt = run_reality_check(root, _write(root))
     write_reality_check_artifacts(receipt, root / ".factory" / "reality")

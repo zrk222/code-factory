@@ -131,8 +131,8 @@ Scenario: Every star-growth contract remains traceable
 
 - `npm test` in `editors/vscode`
 - `gradlew.bat test` in `editors/intellij`
-- `python -m pytest -q tests/test_target_compiler.py`
+- `python -m pytest -q tests/test_assembly.py`
 - `python -m pytest -q tests/test_publication_metadata.py`
-- `python -m pytest -q tests/test_huggingface_surface.py`
+- `python -m pytest -q tests/test_langchain_plugin.py`
 - `specline strict github-star-growth-v1 --root .`
 - `specline verify-validators github-star-growth-v1 --root .`

@@ -73,7 +73,7 @@ detail request and does not authenticate the caller. Only a top-level
 loopback page offers tools. Embedded IDE panes retain the copy fallback.
 
 Reproduce the adapter, scope, privacy, replay and no-dispatch checks offline
-with `python -m pytest -q tests/test_webmcp.py` and Node installed. These
+with `python -m pytest -q tests/test_mcp.py` and Node installed. These
 tests use injected adapters and do not measure any model's behavior.
 
 ## Live agent handoff

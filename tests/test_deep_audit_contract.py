@@ -2847,7 +2847,7 @@ def test_wrong_pin_and_forged_signature(tmp_path):
 
 
 def test_verified_contract_drives_real_report_normalization(tmp_path):
-    from test_deep_audit_sarif import report
+    from test_change_review import report
     from factoryline.deep_audit_sarif import normalize_sarif
 
     def bind_reports(plan):

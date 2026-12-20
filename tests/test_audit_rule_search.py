@@ -64,7 +64,7 @@ from factoryline.proof_review_workflow import (
     verify_quick_review,
     verify_trajectory,
 )
-from test_intake_admission import _intake
+from test_adoption_guide import _intake
 from factoryline.contract import sha_of
 from factoryline.deep_audit_io import bound_bytes, source_language
 from factoryline.deep_audit_loop import deep_scan_projection
