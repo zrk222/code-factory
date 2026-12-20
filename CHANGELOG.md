@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The difference measures report size, not billed usage.
+## 0.55.0 (2026-12-20)
 
-- **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check.
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The comparison measures report size. Billing depends on the provider (#888).
+
+- **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check (#886).
 
 ### Upgrade notes
 
-- **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. The report comparison measures input size, not charges. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection.
+- **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection (#885).
 
 - **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
 - **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
@@ -18,9 +20,11 @@
 ### Daily checks and proof
 
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
+- **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
+- **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.
 - **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
 
-- **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan.
+- **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan (#887).
 
 - A completed baseline pass now exits 0 with `scan --detailed-exit-codes`. Receipts retain the findings. Strict completeness and budget checks still apply. Ruff diagnostics retain the rule, path and line (#872).
 - Workspace scans reuse authenticated Python results only when the inputs match. Engine or rule changes invalidate stale observations. Long scans report progress on stderr and include timing and reuse counts in JSON (#877, #883).
@@ -32,6 +36,7 @@
 
 ### Live, IDEs and agents
 
+- Muse Code Factory Build Audit 2.0.2 shows attempted, caught and unresolved checks from a validated local readiness receipt and suggests the next review step (#882).
 - Live prefers the IDE pane, remembers local-check preferences, retires stale viewers and retries brief Windows file locks. The guided view puts settings below the bricks. Professional views condense status and preserve scan scope (#872, #882).
 - The token meter separates current and lifetime totals, observed increases and matched comparisons. Codex, Claude Code and OpenCode report different scopes. Report size measures input reduction only (#877, #882).
 - T3 can display an existing checkpoint without rerunning it. OpenCode shares readiness reads and avoids invalidating audits on meter updates. JetBrains reuses its loaded panel. Muse and local MCP can display scoped proof counts (#882).
@@ -51,7 +56,8 @@
 - Architecture checks count dynamic and wrapped import edges. Tool lookups and YAML reads reuse work. Compare cold and warm timings on the same checkout. The 5× figure in commit `10aaa8e2` is not a general speed guarantee (#863, #873).
 - Consolidated test files and retired duplicate documentation. Use the [start guide](docs/START_HERE.md) for current commands (#864).
 - Benchmark rankings require verified registered replays. Incomplete scans or inconsistent counts cannot qualify. [Local SWE-bench review](docs/RECALL_PRECISION.md#local-swe-bench-functional-review) reports lint, functional judgments and exact locations separately. Independent recall remains unscored (#880, #882).
-- The publisher checks the distribution list and checksums, then smoke-tests the built wheel in an isolated job before signing, PyPI trusted publishing and GitHub release. The protected tag and approval checks still apply.
+- The publisher checks the distribution list and checksums, then smoke-tests the built wheel in an isolated job before signing, PyPI trusted publishing and GitHub release. The protected tag and approval checks still apply (#884).
+- The one-time cadence exception covers core v0.55.0. The MCP Registry update waits for the separate Friday release. Editor versions stay unchanged.
 
 ## 0.54.2 (2026-12-19)
 

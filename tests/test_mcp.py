@@ -3196,7 +3196,8 @@ def test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift() -> N
     assert "needs: [guard, publish]" in workflow
     assert "ref: ${{ needs.guard.outputs.candidate_commit }}" in workflow
     job = yaml.safe_load(workflow)["jobs"]["publish_mcp_registry"]
-    assert "if" not in job and job["needs"] == ["guard", "publish"]
+    assert job["needs"] == ["guard", "publish"]
+    assert job["if"] == "${{ needs.guard.outputs.release_tag != 'v0.55.0' }}"
     assert job["uses"] == "./.github/workflows/mcp-registry.yml"
     assert job["permissions"] == {"contents": "read", "id-token": "write"}
     workflow = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
