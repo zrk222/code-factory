@@ -2834,7 +2834,13 @@ def _scan_clock(args):
 def _record_scan_timing(result, stats, staged):
     from . import compat_sha
 
-    if not result.get("run_receipt_sha256"):
+    core = dict(result)
+    original = core.pop("run_receipt_sha256", None)
+    if not staged:
+        core.pop("fast_checks", None)
+        core.pop("gate", None)
+    # Never re-seal an opaque or inconsistent receipt as if it were ours.
+    if not original or compat_sha(core) != original:
         return
     python_ms = min(stats["elapsed_ms"], stats["python_ms"])
     coverage = result.get("static_security", {}).get("audit_coverage", {})
@@ -2846,12 +2852,7 @@ def _record_scan_timing(result, stats, staged):
         python_files_scanned=files,
         python_files_reused=stats["python_files_reused"],
     )
-    core = dict(result)
-    core.pop("run_receipt_sha256")
-    if not staged:
-        core.pop("fast_checks", None)
-        core.pop("gate", None)
-    result["run_receipt_sha256"] = compat_sha(core)
+    result["run_receipt_sha256"] = compat_sha({**core, "timing": result["timing"]})
 
 
 def _execute_scan_request(

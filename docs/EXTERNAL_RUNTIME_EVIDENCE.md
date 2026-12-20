@@ -131,7 +131,7 @@ following in a terminal. It serves synthetic responses on a random loopback
 port. It never runs a probe or forwards a request.
 
 ```sh
-python -c "import runpy; runpy.run_path('tests/test_product_missions.py', run_name='__main__')"
+python -c "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/test_product_missions.py', run_name='__main__')"
 ```
 
 In a second terminal, create an empty scratch directory and run the commands
