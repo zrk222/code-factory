@@ -212,9 +212,17 @@ def package_version(package: str) -> str | None:
 _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
 
 
+def _which_names(name: str) -> tuple[str, ...]:
+    if os.name != "nt":
+        return (name,)
+    extensions = os.environ.get("PATHEXT", "").split(os.pathsep)
+    return (name, *(name + extension for extension in extensions if extension))
+
+
 def _which_signature(name: str, path: str, hit: str) -> tuple:
     directories = [os.getcwd(), *path.split(os.pathsep)]
     stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
+    names = _which_names(name)
     signature = []
     for directory in directories:
         try:
@@ -222,9 +230,13 @@ def _which_signature(name: str, path: str, hit: str) -> tuple:
             stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
         except OSError:
             stamp = None
-        candidate = os.path.join(directory, name)
-        executable = os.access(candidate, os.X_OK) if os.name != "nt" else None
-        signature.append((stamp, executable))
+        # Directory times can miss a write in the same clock tick (Windows),
+        # so each candidate's presence and permission are recorded as well.
+        candidates = tuple(
+            (os.path.isfile(candidate), os.access(candidate, os.X_OK))
+            for candidate in (os.path.join(directory, item) for item in names)
+        )
+        signature.append((stamp, candidates))
         if os.path.normcase(os.path.abspath(directory or ".")) == stop:
             break
     return tuple(signature)

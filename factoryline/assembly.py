@@ -196,14 +196,18 @@ def _forge_verification_matches(output: str, fingerprint: str) -> bool:
 
 def _forge_mutants_killed(attribution: dict) -> int:
     units = attribution.get("units")
-    if not isinstance(units, list):
+    if not isinstance(units, list) or any(
+        type(attribution.get(key)) is not int for key in ("n_checked", "n_passed")
+    ):
         return 0
     if not len(units) == attribution.get("n_checked") == attribution.get("n_passed"):
         return 0
     if not all(isinstance(unit, dict) and unit.get("passed") is True for unit in units):
         return 0
     return sum(
-        str(unit.get("evidence", "")).startswith("correctly failed on stub: ")
+        isinstance(text := unit.get("evidence"), str)
+        and text.startswith("correctly failed on stub: ")
+        and bool(text.partition(":")[2].strip())
         for unit in units
     )
 
@@ -1698,6 +1702,7 @@ def _record_prestige_challenge(root, receipt, action):
         or challenge.get("passed") is not True
         or type(killed) is not int
         or killed < 1
+        or type(challenge.get("mutants_total")) is not int
         or challenge.get("mutants_total") != killed
     ):
         action.update(
