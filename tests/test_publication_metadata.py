@@ -242,6 +242,8 @@ def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for asset in (
         "studio_audit.js",
+        "mutation_registry.html",
+        "mutation_proof.mjs",
         "studio_live.html",
         "studio_integrations.html",
         "appforge_gallery.html",

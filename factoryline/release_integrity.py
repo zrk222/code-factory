@@ -669,6 +669,8 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",
+        "mutation_registry.html",
+        "mutation_proof.mjs",
         "studio_live.html",
         "studio_integrations.html",
         "appforge_gallery.html",

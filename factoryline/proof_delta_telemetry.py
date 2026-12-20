@@ -90,6 +90,7 @@ def _verified_trials(raw, expected):
 
 
 def verify_mutations(raw, expected):
+    """Count caught and total trials only after verifying the pinned mutation set."""
     outcomes = _verified_trials(raw, expected)
     return {
         "caught": sum(v == "CAUGHT" for v in outcomes.values()),
@@ -123,6 +124,7 @@ def sign_mutations(raw, expected, signer):
 
 
 def verify_mutation_witness(raw, expected, public_key, signature):
+    """Verify the pinned trials and their witness signature against a trusted key."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
