@@ -13,7 +13,7 @@ from typing import Any
 from pathlib import Path
 
 from .runtime_audit_common import RuntimeAuditError
-from .security_effect_audit import _exact_source_call as _exact_source_call
+from . import _exact_source_call as _exact_source_call
 from .runtime_audit_policy import (
     LANES as LANES,
     index_executions as index_executions,

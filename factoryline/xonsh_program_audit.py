@@ -6,12 +6,9 @@ import ast
 from hashlib import sha256
 from pathlib import PurePosixPath
 
+from . import _exact_source_call
 from .runtime_audit_common import canonical_bytes
-from .security_effect_audit import (
-    _declaration_bindings,
-    _exact_source_call,
-    _native_span,
-)
+from .security_effect_audit import _declaration_bindings, _native_span
 
 
 def stage_xonsh_program_refutation(relative, node, finding, source_stage, builtin_risk):

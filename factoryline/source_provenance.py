@@ -3939,7 +3939,7 @@ _OAUTH_TEMPLATE_UNMODELED_IMPORTS = frozenset(
 
 def captured_oauth_placeholder_proof(index, path, node):
     """Bind a literal to a complete SDK setup template and its exact consumers."""
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
 
     if _oauth_template_assignment(node) is None or not index.validate(path):
         return None
@@ -4178,7 +4178,7 @@ _OAUTH_TEMPLATE_HELPER_NAMES = tuple(
 def oauth_placeholder_proof_helpers():
     """Bind the exact live OAuth template proof and its checked policy slots."""
     from . import review_audits as audit
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
     from .credential_role_constructor_provider import (
         _captured_module_shadows_terminal,
         _captured_terminal_provider_mutation,
@@ -4217,8 +4217,7 @@ _OAUTH_SERVICE_REFLECTION_ATTRIBUTES = _OAUTH_TEMPLATE_NAMESPACE_MEMBERS | froze
 
 def captured_oauth_service_locator_proof(index, path, node):
     """Prove a documented OAuth address is used exclusively in request URL slots."""
-    from .captured_security_audit import _captured_module_text_unchanged
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _captured_module_text_unchanged, _native_span
 
     binding = _oauth_service_binding(index, path, node)
     if binding is None:
@@ -4581,7 +4580,7 @@ def _oauth_service_sitemap_constructor(
 
 
 def _oauth_service_transfer(index, path, ref, aliases):
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
     from .credential_role_constructor_provider import function_bindings
     from .credential_role_identity_effects import _enclosing_function
     from . import review_audits as audit
@@ -4822,7 +4821,7 @@ def _oauth_service_context(index, path, block, function, receiver, aliases, prov
 def _oauth_service_http(
     index, path, post, function, receiver, aliases, session, body, response
 ):
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
 
     if [kw.arg for kw in post.keywords] not in ([], ["headers"]):
         return None

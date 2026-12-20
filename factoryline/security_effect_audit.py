@@ -4,8 +4,6 @@ import ast
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from . import node_span as _source_span
-
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 )
@@ -483,22 +481,6 @@ def _declaration_bindings(nodes, names):
         or isinstance(node, (ast.Global, ast.Nonlocal))
         and names.intersection(node.names)
     }
-
-
-def _exact_source_call(source_bytes, node):
-    """Return the source call only when its complete AST and span match."""
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        return None
-    matches = [
-        item
-        for item in ast.walk(tree)
-        if isinstance(item, ast.Call) and _source_span(item) == _source_span(node)
-    ]
-    if len(matches) != 1 or ast.dump(matches[0]) != ast.dump(node):
-        return None
-    return tree, matches[0]
 
 
 def _native_span(node):

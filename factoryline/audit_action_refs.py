@@ -1705,7 +1705,7 @@ def _captured_declaration_domain_clear(tree, call, entry):
 
 
 def _captured_declaration_authority(index, path, node):
-    from .security_effect_audit import _exact_source_call
+    from .runtime_audit_integrity import _exact_source_call
 
     exact = _exact_source_call(index.source_bytes[path], node)
     if exact is None:
@@ -1758,7 +1758,7 @@ def with_captured_declaration_proof(relative, node, row):
             pass
         case _:
             return _with_captured_operand_proof(relative, node, row)
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
 
     index, path, stage = _declaration_source_stage(node)
     if type(stage) is not set or path is None or len(index.snapshots) > 128:
@@ -1843,7 +1843,7 @@ def _with_captured_operand_proof(relative, node, row):
     if prove is None or row["facts"].get("security_precondition") is not None:
         return row
 
-    from .security_effect_audit import _native_span
+    from .captured_security_audit import _native_span
     from .fixture_scope_value_audit import HASH_FIXTURE_MAX_SNAPSHOTS
     from .pytest_collection_audit import _captured_pytest_inputs
     from .semantic_credential_sensor import _security_helper_source_context
