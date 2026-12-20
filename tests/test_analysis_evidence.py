@@ -32,7 +32,7 @@ from factoryline.run_admission import (
     prepare_admission,
     verify_admission,
 )
-from test_intake_admission import _intake
+from test_adoption_guide import _intake
 
 
 def _implementation_findings(

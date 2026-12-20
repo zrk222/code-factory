@@ -17,17 +17,10 @@ import stat
 import tempfile
 import time
 
-from .lifecycle_ledger import lifecycle_projection
-from .operations_control import operations_control_projection
-from .oracle_firewall import oracle_firewall_projection
-from .repair_loop import repair_loop_projection
-from .runtime_audit import runtime_audit_status
-from .deep_audit import deep_audit_status
+from importlib import import_module
+
 from .protocol import MissionControlState
-from .release_integrity import release_integrity
-from .supply_chain import supply_chain_status
-from .context_efficiency import context_efficiency_status
-from .intake_parameters import intake_parameters_status
+
 from .audit_action_refs import (
     _security_scan_report_candidate_payload,
     _bind_security_scan_collection_observation,
@@ -40,6 +33,36 @@ from .runtime_audit_common import (
     canonical_bytes,
     parse_json_bytes,
     _stat_identity,
+)
+
+
+def _deferred_reader(module: str, name: str):
+    """The daily start screen only reads security receipts; load full readers on use."""
+
+    def read(root):
+        return getattr(import_module(f".{module}", __package__), name)(root)
+
+    read.__name__ = read.__qualname__ = name
+    return read
+
+
+lifecycle_projection = _deferred_reader("lifecycle_ledger", "lifecycle_projection")
+operations_control_projection = _deferred_reader(
+    "operations_control", "operations_control_projection"
+)
+oracle_firewall_projection = _deferred_reader(
+    "oracle_firewall", "oracle_firewall_projection"
+)
+repair_loop_projection = _deferred_reader("repair_loop", "repair_loop_projection")
+runtime_audit_status = _deferred_reader("runtime_audit", "runtime_audit_status")
+deep_audit_status = _deferred_reader("deep_audit", "deep_audit_status")
+release_integrity = _deferred_reader("release_integrity", "release_integrity")
+supply_chain_status = _deferred_reader("supply_chain", "supply_chain_status")
+context_efficiency_status = _deferred_reader(
+    "context_efficiency", "context_efficiency_status"
+)
+intake_parameters_status = _deferred_reader(
+    "intake_parameters", "intake_parameters_status"
 )
 
 

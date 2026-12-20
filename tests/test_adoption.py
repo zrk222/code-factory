@@ -4996,6 +4996,68 @@ def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
     }
 
 
+def _changed_lines_repo(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(tmp_path), *args], capture_output=True, check=True
+        )
+
+    git("init", "--template=")
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
+    git("add", "--", "a.py")
+    ident = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid")
+    git(*ident, "commit", "-m", "one")
+    return git, ident
+
+
+def test_first_proof_changed_lines_uses_one_git_process_per_base(tmp_path, monkeypatch):
+    import subprocess
+
+    from factoryline import adoption
+
+    _changed_lines_repo(tmp_path)
+    (tmp_path / "a.py").write_bytes(b"x = 2\n")
+    calls = []
+    real = subprocess.run
+    monkeypatch.setattr(
+        adoption.subprocess, "run", lambda *a, **k: calls.append(a[0]) or real(*a, **k)
+    )
+    assert adoption.first_proof_changed_lines(tmp_path, "HEAD") == {"a.py": {1}}
+    assert len(calls) == 1
+
+
+def test_first_proof_changed_lines_falls_back_without_a_merge_base(tmp_path):
+    from factoryline.adoption import first_proof_changed_lines
+
+    git, ident = _changed_lines_repo(tmp_path)
+    git("checkout", "--orphan", "other")
+    git("rm", "-rf", "--", ".")
+    (tmp_path / "b.py").write_bytes(b"y = 1\n")
+    git("add", "--", "b.py")
+    git(*ident, "commit", "-m", "unrelated")
+    git("branch", "-f", "main", "HEAD~0")
+    git("checkout", "--orphan", "third")
+    (tmp_path / "c.py").write_bytes(b"z = 1\n")
+    git("add", "--", "c.py")
+    git(*ident, "commit", "-m", "third")
+    changed = first_proof_changed_lines(tmp_path, "main")
+    assert changed.get("c.py") == {1}
+
+
+def test_first_proof_changed_lines_rejects_unknown_and_option_like_bases(tmp_path):
+    import pytest
+
+    from factoryline.adoption import AdoptionError, first_proof_changed_lines
+
+    _changed_lines_repo(tmp_path)
+    for bad in ("origin/nope", "--output=x"):
+        with pytest.raises(AdoptionError) as caught:
+            first_proof_changed_lines(tmp_path, bad)
+        assert caught.value.code == "E_FIRST_PROOF_BASE_UNAVAILABLE"
+
+
 def test_require_strict_t3_spec_rejects_missing_and_stale_gates(tmp_path):
     import shutil
 

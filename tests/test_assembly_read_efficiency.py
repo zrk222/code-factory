@@ -140,3 +140,29 @@ def test_profile_cli(tmp_path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["schema"] == "factory.mission-control-profile.v1"
     assert len(result["spans"]) == 7
+
+
+def test_daily_security_status_import_defers_the_full_mission_readers():
+    import subprocess
+    import sys
+
+    heavy = [
+        "lifecycle_ledger",
+        "operations_control",
+        "oracle_firewall",
+        "repair_loop",
+        "runtime_audit",
+        "deep_audit",
+        "release_integrity",
+        "supply_chain",
+        "context_efficiency",
+        "intake_parameters",
+    ]
+    code = (
+        "import sys; from factoryline.mission_control_status import security_scan_status; "
+        f"print([m for m in {heavy!r} if 'factoryline.' + m in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]"

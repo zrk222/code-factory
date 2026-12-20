@@ -1,14 +1,27 @@
 from __future__ import annotations
-import builtins
-import errno
+
 import hashlib
 import json
+from pathlib import Path
+import pytest
+from factoryline import appforge_native_surface as native
+from factoryline.appforge_native_surface import (
+    ANDROID_CONTRACT_SCHEMA,
+    CONTRACT_SCHEMA,
+    EVIDENCE_SCHEMA,
+    build_android_app,
+    create_surface_matrix,
+    native_surface_projection,
+    verify_native_surface,
+)
+from factoryline.cli import main
+from factoryline.revenueforge import RevenueForgeError
+import builtins
+import errno
 import subprocess
 import sys
 import struct
 import zlib
-from pathlib import Path
-import pytest
 import factoryline.appforge_submission_assurance as assurance_module
 from factoryline import contract
 from factoryline.app_review_gate import RULES, verify_app_review_readiness
@@ -24,19 +37,472 @@ from factoryline.appforge_quality_audit import (
     STACK_CHECKS,
     verify_quality_audit,
 )
-from factoryline.revenueforge import RevenueForgeError
 from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
 from factoryline.saas_proof import verify_saas_proof
 from factoryline.saas_proof import _sha as _receipt_sha
-from factoryline.appforge_native_surface import verify_native_surface
 from factoryline.appforge_native_surface import (
-    create_surface_matrix,
     surface_matrix_projection,
 )
-from factoryline.cli import main
-from test_appforge_native_surface import _candidate, _contract, _evidence, _source
+from factoryline.appforge_oracle import (
+    appforge_oracle_projection,
+    verify_appforge_oracle_authority,
+)
+from factoryline.appforge_submission_integrity import (
+    CONTRACT_SCHEMA as CONTRACT_SCHEMA_appforge_oracle,
+)
+from factoryline.appforge_submission_integrity import (
+    _sha,
+    reconcile_capture_evidence,
+    submission_integrity_projection,
+    verify_submission_integrity,
+)
+import factoryline.appforge_release_rehearsal as rehearsal_module
+from factoryline.appforge_evidence_kit import CANDIDATE_SCHEMA
+from factoryline.appforge_release_rehearsal import (
+    PROFILE_SCHEMA,
+    ZEALOT_MANIFEST_SCHEMA,
+    create_release_rehearsal,
+    release_rehearsal_projection,
+)
+import re
+import shutil
+from factoryline.release_integrity import (
+    FORGELINE_REASSESSMENT_VERSION,
+    REASSESSMENT_SCHEMA,
+    _source_snapshot_digest,
+    release_integrity,
+    render_release_integrity,
+    review_regression_audit,
+    _fresh_reassessment_date,
+    _valid_reassessment_metrics,
+)
+from factoryline.release_route_integrity import release_route_checks
+import factoryline.release_candidate as candidate
+from scripts.verify_release_preflight import main as verify_release_preflight_main
+from scripts.verify_release_preflight import verify as verify_release_preflight
+
+
+# Consolidated tests from tests/test_appforge_submission_assurance.py
 
 CANDIDATE = {
+    "bundle_identifier": "app.example.calm",
+    "version": "1.0",
+    "build_number": "42",
+    "source_commit": "abc123",
+}
+
+
+def _sha_appforge_native_surface(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _write(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def _candidate(root: Path) -> Path:
+    return _write(
+        root / "candidate.json",
+        {"schema": "factory.appforge.release-candidate.v1", "candidate": CANDIDATE},
+    )
+
+
+def _android_candidate(root: Path, **edits: str) -> Path:
+    return _write(
+        root / "candidate.json",
+        {
+            "schema": "factory.appforge.release-candidate.v1",
+            "candidate": CANDIDATE | {"source_commit": "a" * 40} | edits,
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"bundle_identifier": "app.example; bad"},
+        {"version": '1.0" broken'},
+        {"build_number": "2100000001"},
+    ],
+)
+def test_android_build_rejects_invalid_candidate(tmp_path, edits):
+    output = tmp_path / "android"
+    candidate = _android_candidate(tmp_path, **edits)
+    with pytest.raises(RevenueForgeError, match="valid Android package"):
+        build_android_app(tmp_path, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_rejects_invalid_source_commit(tmp_path):
+    candidate = _android_candidate(tmp_path, source_commit="abc123")
+    output = tmp_path / "android"
+    with pytest.raises(RevenueForgeError, match="40-character source commit SHA"):
+        build_android_app(tmp_path, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_preserves_existing_output(tmp_path):
+    output = tmp_path / "android"
+    original = _write(output / "original.json", {"data": "preserved"})
+    with pytest.raises(RevenueForgeError, match="new Android build output"):
+        build_android_app(tmp_path, _android_candidate(tmp_path), output)
+    assert original.read_bytes() == b'{"data": "preserved"}'
+
+
+def test_android_build_rejects_escaping_output(tmp_path):
+    workspace = tmp_path / "repo"
+    candidate = _android_candidate(workspace)
+    output = tmp_path / "outside"
+    with pytest.raises(RevenueForgeError, match="inside the workspace"):
+        build_android_app(workspace, candidate, output)
+    assert not output.exists()
+
+
+def test_android_build_cleans_scratch_after_failed_verification(tmp_path, monkeypatch):
+    candidate = _android_candidate(tmp_path)
+    output = tmp_path / "android"
+    monkeypatch.setattr(native, "_android_toolchain", lambda: {})
+    monkeypatch.setattr(
+        native, "_android_compile", lambda stage, *args: stage / "bad.apk"
+    )
+
+    def reject(*_args):
+        raise RevenueForgeError("APPFORGE_ANDROID_BUILD_FAILED", "Invalid signature")
+
+    monkeypatch.setattr(native, "_android_apk_readback", reject)
+    with pytest.raises(RevenueForgeError, match="Invalid signature"):
+        build_android_app(tmp_path, candidate, output)
+    assert list(tmp_path.iterdir()) == [candidate]
+
+
+def _contract(root: Path, source: Path) -> Path:
+    return _write(
+        root / "contract.json",
+        {
+            "schema": CONTRACT_SCHEMA,
+            "candidate": CANDIDATE,
+            "user_design_input_sha256": "a" * 64,
+            "platforms": ["iphone", "ipad"],
+            "source_files": [source.relative_to(root).as_posix()],
+            "adaptive": {
+                "iphone_navigation": "tabs_or_stack",
+                "ipad_navigation": "split_or_sidebar",
+                "independent_destination_paths": True,
+                "hardcoded_screen_geometry_allowed": False,
+            },
+            "accessibility": {
+                "dynamic_type": True,
+                "reduce_motion": True,
+                "reduce_transparency": True,
+                "icon_labels": True,
+            },
+            "materials": {
+                "system_components_preferred": True,
+                "content_layer_glass_allowed": False,
+                "max_custom_glass_controls": 1,
+            },
+            "storyboard": [
+                {
+                    "id": "iphone-home",
+                    "platform": "iphone",
+                    "journey": "first value",
+                    "user_value": "understand today",
+                },
+                {
+                    "id": "ipad-workspace",
+                    "platform": "ipad",
+                    "journey": "core workspace",
+                    "user_value": "work with context",
+                },
+            ],
+        },
+    )
+
+
+def _evidence(root: Path, contract: Path) -> Path:
+    return _write(
+        root / "evidence.json",
+        {
+            "schema": EVIDENCE_SCHEMA,
+            "candidate": CANDIDATE,
+            "contract_sha256": _sha_appforge_native_surface(contract.read_bytes()),
+            "review": {
+                "reviewed_by": "Design Owner",
+                "confirmed_at": "2026-09-02T12:00:00Z",
+                "adaptive_navigation": True,
+                "accessibility_fallbacks": True,
+                "material_hierarchy": True,
+                "storyboard_truth": True,
+            },
+        },
+    )
+
+
+def _source(root: Path, text: str | None = None) -> Path:
+    source = root / "App" / "HomeView.swift"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text(
+        text
+        or """import SwiftUI
+struct HomeView: View {
+  @Environment(\\.dynamicTypeSize) private var typeSize
+  @Environment(\\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\\.accessibilityReduceTransparency) private var reduceTransparency
+  var body: some View {
+    NavigationSplitView { Text(\"Menu\") } detail: { Image(systemName: \"plus\").accessibilityLabel(\"Add\") }
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    return source
+
+
+def _android_fixture(root: Path, *, extra_manifest="", source_text=None) -> tuple:
+    candidate = _candidate(root)
+    source = root / "Home.kt"
+    source.write_text(
+        source_text
+        or (
+            "import androidx.compose.material3.MaterialTheme\n"
+            'fun Home() = MaterialTheme { currentWindowAdaptiveInfo(); Icon(icon, contentDescription = "Add") }\n'
+        ),
+        encoding="utf-8",
+    )
+    manifest = root / "AndroidManifest.xml"
+    manifest.write_text(
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+        'package="app.example.calm" android:versionName="1.0" android:versionCode="42">'
+        '<uses-permission android:name="android.permission.INTERNET"/>'
+        '<application android:usesCleartextTraffic="false">'
+        '<activity android:name=".MainActivity" android:exported="true"/>'
+        f"{extra_manifest}</application></manifest>",
+        encoding="utf-8",
+    )
+    platforms = ["android_phone", "android_tablet"]
+
+    def artifact(path):
+        return {
+            "path": path.name,
+            "sha256": _sha_appforge_native_surface(path.read_bytes()),
+        }
+
+    contract = _write(
+        root / "android.json",
+        {
+            "schema": ANDROID_CONTRACT_SCHEMA,
+            "candidate": CANDIDATE,
+            "user_design_input_sha256": "a" * 64,
+            "platforms": platforms,
+            "source_files": [artifact(source)],
+            "manifest": artifact(manifest),
+            "allowed_permissions": ["android.permission.INTERNET"],
+            "approved_exports": ["app.example.calm.MainActivity"],
+            "storyboard": [
+                {
+                    "id": platform,
+                    "platform": platform,
+                    "journey": "home",
+                    "user_value": "see status",
+                }
+                for platform in platforms
+            ],
+        },
+    )
+    return candidate, contract, _evidence(root, contract)
+
+
+def test_android_native_surface_and_device_matrix_reject_stale_inputs(tmp_path):
+    candidate, contract, evidence = _android_fixture(tmp_path)
+    path = Path(".factory/appforge/native-surface-android.json")
+    receipt = verify_native_surface(tmp_path, candidate, contract, evidence, path)
+    assert receipt["ok"], receipt
+    matrix = create_surface_matrix(tmp_path, candidate, path, Path("matrix.json"))
+    assert {item["platform"] for item in matrix["scenarios"]} == {
+        "android_phone",
+        "android_tablet",
+    }
+    assert "TalkBack" in {item["configuration"] for item in matrix["scenarios"]}
+    assert native_surface_projection(tmp_path)["current_count"] == 1
+    (tmp_path / "Home.kt").write_text("fun Home() = Unit", encoding="utf-8")
+    assert native_surface_projection(tmp_path)["current_count"] == 0
+    with pytest.raises(RevenueForgeError, match="exact candidate"):
+        create_surface_matrix(tmp_path, candidate, path, Path("stale-matrix.json"))
+    with pytest.raises(RevenueForgeError, match="reviewed bytes"):
+        verify_native_surface(
+            tmp_path, candidate, contract, evidence, Path("stale.json")
+        )
+
+
+def test_android_native_surface_rejects_unapproved_exports_and_noncode_signals(
+    tmp_path,
+):
+    paths = _android_fixture(
+        tmp_path,
+        extra_manifest='<service android:name=".PrivateService" android:exported="true"/>',
+        source_text='/* nested /* currentWindowAdaptiveInfo() */ */\nval example = "contentDescription = label"\n',
+    )
+    receipt = verify_native_surface(tmp_path, *paths, Path("blocked.json"))
+    assert receipt["marker"] == "APPFORGE_NATIVE_SURFACE_BLOCKED"
+    assert {finding["code"] for finding in receipt["findings"]} == {
+        "APPFORGE_ANDROID_EXPORT_UNAPPROVED",
+        "APPFORGE_ANDROID_ADAPTIVE_SIGNAL_MISSING",
+        "APPFORGE_ANDROID_ACCESSIBILITY_SIGNAL_MISSING",
+        "APPFORGE_ANDROID_MATERIAL_SIGNAL_MISSING",
+    }
+
+
+def test_native_surface_binds_intent_source_platform_and_storyboard(
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate(tmp_path)
+    source = _source(tmp_path)
+    contract = _contract(tmp_path, source)
+    evidence = _evidence(tmp_path, contract)
+    receipt = verify_native_surface(
+        tmp_path,
+        candidate,
+        contract,
+        evidence,
+        Path(".factory/appforge/native-surface.json"),
+    )
+    assert receipt["marker"] == "APPFORGE_NATIVE_SURFACE_READY"
+    assert receipt["platforms"] == ["ipad", "iphone"]
+    assert receipt["static_observations"][0]["path"] == "App/HomeView.swift"
+    assert receipt["authority"]["apple_asset_download"] is False
+    assert native_surface_projection(tmp_path)["current_count"] == 1
+
+
+def test_native_surface_blocks_geometry_glass_and_icon_shortcuts(
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate(tmp_path)
+    source = _source(
+        tmp_path,
+        """import SwiftUI
+struct HomeView: View { var body: some View { Text(String(UIScreen.main.bounds.width)); Image(systemName: \"plus\"); Image(systemName: \"minus\").glassEffect() } }
+""",
+    )
+    contract = _contract(tmp_path, source)
+    evidence = _evidence(tmp_path, contract)
+    receipt = verify_native_surface(
+        tmp_path,
+        candidate,
+        contract,
+        evidence,
+        Path(".factory/appforge/native-surface.json"),
+    )
+    codes = {item["code"] for item in receipt["findings"]}
+    assert receipt["marker"] == "APPFORGE_NATIVE_SURFACE_BLOCKED"
+    assert {
+        "APPFORGE_NATIVE_FIXED_SCREEN_GEOMETRY",
+        "APPFORGE_NATIVE_ADAPTIVE_API_MISSING",
+        "APPFORGE_NATIVE_ICON_LABEL_REVIEW_REQUIRED",
+    } <= codes
+
+
+def test_native_surface_blocks_when_required_accessibility_signals_are_absent(
+    tmp_path: Path,
+) -> None:
+    candidate = _candidate(tmp_path)
+    source = _source(
+        tmp_path,
+        'import SwiftUI\nstruct HomeView: View { var body: some View { NavigationSplitView { Text("Menu") } detail: { Text("Home") } } }\n',
+    )
+    contract = _contract(tmp_path, source)
+    receipt = verify_native_surface(
+        tmp_path,
+        candidate,
+        contract,
+        _evidence(tmp_path, contract),
+        Path(".factory/appforge/native-surface.json"),
+    )
+    assert receipt["ok"] is False
+    assert (
+        sum(
+            item["code"] == "APPFORGE_NATIVE_ACCESSIBILITY_SIGNAL_MISSING"
+            for item in receipt["findings"]
+        )
+        == 3
+    )
+
+
+def test_native_surface_preserves_an_existing_immutable_receipt(tmp_path: Path) -> None:
+    candidate = _candidate(tmp_path)
+    source = _source(tmp_path)
+    contract = _contract(tmp_path, source)
+    evidence = _evidence(tmp_path, contract)
+    output = Path(".factory/appforge/native-surface.json")
+    verify_native_surface(tmp_path, candidate, contract, evidence, output)
+    with pytest.raises(RevenueForgeError) as raised:
+        verify_native_surface(tmp_path, candidate, contract, evidence, output)
+    assert raised.value.code == "APPFORGE_NATIVE_SURFACE_OUTPUT_COLLISION"
+
+
+def test_native_surface_rejects_tampered_contract_binding_and_cli_round_trip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    candidate = _candidate(tmp_path)
+    source = _source(tmp_path)
+    contract = _contract(tmp_path, source)
+    evidence = _evidence(tmp_path, contract)
+    evidence_raw = json.loads(evidence.read_text(encoding="utf-8"))
+    evidence_raw["contract_sha256"] = "0" * 64
+    _write(evidence, evidence_raw)
+    with pytest.raises(RevenueForgeError, match="exact native-surface contract"):
+        verify_native_surface(
+            tmp_path,
+            candidate,
+            contract,
+            evidence,
+            Path(".factory/appforge/native-surface.json"),
+        )
+    _evidence(tmp_path, contract)
+    assert (
+        main(
+            [
+                "revenue",
+                "appforge-native-surface",
+                "--root",
+                str(tmp_path),
+                "--candidate",
+                "candidate.json",
+                "--contract",
+                "contract.json",
+                "--evidence",
+                "evidence.json",
+                "--out",
+                ".factory/appforge/cli-native-surface.json",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads(capsys.readouterr().out)["marker"] == "APPFORGE_NATIVE_SURFACE_READY"
+    )
+
+
+def test_native_surface_projection_excludes_tampered_receipt(tmp_path: Path) -> None:
+    directory = tmp_path / ".factory" / "appforge"
+    directory.mkdir(parents=True)
+    (directory / "native-surface.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.appforge.native-surface-receipt.v1",
+                "receipt_sha256": "0" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+    projection = native_surface_projection(tmp_path)
+    assert projection["current_count"] == 0
+    assert projection["invalid_count"] == 1
+
+
+CANDIDATE_appforge_submission_assurance = {
     "bundle_identifier": "com.example.assured",
     "version": "2.0.0",
     "build_number": "200",
@@ -83,20 +549,26 @@ def test_dossier_rechecks_trusted_root_and_tracks_prior_ready_regression(
     proof = {
         "schema": "factory.first-proof.native.v1",
         "status": "CAUGHT",
-        "candidate": CANDIDATE,
+        "candidate": CANDIDATE_appforge_submission_assurance,
     }
-    proof_path = _write(
+    proof_path = _write_appforge_submission_assurance(
         tmp_path / "proof.json", {**proof, "receipt_sha256": compat_sha(proof)}
     )
-    old_input = _write(
+    old_input = _write_appforge_submission_assurance(
         tmp_path / "previous-input.json",
-        _dossier_input(tmp_path, CANDIDATE, proof_path=proof_path),
+        _dossier_input(
+            tmp_path, CANDIDATE_appforge_submission_assurance, proof_path=proof_path
+        ),
     )
     old = tmp_path / "previous.json"
     initial = assurance_module.appforge_dossier(tmp_path, old_input, out=old)
     assert initial["lanes"]["first_proof"]["state"] == "ready"
-    candidate = {**CANDIDATE, "version": "2.1.0", "build_number": "201"}
-    current_input = _write(
+    candidate = {
+        **CANDIDATE_appforge_submission_assurance,
+        "version": "2.1.0",
+        "build_number": "201",
+    }
+    current_input = _write_appforge_submission_assurance(
         tmp_path / "dossier-input.json",
         _dossier_input(tmp_path, candidate, previous=old),
     )
@@ -131,7 +603,7 @@ def test_dossier_rechecks_trusted_root_and_tracks_prior_ready_regression(
             cert_identity="release@example.invalid",
             cert_oidc_issuer="https://issuer.example.invalid",
         )
-    _write(old, {"unexpected": "changed"})
+    _write_appforge_submission_assurance(old, {"unexpected": "changed"})
     with pytest.raises(RevenueForgeError, match="committed bytes"):
         assurance_module.appforge_dossier(
             tmp_path, current, expected_root=sealed["root_sha256"]
@@ -171,7 +643,9 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
         },
         evidence={"appforge:mobile-evidence": mobile.as_posix()},
     )
-    _write(policy, {**raw, "policy_digest": policy_sha(raw)})
+    _write_appforge_submission_assurance(
+        policy, {**raw, "policy_digest": policy_sha(raw)}
+    )
     demo = Path(__file__).resolve().parents[1] / "examples/decision-tables"
     shutil.copytree(demo, root / "examples/decision-tables")
     assert _run_decisions(root, None) == 0
@@ -189,7 +663,7 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
         "release_contract": policy,
         "hsf": root / hsf["receipt"],
         "specline": root / "spec.json",
-        "forgeline": _write(
+        "forgeline": _write_appforge_submission_assurance(
             root / "forge.json",
             {
                 "schema": "factory.forgeline.delivery-state.v1",
@@ -198,13 +672,13 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
                 "gates": dict.fromkeys(spec["required_gates"], True),
             },
         ),
-        "first_proof": _write(
+        "first_proof": _write_appforge_submission_assurance(
             root / "proof.json", {**proof, "receipt_sha256": compat_sha(proof)}
         ),
-        "saas": _write(
+        "saas": _write_appforge_submission_assurance(
             root / "saas.json", {**saas, "receipt_sha256": _receipt_sha(saas)}
         ),
-        "prestige": _write(
+        "prestige": _write_appforge_submission_assurance(
             root / "design.json",
             {
                 "schema": "factory.prestige-workflow.v1",
@@ -213,7 +687,7 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
                 "source_challenge": {"passed": True},
             },
         ),
-        "factoryline_sarif": _write(
+        "factoryline_sarif": _write_appforge_submission_assurance(
             root / "audit.sarif",
             {
                 "version": "2.1.0",
@@ -242,7 +716,7 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
             for name, path in lane_paths.items()
         },
     )
-    _write(root / "input.json", draft)
+    _write_appforge_submission_assurance(root / "input.json", draft)
     sealed = assurance_module.appforge_dossier(
         root, Path("input.json"), out=Path("dossier.json")
     )
@@ -262,7 +736,7 @@ def test_ready_dossier_verifies_after_relocation(tmp_path, capsys):
 
 
 def _prestige_packet_inputs(root, binaries):
-    design = _write(
+    design = _write_appforge_submission_assurance(
         root / "compiled-design.json",
         {
             "schema": "factory.appforge.design-director.v1",
@@ -272,14 +746,14 @@ def _prestige_packet_inputs(root, binaries):
         },
     )
     binding = {
-        "candidate": CANDIDATE,
+        "candidate": CANDIDATE_appforge_submission_assurance,
         "binaries": binaries,
-        "design_contract_sha256": _sha(design),
+        "design_contract_sha256": _sha_appforge_submission_assurance(design),
     }
-    capture = _write(
+    capture = _write_appforge_submission_assurance(
         root / "native-motion-export.json", {"event": "reduce motion enabled"}
     )
-    observation = _write(
+    observation = _write_appforge_submission_assurance(
         root / "motion.json",
         {
             "schema": assurance_module.MOBILE_PRESTIGE_OBSERVATION_SCHEMA,
@@ -314,13 +788,17 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
     binaries = {"ios": "a" * 64, "android": "b" * 64}
     for name in ("media-contract.json", "media-evidence.json"):
         path = tmp_path / name
-        _write(path, {**json.loads(path.read_bytes()), "intent_sha256": "e" * 64})
+        _write_appforge_submission_assurance(
+            path, {**json.loads(path.read_bytes()), "intent_sha256": "e" * 64}
+        )
     for name in ("media-evidence.json", "quality-evidence.json"):
         path = tmp_path / name
-        _write(path, {**json.loads(path.read_bytes()), "binaries": binaries})
+        _write_appforge_submission_assurance(
+            path, {**json.loads(path.read_bytes()), "binaries": binaries}
+        )
     design, _, report = _prestige_packet_inputs(tmp_path, binaries)
-    prestige = _write(tmp_path / "prestige.json", report)
-    privacy = _write(
+    prestige = _write_appforge_submission_assurance(tmp_path / "prestige.json", report)
+    privacy = _write_appforge_submission_assurance(
         tmp_path / "mobile.json",
         {
             "receipt_sha256": "c" * 64,
@@ -334,7 +812,9 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
             ],
         },
     )
-    matrix = _write(tmp_path / "matrix.json", {"test": "matrix fixture"})
+    matrix = _write_appforge_submission_assurance(
+        tmp_path / "matrix.json", {"test": "matrix fixture"}
+    )
     monkeypatch.setattr(
         appforge_mobile_evidence,
         "_bound_contract",
@@ -348,14 +828,14 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         "verify_mobile_evidence_receipt",
         lambda *_: {
             "ok": True,
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "receipt_sha256": "c" * 64,
         },
     )
     matrix_result = {
         "ok": True,
-        "candidate": CANDIDATE,
-        "matrix_sha256": _sha(matrix),
+        "candidate": CANDIDATE_appforge_submission_assurance,
+        "matrix_sha256": _sha_appforge_submission_assurance(matrix),
         "receipt_sha256": "d" * 64,
         "platforms": {name: {"artifact_sha256": pin} for name, pin in binaries.items()},
     }
@@ -374,11 +854,11 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         "quality_contract": tmp_path / "quality-contract.json",
         "quality_evidence": tmp_path / "quality-evidence.json",
     }
-    manifest = _write(
+    manifest = _write_appforge_submission_assurance(
         tmp_path / "packet-input.json",
         {
             "schema": assurance_module.SUBMISSION_PACKET_INPUT_SCHEMA,
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "binaries": binaries,
             "billing_policy_sha256": None,
             "evidence": {
@@ -388,7 +868,7 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
     )
     out = Path("packet.json")
     seal = assurance_module.appforge_submission_packet(tmp_path, manifest, out=out)
-    assert seal["design_sha256"] == _sha(design)
+    assert seal["design_sha256"] == _sha_appforge_submission_assurance(design)
     assert seal["authority"]["submission"] is False
     pin = seal["root_sha256"]
     original = (tmp_path / out).read_bytes()
@@ -399,7 +879,7 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
     assert (tmp_path / out).read_bytes() == original
     with pytest.raises(RevenueForgeError, match="independently trusted"):
         assurance_module.appforge_submission_packet(tmp_path, out)
-    draft = _dossier_input(tmp_path, CANDIDATE)
+    draft = _dossier_input(tmp_path, CANDIDATE_appforge_submission_assurance)
     draft["binaries"] = binaries
     for lane in draft["lanes"].values():
         lane["binaries"] = binaries
@@ -410,7 +890,9 @@ def test_submission_packet_replays_store_quality_privacy_and_matrix(
         **_dossier_binding(tmp_path, tmp_path / out),
         "expected_root": pin,
     }
-    dossier_input = _write(tmp_path / "dossier-input.json", draft)
+    dossier_input = _write_appforge_submission_assurance(
+        tmp_path / "dossier-input.json", draft
+    )
     dossier_path = Path("dossier.json")
     dossier = assurance_module.appforge_dossier(
         tmp_path, dossier_input, out=dossier_path
@@ -447,10 +929,18 @@ def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
     verify = assurance_module._verify_mobile_prestige
     rule = report["rules"]["reduce-motion"]
     original = json.loads(observation.read_bytes())
-    _write(observation, {**original, "status": "Fail"})
+    _write_appforge_submission_assurance(observation, {**original, "status": "Fail"})
     rule["evidence"] = _dossier_binding(tmp_path, observation)
     with pytest.raises(RevenueForgeError, match="observation does not pass"):
-        verify(tmp_path, report, compiled, _sha(design), CANDIDATE, binaries, None)
+        verify(
+            tmp_path,
+            report,
+            compiled,
+            _sha_appforge_submission_assurance(design),
+            CANDIDATE_appforge_submission_assurance,
+            binaries,
+            None,
+        )
     keys = tmp_path / "keys"
     generate_key_material(
         out_dir=keys, keyid="approver", identity="qa", issuer="offline"
@@ -458,13 +948,13 @@ def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
     trust_path = keys / "trust-root.json"
     trust = json.loads(trust_path.read_bytes())
     trust["keys"][0]["roles"] = ["prestige_waiver_approver"]
-    _write(trust_path, trust)
+    _write_appforge_submission_assurance(trust_path, trust)
     report["waiver_trust_root"] = _dossier_binding(tmp_path, trust_path)
     waiver = {
         "schema": assurance_module.PRESTIGE_WAIVER_SCHEMA,
-        "candidate": CANDIDATE,
+        "candidate": CANDIDATE_appforge_submission_assurance,
         "binaries": binaries,
-        "design_contract_sha256": _sha(design),
+        "design_contract_sha256": _sha_appforge_submission_assurance(design),
         "rule": "reduce-motion",
         "evidence": rule["evidence"],
         "issued_at": "2020-01-01T00:00:00Z",
@@ -485,11 +975,18 @@ def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
             issuer="offline",
         )
         rule["waiver"] = _dossier_binding(
-            tmp_path, _write(tmp_path / "waiver.json", signed)
+            tmp_path,
+            _write_appforge_submission_assurance(tmp_path / "waiver.json", signed),
         )
         with pytest.raises(RevenueForgeError, match="independently pinned"):
             verify(
-                tmp_path, report, compiled, _sha(design), CANDIDATE, binaries, "0" * 64
+                tmp_path,
+                report,
+                compiled,
+                _sha_appforge_submission_assurance(design),
+                CANDIDATE_appforge_submission_assurance,
+                binaries,
+                "0" * 64,
             )
         if rejection:
             with pytest.raises(RevenueForgeError, match=rejection):
@@ -497,20 +994,20 @@ def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
                     tmp_path,
                     report,
                     compiled,
-                    _sha(design),
-                    CANDIDATE,
+                    _sha_appforge_submission_assurance(design),
+                    CANDIDATE_appforge_submission_assurance,
                     binaries,
-                    _sha(trust_path),
+                    _sha_appforge_submission_assurance(trust_path),
                 )
         else:
             audit = verify(
                 tmp_path,
                 report,
                 compiled,
-                _sha(design),
-                CANDIDATE,
+                _sha_appforge_submission_assurance(design),
+                CANDIDATE_appforge_submission_assurance,
                 binaries,
-                _sha(trust_path),
+                _sha_appforge_submission_assurance(trust_path),
             )
             assert audit["reduce-motion"] == {
                 "signer": "qa",
@@ -524,7 +1021,7 @@ def test_mobile_prestige_requires_passing_observation_or_current_trusted_waiver(
 
 def test_appforge_outcomes_retain_unobserved_rows_and_rejection_misses(tmp_path):
     positive, missed, pending = "a" * 64, "b" * 64, "c" * 64
-    plan = _write(
+    plan = _write_appforge_submission_assurance(
         tmp_path / "plan.json",
         {
             "schema": assurance_module.OUTCOME_PLAN_SCHEMA,
@@ -532,7 +1029,7 @@ def test_appforge_outcomes_retain_unobserved_rows_and_rejection_misses(tmp_path)
         },
     )
     digest = _dossier_binding(tmp_path, plan)["sha256"]
-    labels = _write(
+    labels = _write_appforge_submission_assurance(
         tmp_path / "labels.json",
         {
             "schema": assurance_module.OUTCOME_LABELS_SCHEMA,
@@ -559,7 +1056,7 @@ AGENT = {
 }
 
 
-def _write(path: Path, value: object) -> Path:
+def _write_appforge_submission_assurance(path: Path, value: object) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value), encoding="utf-8")
     return path
@@ -589,7 +1086,7 @@ def _png(
     return path
 
 
-def _sha(path: Path) -> str:
+def _sha_appforge_submission_assurance(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
@@ -637,13 +1134,19 @@ def _app_review(tmp_path: Path) -> Path:
         }
         for key in conditional
     }
-    contract = _write(
+    contract = _write_appforge_submission_assurance(
         tmp_path / "review-contract.json",
-        {"candidate": CANDIDATE, "applicability": applicability},
+        {
+            "candidate": CANDIDATE_appforge_submission_assurance,
+            "applicability": applicability,
+        },
     )
-    evidence = _write(
+    evidence = _write_appforge_submission_assurance(
         tmp_path / "review-evidence.json",
-        {"candidate": CANDIDATE, "checks": {key: True for key, _, _, _, _ in RULES}},
+        {
+            "candidate": CANDIDATE_appforge_submission_assurance,
+            "checks": {key: True for key, _, _, _, _ in RULES},
+        },
     )
     verify_app_review_readiness(
         tmp_path, contract, evidence, Path(".factory/appforge/app-review.json")
@@ -657,11 +1160,11 @@ def _media(tmp_path: Path) -> Path:
         _png(tmp_path / "media" / "value.png", 10, 20, seed=b"\x01"),
     )
     intent = "a" * 64
-    contract = _write(
+    contract = _write_appforge_submission_assurance(
         tmp_path / "media-contract.json",
         {
             "schema": "factory.appforge.store-media-contract.v1",
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "intent_sha256": intent,
             "require_no_alpha": True,
             "media_sets": [
@@ -676,11 +1179,11 @@ def _media(tmp_path: Path) -> Path:
             ],
         },
     )
-    evidence = _write(
+    evidence = _write_appforge_submission_assurance(
         tmp_path / "media-evidence.json",
         {
             "schema": "factory.appforge.store-media-evidence.v1",
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "intent_sha256": intent,
             "review": {
                 "representative_confirmed_by": "Design Owner",
@@ -692,7 +1195,7 @@ def _media(tmp_path: Path) -> Path:
                     "id": "launch",
                     "set_id": "iphone",
                     "path": "media/launch.png",
-                    "sha256": _sha(first),
+                    "sha256": _sha_appforge_submission_assurance(first),
                     "route": "/",
                     "journey": "launch",
                     "capture_source": "physical_device",
@@ -701,7 +1204,7 @@ def _media(tmp_path: Path) -> Path:
                     "id": "value",
                     "set_id": "iphone",
                     "path": "media/value.png",
-                    "sha256": _sha(second),
+                    "sha256": _sha_appforge_submission_assurance(second),
                     "route": "/value",
                     "journey": "value",
                     "capture_source": "physical_device",
@@ -720,7 +1223,7 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
     from factoryline.appforge_evidence_kit import CANDIDATE_SCHEMA
     from factoryline.appforge_fastlane_capture import create_fastlane_capture_contract
     from factoryline.revenueforge import RevenueForgeError
-    from test_appforge_fastlane_capture import (
+    from test_appforge_design import (
         _contract as capture_contract,
         _fastlane_sources,
         _receipts as capture_receipts,
@@ -728,11 +1231,16 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
     )
 
     _media(tmp_path)
-    candidate = _write(
+    candidate = _write_appforge_submission_assurance(
         tmp_path / "candidate.json",
-        {"schema": CANDIDATE_SCHEMA, "candidate": CANDIDATE},
+        {
+            "schema": CANDIDATE_SCHEMA,
+            "candidate": CANDIDATE_appforge_submission_assurance,
+        },
     )
-    matrix, story, _ = capture_receipts(tmp_path, CANDIDATE)
+    matrix, story, _ = capture_receipts(
+        tmp_path, CANDIDATE_appforge_submission_assurance
+    )
     scenes = [
         {"set_id": "iphone", "capture_id": name, "journey": name}
         for name in ("launch", "value")
@@ -740,7 +1248,9 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
     story_content = json.loads(story.read_bytes())
     story_content["scenes"] = scenes
     story_content.pop("receipt_sha256")
-    _write(story, {**story_content, "receipt_sha256": capture_hash(story_content)})
+    _write_appforge_submission_assurance(
+        story, {**story_content, "receipt_sha256": capture_hash(story_content)}
+    )
     _fastlane_sources(tmp_path, ["01-Launch", "02-Value"])
     sealed = tmp_path / "fastlane-return-preflight.json"
     preflight = create_fastlane_capture_contract(
@@ -748,25 +1258,30 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
         candidate,
         matrix,
         story,
-        capture_contract(tmp_path, CANDIDATE, matrix, story, scenes),
+        capture_contract(
+            tmp_path, CANDIDATE_appforge_submission_assurance, matrix, story, scenes
+        ),
         sealed,
     )
     binary = tmp_path / "app.ipa"
     binary.write_bytes(b"fixture build")
 
     def ref(path):
-        return {"path": path.relative_to(tmp_path).as_posix(), "sha256": _sha(path)}
+        return {
+            "path": path.relative_to(tmp_path).as_posix(),
+            "sha256": _sha_appforge_submission_assurance(path),
+        }
 
-    returned = _write(
+    returned = _write_appforge_submission_assurance(
         tmp_path / "return.json",
         {
             "schema": PROVIDER_RETURN_SCHEMA,
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "provider": "fastlane",
             "platform": "ios",
             "status": "completed",
             "run_id": "fixture-fastlane",
-            "preflight_sha256": _sha(sealed),
+            "preflight_sha256": _sha_appforge_submission_assurance(sealed),
             "identity": {"capture_mode": preflight["capture_mode"]},
             "binary": ref(binary),
             "artifacts": {
@@ -779,12 +1294,12 @@ def test_completed_fastlane_return_replays_exact_store_media(tmp_path):
     def check():
         return verify_provider_return(
             tmp_path,
-            CANDIDATE,
+            CANDIDATE_appforge_submission_assurance,
             "fastlane:ios",
             ref(sealed),
             ref(returned),
             verified={},
-            binaries={"ios": _sha(binary)},
+            binaries={"ios": _sha_appforge_submission_assurance(binary)},
         )
 
     assert check()["state"] == "BOUND"
@@ -822,12 +1337,12 @@ def _saas(tmp_path: Path) -> Path:
         }
         for index, event_type in enumerate(types, 1)
     ]
-    contract = _write(
+    contract = _write_appforge_submission_assurance(
         tmp_path / "saas-contract.json",
         {
             "schema": "factory.saas-proof.contract.v1",
             "app_id": "assured",
-            "release_candidate": CANDIDATE,
+            "release_candidate": CANDIDATE_appforge_submission_assurance,
             "provider": {
                 "name": "oidc",
                 "protocol": "oidc",
@@ -840,13 +1355,13 @@ def _saas(tmp_path: Path) -> Path:
             "promises": [{"id": "pro", "sku": "pro", "entitlement": "pro"}],
         },
     )
-    evidence = _write(
+    evidence = _write_appforge_submission_assurance(
         tmp_path / "saas-evidence.json",
         {
             "schema": "factory.saas-proof.evidence.v1",
             "app_id": "assured",
             "build_id": "200",
-            "release_candidate": CANDIDATE,
+            "release_candidate": CANDIDATE_appforge_submission_assurance,
             "events": events,
         },
     )
@@ -858,11 +1373,11 @@ def _saas(tmp_path: Path) -> Path:
 
 def _assurance_contract(tmp_path: Path) -> Path:
     authority = _oracle_authority(tmp_path)
-    return _write(
+    return _write_appforge_submission_assurance(
         tmp_path / "assurance-contract.json",
         {
             "schema": "factory.appforge.submission-assurance-contract.v1",
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "reviewer_packet": {
                 "support_url": "https://example.com/support",
                 "privacy_url": "https://example.com/privacy",
@@ -906,7 +1421,7 @@ def _oracle_authority(tmp_path: Path) -> Path:
             **extra,
         }
 
-    contract = _write(
+    contract = _write_appforge_submission_assurance(
         tmp_path / "oracle-contract-input.json",
         {
             "schema": "factory.oracle-contract-input.v1",
@@ -959,12 +1474,12 @@ def _oracle_authority(tmp_path: Path) -> Path:
     sealed = seal_oracle_contract(
         tmp_path, contract, Path(".factory/oracles/contracts/appforge-assurance.json")
     )
-    return _write(
+    return _write_appforge_submission_assurance(
         tmp_path / "oracle-authority.json",
         {
             "schema": "factory.appforge.oracle-authority.v1",
             "contract_path": sealed["path"],
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "policy_sources": [{"source_id": "apple-policy"}],
             "human_reviewer": "Release Owner",
         },
@@ -973,11 +1488,11 @@ def _oracle_authority(tmp_path: Path) -> Path:
 
 def _quality(tmp_path: Path) -> Path:
     intent = "e" * 64
-    contract = _write(
+    contract = _write_appforge_submission_assurance(
         tmp_path / "quality-contract.json",
         {
             "schema": "factory.appforge.quality-audit-contract.v1",
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "user_design_input_sha256": intent,
             "conditional": {
                 check: {
@@ -1001,16 +1516,16 @@ def _quality(tmp_path: Path) -> Path:
                 "id": check_id,
                 "status": "passed",
                 "artifact_path": artifact.relative_to(tmp_path).as_posix(),
-                "artifact_sha256": _sha(artifact),
+                "artifact_sha256": _sha_appforge_submission_assurance(artifact),
                 "performed_by": "Release Owner",
                 "performed_at": "2026-08-31T12:00:00Z",
             }
         )
-    evidence = _write(
+    evidence = _write_appforge_submission_assurance(
         tmp_path / "quality-evidence.json",
         {
             "schema": "factory.appforge.quality-audit-evidence.v1",
-            "candidate": CANDIDATE,
+            "candidate": CANDIDATE_appforge_submission_assurance,
             "user_design_input_sha256": intent,
             "design_review": {
                 "reviewed_by": "Design Owner",
@@ -1058,26 +1573,32 @@ def test_submission_dossier_only_emits_markdown_and_pdf_after_all_build_bound_ga
     markdown = tmp_path / receipt["reports"]["markdown"]
     pdf = tmp_path / receipt["reports"]["pdf"]
     assert "Audited and passed" in markdown.read_text(encoding="utf-8")
-    assert CANDIDATE["bundle_identifier"] in markdown.read_text(encoding="utf-8")
+    assert CANDIDATE_appforge_submission_assurance[
+        "bundle_identifier"
+    ] in markdown.read_text(encoding="utf-8")
     assert pdf.read_bytes().startswith(b"%PDF-")
     saved = json.loads((tmp_path / receipt["path"]).read_bytes())
-    assurance_module.verify_current_submission_assurance(tmp_path, saved, CANDIDATE)
+    assurance_module.verify_current_submission_assurance(
+        tmp_path, saved, CANDIDATE_appforge_submission_assurance
+    )
 
 
 def test_report_failure_cannot_unlock_rehearsal_and_can_retry_same_paths(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
-    from test_appforge_release_rehearsal import _profile
     from factoryline.appforge_evidence_kit import CANDIDATE_SCHEMA
 
     dossier = Path(".factory/appforge/submission-assurance.json")
     reports = Path(".factory/appforge/reports")
     quality = _quality(tmp_path)
-    candidate = _write(
+    candidate = _write_appforge_submission_assurance(
         tmp_path / "candidate.json",
-        {"schema": CANDIDATE_SCHEMA, "candidate": CANDIDATE},
+        {
+            "schema": CANDIDATE_SCHEMA,
+            "candidate": CANDIDATE_appforge_submission_assurance,
+        },
     )
-    profile = _profile(tmp_path, CANDIDATE)
+    profile = _profile(tmp_path, CANDIDATE_appforge_submission_assurance)
     assure = [
         "revenue",
         "submission-assurance",
@@ -1138,7 +1659,9 @@ def test_report_failure_cannot_unlock_rehearsal_and_can_retry_same_paths(
     failed = json.loads(original)
     failed.update(marker="APPFORGE_QUALITY_AUDIT_BLOCKED", ok=False)
     failed.pop("receipt_sha256")
-    _write(quality, {**failed, "receipt_sha256": _receipt_sha(failed)})
+    _write_appforge_submission_assurance(
+        quality, {**failed, "receipt_sha256": _receipt_sha(failed)}
+    )
     assert main(rehearse) == 2
     error = json.loads(capsys.readouterr().err)
     assert "UX, accessibility, and full-stack audit" in error["message"]
@@ -1307,8 +1830,10 @@ def test_store_media_rejects_truncated_or_alpha_pngs(tmp_path: Path) -> None:
     evidence = json.loads(
         (tmp_path / "media-evidence.json").read_text(encoding="utf-8")
     )
-    evidence["captures"][0].update({"path": "media/alpha.png", "sha256": _sha(alpha)})
-    _write(tmp_path / "alpha-evidence.json", evidence)
+    evidence["captures"][0].update(
+        {"path": "media/alpha.png", "sha256": _sha_appforge_submission_assurance(alpha)}
+    )
+    _write_appforge_submission_assurance(tmp_path / "alpha-evidence.json", evidence)
     receipt = verify_store_media(
         tmp_path,
         tmp_path / "media-contract.json",
@@ -1362,7 +1887,9 @@ def test_quality_audit_rejects_missing_user_design_confirmation_and_unbound_arti
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     evidence["design_review"]["user_design_input_considered"] = False
     evidence["checks"][0]["artifact_sha256"] = "0" * 64
-    _write(tmp_path / "quality-invalid-evidence.json", evidence)
+    _write_appforge_submission_assurance(
+        tmp_path / "quality-invalid-evidence.json", evidence
+    )
     receipt = verify_quality_audit(
         tmp_path,
         tmp_path / "quality-contract.json",
@@ -1496,3 +2023,2181 @@ def test_surface_matrix_projection_excludes_tampered_receipt(tmp_path: Path) -> 
     projection = surface_matrix_projection(tmp_path)
     assert projection["current_count"] == 0
     assert projection["invalid_count"] == 1
+
+
+# Consolidated tests from tests/test_appforge_submission_assurance.py
+
+AGENT_appforge_oracle = {
+    "schema": "factory.agent-identity.v1",
+    "subject": "builder-alpha",
+    "provider": "local",
+    "model": "model-a",
+}
+CANDIDATE_appforge_oracle = {
+    "bundle_identifier": "app.example.calm",
+    "version": "1.0",
+    "build_number": "42",
+    "source_commit": "a" * 40,
+}
+
+
+@pytest.mark.parametrize("value", [[], None, 7, "receipt", True])
+def test_projection_rejects_non_objects(tmp_path, value):
+    _write_appforge_oracle(
+        tmp_path / ".factory/appforge/bad-oracle-authority.json", value
+    )
+    result = appforge_oracle_projection(tmp_path)
+    assert result["invalid_count"] == 1 and result["current_count"] == 0
+
+
+@pytest.mark.parametrize("source", ["authority.json", "sources/apple-policy.md"])
+def test_projection_rejects_changed_authority_sources(tmp_path, source):
+    authority = _authority(tmp_path, _contract_appforge_oracle(tmp_path))
+    verify_appforge_oracle_authority(
+        tmp_path, authority, out=Path(".factory/appforge/oracle-authority.json")
+    )
+    (tmp_path / source).write_text("changed", encoding="utf-8")
+    assert appforge_oracle_projection(tmp_path)["invalid_count"] == 1
+
+
+def test_projection_rejects_oversized_receipt(tmp_path):
+    path = tmp_path / ".factory/appforge/large-oracle-authority.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(" " * 1_048_577)
+    assert appforge_oracle_projection(tmp_path)["invalid_count"] == 1
+
+
+def _write_appforge_oracle(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    return path
+
+
+def _contract_appforge_oracle(root: Path) -> Path:
+    original = root / "original.md"
+    policy = root / "sources/apple-policy.md"
+    original.write_text(
+        "The app must make subscription restore clear and safe.", encoding="utf-8"
+    )
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text("Source-backed review policy snapshot.", encoding="utf-8")
+    handoff = capture_intent_handoff(
+        root,
+        original,
+        AGENT_appforge_oracle,
+        "appforge-intake",
+        Path(".factory/oracles/handoffs/appforge.json"),
+    )
+
+    def rule(identifier, statement, **extra):
+        return {
+            "id": identifier,
+            "statement": statement,
+            "origin": "human_confirmed",
+            "effect": "blocking",
+            "source_id": "original-intent",
+            "critical": True,
+            **extra,
+        }
+
+    source = _write_appforge_oracle(
+        root / "oracle-input.json",
+        {
+            "schema": "factory.oracle-contract-input.v1",
+            "id": "appforge-review",
+            "version": 1,
+            "approved_by": "Release Owner",
+            "approval_rationale": "The release owner checked user intent, policy source, and the candidate review gates.",
+            "scope_paths": ["."],
+            "handoff": handoff["path"],
+            "sources": [
+                {
+                    "id": "apple-policy",
+                    "origin": "trusted_source",
+                    "path": "sources/apple-policy.md",
+                }
+            ],
+            "requirements": [rule("restore", "Restore works for an entitled user.")],
+            "forbidden_behaviors": [
+                rule("double-charge", "Restore does not create a charge.")
+            ],
+            "gates": [
+                rule(
+                    "accessibility",
+                    "Accessibility review is complete.",
+                    comparison="present",
+                    value=True,
+                )
+            ],
+            "exceptions": [
+                {
+                    "id": "offline-note",
+                    "statement": "Offline recovery needs a named future review.",
+                    "origin": "human_confirmed",
+                    "effect": "advisory",
+                    "source_id": "original-intent",
+                    "critical": False,
+                }
+            ],
+            "negative_cases": [
+                rule("expired", "Expired entitlements cannot restore access.")
+            ],
+            "invariants": [
+                rule("candidate", "Evidence stays bound to the exact candidate.")
+            ],
+            "tests": [
+                rule(
+                    "restore-test",
+                    "Restore test must fail when expired access is accepted.",
+                    path="tests/test_restore.py",
+                )
+            ],
+        },
+    )
+    return (
+        root
+        / seal_oracle_contract(
+            root, source, Path(".factory/oracles/contracts/appforge.json")
+        )["path"]
+    )
+
+
+def _authority(
+    root: Path, contract: Path, candidate: dict[str, str] = CANDIDATE_appforge_oracle
+) -> Path:
+    return _write_appforge_oracle(
+        root / "authority.json",
+        {
+            "schema": "factory.appforge.oracle-authority.v1",
+            "contract_path": contract.relative_to(root).as_posix(),
+            "candidate": candidate,
+            "policy_sources": [{"source_id": "apple-policy"}],
+            "human_reviewer": "Release Owner",
+        },
+    )
+
+
+def test_appforge_authority_binds_candidate_and_named_policy_source(
+    tmp_path: Path,
+) -> None:
+    receipt = verify_appforge_oracle_authority(
+        tmp_path,
+        _authority(tmp_path, _contract_appforge_oracle(tmp_path)),
+        candidate=CANDIDATE_appforge_oracle,
+        out=Path(".factory/appforge/oracle-authority.json"),
+    )
+
+    assert receipt["ok"] is True
+    assert receipt["marker"] == "APPFORGE_ORACLE_AUTHORITY_READY"
+    assert receipt["policy_sources"][0]["source_id"] == "apple-policy"
+    assert appforge_oracle_projection(tmp_path)["current_count"] == 1
+
+
+def test_appforge_authority_fails_closed_when_candidate_or_policy_authority_changes(
+    tmp_path: Path,
+) -> None:
+    contract = _contract_appforge_oracle(tmp_path)
+    receipt = verify_appforge_oracle_authority(
+        tmp_path,
+        _authority(tmp_path, contract),
+        candidate={**CANDIDATE_appforge_oracle, "build_number": "43"},
+    )
+
+    assert receipt["ok"] is False
+    assert receipt["marker"] == "APPFORGE_ORACLE_AUTHORITY_BLOCKED"
+    assert any(
+        item["code"] == "APPFORGE_ORACLE_CANDIDATE_MISMATCH"
+        for item in receipt["findings"]
+    )
+
+
+def test_capture_reconciliation_accepts_complete_current_file_mapping(
+    tmp_path: Path,
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    contract = _submission_contract(candidate)
+    verify_submission_integrity(
+        tmp_path,
+        candidate_path,
+        _submission_write(tmp_path / "contract.json", contract),
+        Path("integrity.json"),
+    )
+    captures = []
+    for row in contract["requirements"]:
+        data = row["id"].encode()
+        name = row["id"] + ".png"
+        (tmp_path / name).write_bytes(data)
+        captures.append(
+            {
+                "requirement_id": row["id"],
+                "device": row["device"],
+                "evidence_class": "native_signed_build",
+                "path": name,
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+    result = reconcile_capture_evidence(
+        tmp_path,
+        Path("integrity.json"),
+        _submission_write(
+            tmp_path / "evidence.json", {"candidate": candidate, "captures": captures}
+        ),
+        Path("out.json"),
+    )
+    assert result["ok"] is True
+    assert result["finding_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "change", ["empty", "duplicate", "source_changed", "source_missing"]
+)
+def test_capture_reconciliation_revalidates_original_requirements(
+    tmp_path: Path, change: str
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    contract = _submission_write(
+        tmp_path / "contract.json", _submission_contract(candidate)
+    )
+    result = verify_submission_integrity(
+        tmp_path, candidate_path, contract, Path("integrity.json")
+    )
+    receipt = json.loads((tmp_path / "integrity.json").read_text())
+    if change == "empty":
+        receipt["requirements"] = []
+    elif change == "duplicate":
+        receipt["requirements"][1] = receipt["requirements"][0]
+    elif change == "source_changed":
+        value = _submission_contract(candidate)
+        value["requirements"][0]["state"] = "different state"
+        _submission_write(contract, value)
+    else:
+        contract.unlink()
+    receipt.pop("receipt_sha256")
+    receipt["receipt_sha256"] = _sha(receipt)
+    _submission_write(tmp_path / result["path"], receipt)
+    with pytest.raises(RevenueForgeError, match="candidate and contract"):
+        reconcile_capture_evidence(
+            tmp_path,
+            Path("integrity.json"),
+            _submission_write(
+                tmp_path / "evidence.json", {"candidate": candidate, "captures": []}
+            ),
+            Path("out.json"),
+        )
+    assert not (tmp_path / "out.json").exists()
+
+
+def _submission_write(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def _candidate_appforge_oracle(root: Path) -> tuple[Path, dict[str, str]]:
+    candidate = {
+        "bundle_identifier": "com.example.proof",
+        "version": "1.0",
+        "build_number": "7",
+        "source_commit": "a" * 40,
+    }
+    return _submission_write(
+        root / "candidate.json",
+        {"schema": "factory.appforge.release-candidate.v1", "candidate": candidate},
+    ), candidate
+
+
+def _submission_contract(candidate: dict[str, str]) -> dict[str, object]:
+    rows = []
+    for device, count in (("iphone", 10), ("ipad_13", 3)):
+        for n in range(count):
+            rows.append(
+                {
+                    "id": f"{device}-{n + 1}",
+                    "device": device,
+                    "journey": "onboard",
+                    "state": f"state-{n + 1}",
+                    "entrypoint": "launch",
+                    "steps": ["launch", "continue"],
+                    "evidence_class": "native_signed_build",
+                    "layout_assertions": ["desktop_class_layout"]
+                    if device == "ipad_13"
+                    else [],
+                }
+            )
+    return {
+        "schema": CONTRACT_SCHEMA_appforge_oracle,
+        "candidate": candidate,
+        "requirements": rows,
+        "approval": {
+            "origin": "human_confirmed",
+            "source": "approved screenshot brief",
+        },
+    }
+
+
+def test_submission_integrity_requires_explicit_native_candidate_bound_10_plus_3(
+    tmp_path: Path,
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    contract = _submission_write(
+        tmp_path / "contract.json", _submission_contract(candidate)
+    )
+    receipt = verify_submission_integrity(
+        tmp_path,
+        candidate_path,
+        contract,
+        Path(".factory/appforge/submission-integrity.json"),
+    )
+    assert (
+        receipt["ok"] is True
+        and receipt["coverage"]["iphone"]["actual"] == 10
+        and receipt["coverage"]["ipad_13"]["actual"] == 3
+    )
+    assert submission_integrity_projection(tmp_path)["current_count"] == 1
+
+
+def test_submission_integrity_projection_skips_non_object_json(tmp_path: Path) -> None:
+    path = tmp_path / ".factory" / "appforge" / "bad-submission-integrity.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("[]", encoding="utf-8")
+    projection = submission_integrity_projection(tmp_path)
+    assert projection["current_count"] == 0 and projection["invalid_count"] == 1
+
+
+def test_submission_integrity_blocks_loose_or_collateral_requirements_with_repairs(
+    tmp_path: Path,
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    value = _submission_contract(candidate)
+    value["requirements"] = value["requirements"][:-1]
+    value["requirements"][0]["steps"] = []
+    value["requirements"][1]["evidence_class"] = "web_preview"
+    receipt = verify_submission_integrity(
+        tmp_path,
+        candidate_path,
+        _submission_write(tmp_path / "loose.json", value),
+        Path(".factory/appforge/blocked-submission-integrity.json"),
+    )
+    assert receipt["ok"] is False
+    assert {item["code"] for item in receipt["findings"]} >= {
+        "E_REQUIREMENT_LOOSE",
+        "E_COLLATERAL_EVIDENCE_REJECTED",
+        "E_CAPTURE_COVERAGE_MISSING",
+    }
+    assert receipt["repair_plan"]
+
+
+def test_submission_integrity_requires_human_or_trusted_approval(
+    tmp_path: Path,
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    value = _submission_contract(candidate)
+    value["approval"] = {"origin": "agent_proposed", "source": "guess"}
+    with pytest.raises(RevenueForgeError, match="human_confirmed"):
+        verify_submission_integrity(
+            tmp_path,
+            candidate_path,
+            _submission_write(tmp_path / "bad.json", value),
+            Path(".factory/appforge/no.json"),
+        )
+
+
+def test_capture_reconciliation_blocks_missing_or_collateral_files(
+    tmp_path: Path,
+) -> None:
+    candidate_path, candidate = _candidate_appforge_oracle(tmp_path)
+    integrity = verify_submission_integrity(
+        tmp_path,
+        candidate_path,
+        _submission_write(tmp_path / "contract.json", _submission_contract(candidate)),
+        Path(".factory/appforge/integrity.json"),
+    )
+    image = tmp_path / "capture.png"
+    image.write_bytes(b"native-candidate-capture")
+    evidence = {
+        "candidate": candidate,
+        "captures": [
+            {
+                "requirement_id": "iphone-1",
+                "device": "iphone",
+                "evidence_class": "web_preview",
+                "path": "capture.png",
+                "sha256": "0" * 64,
+            }
+        ],
+    }
+    receipt = reconcile_capture_evidence(
+        tmp_path,
+        Path(integrity["path"]),
+        _submission_write(tmp_path / "evidence.json", evidence),
+        Path(".factory/appforge/reconciled.json"),
+    )
+    assert receipt["ok"] is False and {
+        item["code"] for item in receipt["findings"]
+    } >= {"E_CAPTURE_EVIDENCE_MISMATCH", "E_CAPTURE_EVIDENCE_MISSING"}
+
+
+# Consolidated tests from tests/test_appforge_submission_assurance.py
+
+
+def _sha_appforge_release_rehearsal(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _write_appforge_release_rehearsal(path: Path, value: object) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return path
+
+
+def _candidate_appforge_release_rehearsal(root: Path) -> tuple[dict[str, str], Path]:
+    candidate = CANDIDATE_appforge_submission_assurance.copy()
+    return candidate, _write_appforge_release_rehearsal(
+        root / "candidate.json", {"schema": CANDIDATE_SCHEMA, "candidate": candidate}
+    )
+
+
+def _assurance(root: Path, candidate: dict[str, str]) -> Path:
+    assert candidate == CANDIDATE_appforge_submission_assurance
+    path = root / "assurance.json"
+    if not path.exists():
+        receipt = verify_submission_assurance(
+            root,
+            _assurance_contract(root),
+            _app_review(root),
+            _media(root),
+            _saas(root),
+            _quality(root),
+            path,
+            Path("reports"),
+        )
+        assert receipt["ok"]
+    return path
+
+
+def _profile(
+    root: Path,
+    candidate: dict[str, str],
+    *,
+    provider: str = "asc_cli",
+    channel: str = "testflight_external",
+) -> Path:
+    if provider == "asc_cli":
+        config = {"app_store_connect_app_id": "123456789"}
+    elif provider == "fastlane":
+        config = {"lane": "beta_release"}
+    elif provider == "cider":
+        _write_appforge_release_rehearsal(
+            root / "Cider.yml", "release:\n  track: app_store\n"
+        )
+        config = {"manifest_path": "Cider.yml"}
+    elif provider == "swiftlane":
+        _write_appforge_release_rehearsal(
+            root / "Release.swift",
+            "import Swiftlane\nlet workflow = Workflow()\nlet build = Build()\nlet test = Test()\nlet archive = Archive()\nlet export = ExportArchive()\n",
+        )
+        config = {"workflow_path": "Release.swift"}
+    else:
+        _write_appforge_release_rehearsal(
+            root / "beta-distribution.json",
+            {
+                "schema": ZEALOT_MANIFEST_SCHEMA,
+                "candidate": candidate,
+                "platform": "ios",
+                "artifact": {"sha256": "b" * 64},
+                "distribution": {"channel": "internal-qa", "audience_ref": "ios-qa"},
+            },
+        )
+        config = {"manifest_path": "beta-distribution.json"}
+    return _write_appforge_release_rehearsal(
+        root / "profile.json",
+        {
+            "schema": PROFILE_SCHEMA,
+            "candidate": candidate,
+            "provider": provider,
+            "release_channel": channel,
+            "provider_config": config,
+        },
+    )
+
+
+def test_release_rehearsal_seals_exact_candidate_and_preserves_external_state_boundaries(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    receipt = create_release_rehearsal(
+        tmp_path,
+        candidate_path,
+        _assurance(tmp_path, candidate),
+        _profile(tmp_path, candidate),
+        Path(".factory/appforge/release-rehearsal.json"),
+    )
+    assert receipt["marker"] == "APPFORGE_RELEASE_REHEARSAL_READY"
+    assert receipt["stage_count"] == 9
+    states = {item["stage"]: item["status"] for item in receipt["state_matrix"]}
+    assert states["local_readiness"] == "ready"
+    assert states["upload"] == "not_attempted"
+    assert states["provider_processing"] == "not_attempted"
+    assert states["tester_group_assignment"] == "not_attempted"
+    assert states["app_review_submission"] == "not_applicable"
+    assert receipt["authority"]["execution"] is False
+    assert (
+        release_rehearsal_projection(tmp_path)["latest"]["receipt_sha256"]
+        == receipt["receipt_sha256"]
+    )
+
+
+def test_release_rehearsal_cli_writes_only_the_local_sealed_receipt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    output = tmp_path / ".factory" / "appforge" / "cli-release-rehearsal.json"
+    assert (
+        main(
+            [
+                "revenue",
+                "appforge-rehearse",
+                "--root",
+                str(tmp_path),
+                "--candidate",
+                str(candidate_path),
+                "--submission-assurance",
+                str(_assurance(tmp_path, candidate)),
+                "--profile",
+                str(_profile(tmp_path, candidate)),
+                "--out",
+                str(output.relative_to(tmp_path)),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["marker"] == "APPFORGE_RELEASE_REHEARSAL_READY"
+    assert output.is_file()
+
+
+def test_release_rehearsal_status_reports_stale_and_ready_receipts(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    assurance = _assurance(tmp_path, candidate)
+    profile = _profile(tmp_path, candidate)
+    second_profile = tmp_path / "second-profile.json"
+    second_profile.write_bytes(profile.read_bytes())
+    ready = Path(".factory/appforge/release-rehearsal-41.json")
+    stale = Path(".factory/appforge/release-rehearsal-42.json")
+    create_release_rehearsal(tmp_path, candidate_path, assurance, profile, ready)
+    create_release_rehearsal(tmp_path, candidate_path, assurance, second_profile, stale)
+    second_profile.unlink()
+
+    assert (
+        main(
+            [
+                "revenue",
+                "appforge-status",
+                "--root",
+                str(tmp_path),
+                "--stage",
+                "release-rehearsal",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert f"Stale or invalid receipt {stale.as_posix()}" in output
+    assert f"APPFORGE_RELEASE_REHEARSAL_READY  {ready.as_posix()}" in output
+
+
+@pytest.mark.parametrize(
+    ("channel", "not_applicable"),
+    [
+        (
+            "testflight_internal",
+            {
+                "external_beta_review_submission",
+                "app_review_submission",
+                "app_review_decision",
+            },
+        ),
+        ("testflight_external", {"app_review_submission", "app_review_decision"}),
+        (
+            "app_store",
+            {
+                "tester_group_assignment",
+                "tester_invitation_readback",
+                "external_beta_review_submission",
+            },
+        ),
+        (
+            "beta_distribution",
+            {
+                "external_beta_review_submission",
+                "app_review_submission",
+                "app_review_decision",
+            },
+        ),
+    ],
+)
+def test_release_rehearsal_keeps_channel_specific_external_states_not_applicable(
+    tmp_path: Path, channel: str, not_applicable: set[str]
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    receipt = create_release_rehearsal(
+        tmp_path,
+        candidate_path,
+        _assurance(tmp_path, candidate),
+        _profile(tmp_path, candidate, provider="fastlane", channel=channel),
+        Path(f".factory/appforge/{channel}-release-rehearsal.json"),
+    )
+    states = {item["stage"]: item["status"] for item in receipt["state_matrix"]}
+    assert {
+        stage for stage, status in states.items() if status == "not_applicable"
+    } == not_applicable
+    assert receipt["provider"]["lane"] == "beta_release"
+
+
+def test_release_rehearsal_binds_a_credential_free_cider_manifest_without_parsing_or_running_it(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    receipt = create_release_rehearsal(
+        tmp_path,
+        candidate_path,
+        _assurance(tmp_path, candidate),
+        _profile(tmp_path, candidate, provider="cider", channel="app_store"),
+        Path(".factory/appforge/cider-release-rehearsal.json"),
+    )
+    assert receipt["provider"]["provider"] == "cider"
+    assert receipt["provider"]["manifest_path"] == "Cider.yml"
+    assert len(receipt["provider"]["manifest_sha256"]) == 64
+    assert receipt["authority"]["execution"] is False
+    manifest = tmp_path / "Cider.yml"
+    manifest.write_text("api_token: unsafe\n", encoding="utf-8")
+    profile = _profile(tmp_path, candidate, provider="cider", channel="app_store")
+    manifest.write_text("api_token: unsafe\n", encoding="utf-8")
+    with pytest.raises(RevenueForgeError) as raised:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/cider-secret.json"),
+        )
+    assert raised.value.code == "APPFORGE_REHEARSAL_SECRET_IN_PROFILE"
+
+
+def test_release_rehearsal_binds_a_complete_swiftlane_source_workflow_without_executing_it(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    receipt = create_release_rehearsal(
+        tmp_path,
+        candidate_path,
+        _assurance(tmp_path, candidate),
+        _profile(tmp_path, candidate, provider="swiftlane", channel="app_store"),
+        Path(".factory/appforge/swiftlane-release-rehearsal.json"),
+    )
+    assert receipt["provider"]["provider"] == "swiftlane"
+    assert receipt["provider"]["declared_source_steps"] == {
+        "build": True,
+        "test": True,
+        "archive": True,
+        "export_archive": True,
+    }
+    workflow = tmp_path / "Release.swift"
+    workflow.write_text(
+        "import Swiftlane\nlet workflow = Workflow()\nlet build = Build()\nlet archive = Archive()\nlet export = ExportArchive()\n",
+        encoding="utf-8",
+    )
+    profile = _profile(tmp_path, candidate, provider="swiftlane", channel="app_store")
+    workflow.write_text(
+        "import Swiftlane\nlet workflow = Workflow()\nlet build = Build()\nlet archive = Archive()\nlet export = ExportArchive()\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RevenueForgeError) as raised:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/swiftlane-incomplete.json"),
+        )
+    assert raised.value.code == "APPFORGE_REHEARSAL_PROVIDER_INVALID"
+
+
+def test_release_rehearsal_binds_zealot_style_artifact_channel_and_audience_without_claiming_delivery(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    receipt = create_release_rehearsal(
+        tmp_path,
+        candidate_path,
+        _assurance(tmp_path, candidate),
+        _profile(tmp_path, candidate, provider="zealot", channel="beta_distribution"),
+        Path(".factory/appforge/zealot-release-rehearsal.json"),
+    )
+    assert receipt["provider"]["provider"] == "zealot"
+    assert receipt["provider"]["artifact_sha256"] == "b" * 64
+    assert receipt["provider"]["distribution_channel"] == "internal-qa"
+    states = {item["stage"]: item["status"] for item in receipt["state_matrix"]}
+    assert states["tester_group_assignment"] == "not_attempted"
+    assert states["app_review_submission"] == "not_applicable"
+    with pytest.raises(RevenueForgeError) as raised:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            _profile(tmp_path, candidate, provider="zealot", channel="app_store"),
+            Path(".factory/appforge/zealot-channel-invalid.json"),
+        )
+    assert raised.value.code == "APPFORGE_REHEARSAL_CHANNEL_INVALID"
+
+
+def test_release_rehearsal_rejects_any_future_matrix_that_promotes_or_blurs_external_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    matrix = rehearsal_module._matrix("testflight_external")
+    matrix[2]["status"] = "ready"
+    monkeypatch.setattr(rehearsal_module, "_matrix", lambda _: matrix)
+    with pytest.raises(RevenueForgeError) as raised:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            _profile(tmp_path, candidate),
+            Path(".factory/appforge/invalid.json"),
+        )
+    assert raised.value.code == "APPFORGE_REHEARSAL_STATE_INVALID"
+    assert not (tmp_path / ".factory" / "appforge" / "invalid.json").exists()
+
+
+def test_release_rehearsal_rejects_tampered_assurance_and_credential_like_profile(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    value = json.loads(_assurance(tmp_path, candidate).read_text(encoding="utf-8"))
+    value["ok"] = False
+    tampered = _write_appforge_release_rehearsal(
+        tmp_path / "tampered-assurance.json", value
+    )
+    with pytest.raises(RevenueForgeError) as assurance_error:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            tampered,
+            _profile(tmp_path, candidate),
+            Path(".factory/appforge/a.json"),
+        )
+    assert assurance_error.value.code == "APPFORGE_REHEARSAL_ASSURANCE_TAMPERED"
+    profile = _profile(tmp_path, candidate)
+    value = json.loads(profile.read_text(encoding="utf-8"))
+    value["provider_config"]["api_token"] = "do-not-store"
+    _write_appforge_release_rehearsal(profile, value)
+    with pytest.raises(RevenueForgeError) as profile_error:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/b.json"),
+        )
+    assert profile_error.value.code == "APPFORGE_REHEARSAL_SECRET_IN_PROFILE"
+    profile = _profile(tmp_path, candidate)
+    value = json.loads(profile.read_text(encoding="utf-8"))
+    value["provider_config"]["skip_submission"] = True
+    _write_appforge_release_rehearsal(profile, value)
+    with pytest.raises(RevenueForgeError) as unsupported_error:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/c.json"),
+        )
+    assert unsupported_error.value.code == "APPFORGE_REHEARSAL_PROVIDER_INVALID"
+
+
+def test_release_rehearsal_rejects_provider_and_candidate_scope_drift(
+    tmp_path: Path,
+) -> None:
+    candidate, candidate_path = _candidate_appforge_release_rehearsal(tmp_path)
+    profile = _profile(tmp_path, candidate, provider="fastlane")
+    value = json.loads(profile.read_text(encoding="utf-8"))
+    value["provider_config"]["lane"] = "release-lane"
+    _write_appforge_release_rehearsal(profile, value)
+    with pytest.raises(RevenueForgeError) as provider_error:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/a.json"),
+        )
+    assert provider_error.value.code == "APPFORGE_REHEARSAL_PROVIDER_INVALID"
+    profile = _profile(tmp_path, candidate)
+    value = json.loads(profile.read_text(encoding="utf-8"))
+    value["candidate"]["version"] = "9.9.9"
+    _write_appforge_release_rehearsal(profile, value)
+    with pytest.raises(RevenueForgeError) as candidate_error:
+        create_release_rehearsal(
+            tmp_path,
+            candidate_path,
+            _assurance(tmp_path, candidate),
+            profile,
+            Path(".factory/appforge/b.json"),
+        )
+    assert candidate_error.value.code == "APPFORGE_REHEARSAL_CANDIDATE_MISMATCH"
+
+
+# --- Merged from test_release_integrity.py; test definitions and fixtures retained ---
+
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_core_0481_exception_is_explicit_and_protected() -> None:
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    assert set(inputs) == {
+        "release_tag",
+        "approved_source_sha",
+        "validated_run_id",
+        "core_only",
+        "cadence_exception_tag",
+    }
+    option = inputs["cadence_exception_tag"]
+    assert option["type"] == "string" and option["default"] == ""
+    publish = workflow["jobs"]["publish"]
+    assert publish["environment"] == "pypi"
+    guard = next(
+        step
+        for step in workflow["jobs"]["guard"]["steps"]
+        if step.get("name", "").startswith("Enforce cadence")
+    )
+    assert '"v0.48.1": "cooldown"' in guard["run"]
+    assert 'exception != os.environ["RELEASE_TAG"]' in guard["run"]
+    assert 'os.environ["GITHUB_ACTOR"] != "zrk222"' in guard["run"]
+    assert 'len(recent) >= policy["max_releases_30d"]' in guard["run"]
+    preflight = next(
+        step
+        for step in publish["steps"]
+        if step.get("name", "").startswith("Require sealed")
+    )
+    assert "timedelta(hours=1)" in preflight["run"]
+    assert (
+        "--cadence-exception .factory/core-cadence-exception.json" in preflight["run"]
+    )
+    assert '"${exception_args[@]}"' in preflight["run"]
+
+
+@pytest.mark.parametrize(
+    ("enabled", "tag", "actor", "admitted"),
+    [
+        ("false", "v0.48.1", "zrk222", False),
+        ("true", "v0.48.1", "zrk222", True),
+        ("true", "v0.49.0", "zrk222", False),
+        ("true", "v0.48.1", "other", False),
+    ],
+)
+def test_actual_cadence_workflow_rejects_unapproved_dispatch(
+    tmp_path: Path, monkeypatch, enabled, tag, actor, admitted
+) -> None:
+    import yaml
+    from datetime import datetime, timezone
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    step = next(
+        s
+        for s in workflow["jobs"]["guard"]["steps"]
+        if s.get("name", "").startswith("Enforce cadence")
+    )
+    code = step["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    shutil.copy(ROOT / "release-train.json", tmp_path / "release-train.json")
+    stamp = datetime.now(timezone.utc).isoformat()
+    (tmp_path / "release-history.json").write_text(
+        json.dumps([[{"draft": False, "published_at": stamp}]])
+    )
+    monkeypatch.chdir(tmp_path)
+    for key, value in {
+        "RUNNER_TEMP": str(tmp_path),
+        "CADENCE_EXCEPTION_TAG": "v0.48.1" if enabled == "true" else "",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "RELEASE_TAG": tag,
+        "GITHUB_ACTOR": actor,
+    }.items():
+        monkeypatch.setenv(key, value)
+    if admitted:
+        exec(compile(code, "publish-cadence", "exec"), {})
+    else:
+        with pytest.raises(SystemExit):
+            exec(compile(code, "publish-cadence", "exec"), {})
+
+
+def _passing_reassessment() -> dict[str, object]:
+    passed_unit = {
+        "unit": "qa_audit:factoryline/release_integrity.py:review",
+        "stage": "qa_audit",
+        "passed": True,
+        "evidence": "metrics within thresholds",
+        "failure_class": None,
+    }
+    return {
+        "grade": "A",
+        "passed": True,
+        "metrics": {
+            "coverage_intent": 1.0,
+            "max_complexity": 10,
+            "security_score": 100,
+            "doc_ratio": 1.0,
+            "composite": 95.0,
+            "complexity_policy": "hard",
+            "coverage_assessment": "measured",
+            "behavioral_proof_status": "available",
+            "scope": {"kind": "repo_wide", "code_files": ["factoryline/a.py"]},
+            "skipped_paths": [],
+        },
+        "findings": [],
+        "attribution": {
+            "stage": "qa_audit",
+            "n_checked": 1,
+            "n_passed": 1,
+            "rate": 1.0,
+            "units": [passed_unit],
+        },
+    }
+
+
+def _reassessment_envelope(report: dict[str, object]) -> dict[str, object]:
+    return {
+        "schema": REASSESSMENT_SCHEMA,
+        "tool": {
+            "package": "code-factory-2-forge",
+            "version": FORGELINE_REASSESSMENT_VERSION,
+            "identity_complete": True,
+        },
+        "source_sha256": "a" * 64,
+        "report": report,
+    }
+
+
+def test_static_only_forgeline_report_remains_invalid_for_release() -> None:
+    metrics = _passing_reassessment()["metrics"]
+    assert _valid_reassessment_metrics(metrics) is True
+
+    static_only = {
+        **metrics,
+        "coverage_assessment": "static_name_match",
+        "behavioral_proof_status": "not_measured_static_only",
+    }
+
+    assert _valid_reassessment_metrics(static_only) is False
+
+
+def test_source_snapshot_digest_binds_audited_code_and_policy(tmp_path: Path) -> None:
+    source = tmp_path / "factoryline" / "a.py"
+    source.parent.mkdir()
+    source.write_text("def check(): return True\n", encoding="utf-8")
+    for relative in (
+        "architecture-policy.json",
+        "architecture-boundaries.json",
+        ".factory/repository-scope.json",
+        "pyproject.toml",
+        "CONTRIBUTING.md",
+        "docs/RELEASE_CHANNELS.md",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(relative, encoding="utf-8")
+
+    first = _source_snapshot_digest(tmp_path, ["factoryline/a.py"])
+    assert first is not None
+    source.write_bytes(b"def check(): return True\r\n")
+    assert _source_snapshot_digest(tmp_path, ["factoryline/a.py"]) == first
+    source.write_bytes(b"def check(): return True\n")
+    assert _source_snapshot_digest(tmp_path, ["factoryline/a.py"]) == first
+    source.write_text("def check(): return False\n", encoding="utf-8")
+    second = _source_snapshot_digest(tmp_path, ["factoryline/a.py"])
+    assert second is not None and second != first
+    assert _source_snapshot_digest(tmp_path, ["../outside.py"]) is None
+
+
+def test_container_publish_targets_exist_in_this_repository() -> None:
+    workflow = ROOT / ".github/workflows/github-packages.yml"
+    source = workflow.read_text(encoding="utf-8")
+
+    contexts = re.findall(r"^\s+context:\s*(\S+)\s*$", source, re.MULTILINE)
+    dockerfiles = re.findall(r"^\s+file:\s*(\S+)\s*$", source, re.MULTILINE)
+
+    assert contexts
+    assert len(contexts) == len(dockerfiles)
+    assert all((ROOT / context).is_dir() for context in contexts)
+    assert all((ROOT / dockerfile).is_file() for dockerfile in dockerfiles)
+
+
+def test_container_publish_requires_the_canonical_release_and_verifies_digest() -> None:
+    source = (ROOT / ".github/workflows/github-packages.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "workflow_dispatch:" in source
+    assert not re.search(r"^  push:", source, re.MULTILINE)
+    assert '[[ "$GITHUB_REF" == refs/heads/main ]]' in source
+    assert "actions/workflows/publish.yml/runs" in source
+    assert 'run.get("head_sha")==sys.argv[2]' in source
+    assert "steps.build.outputs.digest" in source
+    assert 'docker buildx imagetools inspect "$IMAGE:$VERSION"' in source
+    assert "registry inspection must return exactly one manifest digest" in source
+    assert '[[ "$actual" == "$EXPECTED_DIGEST" ]]' in source
+
+
+def test_review_regression_audit_catches_devin_failure_classes(tmp_path: Path) -> None:
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "Audit Test"],
+        ["config", "user.email", "audit@example.invalid"],
+    ):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    evidence = tmp_path / "evidence" / "self-audit" / "quality-2026-09-25.json"
+    evidence.parent.mkdir(parents=True)
+    evidence.write_text('{"grade":"F"}\n', encoding="utf-8")
+    channels = tmp_path / "docs" / "RELEASE_CHANNELS.md"
+    channels.parent.mkdir()
+    channels.write_text(
+        "The owner selected a specialty AI reviewer.\n", encoding="utf-8"
+    )
+    contributing = tmp_path / "CONTRIBUTING.md"
+    contributing.write_text("A specialty AI agent reviews source.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-qm", "baseline"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    assert review_regression_audit(tmp_path, "HEAD")["state"] == "CLEAN"
+    evidence.write_text('{"grade":"A"}\n', encoding="utf-8")
+    history = review_regression_audit(tmp_path, "HEAD")
+    assert history["state"] == "BLOCKED"
+    assert history["findings"][0]["code"] == "HISTORICAL_EVIDENCE_MUTATED"
+    evidence.write_text('{"grade":"F"}\n', encoding="utf-8")
+    contributing.write_text(
+        "Every public release requires approval by a human other than the initiator.\n",
+        encoding="utf-8",
+    )
+    channels.write_text(
+        "PyPI and Hugging Face no longer require a second human.\n", encoding="utf-8"
+    )
+    conflict = review_regression_audit(tmp_path, "HEAD")
+    assert conflict["state"] == "BLOCKED"
+    assert conflict["findings"][0]["code"] == "RELEASE_REVIEW_POLICY_CONFLICT"
+    assert review_regression_audit(tmp_path, "missing-ref")["state"] == "INCOMPLETE"
+    assert (
+        review_regression_audit(tmp_path, "--output=unexpected")["state"]
+        == "INCOMPLETE"
+    )
+
+
+def test_review_regression_audit_accepts_only_hash_verified_evidence_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "Audit Test"],
+        ["config", "user.email", "audit@example.invalid"],
+    ):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    old_relative = "evidence/self-audit/quality-2026-09-25.json"
+    old_evidence = tmp_path / old_relative
+    old_evidence.parent.mkdir(parents=True)
+    old_evidence.write_text('{"grade":"F"}\n', encoding="utf-8")
+    channels = tmp_path / "docs" / "RELEASE_CHANNELS.md"
+    channels.parent.mkdir()
+    channels.write_text(
+        "The owner selected a specialty AI reviewer.\n", encoding="utf-8"
+    )
+    contributing = tmp_path / "CONTRIBUTING.md"
+    contributing.write_text("A specialty AI agent reviews source.\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-qm", "baseline"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+
+    digest = hashlib.sha256(
+        subprocess.check_output(["git", "show", f"HEAD:{old_relative}"], cwd=tmp_path)
+    ).hexdigest()
+    old_evidence.unlink()
+    manifest = tmp_path / ".factory" / "evidence-retirement.json"
+    manifest.parent.mkdir()
+    entry = {
+        "path": old_relative,
+        "sha256": digest,
+        "reason": "Superseded inventory replaced by a fresh dated reassessment.",
+    }
+    manifest.write_text(
+        json.dumps(
+            {"schema": "factory.evidence_retirement.v1", "retirements": [entry]}
+        ),
+        encoding="utf-8",
+    )
+
+    missing = review_regression_audit(tmp_path, "HEAD")
+    assert missing["state"] == "BLOCKED"
+    assert missing["findings"][0]["code"] == "EVIDENCE_RETIREMENT_WITHOUT_REASSESSMENT"
+
+    fresh = tmp_path / "evidence" / "self-audit" / "quality-2026-09-26.json"
+    report = _passing_reassessment()
+    envelope = _reassessment_envelope(report)
+    fresh.write_text(json.dumps(envelope), encoding="utf-8")
+    monkeypatch.setattr(
+        "factoryline.release_integrity._run_forgeline_reassessment",
+        lambda _root: report,
+    )
+    monkeypatch.setattr(
+        "factoryline.release_integrity._source_snapshot_digest",
+        lambda _root, _files: "a" * 64,
+    )
+    subprocess.run(
+        ["git", "add", str(fresh.relative_to(tmp_path))],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    result = review_regression_audit(tmp_path, "HEAD")
+    assert result["state"] == "CLEAN", result
+    assert result["findings"] == []
+    assert result["retired_evidence"] == [{"path": old_relative, "sha256": digest}]
+
+    entry["sha256"] = "0" * 64
+    manifest.write_text(
+        json.dumps(
+            {"schema": "factory.evidence_retirement.v1", "retirements": [entry]}
+        ),
+        encoding="utf-8",
+    )
+    rejected = review_regression_audit(tmp_path, "HEAD")
+    assert rejected["state"] == "BLOCKED"
+    assert rejected["findings"][0]["code"] == "EVIDENCE_RETIREMENT_DIGEST_MISMATCH"
+
+
+def test_fresh_reassessment_requires_valid_date_and_matching_forgeline_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invalid_date = "evidence/self-audit/fake-9999-99-99.json"
+    path = tmp_path / invalid_date
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_passing_reassessment()), encoding="utf-8")
+    assert _fresh_reassessment_date(tmp_path, invalid_date) is None
+    future_date = "evidence/self-audit/quality-2099-01-01.json"
+    future_path = tmp_path / future_date
+    future_path.write_text(
+        json.dumps(_reassessment_envelope(_passing_reassessment())), encoding="utf-8"
+    )
+    assert _fresh_reassessment_date(tmp_path, future_date) is None
+
+    shallow = "evidence/self-audit/quality-2026-09-26.json"
+    path = tmp_path / shallow
+    path.write_text(
+        json.dumps(
+            {
+                "grade": "A",
+                "passed": True,
+                "metrics": {},
+                "findings": [],
+                "attribution": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _fresh_reassessment_date(tmp_path, shallow) is None
+
+    report = _passing_reassessment()
+    envelope = _reassessment_envelope(report)
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+    monkeypatch.setattr(
+        "factoryline.release_integrity._run_forgeline_reassessment",
+        lambda _root: {**report, "metrics": {**report["metrics"], "composite": 100.0}},
+    )
+    monkeypatch.setattr(
+        "factoryline.release_integrity._source_snapshot_digest",
+        lambda _root, _files: "a" * 64,
+    )
+    assert _fresh_reassessment_date(tmp_path, shallow) is None
+
+    monkeypatch.setattr(
+        "factoryline.release_integrity._run_forgeline_reassessment",
+        lambda _root: report,
+    )
+    assert _fresh_reassessment_date(tmp_path, shallow) == "2026-09-26"
+
+    envelope["source_sha256"] = "b" * 64
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+    assert _fresh_reassessment_date(tmp_path, shallow) is None
+
+
+def test_forgeline_reassessment_requires_pinned_runtime_provenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factoryline.release_integrity import _run_forgeline_reassessment
+
+    calls: list[list[str]] = []
+    report = _passing_reassessment()
+
+    def run(command: list[str], **_kwargs: object) -> object:
+        calls.append(command)
+        if command == ["forge", "--version", "--json"]:
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                json.dumps(
+                    {
+                        "package": "code-factory-2-forge",
+                        "version": FORGELINE_REASSESSMENT_VERSION,
+                        "identity_complete": True,
+                    }
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(command, 0, json.dumps(report), "")
+
+    monkeypatch.setattr("factoryline.release_integrity.subprocess.run", run)
+    assert _run_forgeline_reassessment(tmp_path) == report
+    assert calls == [
+        ["forge", "--version", "--json"],
+        ["forge", "qa", "--repo-wide", "--root", str(tmp_path), "--strict"],
+    ]
+
+    calls.clear()
+
+    def wrong_version(command: list[str], **_kwargs: object) -> object:
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            json.dumps(
+                {
+                    "package": "code-factory-2-forge",
+                    "version": "0.10.7",
+                    "identity_complete": True,
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr("factoryline.release_integrity.subprocess.run", wrong_version)
+    assert _run_forgeline_reassessment(tmp_path) is None
+    assert calls == [["forge", "--version", "--json"]]
+
+
+WORKFLOWS = (
+    "publish.yml",
+    "openvsx.yml",
+    "vscode-marketplace.yml",
+    "jetbrains-marketplace.yml",
+    "intellij-plugin.yml",
+    "huggingface-space.yml",
+)
+INTELLIJ_FILES = (
+    "editors/intellij/src/main/kotlin/app/factoryline/intellij/FactoryLineActions.kt",
+    "editors/intellij/settings.gradle.kts",
+    "editors/intellij/build.gradle.kts",
+)
+HUGGINGFACE_FILES = ("deploy/huggingface/README.md",)
+PACKAGE_FILES = ("pyproject.toml",)
+
+
+def _workflow_copy(tmp_path: Path) -> Path:
+    destination = tmp_path / ".github" / "workflows"
+    destination.mkdir(parents=True)
+    for name in WORKFLOWS:
+        shutil.copy2(ROOT / ".github" / "workflows" / name, destination / name)
+    for relative in INTELLIJ_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, target)
+    for relative in HUGGINGFACE_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, target)
+    for relative in PACKAGE_FILES:
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, target)
+    return tmp_path
+
+
+def test_release_integrity_reports_exact_read_only_happy_path() -> None:
+    before = {
+        name: (ROOT / ".github" / "workflows" / name).read_bytes() for name in WORKFLOWS
+    }
+
+    result = release_integrity(ROOT)
+
+    assert result["schema"] == "factory.release_integrity.v1"
+    assert result["marker"] == "RELEASE_INTEGRITY_READ_ONLY"
+    assert result["ok"] is True
+    assert [item["id"] for item in result["checks"]] == [
+        "RELEASE_FAN_IN_EXACT",
+        "RELEASE_CANDIDATE_PREFLIGHT_REQUIRED",
+        "RELEASE_VALIDATION_PARTITIONED",
+        "OPENVSX_AUTHORIZATION_EARLY",
+        "VSCODE_MARKETPLACE_AUTHORIZATION_EARLY",
+        "VSCODE_MARKETPLACE_CANDIDATE_SEALED",
+        "JETBRAINS_MARKETPLACE_AUTHORIZATION_EARLY",
+        "JETBRAINS_JDK21_EXACT",
+        "HUGGINGFACE_AUTHORIZATION_EARLY",
+        "PYPI_TRUSTED_PUBLISHING",
+        "JETBRAINS_APPROVAL_GUARD",
+        "INTELLIJ_COMPATIBILITY_DECLARED",
+        "HUGGINGFACE_METADATA_PREFLIGHT",
+        "PYTHON_PACKAGE_DATA_EXPLICIT",
+    ]
+    assert all(item["passed"] for item in result["checks"])
+    assert not any(result["authority"].values())
+    assert (
+        "JetBrains publication still requires JETBRAINS_MARKETPLACE_TOKEN in the protected jetbrains-marketplace environment."
+        in result["external_requirements"]
+    )
+    assert (
+        "Hugging Face Space publication still requires the configured HF_TOKEN GitHub Actions secret."
+        in result["external_requirements"]
+    )
+    assert {
+        name: (ROOT / ".github" / "workflows" / name).read_bytes() for name in WORKFLOWS
+    } == before
+
+
+def test_release_route_checks_expose_the_huggingface_admission_boundary() -> None:
+    checks = {item["id"]: item for item in release_route_checks(ROOT)}
+
+    assert checks["HUGGINGFACE_AUTHORIZATION_EARLY"] == {
+        "id": "HUGGINGFACE_AUTHORIZATION_EARLY",
+        "passed": True,
+        "evidence": "Hugging Face credential admission is declared before Space candidate work",
+    }
+
+
+def test_release_integrity_rejects_missing_artifact_fan_in(tmp_path: Path) -> None:
+    root = _workflow_copy(tmp_path)
+    publish = root / ".github" / "workflows" / "publish.yml"
+    publish.write_text(
+        publish.read_text(encoding="utf-8").replace(
+            "needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]",
+            "needs: validate_python",
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["marker"] == "RELEASE_INTEGRITY_FAILURE"
+    assert result["failed_check_ids"] == ["RELEASE_FAN_IN_EXACT"]
+    assert result["next_action"]["action"] == "repair_release_workflow"
+
+
+def test_release_integrity_rejects_unverified_python_checkout(tmp_path: Path) -> None:
+    root = _workflow_copy(tmp_path)
+    publish = root / ".github" / "workflows" / "publish.yml"
+    original = publish.read_text(encoding="utf-8")
+    ancestry = 'git merge-base --is-ancestor "$CANDIDATE_COMMIT" HEAD'
+    assert original.count(ancestry) == 1
+    publish.write_text(original.replace(ancestry, "true"), encoding="utf-8")
+    assert release_integrity(root)["failed_check_ids"] == ["RELEASE_FAN_IN_EXACT"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('[[ "$is_draft" == "true" ]]', '[[ "$is_draft" == "false" ]]'),
+        (
+            '[[ "$GITHUB_REF" == "refs/heads/main" ]]',
+            '[[ "$GITHUB_REF" == "refs/heads/feature" ]]',
+        ),
+        ("needs: [guard, intel_dependency]", "needs: [guard]"),
+        ("needs.validate_recall.result == 'success'", "always()"),
+        (
+            "candidate_sha: ${{ needs.guard.outputs.candidate_commit }}",
+            "candidate_sha: ${{ github.sha }}",
+        ),
+        (
+            "  validate_recall:\n    needs:",
+            "  validate_recall:\n    if: false\n    needs:",
+        ),
+        (
+            "needs.intel_dependency.result == 'success'",
+            "needs.intel_dependency.result != 'success'",
+        ),
+        ("needs.guard.outputs.release_tag }}", "inputs.release_tag }}"),
+        ("--draft=false", "--draft=true"),
+        ('== "$EXPECTED_COMMIT"', '!= "$EXPECTED_COMMIT"'),
+        ("workflow_dispatch:", "release:\n    types: [published]"),
+        (
+            "ref: ${{ needs.guard.outputs.candidate_commit }}",
+            "ref: ${{ github.event.release.tag_name }}",
+        ),
+        ('git merge-base --is-ancestor "$candidate_commit" origin/main', "true"),
+        ('item["published_at"]', 'item["created_at"]'),
+        ("group: publish-release-train", "group: publish-${{ inputs.release_tag }}"),
+        ('git fetch --no-tags origin "refs/tags/${RELEASE_TAG}"', "true"),
+        (
+            "needs: [guard, validate_python, validate_vscode, validate_intellij, validate_recall]",
+            "needs: [validate_python, validate_vscode, validate_intellij]",
+        ),
+    ],
+)
+def test_release_integrity_rejects_unsafe_or_unbound_publish_topology(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    publish = root / ".github" / "workflows" / "publish.yml"
+    original = publish.read_text(encoding="utf-8")
+    assert old in original
+    publish.write_text(original.replace(old, new, 1), encoding="utf-8")
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["RELEASE_FAN_IN_EXACT"]
+
+
+def test_release_integrity_rejects_late_openvsx_authorization(tmp_path: Path) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "openvsx.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(
+            "needs: [authorize, attested-source]\n", "needs: [attested-source]\n"
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["OPENVSX_AUTHORIZATION_EARLY"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            'test "$RELEASE_REF" = vscode-v1.1.4+build.1 || { echo "The one-time exception is restricted to vscode-v1.1.4+build.1." >&2; exit 1; }',
+            "true",
+        ),
+        (
+            'test "$PUBLISH" = true || { echo "A cadence exception is valid only for an explicitly publishing run." >&2; exit 1; }',
+            "true",
+        ),
+        (
+            "exception_args=(--cadence-exception .factory/release-cadence-exception.json)",
+            "exception_args=()",
+        ),
+        ("GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}", "GITHUB_RUN_ATTEMPT: 1"),
+    ],
+)
+def test_release_integrity_rejects_weakened_openvsx_cadence_exception(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "openvsx.yml"
+    original = workflow.read_text(encoding="utf-8")
+    assert old in original
+    workflow.write_text(original.replace(old, new, 1), encoding="utf-8")
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["OPENVSX_AUTHORIZATION_EARLY"]
+
+
+def test_release_integrity_rejects_vscode_candidate_validation_without_authorization(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "vscode-marketplace.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(
+            "needs: [authorize, attested-source]\n", "needs: [attested-source]\n", 1
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["VSCODE_MARKETPLACE_AUTHORIZATION_EARLY"]
+    assert result["next_action"]["action"] == "repair_release_workflow"
+
+
+def test_release_integrity_rejects_publication_without_candidate_preflight(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    publish = root / ".github" / "workflows" / "publish.yml"
+    content = publish.read_text(encoding="utf-8")
+    start = content.index("      - name: Require sealed release candidate preflight")
+    end = content.index("      - name: Attach distributions to GitHub release", start)
+    publish.write_text(content[:start] + content[end:], encoding="utf-8")
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["RELEASE_CANDIDATE_PREFLIGHT_REQUIRED"]
+
+
+def test_release_integrity_rejects_unsealed_vscode_candidate_identity(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "vscode-marketplace.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(
+            "grep -Fx 'publisher=zrk222' manifest.txt", "true"
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["VSCODE_MARKETPLACE_CANDIDATE_SEALED"]
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("npm ci --no-audit --ignore-scripts", "npm ci --omit=dev"),
+        ("npm run audit", "echo skipped"),
+        ("working-directory: editors/vscode", "working-directory: elsewhere"),
+        (
+            "./editors/vscode/node_modules/.bin/vsce publish",
+            "npx --yes @vscode/vsce publish",
+        ),
+    ],
+)
+def test_release_integrity_rejects_unaudited_locked_publisher(tmp_path, before, after):
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github/workflows/vscode-marketplace.yml"
+    text = workflow.read_text(encoding="utf-8")
+    start = text.index("  publish:")
+    workflow.write_text(
+        text[:start] + text[start:].replace(before, after), encoding="utf-8"
+    )
+    result = release_integrity(root)
+    assert result["failed_check_ids"] == ["VSCODE_MARKETPLACE_CANDIDATE_SEALED"]
+
+
+def test_release_integrity_rejects_java17_in_any_intellij_gradle_workflow(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "intellij-plugin.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(
+            'java-version: "21"', 'java-version: "17"', 1
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["JETBRAINS_JDK21_EXACT"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("environment: jetbrains-marketplace", "environment: missing"),
+        ('test -n "$PUBLISH_TOKEN"', "false"),
+        ("needs: [authorize, attested-source]\n", "needs: [attested-source]\n"),
+        (
+            "needs: [authorize, validate, compatibility, attested-source]",
+            "needs: [validate, compatibility, attested-source]",
+        ),
+    ],
+)
+def test_release_integrity_rejects_jetbrains_authorization_route_bypass(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "jetbrains-marketplace.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(old, new), encoding="utf-8"
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["JETBRAINS_MARKETPLACE_AUTHORIZATION_EARLY"]
+    assert result["next_action"]["action"] == "repair_release_workflow"
+
+
+def test_release_integrity_rejects_intellij_compatibility_configuration_regression(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    settings = root / "editors" / "intellij" / "settings.gradle.kts"
+    settings.write_text(
+        settings.read_text(encoding="utf-8").replace(
+            'version "2.4.10"', 'version "2.1.20"'
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["INTELLIJ_COMPATIBILITY_DECLARED"]
+
+
+def test_release_integrity_rejects_missing_repair_scope_confirmation(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    actions = (
+        root
+        / "editors"
+        / "intellij"
+        / "src"
+        / "main"
+        / "kotlin"
+        / "app"
+        / "factoryline"
+        / "intellij"
+        / "FactoryLineActions.kt"
+    )
+    actions.write_text(
+        actions.read_text(encoding="utf-8").replace(
+            'FactoryLineExecutionConfirmation.confirm(project, "Prepare Repair Scope")',
+            "true",
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["INTELLIJ_COMPATIBILITY_DECLARED"]
+
+
+def test_release_integrity_rejects_huggingface_metadata_that_would_fail_remotely(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    readme = root / "deploy" / "huggingface" / "README.md"
+    original = readme.read_text(encoding="utf-8")
+    mutated, count = re.subn(
+        r"(?m)^short_description: [^\r\n]+$",
+        f"short_description: {'x' * 61}",
+        original,
+    )
+    assert count == 1 and mutated != original
+    readme.write_text(mutated, encoding="utf-8")
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["HUGGINGFACE_METADATA_PREFLIGHT"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('test -n "$HF_TOKEN"', "false"),
+        ("HF_TOKEN: ${{ secrets.HF_TOKEN }}", "HF_TOKEN: missing"),
+    ],
+)
+def test_release_integrity_rejects_missing_huggingface_authorization(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "huggingface-space.yml"
+    workflow.write_text(
+        workflow.read_text(encoding="utf-8").replace(old, new), encoding="utf-8"
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["HUGGINGFACE_AUTHORIZATION_EARLY"]
+    assert result["next_action"]["action"] == "repair_release_workflow"
+
+
+def test_release_integrity_rejects_late_huggingface_authorization(
+    tmp_path: Path,
+) -> None:
+    root = _workflow_copy(tmp_path)
+    workflow = root / ".github" / "workflows" / "huggingface-space.yml"
+    content = workflow.read_text(encoding="utf-8")
+    authorizer = """      - name: Require Hugging Face token before candidate work
+        shell: bash
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n \"$HF_TOKEN\" || {
+            echo \"HF_TOKEN is required before Hugging Face Space candidate work.\" >&2
+            exit 1
+          }
+"""
+    assert authorizer in content
+    workflow.write_text(
+        content.replace(authorizer, "").replace(
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
+            + authorizer,
+            1,
+        ),
+        encoding="utf-8",
+    )
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["HUGGINGFACE_AUTHORIZATION_EARLY"]
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    [
+        ("include-package-data = false\n", ""),
+        ('"data/janitor/specs/janitor-rotation.yml"', '"data/**/*.yml"'),
+        (', "studio_janitor.html"', ""),
+        (', "studio_activity.html"', ""),
+    ],
+)
+def test_release_integrity_rejects_unsafe_python_package_data(
+    tmp_path: Path, original: str, replacement: str
+) -> None:
+    root = _workflow_copy(tmp_path)
+    project = root / "pyproject.toml"
+    source = project.read_text(encoding="utf-8")
+    assert original in source
+    project.write_text(source.replace(original, replacement), encoding="utf-8")
+
+    result = release_integrity(root)
+
+    assert result["ok"] is False
+    assert result["failed_check_ids"] == ["PYTHON_PACKAGE_DATA_EXPLICIT"]
+
+
+def test_release_integrity_cli_is_machine_readable(capsys) -> None:
+    assert main(["release", "integrity", "--root", str(ROOT), "--json"]) == 0
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is True
+    assert result["next_action"]["action"] == "review_external_publish_gates"
+
+
+def test_release_integrity_text_render_keeps_authority_boundary() -> None:
+    text = render_release_integrity(release_integrity(ROOT))
+
+    assert "release integrity: ready for external-gate review" in text
+    assert "PASS RELEASE_FAN_IN_EXACT" in text
+    assert (
+        "authority: no execution, publication, credential, or approval authority"
+        in text
+    )
+
+
+@pytest.mark.parametrize(
+    "ages,draft,admitted",
+    [
+        ([9], False, True),
+        ([1], False, False),
+        ([9, 10, 11, 12], False, False),
+        ([0], True, True),
+    ],
+)
+def test_publication_guard_uses_published_timestamps(tmp_path, ages, draft, admitted):
+    import os
+    import subprocess
+    import sys
+    from datetime import datetime, timedelta, timezone
+    import yaml
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+    step = next(
+        item
+        for item in workflow["jobs"]["guard"]["steps"]
+        if item.get("name")
+        == "Enforce cadence using actual GitHub publication timestamps"
+    )
+    script = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    now = datetime.now(timezone.utc)
+    (tmp_path / "release-train.json").write_text(
+        json.dumps(
+            {
+                "cadence": {
+                    "effective_at": (now - timedelta(days=60)).isoformat(),
+                    "max_releases_30d": 4,
+                    "minimum_days_between_releases": 7,
+                }
+            }
+        )
+    )
+    history = [
+        {
+            "draft": draft,
+            "created_at": "2000-01-01T00:00:00Z",
+            "published_at": None if draft else (now - timedelta(days=age)).isoformat(),
+        }
+        for age in ages
+    ]
+    (tmp_path / "release-history.json").write_text(json.dumps([history]))
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "CADENCE_EXCEPTION_TAG": ""},
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is admitted, result.stderr
+
+
+@pytest.mark.parametrize(
+    "channel,tag,valid",
+    [
+        ("vscode", "vscode-v1.0.2+build.1", True),
+        ("jetbrains", "jetbrains-v1.0.2+build.2", True),
+        ("vscode", "vscode-v1.0.3+build.1", False),
+        ("vscode", "vscode-v1.0.2+build.0", False),
+        ("vscode", "vscode-v1.0.2+other.1", False),
+        ("core", "v0.47.0+build.1", False),
+    ],
+)
+def test_editor_build_revision_preserves_package_version(channel, tag, valid):
+    source = {
+        "version": "0.47.0",
+        "platform_versions": {"vscode": "1.0.2", "intellij": "1.0.2"},
+    }
+    if valid:
+        candidate._validate_channel_tag(source, channel, tag)
+    else:
+        with pytest.raises(ValueError, match="candidate tag must match"):
+            candidate._validate_channel_tag(source, channel, tag)
+
+
+@pytest.mark.parametrize(
+    "version,tag,valid",
+    [
+        ("1.0.0rc1", "v1.0.0-rc1", True),
+        ("1.0.0rc12", "v1.0.0-rc12", True),
+        ("1.0.0", "v1.0.0", True),
+        ("1.0.0rc1", "v1.0.0rc1", False),
+        ("1.0.0rc1", "v1.0.0-rc2", False),
+        ("1.0.0rc1", "v1.0.0-RC1", False),
+        ("1.0.0rc0", "v1.0.0-rc0", False),
+        ("1.0.0", "v1.0.0-rc1", False),
+    ],
+)
+def test_core_prerelease_tag_maps_to_the_pep440_package_version(version, tag, valid):
+    from factoryline.architecture_health import _candidate_tag_pattern
+
+    source = {"version": version, "platform_versions": {}}
+    if valid:
+        candidate._validate_channel_tag(source, "core", tag)
+        assert candidate.core_tag_version(tag) == version
+        assert re.fullmatch(_candidate_tag_pattern("v", "core"), tag)
+        wheel = f"factoryline_code_factory-{version}-py3-none-any.whl"
+        assert candidate._artifact_version(wheel) == version
+    else:
+        with pytest.raises(ValueError, match="candidate tag must match"):
+            candidate._validate_channel_tag(source, "core", tag)
+
+
+def test_release_workflows_admit_the_same_core_prerelease_tags():
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    guards = {
+        "publish.yml": r"RELEASE_TAG\" =~ (\^v\S+\$) \]\]",
+        "attest-release.yml": r"RELEASE_TAG\" =~ (\^v\S+\$) \]\]",
+        "publish-from-tag.yml": r"GITHUB_REF\" =~ \^refs/tags/(v\S+\$) \]\]",
+    }
+    for name, finder in guards.items():
+        pattern = re.search(finder, (root / name).read_text(encoding="utf-8"))
+        assert pattern, name
+        guard = pattern.group(1).lstrip("^").rstrip("$")
+        for tag in ("v1.0.0", "v1.0.0-rc1"):
+            assert re.fullmatch(guard, tag), (name, tag)
+        for tag in ("v1.0.0rc1", "v1.0.0-rc0", "v1.0.0-beta1"):
+            assert not re.fullmatch(guard, tag), (name, tag)
+
+
+def test_release_preflight_cli_writes_machine_receipt(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    source = tmp_path / "factoryline"
+    source.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nversion = "0.46.3"\n', encoding="utf-8"
+    )
+    (source / "__init__.py").write_text('__version__ = "0.46.3"\n', encoding="utf-8")
+    monkeypatch.setattr(candidate, "_git_head", lambda _root: "a" * 40)
+    monkeypatch.setattr(
+        candidate,
+        "verify_release_contract",
+        lambda *args: {"ok": True, "marker": "RELEASE_CONTRACT_VALID"},
+    )
+    monkeypatch.setattr(
+        candidate,
+        "release_cadence_status",
+        lambda _root: {
+            "available": True,
+            "admission": True,
+            "state": "eligible",
+            "release_train_status": "valid",
+            "reason": "fixture cadence admitted",
+        },
+    )
+    monkeypatch.setattr(
+        candidate,
+        "evaluate_architecture_health",
+        lambda _root, *, strict=False: {
+            "decision": "HEALTHY",
+            "regressions": [],
+            "baseline_debt": [],
+        },
+    )
+    contract = tmp_path / "contract.json"
+    contract.write_text(
+        json.dumps(
+            {
+                "schema": "factory.release-contract.v1",
+                "feature": "release",
+                "candidate": {"source_version": "0.46.3", "source_commit": "a" * 40},
+            }
+        ),
+        encoding="utf-8",
+    )
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "factoryline_code_factory-0.46.3.tar.gz").write_bytes(b"candidate")
+    out = tmp_path / ".factory" / "preflight.json"
+
+    assert (
+        main(
+            [
+                "release",
+                "preflight",
+                "--root",
+                str(tmp_path),
+                "--contract",
+                str(contract),
+                "--artifact-dir",
+                str(artifacts),
+                "--out",
+                str(out),
+                "--json",
+            ]
+        )
+        == 0
+    )
+    emitted = json.loads(capsys.readouterr().out)
+    written = json.loads(out.read_text(encoding="utf-8"))
+
+    assert emitted["marker"] == "RELEASE_CANDIDATE_PREFLIGHT_WRITTEN"
+    assert written["ok"] is True
+    assert written["authority"]["publication"] is False
+    assert len(written["receipt_sha256"]) == 64
+
+
+def test_structured_ok_receipt_is_accepted(tmp_path):
+    path = tmp_path / "release-preflight.json"
+    path.write_text(
+        json.dumps(
+            {
+                "ok": True,
+                "schema": "factory.release-candidate-preflight.v1",
+                "marker": "RELEASE_CANDIDATE_PREFLIGHT_WRITTEN",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert verify_release_preflight(path)["ok"] is True
+    assert verify_release_preflight_main([str(path)]) == 0
+
+
+def test_failed_or_malformed_receipt_is_rejected(tmp_path):
+    failed = tmp_path / "failed.json"
+    failed.write_text(json.dumps({"ok": False}), encoding="utf-8")
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("[]", encoding="utf-8")
+    assert verify_release_preflight_main([str(failed)]) == 1
+    assert verify_release_preflight_main([str(malformed)]) == 1
+
+
+@pytest.mark.parametrize(
+    ("filename", "tag", "environment"),
+    [
+        ("openvsx.yml", "vscode-v1.1.4+build.1", "openvsx"),
+        ("vscode-marketplace.yml", "vscode-v1.1.4+build.1", "vscode-marketplace"),
+        ("jetbrains-marketplace.yml", "jetbrains-v1.1.4", "jetbrains-marketplace"),
+    ],
+)
+def test_editor_exception_receipt_binds_protected_dispatch(
+    tmp_path, monkeypatch, filename, tag, environment
+):
+    import yaml
+    from datetime import datetime
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+    triggers = workflow.get("on", workflow.get(True))
+    assert (
+        triggers["workflow_dispatch"]["inputs"]["cadence_exception_reason"]["default"]
+        == ""
+    )
+    step = next(
+        s
+        for s in workflow["jobs"]["validate"]["steps"]
+        if s.get("name") == "Require the sealed candidate preflight"
+    )
+    assert any(
+        f'test "$RELEASE_REF" = {tag}' in s.get("run", "")
+        for s in workflow["jobs"]["validate"]["steps"]
+    )
+    assert any(
+        'test "$GITHUB_ACTOR" = zrk222' in s.get("run", "")
+        for s in workflow["jobs"]["validate"]["steps"]
+    )
+    assert '"${exception_args[@]}"' in step["run"]
+    code = step["run"].split("<<'PY'\n", 1)[1].split("\nPY", 1)[0]
+    prepare_step = next(
+        s
+        for s in workflow["jobs"]["validate"]["steps"]
+        if s.get("name") == "Prepare source-bound release contract"
+    )
+    assert prepare_step["env"]["APPROVED_BY"] == "${{ github.actor }}"
+    assert '--approved-by "$APPROVED_BY"' in prepare_step["run"]
+    approved_by = prepare_step["env"]["APPROVED_BY"].replace(
+        "${{ github.actor }}", "zrk222"
+    )
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".factory").mkdir()
+    # This fixture validates historical receipt identity, isolated from production policy.
+    release_train = json.loads((ROOT / "release-train.json").read_text())
+    release_train["cadence"]["exceptions_enabled"] = True
+    (tmp_path / "release-train.json").write_text(json.dumps(release_train))
+    contract = tmp_path / "contract.json"
+    contract.write_text(json.dumps({"approved_by": approved_by}))
+    for key, value in {
+        "RELEASE_CONTRACT_PATH": str(contract),
+        "RELEASE_REF": tag,
+        "PUBLISH": "true",
+        "EXCEPTION_REASON": "Owner authorized this one release",
+        "GITHUB_ACTOR": "zrk222",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_RUN_ID": "123",
+        "GITHUB_RUN_ATTEMPT": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "a" * 40)
+    exec(compile(code, filename, "exec"), {})
+    receipt = json.loads(
+        (tmp_path / ".factory/release-cadence-exception.json").read_text()
+    )
+    assert receipt["candidate_tag"] == tag
+    assert receipt.get("monthly_cap_exception", False) is (
+        environment != "jetbrains-marketplace"
+    )
+    assert receipt["source_commit"] == "a" * 40
+    assert receipt["environment"] == environment
+    assert receipt["publish_enabled"] and receipt["environment_authorized"]
+    assert (
+        datetime.fromisoformat(receipt["expires_at"].replace("Z", "+00:00"))
+        - datetime.fromisoformat(receipt["issued_at"].replace("Z", "+00:00"))
+    ).total_seconds() == 1800
+    from factoryline.release_candidate import (
+        _cadence_admission,
+        _cadence_exception_payload,
+    )
+
+    validated = _cadence_exception_payload(
+        tmp_path,
+        Path(".factory/release-cadence-exception.json"),
+        {
+            "version": "0.48.1",
+            "commit": "a" * 40,
+            "platform_versions": {"vscode": "1.1.4", "intellij": "1.1.4"},
+        },
+        "vscode" if environment != "jetbrains-marketplace" else "jetbrains",
+        tag,
+        {"approved_by": approved_by},
+    )
+    admitted, _, _ = _cadence_admission(
+        {
+            "release_train_status": "valid",
+            "available": True,
+            "admission": False,
+            "state": "rate_limited",
+            "max_releases_30d": 4,
+            "recent_count": 5,
+            "reason": "Five existing tags exceed the four-tag cap.",
+        },
+        validated,
+    )
+    assert admitted is (environment != "jetbrains-marketplace")
+    if environment == "openvsx":
+        with pytest.raises(ValueError, match="candidate identity"):
+            _cadence_exception_payload(
+                tmp_path,
+                Path(".factory/release-cadence-exception.json"),
+                {"commit": "a" * 40, "platform_versions": {"vscode": "1.1.4"}},
+                "vscode",
+                tag,
+                {"approved_by": "other"},
+            )
+        return
+    contract.write_text(json.dumps({"approved_by": "other"}))
+    with pytest.raises(AssertionError):
+        exec(compile(code, filename, "exec"), {})
+
+
+def test_vscode_website_upload_defaults_to_no_cli_publication():
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/vscode-marketplace.yml").read_text()
+    )
+    triggers = workflow.get("on", workflow.get(True))
+    assert triggers["workflow_dispatch"]["inputs"]["web_upload"]["default"] is True
+    assert "inputs.web_upload != true" in workflow["jobs"]["publish"]["if"]
+    assert workflow["jobs"]["authorize"]["environment"] == "vscode-marketplace"
+    assert "needs.authorize.result == 'success'" in workflow["jobs"]["validate"]["if"]
+    credential, website = workflow["jobs"]["authorize"]["steps"]
+    assert credential["if"] == "inputs.web_upload != true"
+    assert credential["env"]["VSCE_PAT"] == "${{ secrets.VSCE_PAT }}"
+    assert 'test -n "$VSCE_PAT"' in credential["run"]
+    assert "secrets.VSCE_PAT" not in credential["run"]
+    assert website["if"] == "inputs.web_upload == true"
+    assert "VSCE_PAT" not in website["run"]
+    prepare = next(
+        step
+        for step in workflow["jobs"]["validate"]["steps"]
+        if step.get("name") == "Prepare source-bound release contract"
+    )
+    assert '--feature "vscode-${RELEASE_REF//+/-}"' in prepare["run"]
+
+
+def test_vscode_marketplace_token_is_passed_through_step_environment() -> None:
+    workflow = (ROOT / ".github" / "workflows" / "vscode-marketplace.yml").read_text(
+        encoding="utf-8"
+    )
+    authorize = workflow.split("  authorize:", 1)[1].split("  validate:", 1)[0]
+
+    assert "VSCE_PAT: ${{ secrets.VSCE_PAT }}" in authorize
+    assert 'test -n "$VSCE_PAT"' in authorize
+    assert 'test -n "${{ secrets.VSCE_PAT }}"' not in authorize

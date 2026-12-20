@@ -11,7 +11,7 @@ factoryline
 - factoryline/adoption.py
 - factoryline/proof_reuse.py
 - tests/test_adoption.py
-- tests/test_proof_reuse.py
+- tests/test_e2e_proof.py
 
 ## Complete governing specification
 # Spec: h1-phase-telemetry
@@ -71,4 +71,4 @@ No independent factory candidate rules; receipt phases are descriptive measureme
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `python -m pytest tests/test_adoption.py tests/test_proof_reuse.py -q` — must pass. Then STOP and report the diff summary.
+Run: `python -m pytest tests/test_adoption.py tests/test_e2e_proof.py -q` — must pass. Then STOP and report the diff summary.

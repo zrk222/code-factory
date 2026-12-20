@@ -48,7 +48,7 @@ _NATIVE_WORKERS = {
             "php.request-file-inclusion",
             "php.request-unsafe-deserialization",
         ],
-        "scope": "Default profile with 30 rules in 12 languages. PHP .php checks are local, with callee identity unresolved. Inline suppression is disabled. Ignores can reduce coverage.",
+        "scope": "Default profile with 65 rules in 12 languages. PHP .php checks are local, with callee identity unresolved. Inline suppression is disabled. Ignores can reduce coverage.",
     },
     "osv": {
         "target": "osv-worker",
@@ -559,20 +559,22 @@ _DOMAINS: tuple[dict[str, str], ...] = (
         "boundary": "Local tests and code inspection do not observe deployed production behavior.",
     },
 )
+_FIX, _REVIEW = "specialty_ai_remediation_agent", "independent_specialty_ai_reviewer"
+_HANDOFF = {"static_analysis": _FIX, "test_oracle": _FIX, "independent_review": _REVIEW}
 
 
 def audit_taxonomy() -> dict[str, Any]:
     """Return a detached, content-hashed canonical taxonomy document."""
     role_index: dict[str, dict[str, Any]] = {}
-    for domain in _DOMAINS:
-        role = domain["specialist_role"]
-        entry = role_index.setdefault(
-            role,
-            {"specialist_role": role, "measurement_ids": [], "categories": []},
-        )
-        entry["measurement_ids"].append(domain["measurement_id"])
-        if domain["category"] not in entry["categories"]:
-            entry["categories"].append(domain["category"])
+    for row in _DOMAINS:
+        for role in {row["specialist_role"], _HANDOFF.get(row["category"])} - {None}:
+            entry = role_index.setdefault(
+                role,
+                {"specialist_role": role, "measurement_ids": [], "categories": []},
+            )
+            entry["measurement_ids"].append(row["measurement_id"])
+            if row["category"] not in entry["categories"]:
+                entry["categories"].append(row["category"])
     core = {
         "schema": AUDIT_TAXONOMY_SCHEMA,
         "measurement_states": list(MEASUREMENT_STATES),
@@ -595,12 +597,13 @@ def audit_domain_ids() -> tuple[str, ...]:
 def agent_taxonomy_context(specialist_role: str | None = None) -> dict[str, Any]:
     """Return detached, role-routed context for any agent."""
     taxonomy = audit_taxonomy()
-    role_index = {row["specialist_role"]: row for row in taxonomy["specialist_roles"]}
-    if specialist_role is not None and specialist_role not in role_index:
+    selected_roles = [
+        row
+        for row in taxonomy["specialist_roles"]
+        if specialist_role in (None, row["specialist_role"])
+    ]
+    if not selected_roles:
         raise ValueError(f"unknown CF/ForgeLine specialist role: {specialist_role}")
-    selected_roles = taxonomy["specialist_roles"]
-    if specialist_role is not None:
-        selected_roles = [role_index[specialist_role]]
     selected_ids = {
         measurement_id
         for role in selected_roles
@@ -704,11 +707,12 @@ def normalize_measurement_state(state: str) -> str:
         return "BLOCKED"
     if normalized in {"UNSUPPORTED", "NON_PYTHON_NOT_COVERED"}:
         return "UNSUPPORTED"
-    if normalized in {"UNMEASURABLE", "APPLICABILITY_REQUIRED", "REVIEW_REQUIRED"}:
-        return "UNMEASURABLE"
     if normalized == "NOT_APPLICABLE":
         return "NOT_APPLICABLE"
     if normalized in {
+        "UNMEASURABLE",
+        "APPLICABILITY_REQUIRED",
+        "REVIEW_REQUIRED",
         "NOT_APPLICABLE_TO_CHANGELIST",
         "NOT_TRIGGERED",
         "NOT_TRIGGERED_BY_CHANGELIST",
@@ -795,13 +799,13 @@ def _ledger_row_errors(measurement_id: str, row: object) -> list[str]:
 
 def validate_measurement_ledger(ledger: dict[str, Any]) -> list[str]:
     """Validate required denominator/action fields and catalog-to-ledger parity."""
-    errors = []
-    missing = set(audit_domain_ids()) - set(ledger)
-    extra = set(ledger) - set(audit_domain_ids())
+    errors, known = [], set(audit_domain_ids())
+    missing = known - set(ledger)
+    extra = set(ledger) - known
     if missing:
         errors.append("missing domains: " + ", ".join(sorted(missing)))
     if extra:
         errors.append("unknown domains: " + ", ".join(sorted(extra)))
-    for measurement_id in sorted(set(ledger) & set(audit_domain_ids())):
+    for measurement_id in sorted(set(ledger) & known):
         errors.extend(_ledger_row_errors(measurement_id, ledger[measurement_id]))
     return errors

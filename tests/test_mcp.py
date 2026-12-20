@@ -1,4 +1,5 @@
 from __future__ import annotations
+
 from factoryline import __version__
 from io import StringIO
 import hashlib
@@ -20,6 +21,30 @@ from factoryline.mcp_setup import (
     install_project_mcp_config,
     mcp_connection_config,
 )
+import io
+import urllib.request
+import yaml
+from factoryline.mcp import _tool_definitions
+from factoryline.mcp_replay import (
+    DEFAULT_CACHE_TTL_SECONDS,
+    MAX_CACHE_TTL_SECONDS,
+    McpReplayHintsError,
+    build_stateless_replay_hints,
+)
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPResponse
+from threading import Event, Thread
+from factoryline.mcp import (
+    MCP_STREAMABLE_HTTP_VERSION,
+    McpError,
+    create_streamable_http_server,
+    dispatch_stateless,
+)
+from factoryline.cli_integrations import _oidc_bearer_validator
+import shutil
+import subprocess
+import tempfile
+from factoryline.webmcp import WEBMCP_TOOLS, webmcp_manifest
 
 
 def _content(response: dict[str, object]) -> dict[str, object]:
@@ -1643,7 +1668,8 @@ def test_mcp_rejects_malformed_and_unsafe_requests_without_writing(tmp_path: Pat
     ]
     for request in requests:
         response = dispatch(request, tmp_path)
-        assert response["error"]["code"] == -32602
+        invalid_request = request.get("jsonrpc") != "2.0"
+        assert response["error"]["code"] == (-32600 if invalid_request else -32602)
         assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
 
     unknown_method = dispatch(
@@ -2947,3 +2973,1920 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
         == 0
     )
     assert len(json.loads(output.getvalue())["result"]["tools"]) == 3
+
+
+def test_mcp_stdio_keeps_serving_after_an_unexpected_handler_error(
+    tmp_path, monkeypatch
+):
+    def broken(_root, _arguments):
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(mcp._TOOL_HANDLERS, "factory.graph_ops", broken)
+    incoming = StringIO(
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"factory.graph_ops","arguments":{}}}\n'
+        "{not json\n"
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/list"}\n'
+    )
+    outgoing = StringIO()
+
+    assert serve_stdio(tmp_path, input_stream=incoming, output_stream=outgoing) == 0
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert replies[0]["id"] == 1 and replies[0]["error"]["code"] == -32603
+    assert replies[0]["error"]["data"]["marker"] == "MCP_INTERNAL_ERROR"
+    assert "boom" not in json.dumps(replies[0])
+    assert replies[1]["error"]["code"] == -32700
+    assert replies[2] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert replies[3]["result"]["marker"] == "FACTORY_MCP_TOOL_INVENTORY"
+
+
+@pytest.mark.parametrize("profile", ["devin", "hollow"])
+def test_mcp_profiles_answer_ping_and_survive_handler_errors(
+    tmp_path, monkeypatch, profile
+):
+    from factoryline import mcp_setup
+
+    monkeypatch.setattr(
+        mcp_setup, "_hollow_call", lambda *_a: (_ for _ in ()).throw(KeyError("x"))
+    )
+    incoming = StringIO(
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"factory.hollow_status","arguments":{}}}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/list"}\n'
+    )
+    outgoing = StringIO()
+
+    assert (
+        serve_stdio(
+            tmp_path, input_stream=incoming, output_stream=outgoing, profile=profile
+        )
+        == 0
+    )
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert replies[0]["result"] == {}
+    assert [reply["id"] for reply in replies] == [1, 2, 3]
+    assert "result" in replies[2]
+
+
+def test_mcp_stdio_streams_are_utf8_even_when_the_pipe_is_cp1252():
+    import io
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    mcp._utf8_stream(stream, newline="\n").write('{"feature":"café → 🚀"}\n')
+    stream.flush()
+    assert raw.getvalue().decode("utf-8") == '{"feature":"café → 🚀"}\n'
+
+
+def test_mcp_rejections_keep_their_markers_and_paths_stay_in_the_workspace(tmp_path):
+    def call(name, arguments):
+        return dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            tmp_path,
+        )
+
+    junie = call(
+        "factory.junie_review",
+        {"source": "jetbrains_active_changelist", "changed_paths": ["x"]},
+    )
+    assert junie["error"]["code"] == -32602
+    assert junie["error"]["data"]["marker"].startswith("JUNIE_")
+    outside = tmp_path.parent / "outside-manifest.json"
+    outside.write_text("{}", encoding="utf-8")
+    for value in (str(outside), "../outside-manifest.json", ["x"]):
+        response = call("factory.update_status", {"manifest_path": value})
+        assert response["error"]["code"] == -32602
+        assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
+    for name, arguments in (
+        ("factory.graph_ops", {"format": []}),
+        ("factory.search_audit_rules", {"query": "sql", "lane": ["x"]}),
+    ):
+        assert call(name, arguments)["error"]["code"] == -32602
+    cards = tmp_path / ".factory" / "task-cards"
+    cards.mkdir(parents=True)
+    (cards / "bad.json").write_bytes(b"\xff\xfe{")
+    assert call("factory.task_board_status", {})["error"]["code"] == -32602
+
+
+# Consolidated tests from tests/test_mcp.py
+
+try:  # pragma: no cover - each branch is selected by the test runtime.
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 uses the declared test dependency.
+    import tomli as tomllib
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = ROOT / "mcp" / "server.json"
+WORKFLOW = ROOT / ".github" / "workflows" / "publish.yml"
+SERVER_NAME = "io.github.zrk222/code-factory"
+MARKER = f"<!-- mcp-name: {SERVER_NAME} -->"
+
+
+def _server() -> dict[str, object]:
+    return json.loads(SERVER.read_text(encoding="utf-8"))
+
+
+def test_registry_descriptor_is_bound_to_the_released_local_stdio_package() -> None:
+    server = _server()
+    package = server["packages"][0]
+
+    assert (
+        server["$schema"]
+        == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+    )
+    assert server["name"] == SERVER_NAME
+    assert server["version"] == __version__
+    assert server["repository"] == {
+        "url": "https://github.com/zrk222/code-factory",
+        "source": "github",
+        "id": "1293217553",
+    }
+    assert package["registryType"] == "pypi"
+    assert package["registryBaseUrl"] == "https://pypi.org"
+    assert package["identifier"] == "factoryline-code-factory"
+    assert package["version"] == __version__
+    assert package["transport"] == {"type": "stdio"}
+    assert package["runtimeHint"] == "uvx"
+    assert package["runtimeArguments"] == [
+        {
+            "type": "named",
+            "name": "--from",
+            "value": f"factoryline-code-factory=={__version__}",
+        }
+    ]
+    assert [argument["value"] for argument in package["packageArguments"]] == [
+        "factory",
+        "mcp",
+        "serve",
+    ]
+    assert "environmentVariables" not in package
+
+
+def test_pypi_long_description_source_and_registry_guide_carry_the_exact_marker() -> (
+    None
+):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "MCP_REGISTRY.md").read_text(encoding="utf-8")
+
+    assert MARKER in readme
+    assert MARKER in guide
+    assert (
+        f"uvx --from factoryline-code-factory=={__version__} factory mcp serve" in guide
+    )
+    for prohibited_claim in (
+        "does not create a hosted",
+        "add write authority",
+        "access credentials",
+    ):
+        assert prohibited_claim in guide
+
+
+def test_registry_descriptor_is_shipped_with_the_source_distribution() -> None:
+    manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))[
+        "project"
+    ]
+
+    assert "include mcp/server.json" in manifest
+    assert project["version"] == __version__
+
+
+def test_publisher_discovery_tools_exist_and_are_declared_read_only() -> None:
+    server = _server()
+    discovery = server["_meta"]["io.modelcontextprotocol.registry/publisher-provided"]
+    definitions = {tool["name"]: tool for tool in _tool_definitions()}
+    assert server["version"] == __version__
+    assert server["packages"][0]["version"] == server["version"]
+    assert discovery["discoveryTools"] == [
+        "factory.deep_audit_status",
+        "factory.runtime_audit_status",
+        "factory.search_audit_rules",
+        "factory.audit_taxonomy",
+        "factory.audit_agent_context",
+    ]
+    assert set(discovery["discoveryTools"]) <= definitions.keys()
+    for name in discovery["discoveryTools"]:
+        tool = definitions[name]
+        assert tool["annotations"]["readOnlyHint"] is True
+        assert tool["annotations"]["destructiveHint"] is False
+    assert len(server["description"]) <= 100
+
+
+def test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "publish_mcp_registry:" in workflow
+    assert "needs: [guard, publish]" in workflow
+    assert "ref: ${{ needs.guard.outputs.candidate_commit }}" in workflow
+    job = yaml.safe_load(workflow)["jobs"]["publish_mcp_registry"]
+    assert "if" not in job and job["needs"] == ["guard", "publish"]
+    assert job["uses"] == "./.github/workflows/mcp-registry.yml"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    workflow = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
+    assert "workflow_call:" in workflow and "workflow_dispatch:" in workflow
+    assert "github.ref_protected" in workflow and "refs/heads/main" in workflow
+    assert "git merge-base --is-ancestor" in workflow
+    assert "id-token: write" in workflow
+    assert "Validate release tag and MCP Registry metadata" in workflow
+    assert "Wait for PyPI package and ownership marker" in workflow
+    assert "MCP_REGISTRY_RELEASE_METADATA_VALID" in workflow
+    assert "MCP_REGISTRY_METADATA_REJECTED" in workflow
+    assert "registry description exceeds 100 characters" in workflow
+    assert "PYPI_MCP_OWNERSHIP_MARKER_VERIFIED" in workflow
+    assert "mcp-publisher login github-oidc" in workflow
+    assert "mcp-publisher publish mcp/server.json" in workflow
+    assert "mcp-publisher_linux_amd64.tar.gz" in workflow
+    assert "sha256sum --check --strict --status" in workflow
+    assert "secrets." not in workflow
+    steps = yaml.safe_load(workflow)["jobs"]["registry"]["steps"]
+    assert steps[-1]["name"] == "Verify the active public entry"
+    assert all(
+        step["if"] == "steps.lookup.outputs.current == 'false'" for step in steps[-4:]
+    )
+    assert workflow.index("PYPI_MCP_OWNERSHIP_MARKER_VERIFIED") < workflow.index(
+        "mcp-publisher login"
+    )
+    assert workflow.index("mcp-publisher publish") < workflow.index(
+        "Verify the active public entry"
+    )
+
+
+def _registry_step(name):
+    source = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
+    steps = yaml.safe_load(source)["jobs"]["registry"]["steps"]
+    body = next(step["run"] for step in steps if step.get("name") == name)
+    return compile(body.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0], name, "exec")
+
+
+def test_registry_release_binding(tmp_path, monkeypatch):
+    monkeypatch.chdir(ROOT)
+    tag = "v" + __version__
+    commit = "a" * 40
+    env = tmp_path / "env"
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("RELEASE_TAG", tag)
+    monkeypatch.setenv("CANDIDATE_SHA", commit)
+    release = {
+        "draft": False,
+        "prerelease": False,
+        "tag_name": tag,
+        "target_commitish": commit,
+        "assets": [
+            {
+                "name": f"factoryline_code_factory-{__version__}-py3-none-any.whl",
+                "digest": "sha256:" + "b" * 64,
+            }
+        ],
+    }
+    code = _registry_step("Validate release tag and MCP Registry metadata")
+    for drift in (
+        {"draft": True},
+        {"prerelease": True},
+        {"tag_name": "v0.0.1"},
+        {"target_commitish": "c" * 40},
+        {"assets": []},
+    ):
+        (tmp_path / "release.json").write_text(json.dumps({**release, **drift}))
+        with pytest.raises(SystemExit):
+            exec(code, {})
+        assert not env.exists()
+    (tmp_path / "release.json").write_text(json.dumps(release))
+    exec(code, {})
+    assert env.read_text().strip() == "WHEEL_DIGEST=sha256:" + "b" * 64
+
+
+def test_pypi_ownership_and_wheel_gate(monkeypatch):
+    import sys
+
+    code = _registry_step("Wait for PyPI package and ownership marker")
+    monkeypatch.setattr(sys, "argv", ["-", __version__])
+    monkeypatch.setenv("WHEEL_DIGEST", "sha256:" + "b" * 64)
+    info = {"version": __version__, "description": MARKER}
+    wheel = {
+        "filename": f"factoryline_code_factory-{__version__}-py3-none-any.whl",
+        "digests": {"sha256": "b" * 64},
+        "yanked": False,
+    }
+    payload = {"info": info, "urls": [wheel]}
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
+    )
+    exec(code, {})
+    for drift in (
+        {"info": dict(info, description="")},
+        {"info": dict(info, version="0.0.1")},
+        {"urls": []},
+        {"urls": [dict(wheel, yanked=True)]},
+        {"urls": [dict(wheel, digests={"sha256": "a" * 64})]},
+    ):
+        with monkeypatch.context() as ctx:
+            ctx.setattr(
+                urllib.request,
+                "urlopen",
+                lambda *a, **kw: io.BytesIO(json.dumps({**payload, **drift}).encode()),
+            )
+            with pytest.raises(SystemExit):
+                exec(code, {})
+
+
+def test_registry_readback_requires_active_exact_launch(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    code = _registry_step("Check the active registry entry")
+    expected = _server()
+    official = {"status": "active", "isLatest": True}
+    payload = {
+        "server": expected,
+        "_meta": {"io.modelcontextprotocol.registry/official": official},
+    }
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
+    )
+    exec(code, {})
+    payload["server"] = dict(expected, version="0.0.1")
+    with pytest.raises(SystemExit) as missing:
+        exec(code, {})
+    assert missing.value.code == 3
+    payload["server"] = dict(expected, packages=[])
+    with pytest.raises(SystemExit, match="launch metadata"):
+        exec(code, {})
+    payload["server"] = expected
+    official["isLatest"] = False
+    with pytest.raises(SystemExit, match="active"):
+        exec(code, {})
+
+
+# Consolidated tests from tests/test_mcp.py
+
+REQUEST_DIGEST = "a" * 64
+
+
+def test_replay_hints_are_deterministic_and_client_only() -> None:
+    response = {"result": {"marker": "FACTORY_MCP_STATUS", "value": 1}}
+    first = build_stateless_replay_hints(REQUEST_DIGEST, response)
+    second = build_stateless_replay_hints(REQUEST_DIGEST, response)
+
+    assert first == second
+    assert first["marker"] == "MCP_STATELESS_REPLAY_HINTS"
+    assert first["requestKey"] == f"sha256:{REQUEST_DIGEST}"
+    assert first["responseSha256"].startswith("sha256:")
+    assert first["retry"] == {
+        "safe": True,
+        "scope": "one_request",
+        "serverReplayStore": False,
+        "duplicateExecution": False,
+        "requiresFreshRequest": True,
+    }
+    assert first["cache"]["cacheable"] is True
+    assert first["cache"]["ttlSeconds"] == DEFAULT_CACHE_TTL_SECONDS
+    assert all(value is False for value in first["authority"].values())
+
+
+def test_error_and_notification_responses_are_not_cacheable() -> None:
+    error = build_stateless_replay_hints(REQUEST_DIGEST, {"error": {"code": -32601}})
+    notification = build_stateless_replay_hints(REQUEST_DIGEST, None)
+
+    for hints in (error, notification):
+        assert hints["cache"]["cacheable"] is False
+        assert hints["cache"]["ttlSeconds"] == 0
+
+
+@pytest.mark.parametrize(
+    "request_sha256",
+    ["", "A" * 64, "a" * 63, "not-a-digest"],
+)
+def test_request_digest_is_strictly_bound(request_sha256: str) -> None:
+    with pytest.raises(McpReplayHintsError):
+        build_stateless_replay_hints(request_sha256, {"result": {}})
+
+
+@pytest.mark.parametrize("ttl_seconds", [-1, MAX_CACHE_TTL_SECONDS + 1, True, 1.5])
+def test_ttl_is_bounded_and_integer_only(ttl_seconds: object) -> None:
+    with pytest.raises(McpReplayHintsError):
+        build_stateless_replay_hints(
+            REQUEST_DIGEST, {"result": {}}, ttl_seconds=ttl_seconds
+        )  # type: ignore[arg-type]
+
+
+# Consolidated tests from tests/test_mcp.py
+
+
+def _files_mcp_stateless(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def _request_digest(request: object) -> str:
+    canonical = json.dumps(
+        request, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def test_one_shot_request_is_hash_bound_and_does_not_mutate_workspace(tmp_path: Path):
+    request = {"jsonrpc": "2.0", "id": "r1", "method": "tools/list", "params": {}}
+    before = _files_mcp_stateless(tmp_path)
+
+    first = dispatch_stateless(request, tmp_path)
+    second = dispatch_stateless(request, tmp_path)
+
+    assert first == second
+    assert first["schema"] == "factory.mcp.stateless-response.v1"
+    assert first["marker"] == "MCP_STATELESS_RESPONSE"
+    assert first["request_sha256"] == _request_digest(request)
+    assert first["state"] == "stateless"
+    assert first["server_state"] == "none"
+    assert first["response"]["result"]["marker"] == "FACTORY_MCP_TOOL_INVENTORY"
+    assert first["replay"]["marker"] == "MCP_STATELESS_REPLAY_HINTS"
+    assert first["replay"]["requestKey"] == f"sha256:{first['request_sha256']}"
+    assert first["replay"]["retry"]["safe"] is True
+    assert first["replay"]["retry"]["serverReplayStore"] is False
+    assert first["replay"]["cache"]["cacheable"] is True
+    assert all(value is False for value in first["authority"].values())
+    assert _files_mcp_stateless(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "sessionId": "abc"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "state": {"cursor": "x"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "cursor": "x"},
+    ],
+)
+def test_stateful_extensions_are_rejected(tmp_path: Path, payload: dict[str, object]):
+    with pytest.raises(McpError) as error:
+        dispatch_stateless(payload, tmp_path)
+    assert error.value.marker == "MCP_STATELESS_STATE_REJECTED"
+
+
+def test_oversized_request_is_rejected_before_dispatch(tmp_path: Path):
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {"padding": "x" * 70_000},
+    }
+    with pytest.raises(McpError) as error:
+        dispatch_stateless(request, tmp_path)
+    assert error.value.marker == "MCP_STATELESS_REQUEST_TOO_LARGE"
+
+
+def test_non_object_request_and_non_string_keys_are_rejected(tmp_path: Path):
+    with pytest.raises(McpError) as not_object:
+        dispatch_stateless(["not", "an", "object"], tmp_path)
+    assert not_object.value.marker == "MCP_STATELESS_REQUEST_INVALID"
+    with pytest.raises(McpError) as non_string:
+        dispatch_stateless({1: "non-string key"}, tmp_path)
+    assert non_string.value.marker == "MCP_STATELESS_REQUEST_INVALID"
+
+
+def test_notification_returns_null_response_inside_stateless_envelope(tmp_path: Path):
+    payload = dispatch_stateless(
+        {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        tmp_path,
+    )
+    assert payload["response"] is None
+    assert payload["state"] == "stateless"
+
+
+def test_cli_request_reads_relative_json_without_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    request = {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}
+    request_path = tmp_path / "request.json"
+    request_path.write_text(json.dumps(request), encoding="utf-8")
+    before = _files_mcp_stateless(tmp_path)
+
+    assert (
+        main(["mcp", "request", "request.json", "--root", str(tmp_path), "--json"]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["marker"] == "MCP_STATELESS_RESPONSE"
+    assert payload["request_sha256"] == _request_digest(request)
+    assert payload["server_state"] == "none"
+    assert payload["replay"]["cache"]["cacheable"] is True
+    assert _files_mcp_stateless(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "request_path", ["..\\request.json", "C:\\outside\\request.json"]
+)
+def test_cli_rejects_parent_or_absolute_request_paths(
+    tmp_path: Path, request_path: str, capsys: pytest.CaptureFixture[str]
+):
+    assert (
+        main(["mcp", "request", request_path, "--root", str(tmp_path), "--json"]) == 2
+    )
+    assert "MCP_STATELESS_REQUEST_PATH_REJECTED" in capsys.readouterr().err
+
+
+def test_streamable_http_is_authenticated_loopback_and_protocol_bound(
+    tmp_path: Path,
+) -> None:
+    token = "local-test-token-0123456789abcdef"
+    server = create_streamable_http_server(
+        tmp_path,
+        bearer_token=token,
+        port=0,
+        allowed_origins=("http://127.0.0.1:PORT", "http://localhost:{port}"),
+    )
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    port = server.server_address[1]
+
+    def request(
+        method: str,
+        *,
+        params: dict[str, object] | None = None,
+        auth: str | None = token,
+        origin: str | None = None,
+        method_header: str | None = None,
+        protocol: str = MCP_STREAMABLE_HTTP_VERSION,
+        include_metadata: bool = True,
+        transfer_encoding: bool = False,
+    ) -> tuple[int, dict[str, object] | None]:
+        body_params = dict(params or {})
+        if include_metadata:
+            body_params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": protocol,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        payload = {
+            "jsonrpc": "2.0",
+            "id": "http-1",
+            "method": method,
+            "params": body_params,
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol,
+            "Mcp-Method": method_header or method,
+            "Host": f"127.0.0.1:{port}",
+        }
+        if method == "tools/call" and isinstance(params, dict):
+            headers["Mcp-Name"] = str(params.get("name", ""))
+        elif method == "resources/read" and isinstance(params, dict):
+            headers["Mcp-Name"] = str(params.get("uri", ""))
+        if auth is not None:
+            headers["Authorization"] = f"Bearer {auth}"
+        if origin is not None:
+            headers["Origin"] = origin
+        if transfer_encoding:
+            headers["Transfer-Encoding"] = "chunked"
+        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request(
+                "POST",
+                "/mcp",
+                json.dumps(payload),
+                headers,
+                encode_chunked=transfer_encoding,
+            )
+            response = connection.getresponse()
+            raw = response.read()
+            decoded = json.loads(raw) if raw else None
+            return response.status, decoded
+        finally:
+            connection.close()
+
+    try:
+        status, discovery = request(
+            "server/discover", origin=f"http://127.0.0.1:{port}"
+        )
+        assert status == 200
+        assert discovery is not None
+        assert discovery["result"]["resultType"] == "complete"
+        assert discovery["result"]["supportedVersions"] == [MCP_STREAMABLE_HTTP_VERSION]
+        assert discovery["result"]["cacheScope"] == "private"
+        assert discovery["result"]["ttlMs"] == 0
+
+        status, initialized = request("initialize", origin=f"http://localhost:{port}")
+        assert status == 200 and initialized is not None
+        advertised = initialized["result"]["protocolVersion"]
+        assert advertised == MCP_STREAMABLE_HTTP_VERSION
+        status, tool_list = request("tools/list", protocol=advertised)
+        assert status == 200
+        assert tool_list is not None
+        assert tool_list["result"]["resultType"] == "complete"
+        assert "io.modelcontextprotocol/serverInfo" in tool_list["result"]["_meta"]
+
+        status, call = request(
+            "tools/call", params={"name": "factory.status", "arguments": {}}
+        )
+        assert status == 200
+        assert call is not None
+        assert call["result"]["resultType"] == "complete"
+
+        assert request("server/discover", auth="wrong-token")[0] == 401
+        assert request("server/discover", origin="https://attacker.example")[0] == 403
+        assert request("server/discover", origin="http://127.0.0.1:PORT")[0] == 403
+        assert request("server/discover", transfer_encoding=True)[0] == 400
+        status, missing = request("tools/list", include_metadata=False)
+        assert status == 400 and missing is not None
+        assert missing["error"]["data"]["marker"] == "MCP_HTTP_META_MISSING"
+        status, mismatch = request("tools/list", method_header="resources/list")
+        assert status == 400
+        assert mismatch is not None
+        assert mismatch["error"]["code"] == -32020
+        assert mismatch["error"]["data"]["marker"] == "MCP_HTTP_HEADER_MISMATCH"
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
+def _probe_http_response(
+    connection, client, method, path, payload, headers, status, rejected, body_sent
+):
+    """Send unchanged request bytes through one declared transport profile."""
+    if client == "standard":
+        connection.request(method, path, payload, headers)
+        return connection.getresponse()
+    encoded = payload.encode("utf-8")
+    headers["Content-Length"] = str(len(encoded))
+    frame = f"{method} {path} HTTP/1.1\r\n" + "".join(
+        f"{name}: {value}\r\n" for name, value in headers.items()
+    )
+    connection.connect()
+    prefix = frame.encode("ascii") + b"\r\n"
+    if client == "full_frame":
+        connection.sock.sendall(prefix + encoded)
+    else:
+        connection.sock.sendall(prefix)
+        if status == 415:
+            assert rejected.wait(3), "server did not reject headers before body"
+        connection.sock.sendall(encoded)
+        body_sent.set()
+    response = HTTPResponse(connection.sock)
+    response.begin()
+    return response
+
+
+@pytest.mark.parametrize(
+    "method,path,body,override,status",
+    [
+        ("POST", "/mcp", None, {}, 200),
+        ("POST", "/mcp", None, {"Authorization": ""}, 401),
+        ("POST", "/mcp", None, {"Authorization": "Bearer " + "x" * 40}, 401),
+        ("POST", "/mcp", None, {"Host": "evil.example"}, 403),
+        ("POST", "/mcp", None, {"Origin": "http://evil.example"}, 403),
+        ("GET", "/mcp", None, {}, 405),
+        ("POST", "/other", None, {}, 404),
+        ("POST", "/mcp", "{", {}, 400),
+        ("POST", "/mcp", "[]", {}, 400),
+        ("POST", "/mcp", None, {"Content-Type": "text/plain"}, 415),
+        ("POST", "/mcp", None, {"Mcp-Method": "tools/list"}, 400),
+        ("POST", "/mcp", None, {"MCP-Protocol-Version": "2024-11-05"}, 400),
+    ],
+)
+@pytest.mark.parametrize("client", ["standard", "full_frame", "split"])
+def test_redteam_http_probe_guards(
+    tmp_path, monkeypatch, method, path, body, override, status, client
+):
+    """Keep the manual probe's unique framing controls in the existing test owner."""
+    from factoryline.mcp import _McpHttpHandler
+
+    rejected = Event()
+    body_sent = Event()
+    drained = []
+    original_headers = _McpHttpHandler._headers_valid
+    original_drain = _McpHttpHandler._drain_body
+
+    def headers_valid(handler, content_lengths):
+        result = original_headers(handler, content_lengths)
+        if status == 415:
+            rejected.set()
+            if client == "split":
+                assert body_sent.wait(3), "split client did not send its bounded body"
+        return result
+
+    def drain_body(handler):
+        class CountedReader:
+            def read(self, size):
+                data = reader.read(size)
+                drained.append(len(data))
+                return data
+
+            def __getattr__(self, name):
+                return getattr(reader, name)
+
+        reader = handler.rfile
+        handler.rfile = CountedReader()
+        original_drain(handler)
+
+    monkeypatch.setattr(_McpHttpHandler, "_headers_valid", headers_valid)
+    monkeypatch.setattr(_McpHttpHandler, "_drain_body", drain_body)
+    if status == 415:
+        monkeypatch.setattr(
+            _McpHttpHandler,
+            "_read_rpc",
+            lambda *args: pytest.fail(
+                "rejected headers must not parse or dispatch RPC"
+            ),
+        )
+    token = "local-test-token-0123456789abcdef"
+    server = create_streamable_http_server(tmp_path, bearer_token=token, port=0)
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    port = server.server_address[1]
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": MCP_STREAMABLE_HTTP_VERSION,
+        "Mcp-Method": "initialize",
+        "Host": f"127.0.0.1:{port}",
+    }
+    headers.update(override)
+    payload = (
+        body
+        if body is not None
+        else json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": MCP_STREAMABLE_HTTP_VERSION,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                },
+            }
+        )
+    )
+    connection = HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        encoded = payload.encode("utf-8")
+        response = _probe_http_response(
+            connection,
+            client,
+            method,
+            path,
+            payload,
+            headers,
+            status,
+            rejected,
+            body_sent,
+        )
+        assert response.status == status
+        response.read()
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+    if status == 415:
+        assert drained == [len(encoded)], "rejected body must be drained before close"
+
+
+@pytest.mark.parametrize(
+    "lengths,expected",
+    [
+        (["4"], [4]),
+        (["65536"], [65536]),
+        ([], []),
+        (["bad"], []),
+        (["0"], []),
+        (["-1"], []),
+        (["65537"], []),
+        (["4", "4"], []),
+    ],
+)
+def test_rejected_header_drain_preserves_existing_bounds(lengths, expected):
+    from http.client import HTTPMessage
+    from types import SimpleNamespace
+    from factoryline.mcp import _McpHttpHandler
+
+    headers = HTTPMessage()
+    for length in lengths:
+        headers.add_header("Content-Length", length)
+    reads, timeouts = [], []
+    handler = SimpleNamespace(
+        headers=headers,
+        connection=SimpleNamespace(settimeout=timeouts.append),
+        rfile=SimpleNamespace(read=reads.append),
+    )
+    _McpHttpHandler._drain_body(handler)
+    assert reads == expected
+    assert timeouts == ([2.0] if expected else [])
+
+
+def test_http_startup_prints_only_resolved_loopback_origins(
+    tmp_path, monkeypatch, capsys
+):
+    from http.server import HTTPServer
+    from urllib.parse import urlsplit
+
+    def stop_after_bind(_server, **_options):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(HTTPServer, "serve_forever", stop_after_bind)
+    token = "fixture-token-not-for-logging-123456"
+    sensitive_origin = "https://example.test/?credential=fixture-secret"
+    monkeypatch.setenv("FACTORY_MCP_HTTP_TOKEN", token)
+    assert (
+        main(
+            [
+                "mcp",
+                "serve-http",
+                "--root",
+                str(tmp_path),
+                "--port",
+                "0",
+                "--allow-origin",
+                "http://localhost:{port}",
+                "--allow-origin",
+                sensitive_origin,
+            ]
+        )
+        == 0
+    )
+    lines = capsys.readouterr().err.splitlines()
+    address = next(
+        line.split("listening at ", 1)[1] for line in lines if "listening at " in line
+    )
+    port = urlsplit(address).port
+    assert port > 0
+    resolved = next(
+        line.split(": ", 1)[1]
+        for line in lines
+        if line.startswith("Resolved loopback origins: ")
+    )
+    assert json.loads(resolved) == [f"http://localhost:{port}"]
+    assert not any(
+        secret in line for line in lines for secret in (token, "fixture-secret")
+    )
+
+
+def test_oidc_bearer_validator_binds_exact_tenant_and_group(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import factoryline.hosted_identity as hosted_identity
+    import factoryline.pr_assurance as pr_assurance
+
+    class FakeCache:
+        def __init__(self, url: str, transport: object):
+            assert url == "https://identity.example/jwks.json"
+            assert transport is not None
+
+    monkeypatch.setattr(hosted_identity, "HttpxTransport", lambda: object())
+    monkeypatch.setattr(hosted_identity, "JwksCache", FakeCache)
+    monkeypatch.setattr(hosted_identity, "get_jwks", lambda _cache: {"keys": [{}]})
+    token_claims = {
+        "valid": {"tenant_id": "team-a", "groups": ["factory-reviewers"]},
+        "wrong-tenant": {"tenant_id": "team-b", "groups": ["factory-reviewers"]},
+        "wrong-group": {"tenant_id": "team-a", "groups": ["developers"]},
+        "bad-groups": {"tenant_id": "team-a", "groups": "factory-reviewers"},
+    }
+
+    def verify(token: str, jwks: dict[str, object], issuer: str, audience: str):
+        assert jwks == {"keys": [{}]}
+        assert issuer == "https://identity.example/issuer"
+        assert audience == "factory-local"
+        if token == "malformed":
+            raise pr_assurance.PRAssuranceError("E_OIDC_TOKEN", "invalid token")
+        return token_claims[token]
+
+    monkeypatch.setattr(pr_assurance, "verify_oidc_token", verify)
+    validator = _oidc_bearer_validator(
+        issuer="https://identity.example/issuer",
+        audience="factory-local",
+        jwks_url="https://identity.example/jwks.json",
+        tenant_id="team-a",
+        required_group="factory-reviewers",
+    )
+
+    assert validator("valid") is True
+    assert validator("wrong-tenant") is False
+    assert validator("wrong-group") is False
+    assert validator("bad-groups") is False
+    assert validator("malformed") is False
+
+
+def test_oidc_bearer_validator_maps_jwks_outage_to_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import factoryline.hosted_identity as hosted_identity
+    import factoryline.pr_assurance as pr_assurance
+
+    class FakeCache:
+        def __init__(self, _url: str, _transport: object):
+            pass
+
+    monkeypatch.setattr(hosted_identity, "HttpxTransport", lambda: object())
+    monkeypatch.setattr(hosted_identity, "JwksCache", FakeCache)
+
+    def unavailable(_cache: object):
+        raise pr_assurance.PRAssuranceError("E_JWKS_UNAVAILABLE", "private detail")
+
+    monkeypatch.setattr(hosted_identity, "get_jwks", unavailable)
+    validator = _oidc_bearer_validator(
+        issuer="https://identity.example/issuer",
+        audience="factory-local",
+        jwks_url="https://identity.example/jwks.json",
+        tenant_id="team-a",
+        required_group="factory-reviewers",
+    )
+
+    with pytest.raises(McpError) as error:
+        validator("opaque-token")
+    assert error.value.marker == "MCP_HTTP_AUTH_UNAVAILABLE"
+    assert "private detail" not in str(error.value)
+
+
+def test_oidc_bearer_validator_rejects_non_https_issuer():
+    with pytest.raises(McpError) as error:
+        _oidc_bearer_validator(
+            issuer="http://identity.example/issuer",
+            audience="factory-local",
+            jwks_url="https://identity.example/jwks.json",
+            tenant_id="team-a",
+            required_group="factory-reviewers",
+        )
+    assert error.value.marker == "MCP_HTTP_OIDC_CONFIG_INVALID"
+
+
+def test_streamable_http_oidc_verifies_tenant_and_handles_jwks_outage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import factoryline.hosted_identity as hosted_identity
+    import factoryline.pr_assurance as pr_assurance
+
+    class FakeCache:
+        def __init__(self, _url: str, _transport: object):
+            pass
+
+    monkeypatch.setattr(hosted_identity, "HttpxTransport", lambda: object())
+    monkeypatch.setattr(hosted_identity, "JwksCache", FakeCache)
+    monkeypatch.setattr(hosted_identity, "get_jwks", lambda _cache: {"keys": [{}]})
+
+    def verify(token: str, _jwks: dict[str, object], _issuer: str, _audience: str):
+        if token == "jwks-outage":
+            raise pr_assurance.PRAssuranceError("E_JWKS_UNAVAILABLE", "private detail")
+        claims = {
+            "accepted": {"tenant_id": "team-a", "groups": ["factory-reviewers"]},
+            "wrong-tenant": {"tenant_id": "team-b", "groups": ["factory-reviewers"]},
+        }
+        if token not in claims:
+            raise pr_assurance.PRAssuranceError("E_OIDC_SIGNATURE", "invalid token")
+        return claims[token]
+
+    monkeypatch.setattr(pr_assurance, "verify_oidc_token", verify)
+    validator = _oidc_bearer_validator(
+        issuer="https://identity.example/issuer",
+        audience="factory-local",
+        jwks_url="https://identity.example/jwks.json",
+        tenant_id="team-a",
+        required_group="factory-reviewers",
+    )
+    server = create_streamable_http_server(tmp_path, bearer_validator=validator, port=0)
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    port = server.server_address[1]
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MCP_STREAMABLE_HTTP_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        },
+    }
+
+    def post(token: str) -> tuple[int, str]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": MCP_STREAMABLE_HTTP_VERSION,
+            "Mcp-Method": "tools/list",
+            "Host": f"127.0.0.1:{port}",
+        }
+        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request("POST", "/mcp", json.dumps(payload), headers)
+            response = connection.getresponse()
+            return response.status, response.read().decode("utf-8")
+        finally:
+            connection.close()
+
+    try:
+        assert post("accepted")[0] == 200
+        assert post("invalid")[0] == 401
+        assert post("wrong-tenant")[0] == 401
+        unavailable_status, unavailable_body = post("jwks-outage")
+        assert unavailable_status == 503
+        assert "private detail" not in unavailable_body
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
+def test_cli_oidc_mode_requires_explicit_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    for name in (
+        "FACTORY_MCP_OIDC_ISSUER",
+        "FACTORY_MCP_OIDC_AUDIENCE",
+        "FACTORY_MCP_OIDC_JWKS_URL",
+        "FACTORY_MCP_OIDC_TENANT_ID",
+        "FACTORY_MCP_OIDC_REQUIRED_GROUP",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    assert (
+        main(["mcp", "serve-http", "--auth-mode", "oidc", "--root", str(tmp_path)]) == 2
+    )
+    assert "MCP_HTTP_OIDC_CONFIG_INVALID" in capsys.readouterr().err
+
+
+def test_streamable_http_uses_bearer_validator(tmp_path: Path) -> None:
+    def validate(token: str) -> bool:
+        if token == "unavailable-token":
+            raise McpError("identity unavailable", "MCP_HTTP_AUTH_UNAVAILABLE")
+        return token == "verified-token"
+
+    server = create_streamable_http_server(tmp_path, bearer_validator=validate, port=0)
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    port = server.server_address[1]
+    payload = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MCP_STREAMABLE_HTTP_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        },
+    }
+
+    def post(token: str) -> int:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": MCP_STREAMABLE_HTTP_VERSION,
+            "Mcp-Method": "tools/list",
+            "Host": f"127.0.0.1:{port}",
+        }
+        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request("POST", "/mcp", json.dumps(payload), headers)
+            response = connection.getresponse()
+            response.read()
+            return response.status
+        finally:
+            connection.close()
+
+    try:
+        assert post("verified-token") == 200
+        assert post("invalid-token") == 401
+        assert post("unavailable-token") == 503
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=3)
+    assert not worker.is_alive()
+
+
+def test_streamable_http_requires_matching_name_and_supported_version(
+    tmp_path: Path,
+) -> None:
+    server = create_streamable_http_server(
+        tmp_path, bearer_token="local-test-token-0123456789abcdef", port=0
+    )
+    worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    port = server.server_address[1]
+
+    def post(payload: dict[str, object], *, protocol: str, name: str | None = None):
+        headers = {
+            "Authorization": "Bearer local-test-token-0123456789abcdef",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol,
+            "Mcp-Method": str(payload["method"]),
+            "Host": f"127.0.0.1:{port}",
+        }
+        if name is not None:
+            headers["Mcp-Name"] = name
+        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            connection.request("POST", "/mcp", json.dumps(payload), headers)
+            response = connection.getresponse()
+            decoded = json.loads(response.read())
+            return response.status, decoded
+        finally:
+            connection.close()
+
+    try:
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "factory.status",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": MCP_STREAMABLE_HTTP_VERSION,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        }
+        status, mismatch = post(
+            request, protocol=MCP_STREAMABLE_HTTP_VERSION, name="different"
+        )
+        assert status == 400
+        assert mismatch["error"]["code"] == -32020
+        request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = (
+            "2099-01-01"
+        )
+        status, unsupported = post(
+            request, protocol="2099-01-01", name="factory.status"
+        )
+        assert status == 400
+        assert unsupported["error"]["code"] == -32022
+        assert unsupported["error"]["data"]["supported"] == [
+            MCP_STREAMABLE_HTTP_VERSION
+        ]
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=3)
+
+
+def test_http_transport_stages_stay_within_complexity_budget():
+    """Count private helpers too so extraction cannot hide transport complexity."""
+    import ast
+    import inspect
+    import textwrap
+    from factoryline.mcp import (
+        _McpHttpHandler,
+        _validate_http_options,
+        _validate_http_address,
+    )
+
+    sources = [
+        _McpHttpHandler,
+        create_streamable_http_server,
+        _validate_http_options,
+        _validate_http_address,
+    ]
+    for target in sources:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(target)))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            complexity = 1
+            for child in ast.walk(node):
+                if isinstance(
+                    child,
+                    (
+                        ast.If,
+                        ast.For,
+                        ast.While,
+                        ast.ExceptHandler,
+                        ast.With,
+                        ast.Assert,
+                        ast.IfExp,
+                    ),
+                ):
+                    complexity += 1
+                elif isinstance(child, ast.BoolOp):
+                    complexity += len(child.values) - 1
+            assert complexity <= 10, (node.name, complexity)
+
+
+# Consolidated tests from tests/test_mcp.py
+
+
+def test_webmcp_manifest_is_deterministic_read_only_and_progressive() -> None:
+    first = webmcp_manifest()
+    second = webmcp_manifest()
+    assert first == second
+    assert first["marker"] == "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY"
+    assert first["spec_status"] == "draft-community-group-report"
+    assert [item["name"] for item in first["tools"]] == [
+        item["name"] for item in WEBMCP_TOOLS
+    ]
+    assert "factory.first_lap_status" in [item["name"] for item in first["tools"]]
+    assert "factory.agui_review_events" in [item["name"] for item in first["tools"]]
+    assert "factory.deep_audit_status" in [item["name"] for item in first["tools"]]
+    assert "factory.runtime_audit_status" in [item["name"] for item in first["tools"]]
+    assert "factory.saas_status" in [item["name"] for item in first["tools"]]
+    assert "factory.oracle_firewall_status" in [item["name"] for item in first["tools"]]
+    assert "factory.atomic_status" in [item["name"] for item in first["tools"]]
+    assert "factory.context_efficiency_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_oracle_status" in [item["name"] for item in first["tools"]]
+    assert "factory.appforge_device_reality_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_release_rehearsal_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_native_surface_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_surface_matrix_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_mobile_evidence_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.appforge_storefront_story_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert "factory.jetbrains_handshake_status" in [
+        item["name"] for item in first["tools"]
+    ]
+    assert all(
+        item["inputSchema"]["additionalProperties"] is False for item in first["tools"]
+    )
+    assert all(
+        item["annotations"] == {"readOnlyHint": True, "untrustedContentHint": True}
+        for item in first["tools"]
+    )
+    assert all(value is False for value in first["authority"].values())
+
+
+def test_audit_webmcp_registration_and_projection_in_node_vm() -> None:
+    node = shutil.which("node")
+    assert node, "Node.js is required to verify the actual browser registration code"
+    html = (ROOT / "factoryline" / "graph_ops.html").read_text(encoding="utf-8")
+    assert "const setText=(id,text)=>{byId(id).textContent=String(text);};" in html
+    names_start = html.index("    const WEBMCP_TOOL_NAMES=")
+    names_end = html.index("\n", names_start)
+    names = html[names_start:names_end]
+    start = html.index("    const webmcpUnavailable=")
+    end = html.index("    async function registerMobileEvidenceWebMcp()", start)
+    source = html[start:end]
+    render_start = html.index("    function renderControlPlane(payload){")
+    render_end = html.index("    function renderAgenticControl(payload){", render_start)
+    source += html[render_start:render_end]
+    script = f"""
+const assert = require('assert');
+const vm = require('vm');
+const registered = [];
+const messages = [];
+const ui = {{}};
+const document = {{modelContext: {{registerTool: async (tool) => registered.push(tool)}}}};
+const setText = (id, value) => {{ui[id] = value; messages.push(value)}};
+const context = {{assert, registered, messages, document, setText, ui, byId: () => null, latestGraphOpsPayload: null}};
+const checks = {json.dumps(names)} + '\\n' + {json.dumps(source)} + '\\n' + `(async () => {{
+  await registerFactoryWebMcp();
+  assert.strictEqual(JSON.stringify(registered.map((tool) => tool.name)), JSON.stringify(WEBMCP_TOOL_NAMES));
+  assert.strictEqual(registered.length, WEBMCP_TOOL_NAMES.length);
+  const deepTool = registered.find((tool) => tool.name === 'factory.deep_audit_status');
+  const runtimeTool = registered.find((tool) => tool.name === 'factory.runtime_audit_status');
+  assert(deepTool && runtimeTool);
+  for (const tool of registered) {{
+    assert.strictEqual(tool.annotations.readOnlyHint, true);
+    assert.strictEqual(tool.annotations.untrustedContentHint, true);
+    assert.strictEqual(tool.inputSchema.additionalProperties, false);
+  }}
+  const unavailable = await deepTool.execute({{}});
+  assert.strictEqual(unavailable.marker, 'FACTORY_WEBMCP_DATA_UNAVAILABLE');
+  for (const invalid of [null, [], 'malformed', 1]) {{
+    latestGraphOpsPayload = {{deep_audit: invalid, mission_control: {{evidence: {{runtime_assurance: invalid}}}}}};
+    assert.strictEqual((await deepTool.execute({{}})).marker, 'FACTORY_WEBMCP_DATA_UNAVAILABLE');
+    assert.strictEqual((await runtimeTool.execute({{}})).marker, 'FACTORY_WEBMCP_DATA_UNAVAILABLE');
+  }}
+  latestGraphOpsPayload = {{
+    deep_audit: {{state: 'READY_FOR_HUMAN_REVIEW', chains: [{{finding_id: 'private-finding', source: 'C:/private/source.py',
+      receipt_path: 'C:/private/receipt.json', repair_command: 'private repair'}}], receipt_sha256: 'a'.repeat(64), authority: 'none'}},
+    mission_control: {{evidence: {{runtime_assurance: {{schema: 'factory.runtime-audit-status.v1',
+      state: 'READY_FOR_HUMAN_REVIEW', lanes: Array.from({{length: 6}}, () => ({{lane_id: 'private-lane', state: 'PASS', repair_command: 'private repair'}})),
+      receipt_sha256: 'c'.repeat(64), candidate_sha256: 'd'.repeat(64), authority: 'none'}}}}}}
+  }};
+  const deep = await deepTool.execute({{}});
+  const runtime = await runtimeTool.execute({{}});
+  assert.strictEqual(deep.state, 'READY_FOR_HUMAN_REVIEW');
+  assert.strictEqual(deep.finding_count, null);
+  assert.strictEqual(deep.chain_count, 1);
+  assert.strictEqual(deep.candidate_sha256, null);
+  assert.strictEqual(runtime.state, 'READY_FOR_HUMAN_REVIEW');
+  assert.strictEqual(runtime.finding_count, null);
+  assert.strictEqual(runtime.lane_count, 6);
+  assert.strictEqual(runtime.receipt_sha256, 'c'.repeat(64));
+  assert.strictEqual(runtime.candidate_sha256, 'd'.repeat(64));
+  for (const result of [deep, runtime]) {{
+    assert.strictEqual(JSON.stringify(Object.keys(result).sort()),
+      JSON.stringify(['authority','candidate_sha256','chain_count','claim_boundary','finding_count','lane_count','marker','receipt_sha256','state','tool'].sort()));
+    assert(Object.values(result.authority).every((value) => value === false));
+    assert(!JSON.stringify(result).includes('private'));
+    assert(!JSON.stringify(result).includes('repair'));
+    assert(!JSON.stringify(result).includes('source.py'));
+  }}
+  assert.strictEqual(deep.receipt_sha256, 'a'.repeat(64));
+  latestGraphOpsPayload = {{
+    deep_audit: {{state: 'EXECUTE', finding_count: -1, chains: [{{}}], receipt_sha256: 'A'.repeat(64), candidate_sha256: 'b'.repeat(63)}},
+    mission_control: {{evidence: {{runtime_assurance: {{state: 'PASS', finding_count: Number.POSITIVE_INFINITY,
+      lanes: [{{}}], receipt_sha256: 'g'.repeat(64), candidate_sha256: null}}}}}}
+  }};
+  const invalidDeep = await deepTool.execute({{}});
+  const invalidRuntime = await runtimeTool.execute({{}});
+  assert.strictEqual(invalidDeep.state, 'UNKNOWN');
+  assert.strictEqual(invalidDeep.finding_count, null);
+  assert.strictEqual(invalidDeep.receipt_sha256, null);
+  assert.strictEqual(invalidDeep.candidate_sha256, null);
+  assert.strictEqual(invalidRuntime.state, 'UNKNOWN');
+  assert.strictEqual(invalidRuntime.finding_count, null);
+  assert.strictEqual(invalidRuntime.receipt_sha256, null);
+  assert.strictEqual(invalidRuntime.candidate_sha256, null);
+  const label = 'Review <script>' + 'x'.repeat(300);
+  latestGraphOpsPayload = {{graph_sha256: 'e'.repeat(64), recommendation: 'legacy', mission_control: {{state: 'review_required',
+    human_control_plane: {{next_action: 'old human action'}}, daily_action: {{schema: 'factory.daily-action.v1', evidence_state: 'review_required',
+      audit_state: 'PLAN_ONLY', execution: 'NOT_RUN', proof_counts: {{RUN: 1, REUSE: 2, SKIP: 3, BLOCK: 0}},
+      primary_action: {{id: 'private-id', label, command: 'C:/private/secret'}}, private_status: 'private'}}}}}};
+  renderControlPlane(latestGraphOpsPayload);
+  const next = boundedNextAction();
+  assert.strictEqual(ui['control-plane-next'], label.slice(0, 256));
+  assert.strictEqual(next.recommendation, ui['control-plane-next']);
+  assert.deepStrictEqual(Object.keys(next.daily_action).sort(), ['audit_state','evidence_state','execution','primary_action','proof_counts'].sort());
+  assert.deepStrictEqual(next.daily_action.proof_counts, {{RUN: 1, REUSE: 2, SKIP: 3, BLOCK: 0}});
+  assert(!JSON.stringify(next).includes('private') && !JSON.stringify(next).includes('command'));
+  assert(Object.values(next.authority).every((value) => value === false));
+  const daily = latestGraphOpsPayload.mission_control.daily_action;
+  for (const proof_counts of [null, [], {{RUN: Infinity, REUSE: 0, SKIP: 0, BLOCK: 0}}]) {{ daily.proof_counts = proof_counts; assert.strictEqual(boundedDailyAction(latestGraphOpsPayload), null); }}
+  daily.proof_counts = {{RUN: 1, REUSE: 2, SKIP: 3, BLOCK: 0}}; daily.evidence_state = 'PRIVATE';
+  assert.strictEqual(boundedDailyAction(latestGraphOpsPayload), null);
+  latestGraphOpsPayload = {{mission_control: {{human_control_plane: {{next_action: 'old human action'}}, daily_action: {{primary_action: {{label: 'ignored'}}}}}}, recommendation: 'legacy'}};
+  renderControlPlane(latestGraphOpsPayload);
+  assert.strictEqual(ui['control-plane-next'], 'old human action');
+  assert.strictEqual(boundedNextAction().recommendation, 'legacy');
+  const modern=[];
+  globalThis.toolManager={{registerTool:async tool=>modern.push(tool)}};
+  await registerFactoryWebMcp();
+  assert.deepStrictEqual(modern.map(t=>t.name),WEBMCP_TOOL_NAMES);
+  assert(modern.every(t=>t.naturalLanguageProperties.outputSchema.type==="object"));
+  await assert.rejects(modern[0].execute({{path:"private"}}));
+  latestGraphOpsPayload=null;
+  assert.strictEqual((await modern[0].execute({{}})).marker,"FACTORY_WEBMCP_DATA_UNAVAILABLE");
+  globalThis.testOutcome = {{registered: registered.length, projections: 2, unavailable: 8, all_authority_false: true}};
+}})()`;
+(async () => {{ await vm.runInNewContext(checks, context, {{timeout: 5000}}); console.log(JSON.stringify(context.testOutcome)); }})()
+  .catch((error) => {{ console.error(error); process.exitCode = 1; }});
+"""
+    artifact_dir = ROOT / ".factory" / "mcp-refresh"
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".cjs", encoding="utf-8", dir=artifact_dir, delete=False
+    ) as node_script:
+        node_script.write(script)
+        script_path = Path(node_script.name)
+    try:
+        result = subprocess.run(
+            [node, str(script_path)],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+    finally:
+        script_path.unlink(missing_ok=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "registered": 17,
+        "projections": 2,
+        "unavailable": 8,
+        "all_authority_false": True,
+    }
+
+
+def test_live_jev_report_is_advisory_bounded_and_invalidated(tmp_path, monkeypatch):
+    from factoryline.live_activity import live_view_snapshot
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+
+    def snapshot():
+        return live_view_snapshot(tmp_path)["jev"]
+
+    assert snapshot() is None
+    path = tmp_path / ".factory/jev/actionability-report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trial = dict(
+        schema="factory.jev-experimental-trial.v1",
+        model="typesafe-ai/jev",
+        mode="live",
+        state="INCOMPLETE",
+        authority=dict(
+            experimental=True, release=False, approval=False, scanner_override=False
+        ),
+        metrics=dict(total=2, decided=1, unresolved=1),
+        results=[
+            dict(prediction=True, advisory_label="ACTIONABLE", source="private"),
+            dict(prediction=None, advisory_label="INSUFFICIENT_EVIDENCE"),
+        ],
+    )
+    # An existing report can have distinct creation and change times on Windows.
+    path.write_text("pending")
+    path.write_text(json.dumps(trial))
+    result = snapshot()
+    assert result == {
+        "state": "INCOMPLETE",
+        "actionable": 1,
+        "other": 0,
+        "unresolved": 1,
+    }
+    assert snapshot() == result
+    link = tmp_path / "second-name.json"
+    link.hardlink_to(path)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    link.unlink()
+    assert snapshot() == result
+    path.write_text(json.dumps({**trial, "mode": "dry_run", "state": "NOT_RUN"}))
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    dry = dict(
+        trial,
+        mode="dry_run",
+        state="NOT_RUN",
+        metrics=dict(total=1, decided=0, unresolved=1),
+        results=[
+            dict(
+                status="not_run",
+                admission="not_run",
+                prediction=None,
+                advisory_label="INSUFFICIENT_EVIDENCE",
+            )
+        ],
+    )
+    path.write_text(json.dumps(dry))
+    assert snapshot() == {"state": "NOT_RUN"}
+    for bad in (
+        {"state": "MEASURED_TRIAL"},
+        {"authority": {"approval": True}},
+        {"metrics": {}},
+        {"results": [{}]},
+        {"mode": "dry_run"},
+        {"model": "private"},
+    ):
+        path.write_text(json.dumps({**trial, **bad}))
+        assert snapshot() == {"state": "UNAVAILABLE"}
+    trial["results"][1].update(prediction=False, advisory_label="NOT_ACTIONABLE")
+    trial["metrics"].update(decided=2, unresolved=0)
+    trial.update(state="ADVISORY_REVIEW")
+    path.write_text(json.dumps(trial))
+    assert snapshot() == {
+        "state": "ADVISORY_REVIEW",
+        "actionable": 1,
+        "other": 1,
+        "unresolved": 0,
+    }
+    path.write_text("[" * 1100)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    path.write_text(" " * 1048577)
+    assert snapshot() == {"state": "UNAVAILABLE"}
+    path.unlink()
+    assert snapshot() is None
+
+
+def test_live_jev_cli_isolates_app_and_thread_reports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import cli_audit, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(cli_audit, "_jev_node", lambda: "node")
+    root = tmp_path.resolve()
+    (root / "cases.json").write_text("[]")
+    args = SimpleNamespace(cases="cases.json", out=None, timeout_ms=1000, live=False)
+
+    def target():
+        argv = cli_audit._jev_review_command(args, root)["argv"]
+        return Path(argv[argv.index("--out") + 1])
+
+    shared = target()
+    assert shared == root / ".factory/jev/actionability-report.json"
+    shared.parent.mkdir(parents=True)
+    shared.write_text("{}")
+    with live_activity.app_scope("project-private"):
+        assert live_activity._jev_advisory(root) is None
+        app = target()
+        app.write_text("{}")
+        assert live_activity._jev_advisory(root) == {"state": "UNAVAILABLE"}
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread-private")
+        first = target()
+        assert live_activity._jev_advisory(root) is None
+        first.write_text("{}")
+        monkeypatch.setenv("T3CODE_THREAD_ID", "other-private")
+        assert live_activity._jev_advisory(root) is None
+        paths = {shared, app, first, target()}
+        assert len(paths) == 4 and all(p.parent == shared.parent for p in paths)
+        assert all("private" not in p.name for p in paths)
+        args.out = "custom.json"
+        assert target() == root / args.out
+
+
+def test_live_studio_jev_handoff_resumes_only_the_same_app_and_thread(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_studio, live_activity
+
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    observed = []
+
+    def discover(root, directory):
+        assert root == tmp_path.resolve()
+        name = live_activity.jev_report_name()
+        assert name == f"actionability-report{directory.name.removeprefix('live')}.json"
+        observed.append(name)
+        return "http://127.0.0.1:4321/activity"
+
+    monkeypatch.setattr(cli_studio, "_attach_activity", discover)
+    before = live_activity.jev_report_name()
+    assert before == "actionability-report.json"
+    keys = []
+    for app, thread in (("one", "a"), ("two", "a"), ("one", "b"), ("one", "a")):
+        monkeypatch.setenv("T3CODE_THREAD_ID", "private-thread-" + thread)
+        outer = live_activity.jev_report_name()
+        argv = ["--attach", "--root", str(tmp_path), "--json", "--no-browser"]
+        assert (
+            cli_studio.attach_studio([*argv, "--app", "private-" + app], None, "codex")
+            == 0
+        )
+        assert live_activity.jev_report_name() == outer != before
+        packet = json.loads(capsys.readouterr().out)
+        assert packet["read_only"] and packet["presentation_requested"] is None
+        assert "private-" not in json.dumps(packet) + observed[-1]
+        keys.append((packet["workspace_sha256"], observed[-1]))
+    for ids in zip(*keys):
+        assert len(set(ids)) == 3 and ids[0] == ids[-1]
+
+
+def test_live_webmcp_read_only_revisions_and_freshness():
+    from factoryline.live_activity import viewer_template
+
+    source = viewer_template("studio_live.html", "fixture")
+    block = source[
+        source.index("    let agentFrameAt") : source.index(
+            '    agentGo.addEventListener("click"'
+        )
+    ]
+    block += source[
+        source.index('    pilotCheck.addEventListener("click"') : source.index(
+            "    function paintRunProgress"
+        )
+    ]
+    card = (ROOT / "docs/assets/first-proof-demo-proof-card.json").read_text("utf-8")
+    assert webmcp_manifest()["live_tools"][0]["name"] == "factory.live_status"
+    script = (
+        r"""
+const assert=require('node:assert/strict');
+let now=50, hidden=false, paused=false, failures=0, scopePending=false, isActive=false, scopePoll=50;
+const performance={now:()=>now}, document={get hidden(){return hidden}}, window={};
+const cards=[{dataset:{brick:"hsf",state:"complete"}},{dataset:{brick:"factory",state:"running",openError:"true"}}];
+for (const brick of ['specline','forge','prestige','appforge','redteam']) cards.push({dataset:{brick,state:"idle"}});
+let latestLive={daily_check:{verdict:"PASS",receipt_bound:true,receipt_sha256:"a".repeat(64)},jev:{state:"INCOMPLETE",actionable:1,other:2,unresolved:1,source:"private"}};
+let scopeData={receipt:"a".repeat(64),state:"match"};
+const agentPanel={open:false}, agentStatus={},agentSummary={},agentCopy={},agentResult={};
+let submit, finish, requestingCheck=false, checkGeneration=0, idleTag, timer;
+const pilotCheck={addEventListener:(_,fn)=>submit=fn}, token='fixture';
+const transitions=[];
+const stopStream=()=>transitions.push("stop"),startStream=()=>transitions.push("start");
+const paintRetry=()=>{},pollSignal=()=>{},announce=()=>{},poll=()=>{};
+const fetch=()=>new Promise(resolve=>finish=resolve);
+const recorded=[];
+window.toolManager={registerTool:async tool=>recorded.push(tool)};
+"""
+        + block
+        + r"""
+(async()=>{
+ await registerLiveAgent();
+ const [tool]=recorded;
+ const tag="a".repeat(64), pulse=`: unchanged "${tag}"`;
+ assert.equal(confirmsFrame(pulse,tag),true);
+ for(const id of [undefined,null,"","b".repeat(64),"short"]) assert(!confirmsFrame(pulse,id));
+ for(const msg of [": busy",": keepalive",pulse+" extra",pulse+"\ndata: {}"]) assert(!confirmsFrame(msg,tag));
+ const read=async(name,args={})=>recorded.find(t=>t.name==="factory."+name).execute(args);
+ assert.equal(tool.name,'factory.live_status');
+ assert(tool.naturalLanguageProperties.annotations.readOnlyHint);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ agentFrameAt=now;
+ const first=await tool.execute({});
+ assert.equal(first.verdict,null);
+ assert.equal(first.next,'REVIEW_ISSUES');
+ assert.equal(first.jev.unresolved,1);
+ assert(!JSON.stringify(first).includes("private"));
+ assert.equal((await tool.execute({since:first.revision})).state,'UNCHANGED');
+ cards[1].dataset.openError="false";cards[1].dataset.state="complete";
+ assert.equal((await tool.execute({})).verdict,'PASS');
+ assert.equal((await tool.execute({since:first.revision})).next,'REVIEW_JEV');
+ const beforeRetry=await tool.execute({});
+ const cap=()=>read("capabilities");
+ const q=async(name,args={})=>read(name,{ticket:(await cap()).ticket,...args});
+ const rights=await cap();
+ assert.equal(rights.tools.length,8);
+ assert(rights.tools.every(t=>pinOK(t.schema_sha256)));
+ assert(Object.values(rights.grants).every(v=>!v));
+ const ticket=rights.ticket;
+ const check=latestLive.daily_check;
+ check.evidence={total:2,files:4,omitted:0,items:[
+   {severity:"HIGH",lane:"static",baseline:"accepted",reviewable_fix:true},
+   {severity:"HIGH",lane:"pattern",baseline:"unknown",reviewable_fix:null}],
+   gaps:[{file:3,reason:"Missing evidence"}]};
+ const list=await read("findings",{ticket,severity:"HIGH",lane:"static",baseline:"accepted"});
+ assert.equal(list.rows.length,1);
+ assert.equal(list.rows[0].reviewable_fix,true);
+ assert.equal((await read("coverage",{ticket})).state,"STALE_TICKET");
+ assert.equal((await q("coverage")).rows[0].file,3);
+ assert.equal((await q("prepare",{kind:"waiver"})).human_required,true);
+ await assert.rejects(read("findings",{ticket,execute:true}));
+ await assert.rejects(read("findings",{ticket,offset:-1}));
+ const oldEvidence=await cap();
+ check.evidence_revision="c".repeat(64);
+ assert.equal((await read("coverage",{ticket:oldEvidence.ticket})).state,"STALE_TICKET");
+ const recordedReads=readJournal.length;
+ const originalHash=hashRead;
+ const cancel=new AbortController();
+ hashRead=async value=>{cancel.abort();return originalHash(value)};
+ await assert.rejects(tool.execute({}, {signal:cancel.signal}));
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{check.evidence_revision="d".repeat(64);return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=async value=>{permissionEpoch+=2;return originalHash(value)};
+ assert.equal((await tool.execute({})).state,"UNAVAILABLE");
+ assert.equal(readJournal.length,recordedReads);
+ hashRead=originalHash;
+ const stale=await cap();
+ check.thread_state="match";check.thread_checkpoint="e".repeat(64);
+ assert.equal((await read("coverage",{ticket:stale.ticket})).state,"STALE_TICKET");
+ assert.equal((await tool.execute({})).checkpoint_sha256,check.thread_checkpoint);
+ check.thread_state="unverified";
+ assert.equal((await tool.execute({})).verdict,null);
+ assert.equal((await q("coverage")).state,"UNAVAILABLE");
+ delete check.thread_state;delete check.thread_checkpoint;
+ latestLive.operations=[{brick:"factory",action:"check",verdict:"BLOCK",receipt_sha256:"d".repeat(64),
+    retry_receipt_sha256:"a".repeat(64),resolved:true},{brick:"factory",action:"check",verdict:"PASS",receipt_sha256:"b".repeat(64)}];
+ assert.equal((await q("timeline")).events[0].retry,"a".repeat(64));
+ assert.equal((await q("scan.delta")).previous,"b".repeat(64));
+ const card=__OFFLINE_CARD__;
+ assert.equal((await q("proof.verify",{card})).integrity,"MATCH");
+ assert.equal((await q("proof.verify",{card:{...card,headline:"changed"}})).integrity,"INVALID");
+ assert(!JSON.stringify(readJournal).includes(card.headline));
+ assert.equal(readJournal.at(-1).previous,readJournal.at(-2).sha256);
+ enabledReads.delete("factory.findings");
+ assert.equal((await q("findings")).state,"UNAVAILABLE");
+ enabledReads.add("factory.findings");
+ globalThis.location={protocol:"https:",hostname:"outside.invalid"};
+ assert.equal((await tool.execute()).state,"UNAVAILABLE");
+ delete globalThis.location;
+ assert.equal(finish,undefined);
+ const earlyPoll=agentEpoch;
+ const pending=submit();
+ const concurrentPoll=agentEpoch;
+ assert.deepEqual(transitions,["stop"]);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ finish({status:409});
+ await pending;
+ assert.deepEqual(transitions,["stop","start"]);
+ bindAgentFrame(concurrentPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(earlyPoll);
+ assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ bindAgentFrame(agentEpoch);
+ const afterRetry=await tool.execute({since:beforeRetry.revision});
+ assert.equal(afterRetry.verdict,'PASS');
+ assert.notEqual(afterRetry.revision,beforeRetry.revision);
+ scopeData.impact={dependencies:1};
+ latestLive.daily_check.binding={base_commit:"b".repeat(40)};
+ const deps=await tool.execute({});
+ assert.equal(deps.next,"REVIEW_DEPENDENCIES");
+ assert.equal(deps.verdict,null);
+ assert(!JSON.stringify(deps).includes("b".repeat(40)));
+ latestLive.daily_check.dependency_check="BLOCK";
+ assert.equal((await tool.execute({})).verdict,"BLOCK");
+ latestLive.daily_check.dependency_check="PASS";
+ assert.equal((await tool.execute({})).verdict,"PASS");
+ latestLive.assistant={state:"CHECKING"};
+ assert.equal((await tool.execute({})).next,"WAIT");
+ latestLive.assistant=null;
+ scopePoll=now-16000;
+ assert.equal((await tool.execute({})).verdict,null);
+ scopePoll=now;
+ scopeData.impact={};
+ const spare=cards.pop();
+ assert.equal((await tool.execute({})).verdict,null);
+ cards.push(spare);spare.dataset.state="unrecognized";
+ assert.equal((await tool.execute({})).verdict,null);
+ spare.dataset.state="idle";
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="invalid";
+ assert.equal((await tool.execute({})).verdict,null);
+ scopeData.receipt=latestLive.daily_check.receipt_sha256="a".repeat(64);
+ latestLive.assembly={status:"waiting_for_human"};
+ assert.equal((await tool.execute({})).next,'HUMAN_CHECKPOINT');
+ latestLive.assembly=null;
+ latestLive.daily_check.verdict="BLOCK";
+ assert.equal((await tool.execute({})).next,'REVIEW_CHECK');
+ latestLive.jev=null;
+ latestLive.daily_check.verdict="PASS";
+ assert.equal((await tool.execute({})).next,'REVIEW_PROOF');
+ isActive=true;
+ assert.equal((await tool.execute({})).next,'WAIT');
+ isActive=false;
+ scopeData.state="changed";
+ assert.equal((await tool.execute({})).verdict,null);
+ latestLive.daily_check.verdict="private";
+ assert(!JSON.stringify(await tool.execute({})).includes("private"));
+ await assert.rejects(tool.execute({write:true}));
+ await assert.rejects(tool.execute({}, {signal:AbortSignal.abort()}));
+ const beforePause=await tool.execute({});
+ paused=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ paused=false;assert.equal((await tool.execute({since:beforePause.revision})).state,'READY');
+ paused=false; hidden=true;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ hidden=false; failures=1;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ failures=0;now+=6000;assert.equal((await tool.execute({})).state,'UNAVAILABLE');
+ delete window.toolManager;
+ document.modelContext={registerTool:async tool=>recorded.push(tool)};
+ await registerLiveAgent();
+ assert.equal(recorded.length,liveReads.length*2);
+ allowance=0;
+ assert.equal((await tool.execute()).state,"LIMIT");
+ assert(recorded.slice(liveReads.length).every(t=>t.annotations.readOnlyHint));
+})().catch(error=>{console.error(error);process.exitCode=1});
+"""
+    )
+    script = script.replace("__OFFLINE_CARD__", card)
+    result = subprocess.run(
+        ["node", "-"], input=script, text=True, capture_output=True, timeout=12
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool() -> None:
+    html = (Path(__file__).parents[1] / "factoryline" / "graph_ops.html").read_text(
+        encoding="utf-8"
+    )
+    assert "boundedReviewConvergenceStatus" in html
+    assert '"factory.audit_convergence_status"]' in html
+    assert '"factory.audit_convergence_status":boundedReviewConvergenceStatus' in html
+    assert "WEBMCP_TOOL_NAMES.length+1" in html
+    assert "no message was sent" in html
+
+
+def test_webmcp_index_keeps_hints_and_drops_untrusted_fields(tmp_path):
+    from factoryline.webmcp import compact_review, read_review, scan_index
+
+    secret = "private-value"
+    fid = "b" * 64
+    row = dict(
+        severity="HIGH",
+        finding_id=fid,
+        code="SECURITY_UNSAFE_YAML",
+        path=secret,
+        summary=secret,
+    )
+    scan = dict(
+        static_security=dict(findings=[row], sources=[dict(path=secret, bytes=12)]),
+        fast_checks=dict(findings=[dict(row, finding_id="d" * 64)]),
+        gate=dict(
+            baseline={"path": secret},
+            accepted_findings=[dict(finding_id=fid, reason=secret)],
+        ),
+    )
+    index = scan_index(scan, tmp_path, lambda *_: [{"fid": fid}])
+    compact = compact_review(
+        dict(
+            review_index=index,
+            file_policy=dict(files=[dict(path=secret, reason_code="limit")]),
+        )
+    )
+    result = read_review(compact, {"limit": "Too large"})
+    assert secret not in str(result) and secret not in str(index)
+    first, second = result["items"]
+    assert (
+        first["baseline"] == "accepted"
+        and first["reviewable_fix"]
+        and "safe_load" in first["fix_hint"]
+    )
+    assert second["baseline"] == "unknown" and second["evidence_class"] == "heuristic"
+    assert result["gaps"] == [{"file": 1, "reason": "Too large"}]
+    compact["items"][0][0] = secret
+    assert read_review(compact, {"limit": "Too large"}) is None
+
+
+def test_live_t3_rewind_removes_queryable_check(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, compat_sha
+
+    monkeypatch.setenv("T3CODE_THREAD_ID", "private-thread")
+    monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
+    monkeypatch.setattr(live, "_DIRECT", type(live._DIRECT)("test", default=None))
+    directory = live.live_directory(tmp_path, create=True)
+
+    def start(action):
+        op = live.LiveOperation(directory, "factory", action, "terminal")
+        op.record(status="running")
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        return op
+
+    def observe(generation):
+        op = start("first-proof")
+        live.record_live_checkpoint(
+            tmp_path,
+            dict(
+                thread_id="private-thread",
+                generation=generation,
+                candidate_commit="a" * 40,
+            ),
+        )
+        op.record(status="finished", exit_code=0)
+
+    observe("before")
+    op = start("check")
+    report = dict(
+        schema="factory.check.v1",
+        scope="staged",
+        task=None,
+        verdict="PASS",
+        elapsed_ms=1,
+        lanes=[dict(lane="scan", review_index={"items": [], "total": 0})],
+        snapshot=dict(base="a" * 40, change_sha256="b" * 64),
+    )
+    report["receipt_sha256"] = compat_sha(report)
+    live.record_daily_check(tmp_path, report)
+    op.record(status="finished", exit_code=0)
+
+    def read():
+        return live.live_view_snapshot(tmp_path)["daily_check"]
+
+    assert read()["thread_state"] == "match" and read()["evidence"]["total"] == 0
+    assert "private-thread" not in str(read())
+    pending = start("first-proof")
+    cp = dict(
+        thread_id="private-thread", generation="before", candidate_commit="a" * 40
+    )
+    live.record_live_checkpoint(tmp_path, cp)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    pending.record(status="finished", exit_code=2)
+    assert (
+        read()["thread_state"] == "unverified"
+        and live._latest_checkpoint(directory) is None
+    )
+    observe("before")
+    assert read()["thread_state"] == "match"
+    observe("after")
+    assert read()["thread_state"] == "unverified" and "evidence" not in read()
+
+
+def test_webmcp_unknown_fix_and_malformed_coverage_do_not_claim_success(tmp_path):
+    from factoryline.webmcp import compact_review, read_review, scan_index
+
+    def unavailable(*args):
+        raise OSError("private detail")
+
+    empty = scan_index({}, tmp_path, unavailable)
+    assert empty == {"total": 0, "items": []}
+    assert compact_review({}) is None
+    static = dict(findings=[dict(finding_id="e" * 64, path="file.py")])
+    for size in (40, 262145):
+        static["sources"] = [dict(path="file.py", bytes=size)]
+        data = scan_index({"static_security": static}, tmp_path, unavailable)
+        compact = compact_review({"review_index": data})
+        entry = read_review(compact, {})["items"][0]
+        assert entry["reviewable_fix"] is None and entry["baseline"] == "unknown"
+        assert "private" not in str(entry)
+    for invalid in (
+        None,
+        dict(compact, files=True),
+        dict(compact, total=3),
+        dict(compact, gaps={"limit": [1]}),
+    ):
+        assert read_review(invalid, {"limit": "bounded"}) is None
+    compact["items"][0][2] = "secret"
+    assert read_review(compact, {}) is None

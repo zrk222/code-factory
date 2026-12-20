@@ -55,7 +55,7 @@ Scenario: Python file inventory stays at its ceiling
 - AST-only local source contracts; do not import or execute scanned project code. The no-op contract inspects `__exit__`, `__enter__`, `__init__`, `__getattr__`, built-in `getattr`, and documented `_KeepOpenFile` source shape. The unfinished-method controls include `NotImplementedError`.
 - API contract: preserve public `intent_quality` imports and signatures through explicit compatibility re-exports.
 - Architecture limits: new module <=800 lines and <=32000 bytes; keep all existing caps, `max_python_files=460`, and `max_core_modules=129` unchanged.
-- Test inventory: preserve all three privacy test functions and assertions when moving them into `tests/test_compliance.py`; remove `tests/test_privacy.py`.
+- Test inventory: preserve all three privacy test functions and assertions when moving them into `tests/test_operations_control_plane.py`; remove `tests/test_privacy.py`.
 
 ## SHOULD NOT — Implementation details
 <!-- Leave the "how" to the plan/tasks unless it is a systemic invariant -->

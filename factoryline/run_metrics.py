@@ -415,7 +415,9 @@ def _stage(index, total):
 
 def _confirmed(stage, eligible, consensus):
     _require(
-        stage["schema"] == "factory.lead-hunter-confirmed.v1"
+        # v2 only adds fields; the Q9 stage fields read here are identical in v1.
+        stage["schema"]
+        in {"factory.lead-hunter-confirmed.v1", "factory.lead-hunter-confirmed.v2"}
         and stage["consensus"] is consensus,
         "confirmation stage",
     )

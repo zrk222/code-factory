@@ -52,6 +52,7 @@ reports its own cost, factoryline aggregates. Numbers are measured, never invent
 
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
+from glob import escape as glob_escape
 from pathlib import Path
 from typing import Any, Callable
 import datetime as _dt
@@ -727,8 +728,20 @@ def _read_rollup_receipt(path: Path, feature: str) -> tuple[Receipt, bytes, int]
         raise ValueError("receipt changed while being read")
     receipt = Receipt.from_dict(payload)
     if receipt.feature != feature:
-        raise ValueError("receipt feature does not match requested feature")
+        raise _ForeignFeatureReceipt("receipt feature does not match requested feature")
     return receipt, raw, after.st_mtime_ns
+
+
+class _ForeignFeatureReceipt(ValueError):
+    """A well-formed receipt whose file name matched another feature's glob."""
+
+
+def feature_receipt_paths(receipt_dir: Path, feature: str) -> list[Path]:
+    """Return candidate receipt files for a feature with glob metacharacters escaped."""
+    return sorted(
+        Path(receipt_dir).glob(f"*-{glob_escape(feature)}-*.json"),
+        key=lambda item: item.name,
+    )
 
 
 def rollup_receipts(root: Path, feature: str) -> dict:
@@ -742,7 +755,7 @@ def rollup_receipts(root: Path, feature: str) -> dict:
     receipt_dir = Path(root) / "receipts"
     latest: dict[tuple[str, str], tuple[tuple[int, str], dict]] = {}
     invalid: list[dict[str, str]] = []
-    paths = sorted(receipt_dir.glob(f"*-{feature}-*.json"), key=lambda item: item.name)
+    paths = feature_receipt_paths(receipt_dir, feature)
     truncated = len(paths) > MAX_RECEIPT_FILES
     if truncated:
         # We may still show a bounded diagnostic, but a readiness decision must
@@ -757,6 +770,8 @@ def rollup_receipts(root: Path, feature: str) -> dict:
     for path in paths:
         try:
             receipt, raw, mtime_ns = _read_rollup_receipt(path, feature)
+        except _ForeignFeatureReceipt:
+            continue
         except (ValueError, TypeError, OSError) as exc:
             invalid.append({"path": path.name, "reason": str(exc)[:240]})
             continue
@@ -809,3 +824,87 @@ def rollup_receipts(root: Path, feature: str) -> dict:
             "claim_boundary": "Local stable-read snapshot only; receipt hashes and timestamps do not authenticate a producer or external execution.",
         },
     }
+
+
+_SPEC_STAGES = (
+    ("specline", "strict", "spec contract changed"),
+    ("specline", "verify-validators", "spec validator coverage changed"),
+    ("specline", "gate-spec", "sealed spec evidence changed"),
+    ("specline", "tasks", "task breakdown must match the changed spec"),
+    ("specline", "gate-plan", "sealed plan evidence changed"),
+)
+_ARCHITECTURE_STAGES = (
+    ("forgeline", "architect", "architecture may need regeneration"),
+    ("forgeline", "review", "architecture review may be stale"),
+    ("forgeline", "arch-gate", "architecture gate may be stale"),
+    ("forgeline", "verify-tests", "test instrument must match new spec"),
+    ("forgeline", "smoke", "runtime evidence may be stale"),
+)
+_SSAT_STAGES = (
+    ("forgeline", "architect", "SSAT scaffold changed"),
+    ("forgeline", "review", "SSAT review may be stale"),
+    ("forgeline", "arch-gate", "SSAT gate may be stale"),
+    ("forgeline", "verify-tests", "stub identity and hollow-test proof changed"),
+    ("forgeline", "smoke", "runtime evidence may be stale"),
+)
+# (prefix, suffix, stages); the first match wins and "" matches any path.
+_PATH_STAGE_RULES = (
+    (
+        "smoke/",
+        ".ui",
+        (
+            ("prestige", "score", "design surface changed"),
+            ("prestige", "states", "design states changed"),
+        ),
+    ),
+    (
+        "smoke/",
+        "",
+        (
+            ("forgeline", "verify-tests", "smoke instrument changed"),
+            ("forgeline", "smoke", "runtime smoke evidence changed"),
+        ),
+    ),
+    (
+        "slices/",
+        "",
+        (
+            ("forgeline", "smoke", "implementation behavior changed"),
+            ("forgeline", "ship", "shipping receipt must reflect new implementation"),
+        ),
+    ),
+    (
+        ("registry/", "registry_store/"),
+        "",
+        (("hsf", "compile", "compiled artifact changed"),),
+    ),
+    (
+        "",
+        (".md", ".rst", ".txt"),
+        (("factoryline", "evidence", "public evidence/docs changed"),),
+    ),
+)
+_HARNESS_FILES = frozenset({"harness/harness.yaml", "harness/protected.lock.json"})
+_UNKNOWN_CHANGE_STAGES = (
+    ("specline", "strict", "unknown change; safest minimal entry is input contract"),
+    ("specline", "verify-validators", "unknown change may affect validator coverage"),
+    ("forgeline", "smoke", "unknown change may affect behavior"),
+)
+
+
+def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
+    """Map a normalized repository path to ordered proof obligations and reasons."""
+    if path.startswith(("specs/", "plans/", "handoff/")):
+        decision_spec = path.startswith("specs/") and path.endswith((".yaml", ".yml"))
+        hsf = (("hsf", "compile", "decision spec changed"),)
+        if decision_spec and not path.endswith(".ssat.yaml"):
+            return _SPEC_STAGES + hsf + _ARCHITECTURE_STAGES
+        return _SPEC_STAGES + _ARCHITECTURE_STAGES
+    if "ssat" in path:
+        return _SSAT_STAGES
+    if path in _HARNESS_FILES:
+        return (("hsf", "harness-check", "harness policy or protection changed"),)
+    for prefix, suffix, stages in _PATH_STAGE_RULES:
+        if path.startswith(prefix) and path.endswith(suffix):
+            return stages
+    return _UNKNOWN_CHANGE_STAGES

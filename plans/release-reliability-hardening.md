@@ -22,6 +22,6 @@ Architect verdict: PASS
 - [x] T3 | slice=release-integrity | files=<=4 | verify=`python -m pytest -q tests/test_release_integrity.py` | Add the deterministic read-only workflow inspector, CLI command, and mutation-focused tests.
 - [x] T4 | slice=intellij-chooser-compatibility | files=<=3 | verify=`cd editors/intellij; ./gradlew check buildPlugin verifyPlugin marketplacePreflight` | Replace deprecated IntelliJ chooser calls with the supported selector API while preserving selection defaults.
 - [x] T5 | slice=intellij-gradle-compatibility | files=<=3 | verify=`cd editors/intellij; ./gradlew help --warning-mode all` | Upgrade Kotlin Gradle Plugin to the Gradle 9.5-compatible line and reject legacy usage-value warnings.
-- [x] T6 | slice=huggingface-metadata-preflight | files=<=4 | verify=`python -m pytest -q tests/test_huggingface_surface.py` | Validate Hugging Face Space-card metadata before installing the client or uploading.
+- [x] T6 | slice=huggingface-metadata-preflight | files=<=4 | verify=`python -m pytest -q tests/test_langchain_plugin.py` | Validate Hugging Face Space-card metadata before installing the client or uploading.
 - [x] T7 | slice=python-package-data | files=<=4 | verify=`python -m build && python -m twine check dist/*` | Declare wheel data directly instead of relying on automatic source-directory discovery.
 - [ ] T8 | slice=release-proof | files=<=4 | verify=`python -m pytest -q` | Run strict spec, architecture, smoke, package, and installed-wheel checks without publishing.

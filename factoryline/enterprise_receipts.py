@@ -782,7 +782,7 @@ def verify_receipt_v2(
     """Verify DSSE, identity, policy, and revocation or raise EnterpriseReceiptError."""
     envelope = _read_json(Path(path))
     if envelope.get("schema") != DSSE_SCHEMA:
-        if str(envelope.get("schema", "")).startswith("factory.receipt.v1"):
+        if envelope.get("schema") == "factory.receipt.v1":
             return {
                 "schema": RESULT_SCHEMA,
                 "verdict": "LEGACY_UNVERIFIED",

@@ -131,7 +131,7 @@ following in a terminal. It serves synthetic responses on a random loopback
 port. It never runs a probe or forwards a request.
 
 ```sh
-python -c "import runpy; runpy.run_path('tests/test_redteam_bridge.py', run_name='__main__')"
+python -c "import runpy; runpy.run_path('tests/test_product_missions.py', run_name='__main__')"
 ```
 
 In a second terminal, create an empty scratch directory and run the commands
@@ -158,7 +158,7 @@ Use the actual job ID returned by `submit` and review the report's coverage.
 For offline CI, run the fixture test. It starts and shuts down its own server
 and checks the synthetic marker and expected exit code.
 
-    python -m pytest -q tests/test_redteam_bridge.py -k offline_cli
+    python -m pytest -q tests/test_product_missions.py -k offline_cli
 
 The fixture binds a temporary loopback server and returns synthetic results.
 It covers refusal before transport, pending jobs, completion and report
@@ -166,7 +166,7 @@ parsing. It measures neither detection quality nor the hosted paywall.
 A security effectiveness result would need independently labelled cases,
 false-positive counts and explicit coverage. Those measurements are pending.
 
-**Verification scope.** The bridge [transport tests](../tests/test_redteam_bridge.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
+**Verification scope.** The bridge [transport tests](../tests/test_product_missions.py) exercise real HTTP on loopback with simulated responses. The local stub review covered setup, the tool list, submission, polling, remote refusal and rejected credentials. It did not exercise `jobs` or `drop-zone` against the private service. No live server validation or independent security rating follows from these tests.
 
 ### Bind a defensive audit to a PR check
 

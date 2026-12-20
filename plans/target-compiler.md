@@ -12,8 +12,8 @@ Architect verdict: PASS
 
 ## Tasks (atomic - each independently shippable)
 
-- [ ] T1 | slice=factoryline | files=factoryline/target_compiler.py | verify=`python -m pytest -q tests/test_target_compiler.py` | Implement target compiler, manifests, receipts, and four target trees.
-- [ ] T2 | slice=tests | files=tests/test_target_compiler.py | verify=`python -m pytest -q tests/test_target_compiler.py` | Prove all target shapes, hash receipts, and overwrite refusal.
+- [ ] T1 | slice=factoryline | files=factoryline/target_compiler.py | verify=`python -m pytest -q tests/test_assembly.py` | Implement target compiler, manifests, receipts, and four target trees.
+- [ ] T2 | slice=tests | files=tests/test_assembly.py | verify=`python -m pytest -q tests/test_assembly.py` | Prove all target shapes, hash receipts, and overwrite refusal.
 - [ ] T3 | slice=factoryline | files=factoryline/studio.py,factoryline/cli.py | verify=`python -m pytest -q tests/test_studio.py tests/test_factoryline.py` | Add CLI and loopback Studio with bounded request handling.
 - [ ] T4 | slice=tests | files=tests/test_studio.py | verify=`python -m pytest -q tests/test_studio.py tests/test_factoryline.py` | Prove Studio path containment, body limit, and status contract.
 - [ ] T5 | slice=editors/vscode | files=editors/vscode/package.json,editors/vscode/src/extension.ts,editors/vscode/src/test/receipt.test.ts | verify=`npm test` | Add trusted Studio launch through VS Code external URI handling.

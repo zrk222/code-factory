@@ -7,7 +7,6 @@ makes the factory portable: any IDE/agent/OS that can run a subprocess can drive
 """
 
 from __future__ import annotations
-import shutil
 import json
 import hashlib
 import os
@@ -45,7 +44,7 @@ from .protocol import (
     DECISION_HANDOFF_ARGS,
     DEFAULT_CHAIN as DEFAULT_CHAIN,
 )
-from .protocol import receipt_stage as _receipt_stage
+from .protocol import cached_which, receipt_stage as _receipt_stage
 from .meter import MeterLog, StageTiming, stopwatch
 from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
@@ -69,7 +68,7 @@ def detect() -> list[ModuleStatus]:
             ModuleStatus(
                 name=name,
                 cli=meta["cli"],
-                installed=shutil.which(meta["cli"]) is not None,
+                installed=cached_which(meta["cli"]) is not None,
                 role=meta["role"],
             )
         )
@@ -1687,11 +1686,12 @@ def _prestige_source_challenge(root, receipt):
 def _record_prestige_challenge(root, receipt, action):
     challenge = _prestige_source_challenge(root, receipt)
     killed = challenge.get("mutants_killed") if challenge else None
-    challenge["summary"] = (
+    summary = (
         f"Prestige source challenge: {killed or 0}/{challenge.get('mutants_total', 0)} mutants killed"
         if challenge
         else "Prestige source challenge unavailable"
     )
+    challenge = {**challenge, "summary": summary} if challenge else None
     if (
         not challenge
         or challenge.get("passed") is not True
@@ -1703,7 +1703,7 @@ def _record_prestige_challenge(root, receipt, action):
             state="INCOMPLETE", reason="Prestige did not catch a planted design failure"
         )
         challenge_out = {
-            **(challenge or {}),
+            **(challenge or {"summary": summary}),
             "remediation": "Run `prestige review --strict <html-file>` to inspect surviving mutants.",
         }
         return False, {"design_challenge": challenge_out}

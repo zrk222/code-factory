@@ -45,7 +45,7 @@ from factoryline.runtime_audit_runner import (
     run_runtime_audit_plan,
 )
 from factoryline.runtime_audit_contract import verify_runtime_audit_plan
-from test_runtime_audit_contract import D, signed_plan
+from test_signed_receipts import D, signed_plan
 
 
 def test_mutation_diff_inspection_historical_bytes(tmp_path):

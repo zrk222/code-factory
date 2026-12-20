@@ -33,6 +33,6 @@ invariants:
         symbol: _validate_request
         max_lines: 170
 tests:
-  - path: tests/test_intake_parameters.py
-    command: py -3.11 -m pytest -q tests/test_intake_parameters.py
+  - path: tests/test_adoption_guide.py
+    command: py -3.11 -m pytest -q tests/test_adoption_guide.py
 schema: factory.ssat.v1

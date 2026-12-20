@@ -1099,13 +1099,22 @@ def _wait_for_live_operation(child, record) -> int:
             return result if result >= 0 else 128 - result
 
 
+def _brick_command(command: list[str]) -> list[str]:
+    """Run a contract module id such as forgeline through its brick executable."""
+    from .live_activity import MODULE_ALIASES
+
+    if not command:
+        return command
+    return [MODULE_ALIASES.get(command[0], command[0]), *command[1:]]
+
+
 def _live_options(values: list[str]):
     """Parse the read-only viewer and its explicit command boundary."""
     import argparse
     from .live_activity import BRICKS, HOSTS
 
     separator = values.index("--") if "--" in values else len(values)
-    command = values[separator + 1 :]
+    command = _brick_command(values[separator + 1 :])
     parser = argparse.ArgumentParser(prog="factory live")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)

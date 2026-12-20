@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .graph_lineage import verify_graph_lineage
+from .graph_lineage import GraphForensicsError, verify_graph_lineage
 from . import compat_sha as _sha
 from . import CodedError
 
@@ -33,7 +33,10 @@ def _relative(root: Path, path: Path) -> str:
 def _lineage(root: Path, path: Path) -> tuple[dict[str, Any], str]:
     candidate = Path(path).resolve()
     relative = _relative(root, candidate)
-    verification = verify_graph_lineage(candidate)
+    try:
+        verification = verify_graph_lineage(candidate)
+    except GraphForensicsError as exc:
+        raise ResilienceError(exc.code, str(exc)) from exc
     if not verification.get("valid"):
         raise ResilienceError(
             "RESILIENCE_LINEAGE_INVALID",

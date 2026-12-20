@@ -272,7 +272,7 @@ def _codemagic_return_identity(root: Path, preflight: dict, verified: dict) -> d
     if hashlib.sha256(raw).hexdigest() != preflight["config"]["sha256"]:
         raise _return_error("Codemagic configuration changed during verification")
     try:
-        document = yaml.safe_load(raw)
+        document = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (yaml.YAMLError, RecursionError) as exc:
         raise _return_error("Codemagic configuration is invalid YAML") from exc
     workflows = document.get("workflows") if isinstance(document, dict) else None

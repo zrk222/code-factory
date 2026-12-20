@@ -3,7 +3,7 @@
     {
       "name": "enterprise_ops_core_receipts_and_boundaries",
       "kind": "python",
-      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_enterprise_ops.py']) == 0\nprint('EOPS_CORE_TESTS_PASS')\n",
+      "run": "import pytest\nassert pytest.main(['-q', 'tests/test_operations_control_plane.py']) == 0\nprint('EOPS_CORE_TESTS_PASS')\n",
       "covers": [
         "EOPS_EVIDENCE_READY",
         "EOPS_IDENTITY_READY",

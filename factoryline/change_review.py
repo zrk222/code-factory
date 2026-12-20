@@ -483,7 +483,9 @@ def _resolve_changed_paths(
         try:
             raw_paths = git_changed_paths(root, base)
         except RuntimeError as exc:
-            raise ChangeReviewError("DIFF_BASE_UNAVAILABLE", str(exc)) from exc
+            # git appends multi-line usage text; keep only the actual failure.
+            reason = (str(exc).splitlines() or [f"diff base {base} is unavailable"])[0]
+            raise ChangeReviewError("DIFF_BASE_UNAVAILABLE", reason) from exc
     normalized = sorted({_changed_path(value) for value in raw_paths})
     if not normalized:
         raise ChangeReviewError("NO_CHANGED_PATHS", "no changed paths were found")
