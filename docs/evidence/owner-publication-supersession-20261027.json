@@ -79,7 +79,7 @@
       ".github/workflows/huggingface-space.yml",
       "deploy/huggingface/README.md",
       "deploy/huggingface/index.html",
-      "tests/test_langchain_plugin.py"
+      "tests/test_huggingface_surface.py"
     ],
     "claim_boundary": "The Space is live from a descendant source commit. This record does not claim that its rendered content is built from the exact v0.49.0 tag."
   },
