@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check.
+
 ### Upgrade notes
 
 - **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. The report comparison measures input size, not charges. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection.

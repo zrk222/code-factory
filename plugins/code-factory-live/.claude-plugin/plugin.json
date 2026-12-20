@@ -1,0 +1,5 @@
+{
+  "name": "code-factory-live",
+  "version": "1.0.0",
+  "description": "Use local Code Factory checks by default in Claude Code. Requires a factory CLI with agent claude-start and agent stop-gate."
+}
