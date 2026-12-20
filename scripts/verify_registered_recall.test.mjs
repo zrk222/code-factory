@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { sha256, sortKeys, summarize } from './recall_harness.mjs';
-import { inputFingerprint, verifyRegisteredRecall } from './verify_registered_recall.mjs';
+import { evidenceFrom, inputFingerprint, normalizedPath, reportedSummaryMatches, verifyRegisteredRecall } from './verify_registered_recall.mjs';
+import { registeredLeaderboard } from '../examples/registered-recall/leaderboard.mjs';
 
 const rulesHash = 'a'.repeat(64);
 const pins = {
@@ -344,6 +345,10 @@ test('CLI writes a rejected receipt when the reference bytes are unauthenticated
   writeFileSync(paths[0], JSON.stringify(reference));
   writeFileSync(paths[1], JSON.stringify(candidate));
   writeFileSync(paths[2], 'fixture');
+  assert.equal(normalizedPath(join(dir, '.', 'rules.yml')), normalizedPath(paths[2]));
+  const rejected = evidenceFrom(paths.slice(0, 3), dir, true);
+  assert.equal(rejected.decision, 'REJECT');
+  assert.equal('public_metrics' in rejected, false);
   const script = fileURLToPath(new URL('./verify_registered_recall.mjs', import.meta.url));
   const result = spawnSync(process.execPath, [script, ...paths, dir]);
   const receipt = JSON.parse(readFileSync(paths[3]));
@@ -355,4 +360,81 @@ test('CLI writes a rejected receipt when the reference bytes are unauthenticated
   assert.equal(again.status, 2);
   assert.match(again.stderr.toString(), /Unable to write/);
   assert.equal(readFileSync(paths[3], 'utf8'), 'prior verified receipt');
+});
+
+function verifiedLeaderboardFixture(hits = 39) {
+  const { reference, candidate } = fixture();
+  for (const row of candidate.cases.slice(39, hits)) {
+    Object.assign(row, { outcome: 'hit', hunk_hit: true, hunk_findings: findings, matched_hunk_families: ['path'] });
+  }
+  candidate.ruleset_sha256 = sha256(String(hits));
+  candidate.summary = summarize(candidate.cases);
+  return {
+    schema: 'factory.registered-recall-retention.v1',
+    reference_sha256: '0e77620476c68c5de799c7b95e357667ad3bd48a9f16fd1c2cdfc6e575b8dcaf',
+    candidate_score_sha256: sha256(JSON.stringify(candidate)),
+    candidate_rules_sha256: candidate.ruleset_sha256,
+    protected_hits_sha256: '6d0de3bbebeebb3999516807bbb6e3699137bcda88dbc5e3470bbd38fe541e0c',
+    regression_baseline_sha256: 'ffe18715fe017bbea134fa673eb505d44da302d596cb33d8e7588e35c9090e2d',
+    ...verifyRegisteredRecall(reference, candidate, candidate.ruleset_sha256),
+    replayed_case_scores: 161,
+    public_metrics: candidate.summary,
+  };
+}
+
+test('leaderboard uses all registered cases and publishes only aggregate exposed results', () => {
+  const baseline = verifiedLeaderboardFixture();
+  const better = verifiedLeaderboardFixture(40);
+  assert.equal(reportedSummaryMatches(better.public_metrics, better.summary), true);
+  assert.equal(reportedSummaryMatches({ ...better.public_metrics, cases: 160 }, better.summary), false);
+  const table = registeredLeaderboard([baseline, better]);
+  assert.equal(table.cohort.visibility, 'exposed');
+  assert.equal(table.cohort.registered_cases, 161);
+  assert.equal(table.entries.length, 2);
+  assert.equal(table.entries[0].rank, 1);
+  assert.equal(table.entries[0].metrics.registered_recall.hits, 40);
+  assert.equal(table.entries[0].metrics.registered_recall.cases, 161);
+  assert.equal(table.entries[0].metrics.scored_recall.cases, 160);
+  assert.equal(table.entries[0].metrics.outcomes.miss, 120);
+  assert.equal(table.entries[0].metrics.outcomes.unknown, 1);
+  assert.equal(table.entries[0].metrics.labeled_precision, null);
+  assert.equal(table.entries[0].metrics.fixed_side_residual_alerts, 0);
+  assert.equal(table.entries[1].rank, 2);
+  assert.doesNotMatch(JSON.stringify(table), /GHSA-|fixture\.js/);
+});
+
+test('leaderboard retains failed, mismatched, duplicate, and unreplayed submissions as unranked rows', () => {
+  const valid = verifiedLeaderboardFixture();
+  const other = verifiedLeaderboardFixture(40);
+  const duplicate = verifiedLeaderboardFixture(41);
+  const entries = registeredLeaderboard([
+    valid, duplicate, { ...duplicate, candidate_score_sha256: sha256('duplicate') },
+    { ...other, reference_sha256: 'b'.repeat(64) },
+    { ...other, replayed_case_scores: 160 },
+    { ...other, public_metrics: { ...other.public_metrics, cases: 160 } },
+    { ...other, decision: 'REJECT', failures: [{ code: 'CASE_SCORE_REPLAY_FAILED', advisory_ids: ['GHSA-fake'] }] },
+  ]).entries;
+  assert.equal(entries.length, 7);
+  assert.equal(entries.filter(entry => entry.rank !== null).length, 1);
+  assert(entries.slice(1).every(entry => entry.status === 'REJECTED'));
+  assert(entries[1].reasons.includes('LEADERBOARD_DUPLICATE_RULESET'));
+  assert(entries[2].reasons.includes('LEADERBOARD_DUPLICATE_RULESET'));
+  assert.doesNotMatch(JSON.stringify(entries), /GHSA-/);
+});
+
+test('leaderboard CLI rejects unauthenticated references and writes unranked evidence', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'registered-leaderboard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { reference, candidate } = fixture();
+  const [referencePath, candidatePath, rulesPath, output] = ['reference.json', 'candidate.json', 'rules.yml', 'leaderboard.json'].map(name => join(dir, name));
+  writeFileSync(referencePath, JSON.stringify(reference));
+  writeFileSync(candidatePath, JSON.stringify(candidate));
+  writeFileSync(rulesPath, 'fixture');
+  const script = fileURLToPath(new URL('../examples/registered-recall/leaderboard.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, referencePath, output, candidatePath, rulesPath, dir]);
+  assert.equal(result.status, 2);
+  const table = JSON.parse(readFileSync(output));
+  assert.equal(table.entries.length, 1);
+  assert.equal(table.entries[0].rank, null);
+  assert.deepEqual(table.entries[0].reasons, ['REFERENCE_BYTES_MISMATCH']);
 });
