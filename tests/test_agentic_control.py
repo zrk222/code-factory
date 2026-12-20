@@ -3399,15 +3399,48 @@ def test_stop_gate_allows_a_claim_verified_after_the_last_edit(
     )
     confirmed = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
     assert confirmed == {
-        "systemMessage": "\u2713 Code Factory checked this claim: "
-        "`python -m pytest -q` passed after the last code edit."
+        "systemMessage": "\u2705 [CF VERIFIED] pytest passed after the last code edit."
     }
+
+
+def test_claude_start_binds_session_without_exposing_private_text(
+    tmp_path, monkeypatch, capsys
+):
+    import io
+
+    destination = tmp_path / "env"
+    destination.write_text("export OTHER=1\n")
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(destination))
+    event = dict(
+        hook_event_name="SessionStart", session_id="session-abc", prompt="PRIVATE"
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert main(["agent", "claude-start"]) == 0
+    response = json.loads(capsys.readouterr().out)
+    context = response["hookSpecificOutput"]["additionalContext"]
+    assert "factory-live" in context and "factory check" in context
+    assert "PRIVATE" not in context and "session-abc" not in context
+    assert destination.read_text().splitlines() == [
+        "export OTHER=1",
+        "export CLAUDE_CODE_SESSION_ID=session-abc",
+    ]
+    event["session_id"] = "bad\nexport OTHER=3"
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert main(["agent", "claude-start"]) == 0
+    assert "OTHER=3" not in destination.read_text()
 
 
 @pytest.mark.parametrize(
     ("steps", "problem"),
     [
         (_tool("t2", "Bash", "Exit code 1", True, command="pytest"), "failed"),
+        (_tool("t2", "Bash", "INCOMPLETE", command="factory check"), "failed"),
+        (_tool("t2", "Bash", "pytest", command="echo pytest"), "nothing has verified"),
+        (
+            _tool("t2", "Bash", "usage", command="factory check --help"),
+            "nothing has verified",
+        ),
+        (_tool("t2", "Bash", "timed out", command="pytest"), "failed"),
         (
             _tool("t2", "Bash", "1 failed, 11 passed", command="pytest -q | tail -1"),
             "failed",
@@ -3604,9 +3637,15 @@ def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
     failed = {"id": "f", "name": "Bash", "input": {"command": "pytest | tail -1"}}
     assert cli_agent._tool_event(verify, results) == (
         "verify",
-        "`uv run pytest -q`",
+        "pytest",
         True,
     )
+    verify["input"]["command"] = (
+        "rtk proxy factory-live --root . --host claude -- factory check --staged"
+    )
+    assert cli_agent._tool_event(verify, results) == ("verify", "factory check", True)
+    verify["input"]["command"] = "pytest -k PRIVATE"
+    assert "PRIVATE" not in repr(cli_agent._tool_event(verify, results))
     assert cli_agent._tool_event(failed, results)[2] is False
     unknown = {"id": "x", "name": "Bash", "input": {"command": "pytest"}}
     assert cli_agent._tool_event(unknown, results)[2] is False

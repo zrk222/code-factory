@@ -57,7 +57,18 @@ starts a paid audit or tells the agent to resume packaging from a blocked audit.
 It uses the local check summary and current Git snapshot, without copying the
 private report into the agent prompt. A new check must verify the actual artifacts.
 
-**Claude Code stop gate.** Run `factory agent stop-gate --install` once in the
+**Claude Code daily workflow.** Check that `factory agent claude-start --help`
+works in your installed CLI. With the Code Factory marketplace configured,
+run `/plugin install code-factory-live@code-factory` in Claude Code. The next
+session gets the local workflow by default. The startup hook binds the Claude
+session ID through Claude's shell environment file when available. The Stop
+hook checks the final claim against the local transcript. A scoped
+**✅ [CF VERIFIED]** message names the passing foreground check after the
+last edit. It confers no release approval. Keep unavailable checks explicit.
+This plugin starts no paid service. Disable it to remove its hooks.
+
+**Standalone Claude Code stop gate.** If you do not use the Live plugin,
+run `factory agent stop-gate --install` once in the
 project. It adds a [Stop hook](https://code.claude.com/docs/en/hooks#stop) to
 `.claude/settings.json` and keeps your other settings. When Claude's final
 message says the work is fixed, done, verified or ready to merge, or that tests
