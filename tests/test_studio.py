@@ -56,6 +56,12 @@ def test_t3_usage_isolates_sessions_and_withholds_ambiguous_cost(tmp_path, monke
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     report("legacy", 10)
     assert "thread_usage" not in live.live_view_snapshot(tmp_path)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "legacy")
+    monkeypatch.setenv("CODEX_THREAD_ID", "legacy")
+    with live.app_scope(live.client_app("claude")):
+        assert live._usage_views(tmp_path)["host_usage"]["tokens_in"] == "10"
+    with live.app_scope(live.client_app("codex")):
+        assert live._usage_views(tmp_path)["host_usage"]["sessions"] == 0
     monkeypatch.setenv("T3CODE_THREAD_ID", "private-a")
     report("legacy", 11)
     report("a", 2)
@@ -5192,8 +5198,6 @@ def _assert_live_layout_controls(page, expect):
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
-    import re
-
     from factoryline.live_activity import BRICKS, live_view_snapshot
 
     playwright_api = pytest.importorskip("playwright.sync_api")
@@ -5342,12 +5346,12 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings({pairs:1,saved_tokens:'1',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               check('19 tokens');
               const comparison = document.getElementById('comparison-value');
-              if(comparison.textContent!=='Lifetime · 1 saved · 10.0% less') throw Error('lost paired result');
+              if(comparison.textContent!=='Workspace · 1 saved · 10.0% less') throw Error('lost paired result');
               const cell = key => document.getElementById(key).textContent;
               if(cell('session-saved')!=='—'||cell('lifetime-saved')!=='1') throw Error('mixed periods');
               paintTokenSavings(null,null,null,null,null,native);
-              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76');
-              if(cell('session-used')!=='76'||cell('lifetime-used')!=='4,576'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
+              paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76',null,null,{install:'510'});
+              if(cell('session-used')!=='76'||cell('lifetime-used')!=='510'||cell('meter-period')!=='Since install'||cell('pair-count')!=='No matched runs') throw Error('stuck meter');
               if(!cell('usage-delta').includes('+76')) throw Error('live increase missing');
               const context={unit:'tokens',lifetime:{pairs:2,full:'500',brief:'90'},session:{pairs:1,full:'125',brief:'50'}};
               paintTokenSavings(null,null,null,null,null,{...native,tokens:'4576'},'76',null,context);
@@ -5367,6 +5371,13 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
               paintTokenSavings(null,null,null,null,null,{...native,source:'claude',tokens:'5900'});
               check('5,900 tokens');
               if(cell('lifetime-used')!=='—'||cell('session-used')!=='—') throw Error('reply inflated into totals');
+              const claude={...native,source:'claude',tokens:'15',age:'history'};
+              paintTokenSavings(null,null,null,null,null,claude,'50',null,null,{install:'600'});
+              if(cell('session-used')!=='50'||!cell('usage-delta').includes('idle')) throw Error('Claude lost idle totals');
+              paintTokenSavings(null,null,null,null,null,{...claude,age:'current',tokens:'4'},'54',null,null,{install:'604'});
+              if(cell('lifetime-used')!=='604'||!cell('usage-delta').includes('+4')) throw Error('Claude reply delta');
+              paintTokenSavings({pairs:1,saved_tokens:'9',with_factory_tokens:'1',without_factory_tokens:'10'},null,null,null,null,claude,'54',null,context,{editor:'claude',install:'54',comparison:null});
+              if(cell('lifetime-used')!=='54'||cell('lifetime-saved')!=='—'||cell('pair-count')!=='No Claude reports yet') throw Error('cross-editor totals');
               paintTokenSavings({pairs:1,saved_tokens:'5',with_factory_tokens:'9',without_factory_tokens:'10'},null,host,local);
               if(cell('pair-count')!=='Check pair data'||cell('lifetime-saved')!=='—') throw Error('inconsistent savings shown');
               if(document.getElementById("xp"))throw Error("points should be removed");
@@ -5463,6 +5474,17 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             route = page.locator("#route-map")
             expect(route).to_be_hidden()
             assert len(reports) == 2
+            # Capture the transition as it happens. On busy CI runners the
+            # following Playwright round trips can outlast the 1.8s flash.
+            cards[0].evaluate("""card => {
+                const observer = new MutationObserver(() => {
+                    if (card.classList.contains("result-flash")) {
+                        card.dataset.sawResultFlash = "true";
+                        observer.disconnect();
+                    }
+                });
+                observer.observe(card, {attributes:true, attributeFilter:["class"]});
+            }""")
             snapshot["operations"] = [
                 dict(
                     brick="factory",
@@ -5481,7 +5503,7 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#work-signal")).to_contain_text("doctor")
             expect(page.locator("#work-signal")).to_contain_text("Complete")
             expect(page.locator("#running-count")).to_have_text("0")
-            expect(cards[0]).to_have_class(re.compile("result-flash"))
+            expect(cards[0]).to_have_attribute("data-saw-result-flash", "true")
             active = dict(
                 brick="forge",
                 host="codex",
@@ -7124,6 +7146,7 @@ def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     session = "01234567-89ab-cdef-0123-456789abcdef"
     home = tmp_path / "profile"
     home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setenv("CODEX_THREAD_ID", session)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
@@ -7311,6 +7334,262 @@ def test_live_meter_context_is_scoped_deduplicated_and_distinct_from_runs(tmp_pa
     damaged["full"] = 999999
     path.write_text(json.dumps(damaged))
     assert read() is None
+
+
+def test_install_meter_survives_restart_tabs_and_session_change(tmp_path):
+    from factoryline import telemetry
+
+    folder = tmp_path / "profile"
+    first, second = "codex-0123456789ab", "codex-abcdef012345"
+
+    def observe(app, total, reports=()):
+        return telemetry.install_totals(folder, app, total, reports)
+
+    assert observe(first, 5000)["session"] == "0"
+    report = ("a" * 64, 100, 45)
+    values = observe(first, 5060, (report,))
+    assert observe(first, 5060, (report,)) == values
+    assert values["session"] == values["install"] == "60"
+    assert values["comparison"]["lifetime"] == {
+        "pairs": 1,
+        "full": "100",
+        "brief": "45",
+    }
+    assert observe(second, 300)["session"] == "0"
+    second_read = observe(second, 320, (("b" * 64, 20, 10),))
+    assert second_read["session"] == "20" and second_read["install"] == "80"
+    assert second_read["comparison"]["session"]["full"] == "20"
+    assert second_read["comparison"]["lifetime"]["full"] == "120"
+    assert observe(first, 5001)["session"] is None
+    assert observe(first, 5070)["install"] == "90"
+    assert first.encode() not in (folder / "usage-v1.sqlite3").read_bytes()
+    assert observe(first, 5071, (("x", 10, 20),)) is None
+    assert observe(first, 5070)["install"] == "90"
+
+
+def test_project_usage_retains_measured_install_totals_across_tabs(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    first, second = "codex-000000000000", "codex-111111111111"
+
+    def sample(app, tokens):
+        data = {"native_usage": {"source": "codex", "tokens": str(tokens)}}
+        telemetry.project_usage(app, data)
+        return data
+
+    assert sample(first, 7_000_000)["session_tokens"] == "0"
+    assert sample(first, 7_000_021)["session_tokens"] == "21"
+    telemetry._observed_meter.cache_clear()
+    assert sample(first, 7_000_021)["meter_totals"]["install"] == "21"
+    assert sample(second, 40)["session_tokens"] == "0"
+    assert sample(second, 42)["meter_totals"]["install"] == "23"
+    assert sample(first, 7_000_031)["meter_totals"]["install"] == "33"
+
+
+def test_install_meter_rejects_corrupt_state_and_opt_out(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    folder = tmp_path / "profile"
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert telemetry.install_totals(folder, "codex-0123456789ab", 10) is None
+    assert not folder.exists()
+    monkeypatch.delenv("FACTORY_AUTO_USAGE")
+    folder.mkdir()
+    path = folder / "usage-v1.sqlite3"
+    path.write_bytes(b"not a database")
+    assert telemetry.install_totals(folder, "codex-0123456789ab", 11) is None
+    assert path.read_bytes() == b"not a database"
+
+
+def test_project_usage_counts_observed_claude_replies_once(tmp_path, monkeypatch):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    first, second = "codex-0123456789ab", "claude-987654321000"
+    telemetry.install_totals(tmp_path / ".factoryline", first, 100)
+    telemetry.install_totals(tmp_path / ".factoryline", first, 150)
+
+    def record(digest, amount, age="current"):
+        native = dict(source="claude", tokens=str(amount), age=age, reply=digest)
+        view = {"native_usage": native}
+        telemetry.project_usage(second, view)
+        assert "reply" not in view["native_usage"]
+        return view.get("meter_totals", {})
+
+    assert not record("a" * 64, 10, "history")
+    assert record("b" * 64, 12)["session"] == "12"
+    telemetry._observed_meter.cache_clear()
+    assert record("b" * 64, 12)["install"] == "12"
+    assert record("b" * 64, 14)["session"] == "14"
+    assert record("c" * 64, 3)["install"] == "17"
+    assert record("c" * 64, 3)["session"] == "17"
+    assert (
+        telemetry.install_totals(tmp_path / ".factoryline", first, 155)["install"]
+        == "55"
+    )
+
+
+def test_install_meter_isolates_editor_usage_and_shared_report_ids(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    codex, claude = "codex-123456789012", "claude-123456789012"
+    report = ("b" * 64, 100, 30)
+    telemetry.install_totals(tmp_path, codex, 100)
+    telemetry.install_totals(tmp_path, codex, 145, [report, ("c" * 64, 90, 20)])
+    own = telemetry.install_totals(tmp_path, claude, 6, reply="d" * 64)
+    assert own["install"] == own["session"] == "6"
+    assert own["comparison"] is None
+    own = telemetry.install_totals(tmp_path, claude, None, [report])
+    assert own["comparison"]["session"] == own["comparison"]["lifetime"]
+    assert own["comparison"]["lifetime"]["full"] == "100"
+    other = telemetry.install_totals(tmp_path, codex, None)
+    assert other["install"] == "45"
+    assert other["comparison"]["lifetime"]["full"] == "190"
+
+
+def test_claude_live_follows_only_reciprocal_git_worktrees(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime, timezone
+    from factoryline import savings, live_activity as live
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "active")
+    home = tmp_path / ".claude"
+    source, linked = tmp_path / "primary", tmp_path / "linked"
+    linked.mkdir()
+    private = source / ".git/worktrees/linked"
+    private.mkdir(parents=True)
+    (private / "commondir").write_bytes(b"../..\n")
+    (private / "gitdir").write_text(
+        (linked / ".git").as_posix() + "\n", encoding="utf8"
+    )
+    (linked / ".git").write_text(
+        "gitdir: " + private.as_posix() + "\n", encoding="utf8"
+    )
+    (home / "sessions").mkdir(parents=True)
+    (home / "sessions/1234.json").write_text(
+        json.dumps(dict(sessionId="active", cwd=str(source), pid=1234)), encoding="utf8"
+    )
+    project = home / "projects" / re.sub("[^a-zA-Z0-9]", "-", str(source))
+    project.mkdir(parents=True)
+    event = dict(
+        type="assistant",
+        sessionId="active",
+        cwd=str(source),
+        timestamp=datetime.now(timezone.utc).isoformat(),
+        message=dict(
+            role="assistant", id="msg-one", usage=dict(input_tokens=24, output_tokens=6)
+        ),
+    )
+    (project / "active.jsonl").write_text(json.dumps(event) + "\n", encoding="utf8")
+    with live.app_scope("claude-" + hashlib.sha256(b"active").hexdigest()[:12]):
+        assert live._usage_views(linked)["session_tokens"] == "30"
+        assert live._usage_views(source)["meter_totals"]["install"] == "30"
+        (private / "gitdir").write_text("elsewhere/.git", encoding="utf8")
+        savings._native_snapshot.cache_clear()
+        assert not live._usage_views(linked).get("native_usage")
+        assert not live._usage_views(tmp_path).get("native_usage")
+
+
+def test_read_reply_window_recovers_rotation_and_anonymous_tail(tmp_path, monkeypatch):
+    import time
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    session = "rotation"
+    app = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    path = tmp_path / "sample.jsonl"
+    stamp = time.time()
+    line = b'{"type":"assistant","usage":1}\n'
+
+    def decode(raw):
+        count = json.loads(raw)["usage"]
+        return count, stamp, str(count) * 64 if count else None
+
+    path.write_bytes(line + line.replace(b":1", b":0"))
+    assert telemetry.read_reply_window(path, session, decode)[0] == 1
+    path.write_bytes(line.replace(b":1", b":2"))
+    assert telemetry.read_reply_window(path, session, decode)[0] == 2
+    assert (
+        telemetry.install_totals(tmp_path / ".factoryline", app, None)["session"] == "3"
+    )
+
+
+def test_claude_live_replays_bursts_after_idle_and_restart(tmp_path, monkeypatch):
+    import re
+    from datetime import datetime, timezone
+    from factoryline import savings, telemetry, live_activity as live
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sample")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
+    directory = (
+        tmp_path / ".claude/projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(tmp_path))
+    )
+    directory.mkdir(parents=True)
+    path = directory / "sample.jsonl"
+    now = datetime.now(timezone.utc).isoformat()
+
+    def reply(key, amount, **extra):
+        event = dict(
+            type="assistant",
+            sessionId="sample",
+            cwd=str(tmp_path),
+            timestamp=now,
+            message=dict(
+                id=key,
+                role="assistant",
+                content="PRIVATE",
+                usage=dict(input_tokens=amount, output_tokens=1),
+            ),
+        )
+        return json.dumps({**event, **extra}) + "\n"
+
+    def read():
+        savings._native_snapshot.cache_clear()
+        telemetry._observed_meter.cache_clear()
+        with live.app_scope("claude-" + hashlib.sha256(b"sample").hexdigest()[:12]):
+            view = live._usage_views(tmp_path)
+        assert "PRIVATE" not in json.dumps(view)
+        return view["meter_totals"]["session"]
+
+    path.write_text(reply("first", 3), encoding="utf8")
+    assert read() == "4"
+    end = reply("last", 5)
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(reply("first", 4) + reply("second", 6))
+        stream.write(
+            reply("foreign", 70, sessionId="other") + reply("sub", 80, isSidechain=True)
+        )
+        stream.write(reply("different", 90, cwd=str(tmp_path.parent)))
+        stream.write(
+            "bad json\n" + json.dumps({"type": "user", "body": "x" * 300000}) + "\n"
+        )
+        stream.write(end[:-2])
+    assert read() == "12"
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(end[-2:])
+    assert read() == read() == "18"
+    clock = savings.time.time()
+    monkeypatch.setattr(savings.time, "time", lambda: clock + 400)
+    assert read() == "18"
+    with path.open("a", encoding="utf8") as stream:
+        stream.write(reply("missed", 7))
+    assert read() == "26"
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert savings.native_usage(tmp_path, live.client_app("claude")) is None
 
 
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
@@ -7744,7 +8023,15 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
     denied = threading.Event()
     unsupported = threading.Event()
     unsupported.set()
-    monkeypatch.setattr(live, "_LIVE_SSE_MAX_SECONDS", 0.8)
+
+    # Drop the accepted stream only after the browser observes the first
+    # frame. A timed close races the assertion on busy runners.
+    def wait_for_drop(generation, timeout):
+        if denied.wait(timeout):
+            raise ConnectionResetError("test stream dropped")
+        return generation
+
+    monkeypatch.setattr(live, "wait_for_live_change", wait_for_drop)
 
     class Viewer(studio._ActivityHandler):
         studio_root = tmp_path
