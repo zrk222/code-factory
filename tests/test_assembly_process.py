@@ -897,6 +897,19 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         if "python -m pytest" in step.get("run", "")
     ]
     assert len(macos_tests) == 1
+    checksum_setup = next(
+        step
+        for step in macos_shards["steps"]
+        if step.get("name") == "Use GNU checksum tools for release verification tests"
+    )
+    assert macos_shards["steps"].index(checksum_setup) < macos_shards["steps"].index(
+        macos_tests[0]
+    )
+    assert checksum_setup["env"] == {"HOMEBREW_NO_AUTO_UPDATE": "1"}
+    assert 'gnubin="$(brew --prefix coreutils)/libexec/gnubin"' in checksum_setup["run"]
+    assert 'if [[ ! -x "$gnubin/sha256sum" ]]; then' in checksum_setup["run"]
+    assert "brew install coreutils" in checksum_setup["run"]
+    assert 'echo "$gnubin" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
         "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
