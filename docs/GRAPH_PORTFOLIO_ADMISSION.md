@@ -77,4 +77,4 @@ make the boundary visible rather than simulating authority Code Factory does
 not possess.
 
 For the broader local evidence model, see [Unified Graph Ops](GRAPH_OPS.md),
-[Loop Passport](LOOP_PASSPORT.md), and [Factory Continuity](FACTORY_CONTINUITY.md).
+[Loop Passport](PRODUCT_MISSIONS.md#mission-authority), and [Factory Continuity](FACTORY_CONTINUITY.md).

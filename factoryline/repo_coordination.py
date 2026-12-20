@@ -370,9 +370,7 @@ def _check_dirty(git, since):
     )
 
 
-_INDEX_DIFF = (
-    "diff",
-    "--cached",
+_RAW_DIFF_OPTIONS = (
     "--no-ext-diff",
     "--no-textconv",
     "--no-renames",
@@ -380,6 +378,13 @@ _INDEX_DIFF = (
     "--no-abbrev",
     "-z",
 )
+
+
+_INDEX_DIFF = ("diff", "--cached", *_RAW_DIFF_OPTIONS)
+
+
+def _commit_diff(base, head):
+    return ("diff", *_RAW_DIFF_OPTIONS, base, head, "--")
 
 
 def _index_changes(raw, *, skipped=None):
@@ -475,18 +480,7 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
     if not since:
         return _staged_snapshot(root, deadline, head, staged_rows)
     else:
-        raw = git(
-            "diff",
-            "--raw",
-            "--no-abbrev",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "-z",
-            base,
-            head,
-            "--",
-        )
+        raw = git(*_commit_diff(base, head))
         names, _ = _index_changes(raw)
     return {
         "head": head,

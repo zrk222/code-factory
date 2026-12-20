@@ -110,6 +110,7 @@ def project_daily_action(
             "plan_id": plan.get("plan_id"),
             "assurance_level": plan.get("assurance_level"),
             "manifest_sha256": manifest_sha256,
+            "manifest_binding": "SUPPLIED_DIGEST_ONLY",
             "changed_paths_sha256": plan.get("changed_paths_sha256"),
             "plan_sha256": plan.get("plan_sha256"),
         },
@@ -117,7 +118,7 @@ def project_daily_action(
         "blockers": {key: value for key, value in blockers.items() if value},
         "primary_action": {"id": action[0], "label": action[1], "command": None},
         "authority": dict(AUTHORITY),
-        "claim_boundary": "A schedule is a plan only; global completeness and execution are not established.",
+        "claim_boundary": "A supplied manifest digest is not source verification; plans do not establish execution.",
     }
 
 

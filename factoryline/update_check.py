@@ -102,9 +102,11 @@ def _valid_version(value: object) -> bool:
 
 
 def _has_pip() -> bool:
-    import importlib.util
+    """Look on sys.path only: a pip lookup through every finder turns off setuptools' distutils shim."""
+    import sys
+    from importlib.machinery import PathFinder
 
-    return importlib.util.find_spec("pip") is not None
+    return "pip" in sys.modules or PathFinder.find_spec("pip") is not None
 
 
 def _upgrade_command(latest: str) -> str:

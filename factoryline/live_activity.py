@@ -2005,7 +2005,7 @@ REPAIR_ACTIONS = {
     "red_team_missing": "Supply the imported RED-TEAM receipt, independent digest, project, test and environment. Recheck this revision.",
     "red_team": "Check the RED-TEAM receipt and scope. For a failed audit, fix the issue and verify a retest.",
     "snapshot_changed": "Git changed during the check. Review the new diff and rerun the same check before committing.",
-    "staged_latency": "Retry the same check with --budget 300. Keep all coverage flags. For repeated staged checks use factory check --staged --watch --json.",
+    "staged_latency": "Check which step took longest. Retry with the same coverage flags. For repeated staged checks use factory check --staged --watch --json.",
     "specline": "Refresh the SpecLine intent and acceptance evidence before Assembly.",
     "forgeline": "Resolve the failed ForgeLine checks and rerun the mission tests.",
     "hsf": "Check the HSF decision goldens and harness against the current spec.",
@@ -3703,6 +3703,7 @@ _VIEWER_INPUTS = (
     "studio.py",
     "live_activity.py",
     "cli_studio.py",
+    "cli_ops.py",
     "repo_coordination.py",
 )
 

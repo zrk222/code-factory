@@ -5217,6 +5217,46 @@ def test_upgrade_command_targets_the_running_environment(tmp_path, monkeypatch):
     )
 
 
+def test_pip_probe_asks_only_the_path_finder(monkeypatch):
+    """Other finders react to a pip lookup: setuptools' shim switches itself off."""
+    from importlib.machinery import PathFinder
+
+    from factoryline import update_check
+
+    asked = []
+
+    class Recorder:
+        def find_spec(self, name, path=None, target=None):
+            asked.append(name)
+
+    monkeypatch.delitem(sys.modules, "pip", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Recorder(), *sys.meta_path])
+
+    assert update_check._has_pip() is (PathFinder.find_spec("pip") is not None)
+    assert "pip" not in asked
+
+
+def test_pip_probe_keeps_setuptools_importable_in_the_same_process():
+    """On Python < 3.12 a meta-path pip lookup made the next setuptools import fail."""
+    from importlib.machinery import PathFinder
+
+    if PathFinder.find_spec("setuptools") is None:
+        pytest.skip("setuptools is not installed")
+    script = (
+        "from factoryline.update_check import _upgrade_command\n"
+        "_upgrade_command('99.0.0')\n"
+        "import setuptools\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_update_check_uses_project_cache_for_explicit_command_and_reuses_it(
     tmp_path, monkeypatch
 ):

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-cf-mode="factory" data-view="guided">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -896,7 +896,7 @@
     [data-panel="true"] header.bar {position:static;gap:8px;margin:0;padding:0;background:none;box-shadow:none}
     [data-panel="true"] .brand {gap:8px}
     [data-panel="true"] .brand-mark {width:32px;height:32px;border-radius:9px}
-    [data-panel="true"] h1 {font-size:1.42rem;line-height:1.25}
+    [data-panel="true"] h1 {font-size:1.42rem;line-height:1.5}
     [data-panel="true"] .subtitle,
     [data-panel="true"] :is(.live-flow-tag,.brick-head .kbd) {display:none}
     [data-panel="true"] .controls {width:100%;gap:5px}
@@ -1558,7 +1558,7 @@
       max-width: 1220px; padding: 8px 14px 8px; min-height: 0;
     }
     html[data-cf-mode="balanced"] .bar { gap: 8px; }
-    html[data-cf-mode="balanced"] h1 { font-size: 1.32rem; line-height: 1.2; }
+    html[data-cf-mode="balanced"] h1 { font-size: 1.32rem; line-height: 1.5; }
     html[data-cf-mode="balanced"] .brand-mark { width: 30px; height: 30px; border-radius: 8px; }
     html[data-cf-mode="balanced"] .summary {
       grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px;
@@ -1589,7 +1589,7 @@
     html[data-cf-mode="senior"] .controls {gap:6px}
     html[data-cf-mode="senior"] .controls button {padding-inline:8px}
     html[data-cf-mode="senior"] #view-hint {margin:2px 0 8px}
-    html[data-cf-mode="senior"] #senior-strip {
+    html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {
       position:sticky;top:0;z-index:6;display:grid;align-items:center;gap:6px 12px;
       grid-template-columns:minmax(135px,2fr) 1.1fr .7fr .8fr 1.1fr .9fr .75fr auto;
       background:var(--panel);border:1px solid var(--border-strong);border-radius:12px;
@@ -1604,11 +1604,11 @@
     #senior-next {padding:6px 10px;min-width:0;font-size:.82rem}
     html[data-cf-mode="senior"] main :is(button,summary,input,select,a) {scroll-margin-top:160px}
     @media(max-width:980px) {
-      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:1.45fr 1fr 1fr 1fr;gap:4px 8px;padding:8px}
+      html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {grid-template-columns:1.45fr 1fr 1fr 1fr;gap:4px 8px;padding:8px}
     }
     @media(max-width:560px) {
       html[data-cf-mode="senior"] main {padding-inline:8px!important}
-      html[data-cf-mode="senior"] #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+      html:is([data-cf-mode="senior"],[data-cf-mode="balanced"]) #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
       #senior-strip div:first-child {grid-column:span 3}
       #senior-strip b,#senior-next {font-size:.78rem}
       #senior-next {grid-column:span 3;padding:2px 6px}
@@ -1675,6 +1675,99 @@
     body:not([data-unbound]) #open-live {display:none}
     #open-live {margin:12vh auto;width:min(92%,36rem);padding:1.5rem;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
     #open-live code {display:block;padding:1rem;border-left:3px solid var(--accent);overflow-wrap:anywhere}
+    /* Factory puts the live line before setup. Other layouts keep the full toolbar. */
+    /* Keep operational data above setup on narrow IDE screens. */
+    html:not([data-cf-mode="factory"]) :is(#view-hint,#audit-steps,#audit-run,#audit-loop) {display:none}
+    html:not([data-cf-mode="factory"]) #auto-audit {margin:6px 0;padding:6px 10px;gap:3px}
+    html:not([data-cf-mode="factory"]) #auto-audit:has(#audit-launch:not([open])):has(#audit-decision[hidden]):has(#audit-details[hidden]):has(#audit-assembly[hidden]) {grid-template-columns:1fr auto;align-items:center}
+    html:not([data-cf-mode="factory"]) #auto-audit:has(#audit-launch:not([open])):has(#audit-decision[hidden]):has(#audit-details[hidden]):has(#audit-assembly[hidden]) :is(#audit-guide,#audit-guidance) {display:none}
+    html:not([data-cf-mode="factory"]) :is(#audit-launch,#audit-transport) {margin:0}
+    html:not([data-cf-mode="factory"]) #audit-launch > summary {color:var(--accent)}
+    html:not([data-cf-mode="factory"]) .summary .stat-card {padding:5px 7px;min-height:0}
+    html:not([data-cf-mode="factory"]) .stat-card:not(.stat-tokens) .stat-sub {display:none}
+    html:not([data-cf-mode="factory"]) .summary {margin:6px 0;gap:5px}
+    html:not([data-cf-mode="factory"]) .bar {gap:5px}
+    html:not([data-cf-mode="factory"]) .controls button {min-height:36px;padding:3px 7px}
+    html:not([data-cf-mode="factory"]) #theme-toggle .report-track {display:none}
+    html[data-cf-mode="senior"] #senior-deck {margin:5px 0;padding:7px 9px;gap:5px}
+    #senior-settings summary {cursor:pointer;color:var(--accent);font-size:.83rem;font-weight:650;padding:6px 0}
+    #senior-settings summary:focus-visible {outline:2px solid var(--accent)}
+    #senior-deck .senior-stats {gap:4px}
+    #senior-deck .senior-stat {min-width:0;gap:1px;padding:3px 7px;line-height:1.5}
+    #senior-deck .senior-stat .v {font-size:.81rem;overflow-wrap:anywhere}
+    #senior-deck .senior-stat .k {font-size:.71rem;letter-spacing:.03em}
+    #senior-deck .senior-title {font-size:.78rem;text-transform:none;letter-spacing:0}
+    #senior-deck .senior-stat:last-child {grid-column:span 1}
+    #sr-updated {font-size:.75rem;color:var(--muted);font-weight:500}
+    @media(max-width:900px) {
+      #senior-deck .senior-stat:last-child {grid-column:1/-1;display:flex;align-items:baseline;gap:7px}
+      #senior-deck .senior-stat:last-child .s {min-width:0}
+    }
+    @media(max-width:560px) {
+      html:not([data-cf-mode="factory"]) #senior-strip {grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:6px 8px}
+      #senior-strip div:first-child {grid-column:span 2}
+      #senior-strip div:nth-child(2) {grid-column:span 2;text-align:right}
+      #senior-strip span {font-size:.72rem}
+      #senior-strip b {line-height:1.5}
+      html:not([data-cf-mode="factory"]) .controls {gap:4px}
+      html:not([data-cf-mode="factory"]) #appforge-gallery span {display:none}
+    }
+    #factory-tools, #factory-reward {display:none}
+    [data-cf-mode="factory"] #factory-tools {display:inline-flex;align-items:center;gap:6px}
+    #factory-tools::after {content:"+"}
+    #factory-tools[aria-expanded="true"]::after {content:"−"}
+    [data-cf-mode="factory"] #factory-tools[aria-expanded="false"] ~ :is(#launch-drawer-btn,#ops-drawer-btn,#router-drawer-btn),
+    [data-cf-mode="factory"] #view-hint,
+    [data-cf-mode="factory"] .subtitle,
+    [data-cf-mode="factory"] .controls:has(#factory-tools[aria-expanded="false"]) #stream-badge,
+    [data-cf-mode="factory"] #audit-steps[data-selecting="true"],
+    [data-cf-mode="factory"] #audit-run,
+    [data-cf-mode="factory"] #audit-steps[data-watching="true"],
+    [data-cf-mode="factory"] #auto-audit[data-simple="true"] :is(#audit-scope,#audit-metrics,#audit-loop),
+    [data-cf-mode="factory"]:has(#factory-tools[aria-expanded="false"]) :is(#ops-strip,#ops-explain,#ops-events-wrap) {display:none}
+    [data-cf-mode="factory"] #auto-audit[data-simple="true"] #audit-transport {display:none}
+    [data-cf-mode="factory"] #audit-launch > summary {color:var(--accent);width:fit-content}
+    #audit-setting {display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
+    #audit-policy {width:20px;height:20px;accent-color:var(--accent)}
+    #audit-policy:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+    [data-cf-mode="factory"] #foundry-floor {margin:10px 0;gap:6px;min-width:0}
+    [data-cf-mode="factory"] #factory-reward {
+      display:flex;align-items:center;gap:10px;min-width:0;min-height:40px;
+      border:0;background:transparent;color:var(--text);font-weight:700;padding:0 4px;
+    }
+    #factory-reward:focus-visible,#factory-tools:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+    #factory-reward .medal {color:var(--violet);font-size:1.35rem}
+    #factory-reward .xp-rail {flex:1;height:7px;border-radius:8px;background:var(--border);overflow:hidden}
+    #factory-reward .xp-fill {display:block;height:100%;background:linear-gradient(90deg,var(--violet),var(--cyan));width:0}
+    #factory-reward .xp-count {font-variant-numeric:tabular-nums;color:var(--violet)}
+    @media(prefers-reduced-motion:no-preference){
+      #factory-reward .xp-fill {transition:width .4s ease}
+      #factory-reward.win .medal {animation:crest-rise .7s ease-out}
+    }
+    [data-cf-mode="factory"] #auto-audit {gap:4px;padding:10px 12px;margin:8px 0}
+    [data-cf-mode="factory"] #audit-guide:has(#audit-decision[hidden]):has(#audit-steps:is([data-selecting="true"],[data-watching="true"])) {display:none}
+    [data-cf-mode="factory"] #audit-heading {display:flex;align-items:center;gap:8px}
+    [data-cf-mode="factory"] #auto-audit[data-auto="true"] #audit-heading::before {content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+    [data-panel="true"][data-cf-mode="factory"] #appforge-gallery span,
+    [data-panel="true"][data-cf-mode="factory"] #theme-toggle .report-track {display:none}
+    [data-panel="true"][data-cf-mode="factory"] .controls :is(#theme-toggle,#appforge-gallery) {min-width:40px;min-height:44px;justify-content:center;padding-inline:6px}
+    [data-panel="true"][data-cf-mode="factory"] .controls button {padding-inline:7px}
+    [data-cf-mode="factory"] #audit-launch {margin:0}
+    [data-cf-mode="factory"] #audit-options {margin-top:5px}
+    [data-cf-mode="factory"] #foundry-floor[data-empty="true"] .foundry-top {display:none}
+    @media(max-width:700px){
+      [data-cf-mode="factory"] .bar {gap:5px}
+      [data-cf-mode="factory"] .bar .brand {width:100%}
+      [data-cf-mode="factory"] #connection {margin-left:auto;flex-shrink:0}
+      [data-cf-mode="factory"] .controls {gap:5px}
+      [data-cf-mode="factory"] #foundry-floor {padding:6px 10px}
+      [data-cf-mode="factory"] .foundry-metrics {gap:4px;padding:0;margin:0}
+      [data-cf-mode="factory"] #foundry-shields {font-size:.78rem}
+      [data-cf-mode="factory"] #foundry-streak {display:none}
+      [data-cf-mode="factory"] #factory-reward {font-size:.9rem}
+      [data-cf-mode="factory"] #audit-paths {gap:5px}
+      [data-cf-mode="factory"] #audit-paths button {padding-inline:7px}
+    }
   </style>
 </head>
 <body data-unbound>
@@ -1707,6 +1800,7 @@
           <button type="button" data-cf-set-mode="balanced" aria-pressed="false" title="Fit more checks into a compact workspace">Balanced</button>
           <button type="button" data-cf-set-mode="senior" aria-pressed="false" title="Inspect performance, evidence and controls without game effects">Senior</button>
         </div>
+        <button id="factory-tools" type="button" aria-expanded="false" aria-controls="launch-drawer-btn ops-drawer-btn router-drawer-btn">Tools</button>
         <button id="launch-drawer-btn" type="button" aria-expanded="false" aria-controls="launch-drawer" title="Plain-English Launch Check & Starter Smoke Preview (L)">Launch Check</button>
         <button id="ops-drawer-btn" type="button" aria-expanded="false" aria-controls="ops-drawer" title="Ops health, scan cache & Workspace Janitor (J)">Ops &amp; Janitor</button>
         <button id="router-drawer-btn" type="button" aria-expanded="false" aria-controls="router-drawer" title="Smart 7-Brick Diff Router & Sandbox-Verified Fix Proposals (F)">Router &amp; Fixes</button>
@@ -1738,7 +1832,7 @@
     </section>
     <section id="auto-audit" aria-labelledby="audit-heading">
       <div class="audit-head">
-        <h2 id="audit-heading">Auto-audit</h2>
+        <h2 id="audit-heading">Local checks</h2>
         <span id="audit-state" role="status">OFF</span>
       </div>
       <div id="audit-guide">
@@ -1771,8 +1865,9 @@
         <ul id="audit-actions" aria-label="Next actions"></ul>
         <ul id="audit-mutants" aria-label="Surviving mutations"></ul>
       </details>
-      <details id="audit-launch" open>
-        <summary title="Choose a workflow (A)">Choose your workflow</summary>
+      <details id="audit-launch">
+        <summary title="Change settings (A)">Change settings</summary>
+        <label id="audit-setting" hidden><input type="checkbox" id="audit-policy" role="switch"> Check changes automatically</label>
         <div id="audit-paths" role="group" aria-label="Factory workflow">
           <button type="button" data-audit-path="audit" aria-pressed="true">Check my code</button>
           <button type="button" data-audit-path="assembly" aria-pressed="false">Build a feature</button>
@@ -1795,7 +1890,7 @@
     </section>
     <section id="senior-deck" aria-label="Senior Engineer Deck">
       <div class="senior-head">
-        <span class="senior-title">Senior Engineer Deck · <span id="turbo-settings-summary">Comfortable</span></span>
+        <span class="senior-title">Runtime <span id="sr-updated" role="status">Loading</span></span>
         <div class="ops-strip-group">
           <button type="button" id="senior-refresh" class="chip">Refresh telemetry</button>
         </div>
@@ -1807,6 +1902,7 @@
         <div class="senior-stat"><span class="k">Brick Scope</span><span class="v" id="sr-scope">—</span><span class="s" id="sr-scope-sub">7-brick diff router</span></div>
         <div class="senior-stat"><span class="k">Hygiene</span><span class="v" id="sr-janitor">—</span><span class="s" id="sr-janitor-sub">Workspace janitor</span></div>
       </div>
+      <details id="senior-settings"><summary>Display &amp; permissions · <span id="turbo-settings-summary">Comfortable</span></summary>
       <div class="senior-controls-grid">
         <div class="senior-box">
           <div class="senior-box-head"><span>Live display</span><span id="sr-pace-ms">350ms refresh</span></div>
@@ -1835,6 +1931,7 @@
           </div>
         </div>
       </div>
+      </details>
     </section>
 
     <details class="panel-coach" open>
@@ -2094,6 +2191,11 @@
         <button id="replay-flow" type="button" hidden aria-controls="handoff-banner-chain route-map">Replay handoffs</button>
       </div>
       <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Live verification line">
+        <button type="button" id="factory-reward" aria-controls="proof-trail" title="View your verified milestones">
+          <span class="medal" aria-hidden="true">★</span><span class="xp-title">Proof trail</span>
+          <span class="xp-rail" aria-hidden="true"><span class="xp-fill"></span></span>
+          <span class="xp-count">Waiting</span><span aria-hidden="true">→</span>
+        </button>
         <div class="foundry-top">
           <div class="foundry-title-wrap">
             <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
@@ -3022,7 +3124,7 @@
         return "No alerts recorded. Coverage is incomplete. Check the receipt for missing lanes before relying on this run.";
       }
       if (row.assembly) return "Inspect the failed Assembly stage and recheck it in the same mission.";
-      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Retry with --budget 300." : "");
+      if (missingScope(row)) return (row.history_only ? "Earlier result. " : "") + "Original scope unavailable. A new check verifies only its own scope." + (row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && daily?.review?.repair==="staged_latency" ? " The staged scan timed out. Check which step took longest before retrying." : "");
       return row.action === "verify-workers" ? "Check the signed manifest and authorization, then run factory adopt --verify-workers"
         : row.action === "scan" && row.verdict==="INCOMPLETE" ? "Read the missing evidence and worker coverage in the scan output. Repeat the same scan after fixing the gaps."
         : row.action === "check" && row.receipt_sha256 && row.receipt_sha256===daily?.receipt_sha256 && row.verdict===daily.verdict && daily.review?.next_action ? daily.review.next_action
@@ -3702,6 +3804,10 @@
       } else if (meterSource) panelJump(meterSource,"center");
     });
     const trail = document.getElementById("proof-trail");
+    const reward = document.getElementById("factory-reward");
+    reward.onclick = () => document.getElementById("award-check").focus();
+    const toolsToggle = document.getElementById("factory-tools");
+    toolsToggle.onclick = () => toolsToggle.setAttribute("aria-expanded", String(toolsToggle.getAttribute("aria-expanded") !== "true"));
     const objective = document.getElementById("trail-step");
     const guide = document.getElementById("trail-guide");
     let goalCopy, chosen;
@@ -3760,9 +3866,13 @@
       if (level !== lastLevel) {
         xp.textContent = (level*25)+" / 100 XP";
         document.getElementById("rank").textContent = "· "+rank;
+        reward.querySelector(".xp-title").textContent = rank;
+        reward.querySelector(".xp-count").textContent = xp.textContent;
+        reward.querySelector(".xp-fill").style.width = (level*25)+"%";
         trail.querySelectorAll(".trail-track i").forEach((part,i) => part.classList.toggle("won",i<level));
         if (!waiting && lastLevel !== undefined && level > lastLevel && !celebrated.has(level)) {
           flash(trail,"win");
+          flash(reward,"win");
           announce("Proof trail · "+rank+" · "+level*25+" XP");
         }
         celebrated.add(level);
@@ -4914,7 +5024,7 @@
     });
     const auditGuidance = {
       OFF:"Start watching your workspace to receive feedback as you edit.",
-      WATCHING:"Waiting for your next save or staged change.",
+      WATCHING:"Keep coding. Your next change will be checked here.",
       CHECKING:"Checking the current change. Wait for the result.",
       STALE:"Changes have arrived since the last check. Earlier evidence may no longer apply.",
       PASS:"The reported checks passed for this scope.",
@@ -4949,6 +5059,7 @@
       const key=JSON.stringify([steps,active,waiting,m.run_sha256,m.paused_at,known,selected]);
       if(key===journeyKey) return;
       journeyKey=key;
+      auditNode("steps").dataset.selecting=String(step==="Choose");
       auditNode("steps").replaceChildren(...steps.map((label,i)=>{
         const li=document.createElement("li");
         li.textContent=label;
@@ -4983,14 +5094,40 @@
     }
     auditNode("feature").addEventListener("input",()=>paintJourney(latestLive || {}));
     function paintAuditControls(ops, state) {
+      const auto=ops?.resolution_mode==="auto_resolve_safe";
+      const blocked=ops?.circuit_breaker?.open;
+      const on=auto && !ops.paused && !blocked;
+      auditNode("setting").hidden=!ops;
+      auditNode("policy").checked=Boolean(auto && !ops.paused);
+      auditNode("policy").disabled=opsBusy || paused || Boolean(failures) || !ops;
+      const idle=["WATCHING","NO_CHANGES"].includes(state);
+      const simple=on && idle && auditNode("staged").hidden;
+      auditNode("state").hidden=Boolean(ops && auditNode("state").textContent==="OFF");
+      auditNode("steps").dataset.watching=String(idle);
+      document.getElementById("auto-audit").dataset.simple=String(Boolean(simple));
+      document.getElementById("auto-audit").dataset.auto=String(Boolean(on));
+      const headline=blocked ? "Checks need attention" : ops?.paused ? "Checks paused" :
+        on ? "Automatic checks on" : ops ? "Manual checks" : "Local checks";
+      if(auditNode("heading").textContent!==headline) auditNode("heading").textContent=headline;
+      if ((idle || state==="OFF" || !state) && !["INCOMPLETE","WARN","BLOCK","ERROR","STALE"].includes(auditNode("state").textContent)) {
+        const tip=blocked?"Review the last error before resuming.":ops?.paused?"Resume when you’re ready.":
+          on?(ops.factoryd?"Your changes are checked when you save or stage them.":"Each change you stage is checked here."):
+          ops?"Run a check when you’re ready.":"Viewing activity only. Open settings to turn on local checks.";
+        if(auditNode("guidance").textContent!==tip) auditNode("guidance").textContent=tip;
+      }
       const enabled=ops?.factoryd===true;
       auditNode("transport").hidden=!enabled;
       if(!enabled) return;
       const waiting=ops.paused || ops.resolution_mode==="human_approval";
       auditNode("run").disabled=Boolean(ops.paused || state==="CHECKING" || opsBusy);
       auditNode("pause").textContent=waiting ? "Resume auto-audit" : "Pause";
-      auditNode("loop").textContent=waiting ? "Auto checks paused" : "Auto checks on · local only";
+      auditNode("loop").textContent=waiting ? "Auto checks paused" : "Automatic checks on";
     }
+    auditNode("policy").addEventListener("change",event=>{
+      const enabled=event.target.checked;
+      event.target.checked=!enabled;
+      if (latestLive?.ops) postOpsPolicy({resolution_mode:enabled?"auto_resolve_safe":"human_approval",paused:false});
+    });
     auditNode("pause").addEventListener("click",()=>{
       const ops=latestLive?.ops;
       if (!ops?.factoryd) return;
@@ -5006,7 +5143,7 @@
       finally { auditNode("run").disabled=false; }
     });
     function paintSenior(data,ctx=scopeData) {
-      if (!data || document.documentElement.dataset.cfMode!=="senior") return;
+      if (!data || document.documentElement.dataset.cfMode==="factory") return;
       const set=(id,text,tone="")=>{
         const node=pilotNode("senior-"+id);
         if(node.textContent!==text) node.title=node.textContent=text;
@@ -5028,9 +5165,11 @@
       const proof=observed && use.first_proof;
       set("project",data.project || "Workspace");
       set("ref",[ctx?.head?.slice(0,8),ctx?.branch||data.assembly?.feature].filter(Boolean).join(" · ")||"Git unavailable");
-      set("scope",use.scope==="pr"?"PR":use.scope==="staged"?"Staged":use.scope==="save"?"Save only":"Auto-audit");
-      set("verdict",state==="NO_CHANGES"?"No diff":state,bad?"bad":warn?"warn":state==="PASS"?"good":"");
-      set("files",observed?count(use.files):"—");
+      const stagedOnly=state==="OFF" && data.ops && !data.ops.factoryd;
+      const queue=stagedOnly && (data.ops.circuit_breaker?.open?"Stopped":data.ops.paused?"Paused":data.assistant?.state==="CHECKING"?"Checking":data.ops.resolution_mode==="auto_resolve_safe"?"Waiting":"Manual");
+      set("scope",stagedOnly?"Staged":use.scope==="pr"?"PR":use.scope==="staged"?"Staged":use.scope==="save"?"Save only":"Auto-audit");
+      set("verdict",state==="NO_CHANGES"?"No diff":queue||state,bad||queue==="Stopped"?"bad":warn||queue==="Paused"?"warn":state==="PASS"?"good":"");
+      set("files",observed?count(use.files):stagedOnly?count(ctx?.count):"—");
       set("findings",observed?count(use.security_findings):"—",observed&&use.security_findings>0?"warn":"");
       set("proof",proof?proof.replaceAll("_"," "):"—",proof==="HOLLOW"?"bad":proof==="CAUGHT"?"good":"");
       set("time",observed&&Number.isFinite(use.elapsed_ms)?use.elapsed_ms+" ms":"—");
@@ -5038,7 +5177,7 @@
       const [action,label]=paused?["resume","Resume"]:failures?["connect","Reconnect"]:
         bad||warn?(fallback?["check","Review check"]:["audit","Review audit"]):open>0?["issues","Review issues"]:
         data.assembly?.status==="waiting_for_human"?["assembly","Review step"]:fallback?["check","View check"]:
-        ["audit",state==="OFF"?"Start here":"View audit"];
+        ["audit",stagedOnly?"Settings":state==="OFF"?"Start here":"View audit"];
       pilotNode("senior-next").dataset.action=action;
       set("next",label);
     }
@@ -5060,7 +5199,6 @@
       const row=input || {state:"OFF"};
       const key=JSON.stringify(row);
       if (key===lastAuditKey) return;
-      const wasOff=!lastAuditKey || auditNode("state").textContent==="OFF";
       lastAuditKey=key;
       const saveState=auditState(row.state);
       const prior = row.scope==="save" ? row.staged : null;
@@ -5078,6 +5216,7 @@
       const metrics=[auditMetrics(row),row.first_proof ? "First Proof · "+row.first_proof.replaceAll("_"," ").toLowerCase() : ""].filter(Boolean).join(" · ");
       const elapsed=Number.isFinite(row.elapsed_ms) && row.elapsed_ms>=0 ? `${row.elapsed_ms} ms` : "Timing unavailable";
       const receipt=typeof row.receipt_sha256==="string" && /^[a-f0-9]{64}$/.test(row.receipt_sha256) ? row.receipt_sha256 : "Unavailable";
+      auditNode("state").hidden=Boolean(off && latestLive?.ops);
       auditNode("state").textContent=state;
       auditNode("state").dataset.tone=["PASS","WATCHING"].includes(state)?"good":["ERROR","BLOCK"].includes(state)?"bad":["STALE","WARN","INCOMPLETE"].includes(state)?"warn":"neutral";
       auditNode("guidance").textContent=(blocked ? "Staged change still needs attention. " : "")+auditGuidance[state];
@@ -5086,8 +5225,6 @@
       auditNode("metrics").hidden=off || !metrics;
       auditNode("metrics").textContent=metrics;
       auditNode("details").hidden=off;
-      if (off && !wasOff) auditNode("launch").open=true;
-      else if (!off && wasOff) auditNode("launch").open=false;
       auditNode("facts").textContent=elapsed+(row.reused_scan===true ? " · Reused scan" : row.reused_scan===false ? " · Fresh scan" : "");
       auditNode("receipt").textContent="Receipt SHA-256 · "+receipt;
       const staged=row.scope==="save" && row.staged;
@@ -5127,7 +5264,7 @@
         check.dataset.audit = auditKey;
         const emptyStage = daily.verdict === "NO_CHANGES";
         const next = emptyStage ? "Stage a change to check it. No proof was recorded." : daily.verdict === "BLOCK" ? "Fix the blocked checks and retry."
-          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Retry the same check with --budget 300." : "Recheck after changes.";
+          : daily.verdict === "WARN" ? "Review warnings in the terminal." : daily.review?.repair==="staged_latency" ? "Scan timed out. Check the slowest step, then retry with the same coverage settings." : "Recheck after changes.";
         check.dataset.verdict=daily.verdict;
         const status={PASS:"Passed",WARN:"Warning",BLOCK:"Blocked",INCOMPLETE:"Incomplete",NO_CHANGES:"No staged changes"};
         document.getElementById("check-title").textContent="Last check · "+(status[daily.verdict] || daily.verdict);
@@ -5305,6 +5442,7 @@
         pace:work.length>1?"turbo":"normal",station,sealed:String(!!sealed)});
       const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
         busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+      floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
@@ -5366,7 +5504,7 @@
       const hint = !ops ? "Read-only. In a trusted project, run factory-live --assist to enable Manual and Auto."
         : ops.circuit_breaker?.open ? "Automatic checks stopped after repeated failures. Fix the cause, then reset."
         : ops.paused ? "Paused. Resume to prepare new changes. A check already running can finish."
-        : ops.resolution_mode!=="auto_resolve_safe" ? "Manual waits for your click. Choose Auto to allow offline checks for this session. No edits or uploads."
+        : ops.resolution_mode!=="auto_resolve_safe" ? "Manual waits for you. Auto checks local changes without editing or uploading files."
         : ops.preflight==="UNAVAILABLE" ? "Preparation failed. Check the Git index, then recheck manually."
         : "Auto checks each prepared staged change once. Pause anytime. Edits and releases still need approval.";
       if(explain.textContent!==hint) explain.textContent=hint;
@@ -5448,7 +5586,11 @@
         announce("Could not update ops policy. Ensure assisted mode is active.");
       } finally {
         opsBusy = false;
-        if (latestLive) paintOps(latestLive);
+        if (latestLive) {
+          paintOps(latestLive);
+          paintAuditControls(latestLive.ops, latestLive.auto_audit?.state);
+          paintWorkflowAction();
+        }
       }
     }
     opsModeHuman.addEventListener("click", () => postOpsPolicy({resolution_mode: "human_approval"}));
@@ -6233,8 +6375,16 @@
       }
     }, 8000);
     setInterval(() => {
-      if (paused || document.hidden) fetch("/api/live/health", {signal: pollSignal()}).catch(() => {});
+      checkViewerBuild();
     }, 60000);
+    async function checkViewerBuild() {
+      if (!viewerBinding) return;
+      try {
+        const response=await fetch("/api/live/health",{cache:"no-store",signal:pollSignal(),redirect:"error"});
+        if (response.status===409 && (await response.json()).code==="VIEWER_OUTDATED") location.reload();
+      } catch { /* The live connection handles transport errors. */ }
+    }
+    window.addEventListener("pageshow",event=>{ if(event.persisted) checkViewerBuild(); });
     document.addEventListener("visibilitychange", () => {
       agentFrameAt=null;
       paintAgent();
@@ -6281,9 +6431,21 @@
       const paceMsEl = document.getElementById("sr-pace-ms");
       const PACE_MS = { calm: 2500, balanced: 900, turbo: 350 };
       let healthPending = false;
+      const lineHome = floor.nextElementSibling;
+      const auditPanel = document.getElementById("auto-audit");
       let lastLayout;
       const applySettings = () => {
         rootEl.dataset.cfMode = state.mode;
+        if (state.mode !== lastLayout) {
+          const factory = state.mode === "factory";
+          auditNode("launch").open=false;
+          auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";
+          (factory ? auditPanel : lineHome).before(floor);
+          const status = document.getElementById("connection");
+          document.querySelector(".bar .brand").append(status);
+          toolsToggle.setAttribute("aria-expanded", "false");
+          if (factory && rootEl.dataset.view==="guided") auditNode("options").open=false;
+        }
         paintSenior(latestLive);
         rootEl.dataset.cfPace = state.pace;
         rootEl.dataset.cfComfort = state.comfort;
@@ -6315,6 +6477,8 @@
       async function refreshSeniorTelemetry() {
         if (healthPending || document.hidden || paused) return;
         healthPending = true;
+        const updated=pilotNode("sr-updated");
+        updated.textContent="Updating…";
         seniorRefresh.disabled = true;
         const read = async (resource) => {
           const response = await fetch("/api/live/" + resource, {
@@ -6326,6 +6490,9 @@
         const [health, route] = await Promise.allSettled([read("ops-health"), read("brick-router")]);
         healthPending = false;
         seniorRefresh.disabled = false;
+        const loaded=[health,route].filter(r=>r.status==="fulfilled").length;
+        const at=new Date().toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit",second:"2-digit"});
+        updated.textContent=loaded===2?"· "+at:loaded?"Partial · "+at:"Unavailable";
         const ops = health.value;
         const c = ops?.scan_cache;
         const leases = ops?.agent_leases;

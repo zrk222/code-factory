@@ -38,6 +38,7 @@ from .contract import (
     forge_stage_skippable as forge_stage_skippable,
 )
 from .contract import rollup_receipts as rollup_receipts
+from .contract import manual_gate_phase, verify_manual_gate
 from .protocol import (
     ASSEMBLY_STAGES as ASSEMBLY_STAGES,
     ASSEMBLY_STAGE_KEYS as ASSEMBLY_STAGE_KEYS,
@@ -811,7 +812,7 @@ def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
             if _current_spec_gate(root, feature):
                 return False
             reason = "SpecLine gate is missing or stale for this draft"
-            command = f"specline gate spec {feature} --root ."
+            command = f"specline gate spec {feature} --approver <reviewer> --root ."
             stage = "gate-spec"
     except (OSError, ValueError):
         pass
@@ -829,21 +830,8 @@ def _forge_spec_block(root: Path, feature: str, report: dict) -> bool:
 
 
 def _current_spec_gate(root: Path, feature: str) -> bool:
-    """Use the native gate check with bounded regular inputs."""
-    try:
-        from specline.gates import spec_gate_current
-
-        for relative in (f"specs/{feature}.md", "context/PROGRESS.md"):
-            path = root / relative
-            if (
-                path.resolve(strict=True) != path
-                or not path.is_file()
-                or path.stat().st_size > MAX_RECEIPT_BYTES
-            ):
-                return False
-        return spec_gate_current(root, feature)
-    except (ImportError, OSError, ValueError):
-        return False
+    """Require independent, current spec approval even for a custom Forge chain."""
+    return verify_manual_gate(root, feature, "spec") is not None
 
 
 def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
@@ -1019,6 +1007,19 @@ def _assembly_stage_failure(
     )
     activity.stage_finished(stage.module, stage.name, "failed")
     report["halted_at"] = stage.stage_id
+
+
+def _manual_gate_pause(root, feature, stage, report, activity):
+    phase = manual_gate_phase(stage.module, stage.args)
+    if phase is None or verify_manual_gate(root, feature, phase) is not None:
+        return False
+    report["paused_at"] = f"{phase}_approval"
+    report["next_command"] = (
+        f"Review current {phase} inputs and sign off using specline gate {phase} {feature} "
+        "--approver <reviewer> --root ."
+    )
+    activity.stage_finished(stage.module, stage.name, "skipped")
+    return True
 
 
 def _assembly_scope_blocked(
@@ -1827,13 +1828,25 @@ def _record_stage_evidence(
     root, feature, stage, receipt, result, report, meterlog, run_id, wall_ms
 ):
     """Bind the same CLI evidence to the stage receipt and its separate usage observation."""
-    ok, action_result = _cli_action_result(result)
-    out = result.get("output", "") if isinstance(result, dict) else ""
-    if not isinstance(out, str):
+    if manual_gate_phase(stage.module, stage.args) is not None:
+        evidence = result.get("approval_verification")
+        ok = evidence is not None
+        action_result = {
+            "state": "COMPLETED" if ok else "INCOMPLETE",
+            "execution_kind": "read_only_approval_verification",
+            "command_dispatched": False,
+            "reason": None if ok else "Current approval unavailable",
+        }
+        stage_evidence = {"approval_verification": evidence} if ok else {}
         out = ""
-    ok, stage_evidence = _native_stage_evidence(
-        root, feature, stage, receipt, result, ok, action_result, report, out
-    )
+    else:
+        ok, action_result = _cli_action_result(result)
+        out = result.get("output", "") if isinstance(result, dict) else ""
+        if not isinstance(out, str):
+            out = ""
+        ok, stage_evidence = _native_stage_evidence(
+            root, feature, stage, receipt, result, ok, action_result, report, out
+        )
     ok = _verify_stage_source_binding(root, receipt, out, action_result, ok=ok)
     receipt.ok = ok
     attribution_block, reported_meter, ship_result = _stage_output_evidence(
@@ -1926,9 +1939,15 @@ def _execute_assembly_stage(
     activity.stage_started(stage.module, stage.name)
     with stopwatch() as sw:
         try:
-            result = run_cli_detailed(
-                stage.cli, stage.args, root, heartbeat=activity.heartbeat
-            )
+            phase = manual_gate_phase(stage.module, stage.args)
+            if phase is not None:
+                result = {
+                    "approval_verification": verify_manual_gate(root, feature, phase)
+                }
+            else:
+                result = run_cli_detailed(
+                    stage.cli, stage.args, root, heartbeat=activity.heartbeat
+                )
         except Exception as exc:
             result = {
                 "ok": False,
@@ -2025,6 +2044,17 @@ def _hsf_compile_matches(root, receipt, output):
         return False
 
 
+def _intake_halts(root, feature, dry_run, stage, report, release_binding, activity):
+    if (
+        not dry_run
+        and stage.module == "prestige"
+        and _assembly_prestige_intake_blocked(root, feature, report, release_binding)
+    ):
+        activity.stage_finished("prestige", "intake", "failed")
+        return True
+    return False
+
+
 def _assembly_stage_halts(
     root: Path,
     feature: str,
@@ -2042,12 +2072,7 @@ def _assembly_stage_halts(
     availability = _assembly_availability_action(root, feature, stage, report, activity)
     if availability is not None:
         return availability == "halt"
-    if (
-        not dry_run
-        and stage.module == "prestige"
-        and _assembly_prestige_intake_blocked(root, feature, report, release_binding)
-    ):
-        activity.stage_finished("prestige", "intake", "failed")
+    if _intake_halts(root, feature, dry_run, stage, report, release_binding, activity):
         return True
     if _assembly_forge_satisfied(root, feature, dry_run, stage, report, activity):
         return False
@@ -2067,10 +2092,12 @@ def _assembly_stage_halts(
     if dry_run:
         _assembly_dry_run(stage, report, activity)
         return False
-    return _assembly_ship_policy_blocked(
-        root, feature, stage, report, activity
-    ) or not _execute_assembly_stage(
-        root, feature, stage, meterlog, run_id, release_binding, report, activity
+    return (
+        _manual_gate_pause(root, feature, stage, report, activity)
+        or _assembly_ship_policy_blocked(root, feature, stage, report, activity)
+        or not _execute_assembly_stage(
+            root, feature, stage, meterlog, run_id, release_binding, report, activity
+        )
     )
 
 
@@ -2163,6 +2190,47 @@ def _assembly_preflight_halts(
     )
 
 
+def _run_stages(
+    root,
+    feature,
+    stages,
+    installed,
+    dry_run,
+    release_binding,
+    meterlog,
+    run_id,
+    report,
+    activity,
+):
+    """Revalidate approvals on resume before allowing dependent work."""
+    completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
+    for stage in stages:
+        if stage.stage_id in completed:
+            if _manual_gate_pause(root, feature, stage, report, activity):
+                break
+            continue
+        if (
+            not dry_run
+            and stage.module == "forgeline"
+            and _generation_blocked(
+                root, feature, stage, installed, report, release_binding
+            )
+        ):
+            break
+        if _assembly_stage_halts(
+            root,
+            feature,
+            dry_run,
+            stage,
+            release_binding,
+            meterlog,
+            run_id,
+            report,
+            activity,
+        ):
+            break
+
+
 def _run_assembly_pipeline(
     root: Path,
     feature: str,
@@ -2220,30 +2288,18 @@ def _run_assembly_pipeline(
     ):
         persist()
         return report
-    completed = set((report.get("resumed_sequence") or {}).get("completed", ()))
-    for stage in stages:
-        if stage.stage_id in completed:
-            continue
-        if (
-            not dry_run
-            and stage.module == "forgeline"
-            and _generation_blocked(
-                root, feature, stage, installed, report, release_binding
-            )
-        ):
-            break
-        if _assembly_stage_halts(
-            root,
-            feature,
-            dry_run,
-            stage,
-            release_binding,
-            meterlog,
-            run_id,
-            report,
-            activity,
-        ):
-            break
+    _run_stages(
+        root,
+        feature,
+        stages,
+        installed,
+        dry_run,
+        release_binding,
+        meterlog,
+        run_id,
+        report,
+        activity,
+    )
     report["rollup"] = rollup_attributions(report["stages"])
     _finish_activity(report, activity)
     persist()

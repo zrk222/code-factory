@@ -908,3 +908,76 @@ def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
         if path.startswith(prefix) and path.endswith(suffix):
             return stages
     return _UNKNOWN_CHANGE_STAGES
+
+
+AUTOMATION_PRINCIPAL = "factoryline:automation"
+
+
+def manual_gate_phase(module: str, args: list[str]) -> str | None:
+    """SpecLine's gate command is a signoff, never an automated check."""
+    return (
+        args[1]
+        if module == "specline" and len(args) > 1 and args[0] == "gate"
+        else None
+    )
+
+
+def _spec_signer(text, feature, spec_hash, fields):
+    pattern = re.compile(
+        rf"^- \[.*?\] GATE spec {re.escape(feature)} approver=(.+?) strict=True sha={spec_hash[:16]}$"
+    )
+    for line in reversed(text.splitlines()):
+        if match := pattern.fullmatch(line):
+            fields["approval_record_sha256"] = hashlib.sha256(line.encode()).hexdigest()
+            return match[1]
+    return None
+
+
+def verify_manual_gate(root: Path, feature: str, phase: str) -> dict | None:
+    """Read existing native approval evidence without reissuing the signoff."""
+
+    def bounded(path):
+        path, _ = _assembly_source_path(root, path)
+        if path.stat().st_size > MAX_RECEIPT_BYTES:
+            raise ValueError("approval input exceeds bounds")
+        return path
+
+    if phase not in ("spec", "plan"):
+        return None
+    try:
+        from specline.gates import require_plan_approval, receipt_path
+        from specline.paths import read_text
+
+        spec = bounded(f"specs/{feature}.md")
+        spec_hash = hashlib.sha256(spec.read_bytes()).hexdigest()
+        fields = {"spec_sha256": spec_hash}
+        if phase == "spec":
+            progress = bounded("context/PROGRESS.md")
+            signer = _spec_signer(read_text(progress), feature, spec_hash, fields)
+        else:
+            bounded(f"plans/{feature}.md")
+            bounded(receipt_path(root, feature))
+            approval = require_plan_approval(root, feature)
+            if (
+                approval.get("strict") is not True
+                or approval.get("spec_sha256") != spec_hash
+            ):
+                return None
+            signer = approval.get("approver")
+            fields.update(
+                plan_sha256=approval["plan_sha256"], approval_seal=approval["seal"]
+            )
+        if (
+            not isinstance(signer, str)
+            or not signer.strip()
+            or signer.strip().casefold() == AUTOMATION_PRINCIPAL
+        ):
+            return None
+        return {
+            **fields,
+            "verification_principal": AUTOMATION_PRINCIPAL,
+            "historical_approver": signer,
+            "current_approver": None,
+        }
+    except (OSError, ValueError, KeyError, TypeError, ImportError, SystemExit):
+        return None
