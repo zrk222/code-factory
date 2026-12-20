@@ -35,9 +35,15 @@ MCP_STREAMABLE_HTTP_VERSION = "2026-07-28"
 MCP_STATUS_SCHEMA = "factory.mcp.status.v1"
 MCP_SERVER_NAME = "code-factory"
 _SERVER_INSTRUCTIONS = (
-    "Code Factory returns read-only local evidence. It does not run code, approve, "
-    "publish, deploy, sign, message, or grant credentials. Start with "
-    "factory.next_action for the one next step, then factory.status."
+    "Code Factory returns read-only local evidence about this workspace. It does "
+    "not run code, approve, publish, deploy, sign, message, or grant credentials. "
+    "Search for its tools when you need to: pick the one next step "
+    "(factory.next_action); see what a change touches (factory.graph_impact, "
+    "factory.developer_memory); check a claim before calling work done "
+    "(verify_claim); read proof, release or audit state (factory.status, "
+    "factory.release_readiness, factory.deep_audit_status, factory.verify_receipt); "
+    "or find one audit rule (factory.search_audit_rules, which is shorter than "
+    "reading factory.audit_taxonomy)."
 )
 _AUTHORITY = {
     "execution": False,

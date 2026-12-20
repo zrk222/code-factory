@@ -4,6 +4,7 @@ from factoryline import __version__
 from io import StringIO
 import hashlib
 import json
+import re
 from pathlib import Path
 from factoryline.graph_ops import graph_ops_impact, graph_ops_snapshot
 from factoryline.langgraph_assurance import LangGraphTransitionRecorder
@@ -301,7 +302,12 @@ def test_mcp_protocol_parity_is_read_only(tmp_path: Path, monkeypatch):
             "instructions": mcp._SERVER_INSTRUCTIONS,
         },
     }
-    assert "factory.next_action" in mcp._SERVER_INSTRUCTIONS
+    # Claude Code loads only tool names and these instructions at session start.
+    named = set(
+        re.findall(r"\b(?:factory\.[a-z_]+|verify_claim)\b", mcp._SERVER_INSTRUCTIONS)
+    )
+    assert "factory.next_action" in named and len(mcp._SERVER_INSTRUCTIONS) < 4096
+    assert named <= {tool["name"] for tool in _tool_definitions()}
 
     inventory = dispatch({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, tmp_path)
     assert inventory["result"]["marker"] == "FACTORY_MCP_TOOL_INVENTORY"
