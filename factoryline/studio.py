@@ -10,6 +10,7 @@ import secrets
 import socket
 import threading
 import webbrowser
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -3521,6 +3522,25 @@ def _appforge_gallery_html(token: str) -> str:
 _MEDIA_ID = re.compile(r"[A-Za-z0-9._-]{1,120}")
 
 
+@lru_cache(maxsize=1)
+def _disk_viewer_digest(stamps):
+    """Rehash only when the installed files change."""
+    return live._viewer_bundle.__wrapped__()[0]
+
+
+def _viewer_outdated() -> bool:
+    """Reject a pinned server after a package update, including an in-place reinstall."""
+    try:
+        pinned = live.viewer_fingerprint()
+        files = (Path(live.__file__).parent / name for name in live._VIEWER_INPUTS)
+        stamps = tuple(
+            (p, s.st_mtime_ns, s.st_size, s.st_ino) for p in files if (s := p.stat())
+        )
+        return _disk_viewer_digest(stamps) != pinned
+    except (OSError, ValueError):
+        return True
+
+
 def _activity_html(token: str, binding: str = "") -> str:
     return viewer_template("studio_live.html", token).replace(
         "__LIVE_BINDING__", binding
@@ -3679,6 +3699,18 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         self.wfile.write(body)
 
     def _serve_live_get(self) -> bool:
+        route = self.path.partition("?")[0]
+        if route in ("/", "/activity", "/api/live/health") and _viewer_outdated():
+            message = (
+                "This viewer is out of date. Reopen Code Factory from your project."
+            )
+            if route == "/api/live/health":
+                self._error(409, "VIEWER_OUTDATED", message)
+            else:
+                self._serve_html(
+                    lambda _: "<title>Code Factory updated</title><p>" + message
+                )
+            return True
         if self.path in ("/api/live/health", "/api/live/pulse"):
             fn = activity_identity if self.path.endswith("health") else live_pulse
             data = fn(self.studio_root)
@@ -3817,6 +3849,17 @@ class _AssistedActivityHandler(_ActivityHandler):
         self._json(202 if accepted else 409, {"accepted": accepted})
 
 
+class _LiveServer(ThreadingHTTPServer):
+    """One process owns a Live port, including on Windows."""
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def serve_activity(
     root: Path, directory: Path, port: int, *, background: bool, assistant=None
 ) -> None:
@@ -3833,7 +3876,7 @@ def serve_activity(
             "assistant": assistant,
         },
     )
-    with ThreadingHTTPServer((LOOPBACK_HOST, port), handler) as server:
+    with _LiveServer((LOOPBACK_HOST, port), handler) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()
@@ -3842,8 +3885,13 @@ def serve_activity(
             if background:
                 publish_viewer(directory, server.server_port)
                 server.timeout = 1
+                verify_after = monotonic() + 10
                 while monotonic() - server.last_view < 600:
                     server.handle_request()
+                    if monotonic() >= verify_after:
+                        if _viewer_outdated():
+                            break
+                        verify_after = monotonic() + 10
             else:
                 server.serve_forever()
         except KeyboardInterrupt:

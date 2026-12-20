@@ -1,6 +1,6 @@
 # Start here
 
-Checking an edit takes one command. Choose Assembly to build from a brief. Use Guided for the next step or Pro to inspect evidence and timings.
+Check an edit with one command. To build from a brief, choose Assembly. In Live, choose Guided for one next step or Professional to inspect evidence and timings.
 
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
 
@@ -197,8 +197,11 @@ the available original and retry receipt hashes. The SHA-256 covers the
 UTF-8 bytes of `JSON.stringify(facts)`. It checks integrity only. Neither
 command arguments nor terminal output are included.
 
-Start `factory live --assist` from a trusted checkout to enable **Recheck
-staged files** for a matching staged failure. The button requests a fresh
+In a trusted checkout, `factory live --assist` automatically checks staged changes offline.
+`factoryd --panel` also watches saves. Under **Change settings**, switch off
+**Check changes automatically** for manual checks. The workspace remembers
+that choice and pauses across restarts. For a matching staged failure, use
+**Recheck staged files**. The button requests a fresh
 check of the current index. Other commands must be rerun in the terminal.
 The card celebrates when the last visible issue has a matching successful
 retry. Lost connections and stale activity earn no credit.
