@@ -100,7 +100,7 @@ spec_markdown: |
   tests/fixtures/runtime_six_lane_worker.py, substitutes approved state-machine
   and schema adapters, binds owner/consumer payload and SQLite schema digests,
   and selects python_tracemalloc with local performance thresholds. Strict intake
-  comes from test_intake_admission._intake, scoped to those two source files with
+  comes from test_adoption_guide._intake, scoped to those two source files with
   local_only effects. The signed policy is serial, non_mutating and resource_safe;
   declaration includes twelve exact target/known-bad argv entries, profile
   factory.runtime-audit.v1 and runtime-only family applicability. Local HTTP,
