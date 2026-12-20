@@ -7983,3 +7983,47 @@ def test_native_usage_refreshes_next_second_without_recounting_cache(
         assert savings.native_usage(tmp_path, app) is None
     finally:
         savings._native_snapshot.cache_clear()
+
+
+def test_first_proof_filters_noise_without_renumbering(tmp_path):
+    from factoryline.e2e_proof import _first_proof_function, first_proof_apply_site
+
+    source = """def check(x):
+    logger.debug("value", x < 1)
+    logging.info(x < 2)
+    if typing.TYPE_CHECKING:
+        return x < 3
+    else:
+        if x < 4:
+            return False
+    label = f"{x < 5}"
+    text = "{}".format(x < 6)
+    description = "%s" % (x < 7)
+    if x < 8:  # factory: ignore-mutant
+        return True
+    if x == "# factory: ignore-mutant":
+        return logger.info(x < 9)
+    return x < 10  # factory: ignore-mutant extra
+"""
+    module = tmp_path / "subject.py"
+    module.write_text(source)
+    func, sites = _first_proof_function(module, "check", {})
+    comparisons = [site for site in sites if site["kind"] == 0]
+    assert [site["line"] for site in comparisons] == [7, 14, 15, 16]
+    assert first_proof_apply_site(source, func, comparisons[0])[:2] == (
+        "x < 4",
+        "x >= 4",
+    )
+    assert [site["line"] for site in sites if site["kind"] == 2] == [8, 13, 15, 16]
+
+
+def test_first_proof_ignored_only_has_no_candidate(tmp_path):
+    from factoryline.e2e_proof import _first_proof_function
+
+    module = tmp_path / "subject.py"
+    module.write_text("""def check(x):
+    if TYPE_CHECKING:
+        return x > 0
+    return x > 1  # factory: ignore-mutant
+""")
+    assert _first_proof_function(module, "check", {}) is None

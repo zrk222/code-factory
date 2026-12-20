@@ -1006,8 +1006,24 @@ def _finish_result(
     }
 
 
+_WORKER_RSS_LIMIT = 300 * 1024 * 1024
 _STAGED_WORKER_SCRIPT = (
     "import argparse,contextlib,io,json,sys\n"
+    """
+def peak_bytes():
+    try:
+        if sys.platform == "win32":
+            import ctypes as c
+            counters = (c.c_uint32 * 20)()
+            if c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1), c.byref(counters), c.sizeof(counters)):
+                return c.c_size_t.from_buffer(counters, 8).value
+        else:
+            import resource
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    except (ImportError, OSError, AttributeError):
+        pass
+    return None
+"""
     # A stale timestamp-based .pyc can survive a same-size source replacement.
     # A file can never contain a bytecode cache directory.
     "sys.dont_write_bytecode=True;sys.pycache_prefix=sys.executable\n"
@@ -1026,7 +1042,7 @@ _STAGED_WORKER_SCRIPT = (
     "  rc=int(exc.code) if isinstance(exc.code,int) else 1\n"
     " except Exception as exc:\n"
     "  rc=1;err.write(f'{type(exc).__name__}: {exc}\\n')\n"
-    " real_out.write(json.dumps({'exit_code':rc,'stdout':out.getvalue(),'stderr':err.getvalue()})+'\\n')\n"
+    " real_out.write(json.dumps({'exit_code':rc,'stdout':out.getvalue(),'stderr':err.getvalue(),'peak':peak_bytes()})+'\\n')\n"
     " real_out.flush()\n"
 )
 
@@ -1221,6 +1237,19 @@ class _StagedScanWorker:
             raise ValueError("Staged worker cleanup unconfirmed.")
         return self._start_locked(package, key)
 
+    def _result_locked(self, reply):
+        if not isinstance(reply, dict):
+            if not self._kill_locked():
+                return _worker_result("Staged worker cleanup unconfirmed.", False)
+            return None
+        peak = reply.get("peak")
+        if not (type(peak) is int and 0 < peak <= _WORKER_RSS_LIMIT):
+            if not self._kill_locked():
+                return _worker_result(
+                    "Staged worker cleanup unconfirmed.", False, reply
+                )
+        return _worker_result("", True, {"exit_code": 1, **reply})
+
     def run_staged(
         self, root: Path, package: Path, deadline: float
     ) -> dict[str, Any] | None:
@@ -1246,10 +1275,7 @@ class _StagedScanWorker:
                 )
             except ValueError:
                 reply = None
-            if not isinstance(reply, dict):
-                self._kill_locked()
-                return None
-            return _worker_result("", True, {"exit_code": 1, **reply})
+            return self._result_locked(reply)
         finally:
             self._lock.release()
 

@@ -15,6 +15,8 @@ from .prd_grill import ProductMissionError
 
 import ast
 import copy
+import io
+import tokenize
 from base64 import b64decode
 import json
 import os
@@ -1961,13 +1963,69 @@ def _first_proof_site_kind(node: Any, flips: dict[type, type]) -> int | None:
     return None
 
 
-def first_proof_mutation_sites(func: Any) -> list[dict[str, Any]]:
+def _ignored_mutant_lines(source):
+    marker = "# factory: ignore-mutant"
+    if marker not in source:
+        return set()
+    return {
+        token.start[0]
+        for token in tokenize.generate_tokens(io.StringIO(source).readline)
+        if token.type == tokenize.COMMENT and token.string.rstrip() == marker
+    }
+
+
+def _proof_noise(node):
+    """Only discard the non-runtime branch, never its runtime sibling."""
+    match node:
+        case ast.If(
+            test=ast.Name(id="TYPE_CHECKING")
+            | ast.Attribute(value=ast.Name(id="typing"), attr="TYPE_CHECKING")
+        ):
+            return node.body
+        case ast.Expr(value=ast.Call(func=ast.Attribute(value=receiver, attr=method))):
+            if method in {
+                "debug",
+                "info",
+                "warning",
+                "warn",
+                "error",
+                "exception",
+                "critical",
+                "log",
+            } and ast.unparse(receiver) in {
+                "logging",
+                "logger",
+                "log",
+                "LOGGER",
+                "LOG",
+                "self.logger",
+                "self.log",
+            }:
+                return [node]
+        case ast.JoinedStr():
+            return [node]
+        case ast.Call(
+            func=ast.Attribute(value=ast.Constant(value=str()), attr="format")
+        ):
+            return [node]
+        case ast.BinOp(left=ast.Constant(value=str()), op=ast.Mod()):
+            return [node]
+    return []
+
+
+def first_proof_mutation_sites(func: Any, source: str = "") -> list[dict[str, Any]]:
     """Mutable sites in one function: walk index, kind and absolute line number."""
     flips = _first_proof_flip_ops()
+    ignored = _ignored_mutant_lines(source)
+    excluded = set()
     sites = []
     for index, node in enumerate(ast.walk(func)):
+        if node in excluded:
+            continue
+        for subtree in _proof_noise(node):
+            excluded.update(ast.walk(subtree))
         kind = _first_proof_site_kind(node, flips)
-        if kind is not None:
+        if kind is not None and node.lineno not in ignored:
             sites.append({"index": index, "kind": kind, "line": node.lineno})
     sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
     return sites[:FIRST_PROOF_MAX_SITES]
@@ -2031,7 +2089,7 @@ def _first_proof_function(
     span = (func.end_lineno or func.lineno) - func.lineno
     if span > FIRST_PROOF_MAX_FUNCTION_LINES:
         return None
-    sites = first_proof_mutation_sites(func)
+    sites = first_proof_mutation_sites(func, parsed[0])
     return (func, sites) if sites else None
 
 

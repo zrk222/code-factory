@@ -1890,7 +1890,10 @@ def _audit_panel(watcher, options):
                 0,
                 background=False,
                 assistant=assistant,
+                finished=work.done,
             )
+            if work.done():
+                return work.result()
         finally:
             watcher.stop.set()
         work.result()
@@ -1915,15 +1918,10 @@ def _factoryd_session(root, options):
             ) as request,
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
+            assisted = options.panel and not (options.assemble or options.trust_tests)
+            policy = _local_check_policy if assisted else None
             watcher = AutoAudit(
-                root,
-                directory,
-                request,
-                pool,
-                options.assemble,
-                policy=_local_check_policy
-                if options.panel and not (options.assemble or options.trust_tests)
-                else None,
+                root, directory, request, pool, options.assemble, policy=policy
             )
             try:
                 if options.panel:

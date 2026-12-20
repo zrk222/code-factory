@@ -3734,3 +3734,23 @@ def test_cached_which_reflects_path_changes(tmp_path, monkeypatch, change):
             # A write in the same clock tick leaves the directory time unchanged.
             os.utime(first, ns=(before.st_atime_ns, before.st_mtime_ns))
         assert protocol.cached_which(name) == str(earlier)
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_staged_worker_recycles_after_reply(tmp_path, monkeypatch, confirmed):
+    import time
+    from factoryline import assembly_process as ap
+
+    package, _ = _stub_scanner_package(tmp_path, "first")
+    worker = ap._StagedScanWorker()
+    monkeypatch.setattr(ap, "_WORKER_RSS_LIMIT", 1)
+    stop = ap._stop
+    monkeypatch.setattr(ap, "_stop", lambda proc, unit: stop(proc, unit) and confirmed)
+    try:
+        result = worker.run_staged(tmp_path, package, time.monotonic() + 30)
+        assert worker._proc is None
+        assert result["stdout"].strip() == "first"
+        assert result["cleanup_confirmed"] is confirmed
+        assert bool(result["reason"]) is not confirmed
+    finally:
+        worker.close()

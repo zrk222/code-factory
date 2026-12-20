@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -3793,9 +3794,26 @@ class AutoAudit:
         self.root, self.directory, self.request = root, directory, request
         self.pool, self.feature = pool, feature
         self.job = self.staged = self.stamp = None
+        self.assembly = None
         self.current = {"state": "WATCHING"}
         self.last_update = 0
         self.git = _audit_git_paths(root)
+        self._touch()
+
+    def _touch(self):
+        self.last_activity = time.monotonic()
+
+    def _idle(self):
+        with self.control:
+            if (
+                self.busy
+                or self.queued
+                or self.job
+                or time.monotonic() - self.last_activity < 900
+            ):
+                return False
+            self.stop.set()
+            return True
 
     def ops_status(self):
         """Expose only the local controls available in this monitoring session."""
@@ -3828,6 +3846,9 @@ class AutoAudit:
         """Pause or resume the local watcher without granting new execution rights."""
         self._validate_policy(resolution_mode, paused, reset_breaker)
         with self.control:
+            if self.stop.is_set():
+                raise ValueError("Audit session ended")
+            self._touch()
             mode = resolution_mode or (
                 "human_approval" if self.manual else "auto_resolve_safe"
             )
@@ -3842,12 +3863,14 @@ class AutoAudit:
     def recheck(self):
         """Queue one staged check and coalesce duplicate requests."""
         with self.control:
-            if self.paused or self.queued or self.busy:
+            if self.stop.is_set() or self.paused or self.queued or self.busy:
                 return False
             self.queued = True
             return True
 
     def _admit(self, names):
+        if names:
+            self._touch()
         with self.control:
             if self.paused or (self.manual and not self.queued):
                 return not names and self.stamp == _audit_revision(*self.git)
@@ -3880,6 +3903,7 @@ class AutoAudit:
         while not wait([task], timeout=4).done:
             self.publish()
         report = task.result()
+        self._touch()
         if report.get("snapshot_changed") or self.stamp != _audit_revision(*self.git):
             self.current = {"scope": "staged", "state": "STALE"}
             self.stamp = None
@@ -3900,11 +3924,12 @@ class AutoAudit:
             state = "BLOCKED"
         if not self.staged or self.staged.get("receipt_sha256") != self.job_receipt:
             state = "BLOCKED"
-        self.current["assembly"] = state
+        self.assembly = self.current["assembly"] = state
         if self.staged:
             self.staged["assembly"] = state
         self.job = None
         self.feature = None
+        self._touch()
         self.publish()
 
     def tick(self, names, *, once=False):
@@ -3919,10 +3944,22 @@ class AutoAudit:
             self.publish()
         if names:
             self.current = _save_feedback(self.root, names, self.saves)
+            self._touch()
             self.publish()
         if self.job and (once or self.job.done()):
             self._finish()
         if time.monotonic() - self.last_update >= 5:
+            self.publish()
+
+    def _process_event(self, names):
+        try:
+            if not self._admit(names) and self.current["state"] != "STALE":
+                self.current = {"state": "STALE"}
+                self.publish()
+            if self.job and self.job.done():
+                self._finish()
+        except (ValueError, OSError, RuntimeError, TimeoutError):
+            self.current = {"state": "ERROR"}
             self.publish()
 
     def run(self, once):
@@ -3933,11 +3970,9 @@ class AutoAudit:
         for names in _audit_events(self.root):
             if self.stop.is_set():
                 break
-            try:
-                if not self._admit(names) and self.current["state"] != "STALE":
-                    self.current = {"state": "STALE"}
-                    self.publish()
-            except (ValueError, OSError, RuntimeError, TimeoutError):
-                self.current = {"state": "ERROR"}
-                self.publish()
+            self._process_event(names)
+            if self._idle():
+                break
+        if self.assembly:
+            self.current["assembly"] = self.assembly
         return self.current
