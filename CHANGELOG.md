@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a one-time US$29 Launch Readiness Report for existing scan summaries. The direct Code Factory checkout includes seven days of retrieval and full refunds on request. The signed receipt covers the supplied hashes. Muse audit permissions are unchanged.
+
 - Stripe seat delivery now checks the full invoice amount and currency against the plan, rejects partial or bundled subscriptions, and binds activation to the claimed subscription. An initial payment can complete in the same second as subscription creation without losing the seat.
 
 - Ordinary `factory check --since BASE` scans changed Git blobs and binds the result to the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. Default daily deadlines now stop at 90 seconds. Explicit budgets still work.

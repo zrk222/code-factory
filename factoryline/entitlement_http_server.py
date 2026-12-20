@@ -1313,10 +1313,127 @@ def _locked_customer(db, config, customer):
     return state
 
 
+def _report_key(session, email, config):
+    digest = _checkout_digest(session, email, sandbox=config.sandbox)
+    return "report:" + digest if digest else None
+
+
+def _paid_report(obj, event):
+    link = os.getenv("CF_REPORT_LINK_ID", "").strip()
+    return (
+        re.fullmatch(r"plink_[a-zA-Z0-9]+", link)
+        and obj.get("payment_link") == link
+        and event.get("type")
+        in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}
+        and obj.get("mode") == "payment"
+        and obj.get("payment_status") == "paid"
+        and obj.get("currency") == "usd"
+        and obj.get("amount_total") == 2900
+        and type(event.get("created")) is int
+    )
+
+
+def _report_event(db, config, event, obj):
+    """A reversal is terminal, even if it arrives before the paid checkout."""
+    intent = obj.get("payment_intent")
+    if not isinstance(intent, str) or not re.fullmatch(r"pi_[a-zA-Z0-9]+", intent):
+        return False
+    order = "report:" + hashlib.sha256(intent.encode()).hexdigest()
+    insert = (
+        "INSERT INTO cf_billing_v1(customer,key_hash,payload) VALUES (%s,%s,%s::jsonb) "
+    )
+    if event.get("type") in {"charge.refunded", "charge.dispute.created"}:
+        db.execute(
+            insert
+            + "ON CONFLICT(customer) DO UPDATE SET key_hash=NULL, payload=excluded.payload",
+            (order, None, '{"revoked":true}'),
+        )
+        return True
+    if not _paid_report(obj, event):
+        return False
+    key = _report_key(
+        obj.get("id"), (obj.get("customer_details") or {}).get("email"), config
+    )
+    if not key:
+        return False
+    db.execute(
+        insert + "ON CONFLICT(customer) DO NOTHING",
+        (order, key, json.dumps({"created": event["created"]})),
+    )
+    return True
+
+
+def _report_receipt(config, binding, created):
+    from .enterprise_receipts import sign_payload
+
+    expires = created + 7 * 86400
+    receipt = sign_payload(
+        dict(
+            schema="factory.launch-report.v1",
+            **binding,
+            expires=expires,
+            amount_cents=2900,
+            currency="usd",
+            scope="Buyer-supplied digests only. No audit or release approval.",
+        ),
+        payload_type="application/vnd.factory.launch-report.v1+json",
+        private_key_path=config.signing_key_path,
+        keyid=config.keyid,
+        identity=config.identity,
+        issuer=config.issuer,
+    )
+    return 200, {"receipt": receipt, "expires": expires}
+
+
+def _report_claim(db, config, data):
+    key = _report_key(data.get("session"), data.get("email"), config)
+    binding = {name: data.get(name) for name in ("summary_sha256", "report_sha256")}
+    if not key or not all(
+        isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v) for v in binding.values()
+    ):
+        return 400, {"error": "invalid_request"}
+    row = db.execute(
+        "SELECT payload FROM cf_billing_v1 WHERE key_hash=%s FOR UPDATE", (key,)
+    ).fetchone()
+    unavailable = (409, {"error": "unavailable"})
+    if not row:
+        return unavailable
+    payload = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+    created = payload["created"]
+    if (
+        not 0 <= time.time() - created < 7 * 86400
+        or payload.get("binding", binding) != binding
+    ):
+        return unavailable
+    if "binding" not in payload:
+        payload["binding"] = binding
+        db.execute(
+            "UPDATE cf_billing_v1 SET payload=%s::jsonb WHERE key_hash=%s",
+            (json.dumps(payload), key),
+        )
+    return _report_receipt(config, binding, created)
+
+
+def _report_offer():
+    url = os.getenv("CF_REPORT_LINK_URL", "").strip()
+    link = os.getenv("CF_REPORT_LINK_ID", "").strip()
+    if not (
+        re.fullmatch(r"https://buy\.stripe\.com/[a-zA-Z0-9]+", url)
+        and re.fullmatch(r"plink_[a-zA-Z0-9]+", link)
+    ):
+        return 503, {"error": "checkout_unavailable"}
+    return 200, {"checkout": url, "amount_cents": 2900, "currency": "usd"}
+
+
 def _billing_apply_event(db, config, event):
     obj = event.get("data", {}).get("object", {})
+    if obj.get("mode") == "payment" or event.get("type") in {
+        "charge.refunded",
+        "charge.dispute.created",
+    }:
+        return 200, {"received": True, "handled": _report_event(db, config, event, obj)}
     customer = _customer_id(obj.get("customer"))
-    if not customer or obj.get("mode") == "payment":
+    if not customer:
         return 200, {"received": True, "handled": False}
     state = _locked_customer(db, config, customer)
     handled = _billing_reconcile(state, config, event)
@@ -1391,7 +1508,7 @@ def _billing_payload(env, path, config):
     data = json.loads(raw)
     if not isinstance(data, dict):
         return 400, {"error": "invalid_payload"}
-    if path == "/claim" and env.get("HTTP_ORIGIN") != config.issuer:
+    if path in ("/claim", "/report") and env.get("HTTP_ORIGIN") != config.issuer:
         return 403, {"error": "invalid_origin"}
     expected_live = not config.sandbox
     if path == "/stripe-webhook" and data.get("livemode") is not expected_live:
@@ -1400,6 +1517,8 @@ def _billing_payload(env, path, config):
 
 
 def _billing_transaction(db, path, config, data):
+    if path == "/report":
+        return _report_claim(db, config, data)
     if path == "/activate":
         return _billing_activate(db, config, data)
     if path == "/claim":
@@ -1436,9 +1555,9 @@ def _billing_dispatch(env):
         path = "/" + route[0] if len(route) == 1 else ""
     if path == "/health" and env["REQUEST_METHOD"] == "GET":
         return 200, {"status": "running", "product": "code-factory"}
-    if (
-        path not in ("/stripe-webhook", "/activate", "/claim")
-        or env["REQUEST_METHOD"] != "POST"
+    if path not in ("/stripe-webhook", "/activate", "/claim", "/report") or (
+        env["REQUEST_METHOD"] != "POST"
+        and (path, env["REQUEST_METHOD"]) != ("/report", "GET")
     ):
         return 404, {"error": "not_found"}
     if not all(
@@ -1452,6 +1571,8 @@ def _billing_dispatch(env):
         )
     ):
         return 503, {"error": "not_ready"}
+    if env["REQUEST_METHOD"] == "GET":
+        return _report_offer()
     with tempfile.TemporaryDirectory() as folder:
         return _billing_handle_request(env, path, _billing_config_for(folder))
 
