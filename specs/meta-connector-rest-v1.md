@@ -78,7 +78,17 @@ The generic OIDC profile keeps its existing 15-minute JWT ceiling.
 
 ## Routes
 
-`GET /health`, `GET /openapi.json`, and `GET /v1/capabilities` are public.
+`GET /health`, `GET /openapi.json`, `GET /openapi/muse.json` and `GET /v1/capabilities` are public.
+Use `/openapi/muse.json` for the Muse submission. It lists only the seven
+approved-for-submission GET routes in the onboarding mapping. The full
+`/openapi.json` also describes private operator actions. Never grant Muse a
+write or relink scope. A separate operator uploads bounded audit summaries.
+
+Hosted reads and uploads are free through December 31, 2026. Starting
+January 1, 2027 at 00:00 UTC, accounts need provisioned access to read or
+upload audits. A missing entitlement returns HTTP 402. Account deletion is
+still available through the operator. There is no checkout or automatic
+enrollment through Muse. Local Code Factory auditing remains free.
 `GET /v1/account`, `GET /v1/audits`, `GET /v1/audits/{id}`,
 `GET /v1/audits/{id}/findings`, `GET /v1/audits/{id}/coverage`, and
 `GET /v1/audits/{id}/repair-plan` require `cf.audit.read`.
