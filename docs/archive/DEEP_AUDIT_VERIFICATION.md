@@ -1,11 +1,28 @@
-# Deep audit evaluator verification
+# Historical deep audit verification receipts
 
-## CI research and upgrade: 2026-09-28
+Historical record. Each section below was a separate file; its original path is the section heading and its text is unchanged apart from heading levels and relative links. Git history keeps the original files.
+
+Current guidance: [DEEP_AUDIT_DECISIONS.md](../DEEP_AUDIT_DECISIONS.md) and [DEEP_DEFECT_MESH.md](../DEEP_DEFECT_MESH.md).
+
+Contents:
+
+- [docs/DEEP_AUDIT_DECISIONS_VERIFICATION.md](#docs-deep-audit-decisions-verification-md)
+- [docs/DEEP_AUDIT_SURFACES_VERIFICATION.md](#docs-deep-audit-surfaces-verification-md)
+- [docs/DEEP_AUDIT_LOOP_VERIFICATION.md](#docs-deep-audit-loop-verification-md)
+- [docs/DEEP_DEFECT_COMPLETION.md](#docs-deep-defect-completion-md)
+
+<a id="docs-deep-audit-decisions-verification-md"></a>
+
+## docs/DEEP_AUDIT_DECISIONS_VERIFICATION.md
+
+### Deep audit evaluator verification
+
+#### CI research and upgrade: 2026-09-28
 
 The earlier measurements below describe a historical evaluator slice. They do
 not establish current whole-repository security or behavioral coverage.
 
-### Changes prepared for this candidate
+##### Changes prepared for this candidate
 
 | Change | Benefit and evidence boundary |
 | --- | --- |
@@ -23,7 +40,7 @@ files using an endpoint diff that works in shallow checkouts. Empty scope is
 reported as blocked/unproven, never a passing audit. This workflow is available
 for deliberate runs; it is not an automatic whole-code mutation merge gate.
 
-### Research findings and useful next layers
+##### Research findings and useful next layers
 
 1. **Trace input through callers, storage and sinks.** CodeQL global dataflow
    crosses function boundaries and can expose command injection, unsafe parsing
@@ -59,7 +76,7 @@ for deliberate runs; it is not an automatic whole-code mutation merge gate.
    [pytest distribution](https://pytest-xdist.readthedocs.io/en/latest/distribution.html),
    [GitHub dependency caching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching).
 
-### Release and integration criteria
+##### Release and integration criteria
 
 Native CodeQL results must be reviewed and rebound to a deep-audit candidate
 manifest before they count as CF deployment evidence. Missing SARIF, missing
@@ -86,7 +103,7 @@ execution. The available local Windows runtime cannot execute mutmut directly.
 
 Scope: Deep Defect Mesh plan T4 only. Windows, Python 3.11.
 
-## Passing checks
+#### Passing checks
 
 - `python -m pytest -q`: **1190 passed, 3 skipped**, 183.11 seconds.
 - `python -m pytest -q tests/test_deep_audit.py tests/test_deep_audit_contract.py tests/test_change_review.py`: **65 passed**.
@@ -97,7 +114,7 @@ Scope: Deep Defect Mesh plan T4 only. Windows, Python 3.11.
 - Scoped Forge smoke passed and stub rejection passed. Stub rejection is structural evidence, not a substitute for semantic mutation testing.
 - A separate in-memory mutation replaced `_canary_actions` with an empty result. The canary test selection produced **7 failures, 1 pass**, demonstrating detection of that specific bypass. Production files were not modified by the mutation.
 
-## Review history and boundaries
+#### Review history and boundaries
 
 Initial QA rejected evaluator/status complexity. Both were decomposed before
 the final passing QA and regression runs. The Forge CLI permits arch-gate
@@ -114,3 +131,107 @@ marketplace or production approval is claimed. No release was published.
 Remaining plan work includes CLI/MCP/Mission Control, graph lineage, repair-loop
 comparison and broader public documentation. Receipt self-hashes detect accidental
 or unrehashed changes, not a malicious local writer able to recompute a hash.
+
+<a id="docs-deep-audit-surfaces-verification-md"></a>
+
+## docs/DEEP_AUDIT_SURFACES_VERIFICATION.md
+
+### Deep audit access slice verification
+
+Scope: plan T5, CLI/MCP/Mission Control status and IDE guidance. No release.
+
+- Full native suite: `python -m pytest -q` — 1197 passed, 3 skipped, 217.42 seconds.
+- Final focused suite including an additional JSON-RPC routing test: `python -m pytest -q tests/test_deep_audit_surfaces.py tests/test_mcp.py tests/test_assembly_read_efficiency.py tests/test_ide_playbook.py` — 28 passed.
+- SpecLine strict: no warnings; all 13 requirement mutations killed.
+- Forge scoped review, architecture gate, stub rejection and smoke passed for `deep-audit-surfaces`. The scoped SSAT checks MCP; it does not certify every function in the large CLI.
+- Semantic challenge: replaced Mission Control's deep-audit reader with NOT_RUN in memory. All three selected mission tests failed, including tampered-receipt blocker propagation. No production file was mutated.
+- Whole-file SpecLine audit is NOT clean: 20 numeric-parameter findings in pre-existing CLI/MCP code. Running the identical auditor against HEAD contents in memory yielded the same 20 normalized findings after removing line-number differences. No new drift findings were introduced; unrelated defaults were not changed or retroactively authorized.
+- `git diff --check` passed.
+
+The gate operator was the assistant under the user's implementation request,
+not an independent human reviewer. CLI exit 0 means ready for human review,
+not approved. Missing evidence exits 1. MCP and Mission Control remain read-only,
+and explicitly do not establish receipt signer authentication or freshness.
+
+This slice exposes structured status, not a new rendered dashboard design.
+Graph lineage and repair-loop comparison remain pending. No hosted analyzer,
+marketplace publication, production deployment or local Codex update occurred.
+
+<a id="docs-deep-audit-loop-verification-md"></a>
+
+## docs/DEEP_AUDIT_LOOP_VERIFICATION.md
+
+### Deep audit graph and repair-comparison verification
+
+Delivered plan T11/T12 on Windows, Python 3.11. No deployment or publication.
+
+- Full regression: `python -m pytest -q` — 1208 passed, 3 skipped, 196.12 seconds.
+- Targeted graph/comparison/surface/shared-reader suite — 29 passed.
+- SpecLine strict and 13 requirement-mutation checks passed; drift audit of the new comparison module passed with no warnings.
+- Forge scoped review, architecture gate, scaffold rejection and runtime smoke passed for `deep-audit-loop`. The SSAT scopes the two new public comparison/projection entry points, not the entire historical CLI/graph codebase.
+- Independent in-memory sabotage forced every comparison to return approval_required. All four selected policy-change, no-progress and regression tests failed. Source files were not changed by this test.
+- Graph tests verify six declared lineage stages, unassessed status, 50-chain truncation, complete receipt references and rejection of a changed observed digest.
+- `git diff --check` passed.
+
+The architecture gate was invoked by the assistant under the user's scoped
+implementation request, not an independent human review. The comparison reads
+self-hash-valid observations; it does not authenticate their producer or establish
+chronology/freshness. The result never approves, executes, signs or repairs.
+
+Graph lineage is evidence routing, not proof of causation or verified policy
+approval. The existing repair-loop adapter exposes this comparison without
+closing or modifying existing repair packets. All non-improving outcomes require
+review; no background loop, arbitrary retry budget or schedule was introduced.
+
+Public release packaging, complete discovery documentation and publication tasks
+remain separate from this implementation slice.
+
+#### Attestation freshness gate
+
+The deep-audit comparison now accepts optional independent DSSE attestations.
+Each attestation is checked offline against an operator-pinned trust root and the
+exact self-hash receipt it accompanies. Signer identity, complete target/canary
+coverage, plan/candidate/ruleset/canary bindings, timezone-aware timestamps and
+the bounded age window are verified before a comparison result is returned.
+`--require-attestation` requires both sides; missing, invalid, analyzer-self,
+future, expired or stale evidence returns a stable `E_DEEP_ATTESTATION_*` code.
+The legacy self-hash-only path remains available when no attestation is supplied.
+Neither path executes analyzers, applies repairs, approves a change, or grants
+release authority.
+
+<a id="docs-deep-defect-completion-md"></a>
+
+## docs/DEEP_DEFECT_COMPLETION.md
+
+### Deep Defect Mesh local completion receipt
+
+All twelve implementation-plan tasks are complete. This is local preparation,
+not publication or a claim of universal analyzer compatibility.
+
+#### Evidence
+
+- Last full regression on unchanged runtime code: 1208 passed, 3 skipped.
+- Final documentation/publication-metadata/MCP/playbook checks: 39 passed.
+- Full feature Forge review, architecture gate, stub rejection and smoke passed.
+  SSAT comparison signature was reconciled with its implemented file-based API.
+- Wheel and sdist built with `python -m build --outdir dist/deep-mesh-final`;
+  `python -m twine check dist/deep-mesh-final/*` passed for both.
+- Clean temporary virtual environment installed the wheel, confirmed version
+  0.46.2 and site-packages module origins, exposed all three CLI subcommands,
+  and passed missing-evidence CLI, comparison and MCP behavior checks.
+- Clean-wheel smoke did not run external analyzers or native device workloads.
+  Cryptographic behavior is covered by the repository's signed-fixture tests.
+- No runtime code changed during this documentation/package closure.
+
+Build snapshot hashes (before this completion receipt and final plan bookkeeping):
+
+| Artifact | SHA-256 |
+| --- | --- |
+| factoryline_code_factory-0.46.2-py3-none-any.whl | e30d2a4f4011c1ac6203172f4e9d3c1fabb2ae25d94a6dbe164545c39d518a4a |
+| factoryline_code_factory-0.46.2.tar.gz | 294c7fea0e3ebb6633a76f7cdb7f1161c2ced0ef80fc0c4e8c268970d7d2d40e |
+
+Architecture gates were invoked by the assistant under the user's implementation
+request; they are not independent human approval. Prior slice receipts document
+whole-file legacy audit warnings, semantic mutation checks and authenticity limits.
+Self-hashed status/comparisons do not authenticate the writer or prove freshness.
+Publication, installed-editor updates and production validation remain separate.
