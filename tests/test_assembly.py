@@ -753,6 +753,54 @@ def test_assembly_enrolls_and_records_detailed_cli_attempts(tmp_path, monkeypatc
         assert "args" not in action
 
 
+def _record_assembly_approvals(tmp_path, specs, feature):
+    from specline.gates import plan_identity, receipt_path, seal_receipt
+
+    progress = tmp_path / "context" / "PROGRESS.md"
+    progress.parent.mkdir()
+    digest = hashlib.sha256((specs / f"{feature}.md").read_bytes()).hexdigest()
+    progress.write_text(
+        f"# Progress\n- [2026-01-01 00:00] GATE spec {feature} approver=reviewer strict=True sha={digest[:16]}",
+        encoding="utf-8",
+    )
+    # Native SpecLine approval receipts require a valid feature identifier.
+    approval = None
+    if " " not in feature:
+        approval = receipt_path(tmp_path, feature)
+        seal_receipt(
+            approval,
+            {
+                "schema": "specline.plan-approval.v2",
+                **plan_identity(tmp_path, feature),
+                "approver": "reviewer",
+                "strict": True,
+                "authority": "local-integrity-only",
+            },
+        )
+    return approval
+
+
+def _check_invalidated_approvals(tmp_path, feature, pause, approval, calls):
+    from factoryline.continuation import continue_assembly
+
+    specs = tmp_path / "specs"
+    if pause == "changed-spec":
+        previous = (specs / f"{feature}.md").read_bytes()
+        (specs / f"{feature}.md").write_bytes(previous + b" changed")
+        blocked = continue_assembly(tmp_path, feature)
+        assert blocked["halted_at"] == "sequence:resume"
+        assert "inputs changed" in blocked["next_action"]["label"]
+        assert "review" not in calls
+        (specs / f"{feature}.md").write_bytes(previous)
+    if pause == "approval-revoked":
+        reviewed = approval.read_bytes()
+        approval.unlink()
+        blocked = continue_assembly(tmp_path, feature)
+        assert blocked["paused_at"] == "plan_approval"
+        assert "review" not in calls
+        approval.write_bytes(reviewed)
+
+
 @pytest.mark.parametrize(
     "feature, scoped_module, pause",
     [
@@ -787,29 +835,7 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
     (tmp_path / "plans" / f"{feature}.md").write_text(
         "# Approved Plan", encoding="utf-8"
     )
-    from specline.gates import plan_identity, receipt_path, seal_receipt
-
-    progress = tmp_path / "context" / "PROGRESS.md"
-    progress.parent.mkdir()
-    digest = hashlib.sha256((specs / f"{feature}.md").read_bytes()).hexdigest()
-    progress.write_text(
-        f"# Progress\n- [2026-01-01 00:00] GATE spec {feature} approver=reviewer strict=True sha={digest[:16]}",
-        encoding="utf-8",
-    )
-    # Native SpecLine approval receipts require a valid feature identifier.
-    approval = None
-    if " " not in feature:
-        approval = receipt_path(tmp_path, feature)
-        seal_receipt(
-            approval,
-            {
-                "schema": "specline.plan-approval.v2",
-                **plan_identity(tmp_path, feature),
-                "approver": "reviewer",
-                "strict": True,
-                "authority": "local-integrity-only",
-            },
-        )
+    approval = _record_assembly_approvals(tmp_path, specs, feature)
     (specs / f"{feature}.ssat.yaml").write_text("version: 1", encoding="utf-8")
     forge = tmp_path / ".forge" / feature
     forge.mkdir(parents=True)
@@ -887,21 +913,7 @@ def test_default_assembly_binds_whole_run_with_optional_scopes_absent(
             f"specs/{feature}.ssat.yaml",
         ]
         (forge / "state.json").write_text('{"state":"filled"}', encoding="utf-8")
-        if pause == "changed-spec":
-            previous = (specs / f"{feature}.md").read_bytes()
-            (specs / f"{feature}.md").write_bytes(previous + b" changed")
-            blocked = continue_assembly(tmp_path, feature)
-            assert blocked["halted_at"] == "sequence:resume"
-            assert "inputs changed" in blocked["next_action"]["label"]
-            assert "review" not in calls
-            (specs / f"{feature}.md").write_bytes(previous)
-        if pause == "approval-revoked":
-            reviewed = approval.read_bytes()
-            approval.unlink()
-            blocked = continue_assembly(tmp_path, feature)
-            assert blocked["paused_at"] == "plan_approval"
-            assert "review" not in calls
-            approval.write_bytes(reviewed)
+        _check_invalidated_approvals(tmp_path, feature, pause, approval, calls)
         if pause == "interrupted":
             from factoryline.verification import quarantine_sequence
 
