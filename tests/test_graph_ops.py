@@ -1457,7 +1457,7 @@ def test_graph_ops_projects_a_verified_evidence_frontier_without_execution(
 def test_graph_ops_projects_a_supervised_reality_check_without_rerunning_it(
     tmp_path: Path,
 ):
-    from test_first_lap import _write
+    from test_adoption_guide import _write
     from factoryline.reality_check import run_reality_check
 
     receipt = run_reality_check(tmp_path, _write(tmp_path))
@@ -1738,7 +1738,7 @@ assert.match(text,/<script>x<\/script>/);assert.match(text,/Observed lines only/
 
 
 def _prepared_reality(root: Path) -> str:
-    from test_first_lap import _write
+    from test_adoption_guide import _write
 
     receipt = run_reality_check(root, _write(root))
     write_reality_check_artifacts(receipt, root / ".factory" / "reality")

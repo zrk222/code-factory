@@ -99,7 +99,7 @@ from factoryline.agent_proof_bridge import (
 from factoryline.graph_ops import graph_ops_snapshot
 from factoryline.oracle_firewall import capture_intent_handoff, seal_oracle_contract
 from factoryline.semantic_authority import seal_authority_lease, seal_semantic_handoff
-from test_intake_admission import _intake
+from test_adoption_guide import _intake
 
 
 def _coordinator_identity(nonce="a" * 32, pid=123):

@@ -19,7 +19,7 @@ from factoryline.runtime_audit_contract import (
     verify_runtime_audit_plan,
 )
 from factoryline.intake_parameters import REQUIRED_AUDIT_LANES
-from test_intake_admission import _intake
+from test_adoption_guide import _intake
 
 D = hashlib.sha256(b"x").hexdigest()
 

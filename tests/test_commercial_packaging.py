@@ -62,7 +62,7 @@ import argparse
 import factoryline.release_candidate as candidate
 from scripts import check_package_contents as contents
 from scripts import prepare_release_contract
-from test_intake_admission import _intake
+from test_adoption_guide import _intake
 from test_supply_chain import _manifest, _write_zip
 from factoryline import __version__
 from factoryline.cli import (

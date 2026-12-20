@@ -54,7 +54,7 @@ needed for this review path.
 The paths above describe the original release evidence. After test-module consolidation, current test locations are:
 
 - `tests/test_jetbrains_handshake.py` → `tests/test_change_review.py`
-- `tests/test_judgment.py` → `tests/test_first_lap.py`
+- `tests/test_judgment.py` → `tests/test_adoption_guide.py`
 
 ## Archived reviewer updates
 

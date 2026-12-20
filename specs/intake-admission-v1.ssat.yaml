@@ -38,8 +38,8 @@ invariants:
         symbol: _checkpoint_fix
         max_lines: 110
 tests:
-  - path: tests/test_intake_admission.py
-    command: py -3.11 -m pytest -q tests/test_intake_admission.py::test_matching_binding_requires_authoritative_receipt tests/test_intake_admission.py::test_binding_rejects_drift tests/test_intake_admission.py::test_advisory_envelope_cannot_admit_work
+  - path: tests/test_adoption_guide.py
+    command: py -3.11 -m pytest -q tests/test_adoption_guide.py::test_matching_binding_requires_authoritative_receipt tests/test_adoption_guide.py::test_binding_rejects_drift tests/test_adoption_guide.py::test_advisory_envelope_cannot_admit_work
   - path: tests/test_runtime_audit_contract.py
     command: py -3.11 -m pytest -q tests/test_runtime_audit_contract.py
   - path: tests/test_analysis_evidence.py
