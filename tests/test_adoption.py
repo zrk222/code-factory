@@ -7835,6 +7835,41 @@ def test_python_scan_repeat_reuses_bound_work_and_records_timing(
     assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
 
 
+def test_scan_cache_key_binds_pytest_sources_without_collecting_twice(
+    tmp_path, monkeypatch
+):
+    from factoryline import pytest_collection_audit as collection
+    from factoryline.context_efficiency import _scan_input_key
+
+    test = tmp_path / "test_edge.py"
+    hook = tmp_path / "conftest.py"
+    test.write_text("def test_edge(): assert 1\n")
+    hook.write_text("# hook a\n")
+    parse_calls = []
+    original = collection._pytest_collection_hook_names
+
+    def observe(*args):
+        parse_calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(collection, "_pytest_collection_hook_names", observe)
+    with collection.advisory_collection_context():
+        first = _scan_input_key(tmp_path, {})
+        assert first and _scan_input_key(tmp_path, {}) == first
+        test.write_text("def test_edge(): assert 2\n")
+        second = _scan_input_key(tmp_path, {})
+        hook.write_text("# hook b\n")
+        third = _scan_input_key(tmp_path, {})
+        (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = edge_*.py\n")
+        fourth = _scan_input_key(tmp_path, {})
+        assert len({key[0] for key in (first, second, third, fourth)}) == 4
+        assert not parse_calls
+        collection._pytest_collection_config(tmp_path)
+        assert parse_calls
+        (tmp_path / "pytest.ini").write_bytes(b" " * 1_000_001)
+        assert _scan_input_key(tmp_path, {}) is None
+
+
 def test_scan_progress_is_limited_to_stderr(capsys):
     from factoryline.cli_first_lap import _scan_heartbeat
     from unittest.mock import Mock
