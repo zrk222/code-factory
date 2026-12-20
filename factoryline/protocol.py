@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from . import CodedError, __version__, _which_candidates, _which_names
+from . import CodedError, __version__
+from .worker_budget import _which_candidates, _which_names
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
 from urllib.parse import quote
