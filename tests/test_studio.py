@@ -4478,6 +4478,23 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             page.evaluate("clearTimeout(timer); sessionUsage = {}; showRecentModels()")
             expect(models).to_contain_text("Model family unavailable")
+            usd.fill("0.10")
+            for source, scope in (
+                ("codex", "Thread total"),
+                ("claude", "Last reply"),
+                ("opencode", "Observed messages"),
+            ):
+                page.evaluate(
+                    """source => paintTokenSavings(null, null, null, null, null,
+                       {source, tokens:'80', age:'current'})""",
+                    source,
+                )
+                expect(warning).to_contain_text("Limit reached · tokens")
+                expect(warning).to_contain_text(scope)
+                expect(warning).to_contain_text("Cost coverage incomplete")
+            page.evaluate("""paintTokenSavings(null, null, null, null, null,
+                          {source:'codex', tokens:'9999', age:'history'})""")
+            expect(warning).to_have_text("Alerts waiting for data")
             page.evaluate("clearTimeout(timer); signal('offline', 'Disconnected')")
             expect(warning).to_have_text("Alerts waiting for data")
             expect(models).to_be_hidden()
@@ -9687,14 +9704,26 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
                 "Change settings"
             )
             expect(page.locator("#audit-policy")).to_be_hidden()
+            expect(page.locator("#foundry-floor #summary")).to_be_visible()
+            stage = page.locator('#foundry-stage-pills [data-stage="proof"]')
+            stage.press("Enter")
+            expect(page.locator("#stage-tip")).to_contain_text("tests")
+            stage.press("Enter")
+            expect(page.locator("#stage-tip")).to_be_hidden()
             for width, height in ((483, 686), (360, 800)):
                 page.set_viewport_size({"width": width, "height": height})
                 for control in (
                     "#factory-reward",
                     ".foundry-scene",
-                    "#audit-launch > summary",
+                    "#foundry-floor #summary",
+                    "#check-settings",
                 ):
                     expect(page.locator(control)).to_be_in_viewport(ratio=1)
+                assert page.evaluate("""() => {
+                    const top = sel => document.querySelector(sel).getBoundingClientRect().top;
+                    return top("#summary") < top(".lane") && top(".lane") < top("#auto-audit")
+                        && top("#auto-audit") < top(".panel-coach");
+                }""")
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 )
@@ -9705,12 +9734,16 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             page.locator("#factory-tools").press("Enter")
             _check_compact_professional_modes(page, expect)
             expect(page.locator("#factory-reward")).to_be_hidden()
+            expect(page.locator("#foundry-floor #summary")).to_have_count(0)
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator('[data-cf-set-mode="factory"]').click()
+            expect(page.locator("#summary")).to_have_count(1)
+            expect(page.locator("#foundry-floor #summary")).to_be_visible()
             expect(page.locator("#factory-reward")).to_be_visible()
             expect(page.locator("#audit-copy")).to_be_hidden()
             expect(page.locator("#audit-command")).to_be_hidden()
-            page.locator("#audit-launch > summary").press("Enter")
+            page.locator("#check-settings").press("Enter")
+            expect(page.locator("#audit-launch > summary")).to_be_focused()
             expect(page.locator("#audit-paths")).to_be_visible()
             page.locator("#audit-start").click()
             expect(page.locator("#audit-setup")).to_be_visible()

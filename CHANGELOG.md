@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Live displays Codex thread totals, the latest Claude Code reply or observed OpenCode usage automatically when those counters are available. The meter labels each source and keeps measured savings separate.
+- Factory mode brings XP, live checks, progress and token counts together above the bricks. Select a step for a short explanation or jump straight to local check settings. Factory Studio now follows the bricks.
+- Live shows Codex thread totals, the latest Claude Code reply or observed OpenCode usage automatically. Token alerts use current counters and label their scope. Writing an OpenCode usage snapshot no longer invalidates the active audit.
 - Saved checks invalidate stale engine and rule selections. Unchanged scans avoid redundant cache writes. Live and daily checks surface incomplete Launch Check coverage, and partial native checks keep only matched evidence.
 - First Proof follows Git paths with spaces, quoting and custom prefixes. CLI tool lookup refreshes after PATH changes. A malformed UTF-8 message no longer interrupts the next MCP request.
 
