@@ -44,34 +44,18 @@ def _rel(path: Path, root: Path) -> str:
         return str(path)
 
 
-def _coerce_paths(value: object) -> list[str]:
-    if value is None:
-        return []
+def _declared_paths(value: object, declared: bool = False) -> list[str]:
     if isinstance(value, (str, Path)):
-        return [str(value)]
-    if isinstance(value, dict):
-        return _declared_paths(value)
+        return [str(value)] if declared else []
     if isinstance(value, list):
-        out: list[str] = []
-        for item in value:
-            out.extend(_coerce_paths(item))
-        return out
-    return []
-
-
-def _declared_paths(container: object) -> list[str]:
-    if not isinstance(container, dict):
+        return [path for item in value for path in _declared_paths(item, declared)]
+    if not isinstance(value, dict):
         return []
-    out: list[str] = []
-    for key, value in container.items():
-        if "path" in key or key in {"file", "files", "artifact", "artifacts"}:
-            out.extend(_coerce_paths(value))
-        elif isinstance(value, dict):
-            out.extend(_declared_paths(value))
-        elif isinstance(value, list):
-            for item in value:
-                out.extend(_declared_paths(item))
-    return out
+    paths = []
+    for key, item in value.items():
+        is_path = "path" in key or key in {"file", "files", "artifact", "artifacts"}
+        paths.extend(_declared_paths(item, is_path))
+    return paths
 
 
 def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
@@ -94,7 +78,7 @@ def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
 
 def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
     receipt_dir = _resolved_trace_path(root, LAYOUT["receipts"])
-    latest: dict[tuple[str, str], tuple[float, Path, Receipt, dict]] = {}
+    latest: dict[tuple[str, str], tuple[float, Path, Receipt]] = {}
     for path in feature_receipt_paths(receipt_dir, feature):
         path = _resolved_trace_path(root, str(path))
         try:
@@ -110,18 +94,16 @@ def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
         key = (receipt.module, receipt.stage)
         current = latest.get(key)
         if current is None or path.stat().st_mtime >= current[0]:
-            latest[key] = (path.stat().st_mtime, path, receipt, payload)
+            latest[key] = (path.stat().st_mtime, path, receipt)
 
-    rows = []
-    for _, path, receipt, payload in latest.values():
-        rows.append(
-            {
-                "path": path,
-                "receipt": receipt,
-                "payload": payload,
-                "order": _stage_order(receipt.module, receipt.stage)[0],
-            }
-        )
+    rows = [
+        {
+            "path": path,
+            "receipt": receipt,
+            "order": _stage_order(receipt.module, receipt.stage)[0],
+        }
+        for _, path, receipt in latest.values()
+    ]
     return sorted(
         rows,
         key=lambda row: (row["order"], row["receipt"].module, row["receipt"].stage),
@@ -256,21 +238,6 @@ def _trace_workspace(trace_path: Path, root: Path | None) -> Path:
     return parent.resolve()
 
 
-def _verify_artifact_paths(root: Path, node: dict) -> list[str]:
-    errors: list[str] = []
-    for artifact in node.get("artifacts", []):
-        try:
-            path = _resolved_trace_path(root, artifact["path"])
-        except ValueError as exc:
-            errors.append(str(exc))
-            continue
-        if not path.is_file():
-            errors.append(f"missing artifact: {artifact['path']}")
-        elif _sha256(path) != artifact.get("sha256"):
-            errors.append(f"artifact hash mismatch: {artifact['path']}")
-    return errors
-
-
 def _verify_receipt_path(root: Path, node: dict) -> tuple[bool, list[str]]:
     try:
         path = _resolved_trace_path(root, node["receipt_path"])
@@ -282,8 +249,7 @@ def _verify_receipt_path(root: Path, node: dict) -> tuple[bool, list[str]]:
         declared = _artifact_hashes(root, receipt)
     except (OSError, TypeError, ValueError) as exc:
         return False, [f"invalid receipt evidence: {exc}"]
-    recorded = node.get("artifacts", [])
-    if any(artifact not in recorded for artifact in declared):
+    if declared != node.get("artifacts", []):
         return True, [f"declared artifact mismatch: {node['receipt_path']}"]
     return True, []
 
@@ -312,7 +278,6 @@ def _verify_trace_nodes(trace: dict, trace_root: Path) -> tuple[list[str], str]:
         errors.extend(receipt_errors)
         if not receipt_exists:
             continue
-        errors.extend(_verify_artifact_paths(trace_root, node))
         node_hash = _sha256_bytes(_canonical(_node_core(node, previous_hash)))
         if node_hash != node.get("node_sha256"):
             errors.append(f"node hash mismatch: {node['module']}:{node['stage']}")
@@ -334,15 +299,6 @@ def _trace_digest_errors(trace: dict, previous_hash: str) -> list[str]:
     return errors
 
 
-def _trace_structure_errors(trace: dict) -> list[str]:
-    errors: list[str] = []
-    if trace.get("schema") != TRACE_SCHEMA:
-        errors.append(f"unsupported trace schema: {trace.get('schema')!r}")
-    if not trace.get("nodes"):
-        errors.append("trace contains no proof nodes")
-    return errors
-
-
 def _trace_result(trace_path: Path, trace: dict, errors: list[str]) -> dict:
     return {
         "trace": str(trace_path),
@@ -360,7 +316,11 @@ def verify_trace(trace_path: Path, *, root: Path | None = None) -> dict:
     trace_path = Path(trace_path)
     trace = load_trace(trace_path)
     trace_root = _trace_workspace(trace_path, root)
-    errors = _trace_structure_errors(trace)
+    errors: list[str] = []
+    if trace.get("schema") != TRACE_SCHEMA:
+        errors.append(f"unsupported trace schema: {trace.get('schema')!r}")
+    if not trace.get("nodes"):
+        errors.append("trace contains no proof nodes")
     if trace.get("root") and Path(trace["root"]).absolute() != trace_root:
         errors.append("trace workspace root mismatch")
         return _trace_result(trace_path, trace, errors)

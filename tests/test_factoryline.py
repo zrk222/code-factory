@@ -1944,24 +1944,35 @@ def test_proof_path_precedence_and_independent_reasons():
 
 def test_proof_hashes_large_artifacts_without_whole_file_reads(tmp_path, monkeypatch):
     from factoryline import proof
-    import hashlib
 
     artifact = tmp_path / "evidence.bin"
     content = b"test" * 600_001
     artifact.write_bytes(content)
+    Receipt("hsf", "compile", "f", True, outputs={"paths": [artifact.name]}).write(
+        tmp_path
+    )
+    trace = build_trace(tmp_path, "f")
+    path = tmp_path / trace["trace_path"]
+    original_hash = proof._sha256
+    hashed = []
 
     def reject_read(self):
-        raise AssertionError("artifact was loaded into memory")
+        if self == artifact:
+            raise AssertionError("artifact was loaded into memory")
+        return original_read_bytes(self)
 
+    def observe_hash(candidate):
+        if candidate == artifact:
+            hashed.append(candidate)
+        return original_hash(candidate)
+
+    original_read_bytes = type(artifact).read_bytes
     monkeypatch.setattr(type(artifact), "read_bytes", reject_read)
-    node = {
-        "artifacts": [
-            {"path": "evidence.bin", "sha256": hashlib.sha256(content).hexdigest()}
-        ]
-    }
-    assert proof._verify_artifact_paths(tmp_path, node) == []
+    monkeypatch.setattr(proof, "_sha256", observe_hash)
+    assert verify_trace(path, root=tmp_path)["valid"]
+    assert hashed == [artifact]
     artifact.write_bytes(content[:-1])
-    assert proof._verify_artifact_paths(tmp_path, node)
+    assert not verify_trace(path, root=tmp_path)["valid"]
 
 
 def test_public_evidence_is_human_readable_and_public_safe(tmp_path):
