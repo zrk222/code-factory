@@ -431,6 +431,36 @@ def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card(
     assert verify_proof_card(card)["hollow_test_detected"] is True
 
 
+def test_release_isolates_clean_room_signing_and_pypi_from_project_execution():
+    import yaml
+
+    workflows = ROOT / ".github/workflows"
+    jobs = yaml.safe_load((workflows / "publish.yml").read_bytes())["jobs"]
+    clean = yaml.safe_load((workflows / "release.yml").read_bytes())
+    assert clean[True].keys() == {"workflow_call"}
+    assert clean["permissions"] == {"contents": "read", "actions": "read"}
+    assert jobs["verify_clean_room"]["uses"] == "./.github/workflows/release.yml"
+    assert jobs["prepare_release"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert "environment" not in jobs["prepare_release"]
+    assert jobs["publish_pypi"]["environment"] == "pypi"
+    assert jobs["publish_pypi"]["permissions"] == {
+        "contents": "read", "actions": "read", "id-token": "write"
+    }
+    assert "verify_clean_room" in jobs["sign_release"]["needs"]
+    assert "sign_release" in jobs["publish_pypi"]["needs"]
+    assert "publish_pypi" in jobs["publish"]["needs"]
+    assert jobs["publish"]["permissions"] == {"contents": "write"}
+    for job in ("verify_clean_room", "sign_release", "publish_pypi", "publish"):
+        assert "pip install ." not in str(jobs[job])
+    for steps in (clean["jobs"]["smoke"]["steps"], jobs["publish_pypi"]["steps"]):
+        script = "\n".join(step.get("run", "") for step in steps)
+        assert "sha256sum --check --strict SHA256SUMS.txt" in script
+        assert "MANIFEST_SHA256" in script
+        assert not any("actions/checkout@" in step.get("uses", "") for step in steps)
+    assert "factory check --help" in str(clean)
+    assert "factory --version" in str(clean)
+
+
 def test_publish_workflow_uses_trusted_publishing_without_stored_credentials():
     workflow = (ROOT / ".github" / "workflows" / "publish.yml").read_text(
         encoding="utf-8"

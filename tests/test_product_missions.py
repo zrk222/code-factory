@@ -4547,6 +4547,36 @@ def _offline_brief(req, auth):
     )
 
 
+def test_offline_cli_documented_server_starts_from_repository_root():
+    import subprocess
+    import sys
+    import os
+    import queue
+
+    root = Path(__file__).resolve().parents[1]
+    doc = (root / "docs/EXTERNAL_RUNTIME_EVIDENCE.md").read_text(encoding="utf-8")
+    command = doc.split("#### Run the offline reference server", 1)[1].split("```sh\n", 1)[1].split("\n")[0]
+    assert command.startswith('python -c "') and command.endswith('"')
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        part for part in env.get("PYTHONPATH", "").split(os.pathsep)
+        if part and Path(part).resolve() != root / "tests"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", command[len('python -c "'):-1]],
+        cwd=root, env=env, stdout=subprocess.PIPE, text=True,
+    ) as process:
+        output = queue.Queue()
+        reader = threading.Thread(target=lambda: output.put(process.stdout.readline()), daemon=True)
+        reader.start()
+        try:
+            assert "Synthetic loopback service at http://127.0.0.1:" in output.get(timeout=12)
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            reader.join(timeout=2)
+
+
 def test_offline_cli_covers_the_whole_transport_without_a_service(tmp_path, capsys):
     server, url = _serve_rpc(_offline_brief)
 
