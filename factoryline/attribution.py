@@ -43,8 +43,19 @@ class UnitResult:
     failure_class: FailureClass | None = None
 
     def __post_init__(self) -> None:
-        if not self.unit.strip() or not self.stage.strip():
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (self.unit, self.stage)
+        ):
             raise ValueError("unit and stage are required")
+        if type(self.passed) is not bool:
+            raise ValueError("passed must be a boolean")
+        if not isinstance(self.evidence, str):
+            raise ValueError("evidence must be a string")
+        if self.failure_class is not None and not isinstance(
+            self.failure_class, FailureClass
+        ):
+            raise ValueError("failure_class must be a recognized FailureClass")
         if not self.passed and self.failure_class is None:
             raise ValueError("failed units require a failure_class")
         if not self.passed and not self.evidence.strip():
@@ -61,6 +72,14 @@ class Attribution:
     units: list[UnitResult]
 
     def __post_init__(self) -> None:
+        if not isinstance(self.stage, str) or not self.stage.strip():
+            raise ValueError("stage is required")
+        if type(self.n_checked) is not int or type(self.n_passed) is not int:
+            raise ValueError("attribution counts must be integers")
+        if not isinstance(self.units, list) or not all(
+            isinstance(unit, UnitResult) for unit in self.units
+        ):
+            raise ValueError("units must be a list of UnitResult objects")
         if self.n_checked != len(self.units):
             raise ValueError("n_checked must equal the number of units")
         actual_passed = sum(unit.passed for unit in self.units)
@@ -98,6 +117,14 @@ class Attribution:
     @classmethod
     def from_dict(cls, payload: dict) -> "Attribution":
         """Reconstruct validated attribution data from a dictionary payload."""
+        if not isinstance(payload, dict) or "stage" not in payload:
+            raise ValueError("attribution requires an object with a stage")
+        raw_units = payload.get("units", [])
+        if not isinstance(raw_units, list) or not all(
+            isinstance(item, dict) and {"unit", "passed"} <= item.keys()
+            for item in raw_units
+        ):
+            raise ValueError("attribution units require a list of unit objects")
         units = [
             UnitResult(
                 unit=item["unit"],
@@ -106,11 +133,11 @@ class Attribution:
                 evidence=item.get("evidence", ""),
                 failure_class=(
                     FailureClass(item["failure_class"])
-                    if item.get("failure_class")
+                    if item.get("failure_class") is not None
                     else None
                 ),
             )
-            for item in payload.get("units", [])
+            for item in raw_units
         ]
         return cls(
             stage=payload["stage"],
@@ -235,7 +262,7 @@ def rollup_attributions(stages: list[dict]) -> dict:
     rows = []
     for stage in stages:
         raw = stage.get("attribution")
-        if not raw:
+        if raw is None:
             rows.append(
                 {
                     **stage,
