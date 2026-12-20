@@ -6289,6 +6289,31 @@ def test_security_scan_reuses_projected_source_bytes_on_cache_miss_and_hit(
     assert len(reads) == 3
 
 
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("send(x)", False),
+        ("obj.close()", False),
+        ("obj.execute(x)", True),
+        ("get().execute(sql=x)", True),
+    ],
+)
+def test_sql_scope_resolution_only_for_execute(monkeypatch, code, expected):
+    import ast
+    from factoryline import review_integrity as flow
+
+    visits = []
+
+    def record_scope(scope, aliases, statement):
+        visits.append(scope)
+        return aliases
+
+    monkeypatch.setattr(flow, "_security_scope_request_aliases", record_scope)
+    call = ast.parse(code, mode="eval").body
+    assert flow._security_unsafe_sql(call, "", {}, {}, {}, set(), set(), {}) is None
+    assert bool(visits) is expected
+
+
 def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     tmp_path, monkeypatch
 ):

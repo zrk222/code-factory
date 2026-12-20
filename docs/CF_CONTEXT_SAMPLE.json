@@ -51,16 +51,16 @@
   "cost_saved_usd": null,
   "editors": {
     "schema": "factory.live-report-sample.v1",
-    "observed_at_utc": "2026-12-20T19:56:53Z",
+    "observed_at_utc": "2026-12-20T20:19:03Z",
     "scope": "One current session per editor. Count each distinct full report and brief pair once across editors.",
     "tokenizer": "o200k_base",
     "summary": {
       "Codex": {
-        "reports": 21,
-        "full_tokens": 235419,
-        "brief_tokens": 5077,
-        "tokens_omitted": 230342,
-        "reduction_percent": 97.8
+        "reports": 22,
+        "full_tokens": 253029,
+        "brief_tokens": 5327,
+        "tokens_omitted": 247702,
+        "reduction_percent": 97.9
       },
       "Claude Code": {
         "reports": 10,
@@ -77,10 +77,10 @@
         "reduction_percent": 98.1
       },
       "Combined": {
-        "reports": 29,
-        "full_tokens": 291394,
-        "brief_tokens": 7324,
-        "tokens_omitted": 284070,
+        "reports": 30,
+        "full_tokens": 309004,
+        "brief_tokens": 7574,
+        "tokens_omitted": 301430,
         "reduction_percent": 97.5
       }
     },
@@ -155,6 +155,13 @@
         ],
         "full_tokens": 17593,
         "brief_tokens": 249
+      },
+      {
+        "editors": [
+          "Codex"
+        ],
+        "full_tokens": 17610,
+        "brief_tokens": 250
       },
       {
         "editors": [

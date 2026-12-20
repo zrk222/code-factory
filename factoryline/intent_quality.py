@@ -2726,6 +2726,14 @@ def sanitizer_provider_unchanged(call, aliases, expected, module_for):
     return not cache[key]
 
 
+def _sql_execute_call(call):
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "execute"
+    )
+
+
 def unsafe_sql_driver(
     call,
     requests,
@@ -2749,13 +2757,7 @@ def unsafe_sql_driver(
         scoped_aliases,
         resolve_call,
     )
-    if (
-        driver is None
-        and isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "execute"
-        and call.args
-    ):
+    if driver is None and _sql_execute_call(call) and call.args:
         driver = proven_cursor(call.func.value)
     if driver is None:
         return None
@@ -2781,6 +2783,8 @@ def scoped_unsafe_sql_driver(
     is_tainted,
 ):
     """Apply scoped aliases before resolving a request-tainted SQL sink."""
+    if not _sql_execute_call(call):
+        return None
     scope = getattr(call, "_security_lexical_scope", None)
     statement = getattr(call, "_security_flow_statement", None)
     return unsafe_sql_driver(
@@ -2823,11 +2827,7 @@ def sql_sink_driver(
     call, aliases, connection_names, cursor_names, scope_aliases, resolve_call
 ):
     """Resolve a supported execute receiver to its proven SQL driver."""
-    if (
-        not isinstance(call, ast.Call)
-        or not isinstance(call.func, ast.Attribute)
-        or call.func.attr != "execute"
-    ):
+    if not _sql_execute_call(call):
         return None
     receiver = call.func.value
     driver = sql_cursor_driver(
