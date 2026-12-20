@@ -26,7 +26,7 @@ from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
-    _doctor_json,
+    _doctor_report,
     _doctor_failures,
     add_app_parser,
     add_deep_audit_parser,
@@ -498,8 +498,12 @@ def _doctor(
     mods, checks = _doctor_checks(no_cache=no_cache)
     live = _lazy_import("cli_studio", "live_readiness")()
     elapsed = time.perf_counter() - started
+    record = _live_brief(Path.cwd(), "doctor")
+    if as_json or record:
+        report = _doctor_report(checks, live, record)
     if as_json:
-        return _doctor_json(checks, strict, live)
+        print(json.dumps(report, indent=2))
+        return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)
 
 
@@ -2385,16 +2389,20 @@ _ROUTE_GROUP_INDEX: dict[str | None, str] = {
 } | {None: "_dispatch_route_group_01"}
 
 
-def _dispatch_routes(a, capture_command, p):
-    if a.cmd == "architecture" and not a.json and os.getenv("FACTORY_LIVE_OPERATION"):
+def _live_brief(root, action):
+    if os.getenv("FACTORY_LIVE_OPERATION"):
         from .cli_review_surfaces import architecture_brief_directory
 
-        if directory := architecture_brief_directory(Path(a.root)):
+        if directory := architecture_brief_directory(root, action):
             from functools import partial
 
-            a.record_brief = partial(
-                _lazy_import("savings", "record_context"), directory
-            )
+            return partial(_lazy_import("savings", "record_context"), directory)
+    return None
+
+
+def _dispatch_routes(a, capture_command, p):
+    if a.cmd == "architecture" and os.getenv("FACTORY_LIVE_OPERATION"):
+        a.record_brief = _live_brief(Path(a.root), a.cmd)
     if a.cmd in _DIRECT_ROUTES:
         module, symbol = _DIRECT_ROUTES[a.cmd]
         return getattr(import_module("." + module, __package__), symbol)(a)

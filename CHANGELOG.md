@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The difference measures report size, not billed usage.
+
 - **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check.
 
 ### Upgrade notes
@@ -14,6 +16,10 @@
 - **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
 
 ### Daily checks and proof
+
+- **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
+
+- **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan.
 
 - A completed baseline pass now exits 0 with `scan --detailed-exit-codes`. Receipts retain the findings. Strict completeness and budget checks still apply. Ruff diagnostics retain the rule, path and line (#872).
 - Workspace scans reuse authenticated Python results only when the inputs match. Engine or rule changes invalidate stale observations. Long scans report progress on stderr and include timing and reuse counts in JSON (#877, #883).

@@ -97,9 +97,6 @@ import sys
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
-_AST_DUMP_OPTIONS = dict.fromkeys(
-    {"show_empty"} & (ast.dump.__kwdefaults__ or {}).keys(), True
-)
 
 
 def structural_ast_fingerprint(tree):
@@ -337,6 +334,8 @@ def _fingerprint_epoch_helpers():
         _uncached_structural_ast_fingerprint,
         _structural_ast_leaf_digest,
         _bounded_dump_digest,
+        _effects.bounded_ast_text,
+        _effects._compact_ast_text,
         _subtree_ast_sizes,
         _node_subtree_total,
         _queue_unmeasured_children,
@@ -597,7 +596,7 @@ def epoch_binding_occurrences(statements, name, per_pass_facts):
 
 
 def _bounded_dump_digest(value):
-    dump = ast.dump(value, include_attributes=True, **_AST_DUMP_OPTIONS)
+    dump = _effects.bounded_ast_text(value)
     return hashlib.sha256(
         b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
     ).digest()
@@ -665,28 +664,16 @@ def _uncached_structural_ast_fingerprint(tree):
 
 def _structural_ast_leaf_digest(value):
     """Use the compact stdlib encoding only for a bounded syntax subtree."""
-    ast_cls, list_cls = ast.AST, list
-    if not isinstance(value, ast_cls):
+    if not isinstance(value, ast.AST):
         return None
     pending = [value]
     remaining = 127  # The root consumes one slot. Count children before queuing.
     while pending:
-        node = pending.pop()
-        ndict = node.__dict__
-        for field in node._fields:
-            child = ndict.get(field)
-            if isinstance(child, list_cls):
-                for item in child:
-                    if isinstance(item, ast_cls):
-                        if not remaining:
-                            return None
-                        remaining -= 1
-                        pending.append(item)
-            elif isinstance(child, ast_cls):
-                if not remaining:
-                    return None
-                remaining -= 1
-                pending.append(child)
+        for child in _direct_ast_children(pending.pop()):
+            if not remaining:
+                return None
+            remaining -= 1
+            pending.append(child)
     return _bounded_dump_digest(value)
 
 
@@ -1586,6 +1573,42 @@ def presentation_role_helpers():
     )
 
 
+class _ImportProbeBatch(dict):
+    """One producer capture. Recheck cached paths, including misses, at commit."""
+
+    def __init__(self, root, eligible):
+        super().__init__(eligible)
+        self.root = root
+        self.resolved = root.resolve()
+        self.probes = {}
+        self.helper = live_import_path
+        self.code = getattr(self.helper, "__code__", None)
+
+    def probe(self, path, root):
+        key = str(path)  # Preserve spelling on case-sensitive Windows volumes.
+        if key in self.probes:
+            return self.probes[key][1]
+        result = self.helper(path, root)
+        if len(self.probes) < 16384:
+            self.probes[key] = path, result
+        return result
+
+    def _stable(self):
+        return (
+            self.root.resolve() == self.resolved
+            and live_import_path is self.helper
+            and getattr(self.helper, "__code__", None) is self.code
+        )
+
+    def current(self):
+        if not self._stable():
+            return False
+        for path, expected in self.probes.values():
+            if self.helper(path, self.resolved) != expected:
+                return False
+        return self._stable()
+
+
 def resolve_import_source(
     root,
     path,
@@ -1604,7 +1627,10 @@ def resolve_import_source(
             return None
         root_abs, sources = root, eligible.paths
     else:
-        root_abs, sources = root.resolve(), eligible
+        sources = eligible
+        root_abs = (
+            eligible.resolved if type(eligible) is _ImportProbeBatch else root.resolve()
+        )
         if not isinstance(eligible, dict):
             sources = {p.resolve(): p for p in eligible}
     choices = import_source_choices(
@@ -1624,8 +1650,9 @@ def resolve_import_source(
 def _matching_import_sources(choices, root_abs, sources, *, captured):
     """Group in-root candidates after captured sibling packages shadow modules."""
     matches = {"child": set(), "package": set()}
+    probe = sources.probe if type(sources) is _ImportProbeBatch else live_import_path
     for choice, kind in choices:
-        selected = choice if captured else live_import_path(choice, root_abs)
+        selected = choice if captured else probe(choice, root_abs)
         if captured and choice.name != "__init__.py":
             if choice.with_suffix("") / "__init__.py" in sources:
                 continue
@@ -2155,6 +2182,11 @@ def import_resolution_helpers():
         ast.walk,
         ast.iter_child_nodes,
         resolve_import_source,
+        _ImportProbeBatch.__init__,
+        _ImportProbeBatch.probe,
+        _ImportProbeBatch._stable,
+        _ImportProbeBatch.current,
+        _matching_import_sources,
         _select_resolved_import,
         _captured_import_choice,
         captured_import_inventory_matches,

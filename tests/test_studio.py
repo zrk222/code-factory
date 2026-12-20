@@ -7286,6 +7286,99 @@ def test_live_meter_architecture_brief_directory_requires_own_active_operation(
         assert architecture_brief_directory(root) is None
 
 
+@pytest.mark.parametrize(
+    "host,variable",
+    [("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID")],
+)
+def test_live_meter_tracks_json_checks_without_waiting_for_host_tokens(
+    tmp_path, monkeypatch, capsys, host, variable
+):
+    import json
+    from types import SimpleNamespace
+    from factoryline import cli, live_activity as live, telemetry, architecture_health
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv(variable, "test-meter")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    monkeypatch.setattr(cli, "_doctor_checks", lambda **kw: ([], []))
+    app = live.client_app(host)
+    monkeypatch.setenv("FACTORY_LIVE_APP", app)
+    directory = live.live_directory(tmp_path, create=True)
+    path = directory / ("operation-" + "1" * 20 + "-" + "a" * 32 + ".json")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", path.name)
+
+    def active(action):
+        live.write_live_record(
+            path, dict(schema=live.OPERATION_SCHEMA, action=action, status="running")
+        )
+
+    def readings():
+        views = {"native_usage": None, "context_comparison": None}
+        telemetry.project_usage(app, views)
+        return views.get("context_comparison")
+
+    active("doctor")
+    assert readings() is None
+    for _ in range(2):
+        assert cli._doctor(strict=True, as_json=True) == 0
+        assert json.loads(capsys.readouterr().out)["ok"]
+        assert readings()["session"]["pairs"] == 1
+    active("architecture")
+    report = {
+        "decision": "HEALTHY",
+        "metrics": {
+            "modularity": {"counts": {}, "modules": {}, "grade": "A"},
+            "d_module_ratio": None,
+        },
+        "policy": {"budgets": {}},
+        "next_action": "review",
+        "private": "ignored detail",
+        "regressions": [],
+        "baseline_debt": [],
+    }
+    monkeypatch.setattr(
+        architecture_health, "evaluate_architecture_health", lambda *a, **kw: report
+    )
+    args = SimpleNamespace(
+        cmd="architecture", root=".", strict=True, policy=None, json=True
+    )
+    assert cli._dispatch_routes(args, None, None) == 0
+    assert json.loads(capsys.readouterr().out) == report
+    assert readings()["session"]["pairs"] == 2
+    assert all(
+        "ignored detail" not in p.read_text()
+        for p in (directory / "context").glob("*.json")
+    )
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    assert readings() is None
+
+
+def test_live_meter_keeps_configured_cache_and_rejects_invalid_ranks(
+    tmp_path, monkeypatch
+):
+    from factoryline import telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = tmp_path / "AppData/Local/Temp/data-gym-cache"
+    folder.mkdir(parents=True)
+    (folder / "fb374d419588a4632f3f557e76b4b70aebbca790").write_bytes(b"truncated")
+    for env in (
+        {"TIKTOKEN_CACHE_DIR": ""},
+        {"DATA_GYM_CACHE_DIR": "custom"},
+        {"FACTORY_AUTO_USAGE": "off"},
+    ):
+        before = env.copy()
+        telemetry.bind_meter_cache(env)
+        assert env == before
+    env = {}
+    telemetry.bind_meter_cache(env)
+    assert env["TIKTOKEN_CACHE_DIR"] == str(folder)
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(folder))
+    assert telemetry._cached_tokenizer.__wrapped__() is None
+
+
 def test_live_meter_weekly_delta_needs_timings_and_equivalence_in_window():
     from factoryline.savings import weekly_delta
 

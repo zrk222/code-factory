@@ -280,6 +280,54 @@ _YAML_TYPED_CONSUMER_SLOTS = MappingProxyType(
 )
 
 
+_AST_DUMP = ast.dump
+_DUMP_OPTIONS = dict.fromkeys(
+    {"show_empty"} & (_AST_DUMP.__kwdefaults__ or {}).keys(), True
+)
+_LOCATION = ("lineno", "col_offset", "end_lineno", "end_col_offset")
+_SHOW_NONE = "kind=None" in _AST_DUMP(ast.Constant(value=0, kind=None), **_DUMP_OPTIONS)
+
+
+def bounded_ast_text(node):
+    """Match the runtime dump contract on the fingerprint's <=128-node leaves."""
+    if ast.dump is _AST_DUMP:
+        try:
+            return _compact_ast_text(node)
+        except (KeyError, AttributeError):
+            # Partial, hand-built trees can lack fields and source locations.
+            pass
+    return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+
+
+def _compact_ast_text(node):
+    if isinstance(node, list):
+        return "[" + ", ".join(map(_compact_ast_text, node)) + "]"
+    if not isinstance(node, ast.AST):
+        return repr(node)
+    cls = type(node)
+    fields, attributes = node._fields, node._attributes
+    if not fields and not attributes:
+        return cls.__name__ + "()"
+    if attributes and (
+        attributes != _LOCATION
+        or node.end_lineno is None
+        or node.end_col_offset is None
+    ):
+        return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+    parts = []
+    for name in fields:
+        value = getattr(node, name)
+        if value is None and not _SHOW_NONE and getattr(cls, name, ...) is None:
+            continue
+        parts.append(name + "=" + _compact_ast_text(value))
+    if attributes:
+        parts.append(
+            f"lineno={node.lineno!r}, col_offset={node.col_offset!r}, "
+            f"end_lineno={node.end_lineno!r}, end_col_offset={node.end_col_offset!r}"
+        )
+    return cls.__name__ + "(" + ", ".join(parts) + ")"
+
+
 def _node_subtree_total(node, sizes: dict[int, int]) -> int:
     total = 1
     ast_cls, list_cls = ast.AST, list
