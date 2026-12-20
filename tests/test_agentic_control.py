@@ -3397,7 +3397,11 @@ def test_stop_gate_allows_a_claim_verified_after_the_last_edit(
         *_tool("t2", "Bash", "12 passed in 0.4s", command="python -m pytest -q"),
         _said("Fixed the bug; all tests pass."),
     )
-    assert _stop_gate(tmp_path, capsys, monkeypatch, transcript) == {}
+    confirmed = _stop_gate(tmp_path, capsys, monkeypatch, transcript)
+    assert confirmed == {
+        "systemMessage": "\u2713 Code Factory checked this claim: "
+        "`python -m pytest -q` passed after the last code edit."
+    }
 
 
 @pytest.mark.parametrize(
