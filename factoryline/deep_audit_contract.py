@@ -491,6 +491,114 @@ _STATIC_PROFILES = {
 }
 
 
+def _execution_gap(code: str, action: str, path: str = ".") -> dict:
+    return {"code": code, "path": path, "action": action}
+
+
+def _obligation_gaps(obligations: list[dict], files: dict[str, dict]) -> list[dict]:
+    gaps = []
+    for obligation in obligations:
+        if not set(obligation["paths"] + obligation["requirements"]) <= files.keys():
+            gaps.append(
+                _execution_gap(
+                    "UNBOUND_OBLIGATION",
+                    "Bind every obligation and requirement to inventoried source.",
+                    obligation["id"],
+                )
+            )
+        for challenge in obligation["challenges"]:
+            if (
+                files.get(challenge["fixture_path"], {}).get("sha256")
+                != challenge["fixture_sha256"]
+            ):
+                gaps.append(
+                    _execution_gap(
+                        "UNBOUND_CHALLENGE",
+                        "Bind the challenge fixture bytes to the inventoried candidate.",
+                        challenge["fixture_path"],
+                    )
+                )
+    return gaps
+
+
+def _language_lanes(plan: dict) -> dict[str, set[str]]:
+    by_family = {}
+    for lane in plan["lanes"]:
+        if lane.get("mode") != "sink-coverage":
+            by_family.setdefault(lane["family"], set()).update(lane["languages"])
+    return by_family
+
+
+def _source_families(language: str) -> set[str]:
+    families = {"secrets"}
+    if language == "dependency":
+        families.add("dependencies")
+    elif language == "configuration":
+        families.add("configuration")
+    elif language != "data":
+        families.update({"static", "runtime", "fuzz"})
+    return families
+
+
+def _source_gaps(
+    files: dict[str, dict],
+    language_lanes: dict[str, set[str]],
+    obligations: list[dict],
+) -> list[dict]:
+    # Index only qualifying obligations. A sink lead cannot satisfy a full audit.
+    covered: dict[str, set[str]] = {}
+    for obligation in obligations:
+        covered.setdefault(obligation["family"], set()).update(obligation["paths"])
+    gaps = []
+    for path, item in files.items():
+        language = item["language"]
+        for family in sorted(_source_families(language)):
+            if language not in language_lanes.get(
+                family, ()
+            ) or path not in covered.get(family, ()):
+                gaps.append(
+                    _execution_gap(
+                        "UNCOVERED_SOURCE",
+                        _gap_repair(family, language, path),
+                        path,
+                    )
+                )
+    return gaps
+
+
+def _dependency_scope_gap(plan: dict) -> list[dict]:
+    engines = {lane["engine"] for lane in plan["lanes"]}
+    if {"syft", "osv"} <= engines:
+        return []
+    return [
+        _execution_gap(
+            "DEPENDENCY_DEPTH",
+            "Declare both SBOM inventory (Syft) and vulnerability analysis (OSV).",
+        )
+    ]
+
+
+def _scope_gaps(plan: dict, inventory: dict) -> list:
+    """Source-derived obligations cannot be removed by a narrow PRD or lane."""
+    files = {item["path"]: item for item in inventory["files"]}
+    obligations = plan["obligations"]
+    gaps = _obligation_gaps(obligations, files)
+    lead_rules = {
+        rule
+        for lane in plan["lanes"]
+        if lane.get("mode") == "sink-coverage"
+        for rule in lane["rule_ids"]
+    }
+    qualifying = [
+        item
+        for item in obligations
+        if item["engine"] != "semgrep" or item["detector_rule_id"] not in lead_rules
+    ]
+    gaps.extend(_source_gaps(files, _language_lanes(plan), qualifying))
+    gaps.extend(_dependency_scope_gap(plan))
+    return gaps
+
+
 def _gap_repair(family: str, language: str, path: str) -> str:
     repair = f"Add a {family} analyzer and source-bound obligation for {language}."
     if family != "static":

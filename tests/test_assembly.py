@@ -180,6 +180,20 @@ def _forge_challenge_line(caught=True):
     return json.dumps(row) + "\n"
 
 
+@pytest.mark.parametrize("count", [True, 1.0])
+def test_assembly_rejects_untyped_challenge_counts(tmp_path, monkeypatch, count):
+    from factoryline import assembly
+
+    row = json.loads(_forge_challenge_line())["attribution"]
+    for field in ("n_checked", "n_passed"):
+        assert assembly._forge_mutants_killed({**row, field: count}) == 0
+    challenge = {"passed": True, "mutants_killed": 1, "mutants_total": count}
+    monkeypatch.setattr(assembly, "_prestige_source_challenge", lambda *_: challenge)
+    action = {}
+    ok, _ = assembly._record_prestige_challenge(tmp_path, None, action)
+    assert not ok and action["state"] == "INCOMPLETE"
+
+
 def _native_challenge(root, feature, caught=True):
     path = root / ".forge" / feature / "receipts.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)

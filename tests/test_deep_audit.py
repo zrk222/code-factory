@@ -324,6 +324,27 @@ def test_uncovered_static_source_gives_language_specific_guidance(
     assert ".json" not in static["action"]
 
 
+def test_source_gaps_index_each_obligation_once_and_preserve_family_boundaries():
+    from factoryline.deep_audit import _source_gaps
+
+    class Once(list):
+        reads = 0
+
+        def __iter__(self):
+            self.reads += 1
+            return super().__iter__()
+
+    files = {f"f{i}.ts": {"language": "typescript"} for i in range(128)}
+    lanes = {
+        family: {"typescript"} for family in ("static", "runtime", "fuzz", "secrets")
+    }
+    rows = Once({"family": family, "paths": list(files)} for family in lanes)
+    rows[0]["paths"].remove("f66.ts")
+    [missing] = _source_gaps(files, lanes, rows)
+    assert missing["path"] == "f66.ts" and "static" in missing["action"]
+    assert rows.reads == 1
+
+
 @pytest.mark.parametrize("code", ["UNCOVERED_SOURCE", "DEPENDENCY_DEPTH"])
 def test_capture_retains_authorized_static_observations_despite_other_scope_gaps(
     tmp_path, monkeypatch, code
