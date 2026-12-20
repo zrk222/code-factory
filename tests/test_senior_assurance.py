@@ -1479,7 +1479,7 @@ def test_polyglot_sarif_handoff_and_existing_graph_chain_preserve_source(
     tmp_path, path
 ):
     """Synthetic SARIF conversion, not native detector or signer qualification."""
-    from test_deep_audit_sarif import ANALYZER, report
+    from test_change_review import ANALYZER, report
 
     from factoryline.audit_action_refs import audit_remediation_packet
     from factoryline.deep_audit import _agent_actions

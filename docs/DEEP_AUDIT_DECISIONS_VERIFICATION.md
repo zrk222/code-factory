@@ -89,7 +89,7 @@ Scope: Deep Defect Mesh plan T4 only. Windows, Python 3.11.
 ## Passing checks
 
 - `python -m pytest -q`: **1190 passed, 3 skipped**, 183.11 seconds.
-- `python -m pytest -q tests/test_deep_audit.py tests/test_deep_audit_contract.py tests/test_deep_audit_sarif.py`: **65 passed**.
+- `python -m pytest -q tests/test_deep_audit.py tests/test_deep_audit_contract.py tests/test_change_review.py`: **65 passed**.
 - `specline strict deep-defect-mesh-v1 --root .`: zero warnings.
 - `specline verify-validators deep-defect-mesh-v1 --root .`: all 13 requirement mutations killed.
 - `specline audit deep-defect-mesh-v1 --root . --files factoryline/deep_audit.py --slice factoryline`: no drift.

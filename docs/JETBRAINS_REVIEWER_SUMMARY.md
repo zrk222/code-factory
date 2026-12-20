@@ -53,7 +53,7 @@ needed for this review path.
 
 The paths above describe the original release evidence. After test-module consolidation, current test locations are:
 
-- `tests/test_jetbrains_handshake.py` → `tests/test_codex_metadata.py`
+- `tests/test_jetbrains_handshake.py` → `tests/test_change_review.py`
 - `tests/test_judgment.py` → `tests/test_first_lap.py`
 
 ## Archived reviewer updates
@@ -82,7 +82,7 @@ provider, or MCP account is needed. The plugin remains local and human-led.
 
 The paths above describe the original release evidence. After test-module consolidation, current test locations are:
 
-- `tests/test_jetbrains_handshake.py` → `tests/test_codex_metadata.py`
+- `tests/test_jetbrains_handshake.py` → `tests/test_change_review.py`
 - `tests/test_mcp_setup.py` → `tests/test_mcp.py`
 
 # FactoryLine 0.8.22 — reviewer summary
