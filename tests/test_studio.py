@@ -7623,13 +7623,47 @@ def test_live_viewer_preserves_local_ignore_policy(tmp_path):
     assert not marker.exists()
 
 
+def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    now = 0
+    checks = []
+
+    def request(server):
+        nonlocal now
+        now += 5
+        assert now <= 10
+        server.last_view = now
+
+    def outdated():
+        checks.append(now)
+        return True
+
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio._LiveServer, "handle_request", request)
+    monkeypatch.setattr(studio, "_viewer_outdated", outdated)
+    studio.serve_activity(
+        tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
+    )
+    assert checks == [10]
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
     from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record
 
     state = live_directory(tmp_path, create=True)
-    clock = iter([0, 601])
-    monkeypatch.setattr(studio, "monotonic", lambda: next(clock))
+    # Model an idle wait independently of how often the server reads its clock.
+    now = 0
+
+    def idle(server):
+        nonlocal now
+        assert server.last_view == now == 0
+        now = 601
+
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio._LiveServer, "handle_request", idle)
+    monkeypatch.setattr(studio, "_viewer_outdated", lambda: False)
     studio.serve_activity(tmp_path, state, 0, background=True)
     viewer = state / "viewer.json"
     record = live_record(viewer)
@@ -9450,6 +9484,27 @@ def test_live_sse_stream_auth_and_instant_push(tmp_path):
             thread.join(timeout=2)
 
 
+def _check_compact_professional_modes(page, expect):
+    for layout in ("balanced", "senior"):
+        page.locator(f'[data-cf-set-mode="{layout}"]').click()
+        expect(page.locator("#senior-strip")).to_be_visible()
+        expect(page.locator("#audit-paths")).to_be_hidden()
+        # Sample both fields in one paint before a real poll can replace the fixture.
+        assert page.evaluate("""() => {
+            paintSenior({project:"Current",auto_audit:{state:"OFF"},
+                ops:{resolution_mode:"auto_resolve_safe",paused:false}}, {count:0});
+            return ["senior-verdict","senior-next"].map(id=>document.getElementById(id).textContent);
+        }""") == ["Waiting", "Settings"]
+        page.set_viewport_size({"width": 483, "height": 686})
+        expect(page.locator("#senior-next")).to_be_in_viewport(ratio=1)
+        if layout == "senior":
+            expect(page.locator("#sr-janitor")).to_be_in_viewport(ratio=1)
+            expect(page.locator("#sr-perm-status")).to_be_hidden()
+            page.locator("#senior-settings > summary").press("Enter")
+            expect(page.locator("#sr-perm-status")).to_be_visible()
+            page.locator("#senior-settings > summary").press("Enter")
+
+
 def test_auto_audit_live_progressive_disclosure(tmp_path):
     from factoryline.live_activity import live_view_snapshot
     from factoryline.studio import _activity_html
@@ -9502,24 +9557,7 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
             page.locator("#factory-tools").press("Enter")
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator("#factory-tools").press("Enter")
-            for layout in ("balanced", "senior"):
-                page.locator(f'[data-cf-set-mode="{layout}"]').click()
-                expect(page.locator("#senior-strip")).to_be_visible()
-                expect(page.locator("#audit-paths")).to_be_hidden()
-                # Sample both fields in one paint before a real poll can replace the fixture.
-                assert page.evaluate("""() => {
-                    paintSenior({project:"Current",auto_audit:{state:"OFF"},
-                        ops:{resolution_mode:"auto_resolve_safe",paused:false}}, {count:0});
-                    return ["senior-verdict","senior-next"].map(id=>document.getElementById(id).textContent);
-                }""") == ["Waiting", "Settings"]
-                page.set_viewport_size({"width": 483, "height": 686})
-                expect(page.locator("#senior-next")).to_be_in_viewport(ratio=1)
-                if layout == "senior":
-                    expect(page.locator("#sr-janitor")).to_be_in_viewport(ratio=1)
-                    expect(page.locator("#sr-perm-status")).to_be_hidden()
-                    page.locator("#senior-settings > summary").press("Enter")
-                    expect(page.locator("#sr-perm-status")).to_be_visible()
-                    page.locator("#senior-settings > summary").press("Enter")
+            _check_compact_professional_modes(page, expect)
             expect(page.locator("#factory-reward")).to_be_hidden()
             expect(page.locator("#ops-drawer-btn")).to_be_visible()
             page.locator('[data-cf-set-mode="factory"]').click()
@@ -9536,15 +9574,22 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
                 "factoryd --panel --trust-tests"
             )
             page.locator("#audit-trust").uncheck()
-            page.evaluate(
-                """() => paintJourney({assembly:{feature:"checkout",status:"waiting_for_human",paused_at:"architecture_approval"}})"""
-            )
+            # Feed the pending approval through Live so a poll cannot erase it mid-click.
+            frame["assembly"] = {
+                "feature": "checkout",
+                "status": "waiting_for_human",
+                "paused_at": "architecture_approval",
+            }
+            expect(page.locator("#audit-question")).to_contain_text("checkout")
             page.locator("#audit-accept").click()
             expect(page.locator("#audit-answer")).to_contain_text(
                 "forge gate architected checkout"
             )
             page.locator("#audit-hold").click()
             expect(page.locator("#audit-answer")).to_contain_text("Still paused")
+            # The remaining synthetic paints intentionally differ from the server.
+            page.evaluate("clearTimeout(timer)")
+            del frame["assembly"]
             page.evaluate(
                 """() => paintJourney({assembly:{feature:"bad; input",status:"waiting_for_human",paused_at:"architecture_approval"}})"""
             )
