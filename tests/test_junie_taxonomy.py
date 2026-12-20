@@ -629,6 +629,50 @@ def test_taxonomy_role_index_routes_every_domain_to_a_specialist() -> None:
     assert routed == set(domains)
     assert all(domain["specialist_role"] for domain in domains.values())
     assert taxonomy["agent_usage_contract"]["required_agent_action_fields"]
+    for role in taxonomy["specialist_roles"]:
+        expected = dict.fromkeys(
+            domains[measurement_id]["category"]
+            for measurement_id in role["measurement_ids"]
+        )
+        assert role["categories"] == list(expected), role["specialist_role"]
+
+
+def test_taxonomy_registers_every_role_emitted_by_remediation_handoffs() -> None:
+    from factoryline.agent_contract import audit_remediation_packet
+    from factoryline.audit_taxonomy import agent_taxonomy_context
+
+    packet = audit_remediation_packet(
+        "a" * 64, {"code": "CF-X", "path": "app.py", "line": 1, "severity": "low"}
+    )
+    roles = (packet["worker_role"], packet["reviewer_role"])
+
+    contexts = [agent_taxonomy_context(role) for role in roles]
+
+    assert [
+        context["specialist_roles"][0]["specialist_role"] for context in contexts
+    ] == list(roles)
+    assert (
+        contexts[0]["domains"]
+        and "static_analysis" in contexts[0]["specialist_roles"][0]["categories"]
+    )
+    assert {row["measurement_id"] for row in contexts[1]["domains"]} == {
+        "specialty_ai_review_and_consensus",
+        "reviewer_consensus",
+    }
+
+
+def test_taxonomy_semgrep_scope_matches_the_shipped_default_ruleset() -> None:
+    import yaml
+
+    ruleset = Path(__file__).parents[1] / "deploy/deep-adapters/rules"
+    rules = yaml.safe_load(
+        (ruleset / "semgrep-pattern-limited.yml").read_text(encoding="utf-8")
+    )["rules"]
+    languages = {language for rule in rules for language in rule["languages"]}
+
+    scope = audit_taxonomy()["native_workers"]["semgrep"]["scope"]
+
+    assert f"{len(rules)} rules in {len(languages)} languages" in scope
 
 
 def test_canonical_agent_context_requires_attributed_useful_detections() -> None:

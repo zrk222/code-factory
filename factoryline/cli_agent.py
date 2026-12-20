@@ -35,7 +35,11 @@ def add_parser(sub: Any) -> None:
         "control", help="show the deterministic agent-access control-plane projection"
     )
     control.add_argument("--root", default=".")
-    control.add_argument("--json", action="store_true")
+    control.add_argument(
+        "--json",
+        action="store_true",
+        help="accepted for compatibility; output is always JSON",
+    )
     plan = agent_sub.add_parser(
         "plan",
         help="compile a human-gated request-routing plan without dispatching work",
@@ -229,11 +233,12 @@ def _run_drift_command(
 def _run_extended_command(
     args: Any, build_receipt: Any, verify_receipt: Any
 ) -> dict[str, Any]:
+    root = Path(args.root)  # relative inputs belong to --root, not the CWD
     if args.verify:
-        receipt = json.loads(Path(args.verify).read_text(encoding="utf-8"))
+        receipt = json.loads((root / args.verify).read_text(encoding="utf-8"))
         return verify_receipt(receipt)
     evidence = (
-        json.loads(Path(args.evidence).read_text(encoding="utf-8"))
+        json.loads((root / args.evidence).read_text(encoding="utf-8"))
         if args.evidence
         else {}
     )

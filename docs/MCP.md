@@ -295,9 +295,11 @@ the native plugin runs explicit local CLI checks when installed.
 | `factory://status` | The same status payload | Read only |
 | `factory://graph` | The same Graph Ops payload | Read only |
 
-Every tool declares MCP read-only, non-destructive, idempotent, and closed-world
-hints. Root-relative path input is mandatory; absolute paths and parent
-traversal fail with JSON-RPC `-32602`.
+Every tool declares MCP read-only, non-destructive, and idempotent hints. All
+are closed-world except `factory.github_overview`, which declares
+`openWorldHint: true` because it reads GitHub through the connected CLI.
+Root-relative path input is mandatory; absolute paths and parent traversal
+fail with JSON-RPC `-32602`.
 
 `factory.project_scope_review` reports matched keywords and status projections;
 it does not generate an AppForge design or execute SaaS proof. In this package,

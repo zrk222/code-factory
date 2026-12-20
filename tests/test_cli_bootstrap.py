@@ -5704,3 +5704,180 @@ def test_t3_app_git_and_links(tmp_path, monkeypatch):
     except OSError:
         pytest.skip("symlinks unavailable")
     assert not t3_app(tmp_path, ["apps/mobile/link"])
+
+
+@pytest.mark.parametrize(
+    "group",
+    [
+        "operations-control",
+        "lifecycle",
+        "service-boundary",
+        "repair-loop",
+        "repo-coordinate",
+    ],
+)
+def test_coordination_templates_render_without_root(group, capsys):
+    from factoryline.cli import main
+
+    assert main([group, "template", "--json"]) == 0
+    assert isinstance(json.loads(capsys.readouterr().out), dict)
+
+
+def test_prd_seal_intent_reports_coded_error_without_message_attribute(
+    tmp_path, capsys
+):
+    from factoryline.cli import main
+
+    args = ["prd", "seal-intent", "missing", "--approval", "a", "--signer", "s"]
+    args += ["--issuer", "i", "--out", "o", "--root", str(tmp_path), "--json"]
+    assert main(args) == 1
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] and error["message"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["evidence", "feat", "--json"],
+        ["verify-trace", "missing.json", "--json"],
+        ["replay", "missing.json", "--json"],
+        ["proofs", "challenge", "missing.json", "--json"],
+        ["attest", "missing.json", "--json"],
+        ["verify-passport", "missing.json", "--json"],
+        ["challenge", "feat", "--trace", "missing.json"],
+        ["app", "from-prd", "missing.md", "--json"],
+        ["resilience", "plan", "missing", "--out", "o.json", "--json"],
+    ],
+)
+def test_missing_input_files_are_coded_errors(args, tmp_path, monkeypatch, capsys):
+    from factoryline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    assert main(args) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and err.strip()
+    if "--json" in args:
+        assert json.loads(err)["code"]
+
+
+def test_binary_payloads_are_rejected_without_traceback(tmp_path, monkeypatch, capsys):
+    from factoryline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    Path("bin.dat").write_bytes(b"\xff\xfe\x00bin")
+    identity = ["--tenant", "t", "--subject", "s"]
+    record = ["continuity", "record", "bin.dat", "--db", "k.db", *identity]
+    commands = [
+        (["control", "init", "--db", "c.db"], ["control", "evidence-put", "bin.dat"]),
+        (["continuity", "init", "--db", "k.db"], record),
+    ]
+    extra = [
+        ["--db", "c.db", *identity],
+        ["--purposes", "p@1", "--idempotency-key", "k"],
+    ]
+    for (init, command), more in zip(commands, extra):
+        assert main(init) == 0
+        capsys.readouterr()
+        assert main([*command, *more]) == 1
+        assert json.loads(capsys.readouterr().out)["verdict"] == "ERROR"
+
+
+def test_agent_extended_resolves_inputs_against_root(tmp_path, monkeypatch, capsys):
+    from factoryline.cli import main
+
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "ev.json").write_text("{}", encoding="utf-8")
+    args = ["agent", "extended", "feat", "--root", str(root), "--evidence", "ev.json"]
+    args += ["--timestamp", "2026-01-01T00:00:00Z", "--json"]
+    monkeypatch.chdir(root)
+    expected = main(args), capsys.readouterr().out
+    monkeypatch.chdir(tmp_path)
+    assert (main(args), capsys.readouterr().out) == expected
+    assert "E_INPUT" not in expected[1]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["habituation", "status", "--allow-block", "--json"],
+        ["habituation", "sample", "--rate", "0", "--json"],
+        ["habituation", "resample", "nope", "--reviewer", "r", "--json"],
+    ],
+)
+def test_habituation_refusals_honor_json(args, tmp_path, capsys):
+    from factoryline.cli import main
+
+    assert main([*args, "--root", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    error = json.loads(captured.err)
+    assert error["code"] and error["message"] and not captured.out
+
+
+def test_help_explains_compatibility_flags_and_confusable_commands(capsys):
+    from factoryline.cli import _build_parser, main
+
+    always_json = [
+        ["ops", "status"],
+        ["mission-control", "status"],
+        ["intake", "status"],
+        ["agent", "control"],
+        ["outcome", "summary"],
+        ["cdte", "report"],
+        ["commercial", "plan"],
+        ["ci", "init"],
+    ]
+    for command in always_json:
+        with pytest.raises(SystemExit):
+            main([*command, "--help"])
+        text = " ".join(capsys.readouterr().out.split())
+        if command[0] == "ci":
+            assert "feature whose proof evidence" in text
+        else:
+            assert "accepted for compatibility; output is always JSON" in text
+    sub = next(
+        action
+        for action in _build_parser()._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    helps = {choice.dest: choice.help or "" for choice in sub._choices_actions}
+    assert "update-check" in helps["update"] and "update " in helps["update-check"]
+    assert "controls " in helps["control"] and "control " in helps["controls"]
+    assert "PR-comment workflow" in " ".join(
+        choice.help or ""
+        for choice in next(
+            action
+            for action in sub.choices["ci"]._actions
+            if isinstance(action, argparse._SubParsersAction)
+        )._choices_actions
+    )
+
+
+def test_help_all_lists_commands_handled_before_the_parser(monkeypatch, capsys):
+    class StubCli:
+        @staticmethod
+        def main(values):
+            print("parser help")
+            return 0
+
+    monkeypatch.setitem(sys.modules, "factoryline.cli", StubCli)
+    monkeypatch.delenv("FACTORY_LIVE_HOST", raising=False)
+    assert bootstrap.main(["--help-all"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("parser help")
+    assert all(name in out for name in ("live", "blame", "ir-runbook"))
+
+
+def test_dispatch_routes_exactly_the_live_hosts_to_the_local_client(monkeypatch):
+    from factoryline import cli_bootstrap
+    from factoryline.live_activity import HOSTS
+
+    monkeypatch.setattr(cli_bootstrap, "_auto_panel", lambda *_: None)
+    monkeypatch.setattr(cli_bootstrap, "_local_client", lambda _v, host, _p: host)
+    monkeypatch.setattr(cli_bootstrap, "_run_command", lambda _v: "direct")
+
+    routed = [cli_bootstrap._dispatch_local(["status"], host) for host in HOSTS]
+
+    assert routed == list(HOSTS)
+    assert cli_bootstrap._dispatch_local(["status"], "unknown-host") == "direct"
+    assert cli_bootstrap._dispatch_local(["status"], None) == "direct"

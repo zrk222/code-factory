@@ -3331,3 +3331,134 @@ def test_doctor_missing_brick_always_requires_setup(capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["ok"] is False
     assert cli.main(["doctor"]) == 1
     assert "[factory]" in capsys.readouterr().out
+
+
+def test_trace_and_rollup_ignore_receipts_of_a_feature_sharing_the_prefix(tmp_path):
+    from factoryline.contract import rollup_receipts
+
+    ensure_layout(tmp_path)
+    Receipt("specline", "strict", "auth", False).write(tmp_path)
+    Receipt("specline", "strict", "auth-login", True).write(tmp_path)
+
+    trace = build_trace(tmp_path, "auth")
+    assert [(node["stage"], node["ok"]) for node in trace["nodes"]] == [
+        ("strict", False)
+    ]
+    assert all("auth-login" not in node["receipt_path"] for node in trace["nodes"])
+    rollup = rollup_receipts(tmp_path, "auth")
+    assert rollup["receipt_snapshot"]["invalid_count"] == 0
+    assert [row["status"] for row in rollup["stages"]] == ["failed"]
+
+
+def test_feature_receipt_paths_treat_glob_metacharacters_literally(tmp_path):
+    from factoryline.contract import feature_receipt_paths
+
+    for name in ("specline-f[1]-strict-1.json", "specline-f1-strict-2.json"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    found = feature_receipt_paths(tmp_path, "f[1]")
+    assert [path.name for path in found] == ["specline-f[1]-strict-1.json"]
+
+
+def test_trace_refuses_a_newer_unreadable_receipt_instead_of_an_older_pass(tmp_path):
+    ensure_layout(tmp_path)
+    Receipt("specline", "strict", "f", True).write(tmp_path)
+    receipts = tmp_path / LAYOUT["receipts"]
+    (receipts / "specline-f-strict-99999999999999.json").write_text(
+        '{"module": "specline", "stage": "strict", "feature": "f", "ok": "false"',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unreadable"):
+        build_trace(tmp_path, "f")
+
+
+def test_replay_plan_covers_every_sealed_gate_and_design_and_decision_inputs(tmp_path):
+    trace = _write_proof_fixture(tmp_path)
+    stages = lambda paths: [  # noqa: E731
+        f"{item['module']}:{item['stage']}"
+        for item in replay_plan(trace, paths)["commands"]
+    ]
+    spec = stages(["specs/f.md"])
+    assert {"specline:gate-spec", "specline:tasks", "specline:gate-plan"} <= set(spec)
+    assert "specline:gate" not in spec
+    assert all(
+        item["command"]
+        for item in replay_plan(trace, ["specs/f.md"])["commands"]
+        if item["module"] == "specline"
+    )
+    assert "hsf:compile" in stages(["specs/f.yaml"])
+    assert stages(["smoke/f.ui"]) == ["prestige:score", "prestige:states"]
+
+
+def test_execute_replay_does_not_pass_when_nothing_ran(tmp_path):
+    from factoryline.proof import execute_replay
+
+    for commands in (
+        [],
+        [{"module": "factoryline", "stage": "evidence", "command": None}],
+    ):
+        result = execute_replay({"feature": "f", "commands": commands}, root=tmp_path)
+        assert result["ok"] is False
+
+
+def test_prestige_stage_is_incomplete_not_a_crash_when_the_challenge_is_unavailable(
+    tmp_path,
+):
+    from types import SimpleNamespace
+
+    from factoryline.assembly import _record_prestige_challenge
+
+    action: dict = {}
+    passed, evidence = _record_prestige_challenge(
+        tmp_path, SimpleNamespace(inputs={}), action
+    )
+    assert passed is False and action["state"] == "INCOMPLETE"
+    assert (
+        evidence["design_challenge"]["summary"]
+        == "Prestige source challenge unavailable"
+    )
+
+
+def test_proof_delta_status_reports_the_newest_receipt_not_the_last_name(tmp_path):
+    import os
+
+    from factoryline.proof_delta import proof_delta_status
+
+    directory = tmp_path / ".factory" / "proof-deltas"
+    directory.mkdir(parents=True)
+    for index, name in enumerate(["attempt-10.json", "attempt-9.json"]):
+        path = directory / name
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, ns=(10**18 + index, 10**18 + index))
+    os.utime(directory / "attempt-10.json", ns=(2 * 10**18, 2 * 10**18))
+    status = proof_delta_status(tmp_path)
+    assert status["latest"]["path"].endswith("attempt-10.json")
+
+
+def test_doctor_trusts_the_cli_on_path_over_this_interpreters_metadata(monkeypatch):
+    from factoryline import protocol
+
+    monkeypatch.setattr(protocol, "package_version", lambda _package: "0.0.1")
+    result = compatibility(
+        "specline", MODULES["specline"], reported_version=MINIMUM_VERSIONS["specline"]
+    )
+    assert result.version == MINIMUM_VERSIONS["specline"] and result.version_ok
+
+
+def test_survival_card_rejects_an_unsigned_legacy_envelope(tmp_path, monkeypatch):
+    from factoryline import enterprise_receipts, gauntlet
+
+    monkeypatch.setattr(
+        enterprise_receipts,
+        "verify_receipt_v2",
+        lambda *_a: {"verdict": "LEGACY_UNVERIFIED"},
+    )
+    monkeypatch.setattr(gauntlet, "validate_survival_card", lambda value: value)
+    card = tmp_path / "card.json"
+    card.write_text(json.dumps({"card_sha256": "a" * 64}), encoding="utf-8")
+    envelope = tmp_path / "legacy.json"
+    envelope.write_text('{"schema": "factory.receipt.v1"}', encoding="utf-8")
+    with pytest.raises(gauntlet.GauntletError) as exc:
+        gauntlet.verify_survival_card(
+            card, envelope_path=envelope, trust_root_path=tmp_path / "trust.json"
+        )
+    assert exc.value.code == "SURVIVAL_CARD_SIGNATURE_INVALID"

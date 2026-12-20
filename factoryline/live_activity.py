@@ -503,6 +503,23 @@ def request_stop(root: Path) -> dict[str, Any]:
 
 
 BRICKS = ("factory", "specline", "forge", "hsf", "prestige", "appforge")
+# Contract module ids and package names that name a brick executable.
+MODULE_ALIASES = {
+    "spec": "specline",
+    "forgeline": "forge",
+    "harness-factory": "hsf",
+    "prestige-design": "prestige",
+    "factoryline": "factory",
+    "red-team": "redteam",
+}
+
+
+def _brick_name(name):
+    """Map a contract module id to its brick executable name; others pass through."""
+    key = str(name).lower()
+    return MODULE_ALIASES.get(key, key)
+
+
 HOSTS = (
     "codex",
     "claude",
@@ -786,9 +803,12 @@ def _current_file(path, row, status, now):
     return _display_file(row.get("input_file"))
 
 
+_INPUT_BRICKS = frozenset(BRICKS) - {"factory"}
+
+
 def live_input_file(root, brick, args):
     """Recognize only explicit, single-file companion inputs in the workspace."""
-    if brick not in {"specline", "forge", "hsf", "prestige", "appforge"}:
+    if _brick_name(brick) not in _INPUT_BRICKS:
         return None
     if len(args) < 2 or args[0] not in {
         "strict",
@@ -3037,16 +3057,7 @@ def _brick_line(brick, activity):
 
 
 def _panel_module(name):
-    key = str(name).lower()
-    aliases = {
-        "spec": "specline",
-        "forgeline": "forge",
-        "harness-factory": "hsf",
-        "prestige-design": "prestige",
-        "factoryline": "factory",
-        "red-team": "redteam",
-    }
-    key = aliases.get(key, key)
+    key = _brick_name(name)
     return key if key in (*BRICKS, "redteam") else None
 
 

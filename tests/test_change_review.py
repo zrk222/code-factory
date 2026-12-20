@@ -2727,3 +2727,18 @@ def test_pre_pr_owned_tool_copy_does_not_copy_system_metadata(tmp_path, monkeypa
     assert tool.is_file()
     assert len(directories) == 2
     assert tool.read_bytes() == (directories[1] / tool.name).read_bytes()
+
+
+def test_proof_review_without_diff_base_is_a_one_line_coded_error(tmp_path, capsys):
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    (tmp_path / "a.txt").write_text("a\n")
+    _scope_commit(tmp_path, "only commit")
+    _scope_git(tmp_path, "branch", "-M", "trunk")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True
+    ).stdout.strip()
+    args = ["github", "proof-review", "--root", str(tmp_path), "--head-sha", head]
+    assert main([*args, "--json"]) == 2
+    error = json.loads(capsys.readouterr().err)
+    assert error["code"] == "DIFF_BASE_UNAVAILABLE"
+    assert error["message"] and "\n" not in error["message"]

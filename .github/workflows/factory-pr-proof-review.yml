@@ -130,7 +130,7 @@ jobs:
               if not changed.isdisjoint(gate["inputs"] + gate.get("absent_inputs", []))
           ]
           if gates:
-              packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.9"]
+              packages = ["pytest==9.0.2", "code-factory-2-forge==0.10.10"]
               selected = {gate["name"] for gate in gates}
               companion_for_gate = {
                   "module-ownership": "code-factory-3-compile",

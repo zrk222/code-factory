@@ -1643,7 +1643,8 @@ def test_mcp_rejects_malformed_and_unsafe_requests_without_writing(tmp_path: Pat
     ]
     for request in requests:
         response = dispatch(request, tmp_path)
-        assert response["error"]["code"] == -32602
+        invalid_request = request.get("jsonrpc") != "2.0"
+        assert response["error"]["code"] == (-32600 if invalid_request else -32602)
         assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
 
     unknown_method = dispatch(
@@ -2947,3 +2948,101 @@ def test_hollow_profile_serves_only_the_loop_tools(tmp_path, monkeypatch):
         == 0
     )
     assert len(json.loads(output.getvalue())["result"]["tools"]) == 3
+
+
+def test_mcp_stdio_keeps_serving_after_an_unexpected_handler_error(
+    tmp_path, monkeypatch
+):
+    def broken(_root, _arguments):
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(mcp._TOOL_HANDLERS, "factory.graph_ops", broken)
+    incoming = StringIO(
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"factory.graph_ops","arguments":{}}}\n'
+        "{not json\n"
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/list"}\n'
+    )
+    outgoing = StringIO()
+
+    assert serve_stdio(tmp_path, input_stream=incoming, output_stream=outgoing) == 0
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert replies[0]["id"] == 1 and replies[0]["error"]["code"] == -32603
+    assert replies[0]["error"]["data"]["marker"] == "MCP_INTERNAL_ERROR"
+    assert "boom" not in json.dumps(replies[0])
+    assert replies[1]["error"]["code"] == -32700
+    assert replies[2] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert replies[3]["result"]["marker"] == "FACTORY_MCP_TOOL_INVENTORY"
+
+
+@pytest.mark.parametrize("profile", ["devin", "hollow"])
+def test_mcp_profiles_answer_ping_and_survive_handler_errors(
+    tmp_path, monkeypatch, profile
+):
+    from factoryline import mcp_setup
+
+    monkeypatch.setattr(
+        mcp_setup, "_hollow_call", lambda *_a: (_ for _ in ()).throw(KeyError("x"))
+    )
+    incoming = StringIO(
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"factory.hollow_status","arguments":{}}}\n'
+        '{"jsonrpc":"2.0","id":3,"method":"tools/list"}\n'
+    )
+    outgoing = StringIO()
+
+    assert (
+        serve_stdio(
+            tmp_path, input_stream=incoming, output_stream=outgoing, profile=profile
+        )
+        == 0
+    )
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert replies[0]["result"] == {}
+    assert [reply["id"] for reply in replies] == [1, 2, 3]
+    assert "result" in replies[2]
+
+
+def test_mcp_stdio_streams_are_utf8_even_when_the_pipe_is_cp1252():
+    import io
+
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252")
+    mcp._utf8_stream(stream, newline="\n").write('{"feature":"café → 🚀"}\n')
+    stream.flush()
+    assert raw.getvalue().decode("utf-8") == '{"feature":"café → 🚀"}\n'
+
+
+def test_mcp_rejections_keep_their_markers_and_paths_stay_in_the_workspace(tmp_path):
+    def call(name, arguments):
+        return dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            tmp_path,
+        )
+
+    junie = call(
+        "factory.junie_review",
+        {"source": "jetbrains_active_changelist", "changed_paths": ["x"]},
+    )
+    assert junie["error"]["code"] == -32602
+    assert junie["error"]["data"]["marker"].startswith("JUNIE_")
+    outside = tmp_path.parent / "outside-manifest.json"
+    outside.write_text("{}", encoding="utf-8")
+    for value in (str(outside), "../outside-manifest.json", ["x"]):
+        response = call("factory.update_status", {"manifest_path": value})
+        assert response["error"]["code"] == -32602
+        assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
+    for name, arguments in (
+        ("factory.graph_ops", {"format": []}),
+        ("factory.search_audit_rules", {"query": "sql", "lane": ["x"]}),
+    ):
+        assert call(name, arguments)["error"]["code"] == -32602
+    cards = tmp_path / ".factory" / "task-cards"
+    cards.mkdir(parents=True)
+    (cards / "bad.json").write_bytes(b"\xff\xfe{")
+    assert call("factory.task_board_status", {})["error"]["code"] == -32602

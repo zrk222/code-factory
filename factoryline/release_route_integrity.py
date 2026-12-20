@@ -43,7 +43,7 @@ def _job(workflow: str, name: str) -> str:
 def _needs_include(job: str, required: set[str]) -> bool:
     """Require dependency edges regardless of harmless ordering or extra gates."""
     try:
-        value = yaml.safe_load(job)
+        value = yaml.load(job, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except yaml.YAMLError:
         return False
     if not isinstance(value, dict):
@@ -124,7 +124,9 @@ def _vscode_candidate_publish(publish: str) -> bool:
 
 def _vscode_locked_publisher(publish: str) -> bool:
     try:
-        steps = yaml.safe_load(publish)["steps"]
+        steps = yaml.load(
+            publish, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+        )["steps"]
         install, command = next(
             (left, right)
             for left, right in zip(steps, steps[1:])

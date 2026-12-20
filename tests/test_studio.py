@@ -7285,6 +7285,19 @@ def test_live_startup_keeps_session_analysis_lazy():
     assert result.returncode == 0, result.stderr
 
 
+def test_live_command_accepts_contract_module_ids_as_brick_executables(tmp_path):
+    from factoryline.cli_studio import _live_options
+    from factoryline.live_activity import live_input_file
+
+    _, command = _live_options(["--", "forgeline", "qa", "--strict"])
+    (tmp_path / "spec.md").write_text("# spec\n", encoding="utf-8")
+
+    assert command == ["forge", "qa", "--strict"]
+    assert live_input_file(tmp_path, "forgeline", ["strict", "spec.md"]) == "spec.md"
+    with pytest.raises(SystemExit):
+        _live_options(["--", "red-team", "scan"])
+
+
 def test_live_build_identity_covers_assets_and_is_stable_per_process(
     tmp_path, monkeypatch
 ):

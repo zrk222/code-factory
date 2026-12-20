@@ -119,7 +119,7 @@ class MeterLog:
         if not self.path.exists():
             return []
         out = []
-        for line in self.path.read_text().splitlines():
+        for line in self.path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 payload = json.loads(line)
                 out.append(StageTiming(**payload))

@@ -677,12 +677,28 @@ _COMMAND_RUNNERS = {
 }
 
 
+def _input_error(
+    a, command: str, exc: Exception, schema="factory.proof-error.v1"
+) -> int:
+    """Report an unreadable or malformed input file as a coded error."""
+    code = getattr(exc, "code", "E_INPUT")
+    if getattr(a, "json", False):
+        error = {"schema": schema, "code": code, "message": str(exc)}
+        print(json.dumps(error, indent=2), file=sys.stderr)
+    else:
+        print(f"{command} failed: {code}: {exc}", file=sys.stderr)
+    return 2
+
+
 def run_artifacts(a) -> int:
     """Dispatch local proof artifacts without network, merge, or deployment authority."""
     handler = _COMMAND_RUNNERS.get(a.cmd)
     if handler is None:
         raise ValueError(f"unsupported artifact command: {a.cmd}")
-    return handler(a)
+    try:
+        return handler(a)
+    except (OSError, ValueError) as exc:  # includes JSON and Unicode decode errors
+        return _input_error(a, a.cmd, exc)
 
 
 def add_pr_parser(sub) -> None:

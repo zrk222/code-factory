@@ -394,3 +394,20 @@ def test_public_report_on_empty_store(tmp_path):
     assert report["scans"] == 0
     assert report["fail_closed_rate"] is None
     assert report["quantification_withheld_rate"] is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["scan", "r1", "missing.json", "--json"],
+        ["resolve", "r1", "c1", "--decision", "d", "--approved-by", "me", "--json"],
+    ],
+)
+def test_cdte_refusals_honor_json(args, tmp_path, monkeypatch, capsys):
+    from factoryline.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    assert main(["cdte", *args]) == 2
+    captured = capsys.readouterr()
+    error = json.loads(captured.err)
+    assert error["code"] and error["message"] and not captured.out

@@ -11,6 +11,13 @@ COMMAND_GROUP = "coordination"
 OWNER = "coordination-maintainers"
 
 
+def _add_template_args(template: Any) -> None:
+    template.add_argument(
+        "--root", default=".", help="accepted for consistency; templates read no files"
+    )
+    template.add_argument("--json", action="store_true")
+
+
 def add_parser(sub: Any) -> None:
     """Register coordination boundaries without loading their ledgers."""
     operations = sub.add_parser(
@@ -23,7 +30,7 @@ def add_parser(sub: Any) -> None:
     template = operations_sub.add_parser(
         "template", help="render a secret-free operations-control manifest template"
     )
-    template.add_argument("--json", action="store_true")
+    _add_template_args(template)
     assess = operations_sub.add_parser(
         "assess", help="write one fail-closed local operations-control receipt"
     )
@@ -51,7 +58,7 @@ def add_parser(sub: Any) -> None:
     template = lifecycle_sub.add_parser(
         "template", help="render a secret-free lifecycle event template"
     )
-    template.add_argument("--json", action="store_true")
+    _add_template_args(template)
     record = lifecycle_sub.add_parser(
         "record", help="append one hash-linked local lifecycle event"
     )
@@ -79,7 +86,7 @@ def add_parser(sub: Any) -> None:
     template = boundary_sub.add_parser(
         "template", help="render a secret-free service-boundary manifest template"
     )
-    template.add_argument("--json", action="store_true")
+    _add_template_args(template)
     check = boundary_sub.add_parser(
         "check",
         help="classify changed source and fail closed on declared boundary violations",
@@ -107,7 +114,7 @@ def add_parser(sub: Any) -> None:
         "template",
         help="render a secret-free proof-gated repair-loop manifest template",
     )
-    template.add_argument("--json", action="store_true")
+    _add_template_args(template)
     assess = repair_sub.add_parser(
         "assess",
         help="write one immutable local repair-loop packet after binding all supplied evidence",
@@ -140,7 +147,7 @@ def add_parser(sub: Any) -> None:
         "template",
         help="render a secret-free multi-repository coordination manifest template",
     )
-    template.add_argument("--json", action="store_true")
+    _add_template_args(template)
     plan = coordinate_sub.add_parser(
         "plan", help="derive a fail-closed sequential plan from pinned local Git heads"
     )

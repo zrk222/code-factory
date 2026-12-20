@@ -142,62 +142,6 @@ def assembly_stage_order(module: str, stage: str) -> tuple[int, str, str]:
     )
 
 
-def invalidated_stages(path: str) -> tuple[tuple[str, str, str], ...]:
-    """Map a normalized repository path to ordered proof obligations and reasons."""
-    if path.startswith(("specs/", "plans/", "handoff/")):
-        return (
-            ("specline", "strict", "spec contract changed"),
-            ("specline", "verify-validators", "spec validator coverage changed"),
-            ("specline", "gate", "sealed spec evidence changed"),
-            ("forgeline", "architect", "architecture may need regeneration"),
-            ("forgeline", "review", "architecture review may be stale"),
-            ("forgeline", "arch-gate", "architecture gate may be stale"),
-            ("forgeline", "verify-tests", "test instrument must match new spec"),
-            ("forgeline", "smoke", "runtime evidence may be stale"),
-        )
-    if path.endswith(".ssat.yaml") or "ssat" in path:
-        return (
-            ("forgeline", "architect", "SSAT scaffold changed"),
-            ("forgeline", "review", "SSAT review may be stale"),
-            ("forgeline", "arch-gate", "SSAT gate may be stale"),
-            (
-                "forgeline",
-                "verify-tests",
-                "stub identity and hollow-test proof changed",
-            ),
-            ("forgeline", "smoke", "runtime evidence may be stale"),
-        )
-    if path.startswith("smoke/"):
-        return (
-            ("forgeline", "verify-tests", "smoke instrument changed"),
-            ("forgeline", "smoke", "runtime smoke evidence changed"),
-        )
-    if path.startswith("slices/"):
-        return (
-            ("forgeline", "smoke", "implementation behavior changed"),
-            ("forgeline", "ship", "shipping receipt must reflect new implementation"),
-        )
-    if path in {"harness/harness.yaml", "harness/protected.lock.json"}:
-        return (("hsf", "harness-check", "harness policy or protection changed"),)
-    if path.startswith(("registry/", "registry_store/")):
-        return (("hsf", "compile", "compiled artifact changed"),)
-    if path.endswith((".md", ".rst", ".txt")):
-        return (("factoryline", "evidence", "public evidence/docs changed"),)
-    return (
-        (
-            "specline",
-            "strict",
-            "unknown change; safest minimal entry is input contract",
-        ),
-        (
-            "specline",
-            "verify-validators",
-            "unknown change may affect validator coverage",
-        ),
-        ("forgeline", "smoke", "unknown change may affect behavior"),
-    )
-
-
 BASE_REQUIRED_MODULES = ("specline", "forgeline")
 
 
@@ -273,7 +217,8 @@ def compatibility(
 ) -> Compatibility:
     """Evaluate producer compatibility against explicit minimum and maximum versions."""
     installed = shutil.which(meta["cli"]) is not None
-    version = package_version(meta["pip"]) or reported_version
+    # Assembly runs the CLI on PATH, so its own report outranks this interpreter's metadata.
+    version = reported_version or package_version(meta["pip"])
     minimum = MINIMUM_VERSIONS[module]
     required = REQUIRED_COMMANDS[module]
     advertised = set(re.findall(r"[\w-]+", help_text or ""))

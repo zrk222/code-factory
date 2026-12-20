@@ -20,11 +20,11 @@ from typing import Iterable
 from . import canonical_ascii_json_compat_bytes as _canonical_encode
 from .attribution import rollup_attributions
 from .contract import LAYOUT, MODULES, Receipt, ensure_layout
+from .contract import feature_receipt_paths, invalidated_stages
 from .meter import summarize
 from .protocol import (
     CHALLENGE_SCHEMA,
     DEFAULT_CHAIN,
-    invalidated_stages,
     receipt_stage,
     PASSPORT_SCHEMA,
     assembly_stage_order as _stage_order,
@@ -89,11 +89,16 @@ def _artifact_hashes(root: Path, receipt: Receipt) -> list[dict]:
 def _load_latest_receipts(root: Path, feature: str) -> list[dict]:
     receipt_dir = root / LAYOUT["receipts"]
     latest: dict[tuple[str, str], tuple[float, Path, Receipt, dict]] = {}
-    for path in receipt_dir.glob(f"*-{feature}-*.json"):
+    for path in feature_receipt_paths(receipt_dir, feature):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
             receipt = Receipt.from_dict(payload)
-        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            # A newer unreadable receipt must not let an older pass stand in for it.
+            raise ValueError(
+                f"receipt {path.name} is unreadable; repair or remove it before tracing"
+            ) from exc
+        if receipt.feature != feature:
             continue
         key = (receipt.module, receipt.stage)
         current = latest.get(key)
@@ -416,7 +421,9 @@ def execute_replay(plan: dict, *, root: Path) -> dict:
         "trace_sha256": plan.get("trace_sha256"),
         "executed": True,
         "results": results,
-        "ok": all(item.get("status") in {"ok", "skipped"} for item in results),
+        # Skipped stages prove nothing: a replay passes only when it ran something.
+        "ok": any(item.get("status") == "ok" for item in results)
+        and all(item.get("status") in {"ok", "skipped"} for item in results),
     }
 
 

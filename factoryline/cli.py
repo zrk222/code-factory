@@ -531,6 +531,9 @@ def __getattr__(name: str):
     raise AttributeError(name)
 
 
+_ALWAYS_JSON = "accepted for compatibility; output is always JSON"
+
+
 def _root_parser() -> argparse.ArgumentParser:
     return _lazy_import("cli_first_lap", "FactoryParser")(
         prog="factory",
@@ -815,7 +818,8 @@ def _build_parser(
     _lazy_import("savings", "register_savings_cli")(sub)
 
     s = sub.add_parser(
-        "update-check", help="report whether a newer release exists; installs nothing"
+        "update-check",
+        help="ask PyPI for a newer release; installs nothing (update reads a local manifest)",
     )
     s.add_argument("--root", default=".")
     s.add_argument("--force", action="store_true", help="ignore the 24h cache")
@@ -901,7 +905,7 @@ def _build_parser(
     )
     cdte_report.add_argument("--root", default=".")
     cdte_report.add_argument("--out")
-    cdte_report.add_argument("--json", action="store_true")
+    cdte_report.add_argument("--json", action="store_true", help=_ALWAYS_JSON)
     resolve = cdte_sub.add_parser(
         "resolve", help="record an ADR decision or an expiring override"
     )
@@ -1255,8 +1259,10 @@ def _build_parser(
 
     s = sub.add_parser("ci", help="write an opt-in GitHub PR-comment workflow")
     ci_sub = s.add_subparsers(required=True, dest="ci_cmd")
-    ci_init = ci_sub.add_parser("init")
-    ci_init.add_argument("--feature", required=True)
+    ci_init = ci_sub.add_parser("init", help="write the opt-in PR-comment workflow")
+    ci_init.add_argument(
+        "--feature", required=True, help="feature whose proof evidence it verifies"
+    )
     ci_init.add_argument("--out", default=".github/workflows/factory-proof.yml")
 
     s = sub.add_parser("rollup", help="aggregate per-node attribution from receipts")
@@ -1712,7 +1718,7 @@ def _build_parser(
     )
     intake_read.add_argument("--root", default=".")
     intake_read.add_argument("--prd")
-    intake_read.add_argument("--json", action="store_true")
+    intake_read.add_argument("--json", action="store_true", help=_ALWAYS_JSON)
     intake_parameters = intake_sub.add_parser(
         "parameters",
         aliases=("params",),
@@ -2250,7 +2256,9 @@ def _build_parser(
     )
     outcome_summary_parser.add_argument("--root", default=".")
     outcome_summary_parser.add_argument("--mission-id")
-    outcome_summary_parser.add_argument("--json", action="store_true")
+    outcome_summary_parser.add_argument(
+        "--json", action="store_true", help=_ALWAYS_JSON
+    )
 
     return p
 
@@ -3378,8 +3386,15 @@ def _dispatch_route_group_21(a, capture_command, p):
     try:
         return _habituation_action(a, Path(a.root))
     except (HabituationError, OSError) as exc:
-        print(f"HABITUATION_REFUSED {getattr(exc, 'code', '')}: {exc}")
-        return 2
+        return _refused(a, "HABITUATION_REFUSED", "habituation", exc)
+
+
+def _refused(a, marker: str, family: str, exc: Exception) -> int:
+    code = getattr(exc, "code", type(exc).__name__)
+    if getattr(a, "json", False):
+        return _graph_lineage_error(f"factory.{family}.error.v1", exc, code)
+    print(f"{marker} {code}: {exc}")
+    return 2
 
 
 def _cdte_scan(a, root: Path, record_scan, draft_adr, error_type) -> int:
@@ -3394,9 +3409,7 @@ def _cdte_scan(a, root: Path, record_scan, draft_adr, error_type) -> int:
             replace=a.replace,
         )
     except (error_type, OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
-        code = getattr(exc, "code", type(exc).__name__)
-        print(f"CDTE_SCAN_REFUSED {code}: {exc}")
-        return 2
+        return _refused(a, "CDTE_SCAN_REFUSED", "cdte", exc)
     if a.adr:
         for index, conflict in enumerate(payload["conflicts"], start=1):
             path = draft_adr(root, payload, conflict["conflict_id"], number=index)
@@ -3445,8 +3458,7 @@ def _cdte_resolve(a, root: Path, resolve_conflict, error_type) -> int:
             expires=a.expires,
         )
     except (error_type, OSError) as exc:
-        print(f"CDTE_RESOLUTION_REFUSED {getattr(exc, 'code', '')}: {exc}")
-        return 2
+        return _refused(a, "CDTE_RESOLUTION_REFUSED", "cdte", exc)
     print(
         json.dumps(payload, indent=2, sort_keys=True)
         if a.json
@@ -3613,6 +3625,16 @@ def _proofs_result(a, p) -> dict:
     return {}
 
 
+def _input_guard(route):
+    def guarded(a, *rest):
+        try:
+            return route(a, *rest)
+        except (OSError, ValueError) as exc:  # missing, binary, or malformed input
+            return _lazy_import("cli_evidence_chain", "_input_error")(a, a.cmd, exc)
+
+    return guarded
+
+
 def _proofs_error(a, exc: Exception) -> int:
     failure = {
         "schema": "factory.proof-error.v1",
@@ -3648,6 +3670,7 @@ def _proofs_exit_code(a, payload: dict) -> int:
     return 0 if payload.get("valid", payload.get("passed", False)) else 1
 
 
+@_input_guard
 def _dispatch_route_group_24(a, capture_command, p):
     if a.cmd != "proofs":
         return _UNHANDLED
@@ -3834,6 +3857,7 @@ def _dispatch_route_group_27(a, capture_command, p):
     return _UNHANDLED
 
 
+@_input_guard
 def _dispatch_route_group_28(a, capture_command, p):
     if a.cmd == "verify-trace":
         result = _lazy_import("proof", "verify_trace")(
@@ -3906,6 +3930,7 @@ def _replay_plan_output(a, plan: dict) -> None:
             print(f"  run   : {item['command']}")
 
 
+@_input_guard
 def _dispatch_route_group_29(a, capture_command, p):
     if a.cmd != "replay":
         return _UNHANDLED
@@ -3918,6 +3943,7 @@ def _dispatch_route_group_29(a, capture_command, p):
     return 0
 
 
+@_input_guard
 def _dispatch_route_group_30(a, capture_command, p):
     if a.cmd == "evidence":
         evidence = _lazy_import("proof", "public_evidence")(
@@ -4363,7 +4389,7 @@ def _dispatch_route_group_38(a, capture_command, p):
                         )
                     else:
                         result = store.prove(principal, a.tenant, a.record_id)
-        except (ContinuityError, json.JSONDecodeError, OSError) as exc:
+        except (ContinuityError, ValueError, OSError) as exc:
             error = {
                 "code": getattr(exc, "code", "E_INPUT"),
                 "message": getattr(exc, "message", str(exc)),
@@ -4712,7 +4738,7 @@ def _dispatch(argv=None) -> int:
     from .ops_telemetry import _measure_phase
 
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "--version":
+    if argv[:1] == ["--version"] or argv in (["version"], ["version", "--json"]):
         return _emit_version("--json" in argv)
     # Extract child flags before argparse.
     capture_command = None

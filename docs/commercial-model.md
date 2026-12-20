@@ -35,15 +35,15 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 
 | Distribution | Version | SPDX expression | Python |
 | --- | --- | --- | --- |
-| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.50.1/) | 0.50.1 | MIT OR Apache-2.0 | 3.10+ |
-| [SpecLine](https://pypi.org/project/code-factory-1-spec/0.5.4/) | 0.5.4 | MIT OR Apache-2.0 | 3.11+ |
-| [ForgeLine](https://pypi.org/project/code-factory-2-forge/0.10.8/) | 0.10.8 | MIT OR Apache-2.0 | 3.11+ |
-| [HSF](https://pypi.org/project/code-factory-3-compile/0.5.5/) | 0.5.5 | MIT OR Apache-2.0 | 3.11+ |
-| [Prestige](https://pypi.org/project/code-factory-4-design/0.8.0/) | 0.8.0 | MIT OR Apache-2.0 | 3.11+ |
+| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.54.2/) | 0.54.2 | MIT OR Apache-2.0 | 3.11+ |
+| [SpecLine](https://pypi.org/project/code-factory-1-spec/0.6.1/) | 0.6.1 | MIT OR Apache-2.0 | 3.11+ |
+| [ForgeLine](https://pypi.org/project/code-factory-2-forge/0.10.10/) | 0.10.10 | MIT OR Apache-2.0 | 3.11+ |
+| [HSF](https://pypi.org/project/code-factory-3-compile/0.6.1/) | 0.6.1 | MIT OR Apache-2.0 | 3.11+ |
+| [Prestige](https://pypi.org/project/code-factory-4-design/0.9.1/) | 0.9.1 | MIT OR Apache-2.0 | 3.11+ |
 
-(The table is the November 21, 2026 snapshot.) The full
-`factoryline-code-factory[factory]` installation requires Python 3.11
-or newer. The core-only installation supports Python 3.10 or newer.
+(The table is the December 19, 2026 snapshot of the versions `pyproject.toml`
+pins.) Both the core-only and the full `factoryline-code-factory[factory]`
+installations require Python 3.11 or newer.
 The [November 21 commercial policy](../commercial-policy.v1.json) is now
 superseded by the launch policy. Its revision binds the exact terms.
 

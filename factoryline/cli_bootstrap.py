@@ -42,6 +42,13 @@ Default scan includes applicable checks and authorized configured workers;
 Missing evidence shows as INCOMPLETE; a scan is not release approval.
 """
 
+_PRE_PARSER_HELP = """
+Handled before the command list above (run `factory <command> --help`):
+  live        open the live activity pane or wrap a Factory command
+  blame       write a signed Git history record for one file
+  ir-runbook  run the signed credential incident-response runbook
+"""
+
 
 def _root_from_argv(argv: list[str], fallback: Path) -> Path:
     """Keep the original bootstrap import available to callers."""
@@ -73,7 +80,10 @@ def main(argv=None) -> int:
         print(text, end="")
         return 0
     if values == ["--help-all"]:
-        values = ["--help"]
+        try:
+            return _run_command(["--help"])
+        finally:  # argparse exits after printing the command list
+            print(_PRE_PARSER_HELP, end="")
     if values[:1] == ["--version"]:
         if "--json" not in values:
             from . import __version__
@@ -112,20 +122,16 @@ def _unobserved(values, env):
     )
 
 
+def _live_hosts():
+    """Import the host list only when a live host is named, keeping plain startup lean."""
+    from .live_activity import HOSTS
+
+    return HOSTS
+
+
 def _dispatch_local(values, host):
     panel = _auto_panel(values, host)
-    if host in {
-        "muse",
-        "jetbrains",
-        "junie",
-        "claude",
-        "codex",
-        "opencode",
-        "deepseek",
-        "cursor",
-        "vscode",
-        "terminal",
-    }:
+    if host and host in _live_hosts():
         return _local_client(values, host, panel)
     if panel:
         return _local_client(values, _terminal_host() or "terminal", panel)
