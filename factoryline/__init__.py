@@ -355,7 +355,14 @@ def _namespaces(modules):
 
 
 def module_helpers(
-    modules, prefix=(), *, names=(), own=False, ordered=False, kind=callable, form="values"
+    modules,
+    prefix=(),
+    *,
+    names=(),
+    own=False,
+    ordered=False,
+    kind=callable,
+    form="values",
 ):
     """Read a helper inventory from live module namespaces.
 
@@ -370,7 +377,9 @@ def module_helpers(
     for module, namespace in _namespaces(modules):
         entries = sorted(namespace.items()) if ordered else list(namespace.items())
         for key, value in entries:
-            if (prefix or names) and not (prefix and key.startswith(prefix) or key in names):
+            if (prefix or names) and not (
+                prefix and key.startswith(prefix) or key in names
+            ):
                 continue
             if kind is callable and not callable(value):
                 continue

@@ -2553,7 +2553,9 @@ _APP_RECEIVER_HOOKS_CACHE_TOKEN = _AppReceiverHooksCacheToken()
 
 def _receiver_helper_epoch():
     return (
-        *module_values(__name__, (
+        *module_values(
+            __name__,
+            (
                 "_HOOKS",
                 "_local_receiver_stable",
                 "_safe_use",
@@ -2587,7 +2589,8 @@ def _receiver_helper_epoch():
                 "summarize_identity_effect",
                 "effective_method",
                 "binding_occurrences",
-            )),
+            ),
+        ),
         _Analyzer.__init__,
         _Analyzer.run,
         _Analyzer._aliases,

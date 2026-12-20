@@ -3614,10 +3614,13 @@ def _oracle_context_cache_key(
         for module in (test_callback_closure, oracle_misuse, integrity)
     )
     helpers += mock_fixture_provenance.CACHE_HELPERS + module_values(
-            mock_fixture_provenance,
-            (getattr(helper, "__name__", "") for helper in mock_fixture_provenance.CACHE_HELPERS),
-            None,
-        )
+        mock_fixture_provenance,
+        (
+            getattr(helper, "__name__", "")
+            for helper in mock_fixture_provenance.CACHE_HELPERS
+        ),
+        None,
+    )
     # The facade and each defining module can be rebound independently.
     helpers += tuple(
         helper.__globals__.get(helper.__name__)
@@ -3644,7 +3647,9 @@ def _oracle_context_cache_key(
         "credential_bindings": [
             (owner.__name__, name, id(value), id(getattr(value, "__code__", None)))
             for owner in (credential_endpoint_admission, security_effect_audit)
-            for name, value in module_helpers(owner, kind=None, ordered=True, form="items")
+            for name, value in module_helpers(
+                owner, kind=None, ordered=True, form="items"
+            )
         ],
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),

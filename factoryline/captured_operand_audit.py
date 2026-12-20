@@ -2915,7 +2915,9 @@ def _representation_same_value(left, right):
 
 
 # Bind the exact proof implementation to the native verifier cache epoch.
-_LOCAL_REPRESENTATION_HELPERS = module_helpers(__name__, "_representation_", form="names")
+_LOCAL_REPRESENTATION_HELPERS = module_helpers(
+    __name__, "_representation_", form="names"
+)
 _LOCAL_REPRESENTATION_METHODS = tuple(
     name for name, member in vars(_LocalRepresentation).items() if callable(member)
 )

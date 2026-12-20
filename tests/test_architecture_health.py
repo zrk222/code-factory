@@ -2147,18 +2147,28 @@ def test_hot_yaml_readers_use_the_libyaml_loaders():
 
 def test_module_helpers_read_live_namespaces_with_reflection_filters(monkeypatch):
     probe = types.ModuleType("factoryline_inventory_probe")
-    source = "def _app_b(): pass\ndef _app_a(): pass\n_app_flag = 1\ndef other(): pass\n"
+    source = (
+        "def _app_b(): pass\ndef _app_a(): pass\n_app_flag = 1\ndef other(): pass\n"
+    )
     exec(source, probe.__dict__)
     probe.dumps = json.dumps
     monkeypatch.setitem(sys.modules, probe.__name__, probe)
 
     assert module_helpers(probe.__name__, "_app_", form="names") == ("_app_b", "_app_a")
-    assert module_helpers(probe, "_app_", ordered=True, form="names") == ("_app_a", "_app_b")
+    assert module_helpers(probe, "_app_", ordered=True, form="names") == (
+        "_app_a",
+        "_app_b",
+    )
     assert "_app_flag" in module_helpers(probe, "_app_", kind=None, form="names")
-    assert module_helpers(probe, names={"other"}, form="items") == (("other", probe.other),)
+    assert module_helpers(probe, names={"other"}, form="items") == (
+        ("other", probe.other),
+    )
     assert "dumps" in module_helpers(probe, form="names")
     assert "dumps" not in module_helpers(probe, own=True, form="names")
-    assert module_helpers((probe, probe), "_app_a", form="names") == ("_app_a", "_app_a")
+    assert module_helpers((probe, probe), "_app_a", form="names") == (
+        "_app_a",
+        "_app_a",
+    )
 
     patched = lambda: None  # noqa: E731
     monkeypatch.setattr(probe, "_app_a", patched)

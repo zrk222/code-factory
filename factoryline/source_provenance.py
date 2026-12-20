@@ -4169,7 +4169,9 @@ def _oauth_template_namespace_escape(node, protected_module, protected_member, p
     return False
 
 
-_OAUTH_TEMPLATE_HELPER_NAMES = module_helpers(__name__, "_oauth_template_", form="names")
+_OAUTH_TEMPLATE_HELPER_NAMES = module_helpers(
+    __name__, "_oauth_template_", form="names"
+)
 
 
 def oauth_placeholder_proof_helpers():

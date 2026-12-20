@@ -5908,4 +5908,6 @@ def http_fixture_token_proof_helpers():
     )
 
 
-_HTTP_FIXTURE_HELPERS = module_helpers(__name__, "_http_fixture_", kind=None, form="names")
+_HTTP_FIXTURE_HELPERS = module_helpers(
+    __name__, "_http_fixture_", kind=None, form="names"
+)
