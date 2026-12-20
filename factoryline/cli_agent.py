@@ -482,6 +482,13 @@ def _unverified(events: list[tuple], root: Path) -> str | None:
     return None
 
 
+def _verified_by(events: list[tuple], root: Path) -> str | None:
+    """The passing check that last verified the latest code edit, if one did."""
+    edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
+    checks = [e for e in events[edits[-1] + 1 :] if e[0] == "verify"] if edits else []
+    return checks[-1][1] if checks and checks[-1][2] else None
+
+
 def _hollow_survivors(root: Path) -> str | None:
     """Surviving mutants from this branch's latest hollow-lane run, if any."""
     from .cli_deep_audit import _lane_merge_base, read_hollow_run
@@ -505,6 +512,9 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
         return {}
+    latest = event.get("last_assistant_message")
+    if isinstance(latest, str) and not _claims(latest):
+        return {}  # nothing is claimed, so the transcript need not be read
     try:
         rows = _read_session(event.get("transcript_path"))
     except OSError:
@@ -512,16 +522,20 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
             "systemMessage": "Code Factory stop gate could not read this session's "
             "transcript, so no completion claim was checked."
         }
-    latest = event.get("last_assistant_message")
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
-    problem = (
-        (_unverified(_session_events(rows), root) or _hollow_survivors(root))
-        if claims
-        else None
-    )
+    events = _session_events(rows) if claims else []
+    problem = (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     if not problem:
-        return {}
+        check = _verified_by(events, root)
+        return (
+            {
+                "systemMessage": f"\u2713 Code Factory checked this claim: {check} "
+                "passed after the last code edit."
+            }
+            if check
+            else {}
+        )
     quoted = ", ".join(f'"{claim}"' for claim in claims)
     if event.get("stop_hook_active"):
         return {
