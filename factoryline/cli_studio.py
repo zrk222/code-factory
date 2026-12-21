@@ -707,8 +707,9 @@ def _viewer_matches(port, expected) -> bool:
 
 
 def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
-    """Keep built-in commands on Live's package. Resolve standalone bricks as before."""
+    """Use Live's package for built-ins and Doctor's script order for companions."""
     import shutil
+    from .worker_budget import cli_command
 
     if brick in {"factory", "appforge"}:
         selector = ["appforge"] if brick == "appforge" else []
@@ -723,12 +724,8 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
             *selector,
             *arguments,
         ]
-    executable = Path(sys.executable).with_name(
-        brick + (".exe" if os.name == "nt" else "")
-    )
-    resolved = shutil.which(brick) or (
-        str(executable) if executable.is_file() else None
-    )
+    entry = cli_command(brick)
+    resolved = shutil.which(brick) if entry == brick else entry
     return [resolved, *arguments] if resolved else None
 
 

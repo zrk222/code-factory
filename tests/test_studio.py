@@ -9523,10 +9523,36 @@ def test_live_factory_commands_use_viewer_runtime(tmp_path, monkeypatch, argv):
     assert (b"--run-bricks" if "check" in argv else b"appforge") in result.stdout
 
 
-def test_live_companion_keeps_existing_entry_point(monkeypatch):
+def test_live_companion_prefers_same_forge_as_doctor(tmp_path, monkeypatch):
+    import os
+    import sys
+    from factoryline import cli_studio, protocol
+
+    ambient, runtime = tmp_path / "old", tmp_path / "current"
+    name = "forge.exe" if os.name == "nt" else "forge"
+    for directory in (ambient, runtime):
+        directory.mkdir()
+        (directory / name).touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(ambient))
+    monkeypatch.setattr(sys, "argv", ["-c"])
+    monkeypatch.setattr(sys, "executable", str(runtime / "python"))
+    entry = protocol.companion_binary("forge")
+    assert entry == str(runtime / name)
+    assert cli_studio._live_argv("forge", ["qa", "--strict"]) == [
+        entry,
+        "qa",
+        "--strict",
+    ]
+    (runtime / name).unlink()
+    fallback, action = cli_studio._live_argv("forge", ["qa"])
+    assert os.path.samefile(fallback, ambient / name) and action == "qa"
+
+
+def test_live_companion_keeps_existing_entry_point(tmp_path, monkeypatch):
     import shutil
     from factoryline import cli_studio
 
+    monkeypatch.setattr(cli_studio.sys, "executable", str(tmp_path / "python"))
     monkeypatch.setattr(shutil, "which", lambda name: "tools/" + name)
     assert cli_studio._live_argv("specline", ["strict", "demo"]) == [
         "tools/specline",
