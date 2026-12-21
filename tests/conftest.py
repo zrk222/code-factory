@@ -307,3 +307,9 @@ def isolated_ty_host_configuration(monkeypatch, tmp_path_factory):
         "TY_CONFIG_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_first_proof_cache(monkeypatch):
+    """Keep First Proof's per-user fact cache out of the suite unless a test opts in."""
+    monkeypatch.setenv("FACTORY_FIRST_PROOF_CACHE", "off")
