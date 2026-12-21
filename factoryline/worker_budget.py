@@ -24,6 +24,7 @@ _SCAN_SECONDS = 90
 
 
 def console_scan(main, argv):
+    """Apply the console deadline for one invocation and restore the caller's budget."""
     token = _CONSOLE_BUDGET.set(_SCAN_SECONDS)
     try:
         return main(argv)
@@ -79,6 +80,7 @@ def scan_progress(**event):
 
 
 def scan_file_progress(path, row):
+    """Relay a completed file to the supervisor without changing its analysis result."""
     if _SCAN_PROGRESS.get() is not None:
         _, findings, outcome = row
         scan_progress(file=str(path), findings=findings, audited=outcome == "audited")
