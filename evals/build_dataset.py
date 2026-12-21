@@ -1,6 +1,8 @@
 """Freeze public SWE-bench regression inputs or evaluate an externally pinned outcome table."""
 
 from __future__ import annotations
+import ast
+from collections import Counter
 import hashlib
 import io
 import json
@@ -14,6 +16,87 @@ from factoryline.runtime_audit_common import canonical_bytes  # noqa: E402
 SWE_PATH = Path(__file__).resolve().parent / "datasets/swe_verified_v1.jsonl"
 SWE_SOURCE = "a45b1fe4e2f0c8390b2b2938ac83e92ed5979000856808f3679c07812e9e6dcd"
 SWE_PIN = "ae55b322a4fbc1f6bf25406e9f72ca70909341cab34bee898eb02257cf65776a"
+
+
+def _local_imports(node, package):
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".")[0], alias.name
+        return
+    if not isinstance(node, ast.ImportFrom) or node.level > len(package):
+        return
+    parts = package[: len(package) + 1 - node.level] if node.level else []
+    module = ".".join(parts + ([node.module] if node.module else []))
+    for alias in node.names:
+        name = alias.asname or alias.name
+        yield name, module
+        yield name, f"{module}.{alias.name}"
+
+
+def _context_ranks(path, source):
+    parts = path.removesuffix(".py").split("/")
+    if not path.endswith(".py") or not all(p.isidentifier() for p in parts):
+        raise ValueError("Expected a package-relative Python source path")
+    prefix = parts.pop(0) + "/" if len(parts) > 2 and parts[0] in {"src", "lib"} else ""
+    nodes = list(ast.walk(ast.parse(source)))
+    uses = Counter(
+        n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+    )
+    bases = {
+        n.id
+        for c in nodes
+        if isinstance(c, ast.ClassDef)
+        for base in c.bases
+        for n in ast.walk(base)
+        if isinstance(n, ast.Name)
+    }
+    for node in nodes:
+        for name, module in _local_imports(node, parts[:-1]):
+            segments = module.split(".")
+            if (
+                name in uses
+                and segments[0] == parts[0]
+                and _production_module(segments)
+            ):
+                yield prefix + "/".join(segments), (name in bases, uses[name])
+
+
+def _production_module(parts):
+    return all(
+        p.isidentifier()
+        and p not in {"test", "tests", "fixtures", "conftest"}
+        and not p.startswith("test_")
+        and not p.endswith("_test")
+        for p in parts
+    )
+
+
+def import_context(
+    primary: dict[str, bytes], snapshot, *, max_files=5, max_bytes=160_000
+):
+    """Select direct dependencies from an in-memory snapshot, never import or execute them.
+
+    Keep auxiliary files separate from primary review locations. Rank inherited
+    contracts first, then used bindings. Read complete files or skip them.
+    """
+    ranks = {}
+    for path, source in primary.items():
+        for stem, rank in _context_ranks(path, source):
+            ranks[stem] = max(rank, ranks.get(stem, (False, 0)))
+    result = {}
+    for stem in sorted(ranks, key=lambda k: (-int(ranks[k][0]), -ranks[k][1], k)):
+        if len(result) >= max_files:
+            break
+        for name in (stem + "/__init__.py", stem + ".py"):
+            if name in primary:
+                break
+            content = snapshot.get(name)
+            if content is not None:
+                if 0 < len(content) <= max_bytes:
+                    result[name] = content
+                    max_bytes -= len(content)
+                break
+    return result
 
 
 def _packet_pin(rows):

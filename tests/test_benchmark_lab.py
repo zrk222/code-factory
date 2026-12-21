@@ -6479,3 +6479,66 @@ def test_review_counterexample_rejects_duplicate_source_and_recovers(tmp_path):
         review_counterexample(tmp_path, args)["packet_sha256"]
         != packet["packet_sha256"]
     )
+
+
+def test_import_context_limits_provenance_and_priority():
+    from evals.build_dataset import import_context
+
+    target = "src/lib/view.py"
+    primary = {
+        target: b"""from . import helper
+from lib.api import Base as Parent
+from lib.tests import fixture
+from .peer import value
+from ..outside import bad
+from foreign.client import secret
+class View(Parent):
+    data = helper.run(value, fixture, bad, secret)
+"""
+    }
+    primary["src/lib/peer.py"] = b"value = 1"
+    files = dict.fromkeys(
+        [
+            target,
+            "src/lib/api.py",
+            "src/lib/helper.py",
+            "src/lib/tests/fixture.py",
+            "src/lib/peer.py",
+            "src/outside.py",
+            "foreign/client.py",
+            "src/lib/helper.py/../fake.py",
+        ],
+        b"raise AssertionError",
+    )
+    assert list(import_context(primary, files, max_files=1)) == ["src/lib/api.py"]
+    assert set(import_context(primary, files)) == {
+        "src/lib/api.py",
+        "src/lib/helper.py",
+    }
+    assert import_context(primary, files, max_bytes=19) == {}
+    assert len(import_context(primary, files, max_bytes=20)) == 1
+
+
+def test_import_context_handles_package_init_and_never_scans_unrelated_code():
+    from evals.build_dataset import import_context
+
+    primary = {
+        "pkg/__init__.py": b"from .utils import build\nimport pkg.other as other\nbuild(other)"
+    }
+    files = {
+        "pkg/utils/__init__.py": b"def build(obj): pass",
+        "pkg/other.py": b"pass",
+        "pkg/secret.py": b"unrelated",
+        "pkg/test_ops.py": b"pass",
+    }
+    assert set(import_context(primary, files)) == {
+        "pkg/utils/__init__.py",
+        "pkg/other.py",
+    }
+    assert (
+        import_context({"pkg/view.py": b"from pkg.test_ops import x\nx()"}, files) == {}
+    )
+    with pytest.raises(ValueError):
+        import_context({"../pkg/view.py": b"pass"}, files)
+    with pytest.raises(SyntaxError):
+        import_context({"pkg/view.py": b"oops("}, files)
