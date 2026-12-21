@@ -3653,6 +3653,8 @@ def test_stop_gate_claim_and_tool_classifiers_directly(tmp_path) -> None:
     verify["input"]["command"] = (
         "rtk proxy factory-live --root . --host claude -- factory check --staged"
     )
+    assert cli_agent._tool_event(verify, results) == ("verify", "factory check", False)
+    results["v"] = (False, "PASS · staged check · 13 ms · local scope")
     assert cli_agent._tool_event(verify, results) == ("verify", "factory check", True)
     verify["input"]["command"] = "pytest -k PRIVATE"
     assert "PRIVATE" not in repr(cli_agent._tool_event(verify, results))
@@ -3844,6 +3846,55 @@ def _post_bash(tmp_path, capsys, monkeypatch, command, stdout, **inputs) -> dict
         tool_response={"stdout": stdout, "stderr": "", "interrupted": False},
     )
     return _hook(capsys, monkeypatch, "claude-post-tool", event)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"stdout": '{"verdict":"PASS"}', "exit_code": 2},
+        {"stdout": '{"verdict":"PASS"}', "exitCode": 1},
+        {"stdout": '{"verdict":"PASS"}', "is_error": True},
+        {"stdout": '{"verdict":"PASS","gate":{"decision":"FAIL"}}'},
+        {"stdout": '{"verdict":"PASS","state":"ERROR"}'},
+        {"stdout": '{"verdict":"PASS","status":"FAILED"}'},
+        {"stdout": '{"verdict":"PASS","passed":false}'},
+        {"stdout": '{"verdict":"PASS"}', "stderr": "Traceback (most recent call last)"},
+        {"stdout": '{"verdict":"FAIL"}'},
+        {"stdout": '{"verdict":"ERROR"}'},
+        {"stdout": '{"verdict":"NO_CHANGES"}'},
+        {"stdout": "Starting scan..."},
+        {"stdout": "3 passed"},
+        {"stdout": "", "stderr": '{"verdict":"PASS"}'},
+    ],
+)
+def test_claude_stamp_needs_positive_evidence_and_successful_exit(response):
+    from factoryline.cli_agent import _claude_post_tool
+
+    event = dict(
+        hook_event_name="PostToolUse",
+        tool_name="Bash",
+        tool_input={"command": "factory check --json"},
+        tool_response=response,
+    )
+    assert _claude_post_tool(event) == {}
+
+
+@pytest.mark.parametrize(
+    ("command", "result"),
+    [
+        ("factory check", "PASS · staged check · 12 ms · local scope"),
+        ("factory scan", "Clean · 2 Python files audited · --explain for scope"),
+        ("forge qa", '{"passed":true,"grade":"A"}'),
+        ("factory scan --json", '{"verdict":"PASS","gate":{"decision":"PASS"}}'),
+    ],
+)
+def test_claude_stamp_accepts_completed_foreground_results(
+    tmp_path, capsys, monkeypatch, command, result
+):
+    verified = _post_bash(tmp_path, capsys, monkeypatch, command, result)
+    assert "CF VERIFIED" in verified["systemMessage"]
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    assert _post_bash(tmp_path, capsys, monkeypatch, command, result) == {}
 
 
 def test_claude_post_tool_shows_cf_verified_in_chat_for_a_passing_cf_check(
