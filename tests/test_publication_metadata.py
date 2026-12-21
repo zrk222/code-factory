@@ -1471,10 +1471,11 @@ def test_jetbrains_price_is_owner_locked_reproducible_and_not_claimed_live():
 
     average = sum(prices) / len(prices)
     assert round(average, 2) == sample["sample_average"]
-    assert sample["owner_approved_monthly_price"] == 5.95
-    assert sample["owner_approved_annual_price"] == 60.0
+    assert sample["owner_approved_monthly_price"] == 12.95
+    assert sample["owner_approved_annual_price"] == 139.95
     assert (
-        round((average - 5.95) / average, 10) == sample["discount_from_sample_average"]
+        round((average - sample["owner_approved_monthly_price"]) / average, 10)
+        == sample["discount_from_sample_average"]
     )
     assert sample["status"] == "owner_approved_future_price_not_active_on_marketplace"
     assert sample["free_through"] == "2026-12-31"
@@ -1506,8 +1507,8 @@ def test_jetbrains_paid_launch_is_complete_but_cannot_activate_early():
         / "plugin-product-descriptor-2027.xml"
     ).read_text(encoding="utf-8")
 
-    assert plan["offer"]["founding_proof_pro"]["monthly_price_usd"] == 5.95
-    assert plan["offer"]["founding_proof_pro"]["annual_price_usd"] == 60.0
+    assert plan["offer"]["founding_proof_pro"]["monthly_price_usd"] == 12.95
+    assert plan["offer"]["founding_proof_pro"]["annual_price_usd"] == 139.95
     assert plan["offer"]["proof_pro"]["monthly_price_usd"] == 9.0
     assert plan["offer"]["proof_pro"]["annual_price_usd"] == 90.0
     assert plan["offer"]["appforge_builder"]["monthly_price_usd"] == 24.0
@@ -1523,6 +1524,7 @@ def test_jetbrains_paid_launch_is_complete_but_cannot_activate_early():
         "staging_template": "editors/intellij/monetization/plugin-product-descriptor-2027.xml",
     }
     assert "<product-descriptor" not in active_xml
+    assert "$12.95" not in active_xml and "$139.95" not in active_xml
     assert (
         "$5.95 USD per named seat/month or $60 USD per named seat/year"
         not in active_xml
