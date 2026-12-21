@@ -461,6 +461,8 @@ input validation, and failure behavior.
 
 ## Live brick activity
 
+[Preview the compact Live pane](PREVIEW.md#code-factory-live) before connecting your editor.
+
 Run `factory live --root . --attach` to get the read-only activity pane's
 loopback URL, then open it in your client's browser. To show work from a local
 client, run the brick through

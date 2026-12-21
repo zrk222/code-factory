@@ -414,6 +414,17 @@ def test_prestige_review_is_the_same_example_across_public_previews():
         assert base + preview in surface
 
 
+def test_live_preview_pages_share_the_same_labelled_screenshot():
+    asset = "assets/code-factory-live.png"
+    assert (ROOT / "docs" / asset).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    for name in ("README", "docs/OVERVIEW", "docs/PREVIEW", "docs/PRODUCT_VISUALS"):
+        page = (ROOT / f"{name}.md").read_text(encoding="utf-8")
+        path = asset if name.startswith("docs/") else f"docs/{asset}"
+        assert f'src="{path}"' in page and f'href="{path}"' in page
+        assert "Live capture · Codex to ForgeLine" in page
+        assert 'alt="Code Factory Live shows Codex handing QA to ForgeLine' in page
+
+
 def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card():
     from factoryline.adoption import verify_proof_card
 

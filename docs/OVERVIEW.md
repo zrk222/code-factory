@@ -37,6 +37,17 @@ flagged the missing evidence. Open the full report to investigate.
 [Download Code Factory](https://github.com/zrk222/code-factory/releases/latest) ·
 [Browse the source and star the repo](https://github.com/zrk222/code-factory)
 
+## Follow a change in Code Factory Live
+
+Use **Bricks** to see which tool is working, **Open issues** to find a
+failed step and **Token meter** to compare matched runs. Start with
+[`factory live --attach`](START_HERE.md#read-the-current-change-in-live).
+
+<p align="center">
+  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="520" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
 ## From a local check to a decision in Muse
 
 **Muse Code** brings six local tools to the workspace. Start with

@@ -45,6 +45,18 @@ and compare what its tests catch, how long it takes and what it costs.
 **[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
 Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
 
+### Code Factory Live in your editor
+
+Run `factory live --attach` and open the local link beside your code. Check
+**Need attention** for unfinished work, then select a brick to see what ran.
+The **Token meter** separates this session from usage observed since install.
+
+<p align="center">
+  <a href="docs/assets/code-factory-live.png"><img src="docs/assets/code-factory-live.png" width="520" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
+[Read the measured token comparison](docs/SAVINGS_TRACKER.md#codex-and-claude-code) ·
 **[Explore the Code Factory preview](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md)** ·
 [Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
 

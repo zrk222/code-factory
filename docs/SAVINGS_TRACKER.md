@@ -21,6 +21,8 @@ computes signed savings without filling in missing measurements.
 
 **What this measures.** These are input tokens avoided when you supply the brief instead of the full JSON. Agents and optional model-assisted reviews still use tokens. Whole-session usage reductions, provider charges and time saved were not measured.
 
+[Find the token meter in Live](PREVIEW.md#code-factory-live). The screenshot shows a later reading from one Codex session. The table above combines distinct reports across both editors at the recorded cutoff.
+
 ## Tracked session
 
 | Report | Compact JSON | CF brief | Tokens saved | Verdict retained |

@@ -257,6 +257,8 @@ the newer result. An unrelated pass never marks the earlier issue resolved.
 
 ### Read the current change in Live
 
+[See the Live pane](PREVIEW.md#code-factory-live) to locate the bricks, open issues and token meter.
+
 Start `factory live --attach` and open the local URL. In a second terminal,
 stage the files to review and run `factory live -- factory check --staged`.
 **Refresh** reads the scope again without running tests. An unstaged edit

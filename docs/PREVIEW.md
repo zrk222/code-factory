@@ -12,6 +12,21 @@ product brief to a test that can catch the failure, then see the working app.
 [Try a checkout bug in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
 [Open the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)
 
+## Code Factory Live
+
+Follow a change from **Prepare** to **Receipt**. Here, Codex has handed a
+repository check to ForgeLine. The arrow points to the active brick.
+**Need attention** shows zero open issues, while **Proof trail** still lists
+limits on nine earlier receipts. Open a receipt to see what it covered.
+
+<p align="center">
+  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="640" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
+[Open Live in your editor](AI_CLIENTS.md#live-brick-activity) ·
+[See measured results](SAVINGS_TRACKER.md#codex-and-claude-code)
+
 ## Would your test catch the break?
 
 [![A Boolean check passes even when checkout charges for shipping. A free-shipping assertion catches the broken checkout.](assets/first-proof-live-demo.gif)](OVERVIEW.md#run-the-demo-yourself)
