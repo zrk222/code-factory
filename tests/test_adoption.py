@@ -4118,7 +4118,14 @@ def test_candidate_pairs_test_with_repo_function(tmp_path):
     )
 
 
-def test_only_a_line_the_test_executes_is_changed(tmp_path):
+@pytest.mark.parametrize(
+    "expectation,marker",
+    [
+        ("isinstance(check('y'), int)", "HOLLOW_TEST_DETECTED"),
+        ("check('y') == 0", "TEST_CAUGHT_BREAK"),
+    ],
+)
+def test_only_a_line_the_test_executes_is_changed(tmp_path, expectation, marker):
     root = tmp_path / "repo"
     _first_proof_repo(root, FIRST_PROOF_HOLLOW)
     (root / "shop" / "pricing.py").write_text(
@@ -4127,16 +4134,16 @@ def test_only_a_line_the_test_executes_is_changed(tmp_path):
     )
     (root / "tests" / "test_pricing.py").write_text(
         "from shop.pricing import check\n\n\ndef test_check_returns_int():\n"
-        "    assert isinstance(check('y'), int)\n",
+        f"    assert {expectation}\n",
         encoding="utf-8",
     )
     activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
     assert activation["subject"]["mutation"] == {
         "line": 4,
         "original": "return 0",
-        "broken": "return None",
+        "broken": "return 1",
     }
-    assert activation["marker"] == "TEST_CAUGHT_BREAK"
+    assert activation["marker"] == marker
 
 
 def test_subproject_and_unittest_tests_are_found(tmp_path):
@@ -4324,6 +4331,35 @@ def test_first_proof_checkout_exercises_shipping_rule(tmp_path, expectation, mar
     assert result["subject"]["function"].endswith(":free_shipping")
     assert result["subject"]["mutation"]["original"] == "subtotal >= 50"
     assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("internal_assertion", [False, True])
+def test_first_proof_runtime_error_is_not_an_assertion(tmp_path, internal_assertion):
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import free_shipping\n"
+        "def test_shipping():\n"
+        "    assert {True: 1}[free_shipping(50)] == 1\n",
+    )
+    if internal_assertion:
+        (root / "shop/pricing.py").write_text(
+            "def free_shipping(subtotal):\n    assert subtotal >= 50\n    return True\n"
+        )
+    with pytest.raises(AdoptionError, match="without a failed test assertion"):
+        run_first_proof_on_repo(root, python=sys.executable)
+
+
+def test_first_proof_limits_smoke_sites_before_semantic_sites():
+    import ast
+
+    from factoryline.e2e_proof import FIRST_PROOF_MAX_SITES, first_proof_mutation_sites
+
+    source = "def adjust(a,b):\n" + "".join(
+        f"    if flag{i}: return a + b\n" for i in range(FIRST_PROOF_MAX_SITES)
+    )
+    sites = first_proof_mutation_sites(ast.parse(source).body[0], source)
+    assert len(sites) == FIRST_PROOF_MAX_SITES
+    assert {site["kind"] for site in sites} == {3}
 
 
 def test_strong_test_reports_caught(tmp_path):

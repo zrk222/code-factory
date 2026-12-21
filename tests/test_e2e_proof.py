@@ -9,6 +9,7 @@ from factoryline.proof_delta_telemetry import build_learning_summary
 from factoryline.cli import main
 from factoryline.e2e_proof import (
     E2EProofError,
+    _semantic_return,
     public_e2e_proof_receipt,
     validate_e2e_proof_manifest,
     validate_e2e_proof_receipt,
@@ -4963,9 +4964,7 @@ def test_first_proof_selects_executed_semantic_helper(tmp_path):
 def test_first_proof_return_only_cannot_emit_caught_receipt(tmp_path, monkeypatch):
     from factoryline import adoption
 
-    (tmp_path / "checkout.py").write_text(
-        "def total(subtotal):\n    return subtotal + 5\n"
-    )
+    (tmp_path / "checkout.py").write_text("def total(subtotal):\n    return subtotal\n")
     candidate = {
         "module_file": "checkout.py",
         "function": "total",
@@ -4978,3 +4977,39 @@ def test_first_proof_return_only_cannot_emit_caught_receipt(tmp_path, monkeypatc
     assert row["outcome"] == "no_executed_semantic_mutation"
     assert proof is None
     assert "receipt_sha256" not in row
+
+
+def test_first_proof_semantic_return_preserves_scalar_type_and_skips_effects():
+    import ast
+
+    for before, after in [(0, 1), (12, 0), (1.5, 0.0), (False, True), (True, False)]:
+        mutated = _semantic_return(ast.Constant(value=before))
+        assert isinstance(mutated, ast.Constant)
+        assert type(mutated.value) is type(before) and mutated.value == after
+    for expr in ("None", "'text'", "a + 0", "a + call()", "a - obj.value"):
+        assert _semantic_return(ast.parse(expr, mode="eval").body) is None
+
+
+@pytest.mark.parametrize("term", ["a + b", "a - b", "a + 5"])
+def test_first_proof_changes_arithmetic_without_breaking_return_type(tmp_path, term):
+    from factoryline.adoption import _first_proof_choose_site
+    from factoryline.repair_loop import _repair_mutant
+
+    path = tmp_path / "total.py"
+    source = f"def total(a, b):\n    return {term}\n"
+    path.write_text(source)
+    candidate = {"module_file": path.name, "function": "total"}
+    chosen = _first_proof_choose_site({"original": tmp_path}, candidate, {2})
+    assert chosen == (
+        f"return {term}",
+        "return a",
+        "def total(a, b):\n    return a\n",
+        "total",
+        2,
+    )
+    for broken in ("return a", "return None"):
+        mutation = dict(line=2, original=chosen[0], broken=broken)
+        assert _repair_mutant(path, "total", mutation).decode() == source.replace(
+            chosen[0], broken
+        )
+    assert path.read_text() == source

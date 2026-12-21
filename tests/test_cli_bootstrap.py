@@ -6166,3 +6166,45 @@ def test_polyglot_language_panel(tmp_path, capsys):
     assert "swift · native INCOMPLETE · next: factory adopt --verify-workers" in output
     assert "kotlin  0/1  BLOCKED" in output and "go  1/1  REVIEW_REQUIRED" in output
     assert "local policy" not in output and output.count("native INCOMPLETE") == 1
+
+
+def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
+    from factoryline.agent_contract import AgentContractError, run_contract_command
+
+    manifest = tmp_path / "contract.json"
+    manifest.write_text("[]", encoding="utf-8")
+    with pytest.raises(AgentContractError, match="contract must be a JSON object"):
+        run_contract_command(SimpleNamespace(agent_cmd="contract", manifest=manifest))
+
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(
+        json.dumps(
+            dict(
+                schema="factory.verifier-attestation.v1",
+                mission_digest="a" * 64,
+                contract_digest="b" * 64,
+                creator_id="creator",
+                verifier_id="verifier",
+                verifier_context=["candidate_diff"],
+                fresh_session=True,
+                context_wall="isolated",
+                evidence_digest="c" * 64,
+                adapter_id="local",
+            )
+        ),
+        encoding="utf-8",
+    )
+    args = SimpleNamespace(
+        agent_cmd="attestation",
+        receipt=receipt,
+        mission_digest="a" * 64,
+        contract_digest="d" * 64,
+    )
+    with pytest.raises(AgentContractError, match="VERIFIER_ATTESTATION_BINDING"):
+        run_contract_command(args)
+    args.contract_digest = "b" * 64
+    result = run_contract_command(args)
+    assert result["markers"] == ["VERIFIER_ADAPTER_ATTESTED"]
+    assert result["mission_digest"] == args.mission_digest
+    assert result["contract_digest"] == args.contract_digest
+    assert len(result["attestation_digest"]) == 64

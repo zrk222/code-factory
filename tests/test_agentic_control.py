@@ -5929,3 +5929,58 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(sp, "run", broken)
     assert "TimeoutExpired" in cli_agent._run_cf_doctor(tmp_path)["detail"]
+
+
+@pytest.mark.parametrize(
+    "response,failed",
+    [
+        ({"exit_code": 0, "output": "PASS"}, False),
+        ({"exit_code": 1, "output": "PASS"}, True),
+        ({"exitCode": "2"}, True),
+        ({"returncode": -1}, True),
+        ({"interrupted": True}, True),
+        ({"isError": True}, True),
+    ],
+)
+def test_tool_failed_honors_terminal_status(response, failed):
+    from factoryline.agentic_control import tool_failed
+
+    assert tool_failed(response) is failed
+
+
+@pytest.mark.parametrize(
+    "name,report,passed",
+    [
+        ("factory check", {"verdict": "PASS", "exit_code": 0}, True),
+        ("factory check", {"verdict": "PASS", "exit_code": 1}, False),
+        ("factory check", {"gate": {"decision": "PASS"}}, False),
+        ("factory check", {"verdict": "PASS", "gate": {"decision": "FAIL"}}, False),
+        ("factory check", {"verdict": "PASS", "status": "RUNNING"}, False),
+        ("forge qa", {"passed": True}, True),
+        ("factory check", {"passed": True}, False),
+    ],
+)
+def test_cf_verification_passed_requires_final_result(name, report, passed):
+    from factoryline.agentic_control import cf_verification_passed
+
+    output = "http://127.0.0.1:63807/activity\n" + json.dumps(report)
+    assert cf_verification_passed(name, output) is passed
+
+
+def test_run_agentic_control_command_routes_and_verifies_without_writing(tmp_path):
+    from argparse import Namespace
+
+    from factoryline.agentic_control import run_agentic_control_command
+
+    route = run_agentic_control_command(
+        Namespace(
+            agent_cmd="route",
+            task_class="routine",
+            risk="low",
+            latency_budget_ms=1000,
+            token_budget=1000,
+        )
+    )
+    assert route["tier"] == "lightweight"
+    assert verify_model_route(route)["route_sha256"] == route["route_sha256"]
+    assert list(tmp_path.iterdir()) == []

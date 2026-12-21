@@ -11634,3 +11634,40 @@ def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def test_live_deadline_accepts_exact_bounds_and_discards_private_invalid_fields():
+    from factoryline.telemetry import live_deadline
+
+    row = {
+        "verdict": "INCOMPLETE",
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "audited": 2,
+            "total": 3,
+            "cleanup_confirmed": False,
+            "private_output": "secret",
+        },
+    }
+    assert live_deadline(row) == {
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "audited": 2,
+            "total": 3,
+            "cleanup_confirmed": False,
+        }
+    }
+    assert live_deadline(row, {"files_audited": True, "files_discovered": 3}) == {
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "cleanup_confirmed": False,
+        }
+    }
+    row["deadline"]["seconds"] = 86401
+    assert live_deadline(row) == {}
+    row["deadline"]["seconds"] = 1
+    row["verdict"] = "PASS"
+    assert live_deadline(row) == {}

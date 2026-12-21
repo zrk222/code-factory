@@ -1384,6 +1384,13 @@ def _scan():
         if path and os.path.realpath(path) == target:
             seen["loaded"] = True
 class _Check:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_makereport(self, item, call):
+        if call.when == "call" and call.excinfo:
+            seen["assertion_failed"] = (
+                call.excinfo.errisinstance(AssertionError)
+                and os.path.realpath(call.excinfo.traceback[-1].path) == os.path.realpath(item.path)
+            )
     def pytest_sessionfinish(self, session, exitstatus):
         _scan()
     def pytest_collection_finish(self, session):
@@ -1395,7 +1402,7 @@ class _Check:
 code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "-p", "no:langsmith_plugin", "-p", "no:pytest_anchorpy", "-p", "no:faker", "-p", "no:typeguard", "-p", "no:pytest_cov", "--rootdir", copy], plugins=[_Check()]))
 sys.settrace(None)
 with open(marker, "w", encoding="utf-8") as handle:
-    json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
+    json.dump({**seen, "loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
 sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
@@ -2237,7 +2244,8 @@ def _first_proof_choose_site(
     semantic = [(func, site) for site in sites if site["kind"] < 2]
     if not semantic and sites:
         semantic.extend(_executed_helper_sites(func, path, cache, executed))
-    choices = semantic or [(func, site) for site in sites]
+    choices = semantic or [(func, site) for site in sites if site["kind"] == 3]
+    choices = choices or [(func, site) for site in sites]
     choices.sort(key=lambda choice: choice[1]["line"] not in changed)
     if not choices:
         return None
@@ -2303,6 +2311,8 @@ def _first_proof_pair(
     if not negative.get("loaded"):
         return {"outcome": "inconclusive_mutation_not_loaded"}, proof
     hollow = proof["marker"] == "HOLLOW_E2E_TEST"
+    if not hollow and not negative.get("assertion_failed"):
+        return {"outcome": "inconclusive_mutation_error"}, proof
     return {"outcome": "hollow" if hollow else "caught"}, proof
 
 
@@ -2366,6 +2376,8 @@ def _first_proof_not_runnable(
         hint = "the project folder holding these tests is too large to copy for a first proof"
     elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
         hint = "the tests found do not execute a supported semantic mutation site in the target module"
+    elif "inconclusive_mutation_error" in reasons:
+        hint = "the mutation caused an error without a failed test assertion"
     else:
         hint = (
             f"none of {len(tried)} candidate tests passed on your unchanged code with"
