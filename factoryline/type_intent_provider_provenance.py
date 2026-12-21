@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 from copy import copy
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
@@ -277,6 +278,22 @@ def _source_name(node, aliases):
 _MAX_PROVIDER_SOURCE_MODULES = 64
 
 
+def _initializer_probes(root, snapshots, eligible, initializer_helper):
+    """Bound path probes to one pass over the producer-owned inventory."""
+    native = (initializer_helper, initializer_helper.__code__) == _NATIVE_INITIALIZERS
+
+    @lru_cache(maxsize=4 * len(snapshots) + 1)
+    def resolve(path):
+        return path.resolve()
+
+    def probe(group):
+        if native:
+            return tuple(initializer_helper(root, group, eligible, resolve=resolve))
+        return tuple(initializer_helper(root, group, eligible))
+
+    return probe, resolve.cache_clear
+
+
 def captured_initializer_lookup(root, snapshots, eligible, check_generation):
     """Memoize exact requests and require a fresh final filesystem comparison."""
     initializer_helper = _provider_package_initializers
@@ -285,6 +302,7 @@ def captured_initializer_lookup(root, snapshots, eligible, check_generation):
     canonical_inventory = isinstance(eligible, dict) and all(
         key == value for key, value in eligible.items()
     )
+    probe, reset = _initializer_probes(root, snapshots, eligible, initializer_helper)
 
     def check_initializers():
         check_generation(root, eligible)
@@ -300,7 +318,7 @@ def captured_initializer_lookup(root, snapshots, eligible, check_generation):
         if not canonical_inventory or any(source not in eligible for source in key):
             return list(initializer_helper(root, key, eligible))
         if key not in initializer_cache:
-            values = tuple(initializer_helper(root, key, eligible))
+            values = probe(key)
             if len(initializer_cache) < 2 * len(snapshots) + 1:
                 initializer_cache[key] = values
             return list(values)
@@ -308,9 +326,16 @@ def captured_initializer_lookup(root, snapshots, eligible, check_generation):
 
     def validate_initializers():
         check_initializers()
-        for sources, expected in initializer_cache.items():
-            if tuple(initializer_helper(root, sources, eligible)) != expected:
-                raise ValueError("Initializer paths changed during captured generation")
+        # A new probe generation must observe changes even to previously absent paths.
+        reset()
+        try:
+            for sources, expected in initializer_cache.items():
+                if probe(sources) != expected:
+                    raise ValueError(
+                        "Initializer paths changed during captured generation"
+                    )
+        finally:
+            reset()
         check_initializers()
 
     return initializers, validate_initializers
@@ -359,22 +384,29 @@ def captured_local_import_closure(
     return sorted(rows, key=lambda row: row["path"]), True
 
 
-def _provider_package_initializers(root, sources, eligible):
+def _provider_package_initializers(root, sources, eligible, *, resolve=None):
+    resolve = resolve or Path.resolve
     paths = (
         eligible
         if isinstance(eligible, dict)
         else {path.resolve(): path for path in eligible}
     )
-    resolved_root = root.resolve()
+    resolved_root = resolve(root)
     result = set()
     for source in sources:
-        for parent in source.resolve().parents:
-            initializer = (parent / "__init__.py").resolve()
+        for parent in resolve(source).parents:
+            initializer = resolve(parent / "__init__.py")
             if initializer in paths:
                 result.add(paths[initializer])
             if parent == resolved_root:
                 break
     return sorted(result)
+
+
+_NATIVE_INITIALIZERS = (
+    _provider_package_initializers,
+    _provider_package_initializers.__code__,
+)
 
 
 def bind_provider_context(

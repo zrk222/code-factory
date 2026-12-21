@@ -15,6 +15,8 @@ from pathlib import Path
 
 from . import CodedError, __version__
 from .worker_budget import (
+    _which_candidates as _which_candidates,
+    _which_names as _which_names,
     _which_signature,
     _requires_native_lookup,
     cli_command as cli_command,

@@ -318,6 +318,39 @@ def test_initializer_lookup_rejects_changed_helper(tmp_path, monkeypatch, mutati
         initializers([])
 
 
+def test_initializer_groups_share_probes_but_recheck_all_paths(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path.resolve()
+    package = root / "pkg"
+    package.mkdir()
+    a, b, init = (package / n for n in ("a.py", "b.py", "__init__.py"))
+    for path in (a, b, init):
+        path.touch()
+    paths = {p: p for p in (a, b, init)}
+    calls = []
+    original = Path.resolve
+
+    def counted(path):
+        calls.append(path)
+        return original(path)
+
+    lookup, validate = provider.captured_initializer_lookup(
+        root, paths, paths, lambda *_: None
+    )
+    monkeypatch.setattr(Path, "resolve", counted)
+    for group in ([a], [b, a], [a, b, a]):
+        assert lookup(group) == [init]
+    probes = {a, b, root, init, root / "__init__.py"}
+    assert set(calls) == probes and len(calls) == len(probes)
+    calls.clear()
+    validate()
+    assert set(calls) == probes and len(calls) == len(probes)
+    monkeypatch.setattr(Path, "resolve", lambda p: b if p == init else original(p))
+    with pytest.raises(ValueError, match="Initializer paths changed"):
+        validate()
+
+
 def test_initializer_lookup_memoizes_exact_groups_and_returns_copies(
     tmp_path, monkeypatch
 ):
@@ -512,6 +545,17 @@ def test_initializer_factory_implementation_participates_in_cache_epoch(
     monkeypatch.setattr(context, "captured_initializer_lookup", replacement)
     after = audit._oracle_context_cache_key(tmp_path, [], {})
     assert before != after
+
+
+def test_initializer_probe_replacement_invalidates_captured_context(
+    tmp_path, monkeypatch
+):
+    from factoryline import review_audits as audit
+
+    previous = provider._initializer_probes
+    before = audit._oracle_context_cache_key(tmp_path, [], {})
+    monkeypatch.setattr(provider, "_initializer_probes", lambda *args: previous(*args))
+    assert audit._oracle_context_cache_key(tmp_path, [], {}) != before
 
 
 def _manifest(**overrides):

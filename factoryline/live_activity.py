@@ -19,6 +19,7 @@ from collections import Counter, deque
 import os
 import re
 from .worker_budget import strip_retry_budget
+from .telemetry import live_deadline, project_usage
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -840,7 +841,10 @@ def retry_target(root, brick, action, arguments):
         return None
     if action == "verify-workers":
         return (str(root.resolve()), _worker_scope(arguments))
-    if action not in ("scan", "check") and arguments[:2] != ["audit", "data"]:
+    if action not in ("scan", "check") and tuple(arguments[:2]) not in (
+        ("audit", "data"),
+        ("audit", "workflows"),
+    ):
         return None
     args = list(arguments)
     if action in ("check", "scan"):
@@ -1271,6 +1275,7 @@ def _scan_summary(row):
         verdict=verdict,
         receipt_sha256=pin,
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
+        **live_deadline(row),
     )
     _language_summary(view, row.get("worker_coverage"))
     _policy_gap_summary(view, row.get("policy_gaps"))
@@ -1798,7 +1803,6 @@ def _live_host_usage(root):
 
 def _usage_views(root):
     from .savings import live_meter, native_usage, context_comparison
-    from .telemetry import project_usage
 
     action = "connect"
     try:
@@ -2163,6 +2167,9 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
         view = dict(
             verdict=verdict,
             receipt_sha256=pin if valid else None,
+            **live_deadline(
+                result, result.get("static_security", {}).get("audit_coverage", {})
+            ),
             observations=len(findings)
             + len((result.get("fast_checks") or {}).get("findings", []))
             + len((result.get("text_integrity") or {}).get("findings", []))

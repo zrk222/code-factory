@@ -9120,6 +9120,63 @@ def test_static_clean_requires_launch_check_coverage():
         )
 
 
+def test_live_deadline_shows_true_coverage_without_raw_output(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    target = live.retry_target(tmp_path, "factory", "scan", ["scan", "--static-only"])
+    op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    live.record_scan_result(
+        dict(
+            state="INCOMPLETE",
+            verdict="INCOMPLETE",
+            run_receipt_sha256="d" * 64,
+            deadline=dict(
+                phase="Python import context", seconds=90, cleanup_confirmed=True
+            ),
+            static_security=dict(
+                audit_coverage=dict(files_audited=0, files_discovered=403)
+            ),
+        )
+    )
+    op.record(status="finished", exit_code=5)
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["deadline"] == {
+        "phase": "Python import context",
+        "seconds": 90,
+        "audited": 0,
+        "total": 403,
+    }
+    row["deadline"].update(phase="PRIVATE_OUTPUT", total=-1, audited=True)
+    assert "PRIVATE_OUTPUT" not in json.dumps(live._scan_summary(row))
+
+
+def test_live_workflow_retries_bind_the_evidence_paths(tmp_path):
+    from factoryline import live_activity as live
+
+    def scope(contract, observations):
+        args = [
+            "audit",
+            "workflows",
+            "--contract",
+            contract,
+            "--observations",
+            observations,
+        ]
+        return live.retry_target(tmp_path, "factory", "audit", args)
+
+    target = scope("first.json", "out.json")
+    assert target and scope("first.json", "out.json") == target
+    assert scope("second.json", "out.json") != target
+    assert scope("first.json", "other.json") != target
+    assert (
+        live.retry_target(tmp_path, "factory", "audit", ["audit", "taxonomy"]) != target
+    )
+
+
 def test_live_scan_strip_retry_budget_matches_only_a_changed_time_limit(tmp_path):
     from factoryline import live_activity as live
     from factoryline.worker_budget import strip_retry_budget
