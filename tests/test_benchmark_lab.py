@@ -5518,6 +5518,171 @@ def _v4_finding(line=1):
     }
 
 
+@pytest.mark.parametrize(
+    "value,valid",
+    [
+        ("pylint mytest.py -v", True),
+        ("git status --short --branch", True),
+        ("tool --format json --verbose", True),
+        ("tool --verbose report.txt", True),
+        ("Windows package C:/Azure/Python/PIsys/conftest.py", True),
+        (r"C:\pkg\My Project\test_file.py", True),
+        ("fn(x=0, flag=True)", True),
+        ("value = 42", True),
+        ("with a path", False),
+        ("placeholder =", False),
+        ("unfinished(", False),
+        ("x: missing file", False),
+        ("command -", False),
+        ("a > b --flag", False),
+        ("   ", False),
+        ("fn(placeholder)", False),
+        ("fn(...)", False),
+        ("if a caller runs tool --foo", False),
+        ("C:/", False),
+        ("C:/tmp/file && echo fail", False),
+        ("run --help && restart", False),
+        ("if a symlink exists", False),
+        ("report\napp.py --flag", False),
+    ],
+)
+def test_single_witness_inputs_are_data(value, valid):
+    from factoryline.counterexample import _single_witness
+
+    ce = {"input": value, "actual_vs_expected": "actual: False; expected: True"}
+    assert _single_witness(ce) is valid
+    assert not _single_witness(
+        dict(ce, actual_vs_expected="actual: same; expected: same")
+    )
+
+
+def test_single_witness_cli_and_path_contrasts_are_preserved():
+    from factoryline.counterexample import _single_witness
+
+    for invalid in ("actual: same vs same", "same vs same", "same vs expected: same"):
+        assert not _single_witness(
+            {"input": "tool --flag", "actual_vs_expected": invalid}
+        )
+    assert _single_witness(
+        {
+            "input": r"C:\pkg\Python\PIsys\conftest.py",
+            "actual_vs_expected": "actual: python.pisys; expected: Python.PIsys",
+        }
+    )
+    assert _single_witness(
+        {
+            "input": "pylint mytest.py -v",
+            "actual_vs_expected": "Expects an argument instead of enabling verbose mode",
+        }
+    )
+    assert _single_witness(
+        {
+            "input": "Windows package C:/Azure/Python/PIsys/conftest.py",
+            "actual_vs_expected": "Imports via python.pisys vs original Python.PIsys",
+        }
+    )
+
+
+def test_single_witness_matches_stay_with_their_own_location():
+    from factoryline.counterexample import _single_matches
+
+    def loc(n):
+        return "price.py", n
+
+    left = {loc(1): {}, loc(20): _v4_finding(20), loc(21): _v4_finding(21)}
+    right = {loc(1): {}, loc(21): {}, ("other.py", 20): _v4_finding(20)}
+    assert list(_single_matches(left, right)) == [
+        dict(file="price.py", line=21, peer_line=21)
+    ]
+    assert list(_single_matches(right, left)) == [
+        dict(file="price.py", line=21, peer_line=21)
+    ]
+
+
+def test_single_witness_preserves_exact_then_maximizes_distinct_pairs():
+    from factoryline.counterexample import _single_matches
+
+    def pairs(left, right):
+        def table(numbers):
+            return {("price.py", n): _v4_finding(n) for n in numbers}
+
+        matches = list(_single_matches(table(left), table(right)))
+        return {(m["line"], m["peer_line"]) for m in matches}
+
+    assert pairs([1, 9], [8, 17]) == {(1, 8), (9, 17)}
+    assert pairs([8, 17], [1, 9]) == {(8, 1), (17, 9)}
+    assert pairs([1, 9], [9, 17]) == {(9, 9)}
+
+
+def test_single_witness_review_is_explicit_and_bound_to_current_source(
+    tmp_path, capsys
+):
+    from factoryline.cli_review_surfaces import add_parser, run
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    (tmp_path / "issue.txt").write_text("The short flag should take no value.")
+    (tmp_path / "price.py").write_text("x = 1\n" * 11 + "\n")
+
+    def review(*options):
+        args = parser.parse_args(
+            [
+                "counterexample",
+                "review",
+                "issue.txt",
+                "price.py",
+                "--root",
+                str(tmp_path),
+                "--json",
+                *options,
+            ]
+        )
+        code = run(args)
+        output = capsys.readouterr()
+        assert "mytest.py" not in output.out + output.err
+        return code, json.loads(output.out or output.err)
+
+    packet = review("--single-witness")[1]
+    assert packet["packet_sha256"] != review()[1]["packet_sha256"]
+    assert "actual_vs_expected" in packet["rubric"]
+    pair = ("--single-witness", "--reviews", "first", "peer")
+
+    def submit(who, line, witness=None):
+        finding = dict(_v4_finding(line), counterexample=witness)
+        row = dict(
+            reviewer=who,
+            packet_sha256=packet["packet_sha256"],
+            judgment=dict(verdict="BLOCK", findings=[finding]),
+        )
+        (tmp_path / who).write_text(json.dumps(row))
+
+    submit("peer", 9)
+    submit("first", 1)
+    assert review(*pair)[1]["verdict"] == "WARN"
+    submit(
+        "first",
+        1,
+        dict(
+            input="pylint mytest.py -v",
+            actual_vs_expected="actual: fails; expected: succeeds",
+        ),
+    )
+    assert review(*pair[1:])[0] == 2
+    code, result = review(*pair)
+    assert (
+        code == 1 and result["verdict"] == "BLOCK" and not result["blocking_authority"]
+    )
+    assert result["exact_matches"] == 0
+    submit("peer", 10)
+    assert review(*pair)[1]["verdict"] == "WARN"
+    submit("peer", 1)
+    assert review(*pair)[1]["exact_matches"] == 1
+    submit("peer", 12)
+    assert review(*pair)[0] == 2
+    submit("peer", True)
+    assert review(*pair)[0] == 2
+
+
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
     from evals.run_detector_outcomes import (
         confirm_paired_verdict,
