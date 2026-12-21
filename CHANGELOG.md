@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **More free room** — Basic now includes 15 Proof Agent workflows and 15 metered full security scans per person each month, up from 5 and 2, from February 2, 2027 UTC. Local CLI audits stay unlimited. Solo (25 and 25) and Full Suite (100 and 100) are unchanged.
 - **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates.
 
 ## 0.55.0 (2026-12-20)
