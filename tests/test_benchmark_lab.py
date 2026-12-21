@@ -5395,6 +5395,548 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
         )
 
 
+def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
+    from evals import run_detector_outcomes as v4
+    from evals import score_benchmark as score
+
+    root = v4.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    cases = v4.manifest(v4.lab.SWE_PATH)
+    keys = {k["packet"]: k for k in score.read_rows(root / "witness-join.jsonl")[0]}
+    frozen = v4._functional_baseline(cases, keys, root)
+    assert len(frozen) == 140
+    hits = {i for i, item in frozen.items() if item["hit"]}
+    assert len(hits) == 83
+    assert sum(item["flag"] for item in frozen.values() if item["control"]) == 2
+    assert sum(item["expanded"] for item in frozen.values()) == 14
+    panel = {c["case_id"] for c in cases if c["kind"] == "original"}
+    extra = sorted(panel - hits)
+    keep = sorted(hits)[1:]
+    row = v4._compare_hits(frozen, set(keep + extra[:8]), 0)
+    assert row["candidate"] == 90 and row["lost"] == 1 and row["added"] == 8
+    assert row["decision"] == "REGRESSION"
+    assert (
+        v4._compare_hits(frozen, hits | set(extra[:7]), 2)["decision"] == "BELOW_TARGET"
+    )
+    assert (
+        v4._compare_hits(frozen, hits | set(extra[:7]), 1)["decision"]
+        == "LOCAL_TARGET_MET"
+    )
+    assert v4._compare_hits(frozen, hits, 0)["decision"] == "BELOW_TARGET"
+    (tmp_path / "functional_receipt.json").write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        v4._functional_baseline(cases, keys, tmp_path)
+    next(iter(keys.values()))["issue_sha256"] = "0" * 64
+    with pytest.raises(ValueError):
+        v4._functional_baseline(cases, keys, root)
+
+
+def test_localization_keeps_pairs_separate_and_caps_agreed_sites():
+    from evals.run_detector_outcomes import _refine_sites
+
+    def vote(*lines):
+        return ("PRESENT", [("code.py", i) for i in lines])
+
+    absent, unknown = ("ABSENT", []), ("UNCLEAR", [])
+    first = vote(1, 2, 3), vote(1, 4, 2)
+    second = vote(5, 3, 6), vote(6, 5, 4)
+    assert _refine_sites(first, second) == (
+        "PRESENT",
+        {("code.py", n) for n in (1, 2, 5)},
+    )
+    assert _refine_sites(first, (absent, absent)) == ("UNCLEAR", set())
+    assert _refine_sites((absent, absent), second) == ("UNCLEAR", set())
+    assert _refine_sites((unknown, unknown), second) == (
+        "PRESENT",
+        {("code.py", n) for n in (5, 6)},
+    )
+    assert _refine_sites((vote(3), absent), (unknown, vote(3))) == ("UNCLEAR", set())
+    assert _refine_sites(first, (unknown, absent)) == (
+        "PRESENT",
+        {("code.py", 1), ("code.py", 2)},
+    )
+
+
+def test_localization_refinement_refuses_stale_or_duplicated_votes(tmp_path):
+    from evals import run_detector_outcomes as v4
+
+    key = dict(lines={"p.py": 2}, source_sha256="1" * 64, issue_sha256="2" * 64)
+    row = dict(
+        packet="t",
+        **{k: key[k] for k in ("issue_sha256", "source_sha256")},
+        reviewer="a",
+        rubric_sha256=v4.REFINEMENT_RUBRIC,
+        verdict="ABSENT",
+        locations=[],
+        reason="Argument already checked.",
+    )
+    first, second = tmp_path / "one", tmp_path / "two"
+    first.write_text(json.dumps(row))
+    for invalid in (
+        {"reviewer": "A"},
+        {"issue_sha256": "0" * 64},
+        {"source_sha256": "0" * 64},
+        {"rubric_sha256": None},
+        {"verdict": "PRESENT"},
+    ):
+        second.write_text(json.dumps({**row, "reviewer": "b", **invalid}))
+        with pytest.raises(ValueError):
+            v4._refinement_votes([first, second], {"t": key})
+    second.write_text(json.dumps(dict(row, reviewer="b", verdict="UNCLEAR")))
+    votes, pins, tables = v4._refinement_votes([first, second], {"t": key})
+    assert tables[0] == [row]
+    assert len(pins) == 2 and votes[1]["t"] == ("UNCLEAR", [])
+
+
+@pytest.mark.parametrize("decision", ["REGRESSION", "BELOW_TARGET", "LOCAL_TARGET_MET"])
+def test_localization_exit_preserves_failed_comparison_receipt(tmp_path, decision):
+    from evals.run_detector_outcomes import _save_replay
+
+    target = tmp_path / "local.json"
+    data = dict(decision="LOCAL_ONLY", metrics={"comparison": {"decision": decision}})
+    assert _save_replay(target, data) == int(decision != "LOCAL_TARGET_MET")
+    assert (
+        json.loads(target.read_bytes())["metrics"]["comparison"]["decision"] == decision
+    )
+
+
+def _v4_finding(line=1):
+    return {
+        "file": "price.py",
+        "line": line,
+        "summary": "The inclusive limit is incorrectly rejected",
+        "severity": "HIGH",
+        "counterexample": {
+            "input": "Call full(n=5) at the limit",
+            "trace": f"price.py:{line} compares 5 > 5 and returns False",
+            "actual_vs_expected": "actual: False; expected: True",
+        },
+    }
+
+
+def test_functional_v4_requires_two_concrete_source_bound_witnesses():
+    from evals.run_detector_outcomes import (
+        confirm_paired_verdict,
+        has_concrete_counterexample,
+    )
+
+    src = {"price.py": ["return n > 5"]}
+    finding = _v4_finding()
+    vote = dict(verdict="BLOCK", findings=[finding])
+    assert confirm_paired_verdict(vote, vote, src)["verdict"] == "BLOCK"
+    for change in (
+        {"input": "some invalid path"},
+        {"input": "hypothetical call to full()"},
+        {"trace": ["price.py:1 compares 5 > 5"]},
+        {"trace": "price.py:1 x=5"},
+        {"actual_vs_expected": "actual: True; expected: TRUE"},
+        {"extra": "not in schema"},
+    ):
+        bad = dict(finding, counterexample=finding["counterexample"] | change)
+        assert not has_concrete_counterexample(bad)
+        assert (
+            confirm_paired_verdict(vote, dict(vote, findings=[bad]), src)["verdict"]
+            == "UNCLEAR"
+        )
+    for bad in (
+        {**finding, "line": True},
+        _v4_finding(2),
+        dict(finding, file="other.py"),
+        dict(finding, counterexample=None),
+        dict(
+            finding,
+            counterexample=finding["counterexample"]
+            | {"trace": "price.py:1 calls other.py:12 with n=5"},
+        ),
+    ):
+        assert (
+            confirm_paired_verdict(vote, dict(vote, findings=[bad]), src)["verdict"]
+            == "UNCLEAR"
+        )
+
+
+def test_functional_v4_never_promotes_a_split_or_legacy_pair():
+    from evals.run_detector_outcomes import confirm_paired_verdict
+
+    def vote(*lines):
+        return dict(verdict="BLOCK", findings=[_v4_finding(i) for i in lines])
+
+    for verdict in ("WARN", "UNCLEAR", "PASS"):
+        other = dict(verdict=verdict, findings=[])
+        assert confirm_paired_verdict(vote(1), other)["verdict"] in ("UNCLEAR", "WARN")
+        assert confirm_paired_verdict(other, other)["verdict"] == verdict
+    assert confirm_paired_verdict(vote(1), vote(5))["verdict"] == "UNCLEAR"
+    assert confirm_paired_verdict(vote(1), vote(4))["verdict"] == "BLOCK"
+    matched = confirm_paired_verdict(vote(1, 2), vote(2))["confirmed_findings"]
+    assert len(matched) == 1 and matched[0]["line"] == matched[0]["peer_line"] == 2
+    assert (
+        confirm_paired_verdict(vote(1), dict(verdict="PRESENT", locations=[]))[
+            "verdict"
+        ]
+        == "UNCLEAR"
+    )
+
+
+def test_functional_v4_scorer_rejects_changed_source_and_reused_reviews(tmp_path):
+    from evals import run_detector_outcomes as v4
+
+    token = "a" * 24
+    directory = tmp_path / token
+    directory.mkdir()
+    (directory / "issue.txt").write_bytes(b"wrong limit")
+    (directory / "price.py.txt").write_bytes(b"return n > 5\n")
+    key = dict(
+        packet=token,
+        lines={"price.py": 1},
+        issue_sha256=v4.sha(b"wrong limit"),
+        source_sha256=v4.sha(
+            v4.lab.canonical_bytes({"price.py": v4.sha(b"return n > 5\n")})
+        ),
+    )
+    with pytest.raises(ValueError, match="rubric"):
+        v4._verified_sources(tmp_path, key)
+    (directory / "rubric.txt").write_bytes(b"edited")
+    with pytest.raises(ValueError, match="rubric"):
+        v4._verified_sources(tmp_path, key)
+    (directory / "rubric.txt").write_bytes(v4.V4_RUBRIC.encode())
+    src = v4._verified_sources(tmp_path, key)
+    vote = dict(
+        packet=token,
+        source_sha256=key["source_sha256"],
+        reviewer="one",
+        rubric_sha256=v4.sha(v4.V4_RUBRIC.encode()),
+        judgment=dict(verdict="BLOCK", findings=[_v4_finding()]),
+    )
+    assert v4._v4_result(vote, dict(vote, reviewer="two"), src) == (
+        "BLOCK",
+        {("price.py", 1)},
+        False,
+    )
+    assert v4._v4_result(vote, None, src)[0] == "MISSING"
+    for findings in (
+        [],
+        [dict(_v4_finding(), counterexample=None)],
+        [_v4_finding(), dict(_v4_finding(2), counterexample={"input": "x"})],
+    ):
+        bad = dict(
+            vote, reviewer="two", judgment=dict(verdict="BLOCK", findings=findings)
+        )
+        assert v4._v4_result(vote, bad, src)[0] == "ERROR"
+    unsupported = _v4_finding()
+    unsupported["counterexample"]["input"] = "some invalid path"
+    other = dict(
+        vote, reviewer="two", judgment=dict(verdict="BLOCK", findings=[unsupported])
+    )
+    assert v4._v4_result(vote, other, src)[0] == "UNCLEAR"
+    assert (
+        v4._v4_result(vote, dict(vote, reviewer="two", judgment={}), src)[0] == "ERROR"
+    )
+    with pytest.raises(ValueError, match="Repeated reviewer"):
+        v4._v4_result(vote, dict(vote, reviewer=" ONE "), src)
+    path = tmp_path / "reviews.jsonl"
+    path.write_text(json.dumps(vote))
+    with pytest.raises(ValueError, match="Unbound context"):
+        v4._v4_reviews(path, {token: key}, {token: "a" * 64})
+    path.write_text(json.dumps(dict(vote, map_sha256="a" * 64)))
+    with pytest.raises(ValueError, match="Unbound context"):
+        v4._v4_reviews(path, {token: key})
+    for rows, message in (
+        ([vote, vote], "Duplicate"),
+        ([dict(vote, rubric_sha256="0" * 64)], "Unbound"),
+        ([dict(vote, source_sha256="0" * 64)], "Unbound"),
+        ([dict(vote, packet="b" * 24)], "Unknown"),
+    ):
+        path.write_text("".join(json.dumps(v) + "\n" for v in rows))
+        with pytest.raises(ValueError, match=message):
+            v4._v4_reviews(path, {token: key})
+    (directory / "price.py.txt").write_bytes(b"return n >= 5\n")
+    with pytest.raises(ValueError, match="Changed source"):
+        v4._verified_sources(tmp_path, key)
+    with pytest.raises(ValueError, match="Invalid packet"):
+        v4._verified_sources(tmp_path, dict(key, packet="../other"))
+
+
+def test_functional_v4_full_panel_keeps_unclear_and_withholds_incomplete_rates():
+    from evals.run_detector_outcomes import _aggregate_v4
+
+    rows = [
+        dict(
+            kind="original" if i < 100 else "gold_repair",
+            verdict="BLOCK" if i < 83 or i == 100 else "UNCLEAR",
+            exact_hit=i < 80,
+            disagreement=False,
+        )
+        for i in range(140)
+    ]
+    metrics = _aggregate_v4(rows)
+    assert metrics["control_positive_rate"] == 0.025
+    assert metrics["exact_line_rate"] == 0.8
+    assert metrics["unclear"] == {"original": 17, "gold_repair": 39}
+    assert metrics["confirmed_recall"] is metrics["false_positive_rate"] is None
+    rows[-1]["verdict"] = "MISSING"
+    rows[-2]["verdict"] = "ERROR"
+    partial = _aggregate_v4(rows)
+    assert partial["missing"] == partial["errors"] == 1
+    assert partial["control_positive_rate"] is partial["exact_line_rate"] is None
+    with pytest.raises(ValueError, match="Full SWE panel"):
+        _aggregate_v4(rows[:-1])
+
+
+def test_replay_v4_refuses_legacy_and_duplicate_reviews_and_keeps_missing(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as v4
+
+    frozen = v4.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    key = frozen / "witness-join.jsonl"
+    cases = v4.manifest(v4.lab.SWE_PATH)
+    args = argparse.Namespace(
+        key=key,
+        key_sha256=v4.sha(key.read_bytes()),
+        packets=tmp_path,
+        reviews=[frozen / "witness-A.jsonl", frozen / "witness-B.jsonl"],
+        out=tmp_path / "receipt.json",
+    )
+    with pytest.raises(ValueError, match="Unbound"):
+        v4.replay_v4(args, cases)
+    item = json.loads(key.read_bytes().splitlines()[0])
+    row = dict(
+        packet=item["packet"],
+        source_sha256=item["source_sha256"],
+        reviewer="a",
+        rubric_sha256=v4.sha(v4.V4_RUBRIC.encode()),
+        judgment=dict(verdict="PASS", findings=[]),
+    )
+    args.reviews = [tmp_path / "A", tmp_path / "B"]
+    for reviewer, path in zip(("a", "b"), args.reviews, strict=True):
+        path.write_text(json.dumps(dict(row, reviewer=reviewer)))
+    with pytest.raises(ValueError, match="Duplicate review"):
+        v4.replay_v4(args, cases)
+    args.reviews[1].write_bytes(b"")
+    monkeypatch.setattr(v4, "_verified_sources", lambda *a: {})
+    assert v4.replay_v4(args, cases) == 1
+    receipt = json.loads(args.out.read_bytes())
+    assert receipt["decision"] == "NOT_SCORED" and receipt["metrics"]["missing"] == 140
+    assert receipt["metrics"]["control_positive_rate"] is None
+    assert receipt.pop("receipt_sha256") == v4.sha(v4.lab.canonical_bytes(receipt))
+    with pytest.raises(FileExistsError):
+        v4.replay_v4(args, cases)
+
+
+def test_functional_v4_citation_shorthand_stays_in_one_file():
+    from evals.run_detector_outcomes import confirm_paired_verdict
+
+    src = {
+        "a/price.py": ["value = 5", "return n > value", "default = False"],
+        "cart.py": ["return full(n)"],
+    }
+
+    def check(trace, files=src):
+        f = _v4_finding(2)
+        f["file"] = "a/price.py"
+        f["counterexample"]["trace"] = trace
+        vote = dict(verdict="BLOCK", findings=[f])
+        return confirm_paired_verdict(vote, vote, files)["verdict"]
+
+    assert check("a/price.py:1 sets 5, line 2 returns False") == "BLOCK"
+    assert check("a/price.py:1 sets 5, :2 returns False") == "BLOCK"
+    assert check("a/price.py:1 sets 5, lines 2-3 omit equality") == "BLOCK"
+    assert check("a/price.py:1 sets 5, price.py:2 returns False") == "BLOCK"
+    assert (
+        check(
+            "a/price.py:1 sets 5, price.py:2 returns False",
+            {**src, "b/price.py": src["a/price.py"]},
+        )
+        == "UNCLEAR"
+    )
+    assert check("a/price.py:1 calls cart.py:1, line 2 returns False") == "UNCLEAR"
+    assert check("a/price.py:1 sets 5, lines 2-9999 return False") == "UNCLEAR"
+    assert check("a/price.py:1 sets 5, line 2 returns False, line 4 used") == "UNCLEAR"
+    assert check("The comparison at line 2 returns False") == "UNCLEAR"
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_functional_v4_keeps_keys_and_evidence_outside_packets(tmp_path, index, capsys):
+    from evals.run_detector_outcomes import _run_v4
+
+    paths = [tmp_path / name for name in ("join", "review-A", "review-B", "out")]
+    packets = tmp_path / "packets"
+    paths[index] = packets / "private"
+    args = argparse.Namespace(
+        limit=140,
+        packets=packets,
+        key=paths[0],
+        reviews=paths[1:3],
+        out=paths[3],
+        key_sha256="0" * 64,
+        dataset=None,
+    )
+    with pytest.raises(SystemExit):
+        _run_v4(argparse.ArgumentParser(), args, [])
+    assert "separate" in capsys.readouterr().err
+
+
+def test_context_map_limits_hints_to_source_lines_and_does_not_include_review_text():
+    from evals.run_detector_outcomes import context_map
+
+    files = {"pkg/store.py": ["keep"] * 200, "misc.py": ["other = 4"]}
+    files["pkg/store.py"][33] = "def new_value(x):"
+    files["pkg/store.py"][180] = "    return 2"
+    issue = "Calling new_value(0) fails"
+    unsigned = context_map(files, issue, [])
+    assert "34 def new_value" in unsigned
+    assert "181     return" not in unsigned
+    focused = context_map(
+        files, issue, [("pkg/store.py", 181), ("not-here", 1), ("misc.py", 2000)]
+    )
+    assert "181     return 2" in focused and "not-here" not in focused
+    assert len(focused.splitlines()) < 60
+    assert "other = 4" not in focused
+    assert context_map({}, issue, []).endswith("files)\n\n")
+
+
+def test_context_map_uses_only_pinned_matching_panel(tmp_path):
+    from evals import run_detector_outcomes as runner
+    import shutil
+
+    base = runner.lab.SWE_PATH.parents[1] / "results" / "v1.0.0"
+    for name in ("witness-A.jsonl", "witness-B.jsonl", "witness-join.jsonl"):
+        shutil.copyfile(base / name, tmp_path / name)
+    hints = runner._context_anchors(tmp_path)
+    assert len(hints) == 140
+    assert all(isinstance(pair, tuple) and len(pair) == 2 for pair in hints)
+    for name in ("witness-A.jsonl", "witness-join.jsonl"):
+        path = tmp_path / name
+        path.write_bytes(b"{}\n")
+        with pytest.raises(ValueError, match="unrecognized|Unrecognized"):
+            runner._context_anchors(tmp_path)
+        shutil.copyfile(base / name, path)
+
+
+def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement():
+    from evals import run_detector_outcomes as v4
+
+    def row(name, line):
+        items = [_v4_finding(line)] if line else []
+        return dict(
+            reviewer=name,
+            judgment=dict(verdict="BLOCK" if line else "UNCLEAR", findings=items),
+        )
+
+    def decide(a, b, c, d):
+        return v4._cascade(
+            (a, b), ({"t": c}, {"t": d}), "t", {"price.py": ["a", "b", "c"]}
+        )
+
+    a, b = row("a", 1), row("b", 1)
+    c, d = row("c", 2), row("d", 2)
+    assert decide(a, b, None, None) == (("BLOCK", {("price.py", 1)}, False), False)
+    assert decide(None, b, c, d)[0][0] == "MISSING"
+    split = row("b", None)
+    assert decide(a, split, c, d) == (("BLOCK", {("price.py", 2)}, True), True)
+    assert decide(a, split, c, row("d", 1))[0][0] == "UNCLEAR"
+    assert decide(a, split, c, None)[0][0] == "MISSING"
+    assert decide(a, split, c, dict(d, judgment={}))[0][0] == "ERROR"
+    assert decide(a, row("b", 3), c, row("d", None))[0][0] == "BLOCK"
+    with pytest.raises(ValueError, match="Repeated reviewer"):
+        decide(a, split, c, row("A", 2))
+
+
+def test_counterexample_review_uses_exact_current_source_without_disclosing_code(
+    tmp_path, capsys
+):
+    from factoryline.cli_review_surfaces import add_parser, run
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    (tmp_path / "issue.txt").write_text(
+        "full_limit(5) should return True", encoding="utf-8"
+    )
+    source = tmp_path / "price.py"
+    source.write_text(
+        "def full_limit(n):\n    return n > 5  # private detail\n", encoding="utf-8"
+    )
+    command = [
+        "counterexample",
+        "review",
+        "issue.txt",
+        "price.py",
+        "--root",
+        str(tmp_path),
+        "--json",
+    ]
+
+    def invoke(*extra):
+        args = parser.parse_args(command + list(extra))
+        code = run(args)
+        raw = capsys.readouterr()
+        assert "private detail" not in raw.out + raw.err
+        return code, json.loads(raw.out or raw.err)
+
+    code, packet = invoke()
+    assert (
+        code == 0
+        and packet["state"] == "AWAITING_REVIEWS"
+        and not packet["execution_verified"]
+    )
+    assert packet["sites"] == [dict(file="price.py", line=1)]
+    assert "*.py.txt" not in packet["rubric"] and "packet_sha256" in packet["rubric"]
+    assert len(packet["review_engine_sha256"]) == 64
+    command[2] = str(tmp_path / "issue.txt")
+    assert invoke()[0] == 2
+    command[2] = "issue.txt"
+
+    def write(user, verdict):
+        obj = dict(
+            reviewer=user,
+            packet_sha256=packet["packet_sha256"],
+            judgment=dict(
+                verdict=verdict, findings=[_v4_finding(2)] if verdict == "BLOCK" else []
+            ),
+        )
+        (tmp_path / user).write_text(json.dumps(obj))
+
+    write("first", "BLOCK")
+    write("second", "BLOCK")
+    unexpected = json.loads((tmp_path / "second").read_text())
+    unexpected["approved"] = True
+    (tmp_path / "unexpected").write_text(json.dumps(unexpected))
+    assert invoke("--reviews", "first", "unexpected")[0] == 2
+    assert invoke("--reviews", "first", "first")[0] != 0
+    code, pair = invoke("--reviews", "first", "second")
+    assert pair["review_status"] == ["BLOCK", "BLOCK"]
+    assert code == 1 and pair["verdict"] == "BLOCK" and not pair["blocking_authority"]
+    assert (
+        pair["exact_matches"] == 1
+        and "counterexample" not in pair.get("matches", [{}])[0]
+    )
+    write("second", "UNCLEAR")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "UNCLEAR"
+    opts = ("--reviews", "first", "second", "--second-look", "third", "fourth")
+    write("third", "BLOCK")
+    write("fourth", "UNCLEAR")
+    assert invoke(*opts)[1]["verdict"] == "UNCLEAR"
+    write("fourth", "BLOCK")
+    code, extra = invoke(*opts)
+    assert code == 1 and extra["verdict"] == "BLOCK"
+    assert len(extra["review_sha256"]) == 4 and extra["evidence_pair"] == 2
+    assert invoke(*opts[:-1], "first")[0] == 2
+    assert invoke("--second-look", "third", "fourth")[0] == 2
+    write("second", "PASS")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "WARN"
+    write("first", "PASS")
+    write("second", "PASS")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "PASS"
+    assert invoke(*opts)[0] == 2
+    source.write_text("def full_limit(n):\n    return n >= 5\n")
+    assert invoke("--reviews", "first", "second")[0] != 0
+    assert invoke("--anchor", "price.py:999")[0] != 0
+    assert invoke("--anchor", "other.py:1")[0] != 0
+    command[3] = "../outside.py"
+    assert invoke()[0] == 2
+    command[3] = "price.py"
+    assert invoke("--anchor", "price.py:2")[1]["sites"][0]["line"] == 2
+
+
 def test_swe_frozen(tmp_path):
     from evals.build_dataset import SWE_PATH, swe_receipt
 
