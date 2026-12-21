@@ -34,40 +34,29 @@ def add_parser(sub: Any) -> None:
         "agent",
         help="validate secret-free Core-5 agent contracts and verifier receipts",
     )
-    agent_sub = agent.add_subparsers(dest="agent_cmd", required=True)
-    contract = agent_sub.add_parser(
-        "contract", help="validate one hash-bound Core-5 contract"
-    )
+    command = agent.add_subparsers(dest="agent_cmd", required=True).add_parser
+    contract = command("contract", help="validate a hash-bound Core-5 contract")
     contract.add_argument("manifest")
     contract.add_argument("--json", action="store_true")
-    attestation = agent_sub.add_parser(
-        "attestation", help="validate a fresh creator/verifier adapter attestation"
-    )
+    attestation = command("attestation", help="verify a creator/verifier attestation")
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
     attestation.add_argument("--json", action="store_true")
-    control = agent_sub.add_parser(
-        "control", help="show the deterministic agent-access control-plane projection"
-    )
+    control = command("control", help="show the agent access policy as JSON")
     control.add_argument("--root", default=".")
     control.add_argument(
         "--json",
         action="store_true",
         help="accepted for compatibility; output is always JSON",
     )
-    plan = agent_sub.add_parser(
-        "plan",
-        help="compile a human-gated request-routing plan without dispatching work",
-    )
+    plan = command("plan", help="prepare a routing plan for human approval")
     plan.add_argument(
         "request", help="JSON request with intent, workflows, recipes, and task ids"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
     plan.add_argument("--json", action="store_true")
-    route = agent_sub.add_parser(
-        "route", help="compile a sealed, read-only tiered model-route receipt"
-    )
+    route = command("route", help="seal a read-only model routing decision")
     route.add_argument("task_class", choices=("routine", "standard", "critical"))
     route.add_argument(
         "--risk", choices=("low", "medium", "high", "critical"), default="medium"
@@ -75,21 +64,13 @@ def add_parser(sub: Any) -> None:
     route.add_argument("--latency-budget-ms", type=int)
     route.add_argument("--token-budget", type=int)
     route.add_argument("--json", action="store_true")
-    route_audit = agent_sub.add_parser(
-        "route-audit",
-        help="recompute the sealed route against the current deterministic routing policy",
-    )
+    route_audit = command("route-audit", help="check a route against current policy")
     route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
     route_audit.add_argument("--json", action="store_true")
-    card_audit = agent_sub.add_parser(
-        "card-audit",
-        help="validate an imported A2A v0.3 Agent Card declaration without contacting it",
-    )
+    card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
     card_audit.add_argument("card", help="local JSON Agent Card file")
     card_audit.add_argument("--json", action="store_true")
-    drift = agent_sub.add_parser(
-        "drift", help="compare a prior control projection with the current one"
-    )
+    drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
     drift.add_argument(
         "--current", help="current projection JSON; defaults to the live projection"
@@ -98,9 +79,8 @@ def add_parser(sub: Any) -> None:
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
     drift.add_argument("--json", action="store_true")
-    extended = agent_sub.add_parser(
-        "extended",
-        help="validate optional lanes 7-8 from supplied evidence into Receipt v2",
+    extended = command(
+        "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
     )
     extended.add_argument("feature")
     extended.add_argument("--root", default=".")
@@ -116,31 +96,21 @@ def add_parser(sub: Any) -> None:
         "--verify", help="verify an existing Receipt v2 payload instead of building one"
     )
     extended.add_argument("--json", action="store_true")
-    prove = agent_sub.add_parser(
-        "prove", help="run one approved mission's signed six-business-lane proof plan"
-    )
+    prove = command("prove", help="run an approved, signed six-lane proof plan")
     required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
     for name in (*required.split(), "mission-root", "owner", "confirmation"):
         prove.add_argument("--" + name, required=True)
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
     prove.add_argument("--json", action="store_true")
-    agent_sub.add_parser(
-        "claude-start", help="bind the Claude Code session to local checks"
-    )
-    agent_sub.add_parser(
+    command("claude-start", help="link Claude Code to local checks")
+    command(
         "claude-pre-tool",
-        help="Claude Code PreToolUse hook: route CF commands through factory-live "
-        "and run strict doctor before the first code edit in a repository",
+        help="route commands through Live and check setup before editing",
     )
-    agent_sub.add_parser(
-        "claude-post-tool",
-        help="Claude Code PostToolUse hook: show CF VERIFIED when a CF check passes",
-    )
-    stop_gate = agent_sub.add_parser(
-        "stop-gate",
-        help="Claude Code Stop hook: block a completion claim that nothing verified "
-        "after the last edit",
+    command("claude-post-tool", help="show CF VERIFIED after a successful check")
+    stop_gate = command(
+        "stop-gate", help="require evidence for completion claims after edits"
     )
     stop_gate.add_argument(
         "--install",

@@ -536,13 +536,17 @@ establish complete coverage. The default command can return 0 with
 - **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
 - **Python support** — Use Python 3.11 or newer for the current package. On Python 3.10, an unpinned install can select 0.54.0. Check `factory --version` after upgrading (#883).
 - **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
-- **First Proof on a diff** — An unrelated helper call can no longer hide a later call to a changed function in the same test. Discovery filters resolved imports by the changed paths before looking for mutations.
+- **Claude Code** — The hook names the next repair for an invalid check. Help text stays out of the hook response and quoted command examples no longer interrupt work (#897).
+- **Live** — When a scan exits with code 2 and records no verdict, its history says “Not run”. It cannot clear a previous finding. Check the terminal for the original error (#900).
+- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates (#899).
+- **First Proof on a diff** — Repeat checks reuse test calls and function boundaries when file contents match. Each run checks the current diff before picking a function. An unchanged helper called first can no longer hide a later call to a changed function (#894, #898).
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
 - **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
 - **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.
 - **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
 - **Database checks** — A scan shares syntax and import data only while building one database analysis. Subsequent checks recompute bindings, including changes to an imported database driver. Missing evidence still appears in the result.
 - **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan (#887).
+
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.55.0)
 
 ## Reference
