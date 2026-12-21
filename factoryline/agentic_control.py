@@ -3577,3 +3577,49 @@ class CoordinatorRequestStore:
             if prior is None or prior["owner_identity"] != owner:
                 raise AgenticControlError("E_COORDINATOR_OWNER", "exact owner required")
             del db["lease"]
+
+
+def tool_failed(response: dict) -> bool:
+    """Honor an explicit failure even if the process printed an earlier PASS."""
+    return any(
+        response.get(k) for k in ("interrupted", "is_error", "isError", "error")
+    ) or any(
+        str(response.get(k, 0)) != "0" for k in ("exit_code", "exitCode", "returncode")
+    )
+
+
+def _passed_result(name, report):
+    if not isinstance(report, dict) or tool_failed(report):
+        return False
+    gate = report.get("gate", {})
+    if not isinstance(gate, dict) or gate.get("decision", "PASS") != "PASS":
+        return False
+    if report.get("passed", True) is not True or report.get("ok", True) is not True:
+        return False
+    if any(report.get(k, "PASS") != "PASS" for k in ("state", "verdict", "status")):
+        return False
+    if name == "forge qa":
+        return report.get("passed") is True
+    return report.get("verdict") == "PASS"
+
+
+def cf_verification_passed(name: str, output: str) -> bool:
+    """Recognize a final CF result, never a progress message or nested lane PASS."""
+    text = re.sub(r"\x1b\[[\d;]*m", "", output).strip()
+    text = re.sub(r"^http://127\.0\.0\.1:\d+/activity\r?\n", "", text).strip()
+    name = " ".join(name.split())
+    try:
+        return _passed_result(name, json.loads(text))
+    except (ValueError, RecursionError):
+        if name == "factory check":
+            return bool(
+                re.fullmatch(
+                    r"PASS · [\w-]+ check · \d+ ms · (?:local scope|changed files only)",
+                    text,
+                )
+            )
+        return name == "factory scan" and bool(
+            re.fullmatch(
+                r"Clean · [1-9]\d* Python files? audited · --explain for scope", text
+            )
+        )
