@@ -30,7 +30,6 @@ from .e2e_proof import (
     FIRST_PROOF_SKIP_DIRS,
     _first_proof_copy as _copy_proof_tree,
     _first_proof_function,
-    _first_proof_parse,
     first_proof_apply_site as first_proof_apply_site,
     first_proof_mutation_sites as first_proof_mutation_sites,
     E2EProofError,
@@ -69,6 +68,7 @@ import time
 from .e2e_proof import run_supervised_command
 from .repo_coordination import workspace_path_without_links as _janitor_inside
 from .workspace_advisor import _workspace_inventory
+from .update_check import user_cache_path
 from itertools import islice
 from subprocess import SubprocessError
 from tempfile import TemporaryDirectory
@@ -1504,39 +1504,200 @@ def _first_proof_resolve_module(
     return None
 
 
-def _first_proof_imports(
-    tree: Any, root: Path, test_path: Path
+def _import_records(tree: Any) -> list[list[Any]]:
+    """Top-level absolute imports as plain data: (bound name, imported name) pairs."""
+    records: list[list[Any]] = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            pairs = [[a.asname or a.name, a.name] for a in node.names]
+            records.append(["from", node.module, pairs])
+        elif isinstance(node, ast.Import):
+            pairs = [[a.name, a.asname or a.name] for a in node.names]
+            records.append(["import", pairs])
+    return records
+
+
+def _resolve_imports(
+    records: list[list[Any]], root: Path, test_path: Path
 ) -> dict[str, tuple[Path, str, Path]]:
     """Map names a test can call to (module file, function, import root)."""
     bases = _first_proof_bases(root, test_path)
     names: dict[str, tuple[Path, str, Path]] = {}
-    for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            found = _first_proof_resolve_module(bases, node.module)
-            for alias in node.names if found else []:
-                names[alias.asname or alias.name] = (found[0], alias.name, found[1])
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                found = _first_proof_resolve_module(bases, alias.name)
-                if found is not None:
-                    key = (alias.asname or alias.name) + ".*"
-                    names[key] = (found[0], "*", found[1])
+    for record in records:
+        if record[0] == "from":
+            found = _first_proof_resolve_module(bases, record[1])
+            for bound, name in record[2] if found else []:
+                names[bound] = (found[0], name, found[1])
+            continue
+        for dotted, bound in record[1]:
+            found = _first_proof_resolve_module(bases, dotted)
+            if found is not None:
+                names[bound + ".*"] = (found[0], "*", found[1])
     return names
 
 
-def _first_proof_calls(
-    test: Any, names: dict[str, tuple[Path, str, Path]]
-) -> list[tuple[Path, str, Path]]:
-    calls: list[tuple[Path, str, Path]] = []
+def _call_records(test: Any) -> list[list[str]]:
+    """Each distinct call a test makes, in ``ast.walk`` order.
+
+    Dropping a repeat cannot change First Proof's pick: a call rejected once is
+    rejected again, and the first accepted call ends the search.
+    """
+    records: list[list[str]] = []
+    seen: set[tuple[str, ...]] = set()
     for node in ast.walk(test):
         func = node.func if isinstance(node, ast.Call) else None
-        if isinstance(func, ast.Name) and func.id in names:
-            calls.append(names[func.id])
+        if isinstance(func, ast.Name):
+            record = ["n", func.id]
         elif isinstance(func, ast.Attribute):
-            owner = ast.unparse(func.value) + ".*"
-            if owner in names:
-                calls.append((names[owner][0], func.attr, names[owner][2]))
-    return calls
+            record = ["a", ast.unparse(func.value) + ".*", func.attr]
+        else:
+            continue
+        if tuple(record) not in seen:
+            seen.add(tuple(record))
+            records.append(record)
+    return records
+
+
+def _record_target(record: list[str], names: dict) -> tuple[Path, str, Path] | None:
+    if record[0] == "n":
+        return names.get(record[1])
+    owner = names.get(record[1])
+    return (owner[0], record[2], owner[2]) if owner else None
+
+
+def _test_file_facts(data: bytes) -> dict[str, Any] | None:
+    """Imports and tests of one test file, derived from its bytes alone."""
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        tree = ast.parse(text)
+    except (SyntaxError, UnicodeDecodeError, ValueError):
+        return None
+    tests = [
+        [name, _first_proof_asserts(test), _call_records(test)]
+        for name, test in _first_proof_tests(tree)
+    ]
+    return {"imports": _import_records(tree), "tests": tests}
+
+
+def _proof_test_facts(test_path: Path, cache: dict) -> dict[str, Any] | None:
+    return _proof_facts(test_path, "test", _test_file_facts, cache)
+
+
+def _proof_function_span(module: Path, name: str, cache: dict) -> list[int] | None:
+    """First and last line of a breakable top-level function, or None.
+
+    The answer comes from ``_first_proof_function`` once per module content and
+    is kept in the content cache, so later runs skip parsing the module.
+    """
+    spans = _proof_facts(module, "module", lambda _data: {}, cache)
+    if spans is None:
+        return None
+    if name not in spans:
+        target = _first_proof_function(module, name, cache)
+        func = target[0] if target else None
+        spans[name] = func and [func.lineno, func.end_lineno or func.lineno]
+        digest = cache.get(("first-proof-digest", "module", module))
+        cache.setdefault(_CACHE_DIRTY, {})[digest] = spans
+    return spans[name]
+
+
+FIRST_PROOF_CACHE_ENV = "FACTORY_FIRST_PROOF_CACHE"
+FIRST_PROOF_CACHE_MAX_BYTES = 64 * 1024 * 1024
+FIRST_PROOF_CACHE_ENTRY_MAX_BYTES = 2 * 1024 * 1024
+_CACHE_DIRTY = "first-proof-cache-dirty"
+
+
+def _proof_cache_dir() -> Path | None:
+    """Per-user folder of content-keyed First Proof facts; None when turned off."""
+    setting = os.environ.get(FIRST_PROOF_CACHE_ENV, "").strip()
+    if setting.lower() in {"0", "off", "false", "no"}:
+        return None
+    return Path(setting) if setting else user_cache_path().parent / "first-proof"
+
+
+def _proof_cache_salt(cache: dict) -> bytes:
+    """Facts follow the code that derives them: an edit to it starts afresh."""
+    if "first-proof-salt" not in cache:
+        here = Path(__file__)
+        digest = sha256()
+        for path in (here, here.with_name("e2e_proof.py")):
+            digest.update(path.read_bytes())
+        cache["first-proof-salt"] = digest.digest()
+    return cache["first-proof-salt"]
+
+
+def _proof_facts(path: Path, kind: str, build, cache: dict) -> Any:
+    """Facts derived from one file's bytes: from memory, the disk cache or ``build``."""
+    key = ("first-proof-facts", kind, path)
+    if key not in cache:
+        cache[key] = _proof_facts_load(path, kind, build, cache)
+    return cache[key]
+
+
+def _proof_facts_load(path: Path, kind: str, build, cache: dict) -> Any:
+    try:
+        data = None if path.is_symlink() else path.read_bytes()
+    except OSError:
+        data = None
+    if data is None:
+        return None
+    seed = _proof_cache_salt(cache) + kind.encode() + b"\0" + data
+    digest = sha256(seed).hexdigest()
+    cache[("first-proof-digest", kind, path)] = digest
+    stored = _proof_cache_read(digest)
+    if stored is not None:
+        return stored["facts"]
+    facts = build(data)
+    cache.setdefault(_CACHE_DIRTY, {})[digest] = facts
+    return facts
+
+
+def _proof_cache_read(digest: str) -> dict[str, Any] | None:
+    folder = _proof_cache_dir()
+    if folder is None:
+        return None
+    try:
+        stored = json.loads((folder / f"{digest}.json").read_bytes())
+    except (OSError, ValueError):
+        return None
+    valid = isinstance(stored, dict) and stored.get("digest") == digest
+    return stored if valid and "facts" in stored else None
+
+
+def _proof_cache_flush(cache: dict) -> None:
+    """Write new facts atomically, then keep the folder within its byte budget."""
+    dirty = cache.pop(_CACHE_DIRTY, {})
+    folder = _proof_cache_dir()
+    if not dirty or folder is None:
+        return
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        for digest, facts in dirty.items():
+            body = json.dumps({"digest": digest, "facts": facts}, separators=(",", ":"))
+            if len(body) <= FIRST_PROOF_CACHE_ENTRY_MAX_BYTES:
+                temp = folder / f".{digest}.{os.getpid()}.tmp"
+                temp.write_text(body, encoding="utf-8")
+                os.replace(temp, folder / f"{digest}.json")
+        _proof_cache_prune(folder)
+    except OSError:
+        return
+
+
+def _proof_cache_prune(folder: Path) -> None:
+    """Drop the oldest entries once the folder passes its byte budget."""
+    entries = sorted(
+        (entry.stat().st_mtime, entry.stat().st_size, entry.path)
+        for entry in os.scandir(folder)
+        if entry.is_file()
+    )
+    total = sum(size for _mtime, size, _path in entries)
+    if total <= FIRST_PROOF_CACHE_MAX_BYTES:
+        return
+    for _mtime, size, path in entries:
+        if total <= FIRST_PROOF_CACHE_MAX_BYTES * 3 // 4:
+            return
+        os.remove(path)
+        total -= size
 
 
 def _first_proof_asserts(test: Any) -> bool:
@@ -1580,19 +1741,24 @@ def _first_proof_test_candidates(
     seen: set[tuple[Path, str]],
     wanted=None,
 ) -> list[dict[str, Any]]:
-    parsed = _first_proof_parse(test_path, cache)
-    if parsed is None:
+    facts = _proof_test_facts(test_path, cache)
+    if facts is None:
         return []
-    names = _first_proof_imports(parsed[1], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path)
     rel = test_path.relative_to(root).as_posix()
+    own = test_path.resolve()
     out = []
-    for test_name, test in _first_proof_tests(parsed[1]):
+    for test_name, asserts, calls in facts["tests"]:
         if wanted and not _first_proof_matches(f"{rel}::{test_name}", wanted):
             continue
-        for module, func_name, base in _first_proof_calls(test, names):
-            if (module, func_name) in seen or module.resolve() == test_path.resolve():
+        for record in calls:
+            target = _record_target(record, names)
+            if target is None:
                 continue
-            if _first_proof_function(module, func_name, cache) is None:
+            module, func_name, base = target
+            if (module, func_name) in seen or module.resolve() == own:
+                continue
+            if _proof_function_span(module, func_name, cache) is None:
                 continue
             seen.add((module, func_name))
             out.append(
@@ -1604,7 +1770,7 @@ def _first_proof_test_candidates(
                     + test_name,
                     "module_file": module.relative_to(root).as_posix(),
                     "function": func_name,
-                    "asserts": _first_proof_asserts(test),
+                    "asserts": asserts,
                 }
             )
             break
@@ -1664,6 +1830,7 @@ def _proof_selection(root, changed=None, test=None):
             break
     if not out:
         _survey_reasons(root, files, survey, cache)
+    _proof_cache_flush(cache)
     return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank), survey
 
 
@@ -1737,28 +1904,33 @@ def _survey_reasons(root, files, survey, cache):
         python_tests=sum(reasons.values()),
         no_repo_function_call=reasons["no_repo_function_call"],
         function_not_breakable=reasons["function_not_breakable"],
-        unreadable_python_files=sum(cache.get(path) is None for path in files),
+        unreadable_python_files=sum(
+            cache.get(("first-proof-facts", "test", path)) is None for path in files
+        ),
     )
+    _proof_cache_flush(cache)
 
 
 def _first_proof_skip_reasons(
     root: Path, test_path: Path, cache: dict[Path, Any]
 ) -> list[str]:
     """One entry per test in the file: why it would be skipped, or 'usable'."""
-    parsed = _first_proof_parse(test_path, cache)
-    if parsed is None:
+    facts = _proof_test_facts(test_path, cache)
+    if facts is None:
         return []
-    names = _first_proof_imports(parsed[1], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path)
     return [
-        _first_proof_skip_reason(_first_proof_calls(test, names), cache)
-        for _name, test in _first_proof_tests(parsed[1])
+        _first_proof_skip_reason(
+            [hit for record in calls if (hit := _record_target(record, names))], cache
+        )
+        for _name, _asserts, calls in facts["tests"]
     ]
 
 
 def _first_proof_skip_reason(calls: list, cache: dict[Path, Any]) -> str:
     if not calls:
         return "no_repo_function_call"
-    usable = any(_first_proof_function(m, f, cache) is not None for m, f, _b in calls)
+    usable = any(_proof_function_span(m, f, cache) is not None for m, f, _b in calls)
     return "usable" if usable else "function_not_breakable"
 
 
@@ -1868,13 +2040,12 @@ def _changed_candidates(root, candidates, changed, cache):
     out = []
     for candidate in candidates:
         touched = changed.get(candidate["module_file"], set())
-        target = _first_proof_function(
+        lines = _proof_function_span(
             root / candidate["module_file"], candidate["function"], cache
         )
-        if target is None:
+        if lines is None:
             continue
-        func, _ = target
-        span = set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
+        span = set(range(lines[0], lines[1] + 1))
         if touched & span:
             out.append({**candidate, "changed_lines": sorted(touched & span)})
     return out
