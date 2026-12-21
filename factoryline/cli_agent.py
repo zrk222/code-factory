@@ -494,7 +494,7 @@ def _check_passed(name, output, response=None):
         return False
     if name.split()[0] not in _CF_CHECK_TOOLS:
         return True
-    from .agent_contract import cf_verification_passed, tool_failed
+    from .agentic_control import cf_verification_passed, tool_failed
 
     if isinstance(response, dict) and tool_failed(response):
         return False
