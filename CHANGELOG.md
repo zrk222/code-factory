@@ -4,6 +4,8 @@
 
 ## 0.55.0 (2026-12-20)
 
+- **Measured review context** — [85 reports across Codex and Claude Code](docs/SAVINGS_TRACKER.md#codex-and-claude-code) took 26,219 tokens as briefs and 2,172,470 as full JSON. That leaves 2,146,251 fewer tokens (98.8%) to send if you choose the briefs. Deterministic local checks use zero model tokens. Receipts record the checks, inputs, verdict and coverage gaps. Agent work and optional model reviews are separate.
+- **Claude verification** — Foreground checks need a positive result before the plugin displays CF VERIFIED. Failed exits, startup text and no-op results cannot earn a stamp. The settings installer retries short Windows locks and preserves concurrent edits (#894, #896).
 - **Workspace scans** — `factory scan` stops after 90 seconds by default. Use `--time-budget SECONDS` to choose the limit. Expiry returns exit 5, partial findings and remaining Python coverage. `factoryd --prewarm` can prepare matching Python observations once while idle. The next scan still evaluates policy.
 - **Credential reviews** — Recognized test signing values and example defaults are MEDIUM. Receipts show the original severity and source role. Other credential findings remain ineligible for risk acceptance. Baseline updates explain each refusal and whether a dispute is available.
 - **IDE setup** — Doctor distinguishes an unreachable companion command from a missing package. Assembly and Doctor can use launchers next to the active Python interpreter when the IDE shortens PATH.

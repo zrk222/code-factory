@@ -6,20 +6,20 @@ computes signed savings without filling in missing measurements.
 <!-- cf-live-sample -->
 ## Codex and Claude Code
 
-**301,430 fewer tokens (97.5%) across 30 distinct reports.** During work on Code Factory 0.55.0, one Codex session and one Claude Code session produced 309,004 tokens of compact JSON. The corresponding briefs took 7,574.
+**2,146,251 fewer report tokens (98.8%)** across 85 distinct reports. During work on Code Factory 0.55.0, we measured the same results in two formats. Compact JSON took 2,172,470 tokens. The corresponding CF briefs took 26,219.
 
 | Editor | Reports | Full JSON | CF brief | Tokens saved | Reduction |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Codex | 22 | 253,029 | 5,327 | 247,702 | 97.9% |
-| Claude Code | 10 | 58,602 | 2,297 | 56,305 | 96.1% |
+| Codex | 62 | 2,030,478 | 18,840 | 2,011,638 | 99.1% |
+| Claude Code | 25 | 144,619 | 7,429 | 137,190 | 94.9% |
 | Overlap between editors | 2 | 2,627 | 50 | 2,577 | 98.1% |
-| **Distinct reports** | 30 | 309,004 | 7,574 | 301,430 | 97.5% |
+| **Distinct reports** | **85** | **2,172,470** | **26,219** | **2,146,251** | **98.8%** |
 
-The editors shared 2 report pairs. Adding the two editor totals would count 2,577 saved tokens twice. We counted each unique pair of full report and brief once across both sessions. The reduction is the difference divided by the full JSON total.
+**Where the savings come from.** The deterministic local audit runs without calling an LLM and uses zero model tokens. Your agent can read a short brief first and request the full report only when needed. The receipt ties the result to its inputs and records which checks ran and which remain incomplete. A receipt proves what was checked within that scope. It cannot guarantee that the code has no defects.
 
-**Try it in your editor.** Run a check through Code Factory Live. Start with the brief to decide what to do next. Open the full report when you need the exact finding, missing evidence or recovery step. The original verdict stays in the report.
+**How we counted.** At 04:56:24 UTC on 21 December 2026 we read the local meter for one Codex session and two Claude Code sessions. The meter uses `o200k_base` for both formats. It counts each report and brief pair once by content digest. Both editors saw two identical pairs, so the combined total subtracts 2,577 shared tokens once. The [anonymous counts](CF_CONTEXT_SAMPLE.json) under `editors.pairs` let you recompute every row. They contain no source, prompts or session IDs.
 
-**How we counted.** On 2026-12-20 at 20:19 UTC, we read the two current-session counters together. The meter counts compact JSON and brief tokens locally with `o200k_base`. It deduplicates pairs by content digest. The [anonymous counts](CF_CONTEXT_SAMPLE.json) under `editors.pairs` let you recalculate every row without source code, prompts or account identifiers. The sample measures the difference in report size. It does not establish a change in total model usage, time or charges.
+**What this measures.** These are input tokens avoided when you supply the brief instead of the full JSON. Agents and optional model-assisted reviews still use tokens. Whole-session usage reductions, provider charges and time saved were not measured.
 
 ## Tracked session
 

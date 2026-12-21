@@ -1744,6 +1744,9 @@ def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
             reduction_percent=round(100 * (full - brief) / full, 1),
         )
     unique = totals["Combined"]
+    assert totals["Codex"]["reports"] + totals["Claude Code"]["reports"] == (
+        unique["reports"] + totals["Shared"]["reports"]
+    )
     assert unique["tokens_omitted"] == (
         totals["Codex"]["tokens_omitted"]
         + totals["Claude Code"]["tokens_omitted"]
@@ -1755,10 +1758,14 @@ def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
         "docs/PREVIEW.md",
         "docs/SAVINGS_TRACKER.md",
         "deploy/huggingface/README.md",
+        "CHANGELOG.md",
     ):
         copy = (ROOT / filename).read_text(encoding="utf-8")
         assert f"{unique['tokens_omitted']:,}" in copy
         assert f"{unique['reduction_percent']:.1f}%" in copy
+        assert f"{unique['full_tokens']:,}" in copy
+        assert f"{unique['brief_tokens']:,}" in copy
+        assert "model tokens" in copy and "receipt" in copy.lower()
 
 
 def test_context_sample_reconciles_unique_reports_and_public_previews():
