@@ -45,7 +45,12 @@ from .protocol import (
     DECISION_HANDOFF_ARGS,
     DEFAULT_CHAIN as DEFAULT_CHAIN,
 )
-from .protocol import cached_which, receipt_stage as _receipt_stage
+from .protocol import (
+    companion_binary,
+    cli_command,
+    package_version,
+    receipt_stage as _receipt_stage,
+)
 from .meter import MeterLog, StageTiming, stopwatch
 from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
@@ -59,6 +64,11 @@ class ModuleStatus:
     cli: str
     installed: bool
     role: str
+    cli_reachable: bool | None = None
+
+    def __post_init__(self) -> None:
+        if self.cli_reachable is None:
+            self.cli_reachable = self.installed
 
 
 def detect() -> list[ModuleStatus]:
@@ -69,7 +79,8 @@ def detect() -> list[ModuleStatus]:
             ModuleStatus(
                 name=name,
                 cli=meta["cli"],
-                installed=cached_which(meta["cli"]) is not None,
+                installed=package_version(meta["pip"]) is not None,
+                cli_reachable=companion_binary(meta["cli"]) is not None,
                 role=meta["role"],
             )
         )
@@ -79,7 +90,7 @@ def detect() -> list[ModuleStatus]:
 def _run_cli(
     cli: str, args: list[str], cwd: Path, *, heartbeat: Callable[[], bool] | None = None
 ) -> tuple[bool, str]:
-    return run_cli(cli, args, cwd, heartbeat=heartbeat)
+    return run_cli(cli_command(cli), args, cwd, heartbeat=heartbeat)
 
 
 def _output_objects(output: str):
@@ -782,7 +793,13 @@ def _assembly_spec_bootstrap(
 ) -> bool:
     """Create a missing spec (and SpecLine's context files) and pause for its author."""
     spec_path = root / "specs" / f"{feature}.md"
-    if dry_run or spec_path.exists() or not installed["specline"].installed:
+    if (
+        dry_run
+        or spec_path.exists()
+        or not getattr(
+            installed["specline"], "cli_reachable", installed["specline"].installed
+        )
+    ):
         return False
     steps = [["new", feature]]
     if not (root / "context" / "PROGRESS.md").is_file():
@@ -866,12 +883,14 @@ def _forge_product_intent(root: Path, feature: str, binding: dict) -> None:
 
 
 def _generation_blocked(root, feature, stage, installed, report, binding) -> bool:
-    if installed["specline"].installed:
+    if getattr(installed["specline"], "cli_reachable", installed["specline"].installed):
         if _forge_spec_block(root, feature, report):
             return True
         if _forge_product_intent_blocks(root, feature, report, binding):
             return True
-    if stage.name != "architect" or not installed["prestige"].installed:
+    if stage.name != "architect" or not getattr(
+        installed["prestige"], "cli_reachable", installed["prestige"].installed
+    ):
         return False
     return _assembly_prestige_intake_blocked(root, feature, report, binding)
 
@@ -992,7 +1011,7 @@ def _plan_assembly_stage(
         _release_contract_requires(
             root, feature, stage_id, release_contract_path, release_contract_value
         ),
-        installed[module].installed,
+        getattr(installed[module], "cli_reachable", installed[module].installed),
         release_contract_path,
         (release_contract_value or {}).get("policy_digest"),
     )
@@ -1957,7 +1976,10 @@ def _execute_assembly_stage(
                 }
             else:
                 result = run_cli_detailed(
-                    stage.cli, stage.args, root, heartbeat=activity.heartbeat
+                    cli_command(stage.cli),
+                    stage.args,
+                    root,
+                    heartbeat=activity.heartbeat,
                 )
         except Exception as exc:
             result = {

@@ -148,7 +148,7 @@ def test_compatibility_uses_cli_reported_version_when_distribution_is_external(
         reported_version=MINIMUM_VERSIONS["specline"],
     )
 
-    assert check.ok is True
+    assert not check.ok and not check.installed and check.cli_reachable
     assert check.version == MINIMUM_VERSIONS["specline"]
 
 
@@ -1456,6 +1456,7 @@ def test_missing_module_is_skipped_not_fatal(tmp_path, monkeypatch):
         for m in mods:
             if m.name == "hsf":
                 m.installed = False
+                m.cli_reachable = False
         return mods
 
     monkeypatch.setattr(asm, "detect", fake_detect)
@@ -2074,7 +2075,7 @@ def test_cli_doctor_is_windows_console_safe(capsys):
     code = main(["doctor"])
     out = capsys.readouterr().out
     assert "factory adopt --verify-workers" in out
-    assert code == int("Install or upgrade incompatible bricks" in out)
+    assert code == int("Resolve incompatible bricks" in out)
     assert any(word in out for word in ("compatible", "incompatible", "missing"))
 
 
@@ -2087,6 +2088,7 @@ def test_cli_command_prefers_the_running_launcher_directory(tmp_path, monkeypatc
     interpreter_dir.mkdir()
     expected = launcher_dir / "forge.exe"
     expected.write_text("", encoding="utf-8")
+    expected.chmod(0o700)
     (interpreter_dir / "forge.exe").write_text("", encoding="utf-8")
     monkeypatch.setattr(cli.sys, "argv", [str(launcher_dir / "factory.exe")])
     monkeypatch.setattr(cli.sys, "executable", str(interpreter_dir / "python.exe"))
@@ -2674,12 +2676,74 @@ def test_cli_command_prefers_the_venv_bin_over_the_resolved_interpreter(
     (real / "python3").write_text("", encoding="utf-8")
     (venv / "python3").symlink_to(real / "python3")
     (venv / "forge").write_text("", encoding="utf-8")
+    (venv / "forge").chmod(0o700)
     (real / "forge").write_text("", encoding="utf-8")
     monkeypatch.setattr(cli_foundations.sys, "executable", str(venv / "python3"))
     monkeypatch.setattr(
         cli_foundations.sys, "argv", [str(tmp_path / "elsewhere" / "python")]
     )
     assert cli_foundations.cli_command("forge") == str(venv / "forge")
+
+
+def test_doctor_and_assembly_discover_companion_with_trimmed_path(
+    tmp_path, monkeypatch
+):
+    import os
+    import sys
+    from factoryline import assembly, cli_foundations, protocol
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    companion = scripts / ("forge.exe" if os.name == "nt" else "forge")
+    companion.touch()
+    companion.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [str(tmp_path / "factory")])
+    monkeypatch.setattr(sys, "executable", str(scripts / "python"))
+    monkeypatch.setattr(protocol, "package_version", lambda _: "99.0")
+    assert cli_foundations.cli_command("forge") == str(companion)
+    assert protocol.compatibility("forgeline", MODULES["forgeline"]).ok
+    monkeypatch.setattr(assembly, "package_version", lambda _: "99.0")
+    status = next(m for m in assembly.detect() if m.name == "forgeline")
+    assert status.installed and status.cli_reachable
+    observed = []
+    monkeypatch.setattr(
+        assembly, "run_cli", lambda command, *_a, **_k: observed.append(command)
+    )
+    assembly._run_cli("forge", ["--help"], tmp_path)
+    assert observed == [str(companion)]
+    companion.unlink()
+    check = protocol.compatibility("forgeline", MODULES["forgeline"])
+    assert (
+        check.installed
+        and not check.cli_reachable
+        and check.version == "99.0"
+        and not check.ok
+    )
+
+
+@pytest.mark.parametrize("name", list(MODULES))
+def test_doctor_missing_entrypoint_reports_targeted_remediation(monkeypatch, name):
+    from factoryline import cli, protocol
+    from factoryline.assembly import detect
+    from importlib import metadata
+
+    monkeypatch.setattr(metadata, "version", lambda _: "99.0")
+    monkeypatch.setattr(protocol, "cached_which", lambda _: None)
+    monkeypatch.setattr(protocol, "cli_command", lambda name: name)
+    status = next(m for m in detect() if m.name == name)
+    assert status.installed and not status.cli_reachable
+    check, workflow = cli._doctor_module_check(status)
+    assert (
+        check.installed
+        and not check.cli_reachable
+        and not check.ok
+        and not workflow["ok"]
+    )
+    assert cli._doctor_module_mark(None, check, workflow) == "unreachable"
+    assert workflow["reason"] == "package installed but CLI entry point unavailable"
+    assert any("entry point" in hint for hint in cli.doctor_install_hints([check]))
+    assert all("pip install" not in hint for hint in cli.doctor_install_hints([check]))
 
 
 def test_doctor_flags_a_binary_reporting_a_different_build(monkeypatch):

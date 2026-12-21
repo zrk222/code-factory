@@ -16,6 +16,47 @@ import hashlib
 import importlib
 
 
+def _which_signature(name: str, path: str, hit: str) -> tuple:
+    directories = [os.getcwd(), *path.split(os.pathsep)]
+    stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
+    names = _which_names(name)
+    signature = []
+    for directory in dict.fromkeys(directories):
+        signature.append(_which_candidates(directory or ".", names))
+        if os.path.normcase(os.path.abspath(directory or ".")) == stop:
+            break
+    return tuple(signature)
+
+
+def _requires_native_lookup(name: str) -> bool:
+    """Defer default Windows suffixes, explicit paths and 8.3 aliases to Python."""
+    return os.name == "nt" and (
+        not os.getenv("PATHEXT") or bool(os.path.dirname(name)) or "~" in name
+    )
+
+
+def cli_command(name: str) -> str:
+    """Prefer the launcher's script directory over an ambient PATH lookup."""
+    launcher = Path(sys.argv[0])
+    script_dirs = [
+        Path(
+            sys.executable
+        ).parent,  # a venv's bin/, even when its python is a symlink out of the venv
+        Path(sys.executable).resolve().parent,
+    ]
+    if (
+        launcher.name.lower() in {"factory", "factory.exe", "factory.cmd"}
+        and launcher.is_absolute()
+    ):
+        script_dirs.insert(0, launcher.resolve().parent)
+    for scripts in dict.fromkeys(script_dirs):
+        for suffix in (".exe", ".cmd", ""):
+            candidate = scripts / f"{name}{suffix}"
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return name
+
+
 def _which_names(name: str) -> tuple[str, ...]:
     if os.name != "nt":
         return (name,)
