@@ -429,6 +429,203 @@ def _cascade(first, extra, token, src):
     return (*selected[:2], base[2] or result[2]), True
 
 
+BASE_RECEIPT = "12170abb69b92d3fdf839fc708b3f53d0692d57035ce61493d0c6716f350e277"
+REFINEMENT_RUBRIC = "4211c3912648d2f5d09822963f1b9cf95bf87a5b3571808cc627fd9d24330bc8"
+
+
+def _baseline_inputs(cases, root):
+    from evals import score_benchmark as score
+
+    receipt = json.loads((root / "functional_receipt.json").read_bytes())
+    if (
+        receipt.pop("receipt_sha256", None) != BASE_RECEIPT
+        or sha(lab.canonical_bytes(receipt)) != BASE_RECEIPT
+    ):
+        raise ValueError("Changed functional baseline receipt")
+    rows, pin = score.read_rows(root / "functional-join.jsonl")
+    if pin != receipt["join_sha256"] or receipt["manifest_sha256"] != lab.SWE_PIN:
+        raise ValueError("Changed functional baseline join")
+    keys = {r["packet"]: r for r in rows}
+    series = [score.read_rows(root / f"functional-{role}.jsonl") for role in "AB"]
+    if [digest for _, digest in series] != receipt["review_sha256"]:
+        raise ValueError("Changed baseline votes")
+    first, second = (table for table, _ in series)
+    if score.functional(cases, keys, first, second)["metrics"] != receipt["metrics"]:
+        raise ValueError("Baseline did not reproduce")
+    return rows, *_ranked_votes(first, second)
+
+
+def _ranked_votes(*tables):
+    return tuple(
+        {
+            v["packet"]: (
+                v["verdict"],
+                [(p["file"], p["line"]) for p in v["locations"]],
+            )
+            for v in table
+        }
+        for table in tables
+    )
+
+
+def _functional_baseline(cases, keys, root=lab.SWE_PATH.parents[1] / "results/v1.0.0"):
+    """Compare by case identity. Packet tokens are randomized per assignment."""
+    rows, first, second = _baseline_inputs(cases, root)
+    by_id = {row["case_id"]: row for row in keys.values()}
+    lookup = {case["case_id"]: case for case in cases}
+    if set(by_id) != set(lookup) or len(keys) != len(rows):
+        raise ValueError("Expected the complete functional panel")
+    baseline = {}
+    for old in rows:
+        ident, token = old["case_id"], old["packet"]
+        current = by_id[ident]
+        if old["issue_sha256"] != current["issue_sha256"]:
+            raise ValueError("Different issue in candidate")
+        pair = first[token], second[token]
+        shared = set(pair[0][1]).intersection(pair[1][1])
+        case = lookup[ident]
+        baseline[ident] = dict(
+            pair=pair,
+            flag=all(v == "PRESENT" for v, _ in pair),
+            hit=any(n in case["deleted_lines"].get(p, ()) for p, n in shared),
+            expanded=old["source_sha256"] != current["source_sha256"],
+            control=case["kind"] == "gold_repair",
+        )
+    return baseline
+
+
+def _compare_hits(baseline, hits, flags):
+    prior = {i for i, row in baseline.items() if row["hit"]}
+    lost = prior - hits
+    decision = "BELOW_TARGET"
+    if lost:
+        decision = "REGRESSION"
+    elif len(hits) >= 90 and flags < 2:
+        decision = "LOCAL_TARGET_MET"
+    expanded = {i for i, row in baseline.items() if row["expanded"]}
+    return dict(
+        baseline_receipt_sha256=BASE_RECEIPT,
+        baseline=len(prior),
+        candidate=len(hits),
+        retained=len(prior & hits),
+        added=len(hits - prior),
+        lost=len(lost),
+        delta=len(hits) - len(prior),
+        expanded_packets=len(expanded),
+        lost_with_same_sources=len(lost - expanded),
+        baseline_controls=sum(r["control"] and r["flag"] for r in baseline.values()),
+        candidate_controls=flags,
+        decision=decision,
+    )
+
+
+def _agreed_sites(pair):
+    (_, a), (_, b) = pair
+    return sorted(set(a).intersection(b), key=lambda p: (a.index(p) + b.index(p), p))
+
+
+def _refine_sites(first, second):
+    """Make the decision without any case identifier, label or reference diff."""
+    unanimous = {a for (a, _), (b, _) in (first, second) if a == b}
+    if {"ABSENT", "PRESENT"} <= unanimous:
+        return "UNCLEAR", set()
+    if "PRESENT" in unanimous:
+        sites = dict.fromkeys(_agreed_sites(first) + _agreed_sites(second))
+        return "PRESENT", set(list(sites)[:3])
+    if "ABSENT" in unanimous and all(v != "PRESENT" for v, _ in (*first, *second)):
+        return "ABSENT", set()
+    return "UNCLEAR", set()
+
+
+def _refinement_votes(paths, keys):
+    from evals import score_benchmark as score
+
+    series = [score.read_rows(path) for path in paths]
+    identities = {t: set() for t in keys}
+    for rows, _ in series:
+        score.predictions(rows, keys)
+        for vote in rows:
+            t = vote["packet"]
+            for field in ("issue_sha256", "source_sha256"):
+                if vote.get(field) != keys[t][field]:
+                    raise ValueError("Unbound functional review")
+            if vote.get("rubric_sha256") != REFINEMENT_RUBRIC:
+                raise ValueError("Changed causal review instructions")
+            if not _review_text(vote.get("reviewer"), 1):
+                raise ValueError("Missing reviewer")
+            identities[t].add(vote["reviewer"].strip().casefold())
+    if any(len(names) != 2 for names in identities.values()):
+        raise ValueError("Repeated reviewer")
+    ranked = _ranked_votes(*(rows for rows, _ in series))
+    if ranked[0] == ranked[1]:
+        raise ValueError("Duplicate vote table")
+    return ranked, [pin for _, pin in series], [rows for rows, _ in series]
+
+
+def _refinement_metrics(cases, keys, votes, prior):
+    from collections import Counter
+
+    lookup = {c["case_id"]: c for c in cases}
+    hits = set()
+    counts = {"original": Counter(), "gold_repair": Counter()}
+    conflicts = Counter()
+    for token, key in keys.items():
+        ident = key["case_id"]
+        first = prior[ident]["pair"]
+        second = tuple(table[token] for table in votes)
+        verdict, locations = _refine_sites(first, second)
+        case = lookup[ident]
+        counts[case["kind"]][verdict] += 1
+        if {a for (a, _), (b, _) in (first, second) if a == b} == {"PRESENT", "ABSENT"}:
+            conflicts[case["kind"]] += 1
+        if any(line in case["deleted_lines"].get(path, ()) for path, line in locations):
+            hits.add(ident)
+    flags = counts["gold_repair"]["PRESENT"]
+    return dict(
+        counts=counts,
+        missing=0,
+        errors=0,
+        conflicting_pairs=conflicts,
+        unclear={k: v["UNCLEAR"] for k, v in counts.items()},
+        comparison=_compare_hits(prior, hits, flags),
+        exact_line_hits=len(hits),
+        exact_line_rate=len(hits) / 100,
+        control_positive_rate=flags / 40,
+        confirmed_recall=None,
+        false_positive_rate=None,
+    )
+
+
+def _refine_panel(args, cases):
+    from evals import paired_review as panel, score_benchmark as score
+
+    keys = panel._expanded_keys(cases, args.key, args.key_sha256)
+    prior = _functional_baseline(cases, keys)
+    votes, pins, tables = _refinement_votes(args.reviews, keys)
+    fresh = score.functional(cases, keys, *tables)
+    result = dict(
+        decision="LOCAL_ONLY",
+        lane="functional-refine",
+        exposed_panel=True,
+        independent=False,
+        execution_verified=False,
+        blocking_authority=False,
+        positives=100,
+        controls=40,
+        manifest_sha256=lab.SWE_PIN,
+        baseline_receipt_sha256=BASE_RECEIPT,
+        review_sha256=pins,
+        rubric_sha256=REFINEMENT_RUBRIC,
+        join_sha256=args.key_sha256,
+        scorer_sha256=sha(Path(__file__).read_bytes()),
+        legacy_scorer_sha256=sha(Path(score.__file__).read_bytes()),
+        scope="Exposed issue-guided localization with previous source coordinates. No blocking or held-out credit.",
+        new_pair_only=fresh["metrics"],
+        metrics=_refinement_metrics(cases, keys, votes, prior),
+    )
+    return _save_replay(args.out, result)
+
+
 def _v4_metrics(cases, keys, packets, left, right, extra=None):
     records = []
     lookup = {c["case_id"]: c for c in cases}
@@ -441,6 +638,7 @@ def _v4_metrics(cases, keys, packets, left, right, extra=None):
         hit = any(n in case["deleted_lines"].get(p, ()) for p, n in shared)
         records.append(
             dict(
+                case_id=key["case_id"],
                 packet=token,
                 kind=case["kind"],
                 verdict=status,
@@ -450,6 +648,15 @@ def _v4_metrics(cases, keys, packets, left, right, extra=None):
             )
         )
     metrics = _aggregate_v4(records)
+    if metrics["exact_line_rate"] is not None:
+        hits = {
+            r["case_id"] for r in records if r["kind"] == "original" and r["exact_hit"]
+        }
+        metrics["comparison"] = _compare_hits(
+            _functional_baseline(cases, keys),
+            hits,
+            metrics["counts"]["gold_repair"]["BLOCK"],
+        )
     if extra:
         metrics["second_look_cases"] = sum(row["second_look"] for row in records)
     return metrics
@@ -538,11 +745,19 @@ def replay_v4(args, cases):
         )
     if other:
         result.update(lane="functional-v4-second-look", post_hoc=True)
+    return _save_replay(args.out, result)
+
+
+def _save_replay(path, result):
     result["receipt_sha256"] = sha(lab.canonical_bytes(result))
-    with args.out.open("xb") as stream:
+    with path.open("xb") as stream:
         stream.write(lab.canonical_bytes(result) + b"\n")
     print(json.dumps(result, indent=2))
-    return int(result["decision"] == "NOT_SCORED")
+    comparison = result["metrics"].get("comparison", {})
+    return int(
+        result["decision"] != "LOCAL_ONLY"
+        or comparison.get("decision") != "LOCAL_TARGET_MET"
+    )
 
 
 def _run_v4(parser, args, cases):
@@ -576,7 +791,9 @@ def main():
     parser.add_argument("--cache-dir", type=Path, default=Path("evals/.repo-cache"))
     parser.add_argument("--dataset", type=Path)
     parser.add_argument(
-        "--lane", choices=("lint", "functional", "functional-v4"), required=True
+        "--lane",
+        choices=("lint", "functional", "functional-v4", "functional-refine"),
+        required=True,
     )
     parser.add_argument("--key", type=Path)
     parser.add_argument("--key-sha256")
@@ -598,6 +815,20 @@ def main():
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.lane == "functional-v4":
         return _run_v4(parser, args, cases)
+    if args.lane == "functional-refine":
+        if not all((args.key, args.key_sha256, args.reviews)) or any(
+            (
+                args.packets,
+                args.dataset,
+                args.context_map,
+                args.second_look,
+                args.limit != 140,
+            )
+        ):
+            parser.error(
+                "Supply only the full expanded key, its digest and two review tables"
+            )
+        return _refine_panel(args, cases)
     if not args.dataset or any(
         (args.key, args.key_sha256, args.reviews, args.context_map, args.second_look)
     ):

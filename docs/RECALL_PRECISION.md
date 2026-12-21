@@ -89,6 +89,42 @@ packet at a time to an isolated reviewer with no sibling directory access.
 Require a reproduced failing input before treating a prediction as a defect
 that can block delivery.
 
+### Compare changes against the original 83 hits
+
+Use the frozen functional receipt as the reference for all development
+comparisons. The scorer checks the receipt digest and both vote files,
+replays the original arithmetic, then joins randomized packets by case
+identity and checks issue hashes. It reports expanded source sets separately.
+The original result is 83 shared exact lines and two flagged repairs.
+Changing the review rubric or supplying more context changes the experiment.
+
+The comparison reports retained, lost and added hits. Any lost hit means
+`REGRESSION`, even when the total increases. The local target also requires
+90 or more exact hits and at most one flagged repair. These checks describe
+the exposed panel. They grant no independent benchmark or release credit.
+The `functional-v4` and `functional-refine` replay commands save the receipt
+and exit 1 on a regression, an incomplete score or any missed target. Exit 0
+on a scored replay means only that the local comparison met its thresholds.
+
+For the causal localization experiment, use the expanded key and two fresh
+review tables. Each row has the functional verdict, reason and ranked
+locations, plus the packet, reviewer ID, issue, source and rubric digests.
+
+```sh
+python evals/run_detector_outcomes.py --lane functional-refine \
+  --key private/join.jsonl --key-sha256 "$JOIN_SHA256" \
+  --reviews fresh-A.jsonl fresh-B.jsonl --out local/refinement.json
+```
+
+The two fresh reviewers see the issue, expanded source and navigation
+excerpts informed by earlier coordinates. The scorer keeps the first
+pair's shared locations. It fills unused slots with locations both new
+reviewers select, ranked by summed position then path and line. The cap
+stays at three. Opposing unanimous verdicts remain unclear and are
+counted as conflicts. Each pair's results remain available separately.
+These are localization leads. They cannot be converted into blocking
+counterexamples without the required evidence.
+
 ### Review a reported functional bug in your own Python project
 
 Save the expected behavior in `issue.txt`. Supply the relevant source and

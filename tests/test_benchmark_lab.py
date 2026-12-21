@@ -5395,6 +5395,110 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
         )
 
 
+def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
+    from evals import run_detector_outcomes as v4
+    from evals import score_benchmark as score
+
+    root = v4.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    cases = v4.manifest(v4.lab.SWE_PATH)
+    keys = {k["packet"]: k for k in score.read_rows(root / "witness-join.jsonl")[0]}
+    frozen = v4._functional_baseline(cases, keys, root)
+    assert len(frozen) == 140
+    hits = {i for i, item in frozen.items() if item["hit"]}
+    assert len(hits) == 83
+    assert sum(item["flag"] for item in frozen.values() if item["control"]) == 2
+    assert sum(item["expanded"] for item in frozen.values()) == 14
+    panel = {c["case_id"] for c in cases if c["kind"] == "original"}
+    extra = sorted(panel - hits)
+    keep = sorted(hits)[1:]
+    row = v4._compare_hits(frozen, set(keep + extra[:8]), 0)
+    assert row["candidate"] == 90 and row["lost"] == 1 and row["added"] == 8
+    assert row["decision"] == "REGRESSION"
+    assert (
+        v4._compare_hits(frozen, hits | set(extra[:7]), 2)["decision"] == "BELOW_TARGET"
+    )
+    assert (
+        v4._compare_hits(frozen, hits | set(extra[:7]), 1)["decision"]
+        == "LOCAL_TARGET_MET"
+    )
+    assert v4._compare_hits(frozen, hits, 0)["decision"] == "BELOW_TARGET"
+    (tmp_path / "functional_receipt.json").write_bytes(b"{}")
+    with pytest.raises(ValueError):
+        v4._functional_baseline(cases, keys, tmp_path)
+    next(iter(keys.values()))["issue_sha256"] = "0" * 64
+    with pytest.raises(ValueError):
+        v4._functional_baseline(cases, keys, root)
+
+
+def test_localization_keeps_pairs_separate_and_caps_agreed_sites():
+    from evals.run_detector_outcomes import _refine_sites
+
+    def vote(*lines):
+        return ("PRESENT", [("code.py", i) for i in lines])
+
+    absent, unknown = ("ABSENT", []), ("UNCLEAR", [])
+    first = vote(1, 2, 3), vote(1, 4, 2)
+    second = vote(5, 3, 6), vote(6, 5, 4)
+    assert _refine_sites(first, second) == (
+        "PRESENT",
+        {("code.py", n) for n in (1, 2, 5)},
+    )
+    assert _refine_sites(first, (absent, absent)) == ("UNCLEAR", set())
+    assert _refine_sites((absent, absent), second) == ("UNCLEAR", set())
+    assert _refine_sites((unknown, unknown), second) == (
+        "PRESENT",
+        {("code.py", n) for n in (5, 6)},
+    )
+    assert _refine_sites((vote(3), absent), (unknown, vote(3))) == ("UNCLEAR", set())
+    assert _refine_sites(first, (unknown, absent)) == (
+        "PRESENT",
+        {("code.py", 1), ("code.py", 2)},
+    )
+
+
+def test_localization_refinement_refuses_stale_or_duplicated_votes(tmp_path):
+    from evals import run_detector_outcomes as v4
+
+    key = dict(lines={"p.py": 2}, source_sha256="1" * 64, issue_sha256="2" * 64)
+    row = dict(
+        packet="t",
+        **{k: key[k] for k in ("issue_sha256", "source_sha256")},
+        reviewer="a",
+        rubric_sha256=v4.REFINEMENT_RUBRIC,
+        verdict="ABSENT",
+        locations=[],
+        reason="Argument already checked.",
+    )
+    first, second = tmp_path / "one", tmp_path / "two"
+    first.write_text(json.dumps(row))
+    for invalid in (
+        {"reviewer": "A"},
+        {"issue_sha256": "0" * 64},
+        {"source_sha256": "0" * 64},
+        {"rubric_sha256": None},
+        {"verdict": "PRESENT"},
+    ):
+        second.write_text(json.dumps({**row, "reviewer": "b", **invalid}))
+        with pytest.raises(ValueError):
+            v4._refinement_votes([first, second], {"t": key})
+    second.write_text(json.dumps(dict(row, reviewer="b", verdict="UNCLEAR")))
+    votes, pins, tables = v4._refinement_votes([first, second], {"t": key})
+    assert tables[0] == [row]
+    assert len(pins) == 2 and votes[1]["t"] == ("UNCLEAR", [])
+
+
+@pytest.mark.parametrize("decision", ["REGRESSION", "BELOW_TARGET", "LOCAL_TARGET_MET"])
+def test_localization_exit_preserves_failed_comparison_receipt(tmp_path, decision):
+    from evals.run_detector_outcomes import _save_replay
+
+    target = tmp_path / "local.json"
+    data = dict(decision="LOCAL_ONLY", metrics={"comparison": {"decision": decision}})
+    assert _save_replay(target, data) == int(decision != "LOCAL_TARGET_MET")
+    assert (
+        json.loads(target.read_bytes())["metrics"]["comparison"]["decision"] == decision
+    )
+
+
 def _v4_finding(line=1):
     return {
         "file": "price.py",
