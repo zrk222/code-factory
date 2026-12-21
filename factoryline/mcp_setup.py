@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import os
 
 
@@ -320,8 +321,6 @@ def _merged_project_config(
 
 
 def _write_project_config(target: Path, encoded: bytes) -> str:
-    from tempfile import NamedTemporaryFile
-
     if not target.exists() or target.read_bytes() != encoded:
         target.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
@@ -433,8 +432,6 @@ def _replace_editor_settings(temporary, target, original, editor):
 
 def write_editor_settings(target, original, config, editor):
     """Use a private sibling file and retain any concurrent operator edits."""
-    from tempfile import NamedTemporaryFile
-
     encoded = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode()
     handle = NamedTemporaryFile(dir=target.parent, prefix=".factory-mcp-", delete=False)
     temporary = Path(handle.name)

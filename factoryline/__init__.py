@@ -165,6 +165,8 @@ _ORIG_ITER_FIELDS = ast.iter_fields
 
 def fast_ast_nodes(tree, *, limit=None) -> list | None:
     """Walk breadth first, refusing over-budget trees as soon as nodes are queued."""
+    if limit is not None and limit < 1:
+        return None
     if (
         ast.walk is not _ORIG_AST_WALK
         or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
@@ -183,52 +185,42 @@ def _instrumented_nodes(tree, limit):
     return nodes
 
 
-def _walk_syntax(tree, limit):
+def _walk_syntax(tree, limit, parents=None):
+    # Keep repeated nodes and the last parent of each shared node, like ast.walk.
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
     for parent in nodes:
-        if limit is not None and len(nodes) > limit:
-            return None
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
-            if isinstance(val, list_cls):
-                for child in val:
-                    if isinstance(child, ast_cls):
-                        nodes.append(child)
-                        if limit is not None and len(nodes) > limit:
-                            return None
-            elif isinstance(val, ast_cls):
-                nodes.append(val)
+            if isinstance(val, ast_cls):
+                val = (val,)
+            elif not isinstance(val, list_cls):
+                continue
+            for child in val:
+                if isinstance(child, ast_cls):
+                    if limit is not None and len(nodes) >= limit:
+                        return None
+                    nodes.append(child)
+                    if parents is not None:
+                        parents[id(child)] = parent
     return nodes
 
 
 def _fresh_tree_index(tree):
     """Read syntax once in breadth-first order, ignoring any analysis sidecars."""
-    if ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES:
+    if (
+        ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
+    ):
         nodes, parents = [tree], {}
         for parent in nodes:
             for child in ast.iter_child_nodes(parent):
                 nodes.append(child)
                 parents[id(child)] = parent
         return tuple(nodes), parents
-    ast_cls, list_cls = ast.AST, list
-    nodes, parents = [tree], {}
-    # The growing list is also the queue. Keep repeated occurrences and the
-    # last parent for shared nodes, as in the original ast.walk projection.
-    for parent in nodes:
-        ndict = parent.__dict__
-        for field in parent._fields:
-            val = ndict.get(field)
-            if isinstance(val, list_cls):
-                for child in val:
-                    if isinstance(child, ast_cls):
-                        nodes.append(child)
-                        parents[id(child)] = parent
-            elif isinstance(val, ast_cls):
-                nodes.append(val)
-                parents[id(val)] = parent
-    return tuple(nodes), parents
+    parents = {}
+    return tuple(_walk_syntax(tree, None, parents)), parents
 
 
 def tree_index(tree):

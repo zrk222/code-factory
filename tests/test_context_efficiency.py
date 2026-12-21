@@ -8456,6 +8456,7 @@ def test_bounded_fast_ast_walk_limits_frontier_and_honors_instrumentation(monkey
 
     tree = ast.parse("a = 1\nb = 2")
     expected = list(ast.walk(tree))
+    assert fast_ast_nodes(tree, limit=0) is None
     assert fast_ast_nodes(tree, limit=len(expected)) == expected
     assert fast_ast_nodes(tree, limit=len(expected) - 1) is None
     tree.body = [tree]
