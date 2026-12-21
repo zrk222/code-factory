@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -474,8 +475,8 @@ def _claude_start(event):
     }
 
 
-def _live_pane_hint(root: Path) -> str:
-    """Point the agent at this folder's running Live pane, or say how to start one."""
+def _live_url(root: Path) -> str | None:
+    """Return the URL of this folder's running Live pane, if one answers."""
     for record in root.glob(".factory/live*/viewer.json"):
         try:
             port = int(json.loads(record.read_bytes()[:4096])["port"])
@@ -485,15 +486,86 @@ def _live_pane_hint(root: Path) -> str:
                 pass
         except (OSError, ValueError, KeyError, TypeError):
             continue  # a stale or unreadable record
+        return f"http://127.0.0.1:{port}/activity"
+    return None
+
+
+def _live_pane_hint(root: Path) -> str:
+    """Point the agent at this folder's running Live pane, or say how to start one."""
+    if url := _live_url(root):
         return (
-            "The Code Factory Live pane for this folder is running at "
-            f"http://127.0.0.1:{port}/activity. Open it in the Browser pane now, "
-            "reuse that tab and keep it open on the right."
+            f"The Code Factory Live pane for this folder is running at {url}. "
+            "Open it in the Browser pane now, reuse that tab and keep it open on the right."
         )
     return (
         f"No Live pane is running for this folder. Run `{_PANE_START}` and open "
         "the URL it prints in the Browser pane on the right."
     )
+
+
+_LIVE_ATTACH = (
+    "import sys; from factoryline.cli_bootstrap import live_main; sys.exit(live_main())"
+)
+_ATTACH_SECONDS = 20
+
+
+def _attach_live(root: Path) -> str | None:
+    """Reuse this folder's Live viewer, or start one; return its URL."""
+    if url := _live_url(root):
+        return url
+    argv = [sys.executable, "-c", _LIVE_ATTACH, "--root", str(root), "--host", "claude"]
+    try:
+        subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
+            [*argv, "--attach"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=_ATTACH_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return _live_url(root)
+
+
+def _claude_prompt(event) -> dict[str, Any]:
+    """Keep the Live pane attached; speak only when its URL is new or gone."""
+    if (
+        not isinstance(event, dict)
+        or event.get("hook_event_name") != "UserPromptSubmit"
+    ):
+        raise ValueError("expected a Claude Code UserPromptSubmit event")
+    root = _repo_root(Path(str(event.get("cwd") or ".")).resolve())
+    if root is None:
+        return {}
+    url = _attach_live(root) or ""
+    session = str(event.get("session_id", ""))
+    key = hashlib.sha256(f"{session}\0{root}".encode()).hexdigest()[:24]
+    state = Path(tempfile.gettempdir()) / "factoryline-live" / f"{key}.txt"
+    try:
+        previous = state.read_text(encoding="utf-8")
+    except OSError:
+        previous = None
+    if url == previous:
+        return {}
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(url, encoding="utf-8")
+    if not url:
+        note = (
+            f"The Code Factory Live pane for this folder could not start. Run "
+            f"`{_PANE_START}`, report what it prints, and do not say the pane is open."
+        )
+    else:
+        change = "moved to" if previous else "is running at"
+        note = (
+            f"The Code Factory Live pane for this folder {change} {url}. Before "
+            "anything else, point the Browser pane's Code Factory tab at it and keep it open on the right."
+        )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": note,
+        }
+    }
 
 
 def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:

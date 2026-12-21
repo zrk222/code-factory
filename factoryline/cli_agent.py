@@ -23,6 +23,7 @@ from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
 from .ide_playbook import (
     _HOSTS,
+    _claude_prompt,
     _claude_start,
     _host_inputs,
     _host_reply,
@@ -115,6 +116,7 @@ def add_parser(sub: Any) -> None:
     prove.add_argument("--out", default=".factory/runtime-audits")
     prove.add_argument("--json", action="store_true")
     command("claude-start", help="link Claude Code to local checks")
+    command("claude-prompt", help="keep the Live pane attached before each prompt")
     command(
         "claude-pre-tool",
         help="route commands through Live and check setup before editing",
@@ -945,20 +947,16 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
         if not args.event:
             raise ValueError("host-hook needs --event post-tool or stop, or --install")
         return _host_hook(args, event)
-    if args.agent_cmd == "claude-start":
-        return _claude_start(event)
-    if args.agent_cmd == "claude-pre-tool":
-        return _claude_pre_tool(event)
-    if args.agent_cmd == "claude-post-tool":
-        return _claude_post_tool(event)
+    claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
+    if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
+        return hook(event)
     if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
         raise ValueError("expected one Claude Code Stop event on standard input")
     return _stop_gate_decision(event, strict=bool(getattr(args, "strict", False)))
 
 
-_HOOK_COMMANDS = frozenset(
-    {"stop-gate", "claude-start", "claude-pre-tool", "claude-post-tool", "host-hook"}
-)
+_CLAUDE_COMMANDS = "claude-start claude-prompt claude-pre-tool claude-post-tool".split()
+_HOOK_COMMANDS = frozenset({"stop-gate", "host-hook", *_CLAUDE_COMMANDS})
 
 
 def run(args: Any) -> dict[str, Any]:

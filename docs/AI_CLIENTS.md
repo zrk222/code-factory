@@ -61,7 +61,10 @@ private report into the agent prompt. A new check must verify the actual artifac
 works in your installed CLI. With the Code Factory marketplace configured,
 run `/plugin install code-factory-live@code-factory` in Claude Code. The next
 session gets the local workflow by default. The startup hook binds the Claude
-session ID through Claude's shell environment file when available. Before a
+session ID through Claude's shell environment file when available. Before each
+prompt, `claude-prompt` starts or reuses the folder's Live viewer. It tells the
+agent the URL when the pane is new to the session or comes back on a different
+port, and says plainly when it could not start; otherwise it stays silent. Before a
 tool runs, a `factory`, `specline`, `forgeline`, `hsf`, `prestige` or
 `appforge` command is refused with the exact `factory-live --root . --host
 claude -- …` command to run instead, so the live pane records it. The first

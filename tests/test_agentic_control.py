@@ -4323,6 +4323,83 @@ def test_live_pane_hint_reads_the_running_viewer_and_reports_a_stale_one(
     assert live_pane_hint(tmp_path).startswith("No Live pane")
 
 
+def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    import socket
+    import tempfile
+
+    from factoryline import ide_playbook
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    record = repo / ".factory" / "live-abc" / "viewer.json"
+    record.parent.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    servers, launches = [], []
+
+    def serve() -> str:
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        servers.append(server)
+        record.write_text(json.dumps({"port": server.getsockname()[1]}))
+        return f"http://127.0.0.1:{server.getsockname()[1]}/activity"
+
+    started = {"url": None}
+    real_run = subprocess.run
+
+    def attach(argv, *args, **kwargs):
+        if ide_playbook._LIVE_ATTACH not in argv:
+            return real_run(argv, *args, **kwargs)
+        launches.append(argv)
+        started["url"] = serve()
+
+    monkeypatch.setattr(ide_playbook.subprocess, "run", attach)
+    event = dict(hook_event_name="UserPromptSubmit", session_id="s", cwd=str(repo))
+
+    def prompt() -> str:
+        reply = _hook(capsys, monkeypatch, "claude-prompt", event)
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    try:
+        first = prompt()
+        assert f"is running at {started['url']}" in first
+        assert launches[0][0] == ide_playbook.sys.executable
+        assert launches[0][-5:] == ["--root", str(repo), "--host", "claude", "--attach"]
+        assert prompt() == ""  # same URL: silent, and the running viewer is reused
+        assert len(launches) == 1
+        servers.pop().close()
+        moved = serve()
+        assert f"moved to {moved}" in prompt()
+        servers.pop().close()
+
+        def refuse(argv, *args, **kwargs):
+            if ide_playbook._LIVE_ATTACH not in argv:
+                return real_run(argv, *args, **kwargs)
+            launches.append(argv)
+
+        monkeypatch.setattr(ide_playbook.subprocess, "run", refuse)
+        down = prompt()
+        assert "could not start" in down and "do not say the pane is open" in down
+        assert prompt() == ""  # still down: reported once
+        other = dict(event, session_id="t")
+        assert "could not start" in _claude_prompt_context(capsys, monkeypatch, other)
+    finally:
+        for server in servers:
+            server.close()
+    outside = dict(event, cwd=str(tmp_path / "plain"))
+    (tmp_path / "plain").mkdir()
+    assert ide_playbook._claude_prompt(outside) == {}
+    with pytest.raises(ValueError, match="UserPromptSubmit"):
+        ide_playbook._claude_prompt(dict(event, hook_event_name="Stop"))
+
+
+def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:
+    reply = _hook(capsys, monkeypatch, "claude-prompt", event)
+    return reply["hookSpecificOutput"]["additionalContext"]
+
+
 def test_verified_detail_names_scope_lanes_and_time() -> None:
     report = {
         "verdict": "PASS",
