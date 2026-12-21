@@ -8219,6 +8219,14 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                     "() => streamDisabled && streamReconnectTimer && idleTag",
                     timeout=10000,
                 )
+                # A delayed pageshow or a focus bounce must not cancel a 404 cooldown.
+                assert page.evaluate("""() => {
+                    const retry = streamReconnectTimer;
+                    for (const name of ['pageshow', 'focus', 'online']) {
+                        window.dispatchEvent(new Event(name));
+                    }
+                    return streamDisabled && streamReconnectTimer === retry;
+                }""")
                 assert not page.evaluate("advanceRetry(29999)")
                 assert len(streams) == 1
                 unsupported.clear()

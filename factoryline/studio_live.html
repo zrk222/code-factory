@@ -6663,7 +6663,8 @@
       if (paused || document.hidden) return;
       clearTimeout(timer);
       timer = null;
-      streamDisabled = false;
+      // Wake polling immediately. Only the retry timer or an explicit reset can
+      // re-enable a stream the viewer reported as unsupported.
       poll();
       startStream();
     }
