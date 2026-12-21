@@ -19,7 +19,7 @@
 
 ### Upgrade notes
 
-- **Founding Proof Pro** — The JetBrains, Open VSX and packaging plans now list US$12.95/month or US$139.95/year, matching Full Suite. These planned offers are inactive. This update changes no live checkout or subscription.
+- **Editor pricing plans** — The JetBrains and Open VSX planning documents now match the Full Suite price. The editor offers remain inactive. No checkout or subscription changed.
 - **Python proof results** — First Proof can change an integer, float or boolean return value and remove a simple addition or subtraction. A type-only check can now expose a hollow test. A crash or an assertion inside application code alone cannot earn CAUGHT.
 
 - **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection (#885).
