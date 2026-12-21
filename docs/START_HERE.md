@@ -117,9 +117,8 @@ Use `--test path/to/test_file.py::test_name` to target a test that calls a local
   `.test` and `.spec` modules. Set `FACTORY_TEST_EVAL_LEVEL=original` for the
   original label. JSON, raw findings and gates are unchanged.
 
-To try the optional security bridge without a private account, use the
-[offline RED-TEAM walkthrough](EXTERNAL_RUNTIME_EVIDENCE.md#run-the-offline-reference-server).
-It exercises the client and returns a synthetic report.
+To try the optional security bridge without a private account, follow the
+[RED-TEAM quick start](#red-team-quick-start).
 
 ### Try one test
 
@@ -328,6 +327,12 @@ zero is a reading, and negative savings mean CF used more. Select **Details**
 for the counts on narrow screens. Cache hits alone earn no savings credit.
 
 ### Measure scan time
+
+On **0.55.0**, the Python scan cache checks the whole workspace. Even a comment
+in one source file can bring `python_files_reused` back to zero. To measure your
+edit loop, run `factory scan --root . --json` twice, edit one file, then run it
+again. Compare the three `timing` records and the number of files audited.
+A fast repeat with no edits measures a different workload.
 
 For a local performance check, time a fresh staged change, then repeat it
 in the same assisted session. Check the reuse marker and receipt.
@@ -653,6 +658,39 @@ Review the diff before refreshing, since the update accepts current findings.
 Use the maintained [GitHub Proof Review](GITHUB_PROOF_REVIEW.md) integration for
 review comments and [signed receipts](SIGNED_RECEIPTS.md) for verified CI
 evidence. Other CI providers can invoke the CLI and retain the JSON as an artifact.
+
+### RED-TEAM quick start
+
+Check the connection and follow a job from submission to report without a
+private account. This local fixture returns synthetic data. It does not scan
+your app or measure detection accuracy.
+
+1. In a Code Factory source checkout with the test dependencies installed,
+   start the offline server. Leave this terminal open.
+
+   ```sh
+   python -c "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/test_product_missions.py', run_name='__main__')"
+   ```
+
+2. In a second terminal, use an **empty scratch directory**. The first command
+   writes `.factory/mcp.json` and can replace an existing connection. Replace
+   `PORT` with the printed port. Use only the dummy key shown here.
+
+   ```sh
+   factory redteam wire --url http://127.0.0.1:PORT/api/mcp --key offline-fixture
+   factory redteam doctor
+   factory redteam call platform_health --json
+   factory redteam submit platform_health --json
+   factory redteam report offline-demo --wait --json
+   ```
+
+3. Look for 25 simulated tools, a synthetic health reply and job `offline-demo`.
+   The report should say **INCOMPLETE** with **exit 5** because no audit ran.
+   Stop the server with Ctrl+C. For a connection error, check the port and
+   run `factory redteam status` in the scratch directory.
+
+See the [bridge reference](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge)
+for authorized service setup, key handling, scope restrictions and exit codes.
 
 ## Optional workflows
 
