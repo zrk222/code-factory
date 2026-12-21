@@ -6,7 +6,9 @@ import json
 import sys
 import time
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import repo_coordination
@@ -1023,8 +1025,6 @@ def _janitor_review_text(value: Any, limit: int) -> bool:
 def _janitor_allowlist_fields(
     fingerprint: str, who: str, why: str, expires: str
 ) -> dict:
-    from datetime import datetime
-
     if re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
         raise ValueError("Use the exact lead fingerprint from a Janitor guard receipt")
     for label, value, limit in (("who", who, 120), ("why", why, 360)):
@@ -1558,8 +1558,6 @@ def _janitor_history_role_snapshot(
     root: Path, commit: str, leads: list[dict]
 ) -> tuple[str, dict, dict]:
     """Run the existing passive classifier on the bounded introducing tree."""
-    from tempfile import TemporaryDirectory
-
     env = _janitor_history_git_env()
     try:
         rows = _janitor_history_role_inventory(root, commit)
@@ -1714,8 +1712,6 @@ def _janitor_guard(
     history: bool = False,
     allowlist: dict | None = None,
 ) -> dict:
-    from tempfile import TemporaryDirectory
-
     if history:
         return _janitor_history(root)
 
@@ -2237,8 +2233,6 @@ def _janitor_metadata(row: Any) -> dict:
 
 
 def _janitor_time(value: str | None) -> Any:
-    from datetime import datetime, timezone
-
     now = (
         datetime.fromisoformat(value.replace("Z", "+00:00"))
         if value
@@ -2332,8 +2326,6 @@ def _janitor_hsf_compile(
 
 
 def _janitor_rotation_policy(ages: set) -> tuple[dict, dict]:
-    from tempfile import TemporaryDirectory
-
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     key = Ed25519PrivateKey.generate()
@@ -3409,7 +3401,6 @@ def _save_python(root, names):
 
 def _save_scan(root, names, cache):
     from hashlib import sha256
-    from tempfile import TemporaryDirectory
     from .live_activity import _scope
     from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
@@ -3917,9 +3908,8 @@ def prewarm_python(root, keep_running):
 
     from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
     from .worker_budget import _SCAN_SECONDS
-    from .repo_coordination import _static_scan_cache_dir
 
-    if not keep_running() or not _static_scan_cache_dir():
+    if not keep_running() or not repo_coordination._static_scan_cache_dir():
         return "disabled"
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
