@@ -115,7 +115,7 @@ from . import file_sha256
 from .cli_coordination import _display_value
 import os
 import threading
-from .worker_budget import _SCAN_STATS, scan_progress
+from .worker_budget import _SCAN_STATS, scan_progress, seal_deadline, supervised_scan
 import time
 
 
@@ -2880,10 +2880,10 @@ def _execute_scan_request(
         _tty_status(f"Scanning {args.root} ...")
     try:
         staged = getattr(args, "staged", False)
-        from .assembly_process import supervised_scan, seal_deadline
+        from . import assembly_process
 
         with _scan_clock(args) as stats:
-            result = supervised_scan(args, stats, _local_analysis)
+            result = supervised_scan(args, stats, _local_analysis, assembly_process)
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
         if "deadline" in result:

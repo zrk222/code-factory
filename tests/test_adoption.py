@@ -7880,7 +7880,7 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
 def test_prewarm_reuses_only_exact_python_inputs_across_scan_modes(
     tmp_path, monkeypatch, capsys
 ):
-    from factoryline.assembly_process import prewarm_python
+    from factoryline.cli_ops import prewarm_python
 
     repo = tmp_path / "repo"
     repo.mkdir()

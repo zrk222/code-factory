@@ -2279,7 +2279,7 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
 def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch, tmp_path, capsys, mode, flags
 ):
-    from factoryline import cli_bootstrap, cli_first_lap
+    from factoryline import assembly_process, cli_bootstrap
 
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", mode)
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "billing"))
@@ -2287,16 +2287,26 @@ def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch.setattr(
         cp, "settle_scan", lambda *a, **kw: pytest.fail("local settlement")
     )
-    monkeypatch.setattr(
-        cli_first_lap,
-        "_workspace_scan",
-        lambda _: {
-            "schema": "factory.repo-scan.v1",
-            "state": "PASS",
-            "verdict": "PASS",
-        },
-    )
+    # The CLI now isolates analysis. Stub only that process boundary so the
+    # admission and settlement traps still cover the real console path.
+    calls = []
+
+    def offline_scan(executable, argv, cwd, **options):
+        assert "_scan_worker" in argv[2]
+        request, _ = json.loads(argv[-1])
+        assert Path(request["root"]) == tmp_path
+        assert request["deep"] == ("--static-only" not in flags)
+        calls.append(options["timeout"])
+        result = {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
+        return {
+            "ok": True,
+            "reason": "",
+            "stdout": json.dumps({"result": result, "stats": {}}).encode(),
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", offline_scan)
     assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
+    assert calls == [90]
     assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
     assert not (tmp_path / "billing").exists()
 

@@ -6041,7 +6041,7 @@ def test_factoryd_prewarm_yields_to_foreground_and_runs_once(tmp_path, monkeypat
 def test_factoryd_prewarm_stops_before_staged_dispatch(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    from factoryline import assembly_process, cli_ops
+    from factoryline import cli_ops
 
     started, stopped = threading.Event(), threading.Event()
 
@@ -6056,7 +6056,7 @@ def test_factoryd_prewarm_stops_before_staged_dispatch(tmp_path, monkeypatch):
         assert stopped.is_set()
         return {"snapshot_changed": True}
 
-    monkeypatch.setattr(assembly_process, "prewarm_python", warm)
+    monkeypatch.setattr(cli_ops, "prewarm_python", warm)
     monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
     monkeypatch.setattr(cli_ops, "_publish_audit", lambda *args: None)
     with ThreadPoolExecutor(max_workers=2) as pool:

@@ -3865,7 +3865,6 @@ class AutoAudit:
         """One idle opportunity. A save, staged check or shutdown takes priority."""
         if not self.prewarm or time.monotonic() - self.last_activity < 5:
             return
-        from .assembly_process import prewarm_python
 
         stamp = self.last_activity
 
@@ -3911,3 +3910,30 @@ class AutoAudit:
         if self.assembly:
             self.current["assembly"] = self.assembly
         return self.current
+
+
+def prewarm_python(root, keep_running):
+    """Prepare local Python observations only. Never produce an audit verdict."""
+
+    from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
+    from .worker_budget import _SCAN_SECONDS
+    from .repo_coordination import _static_scan_cache_dir
+
+    if not keep_running() or not _static_scan_cache_dir():
+        return "disabled"
+    package = Path(__file__).resolve().parents[1]
+    launch = _SCAN_LAUNCH + (
+        "from factoryline.repo_scan_lanes import _prewarm_observations;"
+        "print(_prewarm_observations(sys.argv[1]))"
+    )
+    child = run_cli_detailed(
+        sys.executable,
+        ["-I", "-c", launch, str(package), str(root)],
+        package,
+        heartbeat=keep_running,
+        timeout=_SCAN_SECONDS,
+    )
+    if not child["ok"]:
+        return "interrupted" if not keep_running() else "unavailable"
+    state = child["stdout"].decode("ascii", errors="replace").strip()
+    return state if state in {"stored", "reused"} else "unavailable"

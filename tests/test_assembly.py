@@ -2930,10 +2930,11 @@ def test_decision_table_with_goldens_compiles_under_the_hsf_stage_id(
 ):
     from factoryline.assembly import _hsf_compile_matches
 
+    forge = _companion_launcher(tmp_path, monkeypatch, "forge")
     report, _, executed = _decision_workspace(
         tmp_path, monkeypatch, "ready_to_compile", different_export=different_export
     )
-    assert executed == [("forge", ["handoff", "f", "specs/f.md", "--compile"])]
+    assert executed == [(forge, ["handoff", "f", "specs/f.md", "--compile"])]
     assert (
         report["stages"][-1]["module"] == "hsf"
         and report["stages"][-1]["stage"] == "compile"
@@ -2994,7 +2995,17 @@ def test_blocked_handoff_fails_the_stage(tmp_path, monkeypatch):
     assert report["stages"][-1]["marker"] == "E_HANDOFF_EXPR"
 
 
+def _companion_launcher(tmp_path, monkeypatch, name):
+    scripts = tmp_path / "runtime"
+    scripts.mkdir()
+    entry = scripts / (name + (".exe" if sys.platform == "win32" else ""))
+    entry.touch(mode=0o700)
+    monkeypatch.setattr(sys, "argv", [str(scripts / "factory")])
+    return str(entry)
+
+
 def test_legacy_hsf_spec_still_compiles_directly(tmp_path, monkeypatch):
+    hsf = _companion_launcher(tmp_path, monkeypatch, "hsf")
     (tmp_path / "specs").mkdir()
     (tmp_path / "specs" / "f.yaml").write_text("workflow_spec: f\n", encoding="utf-8")
     goldens = tmp_path / "goldens/f/cases.jsonl"
@@ -3009,7 +3020,7 @@ def test_legacy_hsf_spec_still_compiles_directly(tmp_path, monkeypatch):
     )
     (tmp_path / "specs" / "f.md").write_text("# f\n", encoding="utf-8")
     report = assemble(tmp_path, "f", chain=[("hsf", ["compile", "specs/{f}.yaml"])])
-    assert executed == [("hsf", ["compile", "specs/f.yaml"])]
+    assert executed == [(hsf, ["compile", "specs/f.yaml"])]
     assert not report.get("halted_at")
     from factoryline.verification import _stage_source_blockers
 

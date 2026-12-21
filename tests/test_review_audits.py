@@ -6502,7 +6502,9 @@ def test_scan_progress_does_not_double_charge_completed_findings():
     import threading
     from factoryline import assembly_process as ap
 
-    progress = ap._ScanProgress({"phase": "test"})
+    from factoryline.worker_budget import _ScanProgress
+
+    progress = _ScanProgress({"phase": "test"})
     finding = {"code": "TEST", "path": "one.py", "line": 1}
     events = (
         {"file": "one.py", "audited": True, "findings": [finding]},
@@ -6523,19 +6525,18 @@ def test_scan_progress_does_not_double_charge_completed_findings():
 
 def test_supervised_scan_rejects_unbounded_input_and_console_scan_restores_budget():
     from argparse import Namespace
-    from factoryline.assembly_process import supervised_scan
-    from factoryline.worker_budget import _CONSOLE_BUDGET, console_scan
+    from factoryline.worker_budget import _CONSOLE_BUDGET, console_scan, supervised_scan
 
     for limit in (0, -1, float("inf"), float("nan")):
         with pytest.raises(ValueError, match="positive finite"):
-            supervised_scan(Namespace(time_budget=limit), {}, None)
+            supervised_scan(Namespace(time_budget=limit), {}, None, None)
     assert console_scan(lambda _: _CONSOLE_BUDGET.get(), []) == 90
     assert _CONSOLE_BUDGET.get() is None
 
 
 def test_seal_deadline_drops_stale_identities_and_warns_of_uncertain_cleanup():
     from factoryline import compat_sha
-    from factoryline.assembly_process import _ScanProgress, seal_deadline
+    from factoryline.worker_budget import _ScanProgress, seal_deadline
 
     stats = dict(phase="inventory", elapsed_ms=1000, python_files_reused=0)
     partial = _ScanProgress(stats).partial(1, False)
