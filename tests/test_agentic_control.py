@@ -5,6 +5,7 @@ import json
 import os
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from factoryline.cli import main
 from factoryline.cli import doctor_fixes
@@ -41,6 +42,7 @@ from factoryline.agentic_control import (
     list_cookbook_recipes,
     new_swimlane_event,
     route_model,
+    run_agentic_control_command,
     verify_model_route,
     verify_model_route_policy_audit,
     verify_route_trace,
@@ -74,6 +76,7 @@ from factoryline.agentic_control import (
 from hashlib import sha256
 from factoryline.agent_contract import (
     AgentContractError,
+    run_contract_command,
     validate_agent_contract,
     validate_verifier_attestation,
 )
@@ -4445,6 +4448,37 @@ def test_contract_is_canonical_and_hash_bound(tmp_path: Path):
 
     path.write_text(json.dumps(result), encoding="utf-8")
     assert validate_agent_contract(path)["contract_digest"] == result["contract_digest"]
+
+
+def test_run_contract_command_validates_the_named_manifest(tmp_path: Path):
+    path = tmp_path / "agent.json"
+    path.write_text(json.dumps(validate_agent_contract(_contract())), encoding="utf-8")
+
+    result = run_contract_command(
+        SimpleNamespace(agent_cmd="contract", manifest=str(path))
+    )
+
+    assert result["markers"] == ["AGENT_CONTRACT_BOUND"]
+    assert result["contract_digest"] == validate_agent_contract(path)["contract_digest"]
+
+
+def test_run_agentic_control_command_dispatches_route_and_control(tmp_path: Path):
+    route = SimpleNamespace(
+        agent_cmd="route",
+        task_class="critical",
+        risk="critical",
+        latency_budget_ms=None,
+        token_budget=None,
+    )
+
+    assert run_agentic_control_command(route)["tier"] == "frontier"
+    assert run_agentic_control_command(route) == route_model(
+        "critical", risk="critical"
+    )
+    control = run_agentic_control_command(
+        SimpleNamespace(agent_cmd="control", root=str(tmp_path))
+    )
+    assert control == agentic_control_projection(tmp_path)
 
 
 @pytest.mark.parametrize(
