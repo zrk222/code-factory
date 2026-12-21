@@ -4054,13 +4054,14 @@ def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass() -> None:
         "hook_event_name": "PostToolUse",
         "cwd": str(Path("work") / "demo"),
         "tool_input": {"command": "factory scan --json"},
-        "tool_response": {"stdout": '{"state": "COMPLETE"}', "stderr": ""},
+        "tool_response": {"stdout": '{"verdict": "PASS"}', "stderr": ""},
     }
     assert _claude_post_tool(event) == {
         "systemMessage": "\u2705 [CF VERIFIED] factory scan passed in demo."
     }
-    failed = {**event, "tool_response": {"stdout": '{"state": "BLOCK"}'}}
-    assert _claude_post_tool(failed) == {}
+    for verdict in ("WARN", "BLOCK"):
+        failed = {**event, "tool_response": {"stdout": f'{{"verdict": "{verdict}"}}'}}
+        assert _claude_post_tool(failed) == {}
     piped = {**event, "tool_input": {"command": "factory scan --json | head"}}
     assert _claude_post_tool(piped) == {}
     with pytest.raises(ValueError, match="PostToolUse"):
