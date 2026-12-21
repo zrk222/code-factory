@@ -318,6 +318,39 @@ def test_initializer_lookup_rejects_changed_helper(tmp_path, monkeypatch, mutati
         initializers([])
 
 
+def test_initializer_groups_share_probes_but_recheck_all_paths(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    root = tmp_path.resolve()
+    package = root / "pkg"
+    package.mkdir()
+    a, b, init = (package / n for n in ("a.py", "b.py", "__init__.py"))
+    for path in (a, b, init):
+        path.touch()
+    paths = {p: p for p in (a, b, init)}
+    calls = []
+    original = Path.resolve
+
+    def counted(path):
+        calls.append(path)
+        return original(path)
+
+    lookup, validate = provider.captured_initializer_lookup(
+        root, paths, paths, lambda *_: None
+    )
+    monkeypatch.setattr(Path, "resolve", counted)
+    for group in ([a], [b, a], [a, b, a]):
+        assert lookup(group) == [init]
+    probes = {a, b, root, init, root / "__init__.py"}
+    assert set(calls) == probes and len(calls) == len(probes)
+    calls.clear()
+    validate()
+    assert set(calls) == probes and len(calls) == len(probes)
+    monkeypatch.setattr(Path, "resolve", lambda p: b if p == init else original(p))
+    with pytest.raises(ValueError, match="Initializer paths changed"):
+        validate()
+
+
 def test_initializer_lookup_memoizes_exact_groups_and_returns_copies(
     tmp_path, monkeypatch
 ):
@@ -512,6 +545,17 @@ def test_initializer_factory_implementation_participates_in_cache_epoch(
     monkeypatch.setattr(context, "captured_initializer_lookup", replacement)
     after = audit._oracle_context_cache_key(tmp_path, [], {})
     assert before != after
+
+
+def test_initializer_probe_replacement_invalidates_captured_context(
+    tmp_path, monkeypatch
+):
+    from factoryline import review_audits as audit
+
+    previous = provider._initializer_probes
+    before = audit._oracle_context_cache_key(tmp_path, [], {})
+    monkeypatch.setattr(provider, "_initializer_probes", lambda *args: previous(*args))
+    assert audit._oracle_context_cache_key(tmp_path, [], {}) != before
 
 
 def _manifest(**overrides):
@@ -1962,6 +2006,42 @@ def test_validated_import_lookup_tracks_source_replacement(tmp_path):
     trees[caller] = replacement
     assert capture.captured_import_module(source, caller, "dep") == (False, None)
     assert capture.captured_import_module(source, caller, "different") == (True, None)
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_contract_fallback_rechecks_shared_hits_and_misses(
+    tmp_path, monkeypatch, drift
+):
+    from factoryline import intent_quality, review_audits
+
+    helper, missing = tmp_path / "helper.py", tmp_path / "missing.py"
+    helper.write_text("value = 1")
+    trees = {helper: ast.parse("value = 1")}
+    trees.update(
+        {
+            tmp_path / f"caller_{index}.py": ast.parse("import helper, missing")
+            for index in range(8)
+        }
+    )
+    original, probes = capture.live_import_path, []
+
+    def probe(choice, root):
+        probes.append(choice)
+        selected = original(choice, root)
+        if drift and choice == missing and selected is None:
+            missing.write_text("value = 2")
+        return selected
+
+    monkeypatch.setattr(capture, "live_import_path", probe)
+    contexts = {path: {} for path in trees}
+    if drift:
+        with pytest.raises(
+            review_audits.ReviewAuditError, match="Import paths changed"
+        ):
+            intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+    else:
+        intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+        assert probes.count(helper) == probes.count(missing) == 2
 
 
 def test_import_probes_are_shared_only_inside_one_generation(tmp_path, monkeypatch):

@@ -38,8 +38,9 @@ from .cli_foundations import (
     project_script_inventory as _project_typescript_inventory,
 )
 from .cli_foundations import _run_canary_batch
-from .cli_foundations import _run_doctor_checks
+from .cli_foundations import _run_doctor_checks, _print_doctor_module
 from .cli_foundations import add_launch_parser
+from . import protocol
 from .protocol import cached_which
 
 
@@ -87,7 +88,9 @@ def _lazy_import(module: str, symbol: str):
 
 def _canary_version(module) -> tuple[dict | None, dict | None]:
     if not module.installed:
-        return None, {"ok": False, "reason": "cli not installed"}
+        return None, {"ok": False, "reason": "package not installed"}
+    if not getattr(module, "cli_reachable", True):
+        return None, {"ok": False, "reason": "CLI entry point unavailable"}
     try:
         version = _run_cli_bounded(
             _cli_command(module.cli), ["--version", "--json"], Path.cwd(), timeout=20
@@ -374,7 +377,7 @@ def _doctor_binary(cli: str) -> str | None:
 
 
 def _probe_module_help(module: Any) -> str | None:
-    if not module.installed:
+    if not module.installed or not getattr(module, "cli_reachable", True):
         return None
     p = _run_cli_bounded(_cli_command(module.cli), ["--help"], Path.cwd(), timeout=20)
     return (
@@ -388,7 +391,11 @@ def _doctor_module_check(
     """Probe one companion for help text, workflow canary, and compatibility."""
     from .cli_foundations import _build_doctor_check_result, _doctor_probe_module
 
-    binary = _doctor_binary(module.cli) if module.installed else None
+    binary = (
+        _doctor_binary(module.cli)
+        if getattr(module, "cli_reachable", module.installed)
+        else None
+    )
     help_text, workflow = _doctor_probe_module(
         module, binary, _probe_module_help, _workflow_canary, cache, cache_out
     )
@@ -416,53 +423,47 @@ def _doctor_module_mark(module: Any, check: Any, workflow: dict) -> str:
         return "provenance-incomplete"
     if not check.installed:
         return "missing"
+    if not getattr(check, "cli_reachable", True):
+        return "unreachable"
     return "workflow-failed" if check.ok else "incompatible"
 
 
-def _print_doctor_module(module: Any, check: Any, workflow: dict) -> None:
-    mark = _doctor_module_mark(module, check, workflow)
-    version = check.version or "not installed"
-    print(
-        f"  [{mark:>12}]  {module.name:<10} {version:<10} requires >= {check.minimum}"
-    )
-    if check.missing_commands:
-        print(f"                 missing commands: {', '.join(check.missing_commands)}")
-    if workflow.get("version_mismatch"):
-        print(
-            f"                 version mismatch: {workflow.get('binary')} reports a different build "
-            "than the installed package metadata"
-        )
-    if not workflow["ok"]:
-        print(f"                 workflow: {workflow['reason']}")
-        if workflow.get("remediation"):
-            print(f"                 {workflow['remediation']}")
-    elif not workflow.get("provenance_ok"):
-        print("                 provenance: source identity is incomplete")
+def doctor_fixes(failed: list, live: dict, *, pinned: str = "") -> list[str]:
+    """Separate PATH repairs from missing packages."""
+    hints, upgrades = [], []
+    for item in failed:
+        if getattr(item, "installed", False) and not getattr(
+            item, "cli_reachable", True
+        ):
+            hints.append(
+                f"{item.package}: add the virtualenv bin/Scripts directory to PATH or repair its CLI entry point."
+            )
+        else:
+            upgrades.append(
+                f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
+            )
+    if upgrades and pinned:
+        hints.append(pinned)
+    hints.extend(upgrades)
+    if not live["ok"]:
+        hints.append(f"{live['reason']} {live['remediation']}")
+    return hints
 
 
 def doctor_install_hints(failed: list) -> list[str]:
-    """Copy-paste-safe commands: one pinned extra first, then each brick quoted so `>=` is not a shell redirect."""
+    """Give PATH repairs and pinned install commands for failed bricks."""
     if sys.version_info < (3, 11):
         return [
             'Use Python 3.11+ in a fresh environment, then python -m pip install "factoryline-code-factory[factory]"'
         ]
-    own = (
-        import_module(".protocol", __package__).package_version(
-            "factoryline-code-factory"
-        )
-        or "<version>"
-    )
-    return [f'python -m pip install "factoryline-code-factory[factory]=={own}"'] + [
-        f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
-        for item in failed
-    ]
+    own = protocol.package_version("factoryline-code-factory") or "<version>"
+    pinned = f'python -m pip install "factoryline-code-factory[factory]=={own}"'
+    return doctor_fixes(failed, {"ok": True}, pinned=pinned)
 
 
 def _print_doctor_summary(failed: list) -> None:
     if failed:
-        print(
-            "\nInstall or upgrade incompatible bricks (first line installs all of them):"
-        )
+        print("\nResolve incompatible bricks:")
         for hint in doctor_install_hints(failed):
             print(f"  {hint}")
     else:
@@ -480,7 +481,9 @@ def _doctor_text(
     else:
         print(f"  [ unavailable]  {live['reason']} {live['remediation']}")
     for module, (check, workflow) in zip(mods, checks):
-        _print_doctor_module(module, check, workflow)
+        _print_doctor_module(
+            module, check, workflow, _doctor_module_mark(module, check, workflow)
+        )
     failed = _doctor_failures(checks)
     if failed or live["ok"]:
         _print_doctor_summary(failed)
@@ -502,6 +505,7 @@ def _doctor(
     if as_json or record:
         report = _doctor_report(checks, live, record)
     if as_json:
+        report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
         print(json.dumps(report, indent=2))
         return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)
@@ -509,10 +513,10 @@ def _doctor(
 
 def _plan() -> int:
     print("factoryline assembly pipeline\n" + "=" * 44)
-    installed = {m.name: m.installed for m in _lazy_import("assembly", "detect")()}
+    installed = {m.name: m.cli_reachable for m in _lazy_import("assembly", "detect")()}
     for module, args in _lazy_import("assembly", "DEFAULT_CHAIN"):
         cli = _lazy_import("contract", "MODULES")[module]["cli"]
-        tag = "" if installed.get(module) else "   (skipped - not installed)"
+        tag = "" if installed.get(module) else "   (skipped - CLI unavailable)"
         if module == "prestige" and args[0] == "states":
             tag += "   (runs only when the release contract requires prestige:states)"
         elif module == "prestige":
@@ -4881,4 +4885,8 @@ def _interactive_update_check_allowed(
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["scan"]:
+        from .worker_budget import console_scan
+
+        sys.exit(console_scan(main, sys.argv[1:]))
     sys.exit(main())

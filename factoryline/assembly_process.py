@@ -565,10 +565,20 @@ def _windows_job_active(job_handle: int) -> int | None:
         return None
 
 
-def _drain(stream, output: bytearray, failed: threading.Event, limit: int) -> None:
+def _drain(
+    stream, output: bytearray, failed: threading.Event, limit: int, on_line=None
+) -> None:
     """Drain a pipe without retaining output beyond its configured byte budget."""
     try:
-        while chunk := stream.read(READ_CHUNK_BYTES):
+        read = stream.read if on_line is None else stream.readline
+        while chunk := read(READ_CHUNK_BYTES if on_line is None else limit + 1):
+            if (
+                on_line
+                and len(chunk) <= limit
+                and chunk.endswith(b"\n")
+                and on_line(chunk)
+            ):
+                continue
             remaining = limit - len(output)
             output.extend(chunk[:remaining])
             if len(chunk) > remaining:
@@ -896,6 +906,7 @@ def run_cli_detailed(
     max_stream_bytes: int = MAX_STREAM_BYTES,
     env: dict[str, str] | None = None,
     started_observer: Callable[[dict[str, object]], None] | None = None,
+    stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
     """Return a bounded CLI result with an explicit cleanup receipt.
 
@@ -931,9 +942,13 @@ def run_cli_detailed(
     failed = threading.Event()
     readers = [
         threading.Thread(
-            target=_drain, args=(stream, output, failed, max_stream_bytes), daemon=True
+            target=_drain,
+            args=(stream, output, failed, max_stream_bytes, handler),
+            daemon=True,
         )
-        for stream, output in zip((child.stdout, child.stderr), outputs)
+        for stream, output, handler in zip(
+            (child.stdout, child.stderr), outputs, (None, stderr_line)
+        )
     ]
     for reader in readers:
         reader.start()
@@ -1285,6 +1300,13 @@ _STAGED_SCAN_WORKER = _StagedScanWorker()
 atexit.register(_STAGED_SCAN_WORKER.close)
 
 
+_SCAN_GC = (
+    "import gc;"
+    "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
+    "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
+)
+
+
 def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
     from .repo_coordination import _remaining
 
@@ -1301,12 +1323,8 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
     if command == "scan" and flags == ("--static-only",):
         # Only the disposable CPython scanner retains a workspace of syntax
         # trees. Avoid repeated full-heap collections while they are still live.
-        launch += (
-            "import gc;"
-            "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
-            "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
-        )
-    if command == "scan" and flags[:1] == ("--staged",):
+        launch += _SCAN_GC
+    if command == "scan":
         # Commit pins are private to the isolated check child.
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
@@ -1328,3 +1346,6 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+
+
+_SCAN_LAUNCH = "import sys;sys.path.insert(0,sys.argv.pop(1));" + _SCAN_GC

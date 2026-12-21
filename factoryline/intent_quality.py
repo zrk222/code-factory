@@ -2978,15 +2978,20 @@ def sql_injection_finding(make_finding, relative, call, driver):
 
 def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=None):
     """Resolve direct local imported bases from the already hash-bound snapshots."""
+    validate_paths = None
     if not resolved_imports:
+        from .context_efficiency import _capture_import_table
         from .review_audits import _oracle_imports
 
         eligible = {p.resolve(): p for p in snapshots}
-        resolved_imports = {
-            path: _oracle_imports(root, path, tree, eligible)
-            for path, tree in snapshots.items()
-        }
+        # The bounded shared view can overflow on large repositories. Keep
+        # fallback probes local to this pass and recheck misses as well as hits.
+        resolved_imports, validate_paths = _capture_import_table(
+            root, snapshots, eligible, _oracle_imports, with_initializers=True
+        )
     _bind_resolved_contracts(root, snapshots, contexts, edges, resolved_imports)
+    if validate_paths is not None:
+        validate_paths()
 
 
 def project_contract_helpers():

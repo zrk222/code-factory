@@ -510,7 +510,10 @@ def _facts() -> dict:
 
 
 def _environment(scratch: Path, *, swift_sdk: Path | None = None) -> dict[str, str]:
+    # PYTEST_DISABLE_PLUGIN_AUTOLOAD is the operator's opt-out of installed
+    # pytest plugins; without it each child imports every one (seconds each).
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+    allowed.add("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
     environment = {
         key: value for key, value in os.environ.items() if key.upper() in allowed
     }

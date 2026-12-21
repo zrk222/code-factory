@@ -309,6 +309,12 @@ def isolated_ty_host_configuration(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture
+def no_plugin_autoload(monkeypatch):
+    """Probe workers need no installed pytest plugins; each costs seconds to load."""
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+
+
 @pytest.fixture(autouse=True)
 def _no_first_proof_cache(monkeypatch):
     """Keep First Proof's per-user fact cache out of the suite unless a test opts in."""

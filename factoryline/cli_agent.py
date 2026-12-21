@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 import sys
+
+from . import __version__
+from .agent_contract import run_contract_command
+from .repo_coordination import _check_dirty
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
@@ -23,40 +34,29 @@ def add_parser(sub: Any) -> None:
         "agent",
         help="validate secret-free Core-5 agent contracts and verifier receipts",
     )
-    agent_sub = agent.add_subparsers(dest="agent_cmd", required=True)
-    contract = agent_sub.add_parser(
-        "contract", help="validate one hash-bound Core-5 contract"
-    )
+    command = agent.add_subparsers(dest="agent_cmd", required=True).add_parser
+    contract = command("contract", help="validate a hash-bound Core-5 contract")
     contract.add_argument("manifest")
     contract.add_argument("--json", action="store_true")
-    attestation = agent_sub.add_parser(
-        "attestation", help="validate a fresh creator/verifier adapter attestation"
-    )
+    attestation = command("attestation", help="verify a creator/verifier attestation")
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
     attestation.add_argument("--json", action="store_true")
-    control = agent_sub.add_parser(
-        "control", help="show the deterministic agent-access control-plane projection"
-    )
+    control = command("control", help="show the agent access policy as JSON")
     control.add_argument("--root", default=".")
     control.add_argument(
         "--json",
         action="store_true",
         help="accepted for compatibility; output is always JSON",
     )
-    plan = agent_sub.add_parser(
-        "plan",
-        help="compile a human-gated request-routing plan without dispatching work",
-    )
+    plan = command("plan", help="prepare a routing plan for human approval")
     plan.add_argument(
         "request", help="JSON request with intent, workflows, recipes, and task ids"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
     plan.add_argument("--json", action="store_true")
-    route = agent_sub.add_parser(
-        "route", help="compile a sealed, read-only tiered model-route receipt"
-    )
+    route = command("route", help="seal a read-only model routing decision")
     route.add_argument("task_class", choices=("routine", "standard", "critical"))
     route.add_argument(
         "--risk", choices=("low", "medium", "high", "critical"), default="medium"
@@ -64,21 +64,13 @@ def add_parser(sub: Any) -> None:
     route.add_argument("--latency-budget-ms", type=int)
     route.add_argument("--token-budget", type=int)
     route.add_argument("--json", action="store_true")
-    route_audit = agent_sub.add_parser(
-        "route-audit",
-        help="recompute the sealed route against the current deterministic routing policy",
-    )
+    route_audit = command("route-audit", help="check a route against current policy")
     route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
     route_audit.add_argument("--json", action="store_true")
-    card_audit = agent_sub.add_parser(
-        "card-audit",
-        help="validate an imported A2A v0.3 Agent Card declaration without contacting it",
-    )
+    card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
     card_audit.add_argument("card", help="local JSON Agent Card file")
     card_audit.add_argument("--json", action="store_true")
-    drift = agent_sub.add_parser(
-        "drift", help="compare a prior control projection with the current one"
-    )
+    drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
     drift.add_argument(
         "--current", help="current projection JSON; defaults to the live projection"
@@ -87,9 +79,8 @@ def add_parser(sub: Any) -> None:
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
     drift.add_argument("--json", action="store_true")
-    extended = agent_sub.add_parser(
-        "extended",
-        help="validate optional lanes 7-8 from supplied evidence into Receipt v2",
+    extended = command(
+        "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
     )
     extended.add_argument("feature")
     extended.add_argument("--root", default=".")
@@ -105,39 +96,21 @@ def add_parser(sub: Any) -> None:
         "--verify", help="verify an existing Receipt v2 payload instead of building one"
     )
     extended.add_argument("--json", action="store_true")
-    prove = agent_sub.add_parser(
-        "prove", help="run one approved mission's signed six-business-lane proof plan"
-    )
-    for name in (
-        "plan",
-        "trust-root",
-        "trust-root-sha256",
-        "environment-digest",
-        "mission-binding",
-        "mission-root",
-        "owner",
-        "confirmation",
-    ):
+    prove = command("prove", help="run an approved, signed six-lane proof plan")
+    required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
+    for name in (*required.split(), "mission-root", "owner", "confirmation"):
         prove.add_argument("--" + name, required=True)
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
     prove.add_argument("--json", action="store_true")
-    agent_sub.add_parser(
-        "claude-start", help="bind the Claude Code session to local checks"
-    )
-    agent_sub.add_parser(
+    command("claude-start", help="link Claude Code to local checks")
+    command(
         "claude-pre-tool",
-        help="Claude Code PreToolUse hook: route CF commands through factory-live "
-        "and run strict doctor before the first code edit in a repository",
+        help="route commands through Live and check setup before editing",
     )
-    agent_sub.add_parser(
-        "claude-post-tool",
-        help="Claude Code PostToolUse hook: show CF VERIFIED when a CF check passes",
-    )
-    stop_gate = agent_sub.add_parser(
-        "stop-gate",
-        help="Claude Code Stop hook: block a completion claim that nothing verified "
-        "after the last edit",
+    command("claude-post-tool", help="show CF VERIFIED after a successful check")
+    stop_gate = command(
+        "stop-gate", help="require evidence for completion claims after edits"
     )
     stop_gate.add_argument(
         "--install",
@@ -150,171 +123,6 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="also block a stop when code changed and no Code Factory check "
         "passed after the last edit, whatever the final message says",
-    )
-
-
-def _run_contract_command(args: Any) -> dict[str, Any]:
-    from .agent_contract import (
-        validate_agent_contract,
-        validate_verifier_attestation,
-    )
-
-    if args.agent_cmd == "contract":
-        return validate_agent_contract(Path(args.manifest))
-    return validate_verifier_attestation(
-        Path(args.receipt),
-        mission_digest=args.mission_digest,
-        contract_digest=args.contract_digest,
-    )
-
-
-def _write_json_result(result: dict[str, Any], output: str | Path) -> None:
-    destination = Path(output)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(
-        json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-
-
-def _read_agentic_json(
-    path: str | Path,
-    *,
-    encoding: str,
-    error_type: type[Exception],
-    error_code: str,
-    error_message: str,
-) -> Any:
-    try:
-        return json.loads(Path(path).read_text(encoding=encoding))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise error_type(error_code, error_message) from exc
-
-
-def _run_plan_command(args: Any, create_orchestrator_plan: Any) -> dict[str, Any]:
-    request = json.loads(Path(args.request).read_text(encoding="utf-8"))
-    result = create_orchestrator_plan(request)
-    if args.out:
-        _write_json_result(result, args.out)
-    return result
-
-
-def _run_route_audit(
-    args: Any, error_type: type[Exception], audit_model_route_policy: Any
-) -> dict[str, Any]:
-    route_receipt = _read_agentic_json(
-        args.receipt,
-        encoding="utf-8",
-        error_type=error_type,
-        error_code="E_MODEL_ROUTE_INPUT",
-        error_message="route receipt could not be read as JSON",
-    )
-    if not isinstance(route_receipt, dict):
-        raise error_type("E_MODEL_ROUTE_INPUT", "route receipt must be a JSON object")
-    return audit_model_route_policy(route_receipt)
-
-
-def _run_card_audit(
-    args: Any, error_type: type[Exception], audit_a2a_agent_card: Any
-) -> dict[str, Any]:
-    card = _read_agentic_json(
-        args.card,
-        encoding="utf-8-sig",
-        error_type=error_type,
-        error_code="E_A2A_CARD_INPUT",
-        error_message="Agent Card file could not be read as UTF-8 JSON",
-    )
-    return audit_a2a_agent_card(card)
-
-
-def _run_drift_command(
-    args: Any,
-    error_type: type[Exception],
-    agentic_control_projection: Any,
-    compare_agentic_control_drift: Any,
-    verify_agentic_control_drift: Any,
-) -> dict[str, Any]:
-    if args.verify:
-        receipt = json.loads(Path(args.verify).read_text(encoding="utf-8"))
-        return verify_agentic_control_drift(receipt)
-    if not args.baseline:
-        raise error_type(
-            "E_AGENTIC_DRIFT_INPUT",
-            "baseline projection is required unless --verify is used",
-        )
-    baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
-    current = (
-        json.loads(Path(args.current).read_text(encoding="utf-8"))
-        if args.current
-        else agentic_control_projection(Path(args.root))
-    )
-    result = compare_agentic_control_drift(baseline, current)
-    if args.out:
-        _write_json_result(result, args.out)
-    return result
-
-
-def _run_extended_command(
-    args: Any, build_receipt: Any, verify_receipt: Any
-) -> dict[str, Any]:
-    root = Path(args.root)  # relative inputs belong to --root, not the CWD
-    if args.verify:
-        receipt = json.loads((root / args.verify).read_text(encoding="utf-8"))
-        return verify_receipt(receipt)
-    evidence = (
-        json.loads((root / args.evidence).read_text(encoding="utf-8"))
-        if args.evidence
-        else {}
-    )
-    return build_receipt(
-        args.feature,
-        extended_assurance=args.extended_assurance,
-        evidence=evidence,
-        required_lanes=args.required_lane,
-        tenant_id=args.tenant_id,
-        run_id=args.run_id,
-        timestamp=args.timestamp,
-    )
-
-
-def _run_agentic_control_command(args: Any) -> dict[str, Any]:
-    from .agentic_control import (
-        AgenticControlError,
-        agentic_control_projection,
-        audit_model_route_policy,
-        audit_a2a_agent_card,
-        build_extended_assurance_receipt,
-        compare_agentic_control_drift,
-        create_orchestrator_plan,
-        route_model,
-        verify_agentic_control_drift,
-        verify_extended_assurance_receipt,
-    )
-
-    if args.agent_cmd == "control":
-        return agentic_control_projection(Path(args.root))
-    if args.agent_cmd == "plan":
-        return _run_plan_command(args, create_orchestrator_plan)
-    if args.agent_cmd == "route":
-        return route_model(
-            args.task_class,
-            risk=args.risk,
-            latency_budget_ms=args.latency_budget_ms,
-            token_budget=args.token_budget,
-        )
-    if args.agent_cmd == "route-audit":
-        return _run_route_audit(args, AgenticControlError, audit_model_route_policy)
-    if args.agent_cmd == "card-audit":
-        return _run_card_audit(args, AgenticControlError, audit_a2a_agent_card)
-    if args.agent_cmd == "drift":
-        return _run_drift_command(
-            args,
-            AgenticControlError,
-            agentic_control_projection,
-            compare_agentic_control_drift,
-            verify_agentic_control_drift,
-        )
-    return _run_extended_command(
-        args, build_extended_assurance_receipt, verify_extended_assurance_receipt
     )
 
 
@@ -355,6 +163,9 @@ _NEGATION = re.compile(
     r"\b(?:not|no|never|unverified|untested|without|unable|fail\w*)\b|n't\b",
     re.IGNORECASE,
 )
+_CONDITIONAL = re.compile(
+    r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
+)
 _VERIFY = re.compile(
     r"\bfactory\s+(?:check|scan)\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
     r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
@@ -376,6 +187,10 @@ _MUTATE = re.compile(
     r"|revert|restore|stash\s+(?:pop|apply))\b"
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
+)
+_REDIRECT = re.compile(
+    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
+    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
 )
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
@@ -436,6 +251,8 @@ def _claims(text: str) -> list[str]:
     for pattern in _CLAIMS:
         for sentence in sentences:
             match = pattern.search(sentence)
+            if match and _CONDITIONAL.search(sentence[: match.start()]):
+                continue  # "once CI passes", "if the tests pass": not a claim
             if match and match.group(0).strip() not in found:
                 found.append(match.group(0).strip())
     return found[:3]
@@ -485,7 +302,9 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         passed = _check_passed(check_name, output) and not error
         return ("verify", check_name, passed and "|" not in command)
     if _MUTATE.search(command):
-        return ("edit", f"{name} {short}", "")
+        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(command))
+        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", command))
+        return ("edit", f"{name} {short}", targets if only else "")
     return None
 
 
@@ -513,12 +332,17 @@ def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
 
 
 def _code_edit(event: tuple, root: Path) -> bool:
-    """Shell edits count; file edits count unless docs or outside the project."""
+    """Shell edits count unless they only redirect into files outside the project."""
     if event[0] != "edit":
         return False
     if not event[2]:
         return True
-    target = Path(event[2])
+    paths = (event[2],) if isinstance(event[2], str) else event[2]
+    return any(_project_file(Path(path), root) for path in paths)
+
+
+def _project_file(target: Path, root: Path) -> bool:
+    """A code file in the project; relative paths count, docs and scratch do not."""
     if target.suffix.lower() in _DOC_SUFFIXES:
         return False
     return not target.is_absolute() or target.resolve().is_relative_to(root)
@@ -656,15 +480,32 @@ _CF_COMMAND = re.compile(
     r"^(?P<lead>\s*(?:timeout\s+\d+\s+)?)" + _CF_TOOLS + r"(?=\s|$)", re.IGNORECASE
 )
 _CF_CHAINED = re.compile(
-    r"(?:&&|\|\||[;|\n(]|\$\()\s*(?:timeout\s+\d+\s+)?" + _CF_TOOLS + r"(?=\s|$)",
+    r'"(?:\\.|[^"\\$]|\$(?!\())*"|\x27[^\x27]*\x27|(?:&&|\|\||[;|\n(]|\$\()\s*(?P<cf>(?:timeout\s+\d+\s+)?'
+    + _CF_TOOLS
+    + r"(?=\s|$)[^;&|\n)]*)",
     re.IGNORECASE,
 )
+_CD_LEAD = re.compile(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&")
 _LIVE_PREFIX = "factory-live --root . --host claude -- "
 _LIVE_SCRIPT = (
     "import sys; from factoryline.cli_bootstrap import live_main; "
     "sys.exit(live_main(sys.argv[1:]))"
 )
+_CF_PREFIX = r"^\s*(?:timeout\s+\d+\s+)?(?:factory-live\s+[^;|\n]*?\s+--\s+)?"
+_CHECK_ARGS = re.compile(
+    _CF_PREFIX + r"factory(?:\.exe|\.cmd)?\s+check\b(?P<args>[^;&|\n)]*)", re.IGNORECASE
+)
+_SINCE = re.compile(r"--since(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
+_ROOT_ARG = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
+_PANE_START = "factory-live --root . --host claude --attach"
+_CF_ARGS = re.compile(
+    _CF_PREFIX
+    + r"factory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
+    r"(?P<args>[^;&|\n)<>]*)",
+    re.IGNORECASE,
+)
 _DOCTOR_TIMEOUT = 45
+_DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
 
@@ -678,20 +519,102 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
-def _route_cf_command(command: str) -> dict[str, Any]:
-    """Refuse a direct CF command and name the factory-live command to run."""
-    if match := _CF_COMMAND.match(command):
-        rerun = match["lead"].lstrip() + _LIVE_PREFIX + command[match.end("lead") :]
+def _live_rerun(command: str, root: str = ".") -> str:
+    match = _CF_COMMAND.match(command)
+    prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
+    return (match["lead"].lstrip() + prefix + command[match.end("lead") :]).strip()
+
+
+def _git_out(root: Path, *args: str) -> bytes:
+    done = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
+    )
+    if done.returncode:
+        raise ValueError(f"git {args[0]} exited {done.returncode}")
+    return done.stdout
+
+
+def _check_preflight(command: str, root: Path) -> str | None:
+    """Name the fix when a PR or trusted `factory check` would BLOCK unrun."""
+    found = _CHECK_ARGS.search(command)
+    since = found and _SINCE.search(found["args"])
+    if not found or not (since or "--trust-tests" in found["args"]):
+        return None
+    base, git = since and since[1].strip("\"'"), partial(_git_out, root)
+    try:
+        if base:
+            sha = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+            sha = sha.decode().strip()
+            ancestor = ["git", "merge-base", "--is-ancestor", sha, "HEAD"]
+            done = subprocess.run(ancestor, cwd=root, capture_output=True, timeout=10)
+            if done.returncode == 1:
+                fork = git("merge-base", sha, "HEAD").decode().strip()
+                return (
+                    f"`--since {base}` is not an ancestor of HEAD; use "
+                    f"`--since {fork}`, the merge base"
+                )
+        if _check_dirty(git, base):
+            return (
+                "the worktree has uncommitted or untracked changes, and a PR or "
+                "trusted check needs a clean, committed tree; commit them first"
+            )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None  # let the check itself report what git could not answer
+    return None
+
+
+def _cf_usage_error(command: str) -> str | None:
+    """Parse a scan or check's flags with CF's own parser before it runs."""
+    found = _CF_ARGS.search(command)
+    if not found or re.search(r"[$`%]", found["args"]):
+        return None  # shell expansion: the real arguments are unknown here
+    from .cli_first_lap import add_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_parser(parser.add_subparsers(dest="cmd"))
+    try:
+        argv = [a.strip("\"'") for a in shlex.split(found["args"], posix=False)]
+        errors = io.StringIO()  # help goes to stdout, a usage error to stderr
+        with contextlib.redirect_stdout(errors), contextlib.redirect_stderr(errors):
+            parser.parse_args([found["sub"].lower(), *argv])
+    except ValueError:
+        return None
+    except SystemExit as exc:
+        lines = exc.code and errors.getvalue().strip().splitlines()
+        return lines[-1].removeprefix("factory: error: ") if lines else None
+    return None
+
+
+def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
+    """Refuse a direct or chained CF command and name the exact command to run."""
+    chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
+    direct = _CF_COMMAND.match(command)
+    invocation = chained["cf"] if chained and not direct else command
+    if usage := _cf_usage_error(invocation):
+        sub = _CF_ARGS.search(invocation)["sub"].lower()
+        return _deny(
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
+            f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
+            "for its options, then retry with valid ones."
+        )
+    marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
+    where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
+    if problem := _check_preflight(invocation, where):
+        return _deny(
+            f"Code Factory: this check would BLOCK before it runs: {problem}. "
+            "Fix that, then run the check again."
+        )
+    if direct:
         return _deny(
             "Code Factory: run CF commands through factory-live so the live pane "
-            f"records them. Rerun as: {rerun.strip()}"
+            f"records them. Rerun as: {_live_rerun(command)}"
         )
-    if _CF_CHAINED.search(command):
+    if chained:
+        root = (cd := _CD_LEAD.match(command)) and cd[1] or "."
         return _deny(
             "Code Factory: run each CF command on its own through factory-live, not "
-            "chained after other commands, so the live pane records it. Use "
-            "`factory-live --root <folder> --host claude -- factory check --json` "
-            "with the folder it acts on."
+            "chained after other commands, so the live pane records it. Run the "
+            f"other commands first, then: {_live_rerun(chained['cf'], root)}"
         )
     return {}
 
@@ -700,9 +623,13 @@ def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
 
 
-def _doctor_marker(session: object, root: Path) -> Path:
-    valid = isinstance(session, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session)
-    key = f"{session if valid else 'unknown'}\0{root}".encode()
+def _doctor_marker(root: Path) -> Path:
+    """A passing doctor holds across sessions until CF, Python or config change."""
+    try:
+        config = (root / "factory.toml").read_bytes()
+    except OSError:
+        config = b""
+    key = f"{__version__}\0{sys.executable}\0{root}\0".encode() + config
     name = hashlib.sha256(key).hexdigest()[:32]
     return Path(tempfile.gettempdir()) / "factoryline-claude" / name
 
@@ -738,12 +665,13 @@ def _run_cf_doctor(root: Path) -> dict[str, Any]:
         for key, value in report.items()
         if key.endswith("_ok") and value is not True
     ]
-    detail = "" if ok else ", ".join(failed) or f"exit code {done.returncode}"
-    return {"ok": ok, "url": found and found.group(0), "detail": detail}
+    fixes = [fix for fix in report.get("fixes") or () if isinstance(fix, str)]
+    detail = "; ".join(fixes) or ", ".join(failed) or f"exit code {done.returncode}"
+    return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
-    """Run strict doctor before the first code edit in a repository this session."""
+    """Run strict doctor before code edits until a pass is recorded for this setup."""
     raw = str(
         (event.get("tool_input") or {}).get(_EDIT_TOOLS[event["tool_name"]]) or ""
     )
@@ -751,15 +679,19 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     root = _repo_root(path.parent) if raw else None
     if root is None or path.suffix.lower() in _DOC_SUFFIXES:
         return {}
-    marker = _doctor_marker(event.get("session_id"), root)
-    if marker.exists():
-        return {}
+    marker = _doctor_marker(root)
+    try:
+        if time.time() - marker.stat().st_mtime < _DOCTOR_TTL:
+            return {}
+    except OSError:
+        pass  # no passing doctor yet
     result = _run_cf_doctor(root)
     if not result["ok"]:
         return _deny(
             f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
-            f"code edits ({result['detail']}). Fix it or report the blocker; do not "
-            "edit around Code Factory."
+            f"code edits ({result['detail']}). Apply that fix, or run `factory-live "
+            f'--root "{root}" --host claude -- factory doctor --strict` to see each '
+            "failing brick's fix, then retry this edit."
         )
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
@@ -781,9 +713,8 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
         return {}
     name = event.get("tool_name")
     if name in _SHELL_TOOLS:
-        return _route_cf_command(
-            str((event.get("tool_input") or {}).get("command") or "")
-        )
+        command = str((event.get("tool_input") or {}).get("command") or "")
+        return _route_cf_command(command, str(event.get("cwd") or "."))
     return _doctor_gate(event) if name in _EDIT_TOOLS else {}
 
 
@@ -809,7 +740,31 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     if not _check_passed(name, str(output or ""), response):
         return {}
     folder = Path(str(event.get("cwd") or ".")).name
-    return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}."}
+    detail = _verified_detail(str(output or ""))
+    return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}{detail}."}
+
+
+def _verified_detail(output: str) -> str:
+    """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
+    text = output.strip()
+    try:
+        report = json.JSONDecoder().raw_decode(text, text.index("{"))[0]
+    except ValueError:
+        report = None
+    if not isinstance(report, dict):
+        line = text.splitlines()[0].strip() if text else ""
+        return f": {line[:160]}" if line.startswith("PASS") else ""
+    scope, ms = report.get("scope"), report.get("elapsed_ms")
+    lanes = [
+        lane["lane"][:40]
+        for lane in report.get("lanes") or ()
+        if isinstance(lane, dict) and isinstance(lane.get("lane"), str)
+    ][:8]
+    parts = [f"scope {scope[:40]}"] if isinstance(scope, str) else []
+    parts += [f"lanes {', '.join(lanes)}"] if lanes else []
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+        parts.append(f"{round(ms / 1000)} s")
+    return f" ({'; '.join(parts)})" if parts else ""
 
 
 _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
@@ -869,10 +824,17 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
 
 def _install_stop_gate(root: str) -> dict[str, Any]:
     """Add the stop gate to .claude/settings.json once; repair a stale command."""
+    from .mcp_setup import write_editor_settings
+
     settings = Path(root).resolve() / ".claude" / "settings.json"
-    if settings.is_symlink() or (settings.exists() and not settings.is_file()):
+    if (
+        settings.parent.resolve() != settings.parent
+        or settings.is_symlink()
+        or (settings.exists() and not settings.is_file())
+    ):
         raise ValueError(".claude/settings.json must be a regular file")
-    data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    original = settings.read_bytes() if settings.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
@@ -882,9 +844,7 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
     if current != stop:
         merged = {**data, "hooks": {**hooks, "Stop": current}}
         settings.parent.mkdir(parents=True, exist_ok=True)
-        staged = settings.with_name(f".settings.{os.getpid()}.tmp")
-        staged.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-        os.replace(staged, settings)
+        write_editor_settings(settings, original, merged, "Claude")
     return {
         "schema": "factory.stop-gate-install.v1",
         "path": ".claude/settings.json",
@@ -900,6 +860,8 @@ def _claude_start(event):
     if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
         raise ValueError("expected a Claude Code SessionStart event")
     session = event.get("session_id")
+    folder = Path(str(event.get("cwd") or ".")).resolve()
+    root = _repo_root(folder) or folder
     target = os.getenv("CLAUDE_ENV_FILE")
     if (
         target
@@ -927,10 +889,32 @@ def _claude_start(event):
                 "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
                 "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
                 "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
-                "ends only after a passing CF check."
+                "ends only after a passing CF check. " + _live_pane_hint(root)
             ),
         }
     }
+
+
+def _live_pane_hint(root: Path) -> str:
+    """Point the agent at this folder's running Live pane, or say how to start one."""
+    for record in root.glob(".factory/live*/viewer.json"):
+        try:
+            port = int(json.loads(record.read_bytes()[:4096])["port"])
+            if not 0 < port < 65536:
+                continue
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                pass
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # a stale or unreadable record
+        return (
+            "The Code Factory Live pane for this folder is running at "
+            f"http://127.0.0.1:{port}/activity. Open it in the Browser pane now, "
+            "reuse that tab and keep it open on the right."
+        )
+    return (
+        f"No Live pane is running for this folder. Run `{_PANE_START}` and open "
+        "the URL it prints in the Browser pane on the right."
+    )
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
@@ -985,5 +969,7 @@ def run(args: Any) -> dict[str, Any]:
                 "release_approval": False,
             }
     if args.agent_cmd in {"contract", "attestation"}:
-        return _run_contract_command(args)
-    return _run_agentic_control_command(args)
+        return run_contract_command(args)
+    from .agentic_control import run_agentic_control_command
+
+    return run_agentic_control_command(args)

@@ -14,7 +14,13 @@ from enum import Enum
 from pathlib import Path
 
 from . import CodedError, __version__
-from .worker_budget import _which_candidates, _which_names
+from .worker_budget import (
+    _which_candidates as _which_candidates,
+    _which_names as _which_names,
+    _which_signature,
+    _requires_native_lookup,
+    cli_command as cli_command,
+)
 from . import compat_sha as _identity_sha
 from ._build_provenance import SOURCE_COMMIT
 from urllib.parse import quote
@@ -193,11 +199,17 @@ class Compatibility:
     version_ok: bool
     commands_ok: bool | None = None
     missing_commands: tuple[str, ...] = ()
+    cli_reachable: bool = True
 
     @property
     def ok(self) -> bool:
         """Return whether the installed producer satisfies the required protocol range."""
-        return self.installed and self.version_ok and self.commands_ok is not False
+        return (
+            self.installed
+            and self.cli_reachable
+            and self.version_ok
+            and self.commands_ok is not False
+        )
 
 
 def package_version(package: str) -> str | None:
@@ -212,25 +224,6 @@ def package_version(package: str) -> str | None:
 
 
 _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
-
-
-def _which_signature(name: str, path: str, hit: str) -> tuple:
-    directories = [os.getcwd(), *path.split(os.pathsep)]
-    stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
-    names = _which_names(name)
-    signature = []
-    for directory in dict.fromkeys(directories):
-        signature.append(_which_candidates(directory or ".", names))
-        if os.path.normcase(os.path.abspath(directory or ".")) == stop:
-            break
-    return tuple(signature)
-
-
-def _requires_native_lookup(name: str) -> bool:
-    """Defer default Windows suffixes, explicit paths and 8.3 aliases to Python."""
-    return os.name == "nt" and (
-        not os.getenv("PATHEXT") or bool(os.path.dirname(name)) or "~" in name
-    )
 
 
 def cached_which(name: str) -> str | None:
@@ -264,6 +257,12 @@ def cached_which(name: str) -> str | None:
     return found
 
 
+def companion_binary(name: str) -> str | None:
+    """Resolve the same companion entry point used by workflow dispatch."""
+    command = cli_command(name)
+    return command if command != name else cached_which(name)
+
+
 def compatibility(
     module: str,
     meta: dict,
@@ -272,9 +271,10 @@ def compatibility(
     reported_version: str | None = None,
 ) -> Compatibility:
     """Evaluate producer compatibility against explicit minimum and maximum versions."""
-    installed = cached_which(meta["cli"]) is not None
-    # Assembly runs the CLI on PATH, so its own report outranks this interpreter's metadata.
-    version = reported_version or package_version(meta["pip"])
+    metadata_version = package_version(meta["pip"])
+    cli_reachable = companion_binary(meta["cli"]) is not None
+    # The actual CLI report outranks this interpreter's package version.
+    version = reported_version or metadata_version
     minimum = MINIMUM_VERSIONS[module]
     required = REQUIRED_COMMANDS[module]
     advertised = set(re.findall(r"[\w-]+", help_text or ""))
@@ -289,13 +289,14 @@ def compatibility(
         module=module,
         cli=meta["cli"],
         package=meta["pip"],
-        installed=installed,
+        installed=metadata_version is not None,
         version=version,
         minimum=minimum,
         version_ok=version is not None
         and version_tuple(version) >= version_tuple(minimum),
         commands_ok=None if help_text is None else not missing,
         missing_commands=missing,
+        cli_reachable=cli_reachable,
     )
 
 

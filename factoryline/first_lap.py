@@ -1199,7 +1199,7 @@ _BASELINE_ENTRY_KEYS = frozenset(
 )
 # Waiver accountability a factory.policy.toml [waivers] table may require.
 _BASELINE_WAIVER_KEYS = ("ticket", "approver")
-# CRITICAL and secret findings are never accepted as risk. A reviewed false
+# CRITICAL and actual credential findings are never accepted as risk. A reviewed false
 # positive may be disputed for at most 30 days; acceptances recorded before
 # disputes existed keep counting until the sunset, then lapse.
 _DISPUTE = "false_positive"
@@ -1271,8 +1271,18 @@ def _scan_baseline_file(root: Path, relative: str, label: str = "scan baseline")
     return path
 
 
-def _unwaivable(rule: str, severity: str) -> bool:
-    """CRITICAL and secret findings must be fixed or disputed, never accepted."""
+_WAIVABLE_SIGNING_ROLES = frozenset({"test_signing_value", "example_signing_default"})
+
+
+def _unwaivable(rule: str, severity: str, source_role: str | None = None) -> bool:
+    """Only reviewed MEDIUM signing defaults may be accepted as credential risk."""
+    if (
+        rule == "SECURITY_HARDCODED_SECRET"
+        and severity == "MEDIUM"
+        and isinstance(source_role, str)
+        and source_role in _WAIVABLE_SIGNING_ROLES
+    ):
+        return False
     return severity == "CRITICAL" or any(
         word in rule.upper() for word in ("SECRET", "CREDENTIAL")
     )
@@ -1298,7 +1308,9 @@ def _waiver_fields(entry: dict, today, policy: dict | None) -> None:
 def _check_disposition(entry: dict, today, policy: dict | None) -> None:
     """Disputes need a distinct approver and lapse within 30 days."""
     if "disposition" not in entry:
-        if policy and _unwaivable(entry["rule"], entry["severity"]):
+        if policy and _unwaivable(
+            entry["rule"], entry["severity"], entry.get("source_role")
+        ):
             raise ValueError(
                 f"{entry['rule']} {entry['severity']} findings cannot be waived; "
                 "fix or dispute them"
@@ -1332,7 +1344,7 @@ def _honoured(entry: dict, day: str) -> bool:
     """A pre-dispute acceptance of a CRITICAL or secret finding lapses at the sunset."""
     return (
         "disposition" in entry
-        or not _unwaivable(entry["rule"], entry["severity"])
+        or not _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
         or day <= _LEGACY_UNWAIVABLE_SUNSET
     )
 
@@ -1342,7 +1354,9 @@ def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
     if (
         not _BASELINE_ENTRY_KEYS
         <= keys
-        <= _BASELINE_ENTRY_KEYS.union(_BASELINE_WAIVER_KEYS, {"disposition"})
+        <= _BASELINE_ENTRY_KEYS.union(
+            _BASELINE_WAIVER_KEYS, {"disposition", "source_role"}
+        )
     ):
         raise ValueError(
             "each entry needs exactly " + ", ".join(sorted(_BASELINE_ENTRY_KEYS))
@@ -1362,6 +1376,13 @@ def _baseline_entry(entry: object, today, policy: dict | None = None) -> dict:
         or entry["severity"] not in _SEVERITY_RANK
     ):
         raise ValueError("severity must be one of " + ", ".join(_SEVERITY_RANK))
+    if "source_role" in entry and (
+        not isinstance(entry["source_role"], str)
+        or entry["source_role"] not in _WAIVABLE_SIGNING_ROLES
+        or _unwaivable(entry["rule"], entry["severity"], entry["source_role"])
+        or entry["rule"] != "SECURITY_HARDCODED_SECRET"
+    ):
+        raise ValueError("source_role requires a MEDIUM test/example signing finding")
     _check_disposition(entry, today, policy)
     _waiver_fields(entry, today, policy)
     return dict(entry)
@@ -1485,10 +1506,15 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
     accepted, matched, expired, fresh = [], set(), 0, Counter()
     for row, entry in _baseline_candidates(_static_findings(result), entries, renames):
         severity = str(row.get("severity") or "UNKNOWN").upper()
-        if entry and (entry["rule"], entry["path"], entry["severity"]) == (
-            _finding_rule(row),
-            row.get("path"),
-            severity,
+        if (
+            entry
+            and entry.get("source_role") == _waivable_signing_role(row)
+            and (entry["rule"], entry["path"], entry["severity"])
+            == (
+                _finding_rule(row),
+                row.get("path"),
+                severity,
+            )
         ):
             matched.add(entry["finding_id"])
             if entry["expires"] >= day and _honoured(entry, day):
@@ -1531,13 +1557,33 @@ def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
             "and cannot be accepted"
         )
     severity = str(row.get("severity") or "").upper()
+    role = _waivable_signing_role(row)
     return {
         "finding_id": finding_id,
         "rule": _finding_rule(row),
         "path": str(row.get("path") or ""),
         "severity": severity if severity in _SEVERITY_RANK else "MEDIUM",
+        **({"source_role": role} if role else {}),
         **acceptance,
     }
+
+
+def _waivable_signing_role(row):
+    """Return the scanner-bound role eligible for normal risk acceptance."""
+    facts = row.get("facts") or {}
+    if not isinstance(facts, dict):
+        return None
+    role = facts.get("source_role")
+    if (
+        _finding_rule(row) == "SECURITY_HARDCODED_SECRET"
+        and row.get("severity") == "MEDIUM"
+        and isinstance(role, str)
+        and role in _WAIVABLE_SIGNING_ROLES
+        and facts.get("severity_downgrade_from") == "CRITICAL"
+        and facts.get("value_evidence") == "configuration_slot"
+    ):
+        return role
+    return None
 
 
 def write_scan_baseline(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 import time
 from factoryline.cli_bootstrap import (
     apply_launch_default_mode,
@@ -180,11 +181,14 @@ def test_bootstrap_launch_default_skips_enterprise_import():
         "assert b.apply_launch_default_mode() in {'off', 'enforce'}\n"
         "assert 'factoryline.enterprise_enforcement' not in sys.modules\n"
     )
-    subprocess.run(
-        [sys.executable, "-c", script],
-        check=True,
-        cwd=Path(__file__).resolve().parents[1],
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=15,
     )
+    assert result.returncode == 0, result.stderr
 
 
 def test_default_home_resolves_explicit_and_default_local_storage(
@@ -1926,28 +1930,46 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     )
 
 
-def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan(monkeypatch):
-    import gc
-    import sys
+def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan():
+    # The pytest worker may already own a frozen heap. Exercise both states
+    # in a disposable interpreter without ever unfreezing the test runner.
+    script = """
+import gc, sys
+from factoryline import cli_first_lap, worker_budget
 
-    from factoryline import cli_first_lap
+hook = worker_budget._freeze_full_collection_survivors
+callbacks = gc.callbacks.copy()
+assert hook not in callbacks
 
-    hook = cli_first_lap._freeze_full_collection_survivors
-    observed = {}
+def failing_scan(args):
+    gc.collect()
+    assert (hook in gc.callbacks) is not prefrozen
+    assert gc.get_freeze_count() > 0
+    raise RuntimeError("scan failed")
 
-    def failing_scan(args):
-        gc.collect()
-        observed.update(hooked=hook in gc.callbacks, frozen=gc.get_freeze_count())
-        raise RuntimeError("scan failed")
-
-    monkeypatch.setattr(cli_first_lap, "_run_scan", failing_scan)
-    monkeypatch.setattr(sys, "argv", ["scan-child", "scan", "--root", "."])
-    with pytest.raises(RuntimeError, match="scan failed"):
+cli_first_lap._run_scan = failing_scan
+sys.argv = ["scan-child", "scan", "--root", "."]
+gc.unfreeze()
+for prefrozen in (False, True):
+    if prefrozen:
+        gc.freeze()
+    try:
         cli_first_lap._offline_scan_child()
-
-    assert observed["hooked"] and observed["frozen"] > 0
-    assert hook not in gc.callbacks
-    assert gc.get_freeze_count() == 0
+    except RuntimeError as exc:
+        assert str(exc) == "scan failed"
+    else:
+        raise AssertionError("lost the scan failure")
+    assert gc.callbacks == callbacks
+    assert bool(gc.get_freeze_count()) is prefrozen
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):
@@ -1967,7 +1989,7 @@ def test_service_exports_paid_statuses_through_cli():
 
 
 def test_stripe_signature_verification():
-    secret = "whsec-test"
+    secret = secrets.token_hex(32)
     payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'
     timestamp = int(time.time())
     signed = f"{timestamp}.".encode("ascii") + payload
@@ -2279,8 +2301,8 @@ def test_webhook_returns_retryable_status_when_subscription_precedes_checkout(
 
 
 def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_path):
-    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
-    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "commercial"))
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
     admission = admit_scan(
         subject="rick@example.com",
         root=tmp_path,
@@ -2288,14 +2310,17 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
         deep=True,
         version="0.52.4",
     )
-    assert admission is not None
-    assert admission.settlement_gate is not None
+    assert admission.decision.outcome == cp.ALLOW
+    reservation_id = admission.reservation.reservation_id
     monkeypatch.setattr(
         cp,
         "_scan_gate",
         lambda **_kwargs: pytest.fail("settlement reloaded the current policy"),
     )
     settle_scan(admission, outcome="completed")
+    state = UsageLedger(tmp_path / "scans").load(LAUNCH_T0)
+    assert state.reservations[reservation_id].status == "finalized"
+    assert state.used("rick@example.com", LAUNCH_PERIOD) == 1
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
@@ -2303,7 +2328,7 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
 def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch, tmp_path, capsys, mode, flags
 ):
-    from factoryline import cli_bootstrap, cli_first_lap
+    from factoryline import assembly_process, cli_bootstrap
 
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", mode)
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "billing"))
@@ -2311,16 +2336,26 @@ def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch.setattr(
         cp, "settle_scan", lambda *a, **kw: pytest.fail("local settlement")
     )
-    monkeypatch.setattr(
-        cli_first_lap,
-        "_workspace_scan",
-        lambda _: {
-            "schema": "factory.repo-scan.v1",
-            "state": "PASS",
-            "verdict": "PASS",
-        },
-    )
+    # The CLI now isolates analysis. Stub only that process boundary so the
+    # admission and settlement traps still cover the real console path.
+    calls = []
+
+    def offline_scan(executable, argv, cwd, **options):
+        assert "_scan_worker" in argv[2]
+        request, _ = json.loads(argv[-1])
+        assert Path(request["root"]) == tmp_path
+        assert request["deep"] == ("--static-only" not in flags)
+        calls.append(options["timeout"])
+        result = {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
+        return {
+            "ok": True,
+            "reason": "",
+            "stdout": json.dumps({"result": result, "stats": {}}).encode(),
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", offline_scan)
     assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
+    assert calls == [90]
     assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
     assert not (tmp_path / "billing").exists()
 

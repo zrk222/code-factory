@@ -305,6 +305,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--root", metavar="PATH", help="workspace (same as positional PATH)"
     )
     scan.add_argument(
+        "--time-budget",
+        type=float,
+        metavar="SECONDS",
+        help="Wall-clock limit per scan (default 90s). A deadline returns 5 with partial coverage.",
+    )
+    scan.add_argument(
         "--max-files",
         type=int,
         help="Python source budget and separate staged text budget, 1..2000 (default: 2000)",

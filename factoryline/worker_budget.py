@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import math
+import json
+from tempfile import TemporaryDirectory
+from contextlib import nullcontext
+import re
 import os
 import sys
 from collections import deque
@@ -14,6 +19,299 @@ from functools import partial
 from itertools import islice
 import hashlib
 import importlib
+from contextvars import ContextVar
+
+
+# Embedded callers (including the daily check worker) own their outer deadlines.
+_CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
+_SCAN_SECONDS = 90
+
+
+def _freeze_full_collection_survivors(phase, info):
+    """Keep long-lived syntax trees out of later full collections."""
+    if phase == "stop" and info.get("generation") == 2:
+        gc.freeze()
+
+
+def run_scan_child(run, *args):
+    """Confine GC changes to a single disposable worker and preserve caller state."""
+    hook = _freeze_full_collection_survivors
+    if gc.get_freeze_count() or hook in gc.callbacks:
+        return run(*args)
+    gc.callbacks.append(hook)
+    try:
+        return run(*args)
+    finally:
+        gc.callbacks.remove(hook)
+        gc.unfreeze()
+
+
+def console_scan(main, argv):
+    """Apply the console deadline for one invocation and restore the caller's budget."""
+    token = _CONSOLE_BUDGET.set(_SCAN_SECONDS)
+    try:
+        return main(argv)
+    finally:
+        _CONSOLE_BUDGET.reset(token)
+
+
+_SCAN_STATS = ContextVar("python_scan_stats", default=None)
+_SCAN_PROGRESS = ContextVar("scan_progress", default=None)
+
+
+def strip_retry_budget(args, action):
+    """Match retries across time changes only, keeping every coverage option."""
+    if action == "check":
+        _strip_retry_budget(args)
+        return
+    for i, value in enumerate(args):
+        if value == "--":
+            break
+        name, sep, raw = value.partition("=")
+        if name != "--time-budget":
+            continue
+        if not sep:
+            raw = next(iter(args[i + 1 :]), "")
+        try:
+            seconds = float(raw)
+        except ValueError:
+            return
+        if math.isfinite(seconds) and seconds > 0:
+            del args[i : i + (1 if sep else 2)]
+        return
+
+
+def _strip_retry_budget(args):
+    for i, arg in enumerate(args):
+        if arg == "--budget" and i + 1 < len(args):
+            if (
+                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
+                and 1 <= int(args[i + 1]) <= 300
+            ):
+                del args[i : i + 2]
+            break
+        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
+            del args[i]
+            break
+
+
+def scan_progress(**event):
+    """Publish provisional rows only from the supervised scan's coordinator."""
+    active = _SCAN_PROGRESS.get()
+    if active and active[0] == os.getpid():
+        active[1](event)
+
+
+def scan_file_progress(path, row):
+    """Relay a completed file to the supervisor without changing its analysis result."""
+    if _SCAN_PROGRESS.get() is not None:
+        _, findings, outcome = row
+        scan_progress(file=str(path), findings=findings, audited=outcome == "audited")
+    return row
+
+
+class _ScanProgress:
+    """Retain only completed observations. No partial batch is proof of clean code."""
+
+    def __init__(self, stats):
+        self.stats = stats
+        self.total = self.finished = None
+        self.files = {}
+        self.pending_bytes = 0
+
+    def observe(self, line):
+        if not line.startswith(b"CF_SCAN "):
+            return False
+        event = json.loads(line[8:])
+        if "phase" in event:
+            self.stats["phase"] = event["phase"]
+        if self.finished is not None:
+            return True
+        if "total" in event:
+            self.total = event["total"]
+        if "file" in event:
+            self.pending_bytes += len(line)
+            if self.pending_bytes > 16 * 1024 * 1024:
+                raise ValueError(
+                    "Pending file observations exceeded the capture limit."
+                )
+            self.files[event["file"]] = event
+        if "coverage" in event:
+            self.finished = event
+            self.files.clear()
+            self.stats["python_files_reused"] = event.get("reused", 0)
+        return True
+
+    def partial(self, budget, cleanup):
+        completed = self.finished or {}
+        coverage = completed.get("coverage", {})
+        total = coverage.get("files_discovered", self.total)
+        audited = coverage.get(
+            "files_audited", sum(row["audited"] for row in self.files.values())
+        )
+        rows = completed.get("findings")
+        if rows is None:
+            rows = [item for row in self.files.values() for item in row["findings"]]
+        remaining = None if total is None else max(0, total - audited)
+        return {
+            "schema": "factory.repo-scan.error.v1",
+            "state": "INCOMPLETE",
+            "verdict": "INCOMPLETE",
+            "deadline": {
+                "seconds": budget,
+                "phase": self.stats["phase"],
+                "cleanup_confirmed": cleanup,
+            },
+            "static_security": {
+                "state": "INCOMPLETE",
+                "findings": rows,
+                "audit_coverage": {
+                    "reason": "DEADLINE",
+                    "complete": False,
+                    "files_audited": audited,
+                    "files_discovered": total,
+                    "files_remaining": remaining,
+                },
+            },
+        }
+
+
+def _analysis_options(args):
+    fields = (
+        "root",
+        "max_files",
+        "deep",
+        "staged",
+        "partition",
+        "worktree",
+        "worker_config",
+        "oracle_evidence",
+        "oracle_trust_root",
+        "oracle_trust_sha256",
+        "oracle_environment_sha256",
+        "check_deps",
+        "sarif",
+        "no_fast_checks",
+    )
+    return {key: getattr(args, key, None) for key in fields}
+
+
+def _scan_limit(args):
+    budget = getattr(args, "time_budget", None)
+    if budget is None:
+        return _CONSOLE_BUDGET.get()
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError("--time-budget must be a positive finite number of seconds")
+    return budget
+
+
+def supervised_scan(args, stats, local, process):
+    """Budget console work without nesting another deadline inside daily checks."""
+    budget = _scan_limit(args)
+    if budget is None:
+        return local(args, stats)
+    options = _analysis_options(args)
+    progress = _ScanProgress(stats)
+    package = Path(__file__).resolve().parents[1]
+    launch = (
+        process._SCAN_LAUNCH
+        + "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
+    )
+
+    scratch = (
+        TemporaryDirectory(prefix="factory-scan-")
+        if options["staged"]
+        else nullcontext()
+    )
+    with scratch as options["_scratch"]:
+        child = process.run_cli_detailed(
+            sys.executable,
+            ["-I", "-c", launch, str(package), json.dumps([options, stats["reuse"]])],
+            Path.cwd(),
+            timeout=budget,
+            max_stream_bytes=16 * 1024 * 1024,
+            stderr_line=progress.observe,
+        )
+    if child["reason"] == "stage timed out":
+        return progress.partial(budget, child["cleanup_confirmed"])
+    if not child["ok"]:
+        raise ValueError(
+            child["reason"] or "Scan worker failed or cleanup could not be verified."
+        )
+    payload = json.loads(child["stdout"])
+    if "error" in payload:
+        raise ValueError(payload["error"])
+    stats.update(payload["stats"])
+    return payload["result"]
+
+
+def seal_deadline(result, stats, digest):
+    """A partial result has a separate schema and cannot authorize a baseline or a pass."""
+    deadline = result["deadline"]
+    coverage = result["static_security"]["audit_coverage"]
+    audited, total = coverage["files_audited"], coverage["files_discovered"]
+    remainder = (
+        "inventory unfinished, remaining count unknown"
+        if total is None
+        else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
+    )
+    result["message"] = (
+        f"BUDGET · stopped at {deadline['seconds']:g}s during {deadline['phase']}. "
+        f"{remainder}. Rerun on a subfolder or increase --time-budget SECONDS."
+    )
+    if not deadline["cleanup_confirmed"]:
+        result["message"] += " Worker cleanup could not be confirmed."
+    result["timing"] = {
+        "elapsed_ms": stats["elapsed_ms"],
+        "python_files_scanned": audited,
+        "python_files_reused": stats["python_files_reused"],
+    }
+    result.pop("run_receipt_sha256", None)
+    result.pop("scan_sha256", None)
+    result["run_receipt_sha256"] = digest(result)
+    return result
+
+
+def _which_signature(name: str, path: str, hit: str) -> tuple:
+    directories = [os.getcwd(), *path.split(os.pathsep)]
+    stop = os.path.normcase(os.path.dirname(os.path.abspath(hit)))
+    names = _which_names(name)
+    signature = []
+    for directory in dict.fromkeys(directories):
+        signature.append(_which_candidates(directory or ".", names))
+        if os.path.normcase(os.path.abspath(directory or ".")) == stop:
+            break
+    return tuple(signature)
+
+
+def _requires_native_lookup(name: str) -> bool:
+    """Defer default Windows suffixes, explicit paths and 8.3 aliases to Python."""
+    return os.name == "nt" and (
+        not os.getenv("PATHEXT") or bool(os.path.dirname(name)) or "~" in name
+    )
+
+
+def cli_command(name: str) -> str:
+    """Prefer the launcher's script directory over an ambient PATH lookup."""
+    launcher = Path(sys.argv[0])
+    script_dirs = [
+        Path(
+            sys.executable
+        ).parent,  # a venv's bin/, even when its python is a symlink out of the venv
+        Path(sys.executable).resolve().parent,
+    ]
+    if (
+        launcher.name.lower()
+        in {"factory", "factory.exe", "factory.cmd", "factory-launcher.py"}
+        and launcher.is_absolute()
+    ):
+        script_dirs.insert(0, launcher.resolve().parent)
+    for scripts in dict.fromkeys(script_dirs):
+        for suffix in (".exe", ".cmd", ""):
+            candidate = scripts / f"{name}{suffix}"
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return name
 
 
 def _which_names(name: str) -> tuple[str, ...]:
