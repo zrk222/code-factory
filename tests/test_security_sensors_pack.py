@@ -1053,6 +1053,9 @@ def test_launch_check_leaves_plain_postgres_projects_alone(tmp_path):
 
 
 def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
+    import secrets
+
+    synthetic_value = "sk_live_" + secrets.token_hex(8)
     (tmp_path / ".gitignore").write_text("# local\n/.env.local\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
         "VITE_SUPABASE_URL=https://demo.supabase.co\n"
@@ -1064,7 +1067,7 @@ def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
     )
     (tmp_path / ".env.local").write_text(
         "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_abc\n"
-        "NEXT_PUBLIC_PAYMENTS=sk_live_0123456789abcdef\n",
+        f"NEXT_PUBLIC_PAYMENTS={synthetic_value}\n",
         encoding="utf-8",
     )
     (tmp_path / ".env.example").write_text(
@@ -1093,6 +1096,7 @@ def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
     }
     assert "service-role" in rows[(".env", 4)]["message"]
     assert "Stripe secret key" in rows[(".env.local", 2)]["message"]
+    assert synthetic_value not in json.dumps(rows[(".env.local", 2)])
     assert rows[(".env", 5)]["severity"] == "warning"
     assert ".gitignore" in rows[(".env", 5)]["message"]
     for row in rows.values():

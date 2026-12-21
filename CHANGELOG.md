@@ -5,6 +5,7 @@
 ## 0.55.0 (2026-12-21)
 
 - **Free allowance** — Starting February 2, 2027 UTC, Basic includes 15 Proof Agent workflows and 15 metered scans per person each month, up from 5 and 2. Local CLI audits remain unlimited. Solo and Full Suite are unchanged (#901).
+- **First Proof** — When a Python wrapper only returns a value, First Proof can challenge an executed comparison in a same-file helper it calls. A `return None` crash alone no longer earns CAUGHT in `--mine`. The scan explanation also distinguishes Python analysis from pattern coverage and names limits on SQL injection checks.
 
 - **Measured review context** — [85 reports across Codex and Claude Code](docs/SAVINGS_TRACKER.md#codex-and-claude-code) took 26,219 tokens as briefs and 2,172,470 as full JSON. That leaves 2,146,251 fewer tokens (98.8%) to send if you choose the briefs. Deterministic local checks use zero model tokens. Receipts record the checks, inputs, verdict and coverage gaps. Agent work and optional model reviews are separate.
 - **Claude verification** — Foreground checks need a positive result before the plugin displays CF VERIFIED. Failed exits, startup text and no-op results cannot earn a stamp. The settings installer retries short Windows locks and preserves concurrent edits (#894, #896).

@@ -8176,12 +8176,12 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         result = scan_pool._SourceBoundSecurityReport()
         assert scan_pool._bind_scan_dispatch(result, record) is result
         scan_pool.note_scan_dispatch(mode="changed")
-        assert result.scan_dispatch == {"mode": "serial"}
         assert "scan_dispatch" not in result
         plain = {}
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
+        return result.scan_dispatch
 
-    Context().run(observe)
+    assert Context().run(observe) == {"mode": "serial"}
 
 
 def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
