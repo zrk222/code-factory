@@ -115,9 +115,13 @@ def test_janitor_ir_phase_order_and_human_revoke():
     assert all(not p["human_required"] for p in others)
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning:factoryline.the_janitor_core")
 def test_janitor_receipt_payload_stable_and_signable():
     obj = {"b": 2, "a": [1, 3]}
+    before = _dt.datetime.now(_dt.UTC).replace(microsecond=0)
     r1 = _janitor.receipt_payload(obj)
+    generated = _dt.datetime.strptime(r1["generated_at"], "%Y-%m-%dT%H:%M:%S")
+    assert before <= generated.replace(tzinfo=_dt.UTC) <= _dt.datetime.now(_dt.UTC)
     r2 = _janitor.receipt_payload(obj)
     assert r1["payload_digest"] == r2["payload_digest"]
     # canonical form must parse back
