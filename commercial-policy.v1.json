@@ -1,6 +1,6 @@
 {
   "schema": "factory.commercial.policy.v1",
-  "revision": "sha256:35921ee29449bee7df2a2f242e65e9d343199bef3f8ed93b1a59d5d6014c4f9e",
+  "revision": "sha256:93567f89deb4cb22863098a2cf180c47e898267697f5c4cda0e15f1193a48632",
   "activation": true,
   "prelaunch_free_until": "2027-02-02",
   "pricing": {
@@ -14,9 +14,9 @@
     "promotion_end": "2027-04-30"
   },
   "allowances": {
-    "free_monthly_workflows": 5,
+    "free_monthly_workflows": 15,
     "paid_monthly_workflows": 100,
-    "free_monthly_scans": 2,
+    "free_monthly_scans": 15,
     "paid_monthly_scans": 100,
     "solo_monthly_workflows": 25,
     "solo_monthly_scans": 25,
@@ -39,7 +39,7 @@
   "overage": "none_hard_stop",
   "notes": [
     "Code Factory core is free through February 1, 2027 UTC. Metering starts February 2, 2027 UTC. Full Suite subscriptions bill immediately. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
-    "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
+    "Basic stays free: 15 proof workflows plus 15 full security scans per person per UTC calendar month.",
     "Optional Solo seat: 25 workflows and 25 scans per month for one named user at USD 6.95 monthly or USD 49.95 annually. No billing before February 2, 2027 UTC. RED-TEAM is separate.",
     "Full Suite seat: 100 proof workflows and 100 full security scans per seat per month.",
     "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
