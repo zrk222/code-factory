@@ -604,27 +604,22 @@ def _cf_usage_error(command: str) -> str | None:
     add_parser(parser.add_subparsers(dest="cmd"))
     try:
         argv = [a.strip("\"'") for a in shlex.split(found["args"], posix=False)]
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()) as errors,
-        ):
+        errors = io.StringIO()  # help goes to stdout, a usage error to stderr
+        with contextlib.redirect_stdout(errors), contextlib.redirect_stderr(errors):
             parser.parse_args([found["sub"].lower(), *argv])
     except ValueError:
         return None
     except SystemExit as exc:
-        lines = errors.getvalue().strip().splitlines()
-        return (
-            lines[-1].removeprefix("factory: error: ") if exc.code and lines else None
-        )
+        lines = exc.code and errors.getvalue().strip().splitlines()
+        return lines[-1].removeprefix("factory: error: ") if lines else None
     return None
 
 
 def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     """Refuse a direct or chained CF command and name the exact command to run."""
     chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
-    invocation = (
-        chained["cf"] if chained and not _CF_COMMAND.match(command) else command
-    )
+    direct = _CF_COMMAND.match(command)
+    invocation = chained["cf"] if chained and not direct else command
     if usage := _cf_usage_error(invocation):
         sub = _CF_ARGS.search(invocation)["sub"].lower()
         return _deny(
@@ -639,7 +634,7 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             f"Code Factory: this check would BLOCK before it runs: {problem}. "
             "Fix that, then run the check again."
         )
-    if _CF_COMMAND.match(command):
+    if direct:
         return _deny(
             "Code Factory: run CF commands through factory-live so the live pane "
             f"records them. Rerun as: {_live_rerun(command)}"
