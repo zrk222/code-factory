@@ -3913,8 +3913,9 @@ def prewarm_python(root, keep_running):
         return "disabled"
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
+        "from factoryline.worker_budget import run_scan_child;"
         "from factoryline.repo_scan_lanes import _prewarm_observations;"
-        "print(_prewarm_observations(sys.argv[1]))"
+        "print(run_scan_child(_prewarm_observations, sys.argv[1]))"
     )
     child = run_cli_detailed(
         sys.executable,

@@ -56,22 +56,25 @@ def _scan_worker():
     from argparse import Namespace
     import json
     from .cli_first_lap import _local_analysis
-    from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS
+    from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS, run_scan_child
 
     options, reuse = json.loads(sys.argv[1])
     stats = dict(reuse=reuse, python_ms=0, python_files_reused=0)
-    _SCAN_STATS.set(stats)
+    stats_token = _SCAN_STATS.set(stats)
 
     def emit(event):
         sys.stderr.buffer.write(b"CF_SCAN " + json.dumps(event).encode() + b"\n")
         sys.stderr.buffer.flush()
 
-    _SCAN_PROGRESS.set((os.getpid(), emit))
+    progress_token = _SCAN_PROGRESS.set((os.getpid(), emit))
     try:
-        result = _local_analysis(Namespace(**options), stats)
+        result = run_scan_child(_local_analysis, Namespace(**options), stats)
         payload = {"result": result, "stats": stats}
     except (OSError, ValueError) as exc:
         payload = {"error": str(exc)}
+    finally:
+        _SCAN_PROGRESS.reset(progress_token)
+        _SCAN_STATS.reset(stats_token)
     sys.stdout.buffer.write(json.dumps(payload, separators=(",", ":")).encode())
 
 

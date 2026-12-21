@@ -6594,6 +6594,45 @@ def test_security_cli_preserves_over_limit_report_in_receipt(
     assert receipt["report"] == result
 
 
+def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
+    import gc
+    import sys
+    from contextvars import copy_context
+    from factoryline import cli_bootstrap, cli_first_lap, worker_budget
+
+    callbacks = gc.callbacks.copy()
+    stats = worker_budget._SCAN_STATS.get()
+    progress = worker_budget._SCAN_PROGRESS.get()
+
+    def fail(args, active):
+        assert worker_budget._SCAN_STATS.get() is active
+        assert worker_budget._SCAN_PROGRESS.get() is not progress
+        assert cli_first_lap._freeze_full_collection_survivors in gc.callbacks
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(sys, "argv", ["worker", "[{}, false]"])
+    monkeypatch.setattr(cli_first_lap, "_local_analysis", fail)
+
+    def check():
+        with pytest.raises(RuntimeError, match="stop here"):
+            cli_bootstrap._scan_worker()
+        assert gc.callbacks == callbacks
+        assert worker_budget._SCAN_STATS.get() is stats
+        assert worker_budget._SCAN_PROGRESS.get() is progress
+
+    copy_context().run(check)
+
+
+def test_scan_child_leaves_preexisting_frozen_heap_alone(monkeypatch):
+    import gc
+    from factoryline import worker_budget
+
+    callbacks = gc.callbacks.copy()
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 7)
+    monkeypatch.setattr(gc, "unfreeze", lambda: pytest.fail("caller owns frozen heap"))
+    assert worker_budget.run_scan_child(lambda: gc.callbacks.copy()) == callbacks
+
+
 def test_scan_progress_does_not_double_charge_completed_findings():
     import io
     import threading

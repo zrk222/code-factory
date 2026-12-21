@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import math
 import json
 from tempfile import TemporaryDirectory
@@ -24,6 +25,25 @@ from contextvars import ContextVar
 # Embedded callers (including the daily check worker) own their outer deadlines.
 _CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
 _SCAN_SECONDS = 90
+
+
+def _freeze_full_collection_survivors(phase, info):
+    """Keep long-lived syntax trees out of later full collections."""
+    if phase == "stop" and info.get("generation") == 2:
+        gc.freeze()
+
+
+def run_scan_child(run, *args):
+    """Confine GC changes to a single disposable worker and preserve caller state."""
+    hook = _freeze_full_collection_survivors
+    if gc.get_freeze_count() or hook in gc.callbacks:
+        return run(*args)
+    gc.callbacks.append(hook)
+    try:
+        return run(*args)
+    finally:
+        gc.callbacks.remove(hook)
+        gc.unfreeze()
 
 
 def console_scan(main, argv):

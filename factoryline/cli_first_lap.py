@@ -115,7 +115,14 @@ from . import file_sha256
 from .cli_coordination import _display_value
 import os
 import threading
-from .worker_budget import _SCAN_STATS, scan_progress, seal_deadline, supervised_scan
+from .worker_budget import (
+    _SCAN_STATS,
+    _freeze_full_collection_survivors as _freeze_full_collection_survivors,
+    run_scan_child,
+    scan_progress,
+    seal_deadline,
+    supervised_scan,
+)
 import time
 
 
@@ -2526,7 +2533,7 @@ def _offline_scan_child():
     commands = parser.add_subparsers(dest="cmd")
     add_scan_parser(commands)
     commands.choices["scan"].add_argument("--commit-range", nargs=2)
-    return _run_scan(parser.parse_args())
+    return run_scan_child(_run_scan, parser.parse_args())
 
 
 def _scan_staged(args: Any) -> dict:
