@@ -5387,6 +5387,16 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 latest.full='10';latest.brief='15';latest.repeated=false;latest.sequence++;
                 paint();
                 if(!cell('brief-event').includes('5 more')) throw Error('negative savings hidden');
+                if(!cell('brief-event').startsWith('From CF briefs · ')||document.querySelector('#meter-table').dataset.briefs) throw Error('brief source unlabeled');
+                if(!document.querySelector('#usage-comparison').title.includes('Used stays live')) throw Error('saved column source missing');
+                latest.at_ms=Date.now()-(2*60+5)*60000;latest.sequence++;
+                paint();
+                const event=document.querySelector('#brief-event');
+                if(!cell('brief-event').includes('none for 2 h 5 min')||!cell('brief-event').includes('5 more')||event.dataset.tone!=='stale'||
+                   document.querySelector('#meter-table').dataset.briefs!=='stale') throw Error('stale briefs not marked');
+                latest.at_ms=Date.now();latest.sequence++;
+                paint();
+                if(event.dataset.tone==='stale'||document.querySelector('#meter-table').dataset.briefs) throw Error('fresh brief still stale');
               }
               paintTokenSavings({pairs:1,saved_tokens:'9',with_factory_tokens:'1',without_factory_tokens:'10'},null,null,null,null,claude,'54',null,context,{editor:'claude',install:'54',comparison:null});
               if(cell('lifetime-used')!=='54'||cell('lifetime-saved')!=='—'||cell('pair-count')!=='No Claude reports yet') throw Error('cross-editor totals');
