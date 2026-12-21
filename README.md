@@ -196,7 +196,7 @@ lanes, denominators and limits.
 
 **Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
-The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes five workflows and two metered scans per month from February 2, 2027 UTC.
+The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes 15 workflows and 15 metered scans per month from February 2, 2027 UTC.
 
 **Solo** is an optional plan for one person. It includes 25 workflows and 25 scans each month for US$6.95/month or US$49.95/year. Checkout is in testing. Solo billing will start no earlier than February 2, 2027. RED-TEAM Pro is a separate add-on.
 

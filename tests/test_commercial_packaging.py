@@ -95,9 +95,9 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
 ):
     policy = default_policy()
     assert policy.activation is True
-    assert policy.monthly_limit(False) == 5
+    assert policy.monthly_limit(False) == 15
     assert policy.monthly_limit(True) == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
     assert load_configured_policy({}) == policy
     path = tmp_path / "policy.json"
@@ -261,8 +261,8 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     assert plan["price"]["solo_annual"] == 49.95
     assert plan["allowances"]["solo_monthly_workflows"] == 25
     assert plan["allowances"]["solo_monthly_scans"] == 25
-    assert plan["allowances"]["free_monthly_workflows"] == 5
-    assert plan["allowances"]["free_monthly_scans"] == 2
+    assert plan["allowances"]["free_monthly_workflows"] == 15
+    assert plan["allowances"]["free_monthly_scans"] == 15
     assert plan["allowances"]["paid_monthly_scans"] == 100
     assert (
         run_commercial(
@@ -510,9 +510,9 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     assert policy.prelaunch_free_until.isoformat() == "2027-02-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
-    assert policy.free_monthly_workflows == 5
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
     assert policy.repair_reruns_per_workflow == 2
     assert policy.repair_rerun_window_days == 7
@@ -568,7 +568,7 @@ def test_inactive_policy_is_free_regardless_of_date():
 
 def test_free_allowance_then_hard_stop_without_overage():
     policy = _commercial_policy_activated_policy()
-    for used in range(5):
+    for used in range(15):
         decision = cp.decide(
             policy,
             now=COMMERCIAL_POLICY_NOW_PAID_ERA,
@@ -576,9 +576,9 @@ def test_free_allowance_then_hard_stop_without_overage():
             entitlement_valid=False,
         )
         assert decision.outcome == cp.ALLOW
-        assert decision.remaining == 5 - used
+        assert decision.remaining == 15 - used
     decision = cp.decide(
-        policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=5, entitlement_valid=False
+        policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=15, entitlement_valid=False
     )
     assert decision.outcome == cp.UPGRADE_REQUIRED
     assert decision.counts_against_allowance is False
@@ -1611,15 +1611,15 @@ def test_launch_policy_document_is_valid_and_priced():
     assert policy == cp.default_policy()
     assert policy.seat_annual_price == 139.95
     assert policy.promotion_end.isoformat() == "2027-04-30"
-    assert policy.free_monthly_workflows == 5
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
 
 
 def test_scan_policy_derives_from_the_policy_document():
     policy = scan_policy()
-    assert policy.free_monthly_workflows == 2
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
     assert policy.repair_reruns_per_workflow == 0
     custom = cp.parse_policy(
@@ -1709,7 +1709,7 @@ def _freeze_scan_clock(monkeypatch):
 
 
 def test_scan_gate_allows_two_free_scans_then_refuses(monkeypatch, tmp_path):
-    _scan_env(monkeypatch, tmp_path)
+    _scan_env(monkeypatch, tmp_path, free_monthly_scans=2)
     _freeze_scan_clock(monkeypatch)
     root_a = tmp_path / "a"
     root_b = tmp_path / "b"
@@ -2981,8 +2981,8 @@ def test_solo_signed_seat_preserves_basic_and_full_limits(
         receipts._canonical_root_digest(root),
     )
     for name, policy, free in [
-        ("scans", scan_policy(), 2),
-        ("workflows", cp.default_policy(), 5),
+        ("scans", scan_policy(), 15),
+        ("workflows", cp.default_policy(), 15),
     ]:
         gate = _commercial_gate_gate(tmp_path / name, policy=policy)
         assert policy.monthly_limit(False) == free and policy.monthly_limit(True) == 100
