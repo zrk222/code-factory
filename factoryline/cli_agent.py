@@ -510,7 +510,7 @@ _CF_COMMAND = re.compile(
     r"^(?P<lead>\s*(?:timeout\s+\d+\s+)?)" + _CF_TOOLS + r"(?=\s|$)", re.IGNORECASE
 )
 _CF_CHAINED = re.compile(
-    r"(?:&&|\|\||[;|\n(]|\$\()\s*(?P<cf>(?:timeout\s+\d+\s+)?"
+    r'"(?:\\.|[^"\\$]|\$(?!\())*"|\x27[^\x27]*\x27|(?:&&|\|\||[;|\n(]|\$\()\s*(?P<cf>(?:timeout\s+\d+\s+)?'
     + _CF_TOOLS
     + r"(?=\s|$)[^;&|\n)]*)",
     re.IGNORECASE,
@@ -521,14 +521,16 @@ _LIVE_SCRIPT = (
     "import sys; from factoryline.cli_bootstrap import live_main; "
     "sys.exit(live_main(sys.argv[1:]))"
 )
+_CF_PREFIX = r"^\s*(?:timeout\s+\d+\s+)?(?:factory-live\s+[^;|\n]*?\s+--\s+)?"
 _CHECK_ARGS = re.compile(
-    r"\bfactory(?:\.exe|\.cmd)?\s+check\b(?P<args>[^;&|\n)]*)", re.IGNORECASE
+    _CF_PREFIX + r"factory(?:\.exe|\.cmd)?\s+check\b(?P<args>[^;&|\n)]*)", re.IGNORECASE
 )
 _SINCE = re.compile(r"--since(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
 _ROOT_ARG = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
 _PANE_START = "factory-live --root . --host claude --attach"
 _CF_ARGS = re.compile(
-    r"\bfactory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
+    _CF_PREFIX
+    + r"factory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
     r"(?P<args>[^;&|\n)<>]*)",
     re.IGNORECASE,
 )
@@ -602,7 +604,10 @@ def _cf_usage_error(command: str) -> str | None:
     add_parser(parser.add_subparsers(dest="cmd"))
     try:
         argv = [a.strip("\"'") for a in shlex.split(found["args"], posix=False)]
-        with contextlib.redirect_stderr(io.StringIO()) as errors:
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
             parser.parse_args([found["sub"].lower(), *argv])
     except ValueError:
         return None
@@ -616,8 +621,12 @@ def _cf_usage_error(command: str) -> str | None:
 
 def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     """Refuse a direct or chained CF command and name the exact command to run."""
-    if usage := _cf_usage_error(command):
-        sub = _CF_ARGS.search(command)["sub"].lower()
+    chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
+    invocation = (
+        chained["cf"] if chained and not _CF_COMMAND.match(command) else command
+    )
+    if usage := _cf_usage_error(invocation):
+        sub = _CF_ARGS.search(invocation)["sub"].lower()
         return _deny(
             f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
             f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
@@ -625,7 +634,7 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
         )
     marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
-    if problem := _check_preflight(command, where):
+    if problem := _check_preflight(invocation, where):
         return _deny(
             f"Code Factory: this check would BLOCK before it runs: {problem}. "
             "Fix that, then run the check again."
@@ -635,12 +644,12 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             "Code Factory: run CF commands through factory-live so the live pane "
             f"records them. Rerun as: {_live_rerun(command)}"
         )
-    if found := _CF_CHAINED.search(command):
+    if chained:
         root = (cd := _CD_LEAD.match(command)) and cd[1] or "."
         return _deny(
             "Code Factory: run each CF command on its own through factory-live, not "
             "chained after other commands, so the live pane records it. Run the "
-            f"other commands first, then: {_live_rerun(found['cf'], root)}"
+            f"other commands first, then: {_live_rerun(chained['cf'], root)}"
         )
     return {}
 

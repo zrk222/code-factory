@@ -3784,6 +3784,11 @@ def test_claude_pre_tool_routes_cf_commands_through_factory_live(
         "timeout 90 factory-live --root . --host claude -- forgeline qa",
         "git status",
         "echo factory check",
+        "echo factory check --bogus",
+        'echo "factory scan --bogus; factory check --bogus"',
+        "factory-live --root . --host claude -- factory check --help",
+        "factory-live --root . --host claude -- factory scan --help",
+        "factory-live --root . --host claude -- factory first-proof --help",
         "python -m pytest -q",
     ],
 )
@@ -4054,6 +4059,8 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
     )
     assert _route_cf_command("factory-live --root . --host claude -- hsf build") == {}
     assert _route_cf_command("python -m factoryline.cli check") == {}
+    assert _route_cf_command('echo "$(factory check)"')["hookSpecificOutput"]
+    assert _route_cf_command('echo "text; factory check --bogus"') == {}
 
 
 def test_cf_check_problem_needs_a_passing_cf_check_after_the_last_edit(
