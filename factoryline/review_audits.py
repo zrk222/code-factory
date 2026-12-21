@@ -1106,11 +1106,13 @@ def _suppresses_assertion(
     )
 
 
-def _assertion_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.AST]:
+def _assertion_nodes(
+    node: ast.AST, aliases: dict[str, str], *, nodes=None
+) -> list[ast.AST]:
     """Collect explicit assertions, raises, and effective warnings-as-errors checks."""
     from .context_efficiency import _expected_exception_else_failure
 
-    nodes = _test_oracle_body_nodes(node, aliases)
+    nodes = _test_oracle_body_nodes(node, aliases) if nodes is None else nodes
     return [
         child
         for child in nodes
@@ -2645,17 +2647,19 @@ def _helper_has_oracle(
         vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
         facts = [node, aliases, scoped, None, frozenset(vacuous)]
         memo[id(node)] = facts
+    nodes = _test_oracle_body_nodes(node, dict(facts[2]))
     if _has_local_assertion(
         node,
         dict(facts[2]),
         helpers,
         unittest_context=unittest_context,
         strong=require_strong,
+        nodes=nodes,
         vacuous=facts[4],
     ):
         return True
     if facts[3] is None:
-        facts[3] = _has_manual_failure(node, dict(facts[2]))
+        facts[3] = _has_manual_failure(node, dict(facts[2]), nodes=nodes)
     return facts[3]
 
 
@@ -3620,6 +3624,7 @@ def _oracle_context_cache_key(
         _imported_weak_oracle_helpers,
         _imported_oracle_helper_sets,
         _exported_oracle_helpers,
+        _reachable_oracle_functions,
         _imported_unittest_mixins,
         _unittest_testcase_classes,
         _class_oracle_helpers,
@@ -3729,6 +3734,31 @@ def _oracle_context_cache_key(
     return sha256(encoded).hexdigest()
 
 
+def _reachable_oracle_functions(tree, aliases):
+    """Retain exported helpers and their transitive local call targets, in source order."""
+    functions = {n.name: n for n in tree.body if isinstance(n, _FUNCTION_NODES)}
+    pending = {name for name in functions if _is_oracle_helper_name(name)}
+    selected = set()
+    while pending:
+        name = pending.pop()
+        selected.add(name)
+        # Nested Click callbacks can use helpers too. Include aliased imports
+        # as well as raw identifiers so lexical shadowing never drops a target.
+        refs = set()
+        for node in _iter_ast_nodes(functions[name]):
+            if isinstance(node, ast.Name):
+                refs.add(node.id)
+                refs.add(aliases.get(node.id))
+            elif isinstance(node, ast.alias):
+                refs.add(node.name.partition(".")[0])
+        pending.update((refs & functions.keys()) - selected)
+    if len(selected) == len(functions):
+        return tree
+    return ast.Module(
+        body=[fn for key, fn in functions.items() if key in selected], type_ignores=[]
+    )
+
+
 def _exported_oracle_helpers(tree, raw_aliases):
     """Both import consumers select only named helpers and exported pytest aliases."""
     if not any(
@@ -3736,8 +3766,8 @@ def _exported_oracle_helpers(tree, raw_aliases):
         for node in tree.body
     ):
         return {}, set(), set()
-    # A selected helper may call other functions. Keep the full fixed point.
     aliases = _scope_security_aliases(raw_aliases, tree)
+    tree = _reachable_oracle_functions(tree, aliases)
     memo: dict = {}
     strong = _local_assertion_helpers(tree, aliases, memo=memo)
     weak = _local_weak_assertion_helpers(
@@ -3973,6 +4003,7 @@ def _project_oracle_context(
         import_views,
         collection_known=collection_known,
     )
+    scan_progress(phase="Python fixture context")
     type_intent_hollow.bind_negative_checker_context(
         root, contexts, config_identity["typecheck"]
     )
@@ -4015,6 +4046,7 @@ def _project_oracle_context(
             configuration_valid=config_cacheable,
             collection_known=collection_known,
         )
+    scan_progress(phase="Python project contracts")
     integrity.bind_fixed_program_workspace(
         root, contexts, snapshots, files, source_bytes, resolved
     )
@@ -4559,11 +4591,11 @@ def _hollow_test_finding(
     return _protocol_annotate_finding(finding, node, oracle_context or {})
 
 
-def _has_manual_failure(node: ast.AST, aliases: dict[str, str]) -> bool:
-    return any(
-        isinstance(child, (ast.Raise, ast.With))
-        for child in _assertion_nodes(node, aliases)
-    )
+def _has_manual_failure(node: ast.AST, aliases: dict[str, str], *, nodes=None) -> bool:
+    if nodes is None:
+        nodes = _test_oracle_body_nodes(node, aliases)
+    manual = (child for child in nodes if isinstance(child, (ast.Raise, ast.With)))
+    return bool(_assertion_nodes(node, aliases, nodes=manual))
 
 
 def _test_oracle_exempt(

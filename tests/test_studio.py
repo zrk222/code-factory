@@ -9120,7 +9120,13 @@ def test_static_clean_requires_launch_check_coverage():
         )
 
 
-def test_live_deadline_shows_true_coverage_without_raw_output(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "phase",
+    ["Python import context", "Python fixture context", "Python project contracts"],
+)
+def test_live_deadline_shows_true_coverage_without_raw_output(
+    tmp_path, monkeypatch, phase
+):
     from factoryline import live_activity as live
 
     monkeypatch.chdir(tmp_path)
@@ -9133,9 +9139,7 @@ def test_live_deadline_shows_true_coverage_without_raw_output(tmp_path, monkeypa
             state="INCOMPLETE",
             verdict="INCOMPLETE",
             run_receipt_sha256="d" * 64,
-            deadline=dict(
-                phase="Python import context", seconds=90, cleanup_confirmed=True
-            ),
+            deadline=dict(phase=phase, seconds=90, cleanup_confirmed=True),
             static_security=dict(
                 audit_coverage=dict(files_audited=0, files_discovered=403)
             ),
@@ -9145,7 +9149,7 @@ def test_live_deadline_shows_true_coverage_without_raw_output(tmp_path, monkeypa
     row = live.live_view_snapshot(tmp_path)["operations"][0]
     assert row["verdict"] == "INCOMPLETE"
     assert row["deadline"] == {
-        "phase": "Python import context",
+        "phase": phase,
         "seconds": 90,
         "audited": 0,
         "total": 403,

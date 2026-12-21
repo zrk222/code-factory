@@ -5882,6 +5882,34 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
     assert len(calls) == 1
 
 
+def test_oracle_helper_reuses_body_for_manual_failure_check(monkeypatch):
+    import ast
+    from factoryline import review_audits as audit
+
+    original = audit._test_oracle_body_nodes
+    calls = []
+
+    def counted(node, aliases):
+        calls.append(node.name)
+        return original(node, aliases)
+
+    monkeypatch.setattr(audit, "_test_oracle_body_nodes", counted)
+    for source, expected in (
+        ("raise AssertionError(n)", True),
+        ("return str(n)", False),
+        ("try: raise AssertionError(n)\n    except AssertionError: pass", False),
+    ):
+        calls.clear()
+        node = ast.parse(f"def verify(n):\n    {source}").body[0]
+        assert (
+            audit._helper_has_oracle(
+                {}, node, {}, set(), unittest_context=False, require_strong=True
+            )
+            is expected
+        )
+        assert calls == ["verify"]
+
+
 def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
     import ast
     from collections import Counter
@@ -5927,6 +5955,50 @@ def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
     module._local_assertion_helpers(tree, replacement, memo=memo)
     per_function = Counter(id(node) for node in scoped if node in tree.body)
     assert set(per_function.values()) == {2}
+
+
+def test_import_projection_visits_only_reachable_helpers_and_keeps_full_results(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    source = """
+def check_edge(n): route(n)
+def route(n): leaf(n)
+def leaf(n): assert n == 0
+def check_weak(n): assert n is not None
+def check_cycle(n): cycle(n)
+def cycle(n): check_cycle(n)
+def verify_alias(n):
+    from . import delegated as call
+    call(n)
+def delegated(n): assert n == 42
+def unrelated(n): assert n == 7
+def unrelated_caller(n): unrelated(n)
+"""
+    full = ast.parse(source)
+    strong = audit._local_assertion_helpers(full, {})
+    weak = audit._local_weak_assertion_helpers(full, {}, strong_helpers=strong)
+    exported = {name for name in strong | weak if audit._is_oracle_helper_name(name)}
+    assert {"check_edge", "verify_alias"} <= strong
+    assert "check_weak" in weak and "check_cycle" not in exported
+    seen = set()
+    original = audit._helper_has_oracle
+
+    def track(memo, node, *args, **kwargs):
+        seen.add(node.name)
+        return original(memo, node, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_helper_has_oracle", track)
+    actual = audit._imported_oracle_helper_sets(
+        {"mod": ("lib", None)}, {"lib": ast.parse(source)}, {}
+    )
+    assert actual == tuple(
+        {f"mod.{name}" for name in names & exported} for names in (strong, weak)
+    )
+    assert {"route", "leaf", "delegated"} <= seen
+    assert not {"unrelated", "unrelated_caller"} & seen
 
 
 def test_import_helper_projection_keeps_exports_without_unneeded_body_walks(

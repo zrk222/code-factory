@@ -37,6 +37,8 @@ def live_deadline(row, coverage=None):
         "Python syntax and fingerprints",
         "database context",
         "Python import context",
+        "Python fixture context",
+        "Python project contracts",
         "Python file analysis",
         "fast checks",
     )
