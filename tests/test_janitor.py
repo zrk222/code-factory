@@ -11,6 +11,20 @@ import pytest
 from factoryline import the_janitor_core as _janitor
 
 
+@pytest.fixture(autouse=True)
+def _isolate_janitor_git(monkeypatch, tmp_path_factory):
+    # A nested --basetemp must never let fixture Git commands discover the checkout.
+    for name in (
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path_factory.getbasetemp()))
+
+
 def _janitor_make_repo(tmp_path):
     (tmp_path / "a.py").write_text('token = "ghp_' + "x" * 36 + '"\n', encoding="utf-8")
     (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
@@ -135,10 +149,10 @@ def test_janitor_guard_respects_validator_shapes(tmp_path):
     p.write_text(
         'assert blob.contains("-----BEGIN PRIVATE KEY-----")\n', encoding="utf-8"
     )
-    _janitor._run_git(tmp_path, "add", "-A")
-    _janitor._run_git(
-        tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "v"
-    )
+    _janitor._run_git(tmp_path, "init")
+    assert (tmp_path / ".git").is_dir()
+    _janitor._run_git(tmp_path, "add", "--", p.name)
+    assert _janitor._is_git_tracked(tmp_path, p)
     assert _janitor.guard(tmp_path) == []
 
 
