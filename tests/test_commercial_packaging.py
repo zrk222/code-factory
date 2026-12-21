@@ -395,10 +395,10 @@ def test_github_per_seat_plan_is_scheduled_but_not_active_or_enforced():
 
     assert plan["schema"] == "factory.github-monetization-plan.v1"
     assert plan["offer"] == {
-        "free_through": "2026-12-31T23:59:59-05:00",
-        "paid_from": "2027-01-01",
-        "price_per_named_seat_usd_month": 5.95,
-        "price_per_named_seat_usd_year": 60.0,
+        "free_through": "2027-02-01T23:59:59Z",
+        "paid_from": "2027-02-02",
+        "price_per_named_seat_usd_month": 12.95,
+        "price_per_named_seat_usd_year": 139.95,
         "price_status": "owner_approved_future_price_not_active",
         "billing_status": "not_configured",
         "checkout_status": "not_live",
@@ -421,8 +421,9 @@ def test_github_per_seat_plan_is_scheduled_but_not_active_or_enforced():
     assert "automatic merge" in plan["value_contract"]["does_not_include"][0]
     assert len(plan["activation_gates"]) == 6
     assert plan["current_verdict"] == "GITHUB_PER_SEAT_PRICE_SCHEDULED_NOT_ACTIVE"
-    assert "$5.95 USD per named seat per month" in guide
-    assert "The $5.95 Assurance Seat value contract" in guide
+    assert "$12.95 USD per named seat per month" in guide
+    assert "The $12.95 Assurance Seat value contract" in guide
+    assert "$5.95" not in guide
     assert "feature-by-feature availability matrix" in guide
     assert "not active yet" in guide
     assert "GitHub repository metadata cannot collect payment" in guide
