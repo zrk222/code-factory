@@ -37,6 +37,7 @@ from .first_lap import (
     _severity_rank,
     _static_findings,
     _unwaivable,
+    _waivable_signing_role,
     _utc_today,
 )
 from .run_metrics import _SHA256
@@ -1444,7 +1445,8 @@ def _disposition_counts(accepted: list[dict[str, Any]]) -> dict[str, Any]:
     """Report disputes and pre-dispute CRITICAL/secret acceptances, never hide them."""
     disputed = sum("disposition" in entry for entry in accepted)
     legacy = sum(
-        "disposition" not in entry and _unwaivable(entry["rule"], entry["severity"])
+        "disposition" not in entry
+        and _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
         for entry in accepted
     )
     counts = {"disputed": disputed} if disputed else {}
@@ -1461,6 +1463,7 @@ _GATE_ACCEPTANCE_KEYS = (
     "ticket",
     "approver",
     "disposition",
+    "source_role",
 )
 
 
@@ -1472,7 +1475,7 @@ def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...], fields: di
     if fid in active:
         return active[fid]
     severity = str(row.get("severity") or "").upper()
-    if disputes or _unwaivable(_finding_rule(row), severity):
+    if disputes or _unwaivable(_finding_rule(row), severity, _waivable_signing_role(row)):
         return None
     return fields
 
@@ -1502,7 +1505,7 @@ def accept_scan_findings(
 ) -> tuple[dict[str, Any], int]:
     """Accept every waivable finding; keep unexpired entries and drop stale ones.
 
-    A ticket and approver are recorded when given. CRITICAL and secret
+    A ticket and approver are recorded when given. CRITICAL and actual credential
     findings are never accepted as risk: they keep blocking unless named in
     ``disputes``, which records an approved false positive instead. A dispute
     request accepts nothing else that is new.

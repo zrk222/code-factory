@@ -2748,6 +2748,23 @@ def _detailed_scan_exit(result, gate, completed, require_complete=False):
     return 2
 
 
+def _report_baseline_refusals(result, entries, policy, stream):
+    from .first_lap import _finding_rule, _static_findings
+
+    kept = {entry["finding_id"] for entry in entries}
+    for row in _static_findings(result):
+        if (fid := row.get("finding_id")) in kept:
+            continue
+        action = "Fix the finding. Policy disables disputes."
+        if not policy or policy.get("allow_disputes", True):
+            action = f"Fix it or review a false positive with --dispute {fid} --owner O --reason R --approver A."
+        print(
+            f"refused  : {_display_value(row['path'])}:{row['line']} {_finding_rule(row)} "
+            f"({row['severity']}). CRITICAL and credential risks cannot be accepted. {action}",
+            file=stream,
+        )
+
+
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
     from .adoption import accept_scan_findings, load_scan_baseline
     from .cli_review_surfaces import write_review_baseline
@@ -2765,6 +2782,10 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
         print(f"baseline not updated: {exc}", file=sys.stderr)
         return 2
     stream = sys.stderr if args.json or getattr(args, "sarif", False) else sys.stdout
+    if not getattr(args, "dispute", None):
+        _report_baseline_refusals(
+            result, document["entries"], args.waiver_policy, stream
+        )
     print(
         f"baseline : {len(document['entries'])} accepted ({added} new) in "
         f"{baseline['path'] if baseline else path.name}, "

@@ -2605,6 +2605,41 @@ def test_critical_and_secret_findings_are_never_accepted_without_a_policy(tmp_pa
     assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
 
 
+@pytest.mark.parametrize("role", ["test_signing_value", "example_signing_default"])
+def test_source_role_signing_waiver_remains_bound_to_finding(tmp_path, role):
+    from factoryline.first_lap import _unwaivable
+
+    rule = "SECURITY_HARDCODED_SECRET"
+    result = _judged_scan(("a", rule, "MEDIUM"), ("b", rule, "CRITICAL"))
+    first, second = result["static_security"]["findings"]
+    first["facts"] = {
+        "source_role": role,
+        "severity_downgrade_from": "CRITICAL",
+        "value_evidence": "configuration_slot",
+    }
+    document, added = accept_scan_findings(
+        result,
+        None,
+        owner="team",
+        reason="reviewed",
+        approver="lead",
+        expires=_utc_day(10),
+    )
+    assert _unwaivable(rule, "CRITICAL", role)
+    assert added == 1 and document["entries"][0]["source_role"] == role
+    write_scan_baseline(tmp_path, None, document)
+    baseline = load_scan_baseline(tmp_path)
+    assert scan_gate(result, baseline=baseline)["new_counts"] == {"CRITICAL": 1}
+    result["static_security"]["findings"] = [first]
+    assert scan_gate(result, fail_on="medium", baseline=baseline)["decision"] == "PASS"
+    first["facts"] = {}
+    assert scan_gate(result, fail_on="medium", baseline=baseline)["decision"] == "FAIL"
+    document["entries"][0]["source_role"] = []
+    write_scan_baseline(tmp_path, None, document)
+    with pytest.raises(ValueError, match="source_role"):
+        load_scan_baseline(tmp_path)
+
+
 @pytest.mark.parametrize("dispute", [True, False])
 def test_baseline_review_metadata_stays_with_its_finding(tmp_path, dispute):
     from factoryline.protocol import _scan_sarif
@@ -2739,6 +2774,41 @@ def test_legacy_secret_acceptances_count_until_the_sunset(tmp_path):
         result, baseline, owner="o", reason="r", expires=_utc_day(10), today=after
     )
     assert dropped["entries"] == []
+
+
+def test_signing_fixture_baseline_does_not_authorize_application_code(tmp_path, capsys):
+    fixture = tmp_path / "tests" / "conftest.py"
+    fixture.parent.mkdir()
+    fixture.write_text(
+        "import pytest\nfrom flask import Flask\n@pytest.fixture\n"
+        "def app():\n    app = Flask(__name__)\n"
+        "    app.config.update(TESTING=True, SECRET_KEY='test key')\n    return app\n"
+    )
+    flags = ("--update-baseline", "--owner", "team", "--reason", "test signing key")
+    code, gate, _, err = _gate_scan(tmp_path, capsys, *flags, "--fail-on", "medium")
+    assert code == 0 and gate["decision"] == "PASS", err
+    assert any(
+        f.get("source_role") == "test_signing_value" for f in gate["accepted_findings"]
+    )
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n"
+        "app.config.update(SECRET_KEY='test key')\n"
+    )
+    code, gate, _, err = _gate_scan(tmp_path, capsys, *flags)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1 and "app.py:3" in err
+
+
+def test_baseline_update_names_each_refused_credential_and_next_action(
+    tmp_path, capsys
+):
+    (tmp_path / "app.py").write_text('SECRET_KEY = "some-unreviewed-secret"\n')
+    flags = ("--update-baseline", "--owner", "team", "--reason", "triage")
+    code, gate, report, err = _gate_scan(tmp_path, capsys, *flags)
+    assert code == 2 and gate["decision"] == "FAIL"
+    finding = report["static_security"]["findings"][0]
+    assert "cannot be accepted" in err and "app.py:1" in err
+    assert f"--dispute {finding['finding_id']}" in err
+    assert "some-unreviewed-secret" not in err
 
 
 def test_scan_dispute_flag_needs_a_distinct_approver(tmp_path, capsys):
@@ -3163,7 +3233,7 @@ def test_scan_recognizes_typed_sqlite_sinks(
     assert [row["line"] for row in rows] == [3]
 
 
-def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, capsys):
+def test_short_test_signing_value_is_reviewable(tmp_path, capsys):
     source = tmp_path / "tests" / "test_session.py"
     source.parent.mkdir()
     source.write_text(
@@ -3173,7 +3243,7 @@ def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, 
         "    app.secret_key = 'sample'\n",
         encoding="utf-8",
     )
-    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 2
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     rows = [
         row
@@ -3182,8 +3252,9 @@ def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, 
     ]
     assert len(rows) == 1
     assert rows[0]["facts"]["source_role"] == "test_signing_value"
-    assert rows[0]["severity"] == "CRITICAL"
-    assert result["verdict"] == "BLOCKED"
+    assert rows[0]["facts"]["severity_downgrade_from"] == "CRITICAL"
+    assert rows[0]["severity"] == "MEDIUM"
+    assert result["gate"]["decision"] == "PASS"
 
 
 @pytest.mark.parametrize("worker_state", ["OBSERVED", "INCOMPLETE"])
@@ -8062,3 +8133,39 @@ def test_first_proof_ignored_only_has_no_candidate(tmp_path):
     return x > 1  # factory: ignore-mutant
 """)
     assert _first_proof_function(module, "check", {}) is None
+
+
+@pytest.mark.parametrize(
+    "relative, function, value, expected",
+    [
+        ("tests/conftest.py", "fixture", "test key", "MEDIUM"),
+        ("tests/test_config.py", "test", "test key", "MEDIUM"),
+        ("tests/test_config.py", "test", "config", "MEDIUM"),
+        ("tests/test_config.py", "test", "secret_key", "MEDIUM"),
+        ("tests/test_config.py", "test", "? key", "CRITICAL"),
+        ("tests/test_config.py", "test", "A8bc9Z3x", "CRITICAL"),
+        ("tests/test_config.py", "test", "test key plus private material", "CRITICAL"),
+        ("tests/test_config.py", "helper", "test key", "MEDIUM"),
+        ("settings.py", "test", "test key", "CRITICAL"),
+        ("examples/app.py", "helper", "dev", "MEDIUM"),
+    ],
+)
+def test_explicit_flask_test_signing_literals(relative, function, value, expected):
+    import ast
+
+    from factoryline.source_provenance import positional_credential_findings
+
+    prefix = "from flask import Flask\n"
+    if function == "fixture":
+        prefix += "import pytest\n@pytest.fixture\ndef app():\n"
+    else:
+        prefix += f"def {function}_config():\n"
+    tree = ast.parse(
+        prefix
+        + "    app = Flask(__name__)\n"
+        + f"    app.config.update(TESTING=True, SECRET_KEY={value!r})\n"
+        + ("    return app\n" if function == "fixture" else "    assert app.testing\n")
+    )
+    rows = positional_credential_findings(tree, relative, None)
+    assert len(rows) == 1 and rows[0]["severity"] == expected
+    assert value not in rows[0].get("message", "")
