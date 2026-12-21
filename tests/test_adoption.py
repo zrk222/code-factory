@@ -4333,6 +4333,47 @@ def test_first_proof_checkout_exercises_shipping_rule(tmp_path, expectation, mar
     assert source.read_bytes() == original
 
 
+def test_first_proof_strong_checkout_cannot_hide_a_second_weak_test(tmp_path):
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import total\n"
+        "def test_threshold():\n    assert total(50, 1) == 50\n",
+    )
+    (root / "tests/test_weak.py").write_text(
+        "from shop.pricing import total\n"
+        "def test_checkout_works():\n    assert total(10, 1) > 0\n",
+        encoding="utf-8",
+    )
+    (root / "shop/pricing.py").write_text(
+        FIRST_PROOF_PRICING + "\ndef total(price, qty):\n    subtotal = price * qty\n"
+        "    return subtotal + (0 if free_shipping(subtotal) else 5)\n",
+        encoding="utf-8",
+    )
+    result = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert result["marker"] == "HOLLOW_TEST_DETECTED"
+    assert result["subject"]["test"] == "tests/test_weak.py::test_checkout_works"
+    assert [row["outcome"] for row in result["tried"]] == ["caught", "hollow"]
+
+
+def test_first_proof_repeats_preserve_distinct_functions_and_limit(tmp_path):
+    from factoryline import adoption
+
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import free_shipping, discount\n"
+        + "".join(
+            f"def test_shipping_{i}():\n    assert free_shipping(60) and free_shipping(61)\n"
+            for i in range(adoption.FIRST_PROOF_MAX_CANDIDATES + 2)
+        )
+        + "def test_both():\n    assert free_shipping(60) and discount(70, True)\n",
+    )
+    candidates = find_first_proof_candidates(root)
+    assert len(candidates) == adoption.FIRST_PROOF_MAX_CANDIDATES
+    assert len({row["nodeid"] for row in candidates}) == len(candidates)
+    assert {row["function"] for row in candidates[:2]} == {"free_shipping", "discount"}
+    assert candidates == find_first_proof_candidates(root)
+
+
 @pytest.mark.parametrize("internal_assertion", [False, True])
 def test_first_proof_runtime_error_is_not_an_assertion(tmp_path, internal_assertion):
     root = _first_proof_repo(

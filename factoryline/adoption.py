@@ -1741,11 +1741,27 @@ def _first_proof_tests(tree: Any) -> list[tuple[str, Any]]:
     return tests
 
 
+def _proof_targets(calls, names, seen, keep_repeat):
+    """Prefer new targets, retaining one fallback for a distinct test node."""
+    repeat = None
+    for record in calls:
+        target = _record_target(record, names)
+        if target is None:
+            continue
+        if target[:2] not in seen:
+            yield target, False
+        elif keep_repeat and repeat is None:
+            repeat = target
+    if repeat:
+        yield repeat, True
+
+
 def _first_proof_test_candidates(
     root: Path,
     test_path: Path,
     cache: dict[Path, Any],
     seen: set[tuple[Path, str]],
+    repeats: list[dict[str, Any]],
     wanted=None,
     changed=None,
 ) -> list[dict[str, Any]]:
@@ -1763,18 +1779,18 @@ def _first_proof_test_candidates(
     for test_name, asserts, calls in facts["tests"]:
         if wanted and not _first_proof_matches(f"{rel}::{test_name}", wanted):
             continue
-        for record in calls:
-            target = _record_target(record, names)
-            if target is None:
-                continue
+        for target, repeated in _proof_targets(
+            calls, names, seen, len(repeats) < FIRST_PROOF_MAX_CANDIDATES
+        ):
             module, func_name, base = target
-            if (module, func_name) in seen or module.resolve() == own:
+            if module.resolve() == own:
                 continue
             scope = _proof_function_scope(root, module, func_name, cache, changed)
             if scope is None:
                 continue
             seen.add((module, func_name))
-            out.append(
+            bucket = repeats if repeated else out
+            bucket.append(
                 {
                     "nodeid": f"{rel}::{test_name}",
                     "base": base.relative_to(root).as_posix(),
@@ -1833,10 +1849,10 @@ def find_first_proof_candidates(root: Path) -> list[dict[str, Any]]:
 
 def _proof_selection(root, changed=None, test=None):
     files, survey = _first_proof_inventory(root, test, changed=changed)
-    cache, seen, out = {}, set(), []
+    cache, seen, out, repeats = {}, set(), [], []
     for path in files:
         candidates = _first_proof_test_candidates(
-            root, path, cache, seen, test, changed
+            root, path, cache, seen, repeats, test, changed
         )
         out.extend(candidates)
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
@@ -1844,7 +1860,10 @@ def _proof_selection(root, changed=None, test=None):
     if not out:
         _survey_reasons(root, files, survey, cache)
     _proof_cache_flush(cache)
-    return sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank), survey
+    primary = sorted(out[:FIRST_PROOF_MAX_CANDIDATES], key=_first_proof_rank)
+    remaining = FIRST_PROOF_MAX_CANDIDATES - len(primary)
+    primary.extend(sorted(repeats, key=_first_proof_rank)[:remaining])
+    return primary, survey
 
 
 FIRST_PROOF_OTHER_TEST_PATTERNS = {
