@@ -2142,23 +2142,13 @@ def _static_receipt_current(result):
     return pin == compat_sha(core)
 
 
-def _same_static_scope(path, result):
-    scope = result.get("static_scope_sha256")
-    return scope and scope == live_record(path.with_suffix(".json")).get(
-        "static_scope_sha256"
-    )
-
-
 def _scan_scope_verdict(path, result, static_only, valid):
     state = result.get("state")
     if valid and state == result.get("verdict") == "PASS":
         return "PASS"
-    if (
-        static_only
-        and valid
-        and _same_static_scope(path, result)
-        and _static_scope_clean(result)
-    ):
+    scope = static_only and valid and result.get("static_scope_sha256")
+    pinned = scope and live_record(path.with_suffix(".json")).get("static_scope_sha256")
+    if scope and scope == pinned and _static_scope_clean(result):
         return "STATIC_CLEAN"
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
@@ -3485,6 +3475,8 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             active_by_brick.setdefault(brick, row)
             continue
         identity = _retry_key(row)
+        if _not_run(row):  # Neither a success that resolves a retry nor an issue.
+            continue
         if not _needs_review(row):
             _remember_display_scope(row, scoped_success, formats)
             _remember_retry(row, successes, scoped_success)
@@ -3535,8 +3527,14 @@ def _lost_contact(row):
     )
 
 
+def _not_run(row: dict) -> bool:
+    """Exit 2 with no recorded result: the scan stopped before checking anything."""
+    key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
+    return key == ("scan", "finished", 2, None)
+
+
 def _needs_review(row: dict) -> bool:
-    return (
+    return not _not_run(row) and (
         row["status"] != "finished"
         or row["exit_code"] != 0
         or row.get("verdict") in ("INCOMPLETE", "BLOCK")
