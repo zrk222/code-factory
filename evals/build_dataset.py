@@ -197,20 +197,28 @@ def _verified_sources(directory, sources):
     return data
 
 
+def _coordinate_input(line, existing):
+    row = json.loads(line, object_pairs_hook=_swe_fields)
+    if not isinstance(row, dict) or set(row) != {"case_id", "patch", "sources"}:
+        raise ValueError("expected only case_id, patch and sources")
+    key = row["case_id"]
+    if not isinstance(key, str) or not key.strip() or key in existing:
+        raise ValueError("invalid or duplicate case")
+    if not isinstance(row["patch"], str):
+        raise ValueError("expected a textual patch")
+    return key, row
+
+
 def preflight_coordinates(manifest, pin):
     """Custodian-only label preparation. No reviewer locations or outcomes."""
     raw = manifest.read_bytes()
     if not raw or hashlib.sha256(raw).hexdigest() != pin:
         raise ValueError("empty or changed input manifest")
     targets, drift = {}, []
+    directory = manifest.resolve().parent
     for line in raw.splitlines():
-        row = json.loads(line, object_pairs_hook=_swe_fields)
-        if not isinstance(row, dict) or set(row) != {"case_id", "patch", "sources"}:
-            raise ValueError("expected only case_id, patch and sources")
-        key = row["case_id"]
-        if not isinstance(key, str) or not key.strip() or key in targets:
-            raise ValueError("invalid or duplicate case")
-        sources = _verified_sources(manifest.resolve().parent, row["sources"])
+        key, row = _coordinate_input(line, targets)
+        sources = _verified_sources(directory, row["sources"])
         targets[key] = aligned_deletions(row["patch"], sources)
         if not targets[key]:
             raise ValueError("no original Python deletion to score")
@@ -375,6 +383,17 @@ def _audit_context(source):
     )
 
 
+def _write_coordinates(args, parser):
+    if not args.out or not args.input_sha256:
+        parser.error("--align requires --input-sha256 and a private --out file")
+    receipt = preflight_coordinates(args.align, args.input_sha256)
+    with args.out.open("xb") as dest:
+        dest.write(canonical_bytes(receipt) + b"\n")
+    counts = dict(cases=len(receipt["targets"]), drift=len(receipt["drifted_cases"]))
+    print(json.dumps(counts))
+    return 0
+
+
 def main():
     """Build the frozen set or evaluate a complete reviewer table in a new file."""
     import argparse
@@ -394,20 +413,7 @@ def main():
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     if args.align:
-        if not args.out or not args.input_sha256:
-            parser.error("--align requires --input-sha256 and a private --out file")
-        receipt = preflight_coordinates(args.align, args.input_sha256)
-        with args.out.open("xb") as dest:
-            dest.write(canonical_bytes(receipt) + b"\n")
-        print(
-            json.dumps(
-                {
-                    "cases": len(receipt["targets"]),
-                    "drift": len(receipt["drifted_cases"]),
-                }
-            )
-        )
-        return 0
+        return _write_coordinates(args, parser)
     if args.dataset:
         _swe_freeze(args.dataset)
     receipt = (

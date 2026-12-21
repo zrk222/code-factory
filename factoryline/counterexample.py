@@ -906,6 +906,7 @@ def _check_probe_spec(plan):
 
 
 def add_probe_parser(counterexample_sub):
+    """Register the offline reproduction command with mandatory plan and output pins."""
     probe = counterexample_sub.add_parser(
         "reproduce",
         help="run an explicitly reviewed functional probe in offline Docker",

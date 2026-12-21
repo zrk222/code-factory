@@ -969,6 +969,7 @@ def run_assertion_repair(args, child, rehearse):
 
 
 def record_probe(workspace, args):
+    """Run a pinned probe and write its local receipt to a new workspace file."""
     from .repair_sandbox import reproduce_counterexample
 
     try:
