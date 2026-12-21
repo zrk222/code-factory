@@ -129,9 +129,19 @@ def test_layout_created(tmp_path):
         assert (tmp_path / sub).is_dir()
 
 
-def test_detect_returns_all_four_modules():
-    names = {m.name for m in detect()}
-    assert names == {"specline", "forgeline", "hsf", "prestige"}
+def test_detect_returns_all_four_modules(monkeypatch):
+    from factoryline import assembly
+
+    versions = {MODULES[name]["pip"]: "1.0" for name in ("specline", "hsf")}
+    binaries = {MODULES[name]["cli"]: "/bin/tool" for name in ("hsf", "prestige")}
+    monkeypatch.setattr(assembly, "package_version", versions.get)
+    monkeypatch.setattr(assembly, "companion_binary", binaries.get)
+    assert {m.name: (m.installed, m.cli_reachable) for m in detect()} == {
+        "specline": (True, False),
+        "forgeline": (False, False),
+        "hsf": (True, True),
+        "prestige": (False, True),
+    }
 
 
 def test_compatibility_uses_cli_reported_version_when_distribution_is_external(
