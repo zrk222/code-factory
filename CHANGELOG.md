@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **One seat price** — Founding Proof Pro is now US$12.95/month or US$139.95/year in the JetBrains Marketplace, Open VSX and packaging plans, up from US$5.95 or US$60. That matches the Full Suite price. These offers are still scheduled, not active.
+
 - **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates.
 
 ## 0.55.0 (2026-12-20)

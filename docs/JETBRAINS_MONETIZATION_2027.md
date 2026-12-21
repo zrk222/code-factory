@@ -4,7 +4,7 @@
 
 FactoryLine's local proof core remains free. Optional **Freemium** Marketplace
 tiers are planned for **January 1, 2027**. Founding Proof Pro is grandfathered
-at **USD 5.95/month or USD 60/year**; standard Proof Pro is planned at
+at **USD 12.95/month or USD 139.95/year**; standard Proof Pro is planned at
 **USD 9/month or USD 90/year**; AppForge Builder is planned at **USD 24/month
 or USD 240/year**, with hosted execution metered separately. These future prices
 are not active and must not be shown as current before JetBrains approval.
@@ -25,7 +25,7 @@ Use this text on the Marketplace listing, README, release notes, and upgrade FAQ
 
 > **The local proof core stays free.** Subject to Marketplace approval,
 > FactoryLine AI Proof adds optional paid tiers on January 1, 2027. Founding
-> Proof Pro remains **$5.95/month or $60/year** for eligible early adopters;
+> Proof Pro remains **$12.95/month or $139.95/year** for eligible early adopters;
 > standard Proof Pro is planned at **$9/month or $90/year**, and AppForge Builder
 > at **$24/month or $240/year**. New users will receive a planned 30-day trial. The
 > open-source repository remains available; only the optional 2027.1.0
@@ -42,7 +42,7 @@ actually approves.
 
 | Field | Launch value | State |
 |---|---:|---|
-| Founding Proof Pro | USD 5.95/month or USD 60/year | grandfathered; not active |
+| Founding Proof Pro | USD 12.95/month or USD 139.95/year | grandfathered; not active |
 | Standard Proof Pro | USD 9/month or USD 90/year | scheduled; not active |
 | AppForge Builder | USD 24/month or USD 240/year | scheduled; hosted execution separate |
 | Effective date | 2027-01-01 | owner-approved |
@@ -126,13 +126,13 @@ two-business-day review window, send the prepared evidence below to
 - Clear the current unapproved listing update.
 - Publish 0.8.1 as the current free activation release only after clearance.
 - Replace concept art with real IDE screenshots and record the new baseline.
-- Keep the $5.95 monthly / $60 annual notice visibly marked as future-only.
+- Keep the $12.95 monthly / $139.95 annual notice visibly marked as future-only.
 
 ### October 1-31, 2026
 
 - Select trader status and complete vendor/trader/banking information.
 - Confirm the Freemium model and `PFACTORYLINE` Product Code with JetBrains.
-- Keep the owner-approved annual price at USD 60 per named seat; community
+- Keep the owner-approved annual price at USD 139.95 per named seat; community
   programs require their own approval.
 
 ### November 1-30, 2026
@@ -188,7 +188,7 @@ dated evidence reference:
 3. Product Code registered;
 4. license implementation and state tests green;
 5. Freemium ZIP sealed and independently verified;
-6. Sales Info submitted with $5.95 monthly / $60 annual per-seat pricing and trial;
+6. Sales Info submitted with $12.95 monthly / $139.95 annual per-seat pricing and trial;
 7. Freemium binary and model approved by JetBrains;
 8. public price notice, FAQ, and terms live;
 9. named support and rollback owner ready.

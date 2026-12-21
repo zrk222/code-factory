@@ -22,9 +22,8 @@ owner-approved 2027 decision; this guide does not change its price, release
 state, or Marketplace authority.
 
 The separate [GitHub plan](GITHUB_MONETIZATION_2026.md) is free through
-December 31, 2026. From January 1, 2027, **$5.95 USD/month or $60 USD/year is
-preserved as a grandfathered Founding Proof Pro offer**; the standard planning
-price is **$9 USD/month or $90 USD/year**. It is not a live checkout, entitlement, or repository
+February 1, 2027 (UTC). From February 2, 2027, its seat is planned at
+**$12.95 USD/month or $139.95 USD/year**, the Full Suite price. It is not a live checkout, entitlement, or repository
 access restriction; GitHub repository metadata cannot provide those functions.
 It is framed as a customer-managed **GitHub Assurance Seat**: commit-bound proof
 review, visible Proof Debt, policy and exception records, and exportable
@@ -35,7 +34,7 @@ registry extension and local proof core free. All shipped capabilities remain
 free through December 14, 2026. Optional Proof Pro is planned at $9/month or
 $90/year, AppForge Builder at $24/month or $240/year, and Team Assurance at
 $20 per active contributor/month on an annual commitment or $24 monthly. The
-$5.95/$60 Founding Proof Pro price is grandfathered. No offer may start until
+$12.95/$139.95 Founding Proof Pro price is grandfathered. No offer may start until
 the explicit commercial activation gates are evidenced.
 
 ## The package boundary
