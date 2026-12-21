@@ -29,7 +29,6 @@ from .cli_foundations import (
     _doctor_report,
     _doctor_failures,
     add_app_parser,
-    doctor_fixes,
     add_deep_audit_parser,
     add_github_parser,
     add_integrations_parser,
@@ -441,8 +440,16 @@ def _print_doctor_module(module: Any, check: Any, workflow: dict) -> None:
         print("                 provenance: source identity is incomplete")
 
 
+def doctor_fixes(failed: list, live: dict) -> list[str]:
+    """Quoted upgrades for failing bricks, then the Live repair."""
+    out = [
+        f'python -m pip install --upgrade "{b.package}>={b.minimum}"' for b in failed
+    ]
+    return out + ([] if live["ok"] else [f"{live['reason']} {live['remediation']}"])
+
+
 def doctor_install_hints(failed: list) -> list[str]:
-    """Copy-paste-safe commands: one pinned extra first, then each brick quoted so `>=` is not a shell redirect."""
+    """The pinned extra, then doctor_fixes."""
     if sys.version_info < (3, 11):
         return [
             'Use Python 3.11+ in a fresh environment, then python -m pip install "factoryline-code-factory[factory]"'
@@ -501,6 +508,7 @@ def _doctor(
     if as_json or record:
         report = _doctor_report(checks, live, record)
     if as_json:
+        report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
         print(json.dumps(report, indent=2))
         return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)

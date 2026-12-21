@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 import pytest
 from factoryline.cli import main
-from factoryline.cli_foundations import doctor_fixes
+from factoryline.cli import doctor_fixes
 from factoryline.cli_agent import (
     _cf_check_problem,
     _claude_post_tool,
