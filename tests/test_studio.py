@@ -8420,6 +8420,45 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
     assert checks == [10]
 
 
+def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    starts = []
+
+    def once(server, directory):
+        starts.append((server.server_port, server.RequestHandlerClass.studio_token))
+        live.publish_viewer(directory, server.server_port)
+
+    monkeypatch.setattr(studio, "_watch_activity", once)
+    for _ in range(2):
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    port, token = starts[0]
+    assert starts[1][0] == port
+    assert starts[1][1] != token
+    with studio._LiveServer(("127.0.0.1", port), studio._ActivityHandler) as holder:
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+        assert starts[-1][0] != port == holder.server_port
+        with pytest.raises(OSError):
+            studio.serve_activity(tmp_path, directory, port, background=True)
+
+
+def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    live.publish_viewer(directory, 64453)
+    assert studio._viewer_port_hint(tmp_path, directory) == 64453
+    assert studio._viewer_port_hint(tmp_path / "other", directory) == 0
+    marker = directory / "viewer.json"
+    record = live.live_record(marker)
+    for invalid in (80, 65536, "64453", True):
+        live.write_live_record(marker, dict(record, port=invalid))
+        assert studio._viewer_port_hint(tmp_path, directory) == 0
+    live.write_live_record(marker, dict(record, viewer_sha256="0" * 64))
+    assert studio._viewer_port_hint(tmp_path, directory) == 0
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
     from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record

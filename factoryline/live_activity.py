@@ -3750,7 +3750,9 @@ def publish_viewer(directory: Path, port: int) -> None:
         and 0 < value <= 65535
     }
     write_live_record(registry, {**dict(list(peers.items())[-3:]), build: port})
-    write_live_record(directory / "viewer.json", dict(port=port, viewer_sha256=build))
+    workspace = _workspace_hash(directory.parent.parent)
+    marker = dict(port=port, viewer_sha256=build, workspace_sha256=workspace)
+    write_live_record(directory / "viewer.json", marker)
 
 
 def live_pulse(root):
