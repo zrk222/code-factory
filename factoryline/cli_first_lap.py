@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
 import re
@@ -2525,7 +2526,19 @@ def _offline_scan_child():
     commands = parser.add_subparsers(dest="cmd")
     add_scan_parser(commands)
     commands.choices["scan"].add_argument("--commit-range", nargs=2)
-    return _run_scan(parser.parse_args())
+    args = parser.parse_args()
+    gc.callbacks.append(_freeze_full_collection_survivors)
+    try:
+        return _run_scan(args)
+    finally:
+        gc.callbacks.remove(_freeze_full_collection_survivors)
+        gc.unfreeze()
+
+
+def _freeze_full_collection_survivors(phase, info):
+    """Keep the scan's long-lived trees out of later full collections."""
+    if phase == "stop" and info.get("generation") == 2:
+        gc.freeze()
 
 
 def _scan_staged(args: Any) -> dict:
