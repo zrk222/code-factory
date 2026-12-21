@@ -8219,6 +8219,14 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                     "() => streamDisabled && streamReconnectTimer && idleTag",
                     timeout=10000,
                 )
+                # A delayed pageshow or a focus bounce must not cancel a 404 cooldown.
+                assert page.evaluate("""() => {
+                    const retry = streamReconnectTimer;
+                    for (const name of ['pageshow', 'focus', 'online']) {
+                        window.dispatchEvent(new Event(name));
+                    }
+                    return streamDisabled && streamReconnectTimer === retry;
+                }""")
                 assert not page.evaluate("advanceRetry(29999)")
                 assert len(streams) == 1
                 unsupported.clear()
@@ -8410,6 +8418,45 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
         tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
     )
     assert checks == [10]
+
+
+def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    starts = []
+
+    def once(server, directory):
+        starts.append((server.server_port, server.RequestHandlerClass.studio_token))
+        live.publish_viewer(directory, server.server_port)
+
+    monkeypatch.setattr(studio, "_watch_activity", once)
+    for _ in range(2):
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    port, token = starts[0]
+    assert starts[1][0] == port
+    assert starts[1][1] != token
+    with studio._LiveServer(("127.0.0.1", port), studio._ActivityHandler) as holder:
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+        assert starts[-1][0] != port == holder.server_port
+        with pytest.raises(OSError):
+            studio.serve_activity(tmp_path, directory, port, background=True)
+
+
+def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    live.publish_viewer(directory, 64453)
+    assert studio._viewer_port_hint(tmp_path, directory) == 64453
+    assert studio._viewer_port_hint(tmp_path / "other", directory) == 0
+    marker = directory / "viewer.json"
+    record = live.live_record(marker)
+    for invalid in (80, 65536, "64453", True):
+        live.write_live_record(marker, dict(record, port=invalid))
+        assert studio._viewer_port_hint(tmp_path, directory) == 0
+    live.write_live_record(marker, dict(record, viewer_sha256="0" * 64))
+    assert studio._viewer_port_hint(tmp_path, directory) == 0
 
 
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
@@ -9120,6 +9167,98 @@ def test_static_clean_requires_launch_check_coverage():
         )
 
 
+@pytest.mark.parametrize(
+    "phase",
+    ["Python import context", "Python fixture context", "Python project contracts"],
+)
+def test_live_deadline_shows_true_coverage_without_raw_output(
+    tmp_path, monkeypatch, phase
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    target = live.retry_target(tmp_path, "factory", "scan", ["scan", "--static-only"])
+    op = live.LiveOperation(directory, "factory", "scan", "codex", target=target)
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    live.record_scan_result(
+        dict(
+            state="INCOMPLETE",
+            verdict="INCOMPLETE",
+            run_receipt_sha256="d" * 64,
+            deadline=dict(phase=phase, seconds=90, cleanup_confirmed=True),
+            static_security=dict(
+                audit_coverage=dict(files_audited=0, files_discovered=403)
+            ),
+        )
+    )
+    op.record(status="finished", exit_code=5)
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert row["verdict"] == "INCOMPLETE"
+    assert row["deadline"] == {
+        "phase": phase,
+        "seconds": 90,
+        "audited": 0,
+        "total": 403,
+    }
+    row["deadline"].update(phase="PRIVATE_OUTPUT", total=-1, audited=True)
+    assert "PRIVATE_OUTPUT" not in json.dumps(live._scan_summary(row))
+
+
+def test_live_workflow_retries_bind_the_evidence_paths(tmp_path):
+    from factoryline import live_activity as live
+
+    def scope(contract, observations):
+        args = [
+            "audit",
+            "workflows",
+            "--contract",
+            contract,
+            "--observations",
+            observations,
+        ]
+        return live.retry_target(tmp_path, "factory", "audit", args)
+
+    target = scope("first.json", "out.json")
+    assert target and scope("first.json", "out.json") == target
+    assert scope("second.json", "out.json") != target
+    assert scope("first.json", "other.json") != target
+    assert (
+        live.retry_target(tmp_path, "factory", "audit", ["audit", "taxonomy"]) != target
+    )
+
+
+def test_live_scan_strip_retry_budget_matches_only_a_changed_time_limit(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.worker_budget import strip_retry_budget
+
+    positional = ["scan", "--", "--time-budget=90"]
+    strip_retry_budget(positional, "scan")
+    assert positional == ["scan", "--", "--time-budget=90"]
+
+    def target(*extra):
+        return live.retry_target(
+            tmp_path, "factory", "scan", ["scan", "--static-only", *extra]
+        )
+
+    assert (
+        target()
+        == target("--time-budget", "1.5", "--json")
+        == target("--time-budget=90")
+    )
+    for option in (
+        "--max-files=20",
+        "--staged",
+        "--strict",
+        "--time-budget=-2",
+        "--time-budget=nan",
+        "--root=other",
+        "--time-budget",
+    ):
+        assert target(option) != target()
+    assert target("--time-budget", "--strict") != target()
+
+
 def test_live_retry_extends_time_without_changing_coverage(tmp_path):
     from factoryline import live_activity as live
 
@@ -9526,10 +9665,36 @@ def test_live_factory_commands_use_viewer_runtime(tmp_path, monkeypatch, argv):
     assert (b"--run-bricks" if "check" in argv else b"appforge") in result.stdout
 
 
-def test_live_companion_keeps_existing_entry_point(monkeypatch):
+def test_live_companion_prefers_same_forge_as_doctor(tmp_path, monkeypatch):
+    import os
+    import sys
+    from factoryline import cli_studio, protocol
+
+    ambient, runtime = tmp_path / "old", tmp_path / "current"
+    name = "forge.exe" if os.name == "nt" else "forge"
+    for directory in (ambient, runtime):
+        directory.mkdir()
+        (directory / name).touch(mode=0o700)
+    monkeypatch.setenv("PATH", str(ambient))
+    monkeypatch.setattr(sys, "argv", ["-c"])
+    monkeypatch.setattr(sys, "executable", str(runtime / "python"))
+    entry = protocol.companion_binary("forge")
+    assert entry == str(runtime / name)
+    assert cli_studio._live_argv("forge", ["qa", "--strict"]) == [
+        entry,
+        "qa",
+        "--strict",
+    ]
+    (runtime / name).unlink()
+    fallback, action = cli_studio._live_argv("forge", ["qa"])
+    assert os.path.samefile(fallback, ambient / name) and action == "qa"
+
+
+def test_live_companion_keeps_existing_entry_point(tmp_path, monkeypatch):
     import shutil
     from factoryline import cli_studio
 
+    monkeypatch.setattr(cli_studio.sys, "executable", str(tmp_path / "python"))
     monkeypatch.setattr(shutil, "which", lambda name: "tools/" + name)
     assert cli_studio._live_argv("specline", ["strict", "demo"]) == [
         "tools/specline",
@@ -11469,3 +11634,40 @@ def test_live_launch_check_endpoint_and_three_mode_senior_ui(tmp_path):
         finally:
             server.shutdown()
             thread.join(timeout=2)
+
+
+def test_live_deadline_accepts_exact_bounds_and_discards_private_invalid_fields():
+    from factoryline.telemetry import live_deadline
+
+    row = {
+        "verdict": "INCOMPLETE",
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "audited": 2,
+            "total": 3,
+            "cleanup_confirmed": False,
+            "private_output": "secret",
+        },
+    }
+    assert live_deadline(row) == {
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "audited": 2,
+            "total": 3,
+            "cleanup_confirmed": False,
+        }
+    }
+    assert live_deadline(row, {"files_audited": True, "files_discovered": 3}) == {
+        "deadline": {
+            "phase": "reading files",
+            "seconds": 86400,
+            "cleanup_confirmed": False,
+        }
+    }
+    row["deadline"]["seconds"] = 86401
+    assert live_deadline(row) == {}
+    row["deadline"]["seconds"] = 1
+    row["verdict"] = "PASS"
+    assert live_deadline(row) == {}

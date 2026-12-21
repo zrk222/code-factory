@@ -13,7 +13,7 @@ Every capability shipped before the commercial transition is free through
 - **Proof Pro — $9 USD/month or $90 USD/year:** advanced proof, hosted
   proof-aware continuity, authorized cross-workspace evidence recall, and
   retention/export controls. Early adopters may retain the grandfathered
-  $5.95/month or $60/year Founding Proof Pro price.
+  $12.95/month or $139.95/year Founding Proof Pro price.
 - **AppForge Builder — $24 USD/month or $240 USD/year:** Proof Pro plus
   AppForge storyboards and design contracts, SaaS promise-to-permission proof,
   and supervised Junie-compatible missions. Hosted model, build, render,

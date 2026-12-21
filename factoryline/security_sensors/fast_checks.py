@@ -822,6 +822,10 @@ def format_dependency_checks(dependencies: dict) -> str:
 def _pattern_summary(patterns, limit):
     lines = []
     state = patterns.get("state")
+    if state == "OK" and patterns.get("files_matched") == 0:
+        return [
+            "fast     : no eligible files for the pattern lane (Python is checked separately)"
+        ]
     if state == "OK":
         lines.append(
             f"fast     : {patterns['finding_count']} pattern leads in {patterns['files_scanned']} files (single-line checks, precision not measured)"

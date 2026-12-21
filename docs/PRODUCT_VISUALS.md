@@ -2,6 +2,17 @@
 
 [Open the product preview](PREVIEW.md) · [See what each brick delivers](OVERVIEW.md)
 
+## Code Factory Live
+
+The narrow editor pane shows the workflow, token meter, seven bricks and
+proof trail together. [Open the original PNG](assets/code-factory-live.png)
+or [review the measured Codex and Claude Code sample](SAVINGS_TRACKER.md#codex-and-claude-code).
+
+<p align="center">
+  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="724" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
 ## Prestige design review
 
 [View the three-page PDF](assets/prestige-design-review.pdf) for a side-by-side

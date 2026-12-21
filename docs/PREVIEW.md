@@ -12,6 +12,21 @@ product brief to a test that can catch the failure, then see the working app.
 [Try a checkout bug in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
 [Open the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)
 
+## Code Factory Live
+
+Follow a change from **Prepare** to **Receipt**. Here, Codex has handed a
+repository check to ForgeLine. The arrow points to the active brick.
+**Need attention** shows zero open issues, while **Proof trail** still lists
+limits on nine earlier receipts. Open a receipt to see what it covered.
+
+<p align="center">
+  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="640" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
+[Open Live in your editor](AI_CLIENTS.md#live-brick-activity) ·
+[See measured results](SAVINGS_TRACKER.md#codex-and-claude-code)
+
 ## Would your test catch the break?
 
 [![A Boolean check passes even when checkout charges for shipping. A free-shipping assertion catches the broken checkout.](assets/first-proof-live-demo.gif)](OVERVIEW.md#run-the-demo-yourself)
@@ -63,7 +78,9 @@ steps without giving the connector access to your checkout.
 ## Follow the work in your editor
 
 <!-- cf-live-sample -->
-**More room for code in your prompt.** In one Codex session and one Claude Code session, 30 distinct reports used **309,004 tokens** in full. Their briefs used **7,574**. That's [301,430 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+**Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
+
+Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 tokens** versus **2,172,470** for full JSON. That’s [2,146,251 fewer report tokens (98.8%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code). Agents and optional model reviews still use tokens.
 
 **35,253 fewer input tokens across three reports.**
 In a [tracked Code Factory session](SAVINGS_TRACKER.md#tracked-session),

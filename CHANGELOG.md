@@ -2,16 +2,25 @@
 
 ## Unreleased
 
-- **More free room** — Basic now includes 15 Proof Agent workflows and 15 metered full security scans per person each month, up from 5 and 2, from February 2, 2027 UTC. Local CLI audits stay unlimited. Solo (25 and 25) and Full Suite (100 and 100) are unchanged.
-- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates.
+## 0.55.0 (2026-12-21)
 
-## 0.55.0 (2026-12-20)
+- **Free allowance** — Starting February 2, 2027 UTC, Basic includes 15 Proof Agent workflows and 15 metered scans per person each month, up from 5 and 2. Local CLI audits remain unlimited. Solo and Full Suite are unchanged (#901).
+- **First Proof** — When a Python wrapper only returns a value, First Proof can challenge an executed comparison in a same-file helper it calls. A `return None` crash alone no longer earns CAUGHT in `--mine`. The scan explanation also distinguishes Python analysis from pattern coverage and names limits on SQL injection checks.
 
-- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The comparison measures report size. Billing depends on the provider (#888).
+- **Measured review context** — [85 reports across Codex and Claude Code](docs/SAVINGS_TRACKER.md#codex-and-claude-code) took 26,219 tokens as briefs and 2,172,470 as full JSON. That leaves 2,146,251 fewer tokens (98.8%) to send if you choose the briefs. Deterministic local checks use zero model tokens. Receipts record the checks, inputs, verdict and coverage gaps. Agent work and optional model reviews are separate.
+- **Claude verification** — Foreground checks need a positive result before the plugin displays CF VERIFIED. Failed exits, startup text and no-op results cannot earn a stamp. The settings installer retries short Windows locks and preserves concurrent edits (#894, #896).
+- **Workspace scans** — `factory scan` stops after 90 seconds by default. Use `--time-budget SECONDS` to choose the limit. Expiry returns exit 5, partial findings and remaining Python coverage. `factoryd --prewarm` can prepare matching Python observations once while idle. The next scan still evaluates policy.
+- **Credential reviews** — Recognized test signing values and example defaults are MEDIUM. Receipts show the original severity and source role. Other credential findings remain ineligible for risk acceptance. Baseline updates explain each refusal and whether a dispute is available.
+- **IDE setup** — Doctor distinguishes an unreachable companion command from a missing package. Assembly and Doctor can use launchers next to the active Python interpreter when the IDE shortens PATH.
+
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. Live marks an older brief as stale separately from the editor’s usage counter. The comparison measures report size. Billing depends on the provider (#888, #892).
 
 - **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check (#886).
 
 ### Upgrade notes
+
+- **Editor pricing plans** — The JetBrains and Open VSX planning documents now match the Full Suite price. The editor offers remain inactive. No checkout or subscription changed.
+- **Python proof results** — First Proof can change an integer, float or boolean return value and remove a simple addition or subtraction. A type-only check can now expose a hollow test. A crash or an assertion inside application code alone cannot earn CAUGHT.
 
 - **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection (#885).
 
@@ -21,6 +30,11 @@
 - **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
 
 ### Daily checks and proof
+
+- **Claude Code** — The hook names the next repair for an invalid check. Help text stays out of the hook response and quoted command examples no longer interrupt work (#897).
+- **Live** — When a scan exits with code 2 and records no verdict, its history says “Not run”. It cannot clear a previous finding. Check the terminal for the original error (#900).
+- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates (#899).
+- **First Proof on a diff** — Repeat checks reuse test calls and function boundaries when file contents match. Each run checks the current diff before picking a function. An unchanged helper called first can no longer hide a later call to a changed function (#894, #898).
 
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
 - **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.

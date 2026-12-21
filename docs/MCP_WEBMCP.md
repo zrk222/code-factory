@@ -42,6 +42,8 @@ Every tool has a strict JSON input schema, a deterministic name, and read-only a
 
 ## Inspect evidence in Live
 
+[Preview the Live pane](PREVIEW.md#code-factory-live) to see where checks and receipts appear.
+
 Open **Next move → Agent handoff**. Start with `factory.live_status` and use
 **Copy brief** when browser tools are unavailable. The brief includes the
 current check digest where verified, a structured next step and a SHA-256

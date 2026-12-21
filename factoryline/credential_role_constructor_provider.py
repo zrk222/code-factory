@@ -5351,14 +5351,15 @@ def verified_security_tree(
         audit.contracts._clear_analysis_sidecars(tree)
     tree._oracle_source_sha256 = binding["sha256"]
     if (source_context or {}).get("_security_source_model") is None:
-        model = SourceSnapshotIndex
-        digest = binding["sha256"]
-        if fingerprint is not None:
-            model = security_snapshot_model
-            digest = audit._oracle_tree_fingerprint(tree)
-        tree._security_source_model = model(
-            workspace, {path: tree}, {path: data}, {path: digest}
-        )
+        if fingerprint is None:
+            tree._security_source_model = SourceSnapshotIndex(
+                workspace, {path: tree}, {path: data}, {path: binding["sha256"]}
+            )
+        else:
+            # Transport validation above is independent of this local capture.
+            _, tree._security_source_model = _captured_security_snapshot_model(
+                audit, workspace, {path: tree}, {path: data}, own=True
+            )
     return tree
 
 

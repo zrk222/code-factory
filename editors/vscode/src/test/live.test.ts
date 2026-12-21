@@ -262,6 +262,11 @@ test("trusted local Live markers open, reuse and explicitly reopen the editor pa
     assert(statusVisible);
     assert.deepEqual(reveals, [3]);
 
+    // The mock reuses one port for different workspaces. Close both old panes
+    // before changing its identity so their health checks cannot add pulses.
+    panels[1].dispose();
+    panels[2].dispose();
+
     const third = { scheme: "file", fsPath: path.join(root, ".factory", "live-" + "c".repeat(24), "panel.json") };
     await fs.mkdir(path.dirname(third.fsPath));
     observedHash = scopedHash("c");

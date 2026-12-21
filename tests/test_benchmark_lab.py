@@ -1722,12 +1722,17 @@ assert _recall_binding(dict(path='src/entry.py', source_sha256='a'*64)) == ('src
 assert classification_metrics(dict(tp=3, fp=1, fn=2, tn=5))['precision'] == .75
 for name in ('benchmark_lab', 'deep_audit_io', 'review_audits'):
     assert 'factoryline.' + name not in sys.modules, name
+print("AGGREGATE_METRICS_VERIFIED")
 """
-    subprocess.run(
+    result = subprocess.run(
         [sys.executable, "-c", script],
         check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
         cwd=Path(__file__).resolve().parents[1],
     )
+    assert result.stdout.strip() == "AGGREGATE_METRICS_VERIFIED"
 
 
 def test_shared_metrics_preserve_denominators_and_legacy_api():
@@ -5985,3 +5990,40 @@ def test_swe_frozen(tmp_path):
             score([dict(outcomes[0], **{field: value}), *outcomes[1:]])
     outcomes[101]["confirmed"] = True
     assert score(outcomes) == "FAIL"
+
+
+def test_review_counterexample_rejects_duplicate_source_and_recovers(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    (tmp_path / "issue.txt").write_text(
+        "Return true at the threshold", encoding="utf-8"
+    )
+    source = tmp_path / "price.py"
+    source.write_text("def threshold(n):\n    return n > 5\n", encoding="utf-8")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py", "price.py"],
+        anchor=["price.py:2"],
+        reviews=[],
+        second_look=[],
+    )
+    with pytest.raises(CounterexampleError) as caught:
+        review_counterexample(tmp_path, args)
+    assert caught.value.code == "REVIEW_INPUT_INVALID"
+
+    args.files.pop()
+    packet = review_counterexample(tmp_path, args)
+    assert packet["state"] == "AWAITING_REVIEWS"
+    assert packet["sites"][0] == {"file": "price.py", "line": 2}
+    assert packet["execution_verified"] is False
+    assert packet["blocking_authority"] is False
+    assert (
+        review_counterexample(tmp_path, args)["receipt_sha256"]
+        == packet["receipt_sha256"]
+    )
+
+    source.write_text("def threshold(n):\n    return n >= 5\n", encoding="utf-8")
+    assert (
+        review_counterexample(tmp_path, args)["packet_sha256"]
+        != packet["packet_sha256"]
+    )

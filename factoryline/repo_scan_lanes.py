@@ -13,6 +13,7 @@ import hmac
 import tempfile
 import io
 import json
+from .worker_budget import _SCAN_STATS, scan_progress
 import os
 from pathlib import Path
 import re
@@ -37,6 +38,7 @@ from .first_lap import (
     _severity_rank,
     _static_findings,
     _unwaivable,
+    _waivable_signing_role,
     _utc_today,
 )
 from .run_metrics import _SHA256
@@ -298,13 +300,13 @@ def _save_python_scan(path, key, scope, result):
         with os.fdopen(fd, "wb") as f:
             f.write(hmac.digest(key, scope[0] + body, "sha256") + body)
         os.replace(tmp, path)
+        return True
     finally:
         Path(tmp).unlink(missing_ok=True)
 
 
 def _cached_python_lane(scan, root, **options):
     """CLI-only local observations. Never persist a baseline decision, worker result or gate."""
-    from .context_efficiency import _SCAN_STATS
 
     stats = _SCAN_STATS.get()
     if not stats:
@@ -312,7 +314,14 @@ def _cached_python_lane(scan, root, **options):
     stats["phase"] = "Python analysis"
     started = time.perf_counter()
     try:
-        return _reuse_python_observations(scan, root, options, stats)
+        result = _reuse_python_observations(scan, root, options, stats)
+        scan_progress(
+            phase="checking coverage",
+            coverage=result.get("audit_coverage", {}),
+            findings=result.get("findings", []),
+            reused=stats["python_files_reused"],
+        )
+        return result
     finally:
         stats["python_ms"] = round((time.perf_counter() - started) * 1000)
         stats["phase"] = "checking coverage"
@@ -322,6 +331,9 @@ def _reuse_python_observations(scan, root, options, stats):
     from . import review_audits as audit
     from .context_efficiency import _scan_memo, _scan_input_key
 
+    # Static and full scans use the same unpartitioned Python analysis.
+    if options.get("source_partition") is None:
+        options.pop("source_partition", None)
     memo = None
     errors = (
         OSError,
@@ -337,13 +349,17 @@ def _reuse_python_observations(scan, root, options, stats):
         if memo and (saved := _read_python_scan(*memo)):
             if memo[2] == _scan_input_key(root, options):
                 stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
+                stats["cache"] = "reused"
                 return saved
     except errors:
         memo = None
+    if not memo and stats.get("prewarm"):
+        raise ValueError("Workspace cannot be cached.")
     result = scan(root, **options)
     try:
         if memo and memo[2] == _scan_input_key(root, options):
-            _save_python_scan(*memo, result)
+            if _save_python_scan(*memo, result):
+                stats["cache"] = "stored"
     except errors:
         pass
     return result
@@ -1264,6 +1280,27 @@ def _mixed_security_report(workspace, python, native, projection_error=None):
     return {**result, "audit_sha256": _digest(result)}, error
 
 
+def _prewarm_observations(workspace):
+    """Use precisely the normal, offline, unpartitioned Python input contract."""
+    from .pytest_collection_audit import advisory_collection_context
+    from .review_audits import _validate_source_file_limit
+    from .workspace_advisor import _workspace_inventory
+
+    root = Path(workspace).resolve(strict=True)
+    stats = dict(prewarm=True, reuse=True, python_files_reused=0)
+    token = _SCAN_STATS.set(stats)
+    try:
+        with advisory_collection_context(True):
+            _scan_static_security(
+                root,
+                _workspace_inventory(root),
+                max_files=_validate_source_file_limit(None),
+            )
+        return stats.get("cache", "unavailable")
+    finally:
+        _SCAN_STATS.reset(token)
+
+
 def _scan_static_security(
     workspace: Path,
     inventory: dict[str, Any],
@@ -1347,6 +1384,8 @@ def _repo_scan_state(
 
 def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     """Name each block that no baseline or severity threshold may clear."""
+    if "deadline" in result:
+        return ["DEADLINE"]
     if result.get("state") not in {"BLOCKED", "INVALID"}:
         return []
     from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
@@ -1444,7 +1483,8 @@ def _disposition_counts(accepted: list[dict[str, Any]]) -> dict[str, Any]:
     """Report disputes and pre-dispute CRITICAL/secret acceptances, never hide them."""
     disputed = sum("disposition" in entry for entry in accepted)
     legacy = sum(
-        "disposition" not in entry and _unwaivable(entry["rule"], entry["severity"])
+        "disposition" not in entry
+        and _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
         for entry in accepted
     )
     counts = {"disputed": disputed} if disputed else {}
@@ -1461,6 +1501,7 @@ _GATE_ACCEPTANCE_KEYS = (
     "ticket",
     "approver",
     "disposition",
+    "source_role",
 )
 
 
@@ -1472,7 +1513,9 @@ def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...], fields: di
     if fid in active:
         return active[fid]
     severity = str(row.get("severity") or "").upper()
-    if disputes or _unwaivable(_finding_rule(row), severity):
+    if disputes or _unwaivable(
+        _finding_rule(row), severity, _waivable_signing_role(row)
+    ):
         return None
     return fields
 
@@ -1502,7 +1545,7 @@ def accept_scan_findings(
 ) -> tuple[dict[str, Any], int]:
     """Accept every waivable finding; keep unexpired entries and drop stale ones.
 
-    A ticket and approver are recorded when given. CRITICAL and secret
+    A ticket and approver are recorded when given. CRITICAL and actual credential
     findings are never accepted as risk: they keep blocking unless named in
     ``disputes``, which records an approved false positive instead. A dispute
     request accepts nothing else that is new.

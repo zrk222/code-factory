@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from collections import Counter, deque
 import os
 import re
+from .worker_budget import strip_retry_budget
+from .telemetry import live_deadline, project_usage
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -839,11 +841,14 @@ def retry_target(root, brick, action, arguments):
         return None
     if action == "verify-workers":
         return (str(root.resolve()), _worker_scope(arguments))
-    if action not in ("scan", "check") and arguments[:2] != ["audit", "data"]:
+    if action not in ("scan", "check") and tuple(arguments[:2]) not in (
+        ("audit", "data"),
+        ("audit", "workflows"),
+    ):
         return None
     args = list(arguments)
-    if action == "check":
-        _strip_retry_budget(args)
+    if action in ("check", "scan"):
+        strip_retry_budget(args, action)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
 
 
@@ -858,20 +863,6 @@ def _worker_scope(arguments):
             if equals or (following and not following.startswith("-")):
                 scope[name] = value if equals else following
     return ("verify-workers", scope["--root"], scope["--verify-workers"])
-
-
-def _strip_retry_budget(args):
-    for i, arg in enumerate(args):
-        if arg == "--budget" and i + 1 < len(args):
-            if (
-                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
-                and 1 <= int(args[i + 1]) <= 300
-            ):
-                del args[i : i + 2]
-            break
-        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
-            del args[i]
-            break
 
 
 def _challenge_alias(brick, action, target):
@@ -1284,6 +1275,7 @@ def _scan_summary(row):
         verdict=verdict,
         receipt_sha256=pin,
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
+        **live_deadline(row),
     )
     _language_summary(view, row.get("worker_coverage"))
     _policy_gap_summary(view, row.get("policy_gaps"))
@@ -1811,7 +1803,6 @@ def _live_host_usage(root):
 
 def _usage_views(root):
     from .savings import live_meter, native_usage, context_comparison
-    from .telemetry import project_usage
 
     action = "connect"
     try:
@@ -2166,6 +2157,9 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
         view = dict(
             verdict=verdict,
             receipt_sha256=pin if valid else None,
+            **live_deadline(
+                result, result.get("static_security", {}).get("audit_coverage", {})
+            ),
             observations=len(findings)
             + len((result.get("fast_checks") or {}).get("findings", []))
             + len((result.get("text_integrity") or {}).get("findings", []))
@@ -3754,7 +3748,9 @@ def publish_viewer(directory: Path, port: int) -> None:
         and 0 < value <= 65535
     }
     write_live_record(registry, {**dict(list(peers.items())[-3:]), build: port})
-    write_live_record(directory / "viewer.json", dict(port=port, viewer_sha256=build))
+    workspace = _workspace_hash(directory.parent.parent)
+    marker = dict(port=port, viewer_sha256=build, workspace_sha256=workspace)
+    write_live_record(directory / "viewer.json", marker)
 
 
 def live_pulse(root):

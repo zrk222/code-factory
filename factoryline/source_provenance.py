@@ -5124,8 +5124,12 @@ def _positional_signing_source_role(relative, slot, value, evidence):
     """Keep unverified local signing values visible with their static source role."""
     if evidence != "configuration_slot" or slot not in {"SECRET_KEY", "secret_key"}:
         return None
+    # A short literal in a test may still be a deployed signing key. Require
+    # an explicit fixture marker, even when the path looks like test code.
     if _is_test_module(relative) and re.fullmatch(
-        r"[A-Za-z][A-Za-z0-9 _.-]{0,15}", value
+        r"config|secret_key|(?:test|sample|dummy|fixture|example)(?:[ _.-](?:key|secret|only))?",
+        value,
+        re.IGNORECASE | re.ASCII,
     ):
         return "test_signing_value"
     if relative.startswith(("examples/", "sample/")) and value == "dev":
@@ -5166,13 +5170,17 @@ def positional_credential_findings(tree, relative, nodes, consumed=frozenset()):
                 relative,
                 node,
                 "Credential-like material is assigned as a source literal.",
-                "CRITICAL",
+                "MEDIUM" if role else "CRITICAL",
                 name=slot
                 if isinstance(slot, str) and slot.isidentifier()
                 else "literal",
                 credential_position=located[0],
                 value_evidence=evidence,
-                **({"source_role": role} if role else {}),
+                **(
+                    {"source_role": role, "severity_downgrade_from": "CRITICAL"}
+                    if role
+                    else {}
+                ),
             )
         )
     return sorted(findings, key=lambda row: (row["line"], row["column"]))

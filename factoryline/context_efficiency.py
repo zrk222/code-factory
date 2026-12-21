@@ -19,7 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
-from contextvars import ContextVar
+from .worker_budget import _SCAN_STATS as _SCAN_STATS
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -114,7 +114,7 @@ from .import_context import (
     _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
     _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
 )
-from . import PrefixedCodedError
+from . import PrefixedCodedError, fast_ast_nodes
 from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
 from .import_context import prepared_security_snapshot_batch
@@ -516,11 +516,16 @@ def bind_application_fixture_context(
         if index is not None
         else roles.SourceSnapshotIndex(root, snapshots, captured, inventory)
     )
-    presentation = (
-        roles.PresentationRoleIndex(source, imports, audit)
-        if isinstance(imports, Mapping)
-        else None
-    )
+    presentation = None
+
+    def load_presentation():
+        # One index per capture, only when a literal needs cross-file resolution.
+        nonlocal presentation
+        if presentation is None:
+            presentation = roles.PresentationRoleIndex(source, imports, audit)
+        return presentation
+
+    fallback = load_presentation if isinstance(imports, Mapping) else None
     manifest = {
         path.relative_to(root).as_posix(): digest for path, digest in inventory.items()
     }
@@ -538,14 +543,14 @@ def bind_application_fixture_context(
             tree,
             audit,
             lambda node, literal: _application_literal_evidence(
-                fixture, index, presentation, path, node, literal
+                fixture, index, fallback, path, node, literal
             ),
             {"inventory_sha256": digest, "configuration_sha256": config_hashes},
             candidates[path],
         )
 
 
-def _application_literal_evidence(fixture, index, presentation, path, node, literal):
+def _application_literal_evidence(fixture, index, fallback, path, node, literal):
     item = (
         fixture.application_test_secret_evidence(
             index, path, node.value.lineno, literal
@@ -553,7 +558,8 @@ def _application_literal_evidence(fixture, index, presentation, path, node, lite
         if index is not None
         else {}
     )
-    if item.get("eligible") is not True and presentation is not None:
+    if item.get("eligible") is not True and fallback is not None:
+        presentation = fallback()
         item = presentation.evidence(path, node)
         if item.get("eligible") is True:
             source = presentation.source
@@ -612,7 +618,7 @@ def bind_django_fixture_context(
 
 def _fixture_literal_candidates(tree, audit):
     candidates = []
-    for node in ast.walk(tree):
+    for node in fast_ast_nodes(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -763,9 +769,6 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
         ):
             raise OSError("source changed during read")
     return data
-
-
-_SCAN_STATS = ContextVar("python_scan_stats", default=None)
 
 
 def _scan_auth_key(workspace):
@@ -1615,12 +1618,7 @@ def _closed_capability_use_proof(
 
 def _bounded_ast_nodes(scope):
     """Walk an AST only up to the shared proof node limit."""
-    nodes = []
-    for node in ast.walk(scope):
-        if len(nodes) >= MAX_AST_NODES:
-            return None
-        nodes.append(node)
-    return nodes
+    return fast_ast_nodes(scope, limit=MAX_AST_NODES)
 
 
 def _capability_uses_match(scope_nodes, binding, uses):

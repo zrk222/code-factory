@@ -1760,6 +1760,7 @@ def test_capture_diagnostic_summary_reports_bound_gate_facts():
     [(b"\n", b"\n"), (b"\r\n", b"\r\n"), (b"\n", b"")],
     ids=["lf", "crlf", "no-final-newline"],
 )
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_capture_records_real_all_case_failure(
     tmp_path, line_end, final_end
 ):
@@ -1813,6 +1814,7 @@ def test_local_production_mutation_capture_records_real_all_case_failure(
 
 
 @pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_mutation_keeps_venv_launcher_path(tmp_path, monkeypatch, explicit):
     from factoryline import runtime_audit_runner as runner
     from factoryline.runtime_audit_common import RuntimeAuditError
@@ -1859,6 +1861,7 @@ def test_local_mutation_keeps_venv_launcher_path(tmp_path, monkeypatch, explicit
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX venv interpreter links")
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_mutation_preserves_real_symlinked_venv_imports(tmp_path):
     import subprocess
     import sysconfig
@@ -2050,6 +2053,7 @@ def _refresh_candidate_manifest_digests(capture):
         ).hexdigest()
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_native_v3_candidate_binds_full_config_and_each_case_definition(tmp_path):
     from copy import deepcopy
     from hashlib import sha256
@@ -2130,6 +2134,7 @@ def test_native_v3_candidate_binds_full_config_and_each_case_definition(tmp_path
     )
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_avoids_same_timestamp_bytecode_cache(
     tmp_path, monkeypatch
 ):
@@ -2166,6 +2171,7 @@ def test_local_production_mutation_avoids_same_timestamp_bytecode_cache(
     )
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_rejects_unrelated_assertion_failure(tmp_path):
     test, _ = _mutation_project(tmp_path)
     test.write_text(
@@ -2208,6 +2214,7 @@ def test_local_production_mutation_rejects_unrelated_assertion_failure(tmp_path)
     ]
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_capture_rejects_unbound_patch(tmp_path):
     from factoryline.runtime_audit_common import RuntimeAuditError
 
@@ -2227,6 +2234,7 @@ def test_local_production_mutation_capture_rejects_unbound_patch(tmp_path):
     assert not (tmp_path / ".factory/capture-invalid").exists()
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_capture_rejects_duplicate_patch_bytes(tmp_path):
     from factoryline.runtime_audit_common import RuntimeAuditError
 
@@ -2250,6 +2258,7 @@ def test_local_production_mutation_capture_rejects_duplicate_patch_bytes(tmp_pat
     assert not (tmp_path / ".factory/capture-invalid").exists()
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_does_not_credit_assertion_error_from_production(
     tmp_path,
 ):
@@ -2271,6 +2280,7 @@ def test_local_production_mutation_does_not_credit_assertion_error_from_producti
     assert observation["assertion_observations"][0]["failure_visible"] is False
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_keeps_pytest_deselection_incomplete(tmp_path):
     test, assertion_line = _mutation_project(tmp_path, parameterized=True)
     (tmp_path / "pyproject.toml").write_text(
@@ -2307,6 +2317,7 @@ def test_production_mutation_requires_identical_case_catalogs():
     assert same_mutation_case_catalogs(baseline, mutant)
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_config_drift_is_incomplete(tmp_path):
     test, assertion_line = _mutation_project(tmp_path)
     test.write_text(
@@ -2336,6 +2347,7 @@ def test_local_production_mutation_config_drift_is_incomplete(tmp_path):
     assert saved["baseline_observation"] is not None
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_production_mutation_rejects_target_symlink_after_baseline(
     tmp_path, monkeypatch
 ):

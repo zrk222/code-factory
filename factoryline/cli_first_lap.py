@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import gc
 import hashlib
 import json
 import re
@@ -116,6 +115,14 @@ from . import file_sha256
 from .cli_coordination import _display_value
 import os
 import threading
+from .worker_budget import (
+    _SCAN_STATS,
+    _freeze_full_collection_survivors as _freeze_full_collection_survivors,
+    run_scan_child,
+    scan_progress,
+    seal_deadline,
+    supervised_scan,
+)
 import time
 
 
@@ -2526,19 +2533,7 @@ def _offline_scan_child():
     commands = parser.add_subparsers(dest="cmd")
     add_scan_parser(commands)
     commands.choices["scan"].add_argument("--commit-range", nargs=2)
-    args = parser.parse_args()
-    gc.callbacks.append(_freeze_full_collection_survivors)
-    try:
-        return _run_scan(args)
-    finally:
-        gc.callbacks.remove(_freeze_full_collection_survivors)
-        gc.unfreeze()
-
-
-def _freeze_full_collection_survivors(phase, info):
-    """Keep the scan's long-lived trees out of later full collections."""
-    if phase == "stop" and info.get("generation") == 2:
-        gc.freeze()
+    return run_scan_child(_run_scan, parser.parse_args())
 
 
 def _scan_staged(args: Any) -> dict:
@@ -2581,7 +2576,9 @@ def _scan_staged(args: Any) -> dict:
     generated = sorted(name for name in selected if name.startswith(".factory/"))
     generated_names = set(generated)
     rows = [row for row in rows if row[0] not in generated_names]
-    with TemporaryDirectory(prefix="factory-staged-") as directory:
+    with TemporaryDirectory(
+        prefix="factory-staged-", dir=getattr(args, "_scratch", None)
+    ) as directory:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
         result = run_repo_scan(captured, deep=False, max_files=args.max_files)
@@ -2761,6 +2758,23 @@ def _detailed_scan_exit(result, gate, completed, require_complete=False):
     return 2
 
 
+def _report_baseline_refusals(result, entries, policy, stream):
+    from .first_lap import _finding_rule, _static_findings
+
+    kept = {entry["finding_id"] for entry in entries}
+    for row in _static_findings(result):
+        if (fid := row.get("finding_id")) in kept:
+            continue
+        action = "Fix the finding. Policy disables disputes."
+        if not policy or policy.get("allow_disputes", True):
+            action = f"Fix it or review a false positive with --dispute {fid} --owner O --reason R --approver A."
+        print(
+            f"refused  : {_display_value(row['path'])}:{row['line']} {_finding_rule(row)} "
+            f"({row['severity']}). CRITICAL and credential risks cannot be accepted. {action}",
+            file=stream,
+        )
+
+
 def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) -> int:
     from .adoption import accept_scan_findings, load_scan_baseline
     from .cli_review_surfaces import write_review_baseline
@@ -2778,6 +2792,10 @@ def _update_scan_baseline(args: Any, result: dict, baseline, completed: bool) ->
         print(f"baseline not updated: {exc}", file=sys.stderr)
         return 2
     stream = sys.stderr if args.json or getattr(args, "sarif", False) else sys.stdout
+    if not getattr(args, "dispute", None):
+        _report_baseline_refusals(
+            result, document["entries"], args.waiver_policy, stream
+        )
     print(
         f"baseline : {len(document['entries'])} accepted ({added} new) in "
         f"{baseline['path'] if baseline else path.name}, "
@@ -2804,8 +2822,6 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
 
 @contextmanager
 def _scan_clock(args):
-    from .context_efficiency import _SCAN_STATS
-
     stats = dict(
         python_ms=0,
         python_files_reused=0,
@@ -2854,6 +2870,16 @@ def _record_scan_timing(result, stats, staged):
     result["run_receipt_sha256"] = compat_sha({**core, "timing": result["timing"]})
 
 
+def _local_analysis(args, stats):
+    if getattr(args, "staged", False):
+        return _scan_staged(args)
+    result = _workspace_scan(args)
+    stats["phase"] = "fast checks"
+    scan_progress(phase=stats["phase"])
+    _attach_fast_checks(result, args)
+    return result
+
+
 def _execute_scan_request(
     args: Any, interactive: bool, baseline=None
 ) -> tuple[dict, int, bool]:
@@ -2861,15 +2887,14 @@ def _execute_scan_request(
         _tty_status(f"Scanning {args.root} ...")
     try:
         staged = getattr(args, "staged", False)
+        from . import assembly_process
+
         with _scan_clock(args) as stats:
-            result = _scan_staged(args) if staged else _workspace_scan(args)
-            if not staged:
-                stats["phase"] = "fast checks"
-                if interactive:
-                    _tty_status(f"Running fast checks on {args.root} ...")
-                _attach_fast_checks(result, args)
+            result = supervised_scan(args, stats, _local_analysis, assembly_process)
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
+        if "deadline" in result:
+            return seal_deadline(result, stats, compat_sha), 5, False
         _record_scan_timing(result, stats, staged)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
@@ -2916,6 +2941,10 @@ def _render_human_scan(args, result, code, elapsed):
     from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
+    if "deadline" in result:
+        _print_scan_summary(result, code, lambda: _print_scan_findings(result))
+        _print_scan_exit(code, False)
+        return
     detailed = getattr(args, "explain", False) or getattr(
         args, "require_complete", False
     )
@@ -3032,7 +3061,7 @@ def _run_scan(args: Any) -> int:
     interactive = not (getattr(args, "sarif", False) or args.json)
     started = time.perf_counter()
     result, code, completed = _review_and_scan(args, interactive, baseline)
-    if getattr(args, "update_baseline", False):
+    if getattr(args, "update_baseline", False) and code != 5:
         code = _update_scan_baseline(args, result, baseline, completed)
     if getattr(args, "sarif_out", None):
         code = _write_scan_sarif_out(args, result, code)
@@ -3100,7 +3129,8 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
         )
     elif code == 5:
         text, style = (
-            "BUDGET · file limit exceeded. No Python files were audited.",
+            result.get("message")
+            or "BUDGET · file limit exceeded. No Python files were audited.",
             "red",
         )
     elif code and gate.get("decision") == "PASS":

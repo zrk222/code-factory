@@ -414,6 +414,17 @@ def test_prestige_review_is_the_same_example_across_public_previews():
         assert base + preview in surface
 
 
+def test_live_preview_pages_share_the_same_labelled_screenshot():
+    asset = "assets/code-factory-live.png"
+    assert (ROOT / "docs" / asset).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    for name in ("README", "docs/OVERVIEW", "docs/PREVIEW", "docs/PRODUCT_VISUALS"):
+        page = (ROOT / f"{name}.md").read_text(encoding="utf-8")
+        path = asset if name.startswith("docs/") else f"docs/{asset}"
+        assert f'src="{path}"' in page and f'href="{path}"' in page
+        assert "Live capture · Codex to ForgeLine" in page
+        assert 'alt="Code Factory Live shows Codex handing QA to ForgeLine' in page
+
+
 def test_github_demo_pages_link_the_same_playable_image_and_verified_proof_card():
     from factoryline.adoption import verify_proof_card
 
@@ -1460,10 +1471,11 @@ def test_jetbrains_price_is_owner_locked_reproducible_and_not_claimed_live():
 
     average = sum(prices) / len(prices)
     assert round(average, 2) == sample["sample_average"]
-    assert sample["owner_approved_monthly_price"] == 5.95
-    assert sample["owner_approved_annual_price"] == 60.0
+    assert sample["owner_approved_monthly_price"] == 12.95
+    assert sample["owner_approved_annual_price"] == 139.95
     assert (
-        round((average - 5.95) / average, 10) == sample["discount_from_sample_average"]
+        round((average - sample["owner_approved_monthly_price"]) / average, 10)
+        == sample["discount_from_sample_average"]
     )
     assert sample["status"] == "owner_approved_future_price_not_active_on_marketplace"
     assert sample["free_through"] == "2026-12-31"
@@ -1495,8 +1507,8 @@ def test_jetbrains_paid_launch_is_complete_but_cannot_activate_early():
         / "plugin-product-descriptor-2027.xml"
     ).read_text(encoding="utf-8")
 
-    assert plan["offer"]["founding_proof_pro"]["monthly_price_usd"] == 5.95
-    assert plan["offer"]["founding_proof_pro"]["annual_price_usd"] == 60.0
+    assert plan["offer"]["founding_proof_pro"]["monthly_price_usd"] == 12.95
+    assert plan["offer"]["founding_proof_pro"]["annual_price_usd"] == 139.95
     assert plan["offer"]["proof_pro"]["monthly_price_usd"] == 9.0
     assert plan["offer"]["proof_pro"]["annual_price_usd"] == 90.0
     assert plan["offer"]["appforge_builder"]["monthly_price_usd"] == 24.0
@@ -1512,6 +1524,7 @@ def test_jetbrains_paid_launch_is_complete_but_cannot_activate_early():
         "staging_template": "editors/intellij/monetization/plugin-product-descriptor-2027.xml",
     }
     assert "<product-descriptor" not in active_xml
+    assert "$12.95" not in active_xml and "$139.95" not in active_xml
     assert (
         "$5.95 USD per named seat/month or $60 USD per named seat/year"
         not in active_xml
@@ -1744,6 +1757,9 @@ def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
             reduction_percent=round(100 * (full - brief) / full, 1),
         )
     unique = totals["Combined"]
+    assert totals["Codex"]["reports"] + totals["Claude Code"]["reports"] == (
+        unique["reports"] + totals["Shared"]["reports"]
+    )
     assert unique["tokens_omitted"] == (
         totals["Codex"]["tokens_omitted"]
         + totals["Claude Code"]["tokens_omitted"]
@@ -1755,10 +1771,14 @@ def test_editor_brief_sample_reconciles_shared_reports_and_public_copy():
         "docs/PREVIEW.md",
         "docs/SAVINGS_TRACKER.md",
         "deploy/huggingface/README.md",
+        "CHANGELOG.md",
     ):
         copy = (ROOT / filename).read_text(encoding="utf-8")
         assert f"{unique['tokens_omitted']:,}" in copy
         assert f"{unique['reduction_percent']:.1f}%" in copy
+        assert f"{unique['full_tokens']:,}" in copy
+        assert f"{unique['brief_tokens']:,}" in copy
+        assert "model tokens" in copy and "receipt" in copy.lower()
 
 
 def test_context_sample_reconciles_unique_reports_and_public_previews():

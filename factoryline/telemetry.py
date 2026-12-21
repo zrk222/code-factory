@@ -23,6 +23,49 @@ from typing import Any
 from itertools import islice
 
 
+def live_deadline(row, coverage=None):
+    """Only expose bounded progress fields, never worker output or paths."""
+    data = row.get("deadline")
+    if not isinstance(data, dict) or row.get("verdict") != "INCOMPLETE":
+        return {}
+    phase, seconds = data.get("phase"), data.get("seconds")
+    phases = (
+        "reading files",
+        "Python context",
+        "checking coverage",
+        "Python analysis",
+        "Python syntax and fingerprints",
+        "database context",
+        "Python import context",
+        "Python fixture context",
+        "Python project contracts",
+        "Python file analysis",
+        "fast checks",
+    )
+    if (
+        phase not in phases
+        or type(seconds) not in (int, float)
+        or not 0 < seconds <= 86400
+    ):
+        return {}
+    progress = dict(phase=phase, seconds=seconds, **_deadline_counts(data, coverage))
+    if data.get("cleanup_confirmed") is False:
+        progress["cleanup_confirmed"] = False
+    return {"deadline": progress}
+
+
+def _deadline_counts(data, coverage):
+    if coverage is None:
+        done, total = data.get("audited"), data.get("total")
+    elif isinstance(coverage, dict):
+        done, total = coverage.get("files_audited"), coverage.get("files_discovered")
+    else:
+        return {}
+    if type(done) is type(total) is int and 0 <= done <= total < 2**31:
+        return {"audited": done, "total": total}
+    return {}
+
+
 def bind_meter_cache(env):
     """Keep an IDE's redirected TEMP from hiding installed offline ranks."""
     if {"TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"} & env.keys():

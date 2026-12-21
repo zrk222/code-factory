@@ -305,6 +305,12 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--root", metavar="PATH", help="workspace (same as positional PATH)"
     )
     scan.add_argument(
+        "--time-budget",
+        type=float,
+        metavar="SECONDS",
+        help="Wall-clock limit per scan (default 90s). A deadline returns 5 with partial coverage.",
+    )
+    scan.add_argument(
         "--max-files",
         type=int,
         help="Python source budget and separate staged text budget, 1..2000 (default: 2000)",
@@ -901,6 +907,10 @@ _EVIDENCE_PURPOSES = {
 
 def _print_scan_gaps(result: dict) -> None:
     """Explain missing evidence without implying that a rerun alone proves coverage."""
+    if (result.get("timing") or {}).get("python_files_scanned"):
+        print(
+            "SQL injection: partial static checks. Unresolved database calls and Django objects.raw() are outside this check."
+        )
     deep = result.get("deep_audit")
     if not deep:
         print("not cov. : Test coverage receipt needed to measure executed code.")

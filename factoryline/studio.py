@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import hashlib
 import os
@@ -3858,6 +3859,32 @@ class _LiveServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def _viewer_port_hint(root, directory):
+    marker = live.live_record(directory / "viewer.json")
+    port = marker.get("port")
+    identity = activity_identity(root)
+    if type(port) is not int or not 32768 <= port <= 65535:
+        return 0
+    if any(
+        marker.get(key) != identity[key]
+        for key in ("viewer_sha256", "workspace_sha256")
+    ):
+        return 0
+    registry = live.live_record(directory / "viewer-builds.json")
+    return port if registry.get(identity["viewer_sha256"]) == port else 0
+
+
+def _activity_listener(root, directory, port, handler, background):
+    # Reuse only the address. Every restart gets a fresh session and health check.
+    if background and not port and (hint := _viewer_port_hint(root, directory)):
+        try:
+            return _LiveServer((LOOPBACK_HOST, hint), handler)
+        except OSError as error:
+            if error.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
+                raise
+    return _LiveServer((LOOPBACK_HOST, port), handler)
+
+
 def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
@@ -3892,7 +3919,7 @@ def serve_activity(
             "assistant": assistant,
         },
     )
-    with _LiveServer((LOOPBACK_HOST, port), handler) as server:
+    with _activity_listener(root, directory, port, handler, background) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()

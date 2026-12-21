@@ -23,7 +23,6 @@ from factoryline.mcp_setup import (
     mcp_connection_config,
 )
 import io
-import urllib.request
 import yaml
 from factoryline.mcp import _tool_definitions
 from factoryline.mcp_replay import (
@@ -3229,22 +3228,53 @@ def test_registry_publication_is_post_pypi_oidc_and_fails_closed_on_drift() -> N
     )
 
 
-def _registry_step(name):
+def _registry_step(name, tmp_path):
+    """Exercise the actual workflow in a separate interpreter with fixture-only inputs."""
+    import os
+    import sys
+
     source = WORKFLOW.with_name("mcp-registry.yml").read_text(encoding="utf-8")
     steps = yaml.safe_load(source)["jobs"]["registry"]["steps"]
     body = next(step["run"] for step in steps if step.get("name") == name)
-    return compile(body.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0], name, "exec")
+    for file in ("README.md", "pyproject.toml", "mcp/server.json"):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / file, tmp_path / file)
+    script = tmp_path / "registry.py"
+    script.write_text(
+        "import io, sys, urllib.request\n"
+        "fixture = sys.stdin.buffer.read()\n"
+        "urllib.request.urlopen = lambda *a, **kw: io.BytesIO(fixture)\n"
+        + body.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0],
+        encoding="utf-8",
+    )
+
+    def run(payload=None):
+        environment = {
+            "RELEASE_TAG": "v" + __version__,
+            "CANDIDATE_SHA": "a" * 40,
+            "RUNNER_TEMP": str(tmp_path),
+            "GITHUB_ENV": str(tmp_path / "env"),
+            "WHEEL_DIGEST": "sha256:" + "b" * 64,
+        }
+        if "SYSTEMROOT" in os.environ:
+            environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        return subprocess.run(
+            [sys.executable, "-I", "-S", str(script), __version__],
+            cwd=tmp_path,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=15,
+        )
+
+    return run
 
 
-def test_registry_release_binding(tmp_path, monkeypatch):
-    monkeypatch.chdir(ROOT)
+def test_registry_release_binding(tmp_path):
     tag = "v" + __version__
     commit = "a" * 40
     env = tmp_path / "env"
-    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
-    monkeypatch.setenv("GITHUB_ENV", str(env))
-    monkeypatch.setenv("RELEASE_TAG", tag)
-    monkeypatch.setenv("CANDIDATE_SHA", commit)
     release = {
         "draft": False,
         "prerelease": False,
@@ -3257,7 +3287,7 @@ def test_registry_release_binding(tmp_path, monkeypatch):
             }
         ],
     }
-    code = _registry_step("Validate release tag and MCP Registry metadata")
+    run = _registry_step("Validate release tag and MCP Registry metadata", tmp_path)
     for drift in (
         {"draft": True},
         {"prerelease": True},
@@ -3266,20 +3296,22 @@ def test_registry_release_binding(tmp_path, monkeypatch):
         {"assets": []},
     ):
         (tmp_path / "release.json").write_text(json.dumps({**release, **drift}))
-        with pytest.raises(SystemExit):
-            exec(code, {})
+        result = run()
+        assert (
+            result.returncode == 1 and "MCP_REGISTRY_METADATA_REJECTED" in result.stdout
+        )
         assert not env.exists()
     (tmp_path / "release.json").write_text(json.dumps(release))
-    exec(code, {})
+    result = run()
+    assert (
+        result.returncode == 0
+        and "MCP_REGISTRY_RELEASE_METADATA_VALID" in result.stdout
+    )
     assert env.read_text().strip() == "WHEEL_DIGEST=sha256:" + "b" * 64
 
 
-def test_pypi_ownership_and_wheel_gate(monkeypatch):
-    import sys
-
-    code = _registry_step("Wait for PyPI package and ownership marker")
-    monkeypatch.setattr(sys, "argv", ["-", __version__])
-    monkeypatch.setenv("WHEEL_DIGEST", "sha256:" + "b" * 64)
+def test_pypi_ownership_and_wheel_gate(tmp_path):
+    run = _registry_step("Wait for PyPI package and ownership marker", tmp_path)
     info = {"version": __version__, "description": MARKER}
     wheel = {
         "filename": f"factoryline_code_factory-{__version__}-py3-none-any.whl",
@@ -3287,12 +3319,10 @@ def test_pypi_ownership_and_wheel_gate(monkeypatch):
         "yanked": False,
     }
     payload = {"info": info, "urls": [wheel]}
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
+    result = run(payload)
+    assert (
+        result.returncode == 0 and "PYPI_MCP_OWNERSHIP_MARKER_VERIFIED" in result.stdout
     )
-    exec(code, {})
     for drift in (
         {"info": dict(info, description="")},
         {"info": dict(info, version="0.0.1")},
@@ -3300,42 +3330,30 @@ def test_pypi_ownership_and_wheel_gate(monkeypatch):
         {"urls": [dict(wheel, yanked=True)]},
         {"urls": [dict(wheel, digests={"sha256": "a" * 64})]},
     ):
-        with monkeypatch.context() as ctx:
-            ctx.setattr(
-                urllib.request,
-                "urlopen",
-                lambda *a, **kw: io.BytesIO(json.dumps({**payload, **drift}).encode()),
-            )
-            with pytest.raises(SystemExit):
-                exec(code, {})
+        result = run({**payload, **drift})
+        assert result.returncode == 1
+        assert "ownership marker" in result.stdout or "PyPI wheel" in result.stderr
 
 
-def test_registry_readback_requires_active_exact_launch(monkeypatch):
-    monkeypatch.chdir(ROOT)
-    code = _registry_step("Check the active registry entry")
+def test_registry_readback_requires_active_exact_launch(tmp_path):
+    run = _registry_step("Check the active registry entry", tmp_path)
     expected = _server()
     official = {"status": "active", "isLatest": True}
     payload = {
         "server": expected,
         "_meta": {"io.modelcontextprotocol.registry/official": official},
     }
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda *a, **kw: io.BytesIO(json.dumps(payload).encode()),
-    )
-    exec(code, {})
+    result = run(payload)
+    assert result.returncode == 0 and "MCP_REGISTRY_VERIFIED" in result.stdout
     payload["server"] = dict(expected, version="0.0.1")
-    with pytest.raises(SystemExit) as missing:
-        exec(code, {})
-    assert missing.value.code == 3
+    assert run(payload).returncode == 3
     payload["server"] = dict(expected, packages=[])
-    with pytest.raises(SystemExit, match="launch metadata"):
-        exec(code, {})
+    result = run(payload)
+    assert result.returncode == 1 and "launch metadata" in result.stderr
     payload["server"] = expected
     official["isLatest"] = False
-    with pytest.raises(SystemExit, match="active"):
-        exec(code, {})
+    result = run(payload)
+    assert result.returncode == 1 and "active" in result.stderr
 
 
 # Consolidated tests from tests/test_mcp.py
@@ -4770,9 +4788,11 @@ def test_review_convergence_webmcp_is_registered_as_read_only_snapshot_tool() ->
 
 
 def test_webmcp_index_keeps_hints_and_drops_untrusted_fields(tmp_path):
+    import secrets
+
     from factoryline.webmcp import compact_review, read_review, scan_index
 
-    secret = "private-value"
+    secret = secrets.token_hex(6)
     fid = "b" * 64
     row = dict(
         severity="HIGH",
@@ -4947,3 +4967,21 @@ def test_mcp_stdio_recovers_malformed_utf8_frames(tmp_path, profile):
     assert replies[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
     assert replies[1]["id"] is None and replies[1]["error"]["code"] == -32700
     assert replies[2] == {"jsonrpc": "2.0", "id": 3, "result": {}}
+
+
+def test_write_editor_settings_conflict_cleans_temporary_and_allows_retry(tmp_path):
+    from factoryline.mcp_setup import write_editor_settings
+
+    target = tmp_path / "settings.json"
+    original = b"{}"
+    concurrent = b'{"operator":true}'
+    target.write_bytes(concurrent)
+    with pytest.raises(McpSetupError, match="settings changed during installation"):
+        write_editor_settings(target, original, {"server": "new"}, "T3")
+    assert target.read_bytes() == concurrent
+    assert not list(tmp_path.glob(".factory-mcp-*"))
+
+    write_editor_settings(target, concurrent, {"operator": True, "server": "new"}, "T3")
+    assert json.loads(target.read_bytes()) == {"operator": True, "server": "new"}
+    assert target.read_bytes().endswith(b"\n")
+    assert not list(tmp_path.glob(".factory-mcp-*"))

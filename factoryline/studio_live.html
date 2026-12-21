@@ -3248,6 +3248,15 @@
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
+      if (row.brick==="factory" && row.action==="audit" && row.exit_code===2)
+        return "Open the audit result. Fix the failed check or stale evidence, then rerun the same audit.";
+      if (row.action==="scan" && row.exit_code===5) {
+        const d=row.deadline;
+        if (!d) return "Scan timed out. Check the last phase and remaining files in the receipt before retrying.";
+        const files=d.total==null ? "File count unknown." : `${d.audited} of ${d.total} Python files checked. ${d.total-d.audited} remaining.`;
+        const next=d.cleanup_confirmed===false ? "Check that the worker stopped before retrying." : "Retry the same scope after fixing the slow step.";
+        return `Timed out after ${d.seconds}s during ${d.phase}. ${files} ${next}`;
+      }
       if (limitedScan(row)) {
         if (row.worker_coverage?.some(r=>r.state==="NOT_RUN" || r.state==="BLOCKED"))
           return "Worker coverage missing. Verify the plan with factory adopt --verify-workers and recheck this revision.";
@@ -6657,7 +6666,8 @@
       if (paused || document.hidden) return;
       clearTimeout(timer);
       timer = null;
-      streamDisabled = false;
+      // Wake polling immediately. Only the retry timer or an explicit reset can
+      // re-enable a stream the viewer reported as unsupported.
       poll();
       startStream();
     }

@@ -920,6 +920,7 @@ def test_daily_verification_binds_case_facts_but_keeps_behavior_incomplete(tmp_p
         )
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_operator_local_mutation_capture_runs_bound_target_and_control(
     tmp_path, capsys
 ):
@@ -1104,6 +1105,7 @@ def test_operator_local_mutation_capture_runs_bound_target_and_control(
     assert tampered["marker"] == "MISSION_COMPLETION_DRIFT"
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_operator_local_mutation_capture_verifies_typed_native_gates(tmp_path, capsys):
     from factoryline.pytest_readiness import (
         _challenge_source_inventory,

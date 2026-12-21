@@ -1384,6 +1384,13 @@ def _scan():
         if path and os.path.realpath(path) == target:
             seen["loaded"] = True
 class _Check:
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_makereport(self, item, call):
+        if call.when == "call" and call.excinfo:
+            seen["assertion_failed"] = (
+                call.excinfo.errisinstance(AssertionError)
+                and os.path.realpath(call.excinfo.traceback[-1].path) == os.path.realpath(item.path)
+            )
     def pytest_sessionfinish(self, session, exitstatus):
         _scan()
     def pytest_collection_finish(self, session):
@@ -1395,7 +1402,7 @@ class _Check:
 code = int(pytest.main([nodeid, "-q", "-x", "-p", "no:cacheprovider", "-p", "no:langsmith_plugin", "-p", "no:pytest_anchorpy", "-p", "no:faker", "-p", "no:typeguard", "-p", "no:pytest_cov", "--rootdir", copy], plugins=[_Check()]))
 sys.settrace(None)
 with open(marker, "w", encoding="utf-8") as handle:
-    json.dump({"loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
+    json.dump({**seen, "loaded": seen["loaded"] or bool(lines), "exit": code, "lines": sorted(lines)}, handle)
 sys.exit(code if seen["loaded"] or code != 0 else 86)
 """
 
@@ -1740,11 +1747,16 @@ def _first_proof_test_candidates(
     cache: dict[Path, Any],
     seen: set[tuple[Path, str]],
     wanted=None,
+    changed=None,
 ) -> list[dict[str, Any]]:
     facts = _proof_test_facts(test_path, cache)
     if facts is None:
         return []
     names = _resolve_imports(facts["imports"], root, test_path)
+    if changed is not None:
+        names = _changed_imports(root, names, changed)
+    if not names:
+        return []
     rel = test_path.relative_to(root).as_posix()
     own = test_path.resolve()
     out = []
@@ -1758,7 +1770,8 @@ def _first_proof_test_candidates(
             module, func_name, base = target
             if (module, func_name) in seen or module.resolve() == own:
                 continue
-            if _proof_function_span(module, func_name, cache) is None:
+            scope = _proof_function_scope(root, module, func_name, cache, changed)
+            if scope is None:
                 continue
             seen.add((module, func_name))
             out.append(
@@ -1768,7 +1781,7 @@ def _first_proof_test_candidates(
                     "nodeid_in_base": test_path.relative_to(base).as_posix()
                     + "::"
                     + test_name,
-                    "module_file": module.relative_to(root).as_posix(),
+                    **scope,
                     "function": func_name,
                     "asserts": asserts,
                 }
@@ -1822,9 +1835,9 @@ def _proof_selection(root, changed=None, test=None):
     files, survey = _first_proof_inventory(root, test, changed=changed)
     cache, seen, out = {}, set(), []
     for path in files:
-        candidates = _first_proof_test_candidates(root, path, cache, seen, test)
-        if changed is not None:
-            candidates = _changed_candidates(root, candidates, changed, cache)
+        candidates = _first_proof_test_candidates(
+            root, path, cache, seen, test, changed
+        )
         out.extend(candidates)
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
             break
@@ -2036,19 +2049,25 @@ def _first_proof_candidates_for_lines(
     return _proof_selection(root, changed)[0]
 
 
-def _changed_candidates(root, candidates, changed, cache):
-    out = []
-    for candidate in candidates:
-        touched = changed.get(candidate["module_file"], set())
-        lines = _proof_function_span(
-            root / candidate["module_file"], candidate["function"], cache
-        )
-        if lines is None:
-            continue
-        span = set(range(lines[0], lines[1] + 1))
-        if touched & span:
-            out.append({**candidate, "changed_lines": sorted(touched & span)})
-    return out
+def _changed_imports(root, names, changed):
+    return {
+        name: binding
+        for name, binding in names.items()
+        if changed.get(binding[0].relative_to(root).as_posix())
+    }
+
+
+def _proof_function_scope(root, module, name, cache, changed):
+    """Check the diff before allowing a call to take this test's one candidate slot."""
+    bounds = _proof_function_span(module, name, cache)
+    if bounds is None:
+        return None
+    path = module.relative_to(root).as_posix()
+    if changed is None:
+        return {"module_file": path}
+    start, end = bounds
+    lines = sorted(n for n in changed[path] if start <= n <= end)
+    return {"module_file": path, "changed_lines": lines} if lines else None
 
 
 def first_proof_python(root: Path, explicit: str | None = None) -> str:
@@ -2187,9 +2206,31 @@ def _first_proof_trace_outcome(
     return None if marker.get("loaded") else "imports_installed_copy"
 
 
+def _executed_helper_sites(func, path, cache, executed):
+    """Consider executed, direct same-module calls only, in source order."""
+    names = {
+        call.func.id
+        for call in ast.walk(func)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.lineno in executed
+        and call.func.id != func.name
+    }
+    for node in cache[path][1].body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in names:
+            continue
+        match = _first_proof_function(path, node.name, cache)
+        if match and match[0] is node:
+            yield from (
+                (node, site)
+                for site in match[1]
+                if site["kind"] < 2 and site["line"] in executed
+            )
+
+
 def _first_proof_choose_site(
     setup: dict[str, Any], candidate: dict[str, Any], executed: set[int]
-) -> tuple[str, str, str, int] | None:
+) -> tuple[str, str, str, str, int] | None:
     """Mutate a site on a line the test executed, preferring lines this change touched."""
     path = setup["original"] / candidate["module_file"]
     cache: dict[Path, Any] = {}
@@ -2200,10 +2241,16 @@ def _first_proof_choose_site(
     source, _ = cache[path]
     sites = [site for site in all_sites if site["line"] in executed]
     changed = set(candidate.get("changed_lines", ()))
-    sites.sort(key=lambda site: site["line"] not in changed)
-    if not sites:
+    semantic = [(func, site) for site in sites if site["kind"] < 2]
+    if not semantic and sites:
+        semantic.extend(_executed_helper_sites(func, path, cache, executed))
+    choices = semantic or [(func, site) for site in sites if site["kind"] == 3]
+    choices = choices or [(func, site) for site in sites]
+    choices.sort(key=lambda choice: choice[1]["line"] not in changed)
+    if not choices:
         return None
-    return (*first_proof_apply_site(source, func, sites[0]), sites[0]["line"])
+    owner, site = choices[0]
+    return (*first_proof_apply_site(source, owner, site), owner.name, site["line"])
 
 
 def _first_proof_trace(
@@ -2264,6 +2311,8 @@ def _first_proof_pair(
     if not negative.get("loaded"):
         return {"outcome": "inconclusive_mutation_not_loaded"}, proof
     hollow = proof["marker"] == "HOLLOW_E2E_TEST"
+    if not hollow and not negative.get("assertion_failed"):
+        return {"outcome": "inconclusive_mutation_error"}, proof
     return {"outcome": "hollow" if hollow else "caught"}, proof
 
 
@@ -2286,7 +2335,10 @@ def _first_proof_try(
     choice = None if outcome else _first_proof_choose_site(setup, candidate, executed)
     if outcome or choice is None:
         return {**row, "outcome": outcome or "function_not_exercised"}, None
-    original, broken, broken_source, line = choice
+    original, broken, broken_source, owner, line = choice
+    if broken == "return None":
+        return {**row, "outcome": "no_executed_semantic_mutation"}, None
+    row["function"] = f"{candidate['module_file']}:{owner}"
     target = setup["broken"] / candidate["module_file"]
     pristine = target.read_text(encoding="utf-8")
     # Unlink before writing so a hardlinked mirror never mutates setup["original"].
@@ -2322,8 +2374,10 @@ def _first_proof_not_runnable(
         )
     elif reasons == {"project_folder_too_large"}:
         hint = "the project folder holding these tests is too large to copy for a first proof"
-    elif reasons == {"function_not_exercised"}:
-        hint = "the tests found do not execute a line that can be changed in the function they call"
+    elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
+        hint = "the tests found do not execute a supported semantic mutation site in the target module"
+    elif "inconclusive_mutation_error" in reasons:
+        hint = "the mutation caused an error without a failed test assertion"
     else:
         hint = (
             f"none of {len(tried)} candidate tests passed on your unchanged code with"

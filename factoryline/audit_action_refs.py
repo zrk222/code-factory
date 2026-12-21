@@ -7,6 +7,7 @@ import hashlib
 import ast
 import re
 import json
+from .worker_budget import scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -3300,22 +3301,27 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
     global _FORKED_JOB
     workers = scan_workers(len(jobs))
     if workers < 2:
-        return [(job[0], scan(*job)) for job in jobs]
+        return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     settle = settle or (lambda: None)
     _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
     try:
         context = multiprocessing.get_context("fork")
         with ProcessPoolExecutor(workers, mp_context=context) as pool:
-            results = list(pool.map(_run_forked, range(len(jobs))))
+            results = []
+            for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
+                if result[0]:
+                    scan_file_progress(job[0], result[1][0])
+                results.append(result)
     except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
-        return [(job[0], scan(*job)) for job in jobs]
+        return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     finally:
         _FORKED_JOB = None
 
     if absorb is not None:
         absorb([result[1][1] for result in results if result[0]])
     rows = [
-        result[1][0] if result[0] else scan(*job) for job, result in zip(jobs, results)
+        result[1][0] if result[0] else scan_file_progress(job[0], scan(*job))
+        for job, result in zip(jobs, results)
     ]
     return [(job[0], row) for job, row in zip(jobs, rows)]
 
@@ -3479,6 +3485,16 @@ def _spawn_precomputed_fingerprints(source):
     }
 
 
+def _collect_spawned_parts(pool, chunks):
+    parts = []
+    for part in pool.map(_run_spawned_scan_chunk, chunks):
+        if part is not None:
+            for path, row in part[0]:
+                scan_file_progress(path, row)
+        parts.append(part)
+    return parts
+
+
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .worker_budget import persistent_spawn_pool, retire_spawn_pool
@@ -3501,9 +3517,7 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
     try:
-        parts = list(
-            persistent_spawn_pool(workers).map(_run_spawned_scan_chunk, chunks)
-        )
+        parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
     except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
         return note_scan_dispatch(fallback=spawn_pool_failure())
