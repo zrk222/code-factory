@@ -1,202 +1,204 @@
 # Code Factory
 
-**Audit existing code** with a local staged check. **Assemble a new feature** from a brief, test the business rules and review the design. **Do both** when a passing staged check should start a named mission.
+**Code Factory checks the code you’re about to commit and can show you a specific bug that slips past a passing test.** Use it in an existing Git project, assemble a feature from a brief, or let a passing staged check start the build. Local CLI audits are free and unlimited.
 
-[10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers)
+**[Core 0.55.0](https://github.com/zrk222/code-factory/releases/tag/v0.55.0) · 21 December 2026 · Python 3.11+**
 
-[Choose a workflow](START_HERE.md#choose-a-workflow) for a guided first run or a compact review of timings, findings and missing coverage.
+[Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [See what changed after 0.55.0](#release-and-source-status)
 
-[Watch an app go from brief to build in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/) ·
-[Preview the tools](PREVIEW.md) · [Read the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)
+## Try the checkout example
+
+With [uv](https://docs.astral.sh/uv/) installed, try the bundled checkout example. It runs locally without a project, account or model key.
+
+```sh
+uvx --python 3.11 --from factoryline-code-factory==0.55.0 factory first-proof
+```
+
+A $60 order should ship free. The example breaks that rule. A test that checks only the return type still passes. The test that checks the customer’s outcome fails.
+
+![First Proof shows a broken checkout passing the Boolean test and failing the free-shipping assertion.](assets/first-proof-live-demo.gif)
+
+[Compare the two assertions](#run-the-demo-yourself) · [Try it in the browser](https://zrk222.github.io/code-factory/playground/#first-proof) · [Inspect the demo card](assets/first-proof-demo-proof-card.json) · [Verify it offline](#verify-a-proof-card-offline)
+
+## Choose a workflow
+
+Install the CLI once with Python 3.11 or newer. Run the next two commands at the root of a trusted Git project after staging a change.
+
+```sh
+uv tool install --python 3.11 factoryline-code-factory
+factory check --staged
+factory first-proof --mine
+```
+
+The staged check reads the Git index offline. If no changes are staged, the check has nothing to review. First Proof runs project tests in a temporary copy. Only run those tests in a checkout you trust.
+
+| Your goal | Start here | What happens next |
+| --- | --- | --- |
+| Audit as you edit | `factoryd --panel` | Open the printed local link. Saves give advisory feedback. Staging checks the bytes you intend to commit. |
+| Review a branch | `factory check --since origin/main` | On a clean checkout, review changed Git blobs with the base, head and diff recorded. |
+| Assemble a feature | `factory assemble checkout` | Follow the named mission through its checks. Missing inputs and required decisions pause the work. |
+| Audit and assemble | `factoryd --panel --assemble checkout` | A passing, nonempty staged check can start the mission once when the working tree matches. Watching continues during the build. |
+
+Replace `checkout` with your feature name. If you plan to use Assembly, choose `uv tool install --python 3.11 'factoryline-code-factory[factory]'` at installation to include the companion tools.
+
+[Set up a mission](PRODUCT_MISSIONS.md) · [Choose a workflow](START_HERE.md#choose-a-workflow) · [Watch an app go from brief to build in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)
+
+For a new project, [start with a working app](APP_BUILDER.md). For an existing project, [review a change with your team](PROOF_REVIEW_WORKFLOW.md) and inspect the evidence with `factory studio --root .`.
 
 ## What you get from a change
 
-<!-- cf-live-sample -->
-**Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
+A check tells you which files it covered, what it found and what to do next. Read the verdict with its scope.
 
-Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 tokens** versus **2,172,470** for full JSON. That’s [2,146,251 fewer report tokens (98.8%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code). Agents and optional model reviews still use tokens.
+| Result from `factory check` | What to do |
+| --- | --- |
+| **PASS** | Review the covered change. For stronger evidence, challenge its test. |
+| **WARN** | Inspect the limitation before proceeding. A daily check can allow a commit with warnings. |
+| **BLOCK** | Open the finding, repair it, stage the change and repeat the same check. |
+| **INCOMPLETE** | Identify the missing input, unavailable worker or expired time budget. Restore it and rerun before relying on the result. |
 
-**A shorter handoff.** In [one tracked session](SAVINGS_TRACKER.md#tracked-session),
-two architecture reports and one PR check took 36,124 tokens in compact JSON.
-Their briefs took 871, saving **35,253 input tokens**. The PR brief still
-flagged the missing evidence. Open the full report to investigate.
+For an individual finding, run `factory explain ID_PREFIX` with its ID. Preview supported repairs with `factory scan --fix --json`. Use `factory scan --fix` to review an edit before applying it, then inspect `git diff`. Use `factory undo` to restore the last supported change.
 
-- **Before coding**, turn a requirement into an acceptance check with SpecLine.
-  Ask ForgeLine to challenge a patch against that scope. For business rules,
-  HSF records the source table, compiled artifact and tested boundary cases.
-- **During review**, use FactoryLine to scan the diff and challenge a passing
-  test. Track active files and handoffs in Live. Trace a changed result to
-  its inputs in Graph Ops before deciding whether to accept a repair.
-- **Before delivery**, compare Prestige findings with what a person can
-  actually see and operate. AppForge collects evidence for the build and
-  device under review. A missing test or device run stays visible.
+For broader review, run `factory scan --root . --json`. The default workspace scan budget is 90 seconds. If it expires, exit 5 means partial coverage. Check the remaining files and the `timing` record. In CI, use [a strict branch check](START_HERE.md#use-in-ci) when policy requires workspace evidence.
 
-[![First Proof demo. A broken checkout passes the Boolean check and fails the free-shipping assertion.](assets/first-proof-live-demo.gif)](#run-the-demo-yourself)
+## What the seven bricks do
 
-[Try the checkout in your browser](https://zrk222.github.io/code-factory/playground/#first-proof) ·
-[Download Code Factory](https://github.com/zrk222/code-factory/releases/latest) ·
-[Browse the source and star the repo](https://github.com/zrk222/code-factory)
+Live shows seven bricks. The core includes FactoryLine and AppForge. The `[factory]` extra adds four companion packages. RED-TEAM is a separate optional service.
+
+| Brick | Question it answers | What you can inspect |
+| --- | --- | --- |
+| **Code Factory / FactoryLine** | Would a passing test catch this regression? | The changed files, findings, First Proof result and receipt. |
+| **SpecLine** | What must the feature do? | Acceptance criteria and a challenge that checks whether a missing requirement is detected. |
+| **ForgeLine** | Does the patch satisfy the approved scope? | Implementation checks, test evidence and gaps that need a decision. |
+| **HSF** | What happens exactly at a limit? | A compiled decision table and boundary cases for prices, permissions or feature flags. |
+| **Prestige** | Can people understand and operate the interface? | Design checks and a critique to compare against browser captures and keyboard behavior. |
+| **AppForge** | Which mobile build and devices have evidence? | A [submission dossier](APPFORGE_SUBMISSION_ASSURANCE.md) with build, device, privacy and store evidence. Check [monetization](REVENUEFORGE.md) before you submit. |
+| **RED-TEAM** | What did an authorized security review report? | Job status, redacted findings and retest reports through the [optional bridge](#red-team-reports). |
+
+[Preview the tools](PREVIEW.md) · [Run the five-brick ProofLab example](#run-the-five-brick-workflow) · [Read the Prestige design review (PDF, 3 pages)](assets/prestige-design-review.pdf)
 
 ## Follow a change in Code Factory Live
 
-Use **Bricks** to see which tool is working, **Open issues** to find a
-failed step and **Token meter** to compare matched runs. Start with
-[`factory live --attach`](START_HERE.md#read-the-current-change-in-live).
+Run `factory live --attach` and open the local URL beside your editor. In a second terminal, run `factory live -- factory check --staged`. **Bricks** shows the current handoff. **Open issues** takes you to the failed step. **Token meter** separates the current session from usage observed since installation in that editor.
 
 <p align="center">
-  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="520" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
-  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="480" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail">
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em></a>
 </p>
 
-## From a local check to a decision in Muse
+Start in **Factory** for guidance. Choose **Balanced** for more detail or **Senior** for a compact view of checks and evidence. If a brick turns red, use [Error replay](START_HERE.md#replay-a-failed-check) to inspect the failed command. Correct the cause and rerun it on the current change. A refresh alone cannot resolve a failure.
 
-**Muse Code** brings six local tools to the workspace. Start with
-`/verify-work` to see the current receipt, finding counts, gaps and next
-step. A green test can still miss a broken rule. Follow up with First Proof
-in the trusted checkout to challenge that test.
+### How much context does an agent need?
 
-**Meta’s hosted connector** reads summaries you have chosen to share.
-Ask which commit was audited, which checks were missing and what to
-verify after a repair. A read receipt records the response. Your team
-keeps authority over changes and releases.
+<!-- cf-live-sample -->
+Deterministic local checks use **zero model tokens**. Give your agent the brief first and open the full report when a finding needs investigation. The receipt identifies the inputs, verdict and coverage gaps.
 
-[Explore the seven outcomes](https://cf.wizeme.app/meta-connector/#outcomes) ·
-[Set up Muse Code](MCP_REGISTRY.md#code-factory-in-muse)
+| Measured reports | Full JSON | CF briefs | Fewer input tokens |
+| --- | ---: | ---: | ---: |
+| Codex · 62 | 2,030,478 | 18,840 | 2,011,638 |
+| Claude Code · 25 | 144,619 | 7,429 | 137,190 |
+| **85 distinct reports** | **2,172,470** | **26,219** | **2,146,251 (98.8%)** |
+
+Both editors saw two identical reports. The total counts each shared report once. In [one tracked session](SAVINGS_TRACKER.md#tracked-session), three reports alone took **35,253 fewer input tokens** as briefs. These comparisons measure report size. Whole-session savings, fees and time saved were not measured. Agent conversations and optional model reviews still consume tokens.
+
+[Recompute the sample](SAVINGS_TRACKER.md#codex-and-claude-code) · [Inspect the anonymized counts](CF_CONTEXT_SAMPLE.json)
+
+## Who benefits
+
+Choose the row that fits your next task. Both workflows use the same local receipts.
+
+| # | 10 reasons for beginners | 10 reasons for senior engineers |
+| ---: | --- | --- |
+| 1 | Try a broken checkout before touching your own app. | Check staged Git content or a branch diff before spending CI time. |
+| 2 | See what changed each time you stage an edit. | [Measure cold, repeat and edited scans](START_HERE.md#measure-scan-time) separately. |
+| 3 | Learn why a green test can miss a bug. | Target a specific pytest node and challenge a boundary condition. |
+| 4 | Read an explanation for a finding by ID. | Review severity, expiry and justification in [baseline policy](START_HERE.md#use-in-ci). |
+| 5 | Preview a repair and undo an unwanted edit. | Rehearse an [assertion repair](START_HERE.md#automatically-strengthen-one-missed-assertion) against an approved expectation. |
+| 6 | Follow the active step in Live. | Trace a failed command to its scope and receipt before rerunning it. |
+| 7 | Turn a product idea into a testable rule. | Verify a compiled decision table at the exact approval threshold. |
+| 8 | See what a mobile release still needs. | Review [runtime checks](RUNTIME_ASSURANCE.md) and [language coverage](START_HERE.md#polyglot-coverage) to identify missing workers. |
+| 9 | Send a small brief to your coding assistant. | Audit the [98.8% report-size reduction](SAVINGS_TRACKER.md#codex-and-claude-code) against the original counts. |
+| 10 | Share a proof card another person can check. | Bind PR evidence to the reviewed revision and [verify receipt history](PROOF_CONTINUITY_LEDGER.md#portable-audit-review). |
+
+## Use your editor or agent
+
+- **Codex and Claude Code** can use local checks and return compact evidence. In Claude Code a positive foreground check is required for the CF VERIFIED stamp. [Agent setup](AI_CLIENTS.md)
+- **VS Code and JetBrains** put findings and review actions alongside the code. [VS Code setup](../editors/vscode/README.md) · [JetBrains setup](../editors/intellij/README.md)
+- **T3 Code** can tie the Live handoff to the current worktree and thread checkpoint. A mismatch invalidates the link. [T3 setup](T3_CODE.md#use-live-evidence-with-the-current-t3-thread)
+- **OpenCode and other MCP clients** can request local evidence for the next task. [OpenCode plugin](../plugins/code-factory-opencode/README.md) · [MCP tools](MCP.md)
+- **GitHub reviewers** can inspect the change, a proof summary and the checks still missing from a PR. [GitHub proof review](GITHUB_PROOF_REVIEW.md)
+
+### From a local check to a decision in Muse
+
+[Muse Code](MCP_REGISTRY.md#code-factory-in-muse) offers six local tools. Start with `/verify-work` for the receipt, findings and next step. The hosted connector reads summaries you authorize. Ask which commit was checked and which checks are missing. A read receipt records the response. Your team controls changes, payments and releases. [Explore the seven outcomes](https://cf.wizeme.app/meta-connector/#outcomes)
+
+### RED-TEAM reports
+
+The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) connects to a private **25-tool MCP security suite**. Local audits work without a service key. The [offline quick start](START_HERE.md#red-team-quick-start) uses a synthetic job to test the connection. Tool availability alone says nothing about detection accuracy.
+
+**Free basic audit and two free deep reports per agent key.** The service stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request)
+
+## Release and source status
+
+Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
+
+| Area | In the 0.55.0 package | Subsequent changes on `main` |
+| --- | --- | --- |
+| Python scans | Prewarm with `factoryd --panel --prewarm`. Policy is evaluated again when you scan. A source edit can invalidate reuse across the workspace. | [#905](https://github.com/zrk222/code-factory/pull/905) can reuse verified clean results for unchanged, self-contained modules after an edit. |
+| First Proof | First Proof can challenge a comparison in a helper called by a wrapper in the same file. A crash caused solely by returning `None` cannot earn `CAUGHT` in `--mine`. | [#908](https://github.com/zrk222/code-factory/pull/908) keeps distinct tests of the same function within the search budget. |
+| Claude Code | A failed command or a no-op cannot earn the verification stamp. | [#904](https://github.com/zrk222/code-factory/pull/904) names the `FACTORY_CLAUDE_HOOKS=off` option when an edit is denied. The strict Stop hook remains active. |
+| Paired review | `factory counterexample review` checks supplied judgments against the current Python source. | [#906](https://github.com/zrk222/code-factory/pull/906) recognizes concrete command and Windows path examples. |
+
+See the [changelog](../CHANGELOG.md) and [PyPI package](https://pypi.org/project/factoryline-code-factory/). For detection accuracy, the [published local SWE-bench review](RECALL_PRECISION.md#local-swe-bench-functional-review) used two Codex reviews per case. Both identified the same line removed by the fix in 83 of 100 original cases. They also flagged 2 of 40 repairs (5%), missing the target of less than 5%. Independent held-out recall and false-positive rates remain unverified.
 
 ## Run the demo yourself
 
-The original checkout gives a $60 order free shipping. Code Factory swaps in
-a broken implementation that always charges for shipping. Both versions
-return a Boolean, so the weak test passes. The test that asserts free shipping
-for that order fails on the broken version.
+Run `factory first-proof` after installation. Compare the two assertions in the bundled Python example.
 
-```sh
-uvx --python 3.11 --from factoryline-code-factory==0.53.0 factory first-proof
+```python
+assert isinstance(free_shipping(60), bool)  # Still passes when shipping is always charged.
+assert free_shipping(60) is True            # Catches that break.
 ```
 
-This command runs the bundled example locally and writes a proof card under
-`.factory/`. The animation preserves the recorded 0.52.6 demonstration.
-[Inspect the shareable demo card](assets/first-proof-demo-proof-card.json).
-
-In your own trusted Python project with pytest, run
-`uvx --from factoryline-code-factory factory first-proof --mine`. If the
-broken version still passes, add an assertion for the missed behavior and
-rerun the specific test with `factory first-proof --test <file>::<test>`.
+For your own tests, use `factory first-proof --mine` or `factory first-proof --test path/to/test_file.py::test_name`. If the break survives, add a check for the missing behavior and rerun the same test. [JavaScript example](../examples/first-proof-js) · [TypeScript example](../examples/first-proof-ts)
 
 ## Verify a proof card offline
 
-A teammate can check the card without installing Code Factory or running your
-project. From a trusted checkout, use Python 3.11 or newer and the example's
-published card digest.
+From a trusted copy of this repository, use Python 3.11 or newer. This verifies the published demo card without installing Code Factory or executing project tests.
 
 ```sh
 python -I -S scripts/verify_release_preflight.py proof-card docs/assets/first-proof-demo-proof-card.json --expected-sha256 bcc96af85b57e243bf03133064b51ee2b8203928c37bb2becce2023bd14411ea
 ```
 
-The expected result is `CARD_DIGEST_MATCH` **and** `HOLLOW_TEST_DETECTED`.
-The example is intact. Its test still missed a broken checkout.
+Expect `CARD_DIGEST_MATCH` and `HOLLOW_TEST_DETECTED`. The card is intact and records a missed break. For your own review, share the card digest separately through a trusted channel. A matching digest alone cannot identify the operator or prove the whole product correct.
 
-For a PR, send the JSON card and share its `card_sha256` separately through a
-trusted channel. Use the card digest in that command, not the file checksum.
-Pair the original card with the card from the repaired test. Ask the reviewer
-to compare which behavior changed and reproduce the check on the same commit.
-The digest alone cannot establish who ran the test or prove the product works.
+<span id="run-the-five-brick-workflow"></span>
 
-[Verify an ordered history of receipts](PROOF_CONTINUITY_LEDGER.md#portable-audit-review)
-or [inspect how benchmark misses are counted](RECALL_EVIDENCE.md#held-out-benchmark-methodology).
+## Run ProofLab with five of the seven bricks
 
-## Run the five-brick workflow
+The [ProofLab fixture](../examples/prooflab) exercises five of the seven bricks. SpecLine defines the rule, ForgeLine checks the implementation, HSF compiles the decision table, Prestige checks design evidence and FactoryLine verifies the combined record. This example needs neither a mobile build nor the private security service.
 
-The [ProofLab fixture](../examples/prooflab) shows how these tools work
-together. A score of exactly 75 should approve. The compiled rule passes all
-five cases. Changing `>= 75` to `> 75` makes that boundary case return
-`DENIED`. The fixture catches that regression and verifies the Factory
-Passport that collects the results.
-
-From the repository root, with [uv](https://docs.astral.sh/uv/) installed:
+From this repository’s root, run the isolated example with uv.
 
 ```sh
-uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.53.0' python -I scripts/prooflab_e2e.py
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.55.0' python -I scripts/prooflab_e2e.py
 ```
 
-Look for `"verified": true`, `"cases_passed": 5` and the reported decision
-divergence for `approval-at-threshold`. The script runs in a temporary
-workspace. [Inspect the runner](../scripts/prooflab_e2e.py).
-
-| Brick | What it contributes |
-| --- | --- |
-| **SpecLine** | Turns intent into acceptance criteria and checks that the spec validator rejects a planted gap. |
-| **ForgeLine** | Checks the implementation and tests against the approved spec. Its challenge checks that missing tests are detected. |
-| **HSF** | Compiles decision tables such as access, pricing or feature flags. ProofLab tests the compiled artifact and challenges the approval boundary. |
-| **Prestige** | Checks design rules and proves the token and design checks can catch a change. |
-| **FactoryLine** | Links stage receipts in one proof trace, challenges evidence integrity and verifies the Factory Passport. |
-
-Use **AppForge** inside FactoryLine when the target is an app release. It
-collects build, device and store evidence for review. The [AppForge guide](APPFORGE_SUBMISSION_ASSURANCE.md)
-shows that separate release workflow.
+Look for `"verified": true` and `"cases_passed": 5`. The case `approval-at-threshold` shows why the boundary matters. Changing `>= 75` to `> 75` incorrectly denies an applicant who scored exactly 75. [Inspect the runner](../scripts/prooflab_e2e.py)
 
 ### Prestige in practice
 
-The [design review](assets/prestige-design-review.pdf) compares two phone
-captures of one page. Its source audit scored 93/100, while strict critique
-failed on three deterministic issues. The reviewer also checked whether
-keyboard users could open each finding and whether a score change altered
-the rendered example. Page three turns these observations into proposed
-acceptance tests. [Explore the design workflow](PRESTIGE_DESIGN.md).
+The [three-page design review](assets/prestige-design-review.pdf) compares two phone captures. The source audit scored 93/100, yet strict critique found three issues. The reviewer checked keyboard access and whether a score change affected the rendered example. [Explore the design workflow](PRESTIGE_DESIGN.md)
 
-### RED-TEAM · 25-tool MCP security suite
+## WMM built with Code Factory
 
-The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
+![WMM product walkthrough preview.](https://zrk222.github.io/code-factory/deploy/huggingface/cf-story-v5-poster.jpg)
 
-**Free basic audit and two free deep reports per agent key.** This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
-
-## Who benefits
-
-| Who | Why it helps |
-| --- | --- |
-| **Teams reviewing AI-assisted changes and owners of CI** | Reproduce a missed test in a PR and see which required checks still lack evidence. [GitHub proof review](GITHUB_PROOF_REVIEW.md) |
-| **Staff engineers and teams with an audit or release bar** | Use local receipts, Graph Ops and applicable provenance to explain what was checked and who decides what ships. [Proof review workflow](PROOF_REVIEW_WORKFLOW.md) |
-| **Founders and small product teams** | Keep acceptance checks, business rules, design and delivery tied to one outcome. [Product Missions](PRODUCT_MISSIONS.md) |
-| **Polyglot teams** | Start with the [JavaScript example](../examples/first-proof-js) or [TypeScript example](../examples/first-proof-ts), then use the runtime and worker appropriate to your language. [Quick start](START_HERE.md) |
-| **T3 Code and coding-agent users** | Follow the mission and its checkpoint-bound proof alongside the linked worktree. [T3 setup](T3_CODE.md) |
-
-Code Factory fits teams that can act on a failed or incomplete check. Its
-security lanes have different coverage and review requirements. See the
-[measured recall and precision](RECALL_PRECISION.md) when evaluating scanner
-fit. Your team controls approvals, merges and releases.
-
-## Choose your starting point
-
-- **Build or extend a product:** [Product Missions](PRODUCT_MISSIONS.md) for requirements and work slices; [App Builder](APP_BUILDER.md) for a starter app.
-- **Audit a project:** [install and run](START_HERE.md) `factory scan --root .`. Add `--static-only` for a quick Python source review.
-- **Review AI-written changes:** use [Proof Review](PROOF_REVIEW_WORKFLOW.md), then inspect with `factory studio --root .` or [GitHub checks](GITHUB_PROOF_REVIEW.md).
-- **Check design or behavior:** use [Prestige design review](PRESTIGE_DESIGN.md) or configure [runtime checks](RUNTIME_ASSURANCE.md).
-- **Prepare a mobile release:** use [AppForge release evidence](APPFORGE_SUBMISSION_ASSURANCE.md) and [RevenueForge monetization checks](REVENUEFORGE.md). These don't submit to stores.
-
-## Example: WMM, built with Code Factory
-
-[![Watch WMM: from intent to a product you can inspect.](https://zrk222.github.io/code-factory/deploy/huggingface/cf-story-v5-poster.jpg)](https://zrk222.github.io/code-factory/deploy/huggingface/cf-story-v5-narrated.mp4)
-
-[▶ Watch the WMM story · 57 seconds · sound](https://zrk222.github.io/code-factory/deploy/huggingface/cf-story-v5-narrated.mp4)
-
-*Example data. Illustrated process.*
-
-![SpecLine: requirements and checks. ForgeLine: scoped changes and tests. FactoryLine: evidence and human review.](assets/overview-workflow.svg)
-
-[Start here](START_HERE.md)
+[Watch the 57-second WMM story with sound](https://zrk222.github.io/code-factory/deploy/huggingface/cf-story-v5-narrated.mp4). This walkthrough uses illustrative data.
 
 ### Matching findings across scans
 
-For static scan findings, save the old and new IDs together on the **same
-source revision**. In JSON the mapping is `legacy_finding_id` → `finding_id`.
-In SARIF use `partialFingerprints.factoryFindingLegacy/v1` →
-`partialFingerprints.factoryFinding/v1`. Migrate suppressions only on a unique
-match. If the old revision is unavailable or a match is ambiguous, review it
-manually. Historical receipts remain unchanged.
+Compare the old and new IDs on the same source revision. In JSON, map `legacy_finding_id` to `finding_id`. In SARIF, map `partialFingerprints.factoryFindingLegacy/v1` to `partialFingerprints.factoryFinding/v1`. Migrate a suppression only on a unique match. Review ambiguous matches and unavailable revisions manually.
 
-The current ID binds the rule, file path, enclosing symbol, normalized span
-and occurrence number among identical matches. Comment-only edits and blank
-lines above a match preserve that ID. A file rename, symbol change or edit to
-the flagged code can change it. Adding an identical occurrence can renumber
-later duplicates. Source changes still change the scan receipt. Native workers
-retain their own identities under `factoryNativeIdentity/v1`.
+The current ID binds the rule, file path, enclosing symbol, normalized span and occurrence number among identical matches. Comments and blank lines above a match preserve it. Renames, changes to the flagged code and new identical occurrences can change it. Source changes still change the scan receipt. Native workers retain their own identities under `factoryNativeIdentity/v1`.
+
+[Start a check](START_HERE.md) · [Plan a feature](PRODUCT_MISSIONS.md) · [Inspect the evidence](RECALL_EVIDENCE.md#held-out-benchmark-methodology)
