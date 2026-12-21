@@ -65,17 +65,23 @@ session ID through Claude's shell environment file when available. Before a
 tool runs, a `factory`, `specline`, `forgeline`, `hsf`, `prestige` or
 `appforge` command is refused with the exact `factory-live --root . --host
 claude -- …` command to run instead, so the live pane records it. The first
-code edit in each Git repository in a session waits for
-`factory doctor --strict` through factory-live. A failing doctor refuses the
-edit with the failed checks, and a passing one names the live pane URL. After a
+code edit in a Git repository waits for `factory doctor --strict` through
+factory-live. A pass is cached across sessions for up to 12 hours for the same
+repository, Factory version, Python executable and `factory.toml` contents.
+A failed check blocks the edit and shows available fixes and the exact command
+to rerun. A fresh pass includes the Live URL when available. After a
 foreground `factory check`, `factory scan` or `forge qa` passes, a scoped
 **✅ [CF VERIFIED]** message appears in the chat. The Stop hook runs with
 `--strict`: a turn that edited code ends only after a CF check passed after the
 last edit, and any completion claim is still checked against the transcript.
 A repeated stop goes through with a visible warning. None of this confers
 release approval. Keep unavailable checks explicit. This plugin starts no paid
-service. Set `FACTORY_CLAUDE_HOOKS=off` to pause the tool hooks, or disable the
-plugin to remove all of its hooks.
+service.
+
+To pause Code Factory's PreToolUse and PostToolUse hooks, set
+`FACTORY_CLAUDE_HOOKS=off` in the environment that starts Claude Code. SessionStart
+and the strict Stop hook stay active. Unset the variable and restart Claude Code
+to resume the tool hooks. Disable the plugin to remove all of its hooks.
 
 **Standalone Claude Code stop gate.** If you do not use the Live plugin,
 run `factory agent stop-gate --install` once in the
@@ -99,6 +105,12 @@ outside that workspace. A permitted manual read enables deduplicated idle
 updates for the session. Compaction carries the last observation.
 
 ## Follow work while you code
+
+`factory-live --root . --attach` starts or reuses a local, read-only background
+viewer. The viewer can keep running after a wrapped command finishes or the
+browser tab closes. It exits after about 10 minutes without a local GET request.
+An open pane or a health check can reset that timer. If the viewer exits, run
+the attach command again and open the returned URL.
 
 **Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
 

@@ -3851,8 +3851,15 @@ def test_claude_pre_tool_refuses_cf_commands_hidden_in_a_chain(
     )
 
 
+@pytest.mark.parametrize(
+    "repair",
+    [
+        "provenance_ok is false",
+        'python -m pip install --upgrade "code-factory-1-spec>=0.6.1"',
+    ],
+)
 def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, repair
 ) -> None:
     import tempfile
 
@@ -3862,7 +3869,7 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     calls: list[Path] = []
-    outcome = {"ok": False, "url": None, "detail": "provenance_ok is false"}
+    outcome = {"ok": False, "url": None, "detail": repair}
 
     def doctor(root: Path) -> dict:
         calls.append(root)
@@ -3883,9 +3890,16 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
     blocked = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert blocked["permissionDecision"] == "deny"
     reason = blocked["permissionDecisionReason"]
-    assert "(provenance_ok is false). Apply that fix, or run `factory-live" in reason
+    assert f"({repair}). Apply that fix, or run `factory-live" in reason
     assert f'--root "{repo}" --host claude -- factory doctor --strict`' in reason
-    assert reason.endswith("then retry this edit.")
+    assert reason.index("then retry this edit.") < reason.index(
+        "FACTORY_CLAUDE_HOOKS=off"
+    )
+    with monkeypatch.context() as paused:
+        paused.setenv("FACTORY_CLAUDE_HOOKS", "off")
+        assert edit(repo / "app.py") == {}
+        assert calls == [repo]
+        assert not cli_agent._doctor_marker(repo).exists()
     outcome.update(ok=True, url="http://127.0.0.1:5/activity", detail="")
     allowed = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert "permissionDecision" not in allowed
