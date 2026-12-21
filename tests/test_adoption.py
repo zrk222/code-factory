@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -11,7 +12,10 @@ import sys
 import pytest
 
 from factoryline.adoption import (
+    FIRST_PROOF_CACHE_ENV,
     AdoptionError,
+    _call_records,
+    _proof_selection,
     _digest,
     _sha,
     _scan_identity_projection,
@@ -4806,6 +4810,7 @@ def test_first_proof_runner_never_caches_same_size_mutants(tmp_path):
 def test_since_earlier_call_cannot_hide_changed_function(tmp_path, monkeypatch, first):
     import factoryline.adoption as adoption
 
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(tmp_path / ".cache"))
     (tmp_path / "other.py").write_text("def unrelated(x): return x > 4\n")
     (tmp_path / "subject.py").write_text(
         "def same(x): return x > 0\ndef changed(x): return x >= 3\n"
@@ -4827,6 +4832,18 @@ def test_since_earlier_call_cannot_hide_changed_function(tmp_path, monkeypatch, 
     assert [(c["function"], c["changed_lines"]) for c in found] == [("changed", [2])]
     assert ("other.py", "unrelated") not in visited
     assert visited.count(("subject.py", "changed")) == 1
+    visited.clear()
+    assert (
+        adoption._first_proof_candidates_for_lines(tmp_path, {"subject.py": {2}})
+        == found
+    )
+    assert not visited
+    if first == "unchanged":
+        [switched] = adoption._first_proof_candidates_for_lines(
+            tmp_path, {"subject.py": {1}}
+        )
+        assert switched["function"] == "same" and switched["changed_lines"] == [1]
+        assert not visited
 
 
 def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
@@ -7007,6 +7024,108 @@ def test_scoped_empty_change_does_not_run_an_unrelated_test(tmp_path, monkeypatc
     candidates, survey = adoption._proof_selection(tmp_path, {})
     assert candidates == []
     assert survey["omitted_python_files"] == 0
+
+
+def _price_repo(root: Path) -> None:
+    (root / "price.py").write_text(
+        "def price(total):\n    return total >= 75\n\n\n"
+        "def free(total):\n    return total == 0\n",
+        encoding="utf-8",
+    )
+    (root / "test_price.py").write_text(
+        "from price import price\nimport price as p\n\n\n"
+        "def test_price():\n    assert price(75)\n    assert price(75)\n\n\n"
+        "def test_free():\n    assert p.free(0)\n",
+        encoding="utf-8",
+    )
+
+
+def test_first_proof_cache_gives_the_same_pick_without_parsing_again(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    repo, store = tmp_path / "repo", tmp_path / "store"
+    repo.mkdir()
+    _price_repo(repo)
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, "off")
+    plain = _proof_selection(repo, {"price.py": {2}})
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(store))
+    cold = _proof_selection(repo, {"price.py": {2}})
+    assert cold == plain and plain[0][0]["function"] == "price"
+    assert len(list(store.glob("*.json"))) == 2
+
+    def no_parse(*args, **kwargs):
+        raise AssertionError("a warm run must not parse")
+
+    monkeypatch.setattr(ast, "parse", no_parse)
+    assert _proof_selection(repo, {"price.py": {2}}) == plain
+
+
+def test_first_proof_cache_reads_an_edited_test_afresh(tmp_path, monkeypatch):
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(tmp_path / "store"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _price_repo(repo)
+    assert _proof_selection(repo, {"price.py": {6}})[0][0]["function"] == "free"
+    (repo / "test_price.py").write_text(
+        "from price import price\n\n\ndef test_price():\n    assert price(75)\n",
+        encoding="utf-8",
+    )
+    assert _proof_selection(repo, {"price.py": {6}})[0] == []
+
+
+def test_first_proof_cache_rebuilds_a_damaged_entry(tmp_path, monkeypatch):
+    store = tmp_path / "store"
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(store))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _price_repo(repo)
+    expected = _proof_selection(repo, {"price.py": {2}})
+    for entry in store.glob("*.json"):
+        entry.write_text('{"digest": "other", "facts": null}', encoding="utf-8")
+    assert _proof_selection(repo, {"price.py": {2}}) == expected
+    for entry in store.glob("*.json"):
+        entry.write_text("not json", encoding="utf-8")
+    assert _proof_selection(repo, {"price.py": {2}}) == expected
+
+
+def test_first_proof_cache_off_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, "off")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "local"))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _price_repo(repo)
+    assert _proof_selection(repo, {"price.py": {2}})[0]
+    assert not (tmp_path / "local").exists()
+
+
+def test_first_proof_cache_stays_within_its_byte_budget(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    store = tmp_path / "store"
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(store))
+    store.mkdir()
+    for index in range(10):
+        old = store / f"old-{index}.json"
+        old.write_text("x" * 100, encoding="utf-8")
+        os.utime(old, (index, index))
+    monkeypatch.setattr(adoption, "FIRST_PROOF_CACHE_MAX_BYTES", 800)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _price_repo(repo)
+    _proof_selection(repo, {"price.py": {2}})
+    sizes = [entry.stat().st_size for entry in store.iterdir()]
+    assert sum(sizes) <= 600
+    assert not (store / "old-0.json").exists()
+
+
+def test_call_records_keep_first_occurrences_in_walk_order() -> None:
+    import ast
+
+    tree = ast.parse("def test_x():\n    f(1)\n    g.h(2)\n    f(3)\n    g.h(f(4))\n")
+    assert _call_records(tree.body[0]) == [["n", "f"], ["a", "g.*", "h"]]
 
 
 def test_first_proof_filters_scope_before_candidate_limit_and_reports_truncation(

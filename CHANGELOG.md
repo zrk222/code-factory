@@ -25,6 +25,7 @@
 
 ### Daily checks and proof
 
+- **First Proof** — Repeat checks reuse test calls and function boundaries when file contents match. Each run still selects the functions touched by the current diff, even when a test calls an unchanged function first (#894, #898).
 - **First Proof on a diff** — An unrelated helper call can no longer hide a later call to a changed function in the same test. Discovery filters resolved imports by the changed paths before looking for mutations.
 
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
