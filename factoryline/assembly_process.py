@@ -1,9 +1,6 @@
-"""Bounded CLI output capture with fail-closed process cleanup.
+"""Capture bounded CLI output and verify cleanup of POSIX groups or Windows jobs.
 
-Each invocation is attached to one observable operating-system cleanup unit:
-POSIX launches use a fresh process group and Windows launches use a Job Object.
-This is process hygiene, not a security sandbox; it cannot prove that a hostile
-process which escapes that unit does not exist.
+Escaped descendants may evade observation. This is not a sandbox.
 """
 
 from __future__ import annotations
@@ -673,11 +670,7 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
 def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     """Request termination of the bound cleanup unit without unbounded waits."""
     clean = True
-    # Take one final lineage snapshot while the root is still alive.  A child
-    # can call ``setsid`` immediately after launch; observing it before the
-    # group kill preserves the only reliable parentage proof we have before it
-    # is reparented.  The snapshot is bounded and failure is handled by the
-    # existing fail-closed receipt path.
+    # Capture children that called setsid before killing the group erases parentage.
     _observe_descendants(child, unit, force=True)
     try:
         if os.name == "nt":
@@ -908,15 +901,10 @@ def run_cli_detailed(
     started_observer: Callable[[dict[str, object]], None] | None = None,
     stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
-    """Return a bounded CLI result with an explicit cleanup receipt.
+    """Confirm cleanup only after the root, streams and observable unit members exit.
 
-    ``cleanup_confirmed`` is true only after the root process, its captured
-    streams and every process observable in the invocation's cleanup unit have
-    exited.  The legacy :func:`run_cli` wrapper keeps its two-value API for
-    Assembly callers while this structured form lets evidence-producing paths
-    distinguish a clean result from an unobservable or escaped descendant.
-    An optional observer receives only PID and creation identity before monitoring;
-    missing identity or observer failure cleans up the owned launch and propagates.
+    The start observer gets PID and creation identity. Missing identity or observer
+    failure triggers cleanup and propagates. Use run_cli for the two-value API.
     """
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("positive finite execution deadline required")
