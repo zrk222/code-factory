@@ -69,6 +69,7 @@ def test_captured_record_field_requires_closed_nested_bindings(
     assert _CapturedRecordText(index).field(call, path, "label", {}) is closed
 
 
+@pytest.mark.filterwarnings("error::DeprecationWarning:test_review_integrity")
 @pytest.mark.parametrize(
     ("module_level", "inventory_size", "expected"),
     [
@@ -100,9 +101,12 @@ def test_credential_operand_dispatch_limits_proof_scope(
         monkeypatch.setattr(
             module, slot, lambda *_args, role=role: invoked.append(role)
         )
-    node = ast.parse('sample = "inert fixture"').body[0]
+    assignment = 'sample = "inert fixture"'
+    source = assignment if module_level else f"def example():\n    {assignment}"
+    tree = ast.parse(source)
+    parent = tree if module_level else tree.body[0]
+    node = parent.body[0]
     path = tmp_path / "test_source.py"
-    parent = ast.Module() if module_level else ast.FunctionDef()
     index = SimpleNamespace(
         snapshots=(None,) * inventory_size, parents={path: {id(node): parent}}
     )

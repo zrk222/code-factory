@@ -8146,6 +8146,114 @@ def test_python_scan_repeat_reuses_bound_work_and_records_timing(
     assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
 
 
+def test_python_scan_reuses_only_unchanged_local_work(tmp_path, capsys, monkeypatch):
+    from factoryline import review_audits
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    checked = []
+    scan = review_audits._security_scan_tree
+
+    def observed(root, path, *args, **kwargs):
+        checked.append(path.name)
+        return scan(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(review_audits, "_security_scan_tree", observed)
+    for i in range(25):
+        (repo / f"unit{i}.py").write_text(f"def value(x): return x + {i}\n")
+    previous = _gate_scan(repo, capsys)[2]
+    for change in (
+        "def value(x): return x + 0  # comment",
+        "def value(x): return x + 42",
+    ):
+        checked.clear()
+        (repo / "unit0.py").write_text(change + "\n")
+        code, _, result, _ = _gate_scan(repo, capsys)
+        assert code == 0 and result["scan_sha256"] != previous["scan_sha256"]
+        assert result["timing"]["python_files_scanned"] == 25
+        assert result["timing"]["python_files_reused"] == 24
+        assert checked == ["unit0.py"]
+        previous = result
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert _gate_scan(repo, capsys)[2]["scan_sha256"] == previous["scan_sha256"]
+
+
+def test_python_scan_rechecks_reverse_contract_dependency(
+    tmp_path, capsys, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    (repo / "local.py").write_text("answer = 42\n")
+    (repo / "base.py").write_text(
+        "class Adapter:\n    def run(self):\n        raise NotImplementedError\n"
+    )
+    implementation = repo / "impl.py"
+    implementation.write_text(
+        "from base import Adapter\nclass Concrete(Adapter):\n    def run(self): return 1\n"
+    )
+    assert not _gate_scan(repo, capsys)[2]["static_security"]["findings"]
+    implementation.write_text("from base import Adapter\n")
+    changed = _gate_scan(repo, capsys)[2]
+    assert changed["timing"]["python_files_reused"] == 1
+    assert any(
+        f["path"] == "base.py" and f["code"] == "QUALITY_EMPTY_IMPLEMENTATION"
+        for f in changed["static_security"]["findings"]
+    )
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert _gate_scan(repo, capsys)[2]["scan_sha256"] == changed["scan_sha256"]
+
+
+def test_python_scan_discards_partial_reuse_on_incomplete_or_shifted_input(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import context_efficiency
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache))
+    (repo / "other.py").write_text("answer = 42\n")
+    source = repo / "app.py"
+    source.write_text("value = 1\n")
+    first = _gate_scan(repo, capsys)[2]
+    record = next(cache.glob("python-*/*.bin"))
+    original = record.read_bytes()
+    source.write_text("value = (\n")
+    broken = _gate_scan(repo, capsys)[2]
+    assert broken["timing"]["python_files_reused"] == 0
+    assert broken["static_security"]["parse_errors"] == 1
+    assert not broken["static_security"]["audit_coverage"]["complete"]
+    assert broken["scan_sha256"] != first["scan_sha256"]
+    assert record.read_bytes() == original
+
+    source.write_text("value = 2\n")
+    key = context_efficiency._scan_input_key
+    calls = []
+
+    def changed_during_verification(root, options):
+        calls.append(1)
+        if len(calls) == 2:
+            source.write_text("SECRET_KEY = 'some-unreviewed-secret'\n")
+        return key(root, options)
+
+    monkeypatch.setattr(
+        context_efficiency, "_scan_input_key", changed_during_verification
+    )
+    code, _, changed, _ = _gate_scan(repo, capsys)
+    assert code and changed["static_security"]["state"] == "INVALID"
+    assert changed["timing"]["python_files_reused"] == 0
+    assert record.read_bytes() == original
+    code, gate, retry, _ = _gate_scan(repo, capsys)
+    assert code and gate["decision"] == "FAIL"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert _gate_scan(repo, capsys)[2]["scan_sha256"] == retry["scan_sha256"]
+
+
 def test_scan_cache_key_binds_pytest_sources_without_collecting_twice(
     tmp_path, monkeypatch
 ):

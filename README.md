@@ -224,6 +224,8 @@ Subscriptions bill immediately and renew automatically. You can wait until Febru
 
 ### RED-TEAM · 25-tool MCP security suite
 
+[Try the RED-TEAM quick start offline](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#red-team-quick-start) with a local fixture. No account or paid report is needed.
+
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
 **Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service available now. A Full Suite seat does not include Pro. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).

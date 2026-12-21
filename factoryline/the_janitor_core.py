@@ -567,10 +567,12 @@ def receipt_payload(obj: Any, actor: str = "janitor") -> dict[str, Any]:
     """
     canonical = json.dumps(obj, sort_keys=True, default=str, separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode()).hexdigest()
+    # Receipt v1 encodes UTC to whole seconds without a timezone suffix.
+    generated_at = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
     return {
         "schema": f"{SCHEMA_BASE}.receipt.v1",
         "actor": actor,
-        "generated_at": datetime.datetime.utcnow().isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
         "payload_type": type(obj).__name__,
         "payload_digest": digest,
         "payload_bytes": len(canonical),

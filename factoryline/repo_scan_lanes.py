@@ -327,6 +327,50 @@ def _cached_python_lane(scan, root, **options):
         stats["phase"] = "checking coverage"
 
 
+def _local_python_reuse(saved, reused, matches_test):
+    """Reuse only clean, self-contained rows inside a fresh project analysis."""
+    flagged = {row["path"] for row in saved["findings"]}
+    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
+
+    def lookup(relative, data, tree, patterns):
+        binding = clean.get(relative)
+        if (
+            not binding
+            or data is None
+            or sha256(data).hexdigest() != binding["sha256"]
+            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
+            or Path(relative).name == "conftest.py"
+            or matches_test(relative, patterns["python_files"])
+        ):
+            return None
+        # Even import-free classes can inherit a contract from another module's
+        # override. Calls can depend on workspace-wide provider mutations.
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
+            ):
+                return None
+            if getattr(node, "decorator_list", None):
+                return None
+        reused.append(relative)
+        return binding, [], "audited"
+
+    return lookup
+
+
+def _match_python_scan(memo, stats, reused, matches_test):
+    saved = _read_python_scan(*memo)
+    if not saved:
+        return None
+    # The HMAC binds shared inputs and the previous report's source digests.
+    # A partial match can supply clean rows, never a whole-workspace verdict.
+    if saved["sources"] == memo[2][1]:
+        return saved
+    stats["reuse_local"] = _local_python_reuse(saved, reused, matches_test)
+    return None
+
+
 def _reuse_python_observations(scan, root, options, stats):
     from . import review_audits as audit
     from .context_efficiency import _scan_memo, _scan_input_key
@@ -335,6 +379,7 @@ def _reuse_python_observations(scan, root, options, stats):
     if options.get("source_partition") is None:
         options.pop("source_partition", None)
     memo = None
+    reused = []
     errors = (
         OSError,
         ValueError,
@@ -346,22 +391,44 @@ def _reuse_python_observations(scan, root, options, stats):
     try:
         if stats["reuse"] and not any(k.startswith("oracle_") for k in options):
             memo = _scan_memo(root, options)
-        if memo and (saved := _read_python_scan(*memo)):
-            if memo[2] == _scan_input_key(root, options):
-                stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
-                stats["cache"] = "reused"
-                return saved
+        if (
+            memo
+            and (
+                saved := _match_python_scan(
+                    memo, stats, reused, audit._pytest_file_matches
+                )
+            )
+            and memo[2] == _scan_input_key(root, options)
+        ):
+            stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
+            stats["cache"] = "reused"
+            return saved
     except errors:
         memo = None
     if not memo and stats.get("prewarm"):
         raise ValueError("Workspace cannot be cached.")
-    result = scan(root, **options)
     try:
-        if memo and memo[2] == _scan_input_key(root, options):
+        result = scan(root, **options)
+    finally:
+        stats.pop("reuse_local", None)
+    stable = False
+    try:
+        if (
+            memo
+            and result.get("sources") == memo[2][1]
+            and memo[2] == _scan_input_key(root, options)
+        ):
+            stable = True
             if _save_python_scan(*memo, result):
                 stats["cache"] = "stored"
     except errors:
         pass
+    if reused and not stable:
+        # Retrying just Python could pair fresh rows with a stale outer inventory.
+        raise audit.ReviewAuditError(
+            "Workspace changed during Python scan. Scan again."
+        )
+    stats["python_files_reused"] = len(reused)
     return result
 
 
