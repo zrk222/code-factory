@@ -15,7 +15,6 @@ from factoryline.cli_agent import (
     _cf_usage_error,
     _claims,
     _code_edit,
-    _live_pane_hint as live_pane_hint,
     _tool_event,
     _verified_detail as verified_detail,
     _claude_post_tool,
@@ -27,6 +26,7 @@ from factoryline.cli_agent import (
     _strict_stop_response,
     _verification_name,
 )
+from factoryline.ide_playbook import _live_pane_hint as live_pane_hint
 from factoryline.agentic_control import (
     AgenticControlError,
     audit_model_route_policy,
@@ -6216,7 +6216,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
 ) -> None:
     from factoryline import cli_agent
 
-    monkeypatch.setattr(cli_agent.shutil, "which", lambda name: "/opt/cf/bin/factory")
+    monkeypatch.setattr("shutil.which", lambda name: "/opt/cf/bin/factory")
     project = tmp_path / "project"
     target = project / ".codex" / "hooks.json"
     target.parent.mkdir(parents=True)
@@ -6233,7 +6233,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
 
     def install(host: str, **extra) -> dict:
         args = SimpleNamespace(host=host, root=str(project), user=False, **extra)
-        return cli_agent._install_host_hooks(args)
+        return cli_agent._install_settings(cli_agent._host_hooks_plan(args))
 
     first = install("codex")
     assert first["updated"] is True and first["events"] == ["PostToolUse", "Stop"]
@@ -6257,8 +6257,10 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     with pytest.raises(ValueError, match="use --user"):
         install("junie")
     monkeypatch.setattr(cli_agent.Path, "home", lambda: tmp_path / "home")
-    user = cli_agent._install_host_hooks(
-        SimpleNamespace(host="junie", root=str(project), user=True)
+    user = cli_agent._install_settings(
+        cli_agent._host_hooks_plan(
+            SimpleNamespace(host="junie", root=str(project), user=True)
+        )
     )
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]

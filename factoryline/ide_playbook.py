@@ -1,6 +1,20 @@
-"""Vendor-neutral, low-vocabulary onboarding map for IDEs and coding agents."""
+"""Vendor-neutral, low-vocabulary onboarding map for IDEs and coding agents.
+
+It also writes the hook entries that wire Code Factory into each agent host
+and keeps the per-session hook ledger that ``cli_agent`` reads.
+"""
 
 from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import sys
+import tempfile
+from pathlib import Path
 from typing import Any
 
 SUPPORTED_JOURNEYS = ("solo", "team", "enterprise")
@@ -279,3 +293,344 @@ def ide_playbook() -> dict[str, Any]:
         },
         "claim_boundary": "Read-only guide, not automatic routing, A2A admission, agent execution, IDE control, or approval.",
     }
+
+
+_PANE_START = "factory-live --root . --host claude --attach"
+
+
+_STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
+
+
+_HOSTS = ("codex", "cursor", "copilot", "junie")
+
+
+# host: (user file, project file, post-tool event, stop event)
+_HOST_FILES = {
+    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
+    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
+    "copilot": (
+        ".copilot/hooks/code-factory.json",
+        ".github/hooks/code-factory.json",
+        "postToolUse",
+        "agentStop",
+    ),
+    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
+}
+
+
+_LEDGER_ROWS = 2000
+
+
+def _repo_root(folder: Path) -> Path | None:
+    return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
+
+
+def _verified_detail(output: str) -> str:
+    """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
+    text = output.strip()
+    try:
+        report = json.JSONDecoder().raw_decode(text, text.index("{"))[0]
+    except ValueError:
+        report = None
+    if not isinstance(report, dict):
+        line = text.splitlines()[0].strip() if text else ""
+        return f": {line[:160]}" if line.startswith("PASS") else ""
+    scope, ms = report.get("scope"), report.get("elapsed_ms")
+    lanes = [
+        lane["lane"][:40]
+        for lane in report.get("lanes") or ()
+        if isinstance(lane, dict) and isinstance(lane.get("lane"), str)
+    ][:8]
+    parts = [f"scope {scope[:40]}"] if isinstance(scope, str) else []
+    parts += [f"lanes {', '.join(lanes)}"] if lanes else []
+    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
+        parts.append(f"{round(ms / 1000)} s")
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
+def _stop_gate_command() -> str:
+    if factory := shutil.which("factory"):
+        return f'"{Path(factory).resolve()}" agent stop-gate'
+    return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
+
+
+def _managed_stop_hook(hook: object) -> bool:
+    if not isinstance(hook, dict) or hook.get("type") != "command":
+        return False
+    cmd = str(hook.get("command", "")).strip()
+    return bool(
+        re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
+        or re.fullmatch(
+            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate',
+            cmd,
+            re.I,
+        )
+    )
+
+
+def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
+    """Repair generated entries once; keep other commands and scoped groups intact."""
+    current = []
+    present = False
+    for group in stop:
+        if (
+            not isinstance(group, dict)
+            or not isinstance(group.get("hooks"), list)
+            or group.get("matcher")
+        ):
+            current.append(group)
+            continue
+        hooks = []
+        for hook in group["hooks"]:
+            if not _managed_stop_hook(hook) and not (
+                isinstance(hook, dict)
+                and hook.get("type") == "command"
+                and hook.get("command") == command
+            ):
+                hooks.append(hook)
+            elif not present:
+                hooks.append({**hook, "command": command})
+                present = True
+        if hooks or not group["hooks"] or len(group) > 1:
+            current.append({**group, "hooks": hooks})
+    if not present:
+        current.append(
+            {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
+        )
+    return current, present
+
+
+def _stop_gate_plan(root: str) -> tuple:
+    """Plan adding the stop gate to .claude/settings.json once; repair a stale command."""
+    settings = Path(root).resolve() / ".claude" / "settings.json"
+    if (
+        settings.parent.resolve() != settings.parent
+        or settings.is_symlink()
+        or (settings.exists() and not settings.is_file())
+    ):
+        raise ValueError(".claude/settings.json must be a regular file")
+    original = settings.read_bytes() if settings.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
+    if not isinstance(stop, list):
+        raise ValueError(".claude/settings.json hooks.Stop must be a list")
+    command = _stop_gate_command()
+    current, present = _merge_stop_hooks(stop, command)
+    merged = {**data, "hooks": {**hooks, "Stop": current}} if current != stop else None
+    return (
+        settings,
+        original,
+        merged,
+        "Claude",
+        {
+            "schema": "factory.stop-gate-install.v1",
+            "path": ".claude/settings.json",
+            "installed": not present,
+            "updated": present and current != stop,
+            "command": command,
+            "release_approval": False,
+        },
+    )
+
+
+def _claude_start(event):
+    """Install a validated ID for this session only, with no global environment edit."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
+        raise ValueError("expected a Claude Code SessionStart event")
+    session = event.get("session_id")
+    folder = Path(str(event.get("cwd") or ".")).resolve()
+    root = _repo_root(folder) or folder
+    target = os.getenv("CLAUDE_ENV_FILE")
+    if (
+        target
+        and isinstance(session, str)
+        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session)
+    ):
+        path = Path(target)
+        if (
+            path.is_absolute()
+            and path.is_file()
+            and not path.is_symlink()
+            and path.stat().st_nlink == 1
+        ):
+            with path.open("a", encoding="utf-8", newline="\n") as stream:
+                stream.write(f"export CLAUDE_CODE_SESSION_ID={session}\n")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": (
+                "Use Code Factory by default for coding. Attach with factory-live --root . --host claude --attach "
+                "and reuse the local Claude Browser pane. Run local CF checks through factory-live --root . "
+                "--host claude -- factory check with the actual edited scope. After the final edit, run a "
+                "foreground check covering that change. In the main reply show ✅ **[CF VERIFIED]** and "
+                "the exact scope only for a demonstrated pass. Report missing, stale, timed out or incomplete "
+                "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
+                "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
+                "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
+                "ends only after a passing CF check. " + _live_pane_hint(root)
+            ),
+        }
+    }
+
+
+def _live_pane_hint(root: Path) -> str:
+    """Point the agent at this folder's running Live pane, or say how to start one."""
+    for record in root.glob(".factory/live*/viewer.json"):
+        try:
+            port = int(json.loads(record.read_bytes()[:4096])["port"])
+            if not 0 < port < 65536:
+                continue
+            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                pass
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # a stale or unreadable record
+        return (
+            "The Code Factory Live pane for this folder is running at "
+            f"http://127.0.0.1:{port}/activity. Open it in the Browser pane now, "
+            "reuse that tab and keep it open on the right."
+        )
+    return (
+        f"No Live pane is running for this folder. Run `{_PANE_START}` and open "
+        "the URL it prints in the Browser pane on the right."
+    )
+
+
+def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
+    inputs = raw.get("tool_input", raw.get("toolArgs")) or {}
+    if isinstance(inputs, str):  # Copilot sends its tool arguments as JSON text
+        try:
+            inputs = json.loads(inputs)
+        except ValueError:
+            inputs = {}
+    return inputs if isinstance(inputs, dict) else {}
+
+
+def _ledger(host: str, session: str) -> Path:
+    name = hashlib.sha256(f"{host}\0{session}".encode()).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "factoryline-hosts" / f"{name}.jsonl"
+
+
+def _ledger_events(ledger: Path) -> list[tuple]:
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines()[-_LEDGER_ROWS:]
+    except OSError:
+        return []
+    events = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, list) and len(row) == 3 and isinstance(row[0], str):
+            events.append(tuple(row))
+    return events
+
+
+def _ledger_add(ledger: Path, events: list[tuple]) -> None:
+    if events:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.writelines(json.dumps(list(event)) + "\n" for event in events)
+
+
+def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
+    """Shape one hook answer the way each host reads it."""
+    if block:
+        if host == "cursor":
+            return {"followup_message": block}
+        return {"decision": "block", "reason": block}
+    if not message:
+        return {}
+    context = f"{message} Show the Code Factory line to the user."
+    if host == "cursor":
+        return {"additional_context": context} if event == "post-tool" else {}
+    reply: dict[str, Any] = {"systemMessage": message}
+    if event == "post-tool" and host == "copilot":
+        reply["additionalContext"] = context
+    elif event == "post-tool":
+        reply["hookSpecificOutput"] = {
+            "hookEventName": "PostToolUse",
+            "additionalContext": context,
+        }
+    return reply
+
+
+def _host_command(host: str, event: str, windows: bool = False) -> str:
+    found = shutil.which("factory")
+    if not found:
+        raise ValueError("install the factory command on PATH before adding hooks")
+    exe = Path(found).resolve().as_posix()
+    if not re.fullmatch(r"[\w./:+-]+", exe):
+        exe = f'& "{exe}"' if windows else f'"{exe}"'
+    return f"{exe} agent host-hook --host {host} --event {event}"
+
+
+def _host_entry(host: str, event: str) -> dict[str, Any]:
+    timeout = 60 if event == "post-tool" else 30
+    if host == "cursor":
+        return {
+            "command": _host_command(host, event, os.name == "nt"),
+            "timeout": timeout,
+        }
+    if host == "copilot":
+        command = _host_command(host, event)
+        return {
+            "type": "command",
+            "command": command,
+            "bash": command,
+            "powershell": _host_command(host, event, windows=True),
+            "timeoutSec": timeout,
+        }
+    hook = {
+        "type": "command",
+        "command": _host_command(host, event),
+        "timeout": timeout,
+    }
+    if event == "post-tool":
+        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
+    return {"hooks": [hook]}
+
+
+def _host_hooks_plan(args: Any) -> tuple:
+    """Plan the post-tool and stop hooks in one host's hook file, replacing older ones."""
+    user_file, project_file, post_event, stop_event = _HOST_FILES[args.host]
+    if not args.user and project_file is None:
+        raise ValueError(f"{args.host} reads hooks only from ~/{user_file}; use --user")
+    base = Path.home() if args.user else Path(args.root).resolve()
+    target = base / (user_file if args.user else project_file)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"{target} must be a regular file")
+    original = target.read_bytes() if target.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original else {}
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        raise ValueError(f"{target} must hold a JSON object with a hooks object")
+    merged = dict(hooks)
+    for name, event in ((post_event, "post-tool"), (stop_event, "stop")):
+        current = merged.get(name, [])
+        if not isinstance(current, list):
+            raise ValueError(f"{target} hooks.{name} must be a list")
+        kept = [
+            entry for entry in current if "agent host-hook" not in json.dumps(entry)
+        ]
+        merged[name] = [*kept, _host_entry(args.host, event)]
+    config = {**data, "hooks": merged}
+    if args.host in {"cursor", "copilot"}:
+        config.setdefault("version", 1)
+    changed = config != data
+    editor = args.host.capitalize()
+    return (
+        target,
+        original,
+        config if changed else None,
+        editor,
+        {
+            "schema": "factory.host-hooks-install.v1",
+            "host": args.host,
+            "path": str(target),
+            "events": [post_event, stop_event],
+            "updated": changed,
+            "release_approval": False,
+        },
+    )
