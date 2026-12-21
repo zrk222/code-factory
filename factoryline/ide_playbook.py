@@ -503,8 +503,10 @@ def _live_pane_hint(root: Path) -> str:
     )
 
 
+# Start the viewer from this same factoryline copy, so the hook and the viewer agree.
 _LIVE_ATTACH = (
-    "import sys; from factoryline.cli_bootstrap import live_main; sys.exit(live_main())"
+    "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    "from factoryline.cli_bootstrap import live_main; sys.exit(live_main())"
 )
 _ATTACH_SECONDS = 20
 
@@ -513,7 +515,17 @@ def _attach_live(root: Path) -> str | None:
     """Reuse this folder's Live viewer, or start one; return its URL."""
     if url := _live_url(root):
         return url
-    argv = [sys.executable, "-c", _LIVE_ATTACH, "--root", str(root), "--host", "claude"]
+    home = str(Path(__file__).resolve().parent.parent)
+    argv = [
+        sys.executable,
+        "-c",
+        _LIVE_ATTACH,
+        home,
+        "--root",
+        str(root),
+        "--host",
+        "claude",
+    ]
     try:
         subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
             [*argv, "--attach"],

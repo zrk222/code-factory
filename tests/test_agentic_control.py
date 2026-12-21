@@ -4366,6 +4366,8 @@ def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
         first = prompt()
         assert f"is running at {started['url']}" in first
         assert launches[0][0] == ide_playbook.sys.executable
+        home = Path(ide_playbook.__file__).resolve().parent.parent
+        assert launches[0][3] == str(home)  # the viewer runs this same code
         assert launches[0][-5:] == ["--root", str(repo), "--host", "claude", "--attach"]
         assert prompt() == ""  # same URL: silent, and the running viewer is reused
         assert len(launches) == 1
