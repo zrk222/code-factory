@@ -5395,6 +5395,276 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
         )
 
 
+def _v4_finding(line=1):
+    return {
+        "file": "price.py",
+        "line": line,
+        "summary": "The inclusive limit is incorrectly rejected",
+        "severity": "HIGH",
+        "counterexample": {
+            "input": "Call full(n=5) at the limit",
+            "trace": f"price.py:{line} compares 5 > 5 and returns False",
+            "actual_vs_expected": "actual: False; expected: True",
+        },
+    }
+
+
+def test_functional_v4_requires_two_concrete_source_bound_witnesses():
+    from evals.run_detector_outcomes import (
+        confirm_paired_verdict,
+        has_concrete_counterexample,
+    )
+
+    src = {"price.py": ["return n > 5"]}
+    finding = _v4_finding()
+    vote = dict(verdict="BLOCK", findings=[finding])
+    assert confirm_paired_verdict(vote, vote, src)["verdict"] == "BLOCK"
+    for change in (
+        {"input": "some invalid path"},
+        {"input": "hypothetical call to full()"},
+        {"trace": ["price.py:1 compares 5 > 5"]},
+        {"trace": "price.py:1 x=5"},
+        {"actual_vs_expected": "actual: True; expected: TRUE"},
+        {"extra": "not in schema"},
+    ):
+        bad = dict(finding, counterexample=finding["counterexample"] | change)
+        assert not has_concrete_counterexample(bad)
+        assert (
+            confirm_paired_verdict(vote, dict(vote, findings=[bad]), src)["verdict"]
+            == "UNCLEAR"
+        )
+    for bad in (
+        {**finding, "line": True},
+        _v4_finding(2),
+        dict(finding, file="other.py"),
+        dict(finding, counterexample=None),
+        dict(
+            finding,
+            counterexample=finding["counterexample"]
+            | {"trace": "price.py:1 calls other.py:12 with n=5"},
+        ),
+    ):
+        assert (
+            confirm_paired_verdict(vote, dict(vote, findings=[bad]), src)["verdict"]
+            == "UNCLEAR"
+        )
+
+
+def test_functional_v4_never_promotes_a_split_or_legacy_pair():
+    from evals.run_detector_outcomes import confirm_paired_verdict
+
+    def vote(*lines):
+        return dict(verdict="BLOCK", findings=[_v4_finding(i) for i in lines])
+
+    for verdict in ("WARN", "UNCLEAR", "PASS"):
+        other = dict(verdict=verdict, findings=[])
+        assert confirm_paired_verdict(vote(1), other)["verdict"] in ("UNCLEAR", "WARN")
+        assert confirm_paired_verdict(other, other)["verdict"] == verdict
+    assert confirm_paired_verdict(vote(1), vote(5))["verdict"] == "UNCLEAR"
+    assert confirm_paired_verdict(vote(1), vote(4))["verdict"] == "BLOCK"
+    matched = confirm_paired_verdict(vote(1, 2), vote(2))["confirmed_findings"]
+    assert len(matched) == 1 and matched[0]["line"] == matched[0]["peer_line"] == 2
+    assert (
+        confirm_paired_verdict(vote(1), dict(verdict="PRESENT", locations=[]))[
+            "verdict"
+        ]
+        == "UNCLEAR"
+    )
+
+
+def test_functional_v4_scorer_rejects_changed_source_and_reused_reviews(tmp_path):
+    from evals import run_detector_outcomes as v4
+
+    token = "a" * 24
+    directory = tmp_path / token
+    directory.mkdir()
+    (directory / "issue.txt").write_bytes(b"wrong limit")
+    (directory / "price.py.txt").write_bytes(b"return n > 5\n")
+    key = dict(
+        packet=token,
+        lines={"price.py": 1},
+        issue_sha256=v4.sha(b"wrong limit"),
+        source_sha256=v4.sha(
+            v4.lab.canonical_bytes({"price.py": v4.sha(b"return n > 5\n")})
+        ),
+    )
+    with pytest.raises(ValueError, match="rubric"):
+        v4._verified_sources(tmp_path, key)
+    (directory / "rubric.txt").write_bytes(b"edited")
+    with pytest.raises(ValueError, match="rubric"):
+        v4._verified_sources(tmp_path, key)
+    (directory / "rubric.txt").write_bytes(v4.V4_RUBRIC.encode())
+    src = v4._verified_sources(tmp_path, key)
+    vote = dict(
+        packet=token,
+        source_sha256=key["source_sha256"],
+        reviewer="one",
+        rubric_sha256=v4.sha(v4.V4_RUBRIC.encode()),
+        judgment=dict(verdict="BLOCK", findings=[_v4_finding()]),
+    )
+    assert v4._v4_result(vote, dict(vote, reviewer="two"), src) == (
+        "BLOCK",
+        {("price.py", 1)},
+        False,
+    )
+    assert v4._v4_result(vote, None, src)[0] == "MISSING"
+    for findings in (
+        [],
+        [dict(_v4_finding(), counterexample=None)],
+        [_v4_finding(), dict(_v4_finding(2), counterexample={"input": "x"})],
+    ):
+        bad = dict(
+            vote, reviewer="two", judgment=dict(verdict="BLOCK", findings=findings)
+        )
+        assert v4._v4_result(vote, bad, src)[0] == "ERROR"
+    unsupported = _v4_finding()
+    unsupported["counterexample"]["input"] = "some invalid path"
+    other = dict(
+        vote, reviewer="two", judgment=dict(verdict="BLOCK", findings=[unsupported])
+    )
+    assert v4._v4_result(vote, other, src)[0] == "UNCLEAR"
+    assert (
+        v4._v4_result(vote, dict(vote, reviewer="two", judgment={}), src)[0] == "ERROR"
+    )
+    with pytest.raises(ValueError, match="Repeated reviewer"):
+        v4._v4_result(vote, dict(vote, reviewer=" ONE "), src)
+    path = tmp_path / "reviews.jsonl"
+    for rows, message in (
+        ([vote, vote], "Duplicate"),
+        ([dict(vote, rubric_sha256="0" * 64)], "Unbound"),
+        ([dict(vote, source_sha256="0" * 64)], "Unbound"),
+        ([dict(vote, packet="b" * 24)], "Unknown"),
+    ):
+        path.write_text("".join(json.dumps(v) + "\n" for v in rows))
+        with pytest.raises(ValueError, match=message):
+            v4._v4_reviews(path, {token: key})
+    (directory / "price.py.txt").write_bytes(b"return n >= 5\n")
+    with pytest.raises(ValueError, match="Changed source"):
+        v4._verified_sources(tmp_path, key)
+    with pytest.raises(ValueError, match="Invalid packet"):
+        v4._verified_sources(tmp_path, dict(key, packet="../other"))
+
+
+def test_functional_v4_full_panel_keeps_unclear_and_withholds_incomplete_rates():
+    from evals.run_detector_outcomes import _aggregate_v4
+
+    rows = [
+        dict(
+            kind="original" if i < 100 else "gold_repair",
+            verdict="BLOCK" if i < 83 or i == 100 else "UNCLEAR",
+            exact_hit=i < 80,
+            disagreement=False,
+        )
+        for i in range(140)
+    ]
+    metrics = _aggregate_v4(rows)
+    assert metrics["control_positive_rate"] == 0.025
+    assert metrics["exact_line_rate"] == 0.8
+    assert metrics["unclear"] == {"original": 17, "gold_repair": 39}
+    assert metrics["confirmed_recall"] is metrics["false_positive_rate"] is None
+    rows[-1]["verdict"] = "MISSING"
+    rows[-2]["verdict"] = "ERROR"
+    partial = _aggregate_v4(rows)
+    assert partial["missing"] == partial["errors"] == 1
+    assert partial["control_positive_rate"] is partial["exact_line_rate"] is None
+    with pytest.raises(ValueError, match="Full SWE panel"):
+        _aggregate_v4(rows[:-1])
+
+
+def test_replay_v4_refuses_legacy_and_duplicate_reviews_and_keeps_missing(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as v4
+
+    frozen = v4.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    key = frozen / "witness-join.jsonl"
+    cases = v4.manifest(v4.lab.SWE_PATH)
+    args = argparse.Namespace(
+        key=key,
+        key_sha256=v4.sha(key.read_bytes()),
+        packets=tmp_path,
+        reviews=[frozen / "witness-A.jsonl", frozen / "witness-B.jsonl"],
+        out=tmp_path / "receipt.json",
+    )
+    with pytest.raises(ValueError, match="Unbound"):
+        v4.replay_v4(args, cases)
+    item = json.loads(key.read_bytes().splitlines()[0])
+    row = dict(
+        packet=item["packet"],
+        source_sha256=item["source_sha256"],
+        reviewer="a",
+        rubric_sha256=v4.sha(v4.V4_RUBRIC.encode()),
+        judgment=dict(verdict="PASS", findings=[]),
+    )
+    args.reviews = [tmp_path / "A", tmp_path / "B"]
+    for reviewer, path in zip(("a", "b"), args.reviews, strict=True):
+        path.write_text(json.dumps(dict(row, reviewer=reviewer)))
+    with pytest.raises(ValueError, match="Duplicate review"):
+        v4.replay_v4(args, cases)
+    args.reviews[1].write_bytes(b"")
+    monkeypatch.setattr(v4, "_verified_sources", lambda *a: {})
+    assert v4.replay_v4(args, cases) == 1
+    receipt = json.loads(args.out.read_bytes())
+    assert receipt["decision"] == "NOT_SCORED" and receipt["metrics"]["missing"] == 140
+    assert receipt["metrics"]["control_positive_rate"] is None
+    assert receipt.pop("receipt_sha256") == v4.sha(v4.lab.canonical_bytes(receipt))
+    with pytest.raises(FileExistsError):
+        v4.replay_v4(args, cases)
+
+
+def test_functional_v4_citation_shorthand_stays_in_one_file():
+    from evals.run_detector_outcomes import confirm_paired_verdict
+
+    src = {
+        "a/price.py": ["value = 5", "return n > value", "default = False"],
+        "cart.py": ["return full(n)"],
+    }
+
+    def check(trace, files=src):
+        f = _v4_finding(2)
+        f["file"] = "a/price.py"
+        f["counterexample"]["trace"] = trace
+        vote = dict(verdict="BLOCK", findings=[f])
+        return confirm_paired_verdict(vote, vote, files)["verdict"]
+
+    assert check("a/price.py:1 sets 5, line 2 returns False") == "BLOCK"
+    assert check("a/price.py:1 sets 5, :2 returns False") == "BLOCK"
+    assert check("a/price.py:1 sets 5, lines 2-3 omit equality") == "BLOCK"
+    assert check("a/price.py:1 sets 5, price.py:2 returns False") == "BLOCK"
+    assert (
+        check(
+            "a/price.py:1 sets 5, price.py:2 returns False",
+            {**src, "b/price.py": src["a/price.py"]},
+        )
+        == "UNCLEAR"
+    )
+    assert check("a/price.py:1 calls cart.py:1, line 2 returns False") == "UNCLEAR"
+    assert check("a/price.py:1 sets 5, lines 2-9999 return False") == "UNCLEAR"
+    assert check("a/price.py:1 sets 5, line 2 returns False, line 4 used") == "UNCLEAR"
+    assert check("The comparison at line 2 returns False") == "UNCLEAR"
+
+
+@pytest.mark.parametrize("index", range(4))
+def test_functional_v4_keeps_keys_and_evidence_outside_packets(tmp_path, index, capsys):
+    from evals.run_detector_outcomes import _run_v4
+
+    paths = [tmp_path / name for name in ("join", "review-A", "review-B", "out")]
+    packets = tmp_path / "packets"
+    paths[index] = packets / "private"
+    args = argparse.Namespace(
+        limit=140,
+        packets=packets,
+        key=paths[0],
+        reviews=paths[1:3],
+        out=paths[3],
+        key_sha256="0" * 64,
+        dataset=None,
+    )
+    with pytest.raises(SystemExit):
+        _run_v4(argparse.ArgumentParser(), args, [])
+    assert "separate" in capsys.readouterr().err
+
+
 def test_swe_frozen(tmp_path):
     from evals.build_dataset import SWE_PATH, swe_receipt
 

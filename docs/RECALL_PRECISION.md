@@ -89,6 +89,36 @@ packet at a time to an isolated reviewer with no sibling directory access.
 Require a reproduced failing input before treating a prediction as a defect
 that can block delivery.
 
+### Paired counterexamples on the public panel
+
+Use `functional-v4` for the reported functional issue only. Prepare all 140
+packets with the pinned SWE-bench Verified parquet. Keep the printed join
+digest and the private key file outside the reviewer directories.
+
+```sh
+python evals/run_detector_outcomes.py --lane functional-v4 \
+  --dataset verified.parquet --packets packets --out private/join.jsonl
+python evals/run_detector_outcomes.py --lane functional-v4 \
+  --packets packets --key private/join.jsonl --key-sha256 "$JOIN_SHA256" \
+  --reviews A.jsonl B.jsonl --out local/benchmark_receipt.json
+```
+
+Give each reviewer only the issue, source text and `rubric.txt`. Keep originals
+and their repairs in separate reviewer sessions. The custodian records one
+JSON line per vote with `packet`, `source_sha256` from the key, the SHA-256 of
+the supplied rubric as `rubric_sha256`, a distinct `reviewer` and the returned
+`judgment` object. The judgment contains `verdict` and `findings`. Freeze both
+tables before scoring. Legacy votes lack the required traces.
+
+Both reviewers must predict a concrete failure in the same file within three
+lines. Only identical responsible lines in the reference deletion count toward
+exact localization. Each location can match once. An unverified caller
+contract stays unclear. Missing or malformed rows withhold rates. The receipt
+counts every unclear case in its original denominator. Local predictions on
+this exposed panel cannot establish independent recall or a production
+false-positive rate. The scorer checks locations and format. Reproducing the
+failure and authenticating reviewer independence are separate checks.
+
 ## Q9 hosted static results · 2026-12-11
 
 [Run 48727934050](https://github.com/zrk222/code-factory/actions/runs/48727934050) reproduced the frozen static lanes and prepared blinded packets at source commit a68440f5. Gemini Neon prepared Q9. Codex and Claude performed testing per maintainer attribution. Codex dispatched the hosted run.
