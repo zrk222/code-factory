@@ -11,6 +11,7 @@ from factoryline.cli import doctor_fixes
 from factoryline.cli_agent import (
     _cf_check_problem,
     _check_preflight as check_preflight,
+    _cf_usage_error,
     _claims,
     _code_edit,
     _live_pane_hint as live_pane_hint,
@@ -4212,6 +4213,25 @@ def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> N
     refused = _route_cf_command(f"factory check --since {side}", repo)
     reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
     assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+
+
+def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
+    wrapped = "factory-live --root . --host claude -- factory scan --static-only"
+    assert _cf_usage_error(wrapped + " --since HEAD") == (
+        "unrecognized arguments: --since"
+    )
+    many = _cf_usage_error("factory scan --static-only --explain a.py b.py")
+    assert many.startswith("unrecognized arguments:")
+    assert _cf_usage_error(wrapped + ' --root "C:/a b"') is None
+    assert (
+        _cf_usage_error("timeout 90 factory check --since HEAD --json | tail") is None
+    )
+    assert _cf_usage_error("factory scan --static-only $EXTRA") is None
+    assert _cf_usage_error("git status") is None
+    refused = _route_cf_command(wrapped + " --since HEAD")["hookSpecificOutput"]
+    reason = refused["permissionDecisionReason"]
+    assert "usage error (unrecognized arguments: --since)" in reason
+    assert "`factory scan --help`" in reason
 
 
 def test_live_pane_hint_reads_the_running_viewer_and_reports_a_stale_one(

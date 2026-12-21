@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 import sys
 
 from . import __version__
+from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
 
 COMMAND_GROUP = "agent"
@@ -113,16 +119,8 @@ def add_parser(sub: Any) -> None:
     prove = agent_sub.add_parser(
         "prove", help="run one approved mission's signed six-business-lane proof plan"
     )
-    for name in (
-        "plan",
-        "trust-root",
-        "trust-root-sha256",
-        "environment-digest",
-        "mission-binding",
-        "mission-root",
-        "owner",
-        "confirmation",
-    ):
+    required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
+    for name in (*required.split(), "mission-root", "owner", "confirmation"):
         prove.add_argument("--" + name, required=True)
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
@@ -155,21 +153,6 @@ def add_parser(sub: Any) -> None:
         action="store_true",
         help="also block a stop when code changed and no Code Factory check "
         "passed after the last edit, whatever the final message says",
-    )
-
-
-def _run_contract_command(args: Any) -> dict[str, Any]:
-    from .agent_contract import (
-        validate_agent_contract,
-        validate_verifier_attestation,
-    )
-
-    if args.agent_cmd == "contract":
-        return validate_agent_contract(Path(args.manifest))
-    return validate_verifier_attestation(
-        Path(args.receipt),
-        mission_digest=args.mission_digest,
-        contract_digest=args.contract_digest,
     )
 
 
@@ -544,6 +527,11 @@ _CHECK_ARGS = re.compile(
 _SINCE = re.compile(r"--since(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
 _ROOT_ARG = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
 _PANE_START = "factory-live --root . --host claude --attach"
+_CF_ARGS = re.compile(
+    r"\bfactory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
+    r"(?P<args>[^;&|\n)<>]*)",
+    re.IGNORECASE,
+)
 _DOCTOR_TIMEOUT = 45
 _DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
 _HOOKS_OFF = frozenset({"off", "0", "false"})
@@ -580,22 +568,14 @@ def _check_preflight(command: str, root: Path) -> str | None:
     since = found and _SINCE.search(found["args"])
     if not found or not (since or "--trust-tests" in found["args"]):
         return None
-    base = since and since[1].strip("\"'")
-
-    def git(*args: str) -> bytes:
-        return _git_out(root, *args)
-
+    base, git = since and since[1].strip("\"'"), partial(_git_out, root)
     try:
         if base:
             sha = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}")
             sha = sha.decode().strip()
             ancestor = ["git", "merge-base", "--is-ancestor", sha, "HEAD"]
-            if (
-                subprocess.run(
-                    ancestor, cwd=root, capture_output=True, timeout=10
-                ).returncode
-                == 1
-            ):
+            done = subprocess.run(ancestor, cwd=root, capture_output=True, timeout=10)
+            if done.returncode == 1:
                 fork = git("merge-base", sha, "HEAD").decode().strip()
                 return (
                     f"`--since {base}` is not an ancestor of HEAD; use "
@@ -611,8 +591,38 @@ def _check_preflight(command: str, root: Path) -> str | None:
     return None
 
 
+def _cf_usage_error(command: str) -> str | None:
+    """Parse a scan or check's flags with CF's own parser before it runs."""
+    found = _CF_ARGS.search(command)
+    if not found or re.search(r"[$`%]", found["args"]):
+        return None  # shell expansion: the real arguments are unknown here
+    from .cli_first_lap import add_parser
+
+    parser = argparse.ArgumentParser(prog="factory")
+    add_parser(parser.add_subparsers(dest="cmd"))
+    try:
+        argv = [a.strip("\"'") for a in shlex.split(found["args"], posix=False)]
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            parser.parse_args([found["sub"].lower(), *argv])
+    except ValueError:
+        return None
+    except SystemExit as exc:
+        lines = errors.getvalue().strip().splitlines()
+        return (
+            lines[-1].removeprefix("factory: error: ") if exc.code and lines else None
+        )
+    return None
+
+
 def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     """Refuse a direct or chained CF command and name the exact command to run."""
+    if usage := _cf_usage_error(command):
+        sub = _CF_ARGS.search(command)["sub"].lower()
+        return _deny(
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
+            f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
+            "for its options, then retry with valid ones."
+        )
     marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
     if problem := _check_preflight(command, where):
@@ -980,7 +990,7 @@ def run(args: Any) -> dict[str, Any]:
                 "release_approval": False,
             }
     if args.agent_cmd in {"contract", "attestation"}:
-        return _run_contract_command(args)
+        return run_contract_command(args)
     from .agentic_control import run_agentic_control_command
 
     return run_agentic_control_command(args)
