@@ -5882,6 +5882,53 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
     assert len(calls) == 1
 
 
+def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
+    import ast
+    from collections import Counter
+
+    import factoryline.review_audits as module
+
+    source = (
+        "def check(value):\n    assert value == 1\n"
+        "def uses(value):\n    check(value)\n"
+        "def vacuous(value):\n    assert (value, 1)\n"
+        "def manual(value):\n    raise AssertionError(value)\n"
+        "def silent(value):\n    return value\n"
+    )
+
+    def run(memo=None):
+        tree = ast.parse(source)
+        for node in tree.body:
+            node._oracle_layout = None
+        kwargs = {} if memo is None else {"memo": memo}
+        aliases: dict[str, str] = {}
+        strong = module._local_assertion_helpers(tree, aliases, **kwargs)
+        weak = module._local_weak_assertion_helpers(
+            tree, aliases, strong_helpers=strong, **kwargs
+        )
+        return tree, strong, weak
+
+    _, expected_strong, expected_weak = run()
+    original, scoped = module._scope_security_aliases, []
+
+    def counted(table, node):
+        scoped.append(node)
+        return original(table, node)
+
+    monkeypatch.setattr(module, "_scope_security_aliases", counted)
+    memo = {}
+    tree, strong, weak = run(memo)
+    assert (strong, weak) == (expected_strong, expected_weak)
+    assert "uses" in strong and "vacuous" not in strong | weak
+    per_function = Counter(id(node) for node in scoped if node in tree.body)
+    assert set(per_function.values()) == {2}
+
+    replacement = {}
+    module._local_assertion_helpers(tree, replacement, memo=memo)
+    per_function = Counter(id(node) for node in scoped if node in tree.body)
+    assert set(per_function.values()) == {4}
+
+
 def test_unenrolled_oracle_layout_is_not_cached_after_ast_changes():
     import ast
     import factoryline.review_audits as module
