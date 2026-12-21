@@ -805,9 +805,8 @@ def _scan_input_key(root, options):
     from .audit_action_refs import _static_scan_engine_digest
 
     files = audit._security_source_files(root)
-    if not files or len(files) > audit._validate_source_file_limit(
-        options.get("max_files")
-    ):
+    limit = options.get("max_files")
+    if not files or len(files) > audit._validate_source_file_limit(limit):
         return None
     _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
     if not safe:
@@ -816,25 +815,17 @@ def _scan_input_key(root, options):
     _, collection = audit._pytest_collection_config(root, (), allow_unknown=False)
     if collection.get("path") and not collection.get("sha256"):
         return None
+    read = audit._security_source_bytes
     _, config, identity, valid, _ = audit.integrity.oracle_configuration(
-        root,
-        files,
-        audit._declared_typecheck_sources,
-        audit._security_source_bytes,
-        audit.MAX_BYTES,
+        root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
     )
     sql, gaps = _database_sql_paths(root)
     if not valid or gaps:
         return None
-    db_config, binding = _database_configuration(
-        root, audit._security_source_bytes, gaps
-    )
+    db_config, binding = _database_configuration(root, read, gaps)
     if gaps:
         return None
-    sql_bindings = [
-        (p, hashlib.sha256(audit._security_source_bytes(root, p)).hexdigest())
-        for p in sql
-    ]
+    sql_bindings = [(p, hashlib.sha256(read(root, p)).hexdigest()) for p in sql]
     patterns = audit._pytest_collection_settings(collection)["python_files"]
     snapshot = [
         str(root),
@@ -913,6 +904,14 @@ def _dispatch_security_scan_jobs(
     return map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
 
 
+def _snapshot_reuse(files, snapshots):
+    """Only a complete parse can support reuse of previously clean rows."""
+    stats = _SCAN_STATS.get()
+    if stats and len(snapshots) == len(files):
+        return stats.get("reuse_local")
+    return None
+
+
 def _consume_security_snapshots(
     workspace,
     files,
@@ -948,9 +947,8 @@ def _consume_security_snapshots(
             rows, state = {}, ({}, {})
             if not security_only:
                 state = oracle.source_callback_snapshot_state(snapshots, fingerprints)
-            reuse = (_SCAN_STATS.get() or {}).get("reuse_local")
-            if len(snapshots) != len(files):
-                reuse = None
+            reuse = _snapshot_reuse(files, snapshots)
+            model = source_model_out or {}
             jobs = []
             for path in files:
                 if (tree := snapshots.pop(path, None)) is None:
@@ -969,12 +967,10 @@ def _consume_security_snapshots(
                     **contexts.get(path, {}),
                     "_tenant_policy_applies": scope.get("_policy_applies", False),
                     "_security_source_context": (workspace, retained),
-                    "_security_launch_configs": (source_model_out or {}).get(
-                        "configuration_bytes", {}
-                    ),
+                    "_security_launch_configs": model.get("configuration_bytes", {}),
                     "_security_provider_mutation_cache": provider_mutations,
                     "_security_provider_batch_index": provider_batch_index,
-                    "_security_source_model": (source_model_out or {}).get("source"),
+                    "_security_source_model": model.get("source"),
                 }
                 if not security_only:
                     bind = oracle.source_callback_snapshot_context
