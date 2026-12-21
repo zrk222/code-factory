@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import json
+import os
 import hashlib
 from pathlib import Path
 import pytest
@@ -9,6 +10,12 @@ from factoryline.cli import main
 from factoryline.cli import doctor_fixes
 from factoryline.cli_agent import (
     _cf_check_problem,
+    _check_preflight as check_preflight,
+    _claims,
+    _code_edit,
+    _live_pane_hint as live_pane_hint,
+    _tool_event,
+    _verified_detail as verified_detail,
     _claude_post_tool,
     _deny,
     _doctor_marker,
@@ -3839,6 +3846,9 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
     assert edit(repo / "README.md") == {}
     assert edit(tmp_path / "loose.py") == {}
     assert calls == [repo, repo]
+    assert edit(repo / "app.py", session="s2") == {}
+    assert calls == [repo, repo]
+    os.utime(cli_agent._doctor_marker(repo), (0, 0))
     assert "hookSpecificOutput" in edit(repo / "app.py", session="s2")
     assert calls == [repo, repo, repo]
 
@@ -4110,15 +4120,146 @@ def test_repo_root_walks_up_to_the_nearest_git_folder(tmp_path) -> None:
     assert _repo_root(tmp_path / "repo") == tmp_path / "repo"
 
 
-def test_doctor_marker_is_private_to_one_session_and_repository(tmp_path) -> None:
+def test_doctor_marker_is_shared_by_sessions_and_follows_version_and_config(
+    tmp_path, monkeypatch
+) -> None:
     import tempfile
 
+    from factoryline import cli_agent
+
     repo = tmp_path / "repo"
-    marker = _doctor_marker("s-1", repo)
-    expected = hashlib.sha256(f"s-1\0{repo}".encode()).hexdigest()[:32]
-    assert marker == Path(tempfile.gettempdir()) / "factoryline-claude" / expected
-    assert _doctor_marker("../escape", repo) == _doctor_marker("unknown", repo)
-    assert _doctor_marker("s-2", repo) != marker
+    repo.mkdir()
+    marker = _doctor_marker(repo)
+    assert marker.parent == Path(tempfile.gettempdir()) / "factoryline-claude"
+    assert _doctor_marker(repo) == marker
+    assert _doctor_marker(tmp_path / "other") != marker
+    (repo / "factory.toml").write_text("[check]\n", encoding="utf-8")
+    configured = _doctor_marker(repo)
+    assert configured != marker
+    monkeypatch.setattr(cli_agent, "__version__", "0.0.0-test")
+    assert _doctor_marker(repo) != configured
+
+
+def test_claims_skip_conditional_and_future_wording() -> None:
+    assert _claims("Merge it once CI passes.") == []
+    assert _claims("If the tests pass, ship it.") == []
+    assert _claims("It will be ready to merge when the checks pass.") == []
+    assert _claims("All tests pass.")
+    assert _claims("Tests pass after the fix.")
+
+
+def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    scratch = (tmp_path / "scratch" / "out.json").as_posix()
+
+    def edit(command: str) -> bool:
+        use = {"name": "Bash", "input": {"command": command}}
+        return _code_edit(_tool_event(use, {}), root)
+
+    assert not edit(f"echo hi > {scratch}")
+    assert not edit(f'git log --oneline >> "{scratch}"')
+    assert edit("echo hi > src/app.py")
+    assert edit(f"echo hi > {(root / 'app.py').as_posix()}")
+    assert edit("echo hi > $S/out.json")
+    assert edit(f"cp a b > {scratch}")
+    assert edit(f"echo a > {scratch}; echo b > {(root / 'x.py').as_posix()}")
+
+
+def _git_repo(repo: Path):
+    import subprocess
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "cf@example.invalid")
+    git("config", "user.name", "cf")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    return git
+
+
+def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    git = _git_repo(repo)
+    git("checkout", "-qb", "side")
+    (repo / "side.py").write_text("y = 2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "side")
+    side = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    fork = git("merge-base", side, "HEAD")
+    problem = check_preflight(f"factory check --since {side} --json", repo)
+    assert f"`--since {side}` is not an ancestor of HEAD" in problem
+    assert f"use `--since {fork}`" in problem
+    assert check_preflight("factory check --since HEAD --json", repo) is None
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    dirty = check_preflight("timeout 90 factory check --since HEAD --trust-tests", repo)
+    assert "uncommitted or untracked changes" in dirty
+    assert "uncommitted" in check_preflight("factory check --trust-tests", repo)
+    assert check_preflight("factory check --json", repo) is None
+    assert check_preflight("factory scan --since nowhere", repo) is None
+    refused = _route_cf_command(f"factory check --since {side}", repo)
+    reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+
+
+def test_live_pane_hint_reads_the_running_viewer_and_reports_a_stale_one(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    import socket
+
+    folder = tmp_path / ".factory" / "live-abc"
+    folder.mkdir(parents=True)
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        (folder / "viewer.json").write_text(json.dumps({"port": port}))
+        url = f"http://127.0.0.1:{port}/activity"
+        assert url in live_pane_hint(tmp_path)
+        monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+        event = dict(hook_event_name="SessionStart", session_id="s", cwd=str(tmp_path))
+        started = _hook(capsys, monkeypatch, "claude-start", event)
+        assert url in started["hookSpecificOutput"]["additionalContext"]
+    stale = live_pane_hint(tmp_path)
+    assert stale.startswith("No Live pane is running for this folder.")
+    assert "factory-live --root . --host claude --attach" in stale
+    (folder / "viewer.json").write_text("not json")
+    assert live_pane_hint(tmp_path).startswith("No Live pane")
+
+
+def test_verified_detail_names_scope_lanes_and_time() -> None:
+    report = {
+        "verdict": "PASS",
+        "scope": "pr",
+        "elapsed_ms": 41234,
+        "lanes": [{"lane": "scan"}, {"lane": "first-proof"}],
+    }
+    detail = " (scope pr; lanes scan, first-proof; 41 s)"
+    assert verified_detail(json.dumps(report)) == detail
+    line = "PASS · scan check · 812 ms · changed files only"
+    assert verified_detail(line + "\n") == f": {line}"
+    assert verified_detail('{"verdict": "PASS"}') == ""
+    event = {
+        "hook_event_name": "PostToolUse",
+        "cwd": str(Path("work") / "demo"),
+        "tool_input": {"command": "factory check --json"},
+        "tool_response": {"stdout": json.dumps(report), "stderr": ""},
+    }
+    assert _claude_post_tool(event) == {
+        "systemMessage": f"\u2705 [CF VERIFIED] factory check passed in demo{detail}."
+    }
 
 
 # Consolidated tests from tests/test_agentic_control.py
