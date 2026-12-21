@@ -143,17 +143,24 @@ def test_janitor_receipt_payload_stable_and_signable():
     assert r1["schema"] == "factory.janitor.receipt.v1"
 
 
-def test_janitor_guard_respects_validator_shapes(tmp_path):
-    # code ABOUT keys (validators) must not become leads
+@pytest.mark.parametrize("prefix", ["", "RSA ", "EC ", "OPENSSH "])
+def test_janitor_guard_respects_validator_shapes(tmp_path, prefix):
+    # Only the header is needed. Exercise each format with and without a validator.
+    header = f"-----BEGIN {prefix}PRIVATE KEY-----"
     p = tmp_path / "validator.py"
-    p.write_text(
-        'assert blob.contains("-----BEGIN PRIVATE KEY-----")\n', encoding="utf-8"
-    )
+    p.write_text(f'assert blob.contains("{header}")\n', encoding="utf-8")
     _janitor._run_git(tmp_path, "init")
     assert (tmp_path / ".git").is_dir()
     _janitor._run_git(tmp_path, "add", "--", p.name)
     assert _janitor._is_git_tracked(tmp_path, p)
     assert _janitor.guard(tmp_path) == []
+    p.write_text(f'content = "{header}"\n', encoding="utf-8")
+    (lead,) = _janitor.guard(tmp_path)
+    assert (lead["kind"], lead["line"], lead["tracked_in_git"]) == (
+        "private-key-block",
+        1,
+        True,
+    )
 
 
 @pytest.fixture
