@@ -153,6 +153,18 @@ against the actual behavior before acting. Exit 0 means packet prepared
 or both reviewers passed. Exit 1 means review needed. Exit 2 means invalid
 input. The command uses no benchmark history.
 
+For an experimental local review, add `--single-witness` to both commands.
+Two reviewers must still identify a failure in the same file within eight
+lines. One of those two locations must have a concrete example. A nearby
+match never earns exact-line credit. With no example, the pair stays at
+`WARN`. The default still requires two supported traces.
+
+The example needs `input` and `actual_vs_expected`. For instance, a command
+like `tool example.py -v` or a fixture path like `C:\pkg\MyApp\config.py`
+can describe the input. Write the contrast as `actual: exits 2; expected: exits 0`.
+Code Factory treats both fields as text. It never runs the supplied command
+or opens the example path. This advisory mode has no release authority.
+
 If `second_look_recommended` is true, ask two different reviewers to check
 the same packet without sharing the first answers. Repeat the second command
 with `--second-look c.json d.json` appended. Code Factory keeps the first

@@ -126,11 +126,9 @@ def add_parser(sub: Any) -> None:
     counterexample_plan.add_argument(
         "source", help="workspace-contained factory.counterexample-source.v1 JSON path"
     )
-    counterexample_plan.add_argument("--root", default=".")
     counterexample_plan.add_argument(
         "--out", required=True, help="explicit plan output path"
     )
-    counterexample_plan.add_argument("--json", action="store_true")
     counterexample_verify = counterexample_sub.add_parser(
         "verify",
         help="fail closed for tampered, stale, or incomplete negative-proof plans",
@@ -138,20 +136,24 @@ def add_parser(sub: Any) -> None:
     counterexample_verify.add_argument(
         "plan", help="workspace-contained factory.counterexample-plan.v1 JSON path"
     )
-    counterexample_verify.add_argument("--root", default=".")
-    counterexample_verify.add_argument("--json", action="store_true")
     pair = counterexample_sub.add_parser(
         "review", help="locate a reported Python issue or check two local predictions"
     )
     pair.add_argument("issue", help="workspace text file describing the issue")
     pair.add_argument("files", nargs="+", help="relative Python source paths")
-    pair.add_argument("--root", default=".")
     pair.add_argument(
         "--anchor", action="append", default=[], help="candidate path:line"
     )
     pair.add_argument("--reviews", nargs=2, help="two local reviewer JSON files")
+    pair.add_argument(
+        "--single-witness",
+        action="store_true",
+        help="advisory v4.1: paired locations, one concrete example",
+    )
     pair.add_argument("--second-look", nargs=2, help="fresh pair for unresolved cases")
-    pair.add_argument("--json", action="store_true")
+    for command in (counterexample_plan, counterexample_verify, pair):
+        command.add_argument("--root", default=".")
+        command.add_argument("--json", action="store_true")
 
     guardrail = sub.add_parser(
         "guardrail",
