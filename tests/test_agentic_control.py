@@ -5484,8 +5484,17 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
     url = "http://127.0.0.1:7/activity"
     monkeypatch.setattr(sp, "run", fake('{"ok": true, "live": {}}\n', url + "\n", 0))
     assert cli_agent._run_cf_doctor(tmp_path) == {"ok": True, "url": url, "detail": ""}
-    assert seen[0][-4:] == [seen[0][-4], "doctor", "--strict", "--json"]
-    assert "--host" in seen[0] and "claude" in seen[0]
+    assert seen[0][3:] == [
+        "--root",
+        str(tmp_path),
+        "--host",
+        "claude",
+        "--",
+        "factory",
+        "doctor",
+        "--strict",
+        "--json",
+    ]
     bad = '{"ok": false, "installation_ok": true, "provenance_ok": false}'
     monkeypatch.setattr(sp, "run", fake(bad, "", 1))
     assert cli_agent._run_cf_doctor(tmp_path)["detail"] == "provenance_ok is false"

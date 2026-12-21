@@ -697,9 +697,8 @@ def _doctor_marker(session: object, root: Path) -> Path:
 
 def _run_cf_doctor(root: Path) -> dict[str, Any]:
     """Run `factory doctor --strict --json` through factory-live in ``root``."""
-    factory = shutil.which("factory") or "factory"
     command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
-    command += ["--host", "claude", "--", factory, "doctor", "--strict", "--json"]
+    command += ["--host", "claude", "--", "factory", "doctor", "--strict", "--json"]
     try:
         done = subprocess.run(
             command,
@@ -803,8 +802,6 @@ _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['ag
 
 
 def _stop_gate_command() -> str:
-    import shutil
-
     if factory := shutil.which("factory"):
         return f'"{Path(factory).resolve()}" agent stop-gate'
     return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
