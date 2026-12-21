@@ -2008,6 +2008,42 @@ def test_validated_import_lookup_tracks_source_replacement(tmp_path):
     assert capture.captured_import_module(source, caller, "different") == (True, None)
 
 
+@pytest.mark.parametrize("drift", [False, True])
+def test_contract_fallback_rechecks_shared_hits_and_misses(
+    tmp_path, monkeypatch, drift
+):
+    from factoryline import intent_quality, review_audits
+
+    helper, missing = tmp_path / "helper.py", tmp_path / "missing.py"
+    helper.write_text("value = 1")
+    trees = {helper: ast.parse("value = 1")}
+    trees.update(
+        {
+            tmp_path / f"caller_{index}.py": ast.parse("import helper, missing")
+            for index in range(8)
+        }
+    )
+    original, probes = capture.live_import_path, []
+
+    def probe(choice, root):
+        probes.append(choice)
+        selected = original(choice, root)
+        if drift and choice == missing and selected is None:
+            missing.write_text("value = 2")
+        return selected
+
+    monkeypatch.setattr(capture, "live_import_path", probe)
+    contexts = {path: {} for path in trees}
+    if drift:
+        with pytest.raises(
+            review_audits.ReviewAuditError, match="Import paths changed"
+        ):
+            intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+    else:
+        intent_quality.bind_project_contracts(tmp_path, trees, contexts, [], None)
+        assert probes.count(helper) == probes.count(missing) == 2
+
+
 def test_import_probes_are_shared_only_inside_one_generation(tmp_path, monkeypatch):
     from factoryline import context_efficiency as context, review_audits as audit
 
