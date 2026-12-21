@@ -851,3 +851,14 @@ def resolve_agent_action_reference(
     if field in {"completion", "stop"}:
         return _CODE_RULES[reference]
     raise ValueError(f"unsupported agent action reference field: {field}")
+
+
+def run_contract_command(args: Any) -> dict[str, Any]:
+    """Run `factory agent contract` or `factory agent attestation`."""
+    if args.agent_cmd == "contract":
+        return validate_agent_contract(Path(args.manifest))
+    return validate_verifier_attestation(
+        Path(args.receipt),
+        mission_digest=args.mission_digest,
+        contract_digest=args.contract_digest,
+    )

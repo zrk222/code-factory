@@ -40,6 +40,7 @@ from .cli_foundations import (
 from .cli_foundations import _run_canary_batch
 from .cli_foundations import _run_doctor_checks, _print_doctor_module
 from .cli_foundations import add_launch_parser
+from . import protocol
 from .protocol import cached_which
 
 
@@ -427,37 +428,36 @@ def _doctor_module_mark(module: Any, check: Any, workflow: dict) -> str:
     return "workflow-failed" if check.ok else "incompatible"
 
 
+def doctor_fixes(failed: list, live: dict, *, pinned: str = "") -> list[str]:
+    """Separate PATH repairs from missing packages."""
+    hints, upgrades = [], []
+    for item in failed:
+        if getattr(item, "installed", False) and not getattr(
+            item, "cli_reachable", True
+        ):
+            hints.append(
+                f"{item.package}: add the virtualenv bin/Scripts directory to PATH or repair its CLI entry point."
+            )
+        else:
+            upgrades.append(
+                f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
+            )
+    if upgrades and pinned:
+        hints.append(pinned)
+    hints.extend(upgrades)
+    if not live["ok"]:
+        hints.append(f"{live['reason']} {live['remediation']}")
+    return hints
+
+
 def doctor_install_hints(failed: list) -> list[str]:
-    """Copy-paste-safe commands: one pinned extra first, then each brick quoted so `>=` is not a shell redirect."""
     if sys.version_info < (3, 11):
         return [
             'Use Python 3.11+ in a fresh environment, then python -m pip install "factoryline-code-factory[factory]"'
         ]
-    own = (
-        import_module(".protocol", __package__).package_version(
-            "factoryline-code-factory"
-        )
-        or "<version>"
-    )
-    missing_scripts = [
-        item
-        for item in failed
-        if getattr(item, "installed", False)
-        and not getattr(item, "cli_reachable", True)
-    ]
-    install = [item for item in failed if item not in missing_scripts]
-    hints = [
-        f"{item.package}: package present; add the virtualenv bin/Scripts directory to PATH or repair its CLI entry point."
-        for item in missing_scripts
-    ]
-    if install:
-        hints += [
-            f'python -m pip install "factoryline-code-factory[factory]=={own}"'
-        ] + [
-            f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
-            for item in install
-        ]
-    return hints
+    own = protocol.package_version("factoryline-code-factory") or "<version>"
+    pinned = f'python -m pip install "factoryline-code-factory[factory]=={own}"'
+    return doctor_fixes(failed, {"ok": True}, pinned=pinned)
 
 
 def _print_doctor_summary(failed: list) -> None:
@@ -504,6 +504,7 @@ def _doctor(
     if as_json or record:
         report = _doctor_report(checks, live, record)
     if as_json:
+        report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
         print(json.dumps(report, indent=2))
         return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)

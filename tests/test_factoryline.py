@@ -2756,6 +2756,7 @@ def test_doctor_missing_entrypoint_reports_targeted_remediation(monkeypatch, nam
     assert workflow["reason"] == "package installed but CLI entry point unavailable"
     assert any("entry point" in hint for hint in cli.doctor_install_hints([check]))
     assert all("pip install" not in hint for hint in cli.doctor_install_hints([check]))
+    assert cli.doctor_fixes([check], {"ok": True}) == cli.doctor_install_hints([check])
 
 
 def test_doctor_flags_a_binary_reporting_a_different_build(monkeypatch):
