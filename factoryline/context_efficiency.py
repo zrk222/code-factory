@@ -114,7 +114,7 @@ from .import_context import (
     _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
     _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
 )
-from . import PrefixedCodedError
+from . import PrefixedCodedError, fast_ast_nodes
 from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
 from .import_context import prepared_security_snapshot_batch
@@ -612,7 +612,7 @@ def bind_django_fixture_context(
 
 def _fixture_literal_candidates(tree, audit):
     candidates = []
-    for node in ast.walk(tree):
+    for node in fast_ast_nodes(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -1612,12 +1612,7 @@ def _closed_capability_use_proof(
 
 def _bounded_ast_nodes(scope):
     """Walk an AST only up to the shared proof node limit."""
-    nodes = []
-    for node in ast.walk(scope):
-        if len(nodes) >= MAX_AST_NODES:
-            return None
-        nodes.append(node)
-    return nodes
+    return fast_ast_nodes(scope, limit=MAX_AST_NODES)
 
 
 def _capability_uses_match(scope_nodes, binding, uses):

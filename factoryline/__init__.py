@@ -160,18 +160,35 @@ def windows_reserved_segment(part: str) -> bool:
 
 _ORIG_AST_WALK = ast.walk
 _ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
+_ORIG_ITER_FIELDS = ast.iter_fields
 
 
-def fast_ast_nodes(tree) -> list:
-    """Return all AST nodes in breadth-first order using direct _fields/__dict__."""
+def fast_ast_nodes(tree, *, limit=None) -> list | None:
+    """Walk breadth first, refusing over-budget trees as soon as nodes are queued."""
     if (
         ast.walk is not _ORIG_AST_WALK
         or ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
     ):
-        return list(ast.walk(tree))
+        return _instrumented_nodes(tree, limit)
+    return _walk_syntax(tree, limit)
+
+
+def _instrumented_nodes(tree, limit):
+    nodes = []
+    for node in ast.walk(tree):
+        if limit is not None and len(nodes) >= limit:
+            return None
+        nodes.append(node)
+    return nodes
+
+
+def _walk_syntax(tree, limit):
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
     for parent in nodes:
+        if limit is not None and len(nodes) > limit:
+            return None
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
@@ -179,6 +196,8 @@ def fast_ast_nodes(tree) -> list:
                 for child in val:
                     if isinstance(child, ast_cls):
                         nodes.append(child)
+                        if limit is not None and len(nodes) > limit:
+                            return None
             elif isinstance(val, ast_cls):
                 nodes.append(val)
     return nodes
