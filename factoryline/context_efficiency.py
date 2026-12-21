@@ -800,7 +800,7 @@ def _scan_auth_key(workspace):
 
 
 def _scan_input_key(root, options):
-    """Use all per-file bindings. A changed dependency invalidates the whole graph."""
+    """Bind shared inputs separately from the full list of source byte bindings."""
     audit = _review_backend()
     from .audit_action_refs import _static_scan_engine_digest
 
@@ -812,8 +812,7 @@ def _scan_input_key(root, options):
     _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
     if not safe:
         return None
-    # The manifest binds every test and conftest byte. The cache key needs the
-    # selected configuration too, but only the actual scan needs to parse hooks.
+    # Bind tests and hooks globally, without collecting them a second time.
     _, collection = audit._pytest_collection_config(root, (), allow_unknown=False)
     if collection.get("path") and not collection.get("sha256"):
         return None
@@ -836,13 +835,20 @@ def _scan_input_key(root, options):
         (p, hashlib.sha256(audit._security_source_bytes(root, p)).hexdigest())
         for p in sql
     ]
+    patterns = audit._pytest_collection_settings(collection)["python_files"]
     snapshot = [
         str(root),
         sys.version,
         sys.platform,
         _static_scan_engine_digest(),
         options,
-        manifest,
+        [
+            row
+            if path.name == "conftest.py"
+            or audit._pytest_file_matches(row["path"], patterns)
+            else row["path"]
+            for path, row in zip(files, manifest, strict=True)
+        ],
         collection,
         config,
         identity,
@@ -942,11 +948,19 @@ def _consume_security_snapshots(
             rows, state = {}, ({}, {})
             if not security_only:
                 state = oracle.source_callback_snapshot_state(snapshots, fingerprints)
+            reuse = (_SCAN_STATS.get() or {}).get("reuse_local")
+            if len(snapshots) != len(files):
+                reuse = None
             jobs = []
             for path in files:
                 if (tree := snapshots.pop(path, None)) is None:
                     continue
                 relative = path.relative_to(workspace).as_posix()
+                if reuse and (
+                    row := reuse(relative, retained.get(path), tree, test_file_patterns)
+                ):
+                    rows[path] = row
+                    continue
                 scope = scopes.get(relative, scopes.get("", {}))
                 calls = set(tenant_read_calls) | set(scope.get("calls", ()))
                 calls = tuple(sorted(calls))
