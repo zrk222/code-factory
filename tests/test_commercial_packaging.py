@@ -1926,28 +1926,46 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     )
 
 
-def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan(monkeypatch):
-    import gc
-    import sys
+def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan():
+    # The pytest worker may already own a frozen heap. Exercise both states
+    # in a disposable interpreter without ever unfreezing the test runner.
+    script = """
+import gc, sys
+from factoryline import cli_first_lap, worker_budget
 
-    from factoryline import cli_first_lap
+hook = worker_budget._freeze_full_collection_survivors
+callbacks = gc.callbacks.copy()
+assert hook not in callbacks
 
-    hook = cli_first_lap._freeze_full_collection_survivors
-    observed = {}
+def failing_scan(args):
+    gc.collect()
+    assert (hook in gc.callbacks) is not prefrozen
+    assert gc.get_freeze_count() > 0
+    raise RuntimeError("scan failed")
 
-    def failing_scan(args):
-        gc.collect()
-        observed.update(hooked=hook in gc.callbacks, frozen=gc.get_freeze_count())
-        raise RuntimeError("scan failed")
-
-    monkeypatch.setattr(cli_first_lap, "_run_scan", failing_scan)
-    monkeypatch.setattr(sys, "argv", ["scan-child", "scan", "--root", "."])
-    with pytest.raises(RuntimeError, match="scan failed"):
+cli_first_lap._run_scan = failing_scan
+sys.argv = ["scan-child", "scan", "--root", "."]
+gc.unfreeze()
+for prefrozen in (False, True):
+    if prefrozen:
+        gc.freeze()
+    try:
         cli_first_lap._offline_scan_child()
-
-    assert observed["hooked"] and observed["frozen"] > 0
-    assert hook not in gc.callbacks
-    assert gc.get_freeze_count() == 0
+    except RuntimeError as exc:
+        assert str(exc) == "scan failed"
+    else:
+        raise AssertionError("lost the scan failure")
+    assert gc.callbacks == callbacks
+    assert bool(gc.get_freeze_count()) is prefrozen
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):

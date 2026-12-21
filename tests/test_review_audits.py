@@ -6673,13 +6673,16 @@ def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
     from factoryline import cli_bootstrap, cli_first_lap, worker_budget
 
     callbacks = gc.callbacks.copy()
+    prefrozen = bool(gc.get_freeze_count())
     stats = worker_budget._SCAN_STATS.get()
     progress = worker_budget._SCAN_PROGRESS.get()
 
     def fail(args, active):
         assert worker_budget._SCAN_STATS.get() is active
         assert worker_budget._SCAN_PROGRESS.get() is not progress
-        assert cli_first_lap._freeze_full_collection_survivors in gc.callbacks
+        assert (
+            worker_budget._freeze_full_collection_survivors in gc.callbacks
+        ) is not prefrozen
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(sys, "argv", ["worker", "[{}, false]"])
@@ -6689,6 +6692,7 @@ def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
         with pytest.raises(RuntimeError, match="stop here"):
             cli_bootstrap._scan_worker()
         assert gc.callbacks == callbacks
+        assert bool(gc.get_freeze_count()) is prefrozen
         assert worker_budget._SCAN_STATS.get() is stats
         assert worker_budget._SCAN_PROGRESS.get() is progress
 
