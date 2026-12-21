@@ -451,6 +451,7 @@ def doctor_fixes(failed: list, live: dict, *, pinned: str = "") -> list[str]:
 
 
 def doctor_install_hints(failed: list) -> list[str]:
+    """Give PATH repairs and pinned install commands for failed bricks."""
     if sys.version_info < (3, 11):
         return [
             'Use Python 3.11+ in a fresh environment, then python -m pip install "factoryline-code-factory[factory]"'
