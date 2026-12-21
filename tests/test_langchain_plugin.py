@@ -166,11 +166,24 @@ def test_claude_live_plugin_has_scoped_start_and_stop_hooks():
     home = ROOT / plugin["source"]
     assert _json(home / ".claude-plugin/plugin.json")["name"] == plugin["name"]
     hooks = _json(home / "hooks/hooks.json")["hooks"]
-    assert set(hooks) == {"SessionStart", "Stop"}
-    for event, command in (("SessionStart", "claude-start"), ("Stop", "stop-gate")):
+    assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop"}
+    for event, command, timeout in (
+        ("SessionStart", "claude-start", 10),
+        ("PreToolUse", "claude-pre-tool", 60),
+        ("PostToolUse", "claude-post-tool", 10),
+        ("Stop", "stop-gate --strict", 30),
+    ):
         assert hooks[event][0]["hooks"] == [
-            {"type": "command", "command": "factory agent " + command, "timeout": 10}
+            {
+                "type": "command",
+                "command": "factory agent " + command,
+                "timeout": timeout,
+            }
         ]
+    assert hooks["PreToolUse"][0]["matcher"] == (
+        "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
+    )
+    assert hooks["PostToolUse"][0]["matcher"] == "Bash|PowerShell"
 
 
 def test_expertise_muse_plugin_manifest_and_catalog_cover_three_workflows() -> None:

@@ -61,11 +61,21 @@ private report into the agent prompt. A new check must verify the actual artifac
 works in your installed CLI. With the Code Factory marketplace configured,
 run `/plugin install code-factory-live@code-factory` in Claude Code. The next
 session gets the local workflow by default. The startup hook binds the Claude
-session ID through Claude's shell environment file when available. The Stop
-hook checks the final claim against the local transcript. A scoped
-**✅ [CF VERIFIED]** message names the passing foreground check after the
-last edit. It confers no release approval. Keep unavailable checks explicit.
-This plugin starts no paid service. Disable it to remove its hooks.
+session ID through Claude's shell environment file when available. Before a
+tool runs, a `factory`, `specline`, `forgeline`, `hsf`, `prestige` or
+`appforge` command is refused with the exact `factory-live --root . --host
+claude -- …` command to run instead, so the live pane records it. The first
+code edit in each Git repository in a session waits for
+`factory doctor --strict` through factory-live. A failing doctor refuses the
+edit with the failed checks, and a passing one names the live pane URL. After a
+foreground `factory check`, `factory scan` or `forge qa` passes, a scoped
+**✅ [CF VERIFIED]** message appears in the chat. The Stop hook runs with
+`--strict`: a turn that edited code ends only after a CF check passed after the
+last edit, and any completion claim is still checked against the transcript.
+A repeated stop goes through with a visible warning. None of this confers
+release approval. Keep unavailable checks explicit. This plugin starts no paid
+service. Set `FACTORY_CLAUDE_HOOKS=off` to pause the tool hooks, or disable the
+plugin to remove all of its hooks.
 
 **Standalone Claude Code stop gate.** If you do not use the Live plugin,
 run `factory agent stop-gate --install` once in the
