@@ -5921,12 +5921,62 @@ def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
     assert (strong, weak) == (expected_strong, expected_weak)
     assert "uses" in strong and "vacuous" not in strong | weak
     per_function = Counter(id(node) for node in scoped if node in tree.body)
-    assert set(per_function.values()) == {2}
+    assert set(per_function.values()) == {1}
 
     replacement = {}
     module._local_assertion_helpers(tree, replacement, memo=memo)
     per_function = Counter(id(node) for node in scoped if node in tree.body)
-    assert set(per_function.values()) == {4}
+    assert set(per_function.values()) == {2}
+
+
+def test_import_helper_projection_keeps_exports_without_unneeded_body_walks(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    observed = []
+    original = audit._local_assertion_helpers
+
+    def track(tree, *args, **kwargs):
+        observed.append(tree)
+        return original(tree, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_local_assertion_helpers", track)
+    plain = ast.parse(
+        "from pytest import raises as fail_on\ndef utility(): assert True"
+    )
+    helpers = ast.parse("def verify_edge(n): check(n)\ndef check(n): assert n == 0")
+    snapshots = {"lib": plain, "checks": helpers}
+    strong, weak = audit._imported_oracle_helper_sets(
+        {"fail_on": ("lib", "fail_on"), "guard": ("checks", "verify_edge")},
+        snapshots,
+        {},
+    )
+    assert strong == {"fail_on", "guard"} and not weak
+    assert observed == [helpers]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import pytest as guard",
+        "from pytest import raises as guard",
+        "if cond: guard = None",
+        "try: guard()\nexcept Exception as guard: pass",
+        "match item:\n    case {'guard': guard}: pass",
+        "guard = None\nfrom pytest import raises as guard",
+    ],
+)
+def test_oracle_alias_transfer_is_idempotent(statement):
+    import ast
+    from factoryline import review_audits as audit
+
+    body = "\n".join("    " + line for line in statement.splitlines())
+    node = ast.parse(f"def verify_edge(cond, item):\n{body}\n    guard()").body[0]
+    aliases = {"guard": "pytest.raises", "item": "pytest.warns"}
+    scoped = audit._scope_security_aliases(aliases, node)
+    assert audit._scope_security_aliases(scoped, node) == scoped
 
 
 def test_unenrolled_oracle_layout_is_not_cached_after_ast_changes():

@@ -2640,9 +2640,9 @@ def _helper_has_oracle(
     facts = memo.get(id(node))
     if facts is None or facts[0] is not node or facts[1] is not aliases:
         scoped = _scope_security_aliases(aliases, node)
-        vacuous = _direct_test_vacuous_assertions(
-            node, _scope_security_aliases(scoped, node)
-        )
+        # Lexical bindings only overwrite or remove names. Replaying this scope
+        # cannot add information, including for shadowed or restored imports.
+        vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
         facts = [node, aliases, scoped, None, frozenset(vacuous)]
         memo[id(node)] = facts
     if _has_local_assertion(
@@ -3619,6 +3619,7 @@ def _oracle_context_cache_key(
         _imported_oracle_helpers,
         _imported_weak_oracle_helpers,
         _imported_oracle_helper_sets,
+        _exported_oracle_helpers,
         _imported_unittest_mixins,
         _unittest_testcase_classes,
         _class_oracle_helpers,
@@ -3728,6 +3729,23 @@ def _oracle_context_cache_key(
     return sha256(encoded).hexdigest()
 
 
+def _exported_oracle_helpers(tree, raw_aliases):
+    """Both import consumers select only named helpers and exported pytest aliases."""
+    if not any(
+        isinstance(node, _FUNCTION_NODES) and _is_oracle_helper_name(node.name)
+        for node in tree.body
+    ):
+        return {}, set(), set()
+    # A selected helper may call other functions. Keep the full fixed point.
+    aliases = _scope_security_aliases(raw_aliases, tree)
+    memo: dict = {}
+    strong = _local_assertion_helpers(tree, aliases, memo=memo)
+    weak = _local_weak_assertion_helpers(
+        tree, aliases, strong_helpers=strong, memo=memo
+    )
+    return aliases, strong, weak
+
+
 def _imported_oracle_helper_sets(
     imports: dict, snapshots: dict, aliases: dict, summary_cache: dict | None = None
 ) -> tuple[set[str], set[str]]:
@@ -3739,12 +3757,7 @@ def _imported_oracle_helper_sets(
         summary = summary_cache.get(tree) if summary_cache is not None else None
         if summary is None:
             raw_aliases = _module_security_aliases(tree)
-            module_aliases = _scope_security_aliases(raw_aliases, tree)
-            memo: dict = {}
-            strong = _local_assertion_helpers(tree, module_aliases, memo=memo)
-            weak = _local_weak_assertion_helpers(
-                tree, module_aliases, strong_helpers=strong, memo=memo
-            )
+            module_aliases, strong, weak = _exported_oracle_helpers(tree, raw_aliases)
             exported = {
                 name
                 for name, target in raw_aliases.items()
