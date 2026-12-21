@@ -3306,6 +3306,7 @@
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
+      : notRun(row) ? "Not run (stopped before checking; see its terminal)"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
     function line(name, summary, tone = "") {
@@ -4295,7 +4296,9 @@
     const limitedScan = row => row?.action==="scan" && row.status==="finished" && row.exit_code===0 &&
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
-    const needsReview = row => row.status!=="running" && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
+    // Exit 2 with no recorded result: the scan stopped before checking anything.
+    const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null;
+    const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;

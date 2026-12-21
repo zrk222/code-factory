@@ -9383,9 +9383,9 @@ def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp
     assert view["focus"]["situation"] == "IDLE"
     assert not view["issue_history"][0]["resolved"]
     assert view["resolved_commands"] == 0
-    live.LiveOperation(directory, "factory", "scan", "codex", target="repo").record(
-        status="finished", exit_code=2
-    )
+    failing = live.LiveOperation(directory, "factory", "scan", "codex", target="repo")
+    live.write_live_record(failing.path.with_suffix(".daily"), {"verdict": "BLOCK"})
+    failing.record(status="finished", exit_code=2)
     live.LiveOperation(directory, "factory", "doctor", "codex").record(
         status="finished", exit_code=0
     )
@@ -9405,6 +9405,40 @@ def test_live_prior_scope_gaps_stay_in_history_without_masking_a_new_failure(tmp
     assert [i["action"] for i in view["issue_history"] if i.get("history_only")] == [
         "check"
     ]
+
+
+def test_live_scan_that_stops_before_checking_is_not_run_not_an_issue(tmp_path):
+    from factoryline import live_activity as live
+
+    stopped = {"action": "scan", "status": "finished", "exit_code": 2}
+    assert not live._needs_review(stopped)
+    for other in (
+        dict(stopped, verdict="BLOCK"),
+        dict(stopped, action="check"),
+        dict(stopped, exit_code=1),
+        dict(stopped, status="interrupted"),
+    ):
+        assert live._needs_review(other)
+    directory = live.live_directory(tmp_path, create=True)
+    # Bad flags: argparse exits 2 before the scan records any result.
+    live.LiveOperation(directory, "factory", "scan", "claude", target="repo").record(
+        status="finished", exit_code=2
+    )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"]["situation"] == "IDLE"
+    assert not view["issue_history"] and "factory" not in view["latest_by_brick"]
+    page = Path(live.__file__).with_name("studio_live.html").read_text("utf-8")
+    assert 'const notRun = row => row.action==="scan"' in page
+    failing = live.LiveOperation(directory, "factory", "scan", "codex", target="repo")
+    live.write_live_record(failing.path.with_suffix(".daily"), {"verdict": "BLOCK"})
+    failing.record(status="finished", exit_code=2)
+    live.LiveOperation(directory, "factory", "scan", "claude", target="repo").record(
+        status="finished", exit_code=2
+    )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["latest_by_brick"]["factory"]["verdict"] == "BLOCK"
+    assert view["resolved_commands"] == 0
+    assert view["focus"]["situation"] != "IDLE"
 
 
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
@@ -9675,9 +9709,10 @@ def test_live_unscoped_failure_cannot_borrow_a_success(tmp_path, monkeypatch, ac
 
     monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
     directory = live.live_directory(tmp_path, create=True)
-    live.LiveOperation(directory, "factory", action, "codex").record(
-        status="finished", exit_code=2
-    )
+    failed = live.LiveOperation(directory, "factory", action, "codex")
+    if action == "scan":  # Exit 2 with no recorded result means it never ran.
+        live.write_live_record(failed.path.with_suffix(".daily"), {"verdict": "BLOCK"})
+    failed.record(status="finished", exit_code=2)
     for scope in (None, "staged"):
         op = live.LiveOperation(directory, "factory", action, "codex", target=scope)
         assert live.workspace_focus(tmp_path)["situation"] != "RETRYING"
