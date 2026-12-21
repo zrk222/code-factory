@@ -115,6 +115,7 @@ from . import file_sha256
 from .cli_coordination import _display_value
 import os
 import threading
+from .worker_budget import _SCAN_STATS, scan_progress
 import time
 
 
@@ -2568,7 +2569,9 @@ def _scan_staged(args: Any) -> dict:
     generated = sorted(name for name in selected if name.startswith(".factory/"))
     generated_names = set(generated)
     rows = [row for row in rows if row[0] not in generated_names]
-    with TemporaryDirectory(prefix="factory-staged-") as directory:
+    with TemporaryDirectory(
+        prefix="factory-staged-", dir=getattr(args, "_scratch", None)
+    ) as directory:
         captured = Path(directory)
         packets, excluded = _janitor_capture(workspace, captured, rows)
         result = run_repo_scan(captured, deep=False, max_files=args.max_files)
@@ -2812,8 +2815,6 @@ def _scan_heartbeat(stop, started, stats, *, interval=5):
 
 @contextmanager
 def _scan_clock(args):
-    from .context_efficiency import _SCAN_STATS
-
     stats = dict(
         python_ms=0,
         python_files_reused=0,
@@ -2862,6 +2863,16 @@ def _record_scan_timing(result, stats, staged):
     result["run_receipt_sha256"] = compat_sha({**core, "timing": result["timing"]})
 
 
+def _local_analysis(args, stats):
+    if getattr(args, "staged", False):
+        return _scan_staged(args)
+    result = _workspace_scan(args)
+    stats["phase"] = "fast checks"
+    scan_progress(phase=stats["phase"])
+    _attach_fast_checks(result, args)
+    return result
+
+
 def _execute_scan_request(
     args: Any, interactive: bool, baseline=None
 ) -> tuple[dict, int, bool]:
@@ -2869,15 +2880,14 @@ def _execute_scan_request(
         _tty_status(f"Scanning {args.root} ...")
     try:
         staged = getattr(args, "staged", False)
+        from .assembly_process import supervised_scan, seal_deadline
+
         with _scan_clock(args) as stats:
-            result = _scan_staged(args) if staged else _workspace_scan(args)
-            if not staged:
-                stats["phase"] = "fast checks"
-                if interactive:
-                    _tty_status(f"Running fast checks on {args.root} ...")
-                _attach_fast_checks(result, args)
+            result = supervised_scan(args, stats, _local_analysis)
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
+        if "deadline" in result:
+            return seal_deadline(result, stats, compat_sha), 5, False
         _record_scan_timing(result, stats, staged)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
@@ -2924,6 +2934,10 @@ def _render_human_scan(args, result, code, elapsed):
     from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
+    if "deadline" in result:
+        _print_scan_summary(result, code, lambda: _print_scan_findings(result))
+        _print_scan_exit(code, False)
+        return
     detailed = getattr(args, "explain", False) or getattr(
         args, "require_complete", False
     )
@@ -3040,7 +3054,7 @@ def _run_scan(args: Any) -> int:
     interactive = not (getattr(args, "sarif", False) or args.json)
     started = time.perf_counter()
     result, code, completed = _review_and_scan(args, interactive, baseline)
-    if getattr(args, "update_baseline", False):
+    if getattr(args, "update_baseline", False) and code != 5:
         code = _update_scan_baseline(args, result, baseline, completed)
     if getattr(args, "sarif_out", None):
         code = _write_scan_sarif_out(args, result, code)
@@ -3108,7 +3122,8 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
         )
     elif code == 5:
         text, style = (
-            "BUDGET · file limit exceeded. No Python files were audited.",
+            result.get("message")
+            or "BUDGET · file limit exceeded. No Python files were audited.",
             "red",
         )
     elif code and gate.get("decision") == "PASS":

@@ -19,7 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
-from contextvars import ContextVar
+from .worker_budget import _SCAN_STATS as _SCAN_STATS
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -763,9 +763,6 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
         ):
             raise OSError("source changed during read")
     return data
-
-
-_SCAN_STATS = ContextVar("python_scan_stats", default=None)
 
 
 def _scan_auth_key(workspace):

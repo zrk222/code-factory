@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from .worker_budget import scan_file_progress, scan_progress
 import operator
 import os
 from pathlib import Path, PureWindowsPath
@@ -3865,6 +3866,7 @@ def _project_oracle_context(
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
 
+    scan_progress(phase="Python syntax and fingerprints")
     snapshots, snapshot_fingerprints = security_source_snapshots(
         sys.modules[__name__],
         root,
@@ -3876,6 +3878,7 @@ def _project_oracle_context(
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 
+    scan_progress(phase="database context")
     _populate_oracle_database_context(
         database_context_out,
         root,
@@ -3888,6 +3891,7 @@ def _project_oracle_context(
     ty_sources = {root / item for item in ty_identity.get("selected", [])}
     import_views = contracts.new_import_views(len(files))
     collection_known = pytest_collection_authoritative(collection_identity)
+    scan_progress(phase="Python import context")
     contexts, edges = _build_oracle_context(
         root,
         files,
@@ -5587,10 +5591,13 @@ def _scan_security_sources(
     database_projection = {}
     snapshot_rows = {}
 
+    scan_progress(phase="Python context", total=len(files))
+
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""
         from .context_efficiency import _consume_security_snapshots
 
+        scan_progress(phase="Python file analysis")
         rows = _consume_security_snapshots(
             workspace,
             files,
@@ -5641,7 +5648,7 @@ def _scan_security_sources(
             test_file_patterns,
             _security_scan_file,
         )
-        binding, file_findings, outcome = scanned
+        binding, file_findings, outcome = scan_file_progress(path, scanned)
         if binding is not None:
             bindings.append(binding)
         findings.extend(file_findings)

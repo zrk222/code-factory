@@ -2685,7 +2685,7 @@ def test_cli_command_prefers_the_venv_bin_over_the_resolved_interpreter(
     assert cli_foundations.cli_command("forge") == str(venv / "forge")
 
 
-def test_doctor_and_assembly_discover_companion_with_trimmed_path(
+def test_doctor_and_assembly_discover_companion_binary_with_trimmed_path(
     tmp_path, monkeypatch
 ):
     import os
@@ -2702,6 +2702,7 @@ def test_doctor_and_assembly_discover_companion_with_trimmed_path(
     monkeypatch.setattr(sys, "executable", str(scripts / "python"))
     monkeypatch.setattr(protocol, "package_version", lambda _: "99.0")
     assert cli_foundations.cli_command("forge") == str(companion)
+    assert protocol.companion_binary("forge") == str(companion)
     assert protocol.compatibility("forgeline", MODULES["forgeline"]).ok
     monkeypatch.setattr(assembly, "package_version", lambda _: "99.0")
     status = next(m for m in assembly.detect() if m.name == "forgeline")
@@ -2713,6 +2714,7 @@ def test_doctor_and_assembly_discover_companion_with_trimmed_path(
     assembly._run_cli("forge", ["--help"], tmp_path)
     assert observed == [str(companion)]
     companion.unlink()
+    assert protocol.companion_binary("forge") is None
     check = protocol.compatibility("forgeline", MODULES["forgeline"])
     assert (
         check.installed

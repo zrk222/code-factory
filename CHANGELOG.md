@@ -4,7 +4,11 @@
 
 ## 0.55.0 (2026-12-20)
 
-- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The comparison measures report size. Billing depends on the provider (#888).
+- **Workspace scans** — `factory scan` stops after 90 seconds by default. Use `--time-budget SECONDS` to choose the limit. Expiry returns exit 5, partial findings and remaining Python coverage. `factoryd --prewarm` can prepare matching Python observations once while idle. The next scan still evaluates policy.
+- **Credential reviews** — Recognized test signing values and example defaults are MEDIUM. Receipts show the original severity and source role. Other credential findings remain ineligible for risk acceptance. Baseline updates explain each refusal and whether a dispute is available.
+- **IDE setup** — Doctor distinguishes an unreachable companion command from a missing package. Assembly and Doctor can use launchers next to the active Python interpreter when the IDE shortens PATH.
+
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. Live marks an older brief as stale separately from the editor’s usage counter. The comparison measures report size. Billing depends on the provider (#888, #892).
 
 - **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check (#886).
 

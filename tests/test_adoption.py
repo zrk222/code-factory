@@ -3233,6 +3233,15 @@ def test_scan_recognizes_typed_sqlite_sinks(
     assert [row["line"] for row in rows] == [3]
 
 
+def test_short_unmarked_signing_value_in_test_is_still_critical(tmp_path, capsys):
+    source = tmp_path / "tests" / "test_session.py"
+    source.parent.mkdir()
+    source.write_text("def test_cookie(app):\n    app.secret_key = 'RotateMeNow'\n")
+    code, gate, result, _ = _gate_scan(tmp_path, capsys)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1
+    assert "source_role" not in result["static_security"]["findings"][0]["facts"]
+
+
 def test_short_test_signing_value_is_reviewable(tmp_path, capsys):
     source = tmp_path / "tests" / "test_session.py"
     source.parent.mkdir()
@@ -7866,6 +7875,31 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     left = snapshot(1)
     right = snapshot(2)
     assert all(a != b for a, b in zip(left, right))
+
+
+def test_prewarm_reuses_only_exact_python_inputs_across_scan_modes(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.assembly_process import prewarm_python
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache))
+    path = repo / "app.py"
+    path.write_text("answer = 42\n")
+    assert prewarm_python(repo, lambda: True) == "stored"
+    assert prewarm_python(repo, lambda: True) == "reused"
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 1
+    main(["scan", str(repo), "--json", "--no-fast-checks"])
+    full = json.loads(capsys.readouterr().out)
+    assert full["timing"]["python_files_reused"] == 1
+    path.write_text("SECRET_KEY = 'unreviewed-production-key'\n")
+    code, gate, result, _ = _gate_scan(repo, capsys)
+    assert code and gate["decision"] == "FAIL"
+    assert result["timing"]["python_files_reused"] == 0
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert prewarm_python(repo, lambda: True) == "disabled"
 
 
 def test_python_scan_repeat_reuses_bound_work_and_records_timing(

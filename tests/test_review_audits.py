@@ -6497,6 +6497,113 @@ def test_security_cli_preserves_over_limit_report_in_receipt(
     assert receipt["report"] == result
 
 
+def test_scan_progress_does_not_double_charge_completed_findings():
+    import io
+    import threading
+    from factoryline import assembly_process as ap
+
+    progress = ap._ScanProgress({"phase": "test"})
+    finding = {"code": "TEST", "path": "one.py", "line": 1}
+    events = (
+        {"file": "one.py", "audited": True, "findings": [finding]},
+        {"coverage": {"files_audited": 1}, "findings": [finding]},
+    )
+    lines = [b"CF_SCAN " + json.dumps(event).encode() + b"\n" for event in events]
+    failed = threading.Event()
+    ap._drain(
+        io.BytesIO(b"".join(lines)),
+        bytearray(),
+        failed,
+        max(map(len, lines)),
+        progress.observe,
+    )
+    assert not failed.is_set()
+    assert progress.partial(1, True)["static_security"]["findings"] == [finding]
+
+
+def test_supervised_scan_rejects_unbounded_input_and_console_scan_restores_budget():
+    from argparse import Namespace
+    from factoryline.assembly_process import supervised_scan
+    from factoryline.worker_budget import _CONSOLE_BUDGET, console_scan
+
+    for limit in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="positive finite"):
+            supervised_scan(Namespace(time_budget=limit), {}, None)
+    assert console_scan(lambda _: _CONSOLE_BUDGET.get(), []) == 90
+    assert _CONSOLE_BUDGET.get() is None
+
+
+def test_seal_deadline_drops_stale_identities_and_warns_of_uncertain_cleanup():
+    from factoryline import compat_sha
+    from factoryline.assembly_process import _ScanProgress, seal_deadline
+
+    stats = dict(phase="inventory", elapsed_ms=1000, python_files_reused=0)
+    partial = _ScanProgress(stats).partial(1, False)
+    partial.update(scan_sha256="stale", run_receipt_sha256="stale")
+    report = seal_deadline(partial, stats, compat_sha)
+    assert "unknown" in report["message"] and "cleanup" in report["message"]
+    assert "scan_sha256" not in report
+    assert report.pop("run_receipt_sha256") == compat_sha(report)
+
+
+def test_scan_time_budget_preserves_completed_files_and_stops_slow_worker(
+    tmp_path, monkeypatch
+):
+    import sys
+    import time
+    from argparse import Namespace
+    from factoryline import assembly_process as ap
+    from factoryline.cli_first_lap import _execute_scan_request
+
+    # Keep startup independent of scanner imports. Exercise the actual supervisor,
+    # clock, worker progress channel and process-tree cleanup.
+    launcher = ap.run_cli_detailed
+    worker = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from factoryline.worker_budget import _SCAN_PROGRESS, scan_progress, scan_file_progress
+def emit(event):
+    print("CF_SCAN " + json.dumps(event), file=sys.stderr, flush=True)
+_SCAN_PROGRESS.set((os.getpid(), emit))
+scan_progress(total=10, phase="Python analysis")
+for index in range(10):
+    if index == 1:
+        time.sleep(30)
+    row = {"severity": "HIGH", "code": "TEST_RULE", "path": "first.py", "line": 1}
+    scan_file_progress(str(index), (None, [row], "audited"))
+"""
+
+    def slow_scan(cli, argv, cwd, **kwargs):
+        return launcher(
+            sys.executable, ["-I", "-S", "-c", worker, argv[3]], cwd, **kwargs
+        )
+
+    monkeypatch.setattr(ap, "run_cli_detailed", slow_scan)
+    args = Namespace(
+        root=str(tmp_path), time_budget=1, worker_config=None, require_complete=False
+    )
+    start = time.monotonic()
+    report, code, completed = _execute_scan_request(args, False)
+    assert 0.9 <= time.monotonic() - start < 6
+    assert code == 5 and not completed and report["deadline"]["cleanup_confirmed"]
+    from factoryline import compat_sha
+
+    assert "scan_sha256" not in report
+    assert report["run_receipt_sha256"] == compat_sha(
+        {k: v for k, v in report.items() if k != "run_receipt_sha256"}
+    )
+    assert report["gate"]["decision"] == "BLOCKED" and report["gate"]["failing"] == 1
+    security = report["static_security"]
+    assert security["findings"][0]["path"] == "first.py"
+    assert security["audit_coverage"] == {
+        "reason": "DEADLINE",
+        "complete": False,
+        "files_discovered": 10,
+        "files_audited": 1,
+        "files_remaining": 9,
+    }
+
+
 @pytest.mark.parametrize("limit", [0, -1, True, "500", 2001])
 def test_scan_budget_rejects_invalid_limits_before_inventory(
     tmp_path, monkeypatch, limit

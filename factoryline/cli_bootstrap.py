@@ -51,6 +51,30 @@ Handled before the command list above (run `factory <command> --help`):
 """
 
 
+def _scan_worker():
+    """Keep the scanner isolated. Interactive review and baseline writes stay in the parent."""
+    from argparse import Namespace
+    import json
+    from .cli_first_lap import _local_analysis
+    from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS
+
+    options, reuse = json.loads(sys.argv[1])
+    stats = dict(reuse=reuse, python_ms=0, python_files_reused=0)
+    _SCAN_STATS.set(stats)
+
+    def emit(event):
+        sys.stderr.buffer.write(b"CF_SCAN " + json.dumps(event).encode() + b"\n")
+        sys.stderr.buffer.flush()
+
+    _SCAN_PROGRESS.set((os.getpid(), emit))
+    try:
+        result = _local_analysis(Namespace(**options), stats)
+        payload = {"result": result, "stats": stats}
+    except (OSError, ValueError) as exc:
+        payload = {"error": str(exc)}
+    sys.stdout.buffer.write(json.dumps(payload, separators=(",", ":")).encode())
+
+
 def _root_from_argv(argv: list[str], fallback: Path) -> Path:
     """Keep the original bootstrap import available to callers."""
     from .cli_first_lap import _root_from_argv as resolve
@@ -275,6 +299,10 @@ def _run_command(values: list[str]) -> int:
     with _phase_telemetry(started):
         with _measure_phase("entrypoint_startup"):
             from .cli import main as cli_main
+        if values[:1] == ["scan"]:
+            from .worker_budget import console_scan
+
+            return console_scan(cli_main, values)
         return cli_main(values)
 
 

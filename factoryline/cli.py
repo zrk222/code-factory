@@ -4883,4 +4883,8 @@ def _interactive_update_check_allowed(
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["scan"]:
+        from .worker_budget import console_scan
+
+        sys.exit(console_scan(main, sys.argv[1:]))
     sys.exit(main())

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import os
 import sys
 from collections import deque
@@ -14,6 +15,74 @@ from functools import partial
 from itertools import islice
 import hashlib
 import importlib
+from contextvars import ContextVar
+
+
+# Embedded callers (including the daily check worker) own their outer deadlines.
+_CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
+_SCAN_SECONDS = 90
+
+
+def console_scan(main, argv):
+    token = _CONSOLE_BUDGET.set(_SCAN_SECONDS)
+    try:
+        return main(argv)
+    finally:
+        _CONSOLE_BUDGET.reset(token)
+
+
+_SCAN_STATS = ContextVar("python_scan_stats", default=None)
+_SCAN_PROGRESS = ContextVar("scan_progress", default=None)
+
+
+def strip_retry_budget(args, action):
+    """Match retries across time changes only, keeping every coverage option."""
+    if action == "check":
+        _strip_retry_budget(args)
+        return
+    for i, value in enumerate(args):
+        if value == "--":
+            break
+        name, sep, raw = value.partition("=")
+        if name != "--time-budget":
+            continue
+        if not sep:
+            raw = next(iter(args[i + 1 :]), "")
+        try:
+            seconds = float(raw)
+        except ValueError:
+            return
+        if math.isfinite(seconds) and seconds > 0:
+            del args[i : i + (1 if sep else 2)]
+        return
+
+
+def _strip_retry_budget(args):
+    for i, arg in enumerate(args):
+        if arg == "--budget" and i + 1 < len(args):
+            if (
+                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
+                and 1 <= int(args[i + 1]) <= 300
+            ):
+                del args[i : i + 2]
+            break
+        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
+            del args[i]
+            break
+
+
+def scan_progress(**event):
+    """Publish provisional rows only from the supervised scan's coordinator."""
+    active = _SCAN_PROGRESS.get()
+    if active and active[0] == os.getpid():
+        active[1](event)
+
+
+def scan_file_progress(path, row):
+    if _SCAN_PROGRESS.get() is not None:
+        _, findings, outcome = row
+        scan_progress(file=str(path), findings=findings, audited=outcome == "audited")
+    return row
 
 
 def _which_signature(name: str, path: str, hit: str) -> tuple:

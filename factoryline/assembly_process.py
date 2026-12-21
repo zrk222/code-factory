@@ -19,12 +19,16 @@ import signal
 import subprocess
 import sys
 import threading
+from .worker_budget import _CONSOLE_BUDGET, _SCAN_SECONDS
 import time
 from base64 import b64encode
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
+from tempfile import TemporaryDirectory
+from contextlib import nullcontext
+from .repo_coordination import CheckDeadline, _remaining, _static_scan_cache_dir
 from . import sha256_hex
 from importlib.machinery import ExtensionFileLoader
 from itertools import islice
@@ -565,10 +569,20 @@ def _windows_job_active(job_handle: int) -> int | None:
         return None
 
 
-def _drain(stream, output: bytearray, failed: threading.Event, limit: int) -> None:
+def _drain(
+    stream, output: bytearray, failed: threading.Event, limit: int, on_line=None
+) -> None:
     """Drain a pipe without retaining output beyond its configured byte budget."""
     try:
-        while chunk := stream.read(READ_CHUNK_BYTES):
+        read = stream.read if on_line is None else stream.readline
+        while chunk := read(READ_CHUNK_BYTES if on_line is None else limit + 1):
+            if (
+                on_line
+                and len(chunk) <= limit
+                and chunk.endswith(b"\n")
+                and on_line(chunk)
+            ):
+                continue
             remaining = limit - len(output)
             output.extend(chunk[:remaining])
             if len(chunk) > remaining:
@@ -896,6 +910,7 @@ def run_cli_detailed(
     max_stream_bytes: int = MAX_STREAM_BYTES,
     env: dict[str, str] | None = None,
     started_observer: Callable[[dict[str, object]], None] | None = None,
+    stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
     """Return a bounded CLI result with an explicit cleanup receipt.
 
@@ -931,9 +946,13 @@ def run_cli_detailed(
     failed = threading.Event()
     readers = [
         threading.Thread(
-            target=_drain, args=(stream, output, failed, max_stream_bytes), daemon=True
+            target=_drain,
+            args=(stream, output, failed, max_stream_bytes, handler),
+            daemon=True,
         )
-        for stream, output in zip((child.stdout, child.stderr), outputs)
+        for stream, output, handler in zip(
+            (child.stdout, child.stderr), outputs, (None, stderr_line)
+        )
     ]
     for reader in readers:
         reader.start()
@@ -1056,8 +1075,6 @@ _WORKER_REPLY_LIMIT = 16 * 1024 * 1024 + 4096
 
 
 def _watch_entries(folder, deadline):
-    from .repo_coordination import _remaining
-
     with os.scandir(folder) as entries:
         for item in sorted(entries, key=lambda e: e.name):
             if item.name == "__pycache__":
@@ -1072,8 +1089,6 @@ def _watch_entries(folder, deadline):
 
 
 def _source_digest(path, deadline):
-    from .repo_coordination import _remaining
-
     with open(path, "rb") as stream:
         file_hash = hashlib.sha256()
         while block := stream.read(131072):
@@ -1084,7 +1099,6 @@ def _source_digest(path, deadline):
 
 def _watch_package(folder, digest, deadline, batch_hash=None):
     """Use the same ordered byte identity for watch reuse and worker restarts."""
-    from .repo_coordination import _remaining
 
     entries = _watch_entries(folder, deadline)
     while batch := list(islice(entries, 32)):
@@ -1254,8 +1268,6 @@ class _StagedScanWorker:
     def run_staged(
         self, root: Path, package: Path, deadline: float
     ) -> dict[str, Any] | None:
-        from .repo_coordination import CheckDeadline
-
         if not self._lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise CheckDeadline("Staged worker is busy. Retry the check.")
         try:
@@ -1285,9 +1297,14 @@ _STAGED_SCAN_WORKER = _StagedScanWorker()
 atexit.register(_STAGED_SCAN_WORKER.close)
 
 
-def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
-    from .repo_coordination import _remaining
+_SCAN_GC = (
+    "import gc;"
+    "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
+    "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
+)
 
+
+def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
     if (
         command == "scan"
         and flags == ("--staged",)
@@ -1301,12 +1318,8 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
     if command == "scan" and flags == ("--static-only",):
         # Only the disposable CPython scanner retains a workspace of syntax
         # trees. Avoid repeated full-heap collections while they are still live.
-        launch += (
-            "import gc;"
-            "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
-            "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
-        )
-    if command == "scan" and flags[:1] == ("--staged",):
+        launch += _SCAN_GC
+    if command == "scan":
         # Commit pins are private to the isolated check child.
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
@@ -1328,3 +1341,191 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+
+
+_SCAN_LAUNCH = "import sys;sys.path.insert(0,sys.argv.pop(1));" + _SCAN_GC
+
+
+def prewarm_python(root, keep_running):
+    """Prepare local Python observations only. Never produce an audit verdict."""
+
+    if not keep_running() or not _static_scan_cache_dir():
+        return "disabled"
+    package = Path(__file__).resolve().parents[1]
+    launch = _SCAN_LAUNCH + (
+        "from factoryline.repo_scan_lanes import _prewarm_observations;"
+        "print(_prewarm_observations(sys.argv[1]))"
+    )
+    child = run_cli_detailed(
+        sys.executable,
+        ["-I", "-c", launch, str(package), str(root)],
+        package,
+        heartbeat=keep_running,
+        timeout=_SCAN_SECONDS,
+    )
+    if not child["ok"]:
+        return "interrupted" if not keep_running() else "unavailable"
+    state = child["stdout"].decode("ascii", errors="replace").strip()
+    return state if state in {"stored", "reused"} else "unavailable"
+
+
+class _ScanProgress:
+    """Retain only completed observations. No partial batch is proof of clean code."""
+
+    def __init__(self, stats):
+        self.stats = stats
+        self.total = self.finished = None
+        self.files = {}
+        self.pending_bytes = 0
+
+    def observe(self, line):
+        if not line.startswith(b"CF_SCAN "):
+            return False
+        event = json.loads(line[8:])
+        if "phase" in event:
+            self.stats["phase"] = event["phase"]
+        if self.finished is not None:
+            return True
+        if "total" in event:
+            self.total = event["total"]
+        if "file" in event:
+            self.pending_bytes += len(line)
+            if self.pending_bytes > 16 * 1024 * 1024:
+                raise ValueError(
+                    "Pending file observations exceeded the capture limit."
+                )
+            self.files[event["file"]] = event
+        if "coverage" in event:
+            self.finished = event
+            self.files.clear()
+            self.stats["python_files_reused"] = event.get("reused", 0)
+        return True
+
+    def partial(self, budget, cleanup):
+        completed = self.finished or {}
+        coverage = completed.get("coverage", {})
+        total = coverage.get("files_discovered", self.total)
+        audited = coverage.get(
+            "files_audited", sum(row["audited"] for row in self.files.values())
+        )
+        rows = completed.get("findings")
+        if rows is None:
+            rows = [item for row in self.files.values() for item in row["findings"]]
+        remaining = None if total is None else max(0, total - audited)
+        return {
+            "schema": "factory.repo-scan.error.v1",
+            "state": "INCOMPLETE",
+            "verdict": "INCOMPLETE",
+            "deadline": {
+                "seconds": budget,
+                "phase": self.stats["phase"],
+                "cleanup_confirmed": cleanup,
+            },
+            "static_security": {
+                "state": "INCOMPLETE",
+                "findings": rows,
+                "audit_coverage": {
+                    "reason": "DEADLINE",
+                    "complete": False,
+                    "files_audited": audited,
+                    "files_discovered": total,
+                    "files_remaining": remaining,
+                },
+            },
+        }
+
+
+def _analysis_options(args):
+    fields = (
+        "root",
+        "max_files",
+        "deep",
+        "staged",
+        "partition",
+        "worktree",
+        "worker_config",
+        "oracle_evidence",
+        "oracle_trust_root",
+        "oracle_trust_sha256",
+        "oracle_environment_sha256",
+        "check_deps",
+        "sarif",
+        "no_fast_checks",
+    )
+    return {key: getattr(args, key, None) for key in fields}
+
+
+def _scan_limit(args):
+    budget = getattr(args, "time_budget", None)
+    if budget is None:
+        return _CONSOLE_BUDGET.get()
+    if not math.isfinite(budget) or budget <= 0:
+        raise ValueError("--time-budget must be a positive finite number of seconds")
+    return budget
+
+
+def supervised_scan(args, stats, local):
+    """Budget console work without nesting another deadline inside daily checks."""
+    budget = _scan_limit(args)
+    if budget is None:
+        return local(args, stats)
+    options = _analysis_options(args)
+    progress = _ScanProgress(stats)
+    package = Path(__file__).resolve().parents[1]
+    launch = (
+        _SCAN_LAUNCH
+        + "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
+    )
+
+    scratch = (
+        TemporaryDirectory(prefix="factory-scan-")
+        if options["staged"]
+        else nullcontext()
+    )
+    with scratch as options["_scratch"]:
+        child = run_cli_detailed(
+            sys.executable,
+            ["-I", "-c", launch, str(package), json.dumps([options, stats["reuse"]])],
+            Path.cwd(),
+            timeout=budget,
+            max_stream_bytes=16 * 1024 * 1024,
+            stderr_line=progress.observe,
+        )
+    if child["reason"] == "stage timed out":
+        return progress.partial(budget, child["cleanup_confirmed"])
+    if not child["ok"]:
+        raise ValueError(
+            child["reason"] or "Scan worker failed or cleanup could not be verified."
+        )
+    payload = json.loads(child["stdout"])
+    if "error" in payload:
+        raise ValueError(payload["error"])
+    stats.update(payload["stats"])
+    return payload["result"]
+
+
+def seal_deadline(result, stats, digest):
+    """A partial result has a separate schema and cannot authorize a baseline or a pass."""
+    deadline = result["deadline"]
+    coverage = result["static_security"]["audit_coverage"]
+    audited, total = coverage["files_audited"], coverage["files_discovered"]
+    remainder = (
+        "inventory unfinished, remaining count unknown"
+        if total is None
+        else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
+    )
+    result["message"] = (
+        f"BUDGET · stopped at {deadline['seconds']:g}s during {deadline['phase']}. "
+        f"{remainder}. Rerun on a subfolder or increase --time-budget SECONDS."
+    )
+    if not deadline["cleanup_confirmed"]:
+        result["message"] += " Worker cleanup could not be confirmed."
+    result["timing"] = {
+        "elapsed_ms": stats["elapsed_ms"],
+        "python_files_scanned": audited,
+        "python_files_reused": stats["python_files_reused"],
+    }
+    result.pop("run_receipt_sha256", None)
+    result.pop("scan_sha256", None)
+    result["run_receipt_sha256"] = digest(result)
+    return result

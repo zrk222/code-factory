@@ -21,6 +21,15 @@ Replace `checkout` with your feature. Guided shows the current step, review choi
 and how to resume. Pro shows timings and evidence. Review requests never grant approval.
 
 An idle local audit closes after 15 minutes. Run `factoryd --panel` to restart it.
+
+For repeated workspace scans, try `factoryd --panel --prewarm`. After five
+quiet seconds it makes one background attempt to prepare Python observations.
+Saving, staging, pausing or quitting takes priority. Preparation is local,
+bounded to 90 seconds and never counts as a check. A later `factory scan`
+verifies the cache against the workspace, scanner, settings and file contents,
+then applies the current gate. See `timing.python_files_reused` in JSON.
+Strict, staged, partitioned and configured worker runs skip this reuse.
+Set `FACTORY_SCAN_CACHE_DIR=off` to disable the cache.
 Queued checks and active builds keep it awake. A warm worker that reaches 300 MiB
 peak memory retires after replying. If a language shows incomplete native coverage,
 use `factory adopt --verify-workers` to check its setup.
@@ -495,6 +504,14 @@ files from the Git index. A clean static scan stays `INCOMPLETE` until the
 required evidence is available. Follow the printed next command for that scan
 scope. Exit 0 means checks did not block. Use `--strict` to require complete
 evidence.
+
+Standalone scans have a 90-second analysis deadline. To set a different
+limit, use `factory scan --time-budget 30 --json`. A timeout exits 5 even
+without `--detailed-exit-codes`. Review the phase, completed findings and
+`static_security.audit_coverage` for the Python counts. If inventory was
+interrupted, the remaining count is unknown. Retry a narrower folder or
+choose a budget for the full workspace. Partial coverage cannot pass the
+gate or update a baseline.
 
 ### Fast built-in checks
 

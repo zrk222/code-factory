@@ -12,7 +12,7 @@ from pathlib import Path as _Path
 
 SCAN_LEGEND = """Scan scope · Python static analysis, advisory local patterns and configured workers.
 Run factory adopt --verify-workers to check the signed plan. Use factory scan . --explain to scan.
-Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid, high findings or unmet strict policy, 3=entitlement.
+Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid, high findings or unmet strict policy, 3=entitlement, 5=deadline.
 With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET."""
 
 

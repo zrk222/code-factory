@@ -9110,6 +9110,37 @@ def test_static_clean_requires_launch_check_coverage():
         )
 
 
+def test_live_scan_strip_retry_budget_matches_only_a_changed_time_limit(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.worker_budget import strip_retry_budget
+
+    positional = ["scan", "--", "--time-budget=90"]
+    strip_retry_budget(positional, "scan")
+    assert positional == ["scan", "--", "--time-budget=90"]
+
+    def target(*extra):
+        return live.retry_target(
+            tmp_path, "factory", "scan", ["scan", "--static-only", *extra]
+        )
+
+    assert (
+        target()
+        == target("--time-budget", "1.5", "--json")
+        == target("--time-budget=90")
+    )
+    for option in (
+        "--max-files=20",
+        "--staged",
+        "--strict",
+        "--time-budget=-2",
+        "--time-budget=nan",
+        "--root=other",
+        "--time-budget",
+    ):
+        assert target(option) != target()
+    assert target("--time-budget", "--strict") != target()
+
+
 def test_live_retry_extends_time_without_changing_coverage(tmp_path):
     from factoryline import live_activity as live
 

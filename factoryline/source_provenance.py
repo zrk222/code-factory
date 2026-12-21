@@ -5124,13 +5124,12 @@ def _positional_signing_source_role(relative, slot, value, evidence):
     """Keep unverified local signing values visible with their static source role."""
     if evidence != "configuration_slot" or slot not in {"SECRET_KEY", "secret_key"}:
         return None
-    if (
-        _is_test_module(relative)
-        and re.fullmatch(r"[A-Za-z][A-Za-z0-9 _.-]{0,15}", value)
-        and not any(
-            _digit_letter_switches(chunk) >= 3
-            for chunk in re.split(r"[^A-Za-z0-9]+", value)
-        )
+    # A short literal in a test may still be a deployed signing key. Require
+    # an explicit fixture marker, even when the path looks like test code.
+    if _is_test_module(relative) and re.fullmatch(
+        r"config|secret_key|(?:test|sample|dummy|fixture|example)(?:[ _.-](?:key|secret|only))?",
+        value,
+        re.IGNORECASE | re.ASCII,
     ):
         return "test_signing_value"
     if relative.startswith(("examples/", "sample/")) and value == "dev":

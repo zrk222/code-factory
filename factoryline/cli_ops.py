@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from . import repo_coordination
 from .repo_coordination import (
     _janitor_head as _janitor_head,
     _janitor_selected as _janitor_selected,
@@ -3515,9 +3516,8 @@ def _audit_stamp(path):
 
 def _audit_git_paths(root):
     from time import monotonic
-    from .repo_coordination import _check_git
 
-    raw = _check_git(
+    raw = repo_coordination._check_git(
         root, monotonic() + 5, "rev-parse", "--absolute-git-dir", "--git-common-dir"
     )
     git, common = (root / os.fsdecode(line) for line in raw.splitlines())
@@ -3561,11 +3561,10 @@ def _audit_source(relative):
 
 def _audit_poll(root):
     """No watcher extra installed. Use Git's own tracked and untracked inventory."""
-    from .repo_coordination import _check_git
 
     before = {}
     while True:
-        raw = _check_git(
+        raw = repo_coordination._check_git(
             root, time.monotonic() + 5, "ls-files", "-mo", "--exclude-standard", "-z"
         )
         names = (Path(os.fsdecode(p)) for p in raw.split(b"\0") if p)
@@ -3612,10 +3611,9 @@ def _audit_handoff(root, directory, feature, report):
     """Dispatch at most one selected feature. Never replay a telemetry projection."""
     from hashlib import sha256
     from .assembly_process import run_cli_detailed
-    from .repo_coordination import _check_snapshot, _check_digest
     from .live_activity import write_live_record
 
-    _check_digest(report, "receipt_sha256")
+    repo_coordination._check_digest(report, "receipt_sha256")
     snapshot = report["snapshot"]
     if (
         report["schema"] != "factory.auto-audit.v1"
@@ -3623,7 +3621,10 @@ def _audit_handoff(root, directory, feature, report):
         or not snapshot["paths"]
     ):
         return "BLOCKED"
-    if _check_snapshot(root, time.monotonic() + 5, None, True) != snapshot:
+    if (
+        repo_coordination._check_snapshot(root, time.monotonic() + 5, None, True)
+        != snapshot
+    ):
         return "BLOCKED"
     package = Path(__file__).resolve().parents[1]
     launch = (
@@ -3639,7 +3640,10 @@ def _audit_handoff(root, directory, feature, report):
     state = _assembly_result(result)
     try:
         # Assembly may create drafts. They are never covered by the input audit.
-        if _check_snapshot(root, time.monotonic() + 5, None, False) != snapshot:
+        if (
+            repo_coordination._check_snapshot(root, time.monotonic() + 5, None, False)
+            != snapshot
+        ):
             state = "BLOCKED"
     except (OSError, ValueError, TimeoutError):
         state = "BLOCKED"
@@ -3690,6 +3694,8 @@ class AutoAudit:
         mode, self.paused = policy(root) if policy else ("auto_resolve_safe", False)
         self.manual = mode == "human_approval"
         self.queued = self.busy = False
+        self.prewarm = False
+        self.prewarm_task = None
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
@@ -3793,6 +3799,11 @@ class AutoAudit:
         self.last_update = time.monotonic()
 
     def _check(self):
+        self._touch()
+        if self.prewarm_task is not None:
+            # Interrupt the supervised child before admitting foreground work.
+            self.prewarm_task.result(timeout=4)
+            self.prewarm_task = None
         self.current = {"scope": "staged", "state": "CHECKING"}
         self.publish()
         self.staged = None
@@ -3850,6 +3861,30 @@ class AutoAudit:
         if time.monotonic() - self.last_update >= 5:
             self.publish()
 
+    def _maybe_prewarm(self):
+        """One idle opportunity. A save, staged check or shutdown takes priority."""
+        if not self.prewarm or time.monotonic() - self.last_activity < 5:
+            return
+        from .assembly_process import prewarm_python
+
+        stamp = self.last_activity
+
+        def keep_running():
+            return not (
+                self.stop.is_set()
+                or self.paused
+                or self.manual
+                or self.queued
+                or self.job
+                or self.last_activity != stamp
+            )
+
+        if keep_running():
+            self.prewarm = False
+            self.prewarm_task = self.pool.submit(
+                prewarm_python, self.root, keep_running
+            )
+
     def _process_event(self, names):
         try:
             if not self._admit(names) and self.current["state"] != "STALE":
@@ -3872,6 +3907,7 @@ class AutoAudit:
             self._process_event(names)
             if self._idle():
                 break
+            self._maybe_prewarm()
         if self.assembly:
             self.current["assembly"] = self.assembly
         return self.current

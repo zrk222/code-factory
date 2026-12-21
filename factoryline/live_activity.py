@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from collections import Counter, deque
 import os
 import re
+from .worker_budget import strip_retry_budget
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -842,8 +843,8 @@ def retry_target(root, brick, action, arguments):
     if action not in ("scan", "check") and arguments[:2] != ["audit", "data"]:
         return None
     args = list(arguments)
-    if action == "check":
-        _strip_retry_budget(args)
+    if action in ("check", "scan"):
+        strip_retry_budget(args, action)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
 
 
@@ -858,20 +859,6 @@ def _worker_scope(arguments):
             if equals or (following and not following.startswith("-")):
                 scope[name] = value if equals else following
     return ("verify-workers", scope["--root"], scope["--verify-workers"])
-
-
-def _strip_retry_budget(args):
-    for i, arg in enumerate(args):
-        if arg == "--budget" and i + 1 < len(args):
-            if (
-                re.fullmatch(r"[0-9]{1,3}", args[i + 1])
-                and 1 <= int(args[i + 1]) <= 300
-            ):
-                del args[i : i + 2]
-            break
-        if re.fullmatch(r"--budget=(?:[1-9][0-9]?|[12][0-9]{2}|300)", arg):
-            del args[i]
-            break
 
 
 def _challenge_alias(brick, action, target):
