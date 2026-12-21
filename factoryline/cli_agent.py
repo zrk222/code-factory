@@ -109,6 +109,19 @@ def add_parser(sub: Any) -> None:
         help="route commands through Live and check setup before editing",
     )
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
+    host_hook = command(
+        "host-hook",
+        help="run the Code Factory hooks for Codex, Cursor, Copilot or Junie",
+    )
+    host_hook.add_argument("--host", choices=_HOSTS, required=True)
+    host_hook.add_argument("--event", choices=("post-tool", "stop"))
+    host_hook.add_argument(
+        "--install", action="store_true", help="add both hooks to the host's settings"
+    )
+    host_hook.add_argument("--root", default=".")
+    host_hook.add_argument(
+        "--user", action="store_true", help="install for every project of this user"
+    )
     stop_gate = command(
         "stop-gate", help="require evidence for completion claims after edits"
     )
@@ -634,10 +647,10 @@ def _doctor_marker(root: Path) -> Path:
     return Path(tempfile.gettempdir()) / "factoryline-claude" / name
 
 
-def _run_cf_doctor(root: Path) -> dict[str, Any]:
+def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     """Run `factory doctor --strict --json` through factory-live in ``root``."""
     command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
-    command += ["--host", "claude", "--", "factory", "doctor", "--strict", "--json"]
+    command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
     try:
         done = subprocess.run(
             command,
@@ -918,11 +931,324 @@ def _live_pane_hint(root: Path) -> str:
     )
 
 
+# --- Codex, Cursor, Copilot and Junie hooks -------------------------------
+# Each host sends its own payload. After every tool call a per-session ledger
+# records code edits and CF checks, so the stop hook needs no host transcript.
+# The rules match Claude's: the first code edit of a session engages CF (strict
+# doctor, cached as for Claude), a passing CF check shows CF VERIFIED, and a
+# turn that edited code ends only after a CF check passed after the last edit.
+_HOSTS = ("codex", "cursor", "copilot", "junie")
+_PATCH_FILES = re.compile(
+    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
+)
+_HOST_EDITS = frozenset(
+    {"apply_patch", "edit", "write", "multiedit", "create", "delete", "notebookedit"}
+)
+_HOST_SHELLS = frozenset({"bash", "shell", "powershell", "exec_command", "terminal"})
+_LEDGER_ROWS = 2000
+# host: (user file, project file, post-tool event, stop event)
+_HOST_FILES = {
+    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
+    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
+    "copilot": (
+        ".copilot/hooks/code-factory.json",
+        ".github/hooks/code-factory.json",
+        "postToolUse",
+        "agentStop",
+    ),
+    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
+}
+
+
+def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
+    inputs = raw.get("tool_input", raw.get("toolArgs")) or {}
+    if isinstance(inputs, str):  # Copilot sends its tool arguments as JSON text
+        try:
+            inputs = json.loads(inputs)
+        except ValueError:
+            inputs = {}
+    return inputs if isinstance(inputs, dict) else {}
+
+
+def _host_output(response: object) -> tuple[bool, str]:
+    """Whether a tool failed, and its text, from any host's tool result shape."""
+    if not isinstance(response, dict):
+        return False, "" if response is None else str(response)[-200_000:]
+    code = next(
+        (response[k] for k in ("exit_code", "exitCode", "returncode") if k in response),
+        0,
+    )
+    failed = (
+        response.get("resultType") in {"failure", "error", "denied"}
+        or response.get("is_error") is True
+        or (isinstance(code, int) and code != 0)
+        or bool(_FAILED.search(str(response.get("stderr") or "")))
+    )
+    keys = ("stdout", "output", "textResultForLlm", "content", "result")
+    text = " ".join(str(response.get(key) or "") for key in keys).strip()
+    return failed, text[-200_000:]
+
+
+def _host_events(raw: dict[str, Any]) -> list[tuple]:
+    """Classify one host tool call with the rules the Claude stop gate uses."""
+    inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
+    tool = tool.lower()
+    if tool == "apply_patch":
+        patch = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
+        paths = _PATCH_FILES.findall(patch) or [""]
+        uses = [{"name": "Edit", "input": {"file_path": path}} for path in paths]
+    elif raw.get("file_path") or tool in _HOST_EDITS:
+        keys = ("file_path", "path", "filePath", "notebook_path")
+        path = raw.get("file_path") or next(
+            (inputs[k] for k in keys if k in inputs), ""
+        )
+        uses = [{"name": "Edit", "input": {"file_path": str(path or "")}}]
+    else:
+        command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
+        known = tool in _HOST_SHELLS or "command" in raw
+        uses = (
+            [{"name": "Bash", "input": {"command": str(command)}}]
+            if command and known
+            else []
+        )
+    response = next(
+        (
+            raw[k]
+            for k in (
+                "tool_response",
+                "tool_result",
+                "toolResult",
+                "tool_output",
+                "output",
+            )
+            if k in raw
+        ),
+        None,
+    )
+    results = {None: _host_output(response)}
+    return [event for event in (_tool_event(use, results) for use in uses) if event]
+
+
+def _ledger(host: str, session: str) -> Path:
+    name = hashlib.sha256(f"{host}\0{session}".encode()).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "factoryline-hosts" / f"{name}.jsonl"
+
+
+def _ledger_events(ledger: Path) -> list[tuple]:
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines()[-_LEDGER_ROWS:]
+    except OSError:
+        return []
+    events = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, list) and len(row) == 3 and isinstance(row[0], str):
+            events.append(tuple(row))
+    return events
+
+
+def _ledger_add(ledger: Path, events: list[tuple]) -> None:
+    if events:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.writelines(json.dumps(list(event)) + "\n" for event in events)
+
+
+def _host_engage(host: str, root: Path) -> str:
+    """Strict doctor unless a recent pass is cached; name the Live pane."""
+    marker = _doctor_marker(root)
+    try:
+        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
+    except OSError:
+        fresh = False
+    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, host)
+    live = f"factory-live --root . --host {host}"
+    if not result["ok"]:
+        return (
+            f"Code Factory: `factory doctor --strict` must pass in {root.name} "
+            f"({result['detail']}). Run `{live} -- factory doctor --strict`, apply "
+            "its fixes, then continue."
+        )
+    if not fresh:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    pane = result["url"] or f"run `{live} --attach` to open it"
+    return (
+        f"Code Factory is auditing this session in {root.name} (Live pane: {pane}). "
+        f"After the last edit run `{live} -- factory check --json` in the foreground."
+    )
+
+
+def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
+    """Shape one hook answer the way each host reads it."""
+    if block:
+        if host == "cursor":
+            return {"followup_message": block}
+        return {"decision": "block", "reason": block}
+    if not message:
+        return {}
+    context = f"{message} Show the Code Factory line to the user."
+    if host == "cursor":
+        return {"additional_context": context} if event == "post-tool" else {}
+    reply: dict[str, Any] = {"systemMessage": message}
+    if event == "post-tool" and host == "copilot":
+        reply["additionalContext"] = context
+    elif event == "post-tool":
+        reply["hookSpecificOutput"] = {
+            "hookEventName": "PostToolUse",
+            "additionalContext": context,
+        }
+    return reply
+
+
+def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Path):
+    problem = _cf_check_problem(events, root)
+    if not problem:
+        edited = any(_code_edit(event, root) for event in events)
+        checks = [event[1] for event in events if _cf_check(event)]
+        stamp = edited and checks and f"\u2705 [CF VERIFIED] {checks[-1]} passed"
+        return _host_reply(
+            host, "stop", f"{stamp} after the last code edit." if stamp else ""
+        )
+    if raw.get("stop_hook_active") is True or (events and events[-1][0] == "stop"):
+        warning = f"Code Factory stop gate: the agent stopped with unverified code: {problem}."
+        return _host_reply(host, "stop", warning)
+    _ledger_add(ledger, [("stop", "gate", False)])  # let the next stop through
+    return _host_reply(
+        host,
+        "stop",
+        "",
+        f"Code Factory stop gate: {problem}. Run `factory-live --root . --host {host} "
+        "-- factory check --json` in the foreground against the current files, then "
+        "report the result. If it cannot pass, say exactly what is unverified.",
+    )
+
+
+def _host_hook(args: Any, raw: object) -> dict[str, Any]:
+    """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"expected one {args.host} hook event as a JSON object")
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    roots = raw.get("workspace_roots")
+    folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
+    root = _repo_root(Path(str(folder)).resolve())
+    if root is None:
+        return {}
+    session = (
+        raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
+    )
+    ledger = _ledger(args.host, str(session or root))
+    events = _ledger_events(ledger)
+    if args.event == "stop":
+        return _host_stop(args.host, raw, events, root, ledger)
+    new = _host_events(raw)
+    _ledger_add(ledger, new)
+    notes = []
+    if any(_code_edit(e, root) for e in new) and not any(
+        _code_edit(e, root) for e in events
+    ):
+        notes.append(_host_engage(args.host, root))
+    notes += [
+        f"\u2705 [CF VERIFIED] {event[1]} passed in {root.name}."
+        for event in new
+        if _cf_check(event) and event[2]
+    ]
+    return _host_reply(args.host, args.event, " ".join(notes))
+
+
+def _host_command(host: str, event: str, powershell: bool = False) -> str:
+    found = shutil.which("factory")
+    if not found:
+        raise ValueError("install the factory command on PATH before adding hooks")
+    exe = Path(found).resolve().as_posix()
+    if not re.fullmatch(r"[\w./:+-]+", exe):
+        exe = f'& "{exe}"' if powershell else f'"{exe}"'
+    return f"{exe} agent host-hook --host {host} --event {event}"
+
+
+def _host_entry(host: str, event: str) -> dict[str, Any]:
+    timeout = 60 if event == "post-tool" else 30
+    if host == "cursor":
+        return {
+            "command": _host_command(host, event, os.name == "nt"),
+            "timeout": timeout,
+        }
+    if host == "copilot":
+        command = _host_command(host, event)
+        return {
+            "type": "command",
+            "command": command,
+            "bash": command,
+            "powershell": _host_command(host, event, powershell=True),
+            "timeoutSec": timeout,
+        }
+    hook = {
+        "type": "command",
+        "command": _host_command(host, event),
+        "timeout": timeout,
+    }
+    if event == "post-tool":
+        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
+    return {"hooks": [hook]}
+
+
+def _install_host_hooks(args: Any) -> dict[str, Any]:
+    """Add the post-tool and stop hooks to one host's hook file, replacing older ones."""
+    from .mcp_setup import write_editor_settings
+
+    user_file, project_file, post_event, stop_event = _HOST_FILES[args.host]
+    if not args.user and project_file is None:
+        raise ValueError(f"{args.host} reads hooks only from ~/{user_file}; use --user")
+    base = Path.home() if args.user else Path(args.root).resolve()
+    target = base / (user_file if args.user else project_file)
+    if target.is_symlink() or (target.exists() and not target.is_file()):
+        raise ValueError(f"{target} must be a regular file")
+    original = target.read_bytes() if target.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original else {}
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        raise ValueError(f"{target} must hold a JSON object with a hooks object")
+    merged = dict(hooks)
+    for name, event in ((post_event, "post-tool"), (stop_event, "stop")):
+        current = merged.get(name, [])
+        if not isinstance(current, list):
+            raise ValueError(f"{target} hooks.{name} must be a list")
+        kept = [
+            entry for entry in current if "agent host-hook" not in json.dumps(entry)
+        ]
+        merged[name] = [*kept, _host_entry(args.host, event)]
+    config = {**data, "hooks": merged}
+    if args.host in {"cursor", "copilot"}:
+        config.setdefault("version", 1)
+    changed = config != data
+    if changed:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_editor_settings(target, original, config, args.host.capitalize())
+    return {
+        "schema": "factory.host-hooks-install.v1",
+        "host": args.host,
+        "path": str(target),
+        "events": [post_event, stop_event],
+        "updated": changed,
+        "release_approval": False,
+    }
+
+
 def _run_stop_gate(args: Any) -> dict[str, Any]:
+    if args.agent_cmd == "host-hook" and args.install:
+        return _install_host_hooks(args)
     if getattr(args, "install", False):
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
+    if args.agent_cmd == "host-hook":
+        if not args.event:
+            raise ValueError("host-hook needs --event post-tool or stop, or --install")
+        return _host_hook(args, event)
     if args.agent_cmd == "claude-start":
         return _claude_start(event)
     if args.agent_cmd == "claude-pre-tool":
@@ -935,7 +1261,7 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
 
 
 _HOOK_COMMANDS = frozenset(
-    {"stop-gate", "claude-start", "claude-pre-tool", "claude-post-tool"}
+    {"stop-gate", "claude-start", "claude-pre-tool", "claude-post-tool", "host-hook"}
 )
 
 

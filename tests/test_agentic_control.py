@@ -6032,3 +6032,234 @@ def test_run_agentic_control_command_routes_and_verifies_without_writing(tmp_pat
     assert route["tier"] == "lightweight"
     assert verify_model_route(route)["route_sha256"] == route["route_sha256"]
     assert list(tmp_path.iterdir()) == []
+
+
+_HOST_PASS = '{"verdict":"PASS","scope":"diff","lanes":[{"lane":"lint"}]}'
+
+
+def _host_calls(host: str, repo: Path) -> tuple[dict, dict, dict]:
+    """One code edit, one passing CF check and one stop, in each host's shape."""
+    if host == "codex":
+        patch = "*** Begin Patch\n*** Update File: app.py\n@@\n-a\n+b\n*** End Patch"
+        common = {"cwd": str(repo), "session_id": "s"}
+        edit = {**common, "tool_name": "apply_patch", "tool_input": {"command": patch}}
+        check = {
+            **common,
+            "tool_name": "Bash",
+            "tool_input": {"command": "factory check --json"},
+            "tool_response": _HOST_PASS,
+        }
+        return edit, check, {**common, "stop_hook_active": False}
+    if host == "cursor":
+        common = {"workspace_roots": [str(repo)], "conversation_id": "c"}
+        edit = {**common, "tool_name": "Write", "tool_input": {"file_path": "app.py"}}
+        check = {
+            **common,
+            "tool_name": "Shell",
+            "tool_input": {"command": "factory check --json"},
+            "tool_output": _HOST_PASS,
+        }
+        return edit, check, {**common, "status": "completed", "loop_count": 0}
+    if host == "copilot":
+        common = {"cwd": str(repo), "sessionId": "p"}
+        edit = {
+            **common,
+            "toolName": "edit",
+            "toolArgs": json.dumps({"path": "app.py"}),
+        }
+        check = {
+            **common,
+            "toolName": "bash",
+            "toolArgs": json.dumps({"command": "factory check --json"}),
+            "toolResult": {"resultType": "success", "textResultForLlm": _HOST_PASS},
+        }
+        return edit, check, common
+    common = {"cwd": str(repo), "session_id": "j"}
+    edit = {
+        **common,
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(repo / "a.py")},
+    }
+    check = {
+        **common,
+        "tool_name": "Bash",
+        "tool_input": {"command": "factory check --json"},
+        "tool_response": {"stdout": _HOST_PASS, "exit_code": 0},
+    }
+    return edit, check, {**common, "stop_hook_active": False}
+
+
+@pytest.fixture
+def host_repo(tmp_path, monkeypatch):
+    import tempfile
+
+    from factoryline import cli_agent
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.delenv("FACTORY_AGENT_HOOKS", raising=False)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    doctors: list[tuple[Path, str]] = []
+
+    def doctor(root: Path, host: str = "claude") -> dict:
+        doctors.append((root, host))
+        return {"ok": True, "url": "http://127.0.0.1:9/activity", "detail": ""}
+
+    monkeypatch.setattr(cli_agent, "_run_cf_doctor", doctor)
+    return repo, doctors
+
+
+def _host(host: str, event: str, raw: dict) -> dict:
+    from factoryline.cli_agent import _host_hook
+
+    return _host_hook(SimpleNamespace(host=host, event=event), raw)
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_host_hooks_engage_cf_gate_the_stop_and_stamp_a_passing_check(
+    host, host_repo
+) -> None:
+    repo, doctors = host_repo
+    edit, check, stop = _host_calls(host, repo)
+
+    engaged = json.dumps(_host(host, "post-tool", edit))
+    assert "Code Factory is auditing this session in repo" in engaged
+    assert "http://127.0.0.1:9/activity" in engaged
+    assert doctors == [(repo.resolve(), host)]
+
+    blocked = _host(host, "stop", stop)
+    reason = blocked.get("followup_message") or blocked.get("reason")
+    assert "no Code Factory check ran after your last code edit" in reason
+    assert f"--host {host} -- factory check --json" in reason
+    assert (blocked.get("decision") == "block") is (host != "cursor")
+
+    repeated = _host(host, "stop", stop)
+    assert "decision" not in repeated and "followup_message" not in repeated
+
+    stamped = json.dumps(_host(host, "post-tool", check), ensure_ascii=False)
+    assert "\u2705 [CF VERIFIED] factory check passed in repo." in stamped
+    assert "Code Factory is auditing" not in stamped
+
+    final = _host(host, "stop", stop)
+    assert "decision" not in final and "followup_message" not in final
+    if host != "cursor":
+        assert final == {
+            "systemMessage": "\u2705 [CF VERIFIED] factory check passed after "
+            "the last code edit."
+        }
+
+    _host(host, "post-tool", edit)
+    assert len(doctors) == 1  # the doctor pass stays cached for the next edit
+    again = _host(host, "stop", stop)
+    assert "no Code Factory check ran" in (
+        again.get("followup_message") or again.get("reason")
+    )
+
+
+def test_host_hook_failed_check_docs_and_outside_edits_do_not_verify(
+    host_repo, tmp_path, monkeypatch
+) -> None:
+    repo, doctors = host_repo
+    common = {"cwd": str(repo), "sessionId": "f"}
+    assert (
+        _host(
+            "copilot",
+            "post-tool",
+            {
+                **common,
+                "toolName": "edit",
+                "toolArgs": json.dumps({"path": "README.md"}),
+            },
+        )
+        == {}
+    )
+    outside = str(tmp_path / "elsewhere.py")
+    assert (
+        _host(
+            "copilot",
+            "post-tool",
+            {**common, "toolName": "create", "toolArgs": json.dumps({"path": outside})},
+        )
+        == {}
+    )
+    assert _host("copilot", "stop", common) == {} and doctors == []
+
+    _host(
+        "copilot",
+        "post-tool",
+        {**common, "toolName": "edit", "toolArgs": json.dumps({"path": "app.py"})},
+    )
+    failed = {"resultType": "failure", "textResultForLlm": _HOST_PASS}
+    assert (
+        _host(
+            "copilot",
+            "post-tool",
+            {
+                **common,
+                "toolName": "bash",
+                "toolArgs": json.dumps({"command": "factory check --json"}),
+                "toolResult": failed,
+            },
+        )
+        == {}
+    )
+    stop = _host("copilot", "stop", common)
+    assert stop["decision"] == "block"
+    assert "did not pass (factory check)" in stop["reason"]
+
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    assert _host("copilot", "stop", {**common, "sessionId": "g"}) == {}
+
+
+def test_host_hook_install_merges_once_and_keeps_other_hooks(
+    tmp_path, monkeypatch
+) -> None:
+    from factoryline import cli_agent
+
+    monkeypatch.setattr(cli_agent.shutil, "which", lambda name: "/opt/cf/bin/factory")
+    project = tmp_path / "project"
+    target = project / ".codex" / "hooks.json"
+    target.parent.mkdir(parents=True)
+    foreign = {"hooks": [{"type": "command", "command": "beacon stop"}]}
+    stale = {
+        "hooks": [
+            {
+                "type": "command",
+                "command": "factory agent host-hook --host codex --event stop",
+            }
+        ]
+    }
+    target.write_text(json.dumps({"hooks": {"Stop": [foreign, stale]}}), "utf-8")
+
+    def install(host: str, **extra) -> dict:
+        args = SimpleNamespace(host=host, root=str(project), user=False, **extra)
+        return cli_agent._install_host_hooks(args)
+
+    first = install("codex")
+    assert first["updated"] is True and first["events"] == ["PostToolUse", "Stop"]
+    hooks = json.loads(target.read_text("utf-8"))["hooks"]
+    assert hooks["Stop"][0] == foreign and len(hooks["Stop"]) == 2
+    assert hooks["Stop"][1]["hooks"][0]["command"].endswith(
+        "factory agent host-hook --host codex --event stop"
+    )
+    assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
+    assert install("codex")["updated"] is False
+
+    install("copilot")
+    copilot = json.loads(
+        (project / ".github" / "hooks" / "code-factory.json").read_text("utf-8")
+    )
+    assert copilot["version"] == 1
+    entry = copilot["hooks"]["agentStop"][0]
+    assert entry["powershell"].endswith("--host copilot --event stop")
+    assert entry["timeoutSec"] == 30
+
+    with pytest.raises(ValueError, match="use --user"):
+        install("junie")
+    monkeypatch.setattr(cli_agent.Path, "home", lambda: tmp_path / "home")
+    user = cli_agent._install_host_hooks(
+        SimpleNamespace(host="junie", root=str(project), user=True)
+    )
+    assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
+    junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
+    assert set(junie) == {"PostToolUse", "Stop"}

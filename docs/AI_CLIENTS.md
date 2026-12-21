@@ -78,6 +78,23 @@ A repeated stop goes through with a visible warning. None of this confers
 release approval. Keep unavailable checks explicit. This plugin starts no paid
 service.
 
+**Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
+through their own hook files. Run `factory agent host-hook --host codex
+--install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,
+Cursor and Copilot get project hooks in `.codex/hooks.json`,
+`.cursor/hooks.json` or `.github/hooks/code-factory.json`. Junie reads hooks
+only from `~/.junie/config.json`, so it needs `--user`. The command adds a
+post-tool hook and a stop hook, keeps your other hooks and replaces earlier
+Code Factory entries. Codex also asks you to trust new hooks in `/hooks`.
+The first code edit of a session runs `factory doctor --strict`. The pass is
+cached as it is for Claude. That edit also names the Live pane. A foreground
+`factory check` that passes shows **✅ [CF VERIFIED]**. A turn that edited code
+ends only after a CF check passed after the last edit. A second stop goes
+through with a warning. Codex, Copilot and Junie show these messages directly.
+Cursor has no hook field that shows a message, so the hooks ask the agent to
+repeat the CF line in its reply, and the stop gate submits a follow-up message.
+`FACTORY_AGENT_HOOKS=off` pauses these hooks.
+
 To pause Code Factory's PreToolUse and PostToolUse hooks, set
 `FACTORY_CLAUDE_HOOKS=off` in the environment that starts Claude Code. SessionStart
 and the strict Stop hook stay active. Unset the variable and restart Claude Code
