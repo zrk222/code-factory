@@ -401,15 +401,23 @@ def _t3_settings(target: Path) -> tuple[bytes | None, dict]:
 
 
 def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) -> None:
+    _replace_editor_settings(temporary, target, original, "T3")
+
+
+def _replace_editor_settings(temporary, target, original, editor):
     """Retry transient Windows sharing conflicts only while settings are unchanged."""
     from time import sleep
 
     for delay in (0.003, 0.012, 0.035, 0.075, 0.125, 0):
-        if target.is_symlink() or _t3_settings(target)[0] != original:
-            raise McpSetupError(
-                "T3 settings changed during installation. Retry.", "MCP_SETUP_CONFLICT"
-            )
         try:
+            if (
+                target.is_symlink()
+                or (target.read_bytes() if target.exists() else None) != original
+            ):
+                raise McpSetupError(
+                    f"{editor} settings changed during installation. Retry.",
+                    "MCP_SETUP_CONFLICT",
+                )
             temporary.replace(target)
             return
         except OSError as exc:
@@ -417,17 +425,30 @@ def _replace_t3_settings(temporary: Path, target: Path, original: bytes | None) 
                 raise
             if not delay:
                 raise McpSetupError(
-                    "T3 settings remain locked. Close the settings editor and retry.",
+                    f"{editor} settings remain locked. Close the settings editor and retry.",
                     "MCP_SETUP_CONFLICT",
                 ) from exc
             sleep(delay)
 
 
+def write_editor_settings(target, original, config, editor):
+    """Use a private sibling file and retain any concurrent operator edits."""
+    from tempfile import NamedTemporaryFile
+
+    encoded = (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode()
+    handle = NamedTemporaryFile(dir=target.parent, prefix=".factory-mcp-", delete=False)
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            handle.write(encoded)
+        _replace_editor_settings(temporary, target, original, editor)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _install_t3_config(
     workspace: Path, home: Path | None, project_id: str | None
 ) -> dict:
-    from tempfile import NamedTemporaryFile
-
     directory = (
         home or Path(os.getenv("T3CODE_HOME") or Path.home() / ".t3")
     ).expanduser().resolve() / "userdata"
@@ -455,19 +476,7 @@ def _install_t3_config(
         )
     if current != entry:
         servers["code-factory"] = entry
-        with NamedTemporaryFile(
-            dir=directory, prefix=".factory-mcp-", delete=False
-        ) as handle:
-            temporary = Path(handle.name)
-            handle.write(
-                (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode(
-                    "utf-8"
-                )
-            )
-        try:
-            _replace_t3_settings(temporary, target, original)
-        finally:
-            temporary.unlink(missing_ok=True)
+        write_editor_settings(target, original, config, "T3")
     return {
         "schema": "factory.mcp.install.v1",
         "marker": "FACTORY_T3_MCP_INSTALLED",

@@ -634,10 +634,17 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
 
 def _install_stop_gate(root: str) -> dict[str, Any]:
     """Add the stop gate to .claude/settings.json once; repair a stale command."""
+    from .mcp_setup import write_editor_settings
+
     settings = Path(root).resolve() / ".claude" / "settings.json"
-    if settings.is_symlink() or (settings.exists() and not settings.is_file()):
+    if (
+        settings.parent.resolve() != settings.parent
+        or settings.is_symlink()
+        or (settings.exists() and not settings.is_file())
+    ):
         raise ValueError(".claude/settings.json must be a regular file")
-    data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    original = settings.read_bytes() if settings.exists() else None
+    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
     hooks = data.get("hooks", {}) if isinstance(data, dict) else None
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
@@ -647,9 +654,7 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
     if current != stop:
         merged = {**data, "hooks": {**hooks, "Stop": current}}
         settings.parent.mkdir(parents=True, exist_ok=True)
-        staged = settings.with_name(f".settings.{os.getpid()}.tmp")
-        staged.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
-        os.replace(staged, settings)
+        write_editor_settings(settings, original, merged, "Claude")
     return {
         "schema": "factory.stop-gate-install.v1",
         "path": ".claude/settings.json",

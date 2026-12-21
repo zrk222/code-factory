@@ -3537,6 +3537,46 @@ def test_stop_gate_skips_the_transcript_when_the_last_message_claims_nothing(
     )
 
 
+@pytest.mark.parametrize("change", ["lock", "edit", "persistent", "other"])
+def test_stop_gate_install_retries_only_unchanged_settings(
+    tmp_path, monkeypatch, change
+):
+    import os
+
+    from factoryline.cli_agent import _install_stop_gate
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{}")
+    original, attempts, delays = os.replace, [], []
+
+    def locked(src, dst):
+        attempts.append(dst)
+        if change == "lock" and len(attempts) == 2:
+            return original(src, dst)
+        if change == "edit":
+            settings.write_bytes(b'{"model":"new"}')
+        failure = PermissionError("settings held open")
+        failure.winerror = 87 if change == "other" else 32
+        raise failure
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr("time.sleep", delays.append)
+    if change == "lock":
+        assert _install_stop_gate(tmp_path)["installed"]
+        assert len(json.loads(settings.read_bytes())["hooks"]["Stop"]) == 1
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError if change == "other" else ValueError):
+            _install_stop_gate(tmp_path)
+        assert len(attempts) == (6 if change == "persistent" else 1)
+        assert settings.read_bytes() == (
+            b'{"model":"new"}' if change == "edit" else b"{}"
+        )
+    assert sum(delays) <= 0.25
+    assert list(settings.parent.iterdir()) == [settings]
+
+
 def test_stop_gate_install_merges_project_settings_once(tmp_path, capsys) -> None:
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
