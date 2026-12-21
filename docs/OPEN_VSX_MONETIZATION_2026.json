@@ -16,8 +16,8 @@
     "proof_pro": {
       "price_usd_month": 9.0,
       "price_usd_year": 90.0,
-      "founding_price_usd_month": 5.95,
-      "founding_price_usd_year": 60.0,
+      "founding_price_usd_month": 12.95,
+      "founding_price_usd_year": 139.95,
       "billing_basis": "one individual account",
       "scope": [
         "optional hosted proof-aware memory continuity",

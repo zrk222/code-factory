@@ -162,7 +162,7 @@ and never contacts or mutates the provider.
 
 The Open VSX extension and local proof core remain free. Every capability
 shipped before the transition is free through December 14, 2026. Beginning
-December 15, Founding Proof Pro may remain $5.95/month or $60/year for early
+December 15, Founding Proof Pro may remain $12.95/month or $139.95/year for early
 adopters; standard Proof Pro is planned at $9/month or $90/year, AppForge
 Builder at $24/month or $240/year, and Team Assurance at $20 per active
 contributor/month annually or $24 monthly. Hosted execution is metered separately; downloading

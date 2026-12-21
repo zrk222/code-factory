@@ -457,7 +457,7 @@ def test_open_vsx_services_are_scheduled_without_paywalling_the_extension():
         "timezone": "America/Toronto",
     }
     assert plan["offers"]["proof_pro"]["price_usd_month"] == 9.0
-    assert plan["offers"]["proof_pro"]["founding_price_usd_month"] == 5.95
+    assert plan["offers"]["proof_pro"]["founding_price_usd_month"] == 12.95
     assert plan["offers"]["appforge_builder"]["price_usd_month"] == 24.0
     assert (
         plan["offers"]["team_assurance"]["monthly_price_usd_active_contributor"] == 24.0
