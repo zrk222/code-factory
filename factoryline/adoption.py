@@ -1579,11 +1579,16 @@ def _first_proof_test_candidates(
     cache: dict[Path, Any],
     seen: set[tuple[Path, str]],
     wanted=None,
+    changed=None,
 ) -> list[dict[str, Any]]:
     parsed = _first_proof_parse(test_path, cache)
     if parsed is None:
         return []
     names = _first_proof_imports(parsed[1], root, test_path)
+    if changed is not None:
+        names = _changed_imports(root, names, changed)
+    if not names:
+        return []
     rel = test_path.relative_to(root).as_posix()
     out = []
     for test_name, test in _first_proof_tests(parsed[1]):
@@ -1592,7 +1597,8 @@ def _first_proof_test_candidates(
         for module, func_name, base in _first_proof_calls(test, names):
             if (module, func_name) in seen or module.resolve() == test_path.resolve():
                 continue
-            if _first_proof_function(module, func_name, cache) is None:
+            scope = _proof_function_scope(root, module, func_name, cache, changed)
+            if scope is None:
                 continue
             seen.add((module, func_name))
             out.append(
@@ -1602,7 +1608,7 @@ def _first_proof_test_candidates(
                     "nodeid_in_base": test_path.relative_to(base).as_posix()
                     + "::"
                     + test_name,
-                    "module_file": module.relative_to(root).as_posix(),
+                    **scope,
                     "function": func_name,
                     "asserts": _first_proof_asserts(test),
                 }
@@ -1656,9 +1662,9 @@ def _proof_selection(root, changed=None, test=None):
     files, survey = _first_proof_inventory(root, test, changed=changed)
     cache, seen, out = {}, set(), []
     for path in files:
-        candidates = _first_proof_test_candidates(root, path, cache, seen, test)
-        if changed is not None:
-            candidates = _changed_candidates(root, candidates, changed, cache)
+        candidates = _first_proof_test_candidates(
+            root, path, cache, seen, test, changed
+        )
         out.extend(candidates)
         if len(out) >= FIRST_PROOF_MAX_CANDIDATES:
             break
@@ -1864,20 +1870,26 @@ def _first_proof_candidates_for_lines(
     return _proof_selection(root, changed)[0]
 
 
-def _changed_candidates(root, candidates, changed, cache):
-    out = []
-    for candidate in candidates:
-        touched = changed.get(candidate["module_file"], set())
-        target = _first_proof_function(
-            root / candidate["module_file"], candidate["function"], cache
-        )
-        if target is None:
-            continue
-        func, _ = target
-        span = set(range(func.lineno, (func.end_lineno or func.lineno) + 1))
-        if touched & span:
-            out.append({**candidate, "changed_lines": sorted(touched & span)})
-    return out
+def _changed_imports(root, names, changed):
+    return {
+        name: binding
+        for name, binding in names.items()
+        if changed.get(binding[0].relative_to(root).as_posix())
+    }
+
+
+def _proof_function_scope(root, module, name, cache, changed):
+    """Check the diff before allowing a call to take this test's one candidate slot."""
+    target = _first_proof_function(module, name, cache)
+    if target is None:
+        return None
+    path = module.relative_to(root).as_posix()
+    if changed is None:
+        return {"module_file": path}
+    func, _ = target
+    span = range(func.lineno, (func.end_lineno or func.lineno) + 1)
+    lines = sorted(changed[path].intersection(span))
+    return {"module_file": path, "changed_lines": lines} if lines else None
 
 
 def first_proof_python(root: Path, explicit: str | None = None) -> str:

@@ -25,6 +25,8 @@
 
 ### Daily checks and proof
 
+- **First Proof on a diff** — An unrelated helper call can no longer hide a later call to a changed function in the same test. Discovery filters resolved imports by the changed paths before looking for mutations.
+
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
 - **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
 - **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.

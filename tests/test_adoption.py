@@ -4802,6 +4802,33 @@ def test_first_proof_runner_never_caches_same_size_mutants(tmp_path):
         assert not list(tmp_path.glob("__pycache__/subject.*.pyc"))
 
 
+@pytest.mark.parametrize("first", ["other", "unchanged"])
+def test_since_earlier_call_cannot_hide_changed_function(tmp_path, monkeypatch, first):
+    import factoryline.adoption as adoption
+
+    (tmp_path / "other.py").write_text("def unrelated(x): return x > 4\n")
+    (tmp_path / "subject.py").write_text(
+        "def same(x): return x > 0\ndef changed(x): return x >= 3\n"
+    )
+    setup = "unrelated" if first == "other" else "v.same"
+    (tmp_path / "test_subject.py").write_text(
+        "from other import unrelated\nimport subject as v\n"
+        f"def test_both():\n    assert {setup}(5)\n    assert v.changed(3)\n"
+    )
+    visited = []
+    original = adoption._first_proof_function
+
+    def count(path, name, cache):
+        visited.append((path.name, name))
+        return original(path, name, cache)
+
+    monkeypatch.setattr(adoption, "_first_proof_function", count)
+    found = adoption._first_proof_candidates_for_lines(tmp_path, {"subject.py": {2}})
+    assert [(c["function"], c["changed_lines"]) for c in found] == [("changed", [2])]
+    assert ("other.py", "unrelated") not in visited
+    assert visited.count(("subject.py", "changed")) == 1
+
+
 def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
     from factoryline.adoption import (
         first_proof_candidates_since,
