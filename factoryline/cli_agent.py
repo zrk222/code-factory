@@ -656,9 +656,12 @@ _CF_COMMAND = re.compile(
     r"^(?P<lead>\s*(?:timeout\s+\d+\s+)?)" + _CF_TOOLS + r"(?=\s|$)", re.IGNORECASE
 )
 _CF_CHAINED = re.compile(
-    r"(?:&&|\|\||[;|\n(]|\$\()\s*(?:timeout\s+\d+\s+)?" + _CF_TOOLS + r"(?=\s|$)",
+    r"(?:&&|\|\||[;|\n(]|\$\()\s*(?P<cf>(?:timeout\s+\d+\s+)?"
+    + _CF_TOOLS
+    + r"(?=\s|$)[^;&|\n)]*)",
     re.IGNORECASE,
 )
+_CD_LEAD = re.compile(r"\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&")
 _LIVE_PREFIX = "factory-live --root . --host claude -- "
 _LIVE_SCRIPT = (
     "import sys; from factoryline.cli_bootstrap import live_main; "
@@ -678,20 +681,25 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
+def _live_rerun(command: str, root: str = ".") -> str:
+    match = _CF_COMMAND.match(command)
+    prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
+    return (match["lead"].lstrip() + prefix + command[match.end("lead") :]).strip()
+
+
 def _route_cf_command(command: str) -> dict[str, Any]:
-    """Refuse a direct CF command and name the factory-live command to run."""
-    if match := _CF_COMMAND.match(command):
-        rerun = match["lead"].lstrip() + _LIVE_PREFIX + command[match.end("lead") :]
+    """Refuse a direct or chained CF command and name the exact command to run."""
+    if _CF_COMMAND.match(command):
         return _deny(
             "Code Factory: run CF commands through factory-live so the live pane "
-            f"records them. Rerun as: {rerun.strip()}"
+            f"records them. Rerun as: {_live_rerun(command)}"
         )
-    if _CF_CHAINED.search(command):
+    if found := _CF_CHAINED.search(command):
+        root = (cd := _CD_LEAD.match(command)) and cd[1] or "."
         return _deny(
             "Code Factory: run each CF command on its own through factory-live, not "
-            "chained after other commands, so the live pane records it. Use "
-            "`factory-live --root <folder> --host claude -- factory check --json` "
-            "with the folder it acts on."
+            "chained after other commands, so the live pane records it. Run the "
+            f"other commands first, then: {_live_rerun(found['cf'], root)}"
         )
     return {}
 
@@ -738,8 +746,9 @@ def _run_cf_doctor(root: Path) -> dict[str, Any]:
         for key, value in report.items()
         if key.endswith("_ok") and value is not True
     ]
-    detail = "" if ok else ", ".join(failed) or f"exit code {done.returncode}"
-    return {"ok": ok, "url": found and found.group(0), "detail": detail}
+    fixes = [fix for fix in report.get("fixes") or () if isinstance(fix, str)]
+    detail = "; ".join(fixes) or ", ".join(failed) or f"exit code {done.returncode}"
+    return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
@@ -758,8 +767,9 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     if not result["ok"]:
         return _deny(
             f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
-            f"code edits ({result['detail']}). Fix it or report the blocker; do not "
-            "edit around Code Factory."
+            f"code edits ({result['detail']}). Apply that fix, or run `factory-live "
+            f'--root "{root}" --host claude -- factory doctor --strict` to see each '
+            "failing brick's fix, then retry this edit."
         )
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()

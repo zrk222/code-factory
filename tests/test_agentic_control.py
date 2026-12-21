@@ -6,11 +6,13 @@ import hashlib
 from pathlib import Path
 import pytest
 from factoryline.cli import main
+from factoryline.cli_foundations import doctor_fixes
 from factoryline.cli_agent import (
     _cf_check_problem,
     _claude_post_tool,
     _deny,
     _doctor_marker,
+    _live_rerun,
     _repo_root,
     _route_cf_command,
     _strict_stop_response,
@@ -3788,7 +3790,9 @@ def test_claude_pre_tool_refuses_cf_commands_hidden_in_a_chain(
 ) -> None:
     decision = _pre_bash(tmp_path, capsys, monkeypatch, "cd app && factory check")
     reason = decision["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "factory-live --root" in reason and "app" not in reason
+    assert reason.endswith(
+        "then: factory-live --root app --host claude -- factory check"
+    )
 
 
 def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
@@ -3822,7 +3826,10 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
 
     blocked = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert blocked["permissionDecision"] == "deny"
-    assert "provenance_ok is false" in blocked["permissionDecisionReason"]
+    reason = blocked["permissionDecisionReason"]
+    assert "(provenance_ok is false). Apply that fix, or run `factory-live" in reason
+    assert f'--root "{repo}" --host claude -- factory doctor --strict`' in reason
+    assert reason.endswith("then retry this edit.")
     outcome.update(ok=True, url="http://127.0.0.1:5/activity", detail="")
     allowed = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert "permissionDecision" not in allowed
@@ -3982,10 +3989,30 @@ _ROUTE_REASON = (
 )
 _CHAIN_REASON = (
     "Code Factory: run each CF command on its own through factory-live, not "
-    "chained after other commands, so the live pane records it. Use "
-    "`factory-live --root <folder> --host claude -- factory check --json` "
-    "with the folder it acts on."
+    "chained after other commands, so the live pane records it. Run the "
+    "other commands first, then: "
 )
+
+
+def test_live_rerun_keeps_the_timeout_outside_and_names_the_root() -> None:
+    assert _live_rerun("factory scan .") == (
+        "factory-live --root . --host claude -- factory scan ."
+    )
+    assert _live_rerun("  timeout 60 hsf build", "repo") == (
+        "timeout 60 factory-live --root repo --host claude -- hsf build"
+    )
+
+
+def test_doctor_fixes_name_each_failing_brick_and_the_live_repair() -> None:
+    from types import SimpleNamespace
+
+    brick = SimpleNamespace(package="code-factory-1-spec", minimum="0.6.1")
+    live = {"ok": False, "reason": "Viewer missing.", "remediation": "Reinstall."}
+    assert doctor_fixes([brick], live) == [
+        'python -m pip install --upgrade "code-factory-1-spec>=0.6.1"',
+        "Viewer missing. Reinstall.",
+    ]
+    assert doctor_fixes([], {"ok": True}) == []
 
 
 def test_deny_builds_the_pre_tool_use_refusal() -> None:
@@ -4006,7 +4033,14 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
         "timeout 90 factory-live --root . --host claude -- forgeline qa --json"
     )
     chained = _route_cf_command("git pull && factory check")
-    assert chained["hookSpecificOutput"]["permissionDecisionReason"] == _CHAIN_REASON
+    assert chained["hookSpecificOutput"]["permissionDecisionReason"] == (
+        _CHAIN_REASON + "factory-live --root . --host claude -- factory check"
+    )
+    in_folder = _route_cf_command('cd "C:/a b" && timeout 90 factory check --json; ls')
+    assert in_folder["hookSpecificOutput"]["permissionDecisionReason"] == (
+        _CHAIN_REASON
+        + 'timeout 90 factory-live --root "C:/a b" --host claude -- factory check --json'
+    )
     assert _route_cf_command("factory-live --root . --host claude -- hsf build") == {}
     assert _route_cf_command("python -m factoryline.cli check") == {}
 
@@ -5670,6 +5704,10 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
     bad = '{"ok": false, "installation_ok": true, "provenance_ok": false}'
     monkeypatch.setattr(sp, "run", fake(bad, "", 1))
     assert cli_agent._run_cf_doctor(tmp_path)["detail"] == "provenance_ok is false"
+    fix = 'python -m pip install --upgrade "code-factory-1-spec>=0.6.1"'
+    named = json.dumps({"ok": False, "provenance_ok": False, "fixes": [fix, 3]})
+    monkeypatch.setattr(sp, "run", fake(named, "", 1))
+    assert cli_agent._run_cf_doctor(tmp_path)["detail"] == fix
     monkeypatch.setattr(sp, "run", fake("not json", "", 2))
     assert cli_agent._run_cf_doctor(tmp_path) == {
         "ok": False,

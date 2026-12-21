@@ -1955,6 +1955,17 @@ def _check_options(sub: Any) -> None:
     check.add_argument("--receipt", help="also write the lane result to this path")
 
 
+def doctor_fixes(failed: list, live: dict) -> list[str]:
+    """Copy-paste repairs: each brick quoted so `>=` is not a redirect, then Live."""
+    fixes = [
+        f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
+        for item in failed
+    ]
+    if not live.get("ok"):
+        fixes.append(f"{live.get('reason', '')} {live.get('remediation', '')}".strip())
+    return fixes
+
+
 def _doctor_failures(checks: list) -> list:
     return [
         check
@@ -1973,6 +1984,7 @@ def _doctor_report(checks: list, live: dict, record=None) -> dict:
         "workflow_ok": workflow_ok,
         "provenance_ok": provenance_ok,
         "live": live,
+        "fixes": doctor_fixes(_doctor_failures(checks), live),
         "worker_setup": "factory adopt --verify-workers",
         "modules": [
             check.__dict__

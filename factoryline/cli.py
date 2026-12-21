@@ -29,6 +29,7 @@ from .cli_foundations import (
     _doctor_report,
     _doctor_failures,
     add_app_parser,
+    doctor_fixes,
     add_deep_audit_parser,
     add_github_parser,
     add_integrations_parser,
@@ -452,10 +453,8 @@ def doctor_install_hints(failed: list) -> list[str]:
         )
         or "<version>"
     )
-    return [f'python -m pip install "factoryline-code-factory[factory]=={own}"'] + [
-        f'python -m pip install --upgrade "{item.package}>={item.minimum}"'
-        for item in failed
-    ]
+    pinned = f'python -m pip install "factoryline-code-factory[factory]=={own}"'
+    return [pinned, *doctor_fixes(failed, {"ok": True})]
 
 
 def _print_doctor_summary(failed: list) -> None:
