@@ -1245,8 +1245,14 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 
 def default_policy() -> Policy:
-    """Parse the bundled launch commercial policy without side effects."""
-    return parse_policy(DEFAULT_POLICY)
+    """Require the bundled terms to carry their exact revision, even on upgrades."""
+    policy = parse_policy(DEFAULT_POLICY)
+    _commercial_require(
+        policy.revision == DEFAULT_POLICY["revision"],
+        "E_POLICY_REVISION",
+        "Bundled allowances require a matching policy digest.",
+    )
+    return policy
 
 
 def period_for(now: datetime) -> str:

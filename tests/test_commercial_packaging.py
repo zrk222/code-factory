@@ -1604,6 +1604,15 @@ def _scan_env(monkeypatch, tmp_path, **allowance_overrides):
     return policy_path
 
 
+def test_bundled_allowance_requires_an_exact_revision(monkeypatch):
+    from factoryline.enterprise_enforcement import default_policy
+
+    assert default_policy().free_monthly_workflows == 15
+    monkeypatch.setitem(cp.DEFAULT_POLICY, "revision", "legacy")
+    with pytest.raises(cp.CommercialPolicyError, match="E_POLICY_REVISION"):
+        default_policy()
+
+
 def test_launch_policy_document_is_valid_and_priced():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)

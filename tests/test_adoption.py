@@ -4302,6 +4302,30 @@ def test_mutation_registry_verifies_selected_first_proof_before_export(
     assert (folder / "badge.svg").read_text() == "forged"
 
 
+@pytest.mark.parametrize(
+    "expectation, marker",
+    [("> 0", "HOLLOW_TEST_DETECTED"), ("== 15", "TEST_CAUGHT_BREAK")],
+)
+def test_first_proof_checkout_exercises_shipping_rule(tmp_path, expectation, marker):
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import total\n"
+        f"def test_checkout_works():\n    assert total(10, 1) {expectation}\n",
+    )
+    source = root / "shop/pricing.py"
+    source.write_text(
+        FIRST_PROOF_PRICING + "\ndef total(price, qty):\n    subtotal = price * qty\n"
+        "    return subtotal + (0 if free_shipping(subtotal) else 5)\n",
+        encoding="utf-8",
+    )
+    original = source.read_bytes()
+    result = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert result["marker"] == marker
+    assert result["subject"]["function"].endswith(":free_shipping")
+    assert result["subject"]["mutation"]["original"] == "subtotal >= 50"
+    assert source.read_bytes() == original
+
+
 def test_strong_test_reports_caught(tmp_path):
     root = _first_proof_repo(tmp_path / "repo", FIRST_PROOF_STRONG)
     result = run_first_proof_on_repo(root, python=sys.executable)

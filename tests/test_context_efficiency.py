@@ -6766,6 +6766,52 @@ def test_application_fixture_context_skips_index_without_literal_demand(
     assert contexts[source]["application_fixture_evidence"] == {}
 
 
+@pytest.mark.parametrize("resolved", [True, False])
+def test_application_fixture_demand_builds_fallback_only_once(
+    tmp_path, monkeypatch, resolved
+):
+    import hashlib
+    from factoryline import context_efficiency as context
+    from factoryline import credential_role_constructor_provider as roles
+    from factoryline import mock_fixture_provenance as fixture
+
+    path = tmp_path / "test_auth.py"
+    raw = b"def test_auth():\n    PASSWORD = 'secret-value'\n    PASSWORD = 'second-value'\n"
+    tree = ast.parse(raw)
+    observed = []
+    monkeypatch.setattr(context, "_application_profile_bytes", lambda *a: {})
+    monkeypatch.setattr(
+        fixture, "application_test_index", lambda *a, **kw: {"source": object()}
+    )
+    monkeypatch.setattr(
+        fixture, "application_test_secret_evidence", lambda *a: {"eligible": resolved}
+    )
+
+    class Fallback:
+        def __init__(self, *args):
+            observed.append("built")
+
+        def evidence(self, path, node):
+            observed.append(node.lineno)
+            return {"eligible": False}
+
+    monkeypatch.setattr(roles, "PresentationRoleIndex", Fallback)
+    contexts = {}
+    context.bind_application_fixture_context(
+        tmp_path,
+        {path: tree},
+        contexts,
+        [],
+        None,
+        4096,
+        source_bytes={path: raw},
+        source_inventory={path: hashlib.sha256(raw).hexdigest()},
+        imports={},
+    )
+    assert observed == ([] if resolved else ["built", 2, 3])
+    assert len(contexts[path]["application_fixture_evidence"]) == (2 if resolved else 0)
+
+
 def test_application_fixture_literal_demand_keeps_config_and_source_validation(
     tmp_path, monkeypatch
 ):

@@ -4939,3 +4939,42 @@ def test_local_aggregate_requires_opt_in_and_verified_inputs() -> None:
             [item], consent=True, operator_types={"a" * 64: "secret"}
         )
     assert build_learning_summary([], consent=True)["triagePriority"] is None
+
+
+def test_first_proof_selects_executed_semantic_helper(tmp_path):
+    from factoryline.adoption import _first_proof_choose_site
+
+    (tmp_path / "checkout.py").write_text(
+        "def free_shipping(subtotal):\n    return subtotal >= 50\n\n"
+        "def total(subtotal):\n    return subtotal + (0 if free_shipping(subtotal) else 5)\n\n"
+        "def unrelated(x):\n    return x >= 0\n"
+    )
+    candidate = {"module_file": "checkout.py", "function": "total"}
+    chosen = _first_proof_choose_site({"original": tmp_path}, candidate, {2, 5})
+    assert chosen[:2] == ("subtotal >= 50", "subtotal < 50")
+    assert chosen[3:] == ("free_shipping", 2)
+    assert (
+        _first_proof_choose_site({"original": tmp_path}, candidate, {5, 8})[1]
+        == "return None"
+    )
+    assert _first_proof_choose_site({"original": tmp_path}, candidate, {2, 8}) is None
+
+
+def test_first_proof_return_only_cannot_emit_caught_receipt(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    (tmp_path / "checkout.py").write_text(
+        "def total(subtotal):\n    return subtotal + 5\n"
+    )
+    candidate = {
+        "module_file": "checkout.py",
+        "function": "total",
+        "nodeid": "test_total.py::test_total",
+    }
+    monkeypatch.setattr(adoption, "_first_proof_trace", lambda *args: (None, {2}))
+    row, proof = adoption._first_proof_try(
+        tmp_path, tmp_path, {"original": tmp_path}, 0, candidate
+    )
+    assert row["outcome"] == "no_executed_semantic_mutation"
+    assert proof is None
+    assert "receipt_sha256" not in row

@@ -2199,9 +2199,31 @@ def _first_proof_trace_outcome(
     return None if marker.get("loaded") else "imports_installed_copy"
 
 
+def _executed_helper_sites(func, path, cache, executed):
+    """Consider executed, direct same-module calls only, in source order."""
+    names = {
+        call.func.id
+        for call in ast.walk(func)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.lineno in executed
+        and call.func.id != func.name
+    }
+    for node in cache[path][1].body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in names:
+            continue
+        match = _first_proof_function(path, node.name, cache)
+        if match and match[0] is node:
+            yield from (
+                (node, site)
+                for site in match[1]
+                if site["kind"] < 2 and site["line"] in executed
+            )
+
+
 def _first_proof_choose_site(
     setup: dict[str, Any], candidate: dict[str, Any], executed: set[int]
-) -> tuple[str, str, str, int] | None:
+) -> tuple[str, str, str, str, int] | None:
     """Mutate a site on a line the test executed, preferring lines this change touched."""
     path = setup["original"] / candidate["module_file"]
     cache: dict[Path, Any] = {}
@@ -2212,10 +2234,15 @@ def _first_proof_choose_site(
     source, _ = cache[path]
     sites = [site for site in all_sites if site["line"] in executed]
     changed = set(candidate.get("changed_lines", ()))
-    sites.sort(key=lambda site: site["line"] not in changed)
-    if not sites:
+    semantic = [(func, site) for site in sites if site["kind"] < 2]
+    if not semantic and sites:
+        semantic.extend(_executed_helper_sites(func, path, cache, executed))
+    choices = semantic or [(func, site) for site in sites]
+    choices.sort(key=lambda choice: choice[1]["line"] not in changed)
+    if not choices:
         return None
-    return (*first_proof_apply_site(source, func, sites[0]), sites[0]["line"])
+    owner, site = choices[0]
+    return (*first_proof_apply_site(source, owner, site), owner.name, site["line"])
 
 
 def _first_proof_trace(
@@ -2298,7 +2325,10 @@ def _first_proof_try(
     choice = None if outcome else _first_proof_choose_site(setup, candidate, executed)
     if outcome or choice is None:
         return {**row, "outcome": outcome or "function_not_exercised"}, None
-    original, broken, broken_source, line = choice
+    original, broken, broken_source, owner, line = choice
+    if broken == "return None":
+        return {**row, "outcome": "no_executed_semantic_mutation"}, None
+    row["function"] = f"{candidate['module_file']}:{owner}"
     target = setup["broken"] / candidate["module_file"]
     pristine = target.read_text(encoding="utf-8")
     # Unlink before writing so a hardlinked mirror never mutates setup["original"].
@@ -2334,8 +2364,8 @@ def _first_proof_not_runnable(
         )
     elif reasons == {"project_folder_too_large"}:
         hint = "the project folder holding these tests is too large to copy for a first proof"
-    elif reasons == {"function_not_exercised"}:
-        hint = "the tests found do not execute a line that can be changed in the function they call"
+    elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
+        hint = "the tests found do not execute a supported semantic mutation site in the target module"
     else:
         hint = (
             f"none of {len(tried)} candidate tests passed on your unchanged code with"

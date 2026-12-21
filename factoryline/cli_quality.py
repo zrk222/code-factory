@@ -907,6 +907,10 @@ _EVIDENCE_PURPOSES = {
 
 def _print_scan_gaps(result: dict) -> None:
     """Explain missing evidence without implying that a rerun alone proves coverage."""
+    if (result.get("timing") or {}).get("python_files_scanned"):
+        print(
+            "SQL injection: partial static checks. Unresolved database calls and Django objects.raw() are outside this check."
+        )
     deep = result.get("deep_audit")
     if not deep:
         print("not cov. : Test coverage receipt needed to measure executed code.")

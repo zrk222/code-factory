@@ -304,6 +304,21 @@ def test_no_manifest_means_no_network(tmp_path, capsys, _hermetic):
     assert _hermetic.calls == []
 
 
+@pytest.mark.parametrize("flags", [[], ["--static-only"]])
+def test_python_only_scan_explains_pattern_scope_and_sql_limits(
+    tmp_path, capsys, flags
+):
+    (tmp_path / "app.py").write_text(
+        "def total(x):\n    return x + 1\n", encoding="utf8"
+    )
+    main(["scan", "--root", str(tmp_path), "--explain", *flags])
+    text = capsys.readouterr().out
+    assert "Python audited 1/1" in text
+    assert "no eligible files for the pattern lane" in text
+    assert "0 pattern leads in 0 files" not in text
+    assert "SQL injection" in text and "unresolved" in text.lower()
+
+
 @pytest.mark.usefixtures("_hermetic")
 def test_text_output_lines(project, capsys):
     assert main(["scan", "--root", str(project), "--check-deps"]) == 0

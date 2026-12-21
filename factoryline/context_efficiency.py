@@ -516,11 +516,16 @@ def bind_application_fixture_context(
         if index is not None
         else roles.SourceSnapshotIndex(root, snapshots, captured, inventory)
     )
-    presentation = (
-        roles.PresentationRoleIndex(source, imports, audit)
-        if isinstance(imports, Mapping)
-        else None
-    )
+    presentation = None
+
+    def load_presentation():
+        # One index per capture, only when a literal needs cross-file resolution.
+        nonlocal presentation
+        if presentation is None:
+            presentation = roles.PresentationRoleIndex(source, imports, audit)
+        return presentation
+
+    fallback = load_presentation if isinstance(imports, Mapping) else None
     manifest = {
         path.relative_to(root).as_posix(): digest for path, digest in inventory.items()
     }
@@ -538,14 +543,14 @@ def bind_application_fixture_context(
             tree,
             audit,
             lambda node, literal: _application_literal_evidence(
-                fixture, index, presentation, path, node, literal
+                fixture, index, fallback, path, node, literal
             ),
             {"inventory_sha256": digest, "configuration_sha256": config_hashes},
             candidates[path],
         )
 
 
-def _application_literal_evidence(fixture, index, presentation, path, node, literal):
+def _application_literal_evidence(fixture, index, fallback, path, node, literal):
     item = (
         fixture.application_test_secret_evidence(
             index, path, node.value.lineno, literal
@@ -553,7 +558,8 @@ def _application_literal_evidence(fixture, index, presentation, path, node, lite
         if index is not None
         else {}
     )
-    if item.get("eligible") is not True and presentation is not None:
+    if item.get("eligible") is not True and fallback is not None:
+        presentation = fallback()
         item = presentation.evidence(path, node)
         if item.get("eligible") is True:
             source = presentation.source
