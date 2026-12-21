@@ -2767,6 +2767,44 @@ def test_github_commands_default_to_preview_and_report_errors(
     assert "sign in required" in capsys.readouterr().err
 
 
+def test_scan_wall_budget_expires_without_a_baseline_or_clean_gate(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    (tmp_path / "app.py").write_text("value = 1\n")
+    args = ["scan", str(tmp_path), "--static-only", "--time-budget", "0.001"]
+    assert (
+        main(
+            [
+                *args,
+                "--json",
+                "--update-baseline",
+                "--owner",
+                "team",
+                "--reason",
+                "test",
+            ]
+        )
+        == 5
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["static_security"]["audit_coverage"]["reason"] == "DEADLINE"
+    assert report["gate"]["decision"] == "BLOCKED"
+    assert report["state"] == report["verdict"] == "INCOMPLETE"
+    from factoryline.adoption import scan_gate
+
+    assert scan_gate(report)["reasons"] == ["DEADLINE"]
+    assert not (tmp_path / ".factory/scan-baseline.json").exists()
+    assert main(args) == 5
+    text = capsys.readouterr().out
+    assert "BUDGET" in text and "remaining" in text and "--time-budget" in text
+    assert "file limit exceeded" not in text
+    assert (
+        main(["scan", str(tmp_path), "--static-only", "--time-budget", "30", "--json"])
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["timing"]["python_files_scanned"] == 1
+
+
 def test_scan_staged_text_uses_index_bytes_and_preserves_coverage_gaps(
     tmp_path,
     capsys,
@@ -5973,6 +6011,67 @@ def test_factory_live_script_runs_the_live_command(monkeypatch) -> None:
     assert 'factory-live = "factoryline.cli_bootstrap:live_main"' in scripts
 
 
+def test_factoryd_prewarm_yields_to_foreground_and_runs_once(tmp_path, monkeypatch):
+    from factoryline import cli_ops, cli_studio
+    from unittest.mock import Mock
+
+    assert not cli_studio._factoryd_options([]).prewarm
+    assert cli_studio._factoryd_options(["--panel", "--prewarm"]).prewarm
+    for mode in ("--status", "--once"):
+        with pytest.raises(SystemExit):
+            cli_studio._factoryd_options([mode, "--prewarm"])
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    pool = Mock()
+    watcher = cli_ops.AutoAudit(tmp_path, tmp_path, None, pool, None)
+    watcher.prewarm = True
+    watcher.last_activity -= 6
+    watcher.paused = True
+    watcher._maybe_prewarm()
+    assert not pool.submit.called
+    watcher.paused = False
+    watcher._maybe_prewarm()
+    watcher._maybe_prewarm()
+    pool.submit.assert_called_once()
+    _, root, keep_running = pool.submit.call_args.args
+    assert root == tmp_path and keep_running()
+    watcher._touch()
+    assert not keep_running()
+
+
+def test_factoryd_prewarm_stops_before_staged_dispatch(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from factoryline import cli_ops
+
+    started, stopped = threading.Event(), threading.Event()
+
+    def warm(root, running):
+        started.set()
+        while running():
+            stopped.wait(0.05)
+        stopped.set()
+        return "interrupted"
+
+    def request(_):
+        assert stopped.is_set()
+        return {"snapshot_changed": True}
+
+    monkeypatch.setattr(cli_ops, "prewarm_python", warm)
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    monkeypatch.setattr(cli_ops, "_publish_audit", lambda *args: None)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        watcher = cli_ops.AutoAudit(tmp_path, tmp_path, request, pool, None)
+        watcher.prewarm = True
+        watcher.last_activity -= 6
+        watcher._maybe_prewarm()
+        try:
+            assert started.wait(3)
+            watcher._check()
+            assert watcher.current["state"] == "STALE"
+        finally:
+            watcher.stop.set()
+
+
 def test_factoryd_idle_ignores_heartbeat_and_waits_for_work(tmp_path, monkeypatch):
     from factoryline import cli_ops
 
@@ -6067,3 +6166,45 @@ def test_polyglot_language_panel(tmp_path, capsys):
     assert "swift · native INCOMPLETE · next: factory adopt --verify-workers" in output
     assert "kotlin  0/1  BLOCKED" in output and "go  1/1  REVIEW_REQUIRED" in output
     assert "local policy" not in output and output.count("native INCOMPLETE") == 1
+
+
+def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
+    from factoryline.agent_contract import AgentContractError, run_contract_command
+
+    manifest = tmp_path / "contract.json"
+    manifest.write_text("[]", encoding="utf-8")
+    with pytest.raises(AgentContractError, match="contract must be a JSON object"):
+        run_contract_command(SimpleNamespace(agent_cmd="contract", manifest=manifest))
+
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(
+        json.dumps(
+            dict(
+                schema="factory.verifier-attestation.v1",
+                mission_digest="a" * 64,
+                contract_digest="b" * 64,
+                creator_id="creator",
+                verifier_id="verifier",
+                verifier_context=["candidate_diff"],
+                fresh_session=True,
+                context_wall="isolated",
+                evidence_digest="c" * 64,
+                adapter_id="local",
+            )
+        ),
+        encoding="utf-8",
+    )
+    args = SimpleNamespace(
+        agent_cmd="attestation",
+        receipt=receipt,
+        mission_digest="a" * 64,
+        contract_digest="d" * 64,
+    )
+    with pytest.raises(AgentContractError, match="VERIFIER_ATTESTATION_BINDING"):
+        run_contract_command(args)
+    args.contract_digest = "b" * 64
+    result = run_contract_command(args)
+    assert result["markers"] == ["VERIFIER_ADAPTER_ATTESTED"]
+    assert result["mission_digest"] == args.mission_digest
+    assert result["contract_digest"] == args.contract_digest
+    assert len(result["attestation_digest"]) == 64

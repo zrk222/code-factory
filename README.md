@@ -25,7 +25,9 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 [10 reasons for beginners](https://github.com/zrk222/code-factory#10-reasons-for-beginners) · [10 reasons for senior engineers](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) · [Choose a workflow](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md#choose-a-workflow)
 
 <!-- cf-live-sample -->
-**More room for code in your prompt.** In one Codex session and one Claude Code session, 30 distinct reports used **309,004 tokens** in full. Their briefs used **7,574**. That's [301,430 fewer tokens (97.5%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code) for the reports alone.
+**Run the audit locally. Send your agent the brief.** Code Factory’s deterministic local checks use **zero model tokens**. The receipt records what ran, the inputs, the verdict and any gaps. Open the full report when you need the details.
+
+Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 tokens** versus **2,172,470** for full JSON. That’s [2,146,251 fewer report tokens (98.8%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code). Agents and optional model reviews still use tokens.
 
 **Start with one check.** To try it without installing a tool, run
 `uvx --from factoryline-code-factory factory check --staged`.
@@ -43,6 +45,18 @@ and compare what its tests catch, how long it takes and what it costs.
 **[Watch Sidecourt go from PRD to working app in 88 seconds](https://zrk222.github.io/code-factory/sidecourt/)**
 Two players try to book the last spot. See the test that missed the bug and the fix that caught it.
 
+### Code Factory Live in your editor
+
+Run `factory live --attach` and open the local link beside your code. Check
+**Need attention** for unfinished work, then select a brick to see what ran.
+The **Token meter** separates this session from usage observed since install.
+
+<p align="center">
+  <a href="docs/assets/code-factory-live.png"><img src="docs/assets/code-factory-live.png" width="520" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
+  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+</p>
+
+[Read the measured token comparison](docs/SAVINGS_TRACKER.md#codex-and-claude-code) ·
 **[Explore the Code Factory preview](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md)** ·
 [Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
 
@@ -138,7 +152,7 @@ CI options.
 With [uv](https://docs.astral.sh/uv/) installed, put the core CLI on your PATH:
 
 ```sh
-uv tool install factoryline-code-factory
+uv tool install --python 3.11 factoryline-code-factory
 ```
 
 For the optional SpecLine, ForgeLine, HSF and Prestige bricks, use
@@ -155,7 +169,9 @@ design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.55.0 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.55.0"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
 The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
-installs FactoryLine and all five companions together.
+installs the core, AppForge and four separately distributed packages. Core 0.55.0
+pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
+[`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
 
 | Brick | What it gives you | First command |
 | --- | --- | --- |
@@ -196,7 +212,7 @@ lanes, denominators and limits.
 
 **Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
-The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes five workflows and two metered scans per month from February 2, 2027 UTC.
+The allowances below cover Proof Agent workflows and explicitly metered integrations. Basic includes 15 workflows and 15 metered scans per month from February 2, 2027 UTC.
 
 **Solo** is an optional plan for one person. It includes 25 workflows and 25 scans each month for US$6.95/month or US$49.95/year. Checkout is in testing. Solo billing will start no earlier than February 2, 2027. RED-TEAM Pro is a separate add-on.
 
@@ -510,19 +526,31 @@ establish complete coverage. The default command can return 0 with
 
 **Code Factory 0.55.0**
 
-- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. The comparison measures report size. Billing depends on the provider (#888).
+- **Free allowance** — Starting February 2, 2027 UTC, Basic includes 15 Proof Agent workflows and 15 metered scans per person each month, up from 5 and 2. Local CLI audits remain unlimited. Solo and Full Suite are unchanged (#901).
+- **First Proof** — When a Python wrapper only returns a value, First Proof can challenge an executed comparison in a same-file helper it calls. A `return None` crash alone no longer earns CAUGHT in `--mine`. The scan explanation also distinguishes Python analysis from pattern coverage and names limits on SQL injection checks.
+- **Measured review context** — [85 reports across Codex and Claude Code](docs/SAVINGS_TRACKER.md#codex-and-claude-code) took 26,219 tokens as briefs and 2,172,470 as full JSON. That leaves 2,146,251 fewer tokens (98.8%) to send if you choose the briefs. Deterministic local checks use zero model tokens. Receipts record the checks, inputs, verdict and coverage gaps. Agent work and optional model reviews are separate.
+- **Claude verification** — Foreground checks need a positive result before the plugin displays CF VERIFIED. Failed exits, startup text and no-op results cannot earn a stamp. The settings installer retries short Windows locks and preserves concurrent edits (#894, #896).
+- **Workspace scans** — `factory scan` stops after 90 seconds by default. Use `--time-budget SECONDS` to choose the limit. Expiry returns exit 5, partial findings and remaining Python coverage. `factoryd --prewarm` can prepare matching Python observations once while idle. The next scan still evaluates policy.
+- **Credential reviews** — Recognized test signing values and example defaults are MEDIUM. Receipts show the original severity and source role. Other credential findings remain ineligible for risk acceptance. Baseline updates explain each refusal and whether a dispute is available.
+- **IDE setup** — Doctor distinguishes an unreachable companion command from a missing package. Assembly and Doctor can use launchers next to the active Python interpreter when the IDE shortens PATH.
+- **Live comparisons** — Codex and Claude Code update the report comparison after a wrapped doctor or architecture check, including JSON output. Each distinct full report and its compact summary count once. Live marks an older brief as stale separately from the editor’s usage counter. The comparison measures report size. Billing depends on the provider (#888, #892).
 - **Claude Code Live** — The optional `code-factory-live` plugin sets up the local workflow at session start. The Stop hook names the successful check in a green CF stamp. It withholds the stamp for timeouts, incomplete results, background jobs and edits made after the last check (#886).
 - **Live token meter** — Current session follows the active IDE session across restarts. Since install and brief comparisons stay separate for each editor. Codex counts increases after the first reading. Claude counts distinct observed replies including cached input, catches up after refresh gaps and keeps totals visible while idle. Earlier or unavailable usage stays unknown. Set `FACTORY_AUTO_USAGE=off` to disable automatic collection (#885).
 - **CI scope** — `factory check --since BASE` reads changed Git blobs and records the base, head and diff. Use `--strict` for workspace context. Blocking policy and required security checks retain workspace scope. The default daily deadline is 90 seconds. Explicit budgets still apply (#872).
 - **Automation** — `factoryd` closes after 15 idle minutes. Queued checks and running builds keep it awake. Restart with `factoryd --panel`. Warm workers retire after replying if peak memory reaches 300 MiB or cannot be measured.
 - **Python support** — Use Python 3.11 or newer for the current package. On Python 3.10, an unpinned install can select 0.54.0. Check `factory --version` after upgrading (#883).
 - **Hosted Muse access** — The connector specification exposes authorized reads. Upload and deletion remain separate operator operations. Hosted audit reads and uploads require an account entitlement from 2027-01-01 00:00 UTC. No automatic enrollment. Local audits remain unlimited (#882).
+- **Claude Code** — The hook names the next repair for an invalid check. Help text stays out of the hook response and quoted command examples no longer interrupt work (#897).
+- **Live** — When a scan exits with code 2 and records no verdict, its history says “Not run”. It cannot clear a previous finding. Check the terminal for the original error (#900).
+- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates (#899).
+- **First Proof on a diff** — Repeat checks reuse test calls and function boundaries when file contents match. Each run checks the current diff before picking a function. An unchanged helper called first can no longer hide a later call to a changed function (#894, #898).
 - **Live efficiency** — Codex and Claude show the last report's token reduction and time separately from host usage. Repeat reports refresh that reading without increasing saved totals. Automatic editor views hide the manual comparison form.
 - **Editor recovery** — The JetBrains integration checks the active workspace and viewer build before reopening Live. A closed listener no longer keeps the panel on a dead connection. This change ships with the next editor update.
 - **CLI startup** — Windows tool discovery reuses executable lookups while the search path stays current. The core also loads fewer dependencies repeatedly inside functions.
 - **Cold Python scans** — The scanner spends less time fingerprinting syntax trees and shares repeated import lookups during one analysis. It rechecks cached paths before accepting the import graph. If those paths change, rerun the check on a stable workspace.
 - **Database checks** — A scan shares syntax and import data only while building one database analysis. Subsequent checks recompute bindings, including changes to an imported database driver. Missing evidence still appears in the result.
 - **Repeat scans** — Cache lookups now hash test files and `conftest.py` without parsing them a second time. Changes to those files or the selected pytest configuration still invalidate the cached scan (#887).
+
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.55.0)
 
 ## Reference

@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from .worker_budget import scan_file_progress, scan_progress
 import operator
 import os
 from pathlib import Path, PureWindowsPath
@@ -1105,11 +1106,13 @@ def _suppresses_assertion(
     )
 
 
-def _assertion_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.AST]:
+def _assertion_nodes(
+    node: ast.AST, aliases: dict[str, str], *, nodes=None
+) -> list[ast.AST]:
     """Collect explicit assertions, raises, and effective warnings-as-errors checks."""
     from .context_efficiency import _expected_exception_else_failure
 
-    nodes = _test_oracle_body_nodes(node, aliases)
+    nodes = _test_oracle_body_nodes(node, aliases) if nodes is None else nodes
     return [
         child
         for child in nodes
@@ -2639,22 +2642,24 @@ def _helper_has_oracle(
     facts = memo.get(id(node))
     if facts is None or facts[0] is not node or facts[1] is not aliases:
         scoped = _scope_security_aliases(aliases, node)
-        vacuous = _direct_test_vacuous_assertions(
-            node, _scope_security_aliases(scoped, node)
-        )
+        # Lexical bindings only overwrite or remove names. Replaying this scope
+        # cannot add information, including for shadowed or restored imports.
+        vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
         facts = [node, aliases, scoped, None, frozenset(vacuous)]
         memo[id(node)] = facts
+    nodes = _test_oracle_body_nodes(node, dict(facts[2]))
     if _has_local_assertion(
         node,
         dict(facts[2]),
         helpers,
         unittest_context=unittest_context,
         strong=require_strong,
+        nodes=nodes,
         vacuous=facts[4],
     ):
         return True
     if facts[3] is None:
-        facts[3] = _has_manual_failure(node, dict(facts[2]))
+        facts[3] = _has_manual_failure(node, dict(facts[2]), nodes=nodes)
     return facts[3]
 
 
@@ -3618,6 +3623,8 @@ def _oracle_context_cache_key(
         _imported_oracle_helpers,
         _imported_weak_oracle_helpers,
         _imported_oracle_helper_sets,
+        _exported_oracle_helpers,
+        _reachable_oracle_functions,
         _imported_unittest_mixins,
         _unittest_testcase_classes,
         _class_oracle_helpers,
@@ -3727,6 +3734,48 @@ def _oracle_context_cache_key(
     return sha256(encoded).hexdigest()
 
 
+def _reachable_oracle_functions(tree, aliases):
+    """Retain exported helpers and their transitive local call targets, in source order."""
+    functions = {n.name: n for n in tree.body if isinstance(n, _FUNCTION_NODES)}
+    pending = {name for name in functions if _is_oracle_helper_name(name)}
+    selected = set()
+    while pending:
+        name = pending.pop()
+        selected.add(name)
+        # Nested Click callbacks can use helpers too. Include aliased imports
+        # as well as raw identifiers so lexical shadowing never drops a target.
+        refs = set()
+        for node in _iter_ast_nodes(functions[name]):
+            if isinstance(node, ast.Name):
+                refs.add(node.id)
+                refs.add(aliases.get(node.id))
+            elif isinstance(node, ast.alias):
+                refs.add(node.name.partition(".")[0])
+        pending.update((refs & functions.keys()) - selected)
+    if len(selected) == len(functions):
+        return tree
+    return ast.Module(
+        body=[fn for key, fn in functions.items() if key in selected], type_ignores=[]
+    )
+
+
+def _exported_oracle_helpers(tree, raw_aliases):
+    """Both import consumers select only named helpers and exported pytest aliases."""
+    if not any(
+        isinstance(node, _FUNCTION_NODES) and _is_oracle_helper_name(node.name)
+        for node in tree.body
+    ):
+        return {}, set(), set()
+    aliases = _scope_security_aliases(raw_aliases, tree)
+    tree = _reachable_oracle_functions(tree, aliases)
+    memo: dict = {}
+    strong = _local_assertion_helpers(tree, aliases, memo=memo)
+    weak = _local_weak_assertion_helpers(
+        tree, aliases, strong_helpers=strong, memo=memo
+    )
+    return aliases, strong, weak
+
+
 def _imported_oracle_helper_sets(
     imports: dict, snapshots: dict, aliases: dict, summary_cache: dict | None = None
 ) -> tuple[set[str], set[str]]:
@@ -3738,12 +3787,7 @@ def _imported_oracle_helper_sets(
         summary = summary_cache.get(tree) if summary_cache is not None else None
         if summary is None:
             raw_aliases = _module_security_aliases(tree)
-            module_aliases = _scope_security_aliases(raw_aliases, tree)
-            memo: dict = {}
-            strong = _local_assertion_helpers(tree, module_aliases, memo=memo)
-            weak = _local_weak_assertion_helpers(
-                tree, module_aliases, strong_helpers=strong, memo=memo
-            )
+            module_aliases, strong, weak = _exported_oracle_helpers(tree, raw_aliases)
             exported = {
                 name
                 for name, target in raw_aliases.items()
@@ -3924,6 +3968,7 @@ def _project_oracle_context(
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
 
+    scan_progress(phase="Python syntax and fingerprints")
     snapshots, snapshot_fingerprints = security_source_snapshots(
         sys.modules[__name__],
         root,
@@ -3935,6 +3980,7 @@ def _project_oracle_context(
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 
+    scan_progress(phase="database context")
     _populate_oracle_database_context(
         database_context_out,
         root,
@@ -3947,6 +3993,7 @@ def _project_oracle_context(
     ty_sources = {root / item for item in ty_identity.get("selected", [])}
     import_views = contracts.new_import_views(len(files))
     collection_known = pytest_collection_authoritative(collection_identity)
+    scan_progress(phase="Python import context")
     contexts, edges = _build_oracle_context(
         root,
         files,
@@ -3956,6 +4003,7 @@ def _project_oracle_context(
         import_views,
         collection_known=collection_known,
     )
+    scan_progress(phase="Python fixture context")
     type_intent_hollow.bind_negative_checker_context(
         root, contexts, config_identity["typecheck"]
     )
@@ -3998,6 +4046,7 @@ def _project_oracle_context(
             configuration_valid=config_cacheable,
             collection_known=collection_known,
         )
+    scan_progress(phase="Python project contracts")
     integrity.bind_fixed_program_workspace(
         root, contexts, snapshots, files, source_bytes, resolved
     )
@@ -4542,11 +4591,11 @@ def _hollow_test_finding(
     return _protocol_annotate_finding(finding, node, oracle_context or {})
 
 
-def _has_manual_failure(node: ast.AST, aliases: dict[str, str]) -> bool:
-    return any(
-        isinstance(child, (ast.Raise, ast.With))
-        for child in _assertion_nodes(node, aliases)
-    )
+def _has_manual_failure(node: ast.AST, aliases: dict[str, str], *, nodes=None) -> bool:
+    if nodes is None:
+        nodes = _test_oracle_body_nodes(node, aliases)
+    manual = (child for child in nodes if isinstance(child, (ast.Raise, ast.With)))
+    return bool(_assertion_nodes(node, aliases, nodes=manual))
 
 
 def _test_oracle_exempt(
@@ -5647,10 +5696,13 @@ def _scan_security_sources(
     database_projection = {}
     snapshot_rows = {}
 
+    scan_progress(phase="Python context", total=len(files))
+
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""
         from .context_efficiency import _consume_security_snapshots
 
+        scan_progress(phase="Python file analysis")
         rows = _consume_security_snapshots(
             workspace,
             files,
@@ -5701,7 +5753,7 @@ def _scan_security_sources(
             test_file_patterns,
             _security_scan_file,
         )
-        binding, file_findings, outcome = scanned
+        binding, file_findings, outcome = scan_file_progress(path, scanned)
         if binding is not None:
             bindings.append(binding)
         findings.extend(file_findings)

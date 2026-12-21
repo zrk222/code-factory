@@ -35,6 +35,7 @@ from .studio_evidence import (
     _workflow_id,
 )
 from . import compat_sha
+from . import repo_coordination
 from . import sha256_hex
 from . import utc_iso
 from .studio_evidence import _guided_path
@@ -706,8 +707,9 @@ def _viewer_matches(port, expected) -> bool:
 
 
 def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
-    """Keep built-in commands on Live's package. Resolve standalone bricks as before."""
+    """Use Live's package for built-ins and Doctor's script order for companions."""
     import shutil
+    from .worker_budget import cli_command
 
     if brick in {"factory", "appforge"}:
         selector = ["appforge"] if brick == "appforge" else []
@@ -722,12 +724,8 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
             *selector,
             *arguments,
         ]
-    executable = Path(sys.executable).with_name(
-        brick + (".exe" if os.name == "nt" else "")
-    )
-    resolved = shutil.which(brick) or (
-        str(executable) if executable.is_file() else None
-    )
+    entry = cli_command(brick)
+    resolved = shutil.which(brick) if entry == brick else entry
     return [resolved, *arguments] if resolved else None
 
 
@@ -1276,7 +1274,6 @@ def _local_check_policy(root, update=None):
     """Share a local operator preference across scopes, failing closed on bad state."""
     from .contract import write_atomic_json
     from .live_activity import _local_directory, live_record
-    from .repo_coordination import install_local_ignore
 
     try:
         state = _local_directory(
@@ -1295,7 +1292,7 @@ def _local_check_policy(root, update=None):
         elif update is None:
             return "auto_resolve_safe", False
         if update is not None:
-            install_local_ignore(directory / ".gitignore", b"*\n")
+            repo_coordination.install_local_ignore(directory / ".gitignore", b"*\n")
             write_atomic_json(
                 path, {"resolution_mode": update[0], "paused": update[1]}, durable=True
             )
@@ -1663,14 +1660,15 @@ def _assisted_live(root, directory, options):
     from concurrent.futures import ThreadPoolExecutor
     from time import monotonic
     from .cli_first_lap import staged_session
-    from .repo_coordination import _check_git
 
     serve_activity, _ = _viewer_server()
 
     if options.launch_policy is None:
         raise ValueError("Assisted mode requires the CLI launch policy.")
     options.launch_policy()
-    index = _check_git(root, monotonic() + 3, "rev-parse", "--git-path", "index")
+    index = repo_coordination._check_git(
+        root, monotonic() + 3, "rev-parse", "--git-path", "index"
+    )
     with (
         staged_session(root, turbo=True) as request,
         ThreadPoolExecutor(max_workers=1) as pool,
@@ -1901,9 +1899,9 @@ def _factoryd_session(root, options):
     from concurrent.futures import ThreadPoolExecutor
     from .cli_first_lap import staged_session
     from .cli_ops import AutoAudit, _audit_directory, _publish_audit
-    from .repo_coordination import _check_git
 
-    if _check_git(root, time.monotonic() + 5, "rev-parse", "--show-prefix").strip():
+    git = repo_coordination._check_git
+    if git(root, time.monotonic() + 5, "rev-parse", "--show-prefix").strip():
         raise ValueError("Choose the Git workspace root.")
     directory = _audit_directory(root)
     with _claim_staged_check(directory) as owner:
@@ -1920,11 +1918,13 @@ def _factoryd_session(root, options):
             watcher = AutoAudit(
                 root, directory, request, pool, options.assemble, policy=policy
             )
+            watcher.prewarm = options.prewarm
             try:
                 if options.panel:
                     return _audit_panel(watcher, options)
                 return watcher.run(options.once)
             finally:
+                watcher.stop.set()
                 if not options.once:
                     _publish_audit(directory, {"state": "OFF"})
 
@@ -1947,6 +1947,11 @@ def _factoryd_options(argv):
         "--once", action="store_true", help="check the current index once and exit"
     )
     parser.add_argument(
+        "--prewarm",
+        action="store_true",
+        help="prepare local Python scan observations once after five idle seconds",
+    )
+    parser.add_argument(
         "--trust-tests",
         action="store_true",
         help="allow project First Proof tests to execute with your environment",
@@ -1963,6 +1968,8 @@ def _factoryd_options(argv):
         parser.error("Use a simple feature name, up to 64 characters.")
     if args.status and (args.assemble or args.trust_tests):
         parser.error("Status is read-only.")
+    if args.prewarm and (args.status or args.once):
+        parser.error("--prewarm requires watch mode.")
     return args
 
 
@@ -1985,9 +1992,6 @@ def factoryd(argv=None):
     print(json.dumps(result))
     if result.get("assembly") in {"BLOCKED", "WAITING"}:
         return 3 if result["assembly"] == "WAITING" else 2
-    return (
-        0
-        if result["state"] in {"WARN", "PASS", "NO_CHANGES"}
-        and (not args.assemble or result.get("assembly") == "FINISHED")
-        else 2
-    )
+    passed = result["state"] in {"WARN", "PASS", "NO_CHANGES"}
+    finished = not args.assemble or result.get("assembly") == "FINISHED"
+    return 0 if passed and finished else 2

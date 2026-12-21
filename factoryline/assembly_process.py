@@ -1,9 +1,6 @@
-"""Bounded CLI output capture with fail-closed process cleanup.
+"""Capture bounded CLI output and verify cleanup of POSIX groups or Windows jobs.
 
-Each invocation is attached to one observable operating-system cleanup unit:
-POSIX launches use a fresh process group and Windows launches use a Job Object.
-This is process hygiene, not a security sandbox; it cannot prove that a hostile
-process which escapes that unit does not exist.
+Escaped descendants may evade observation. This is not a sandbox.
 """
 
 from __future__ import annotations
@@ -565,10 +562,20 @@ def _windows_job_active(job_handle: int) -> int | None:
         return None
 
 
-def _drain(stream, output: bytearray, failed: threading.Event, limit: int) -> None:
+def _drain(
+    stream, output: bytearray, failed: threading.Event, limit: int, on_line=None
+) -> None:
     """Drain a pipe without retaining output beyond its configured byte budget."""
     try:
-        while chunk := stream.read(READ_CHUNK_BYTES):
+        read = stream.read if on_line is None else stream.readline
+        while chunk := read(READ_CHUNK_BYTES if on_line is None else limit + 1):
+            if (
+                on_line
+                and len(chunk) <= limit
+                and chunk.endswith(b"\n")
+                and on_line(chunk)
+            ):
+                continue
             remaining = limit - len(output)
             output.extend(chunk[:remaining])
             if len(chunk) > remaining:
@@ -663,11 +670,7 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
 def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     """Request termination of the bound cleanup unit without unbounded waits."""
     clean = True
-    # Take one final lineage snapshot while the root is still alive.  A child
-    # can call ``setsid`` immediately after launch; observing it before the
-    # group kill preserves the only reliable parentage proof we have before it
-    # is reparented.  The snapshot is bounded and failure is handled by the
-    # existing fail-closed receipt path.
+    # Capture children that called setsid before killing the group erases parentage.
     _observe_descendants(child, unit, force=True)
     try:
         if os.name == "nt":
@@ -896,16 +899,12 @@ def run_cli_detailed(
     max_stream_bytes: int = MAX_STREAM_BYTES,
     env: dict[str, str] | None = None,
     started_observer: Callable[[dict[str, object]], None] | None = None,
+    stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
-    """Return a bounded CLI result with an explicit cleanup receipt.
+    """Confirm cleanup only after the root, streams and observable unit members exit.
 
-    ``cleanup_confirmed`` is true only after the root process, its captured
-    streams and every process observable in the invocation's cleanup unit have
-    exited.  The legacy :func:`run_cli` wrapper keeps its two-value API for
-    Assembly callers while this structured form lets evidence-producing paths
-    distinguish a clean result from an unobservable or escaped descendant.
-    An optional observer receives only PID and creation identity before monitoring;
-    missing identity or observer failure cleans up the owned launch and propagates.
+    The start observer gets PID and creation identity. Missing identity or observer
+    failure triggers cleanup and propagates. Use run_cli for the two-value API.
     """
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("positive finite execution deadline required")
@@ -931,9 +930,13 @@ def run_cli_detailed(
     failed = threading.Event()
     readers = [
         threading.Thread(
-            target=_drain, args=(stream, output, failed, max_stream_bytes), daemon=True
+            target=_drain,
+            args=(stream, output, failed, max_stream_bytes, handler),
+            daemon=True,
         )
-        for stream, output in zip((child.stdout, child.stderr), outputs)
+        for stream, output, handler in zip(
+            (child.stdout, child.stderr), outputs, (None, stderr_line)
+        )
     ]
     for reader in readers:
         reader.start()
@@ -1285,6 +1288,13 @@ _STAGED_SCAN_WORKER = _StagedScanWorker()
 atexit.register(_STAGED_SCAN_WORKER.close)
 
 
+_SCAN_GC = (
+    "import gc;"
+    "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
+    "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
+)
+
+
 def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
     from .repo_coordination import _remaining
 
@@ -1301,12 +1311,8 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
     if command == "scan" and flags == ("--static-only",):
         # Only the disposable CPython scanner retains a workspace of syntax
         # trees. Avoid repeated full-heap collections while they are still live.
-        launch += (
-            "import gc;"
-            "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
-            "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
-        )
-    if command == "scan" and flags[:1] == ("--staged",):
+        launch += _SCAN_GC
+    if command == "scan":
         # Commit pins are private to the isolated check child.
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
@@ -1328,3 +1334,6 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+
+
+_SCAN_LAUNCH = "import sys;sys.path.insert(0,sys.argv.pop(1));" + _SCAN_GC

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import secrets
 import time
 from factoryline.cli_bootstrap import (
     apply_launch_default_mode,
@@ -95,9 +96,9 @@ def test_load_policy_and_load_configured_policy_retain_default_policy_monthly_li
 ):
     policy = default_policy()
     assert policy.activation is True
-    assert policy.monthly_limit(False) == 5
+    assert policy.monthly_limit(False) == 15
     assert policy.monthly_limit(True) == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
     assert load_configured_policy({}) == policy
     path = tmp_path / "policy.json"
@@ -180,11 +181,14 @@ def test_bootstrap_launch_default_skips_enterprise_import():
         "assert b.apply_launch_default_mode() in {'off', 'enforce'}\n"
         "assert 'factoryline.enterprise_enforcement' not in sys.modules\n"
     )
-    subprocess.run(
-        [sys.executable, "-c", script],
-        check=True,
-        cwd=Path(__file__).resolve().parents[1],
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=15,
     )
+    assert result.returncode == 0, result.stderr
 
 
 def test_default_home_resolves_explicit_and_default_local_storage(
@@ -261,8 +265,8 @@ def test_add_commercial_parser_and_run_commercial_plan_usage_json(
     assert plan["price"]["solo_annual"] == 49.95
     assert plan["allowances"]["solo_monthly_workflows"] == 25
     assert plan["allowances"]["solo_monthly_scans"] == 25
-    assert plan["allowances"]["free_monthly_workflows"] == 5
-    assert plan["allowances"]["free_monthly_scans"] == 2
+    assert plan["allowances"]["free_monthly_workflows"] == 15
+    assert plan["allowances"]["free_monthly_scans"] == 15
     assert plan["allowances"]["paid_monthly_scans"] == 100
     assert (
         run_commercial(
@@ -395,10 +399,10 @@ def test_github_per_seat_plan_is_scheduled_but_not_active_or_enforced():
 
     assert plan["schema"] == "factory.github-monetization-plan.v1"
     assert plan["offer"] == {
-        "free_through": "2026-12-31T23:59:59-05:00",
-        "paid_from": "2027-01-01",
-        "price_per_named_seat_usd_month": 5.95,
-        "price_per_named_seat_usd_year": 60.0,
+        "free_through": "2027-02-01T23:59:59Z",
+        "paid_from": "2027-02-02",
+        "price_per_named_seat_usd_month": 12.95,
+        "price_per_named_seat_usd_year": 139.95,
         "price_status": "owner_approved_future_price_not_active",
         "billing_status": "not_configured",
         "checkout_status": "not_live",
@@ -421,8 +425,9 @@ def test_github_per_seat_plan_is_scheduled_but_not_active_or_enforced():
     assert "automatic merge" in plan["value_contract"]["does_not_include"][0]
     assert len(plan["activation_gates"]) == 6
     assert plan["current_verdict"] == "GITHUB_PER_SEAT_PRICE_SCHEDULED_NOT_ACTIVE"
-    assert "$5.95 USD per named seat per month" in guide
-    assert "The $5.95 Assurance Seat value contract" in guide
+    assert "$12.95 USD per named seat per month" in guide
+    assert "The $12.95 Assurance Seat value contract" in guide
+    assert "$5.95" not in guide
     assert "feature-by-feature availability matrix" in guide
     assert "not active yet" in guide
     assert "GitHub repository metadata cannot collect payment" in guide
@@ -510,9 +515,9 @@ def test_repo_policy_document_is_launch_policy_and_valid():
     assert policy.prelaunch_free_until.isoformat() == "2027-02-02"
     assert policy.seat_monthly_price == pytest.approx(12.95)
     assert policy.currency == "USD"
-    assert policy.free_monthly_workflows == 5
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
     assert policy.repair_reruns_per_workflow == 2
     assert policy.repair_rerun_window_days == 7
@@ -568,7 +573,7 @@ def test_inactive_policy_is_free_regardless_of_date():
 
 def test_free_allowance_then_hard_stop_without_overage():
     policy = _commercial_policy_activated_policy()
-    for used in range(5):
+    for used in range(15):
         decision = cp.decide(
             policy,
             now=COMMERCIAL_POLICY_NOW_PAID_ERA,
@@ -576,9 +581,9 @@ def test_free_allowance_then_hard_stop_without_overage():
             entitlement_valid=False,
         )
         assert decision.outcome == cp.ALLOW
-        assert decision.remaining == 5 - used
+        assert decision.remaining == 15 - used
     decision = cp.decide(
-        policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=5, entitlement_valid=False
+        policy, now=COMMERCIAL_POLICY_NOW_PAID_ERA, used=15, entitlement_valid=False
     )
     assert decision.outcome == cp.UPGRADE_REQUIRED
     assert decision.counts_against_allowance is False
@@ -1599,6 +1604,15 @@ def _scan_env(monkeypatch, tmp_path, **allowance_overrides):
     return policy_path
 
 
+def test_bundled_allowance_requires_an_exact_revision(monkeypatch):
+    from factoryline.enterprise_enforcement import default_policy
+
+    assert default_policy().free_monthly_workflows == 15
+    monkeypatch.setitem(cp.DEFAULT_POLICY, "revision", "legacy")
+    with pytest.raises(cp.CommercialPolicyError, match="E_POLICY_REVISION"):
+        default_policy()
+
+
 def test_launch_policy_document_is_valid_and_priced():
     raw = json.loads((ROOT / "commercial-policy.v1.json").read_text(encoding="utf-8"))
     policy = cp.parse_policy(raw)
@@ -1611,15 +1625,15 @@ def test_launch_policy_document_is_valid_and_priced():
     assert policy == cp.default_policy()
     assert policy.seat_annual_price == 139.95
     assert policy.promotion_end.isoformat() == "2027-04-30"
-    assert policy.free_monthly_workflows == 5
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
-    assert policy.free_monthly_scans == 2
+    assert policy.free_monthly_scans == 15
     assert policy.paid_monthly_scans == 100
 
 
 def test_scan_policy_derives_from_the_policy_document():
     policy = scan_policy()
-    assert policy.free_monthly_workflows == 2
+    assert policy.free_monthly_workflows == 15
     assert policy.paid_monthly_workflows == 100
     assert policy.repair_reruns_per_workflow == 0
     custom = cp.parse_policy(
@@ -1709,7 +1723,7 @@ def _freeze_scan_clock(monkeypatch):
 
 
 def test_scan_gate_allows_two_free_scans_then_refuses(monkeypatch, tmp_path):
-    _scan_env(monkeypatch, tmp_path)
+    _scan_env(monkeypatch, tmp_path, free_monthly_scans=2)
     _freeze_scan_clock(monkeypatch)
     root_a = tmp_path / "a"
     root_b = tmp_path / "b"
@@ -1926,28 +1940,46 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     )
 
 
-def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan(monkeypatch):
-    import gc
-    import sys
+def test_offline_scan_child_freezes_gc_survivors_only_during_the_scan():
+    # The pytest worker may already own a frozen heap. Exercise both states
+    # in a disposable interpreter without ever unfreezing the test runner.
+    script = """
+import gc, sys
+from factoryline import cli_first_lap, worker_budget
 
-    from factoryline import cli_first_lap
+hook = worker_budget._freeze_full_collection_survivors
+callbacks = gc.callbacks.copy()
+assert hook not in callbacks
 
-    hook = cli_first_lap._freeze_full_collection_survivors
-    observed = {}
+def failing_scan(args):
+    gc.collect()
+    assert (hook in gc.callbacks) is not prefrozen
+    assert gc.get_freeze_count() > 0
+    raise RuntimeError("scan failed")
 
-    def failing_scan(args):
-        gc.collect()
-        observed.update(hooked=hook in gc.callbacks, frozen=gc.get_freeze_count())
-        raise RuntimeError("scan failed")
-
-    monkeypatch.setattr(cli_first_lap, "_run_scan", failing_scan)
-    monkeypatch.setattr(sys, "argv", ["scan-child", "scan", "--root", "."])
-    with pytest.raises(RuntimeError, match="scan failed"):
+cli_first_lap._run_scan = failing_scan
+sys.argv = ["scan-child", "scan", "--root", "."]
+gc.unfreeze()
+for prefrozen in (False, True):
+    if prefrozen:
+        gc.freeze()
+    try:
         cli_first_lap._offline_scan_child()
-
-    assert observed["hooked"] and observed["frozen"] > 0
-    assert hook not in gc.callbacks
-    assert gc.get_freeze_count() == 0
+    except RuntimeError as exc:
+        assert str(exc) == "scan failed"
+    else:
+        raise AssertionError("lost the scan failure")
+    assert gc.callbacks == callbacks
+    assert bool(gc.get_freeze_count()) is prefrozen
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_unknown_stripe_event_keeps_external_event_name_out_of_logs(caplog):
@@ -1967,7 +1999,7 @@ def test_service_exports_paid_statuses_through_cli():
 
 
 def test_stripe_signature_verification():
-    secret = "whsec-test"
+    secret = secrets.token_hex(32)
     payload = b'{"id": "evt_1", "type": "checkout.session.completed"}'
     timestamp = int(time.time())
     signed = f"{timestamp}.".encode("ascii") + payload
@@ -2279,8 +2311,8 @@ def test_webhook_returns_retryable_status_when_subscription_precedes_checkout(
 
 
 def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_path):
-    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
-    monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "commercial"))
+    _scan_env(monkeypatch, tmp_path)
+    _freeze_scan_clock(monkeypatch)
     admission = admit_scan(
         subject="rick@example.com",
         root=tmp_path,
@@ -2288,14 +2320,17 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
         deep=True,
         version="0.52.4",
     )
-    assert admission is not None
-    assert admission.settlement_gate is not None
+    assert admission.decision.outcome == cp.ALLOW
+    reservation_id = admission.reservation.reservation_id
     monkeypatch.setattr(
         cp,
         "_scan_gate",
         lambda **_kwargs: pytest.fail("settlement reloaded the current policy"),
     )
     settle_scan(admission, outcome="completed")
+    state = UsageLedger(tmp_path / "scans").load(LAUNCH_T0)
+    assert state.reservations[reservation_id].status == "finalized"
+    assert state.used("rick@example.com", LAUNCH_PERIOD) == 1
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])
@@ -2303,7 +2338,7 @@ def test_scan_settlement_uses_the_admitting_policy_and_ledger(monkeypatch, tmp_p
 def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch, tmp_path, capsys, mode, flags
 ):
-    from factoryline import cli_bootstrap, cli_first_lap
+    from factoryline import assembly_process, cli_bootstrap
 
     monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", mode)
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path / "billing"))
@@ -2311,16 +2346,26 @@ def test_local_cli_audit_does_not_touch_commercial_services(
     monkeypatch.setattr(
         cp, "settle_scan", lambda *a, **kw: pytest.fail("local settlement")
     )
-    monkeypatch.setattr(
-        cli_first_lap,
-        "_workspace_scan",
-        lambda _: {
-            "schema": "factory.repo-scan.v1",
-            "state": "PASS",
-            "verdict": "PASS",
-        },
-    )
+    # The CLI now isolates analysis. Stub only that process boundary so the
+    # admission and settlement traps still cover the real console path.
+    calls = []
+
+    def offline_scan(executable, argv, cwd, **options):
+        assert "_scan_worker" in argv[2]
+        request, _ = json.loads(argv[-1])
+        assert Path(request["root"]) == tmp_path
+        assert request["deep"] == ("--static-only" not in flags)
+        calls.append(options["timeout"])
+        result = {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
+        return {
+            "ok": True,
+            "reason": "",
+            "stdout": json.dumps({"result": result, "stats": {}}).encode(),
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", offline_scan)
     assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
+    assert calls == [90]
     assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
     assert not (tmp_path / "billing").exists()
 
@@ -2981,8 +3026,8 @@ def test_solo_signed_seat_preserves_basic_and_full_limits(
         receipts._canonical_root_digest(root),
     )
     for name, policy, free in [
-        ("scans", scan_policy(), 2),
-        ("workflows", cp.default_policy(), 5),
+        ("scans", scan_policy(), 15),
+        ("workflows", cp.default_policy(), 15),
     ]:
         gate = _commercial_gate_gate(tmp_path / name, policy=policy)
         assert policy.monthly_limit(False) == free and policy.monthly_limit(True) == 100

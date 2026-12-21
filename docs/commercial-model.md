@@ -65,7 +65,7 @@ superseded by the launch policy. Its revision binds the exact terms.
 These allowances apply to Proof Agent workflows and explicitly metered scan
 integrations. They never cap local auditing in the new build.
 
-- **Basic (free):** 5 complete proof workflows **plus 2 full security
+- **Basic (free):** 15 complete proof workflows **plus 15 full security
   scans** per person per calendar month (UTC).
 - **Solo (optional)** gives one named user 25 workflows and 25 scans per
   UTC calendar month for US$6.95/month or US$49.95/year. Annual seats

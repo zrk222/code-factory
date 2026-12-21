@@ -951,7 +951,7 @@ This module records the commercial model approved by the project owner on
 2026-11-21 and the Stripe launch decided on 2026-12-08, and turns it into
 deterministic admission decisions:
 
-- Basic (free): 5 complete proof workflows plus 2 full security scans per
+- Basic (free): 15 complete proof workflows plus 15 full security scans per
   person per calendar month (UTC).
 - Full suite (paid): 100 proof workflows and 100 full security scans per
   named human seat per month at USD 12.95 per seat, starting 2027-02-02.
@@ -1201,7 +1201,7 @@ def load_policy(path: str | Path) -> Policy:
 
 DEFAULT_POLICY: dict[str, Any] = {
     "schema": COMMERCIAL_POLICY_SCHEMA,
-    "revision": "sha256:35921ee29449bee7df2a2f242e65e9d343199bef3f8ed93b1a59d5d6014c4f9e",
+    "revision": "sha256:93567f89deb4cb22863098a2cf180c47e898267697f5c4cda0e15f1193a48632",
     "activation": True,
     "prelaunch_free_until": "2027-02-02",
     "pricing": {
@@ -1215,9 +1215,9 @@ DEFAULT_POLICY: dict[str, Any] = {
         "promotion_end": "2027-04-30",
     },
     "allowances": {
-        "free_monthly_workflows": 5,
+        "free_monthly_workflows": 15,
         "paid_monthly_workflows": 100,
-        "free_monthly_scans": 2,
+        "free_monthly_scans": 15,
         "paid_monthly_scans": 100,
         "solo_monthly_workflows": 25,
         "solo_monthly_scans": 25,
@@ -1234,7 +1234,7 @@ DEFAULT_POLICY: dict[str, Any] = {
     "overage": "none_hard_stop",
     "notes": [
         "Code Factory core is free through February 1, 2027 UTC. Metering starts February 2, 2027 UTC. Full Suite subscriptions bill immediately. Full Suite costs USD 12.95 per seat per month through April 30, 2027. Monthly pricing may change afterward. USD 139.95 paid annually locks the price for the prepaid year.",
-        "Basic stays free: 5 proof workflows plus 2 full security scans per person per UTC calendar month.",
+        "Basic stays free: 15 proof workflows plus 15 full security scans per person per UTC calendar month.",
         "Optional Solo seat: 25 workflows and 25 scans per month for one named user at USD 6.95 monthly or USD 49.95 annually. No billing before February 2, 2027 UTC. RED-TEAM is separate.",
         "Full Suite seat: 100 proof workflows and 100 full security scans per seat per month.",
         "Paid access is a signed DSSE Ed25519 entitlement issued by the entitlement service from a Stripe subscription; the free tier is a local ledger and is soft enforcement (factory commercial reset --yes clears it).",
@@ -1245,8 +1245,14 @@ DEFAULT_POLICY: dict[str, Any] = {
 
 
 def default_policy() -> Policy:
-    """Parse the bundled launch commercial policy without side effects."""
-    return parse_policy(DEFAULT_POLICY)
+    """Require the bundled terms to carry their exact revision, even on upgrades."""
+    policy = parse_policy(DEFAULT_POLICY)
+    _commercial_require(
+        policy.revision == DEFAULT_POLICY["revision"],
+        "E_POLICY_REVISION",
+        "Bundled allowances require a matching policy digest.",
+    )
+    return policy
 
 
 def period_for(now: datetime) -> str:

@@ -2,15 +2,25 @@ from __future__ import annotations
 
 import subprocess
 import json
+import os
 import hashlib
 from pathlib import Path
 import pytest
 from factoryline.cli import main
+from factoryline.cli import doctor_fixes
 from factoryline.cli_agent import (
     _cf_check_problem,
+    _check_preflight as check_preflight,
+    _cf_usage_error,
+    _claims,
+    _code_edit,
+    _live_pane_hint as live_pane_hint,
+    _tool_event,
+    _verified_detail as verified_detail,
     _claude_post_tool,
     _deny,
     _doctor_marker,
+    _live_rerun,
     _repo_root,
     _route_cf_command,
     _strict_stop_response,
@@ -3547,6 +3557,46 @@ def test_stop_gate_skips_the_transcript_when_the_last_message_claims_nothing(
     )
 
 
+@pytest.mark.parametrize("change", ["lock", "edit", "persistent", "other"])
+def test_stop_gate_install_retries_only_unchanged_settings(
+    tmp_path, monkeypatch, change
+):
+    import os
+
+    from factoryline.cli_agent import _install_stop_gate
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{}")
+    original, attempts, delays = os.replace, [], []
+
+    def locked(src, dst):
+        attempts.append(dst)
+        if change == "lock" and len(attempts) == 2:
+            return original(src, dst)
+        if change == "edit":
+            settings.write_bytes(b'{"model":"new"}')
+        failure = PermissionError("settings held open")
+        failure.winerror = 87 if change == "other" else 32
+        raise failure
+
+    monkeypatch.setattr(os, "replace", locked)
+    monkeypatch.setattr("time.sleep", delays.append)
+    if change == "lock":
+        assert _install_stop_gate(tmp_path)["installed"]
+        assert len(json.loads(settings.read_bytes())["hooks"]["Stop"]) == 1
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(PermissionError if change == "other" else ValueError):
+            _install_stop_gate(tmp_path)
+        assert len(attempts) == (6 if change == "persistent" else 1)
+        assert settings.read_bytes() == (
+            b'{"model":"new"}' if change == "edit" else b"{}"
+        )
+    assert sum(delays) <= 0.25
+    assert list(settings.parent.iterdir()) == [settings]
+
+
 def test_stop_gate_install_merges_project_settings_once(tmp_path, capsys) -> None:
     settings = tmp_path / ".claude" / "settings.json"
     settings.parent.mkdir()
@@ -3774,6 +3824,11 @@ def test_claude_pre_tool_routes_cf_commands_through_factory_live(
         "timeout 90 factory-live --root . --host claude -- forgeline qa",
         "git status",
         "echo factory check",
+        "echo factory check --bogus",
+        'echo "factory scan --bogus; factory check --bogus"',
+        "factory-live --root . --host claude -- factory check --help",
+        "factory-live --root . --host claude -- factory scan --help",
+        "factory-live --root . --host claude -- factory first-proof --help",
         "python -m pytest -q",
     ],
 )
@@ -3788,7 +3843,9 @@ def test_claude_pre_tool_refuses_cf_commands_hidden_in_a_chain(
 ) -> None:
     decision = _pre_bash(tmp_path, capsys, monkeypatch, "cd app && factory check")
     reason = decision["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "factory-live --root" in reason and "app" not in reason
+    assert reason.endswith(
+        "then: factory-live --root app --host claude -- factory check"
+    )
 
 
 def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
@@ -3822,7 +3879,10 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
 
     blocked = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert blocked["permissionDecision"] == "deny"
-    assert "provenance_ok is false" in blocked["permissionDecisionReason"]
+    reason = blocked["permissionDecisionReason"]
+    assert "(provenance_ok is false). Apply that fix, or run `factory-live" in reason
+    assert f'--root "{repo}" --host claude -- factory doctor --strict`' in reason
+    assert reason.endswith("then retry this edit.")
     outcome.update(ok=True, url="http://127.0.0.1:5/activity", detail="")
     allowed = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert "permissionDecision" not in allowed
@@ -3832,6 +3892,9 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
     assert edit(repo / "README.md") == {}
     assert edit(tmp_path / "loose.py") == {}
     assert calls == [repo, repo]
+    assert edit(repo / "app.py", session="s2") == {}
+    assert calls == [repo, repo]
+    os.utime(cli_agent._doctor_marker(repo), (0, 0))
     assert "hookSpecificOutput" in edit(repo / "app.py", session="s2")
     assert calls == [repo, repo, repo]
 
@@ -3982,10 +4045,30 @@ _ROUTE_REASON = (
 )
 _CHAIN_REASON = (
     "Code Factory: run each CF command on its own through factory-live, not "
-    "chained after other commands, so the live pane records it. Use "
-    "`factory-live --root <folder> --host claude -- factory check --json` "
-    "with the folder it acts on."
+    "chained after other commands, so the live pane records it. Run the "
+    "other commands first, then: "
 )
+
+
+def test_live_rerun_keeps_the_timeout_outside_and_names_the_root() -> None:
+    assert _live_rerun("factory scan .") == (
+        "factory-live --root . --host claude -- factory scan ."
+    )
+    assert _live_rerun("  timeout 60 hsf build", "repo") == (
+        "timeout 60 factory-live --root repo --host claude -- hsf build"
+    )
+
+
+def test_doctor_fixes_name_each_failing_brick_and_the_live_repair() -> None:
+    from types import SimpleNamespace
+
+    brick = SimpleNamespace(package="code-factory-1-spec", minimum="0.6.1")
+    live = {"ok": False, "reason": "Viewer missing.", "remediation": "Reinstall."}
+    assert doctor_fixes([brick], live) == [
+        'python -m pip install --upgrade "code-factory-1-spec>=0.6.1"',
+        "Viewer missing. Reinstall.",
+    ]
+    assert doctor_fixes([], {"ok": True}) == []
 
 
 def test_deny_builds_the_pre_tool_use_refusal() -> None:
@@ -4006,9 +4089,18 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
         "timeout 90 factory-live --root . --host claude -- forgeline qa --json"
     )
     chained = _route_cf_command("git pull && factory check")
-    assert chained["hookSpecificOutput"]["permissionDecisionReason"] == _CHAIN_REASON
+    assert chained["hookSpecificOutput"]["permissionDecisionReason"] == (
+        _CHAIN_REASON + "factory-live --root . --host claude -- factory check"
+    )
+    in_folder = _route_cf_command('cd "C:/a b" && timeout 90 factory check --json; ls')
+    assert in_folder["hookSpecificOutput"]["permissionDecisionReason"] == (
+        _CHAIN_REASON
+        + 'timeout 90 factory-live --root "C:/a b" --host claude -- factory check --json'
+    )
     assert _route_cf_command("factory-live --root . --host claude -- hsf build") == {}
     assert _route_cf_command("python -m factoryline.cli check") == {}
+    assert _route_cf_command('echo "$(factory check)"')["hookSpecificOutput"]
+    assert _route_cf_command('echo "text; factory check --bogus"') == {}
 
 
 def test_cf_check_problem_needs_a_passing_cf_check_after_the_last_edit(
@@ -4076,15 +4168,165 @@ def test_repo_root_walks_up_to_the_nearest_git_folder(tmp_path) -> None:
     assert _repo_root(tmp_path / "repo") == tmp_path / "repo"
 
 
-def test_doctor_marker_is_private_to_one_session_and_repository(tmp_path) -> None:
+def test_doctor_marker_is_shared_by_sessions_and_follows_version_and_config(
+    tmp_path, monkeypatch
+) -> None:
     import tempfile
 
+    from factoryline import cli_agent
+
     repo = tmp_path / "repo"
-    marker = _doctor_marker("s-1", repo)
-    expected = hashlib.sha256(f"s-1\0{repo}".encode()).hexdigest()[:32]
-    assert marker == Path(tempfile.gettempdir()) / "factoryline-claude" / expected
-    assert _doctor_marker("../escape", repo) == _doctor_marker("unknown", repo)
-    assert _doctor_marker("s-2", repo) != marker
+    repo.mkdir()
+    marker = _doctor_marker(repo)
+    assert marker.parent == Path(tempfile.gettempdir()) / "factoryline-claude"
+    assert _doctor_marker(repo) == marker
+    assert _doctor_marker(tmp_path / "other") != marker
+    (repo / "factory.toml").write_text("[check]\n", encoding="utf-8")
+    configured = _doctor_marker(repo)
+    assert configured != marker
+    monkeypatch.setattr(cli_agent, "__version__", "0.0.0-test")
+    assert _doctor_marker(repo) != configured
+
+
+def test_claims_skip_conditional_and_future_wording() -> None:
+    assert _claims("Merge it once CI passes.") == []
+    assert _claims("If the tests pass, ship it.") == []
+    assert _claims("It will be ready to merge when the checks pass.") == []
+    assert _claims("All tests pass.")
+    assert _claims("Tests pass after the fix.")
+
+
+def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    scratch = (tmp_path / "scratch" / "out.json").as_posix()
+
+    def edit(command: str) -> bool:
+        use = {"name": "Bash", "input": {"command": command}}
+        return _code_edit(_tool_event(use, {}), root)
+
+    assert not edit(f"echo hi > {scratch}")
+    assert not edit(f'git log --oneline >> "{scratch}"')
+    assert edit("echo hi > src/app.py")
+    assert edit(f"echo hi > {(root / 'app.py').as_posix()}")
+    assert edit("echo hi > $S/out.json")
+    assert edit(f"cp a b > {scratch}")
+    assert edit(f"echo a > {scratch}; echo b > {(root / 'x.py').as_posix()}")
+
+
+def _git_repo(repo: Path):
+    import subprocess
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return done.stdout.strip()
+
+    repo.mkdir()
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "cf@example.invalid")
+    git("config", "user.name", "cf")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "one")
+    return git
+
+
+def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> None:
+    repo = tmp_path / "repo"
+    git = _git_repo(repo)
+    git("checkout", "-qb", "side")
+    (repo / "side.py").write_text("y = 2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "side")
+    side = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    fork = git("merge-base", side, "HEAD")
+    problem = check_preflight(f"factory check --since {side} --json", repo)
+    assert f"`--since {side}` is not an ancestor of HEAD" in problem
+    assert f"use `--since {fork}`" in problem
+    assert check_preflight("factory check --since HEAD --json", repo) is None
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    dirty = check_preflight("timeout 90 factory check --since HEAD --trust-tests", repo)
+    assert "uncommitted or untracked changes" in dirty
+    assert "uncommitted" in check_preflight("factory check --trust-tests", repo)
+    assert check_preflight("factory check --json", repo) is None
+    assert check_preflight("factory scan --since nowhere", repo) is None
+    refused = _route_cf_command(f"factory check --since {side}", repo)
+    reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+
+
+def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
+    wrapped = "factory-live --root . --host claude -- factory scan --static-only"
+    assert _cf_usage_error(wrapped + " --since HEAD") == (
+        "unrecognized arguments: --since"
+    )
+    many = _cf_usage_error("factory scan --static-only --explain a.py b.py")
+    assert many.startswith("unrecognized arguments:")
+    assert _cf_usage_error(wrapped + ' --root "C:/a b"') is None
+    assert (
+        _cf_usage_error("timeout 90 factory check --since HEAD --json | tail") is None
+    )
+    assert _cf_usage_error("factory scan --static-only $EXTRA") is None
+    assert _cf_usage_error("git status") is None
+    refused = _route_cf_command(wrapped + " --since HEAD")["hookSpecificOutput"]
+    reason = refused["permissionDecisionReason"]
+    assert "usage error (unrecognized arguments: --since)" in reason
+    assert "`factory scan --help`" in reason
+
+
+def test_live_pane_hint_reads_the_running_viewer_and_reports_a_stale_one(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    import socket
+
+    folder = tmp_path / ".factory" / "live-abc"
+    folder.mkdir(parents=True)
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        (folder / "viewer.json").write_text(json.dumps({"port": port}))
+        url = f"http://127.0.0.1:{port}/activity"
+        assert url in live_pane_hint(tmp_path)
+        monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+        event = dict(hook_event_name="SessionStart", session_id="s", cwd=str(tmp_path))
+        started = _hook(capsys, monkeypatch, "claude-start", event)
+        assert url in started["hookSpecificOutput"]["additionalContext"]
+    stale = live_pane_hint(tmp_path)
+    assert stale.startswith("No Live pane is running for this folder.")
+    assert "factory-live --root . --host claude --attach" in stale
+    (folder / "viewer.json").write_text("not json")
+    assert live_pane_hint(tmp_path).startswith("No Live pane")
+
+
+def test_verified_detail_names_scope_lanes_and_time() -> None:
+    report = {
+        "verdict": "PASS",
+        "scope": "pr",
+        "elapsed_ms": 41234,
+        "lanes": [{"lane": "scan"}, {"lane": "first-proof"}],
+    }
+    detail = " (scope pr; lanes scan, first-proof; 41 s)"
+    assert verified_detail(json.dumps(report)) == detail
+    line = "PASS · scan check · 812 ms · changed files only"
+    assert verified_detail(line + "\n") == f": {line}"
+    assert verified_detail('{"verdict": "PASS"}') == ""
+    event = {
+        "hook_event_name": "PostToolUse",
+        "cwd": str(Path("work") / "demo"),
+        "tool_input": {"command": "factory check --json"},
+        "tool_response": {"stdout": json.dumps(report), "stderr": ""},
+    }
+    assert _claude_post_tool(event) == {
+        "systemMessage": f"\u2705 [CF VERIFIED] factory check passed in demo{detail}."
+    }
 
 
 # Consolidated tests from tests/test_agentic_control.py
@@ -5338,6 +5580,7 @@ def test_case_outcome_conflicts_link_only_the_same_native_case() -> None:
     )
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_review_claim_verdict_binds_a_current_native_case(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -5670,6 +5913,10 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
     bad = '{"ok": false, "installation_ok": true, "provenance_ok": false}'
     monkeypatch.setattr(sp, "run", fake(bad, "", 1))
     assert cli_agent._run_cf_doctor(tmp_path)["detail"] == "provenance_ok is false"
+    fix = 'python -m pip install --upgrade "code-factory-1-spec>=0.6.1"'
+    named = json.dumps({"ok": False, "provenance_ok": False, "fixes": [fix, 3]})
+    monkeypatch.setattr(sp, "run", fake(named, "", 1))
+    assert cli_agent._run_cf_doctor(tmp_path)["detail"] == fix
     monkeypatch.setattr(sp, "run", fake("not json", "", 2))
     assert cli_agent._run_cf_doctor(tmp_path) == {
         "ok": False,
@@ -5682,3 +5929,58 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
 
     monkeypatch.setattr(sp, "run", broken)
     assert "TimeoutExpired" in cli_agent._run_cf_doctor(tmp_path)["detail"]
+
+
+@pytest.mark.parametrize(
+    "response,failed",
+    [
+        ({"exit_code": 0, "output": "PASS"}, False),
+        ({"exit_code": 1, "output": "PASS"}, True),
+        ({"exitCode": "2"}, True),
+        ({"returncode": -1}, True),
+        ({"interrupted": True}, True),
+        ({"isError": True}, True),
+    ],
+)
+def test_tool_failed_honors_terminal_status(response, failed):
+    from factoryline.agentic_control import tool_failed
+
+    assert tool_failed(response) is failed
+
+
+@pytest.mark.parametrize(
+    "name,report,passed",
+    [
+        ("factory check", {"verdict": "PASS", "exit_code": 0}, True),
+        ("factory check", {"verdict": "PASS", "exit_code": 1}, False),
+        ("factory check", {"gate": {"decision": "PASS"}}, False),
+        ("factory check", {"verdict": "PASS", "gate": {"decision": "FAIL"}}, False),
+        ("factory check", {"verdict": "PASS", "status": "RUNNING"}, False),
+        ("forge qa", {"passed": True}, True),
+        ("factory check", {"passed": True}, False),
+    ],
+)
+def test_cf_verification_passed_requires_final_result(name, report, passed):
+    from factoryline.agentic_control import cf_verification_passed
+
+    output = "http://127.0.0.1:63807/activity\n" + json.dumps(report)
+    assert cf_verification_passed(name, output) is passed
+
+
+def test_run_agentic_control_command_routes_and_verifies_without_writing(tmp_path):
+    from argparse import Namespace
+
+    from factoryline.agentic_control import run_agentic_control_command
+
+    route = run_agentic_control_command(
+        Namespace(
+            agent_cmd="route",
+            task_class="routine",
+            risk="low",
+            latency_budget_ms=1000,
+            token_budget=1000,
+        )
+    )
+    assert route["tier"] == "lightweight"
+    assert verify_model_route(route)["route_sha256"] == route["route_sha256"]
+    assert list(tmp_path.iterdir()) == []

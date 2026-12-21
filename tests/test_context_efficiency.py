@@ -6766,6 +6766,52 @@ def test_application_fixture_context_skips_index_without_literal_demand(
     assert contexts[source]["application_fixture_evidence"] == {}
 
 
+@pytest.mark.parametrize("resolved", [True, False])
+def test_application_fixture_demand_builds_fallback_only_once(
+    tmp_path, monkeypatch, resolved
+):
+    import hashlib
+    from factoryline import context_efficiency as context
+    from factoryline import credential_role_constructor_provider as roles
+    from factoryline import mock_fixture_provenance as fixture
+
+    path = tmp_path / "test_auth.py"
+    raw = b"def test_auth():\n    PASSWORD = 'secret-value'\n    PASSWORD = 'second-value'\n"
+    tree = ast.parse(raw)
+    observed = []
+    monkeypatch.setattr(context, "_application_profile_bytes", lambda *a: {})
+    monkeypatch.setattr(
+        fixture, "application_test_index", lambda *a, **kw: {"source": object()}
+    )
+    monkeypatch.setattr(
+        fixture, "application_test_secret_evidence", lambda *a: {"eligible": resolved}
+    )
+
+    class Fallback:
+        def __init__(self, *args):
+            observed.append("built")
+
+        def evidence(self, path, node):
+            observed.append(node.lineno)
+            return {"eligible": False}
+
+    monkeypatch.setattr(roles, "PresentationRoleIndex", Fallback)
+    contexts = {}
+    context.bind_application_fixture_context(
+        tmp_path,
+        {path: tree},
+        contexts,
+        [],
+        None,
+        4096,
+        source_bytes={path: raw},
+        source_inventory={path: hashlib.sha256(raw).hexdigest()},
+        imports={},
+    )
+    assert observed == ([] if resolved else ["built", 2, 3])
+    assert len(contexts[path]["application_fixture_evidence"]) == (2 if resolved else 0)
+
+
 def test_application_fixture_literal_demand_keeps_config_and_source_validation(
     tmp_path, monkeypatch
 ):
@@ -7983,6 +8029,41 @@ def test_captured_snapshot_model_fingerprints_once_and_public_model_revalidates(
     )
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_fallback_checks_transport_then_captures_local_tree_once(
+    tmp_path, monkeypatch, changed
+):
+    import ast
+    import hashlib
+
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "input.py"
+    data = b"value = 1\n"
+    binding = {"sha256": hashlib.sha256(data).hexdigest()}
+    tree = ast.parse(data)
+    tree._oracle_source_sha256 = binding["sha256"]
+    original = audit._oracle_tree_fingerprint
+    fingerprint = original(tree)
+    if changed:
+        tree.body[0].value.value = 2
+    calls = []
+
+    def observe(module):
+        calls.append(module)
+        return original(module)
+
+    monkeypatch.setattr(audit, "_oracle_tree_fingerprint", observe)
+    result = provider.verified_security_tree(
+        audit, tmp_path, path, data, binding, tree, fingerprint
+    )
+    assert (result is tree) == (not changed)
+    assert result.body[0].value.value == 1
+    assert result._security_source_model.producer_fingerprints == {path: fingerprint}
+    assert calls == [tree, result]
+
+
 def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):
     import hashlib
 
@@ -8095,12 +8176,12 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         result = scan_pool._SourceBoundSecurityReport()
         assert scan_pool._bind_scan_dispatch(result, record) is result
         scan_pool.note_scan_dispatch(mode="changed")
-        assert result.scan_dispatch == {"mode": "serial"}
         assert "scan_dispatch" not in result
         plain = {}
         assert scan_pool._bind_scan_dispatch(plain, record) is plain and not plain
+        return result.scan_dispatch
 
-    Context().run(observe)
+    assert Context().run(observe) == {"mode": "serial"}
 
 
 def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
@@ -8414,3 +8495,27 @@ def test_fast_ast_nodes_respects_instrumented_python_walk(monkeypatch):
         walked = fast_ast_nodes(tree)
     assert children == [tree]
     assert walked == [tree, tree]
+
+
+def test_bounded_fast_ast_walk_limits_frontier_and_honors_instrumentation(monkeypatch):
+    from factoryline import fast_ast_nodes
+
+    tree = ast.parse("a = 1\nb = 2")
+    expected = list(ast.walk(tree))
+    assert fast_ast_nodes(tree, limit=0) is None
+    assert fast_ast_nodes(tree, limit=len(expected)) == expected
+    assert fast_ast_nodes(tree, limit=len(expected) - 1) is None
+    tree.body = [tree]
+    assert fast_ast_nodes(tree, limit=3) is None
+
+    class Wide(list):
+        def __iter__(self):
+            yield ast.Pass()
+            yield ast.Pass()
+            raise AssertionError("expanded past the frontier limit")
+
+    tree.body = Wide()
+    assert fast_ast_nodes(tree, limit=2) is None
+    monkeypatch.setattr(ast, "walk", lambda node: iter([node, node]))
+    assert fast_ast_nodes(tree, limit=1) is None
+    assert fast_ast_nodes(tree, limit=2) == [tree, tree]

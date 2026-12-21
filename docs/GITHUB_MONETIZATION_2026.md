@@ -2,14 +2,15 @@
 
 ## Decision record
 
-The GitHub-oriented Code Factory offer is free through **December 31, 2026**
-(11:59:59 PM Eastern time). An optional **$5.95 USD per named seat per month**
-or **$60 USD per named seat per year** offer is scheduled to begin on
-**January 1, 2027**.
+The GitHub-oriented Code Factory offer is free through **February 1, 2027**
+(UTC). An optional **$12.95 USD per named seat per month** or **$139.95 USD
+per named seat per year** offer is scheduled to begin on **February 2, 2027**.
 
-This matches the JetBrains Marketplace Freemium plan, which remains optional
-from January 1, 2027, subject to its own Marketplace approval and
-activation gates. See [JetBrains monetization](JETBRAINS_MONETIZATION_2027.md).
+This is the Full Suite seat price in the bundled commercial policy and the
+README: US$12.95 monthly through the April 30, 2027 promotion, or US$139.95
+paid annually to lock the price for a year. The JetBrains Marketplace plan has
+its own price and approval gates. See
+[JetBrains monetization](JETBRAINS_MONETIZATION_2027.md).
 
 The source of truth is
 [`GITHUB_MONETIZATION_2026.json`](GITHUB_MONETIZATION_2026.json). The price is
@@ -28,7 +29,7 @@ It is not active yet.
 - Taxes, currency conversion, refund terms, and total price must be disclosed
   by the chosen billing or contracting system before a purchase is approved.
 
-## The $5.95 Assurance Seat value contract
+## The $12.95 Assurance Seat value contract
 
 This is deliberately not a toll for viewing open-source code. The planned
 **GitHub Assurance Seat** is a low-friction, customer-managed operating package
@@ -47,16 +48,16 @@ The seat does **not** include automatic merge, release, deploy, approval, or
 policy-bypass authority; hosted evidence retention; managed execution; source
 hosting; an SLA; SSO/SCIM; external KMS; a compliance certification; model
 credits; or a claim that a test ran without a receipt. Those are separate
-enterprise or delivery decisions, not hidden promises inside a $5.95 seat.
+enterprise or delivery decisions, not hidden promises inside a $12.95 seat.
 
 Before sale, publish a feature-by-feature availability matrix. Do not sell a
 future roadmap as an entitlement.
 
 ## Customer-facing notice
 
-> **Free through December 31, 2026.** A $5.95 USD per named seat per month or
-> $60 USD per named seat per year GitHub Assurance Seat is scheduled for
-> January 1, 2027. It is not active
+> **Free through February 1, 2027 (UTC).** A $12.95 USD per named seat per
+> month or $139.95 USD per named seat per year GitHub Assurance Seat is
+> scheduled for February 2, 2027. It is not active
 > yet: no checkout, entitlement, or license enforcement is live.
 > The open-source repository remains available under its existing license.
 

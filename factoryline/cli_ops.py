@@ -6,9 +6,12 @@ import json
 import sys
 import time
 from collections.abc import Iterator
+from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+from . import repo_coordination
 from .repo_coordination import (
     _janitor_head as _janitor_head,
     _janitor_selected as _janitor_selected,
@@ -1022,8 +1025,6 @@ def _janitor_review_text(value: Any, limit: int) -> bool:
 def _janitor_allowlist_fields(
     fingerprint: str, who: str, why: str, expires: str
 ) -> dict:
-    from datetime import datetime
-
     if re.fullmatch(r"[a-f0-9]{64}", fingerprint) is None:
         raise ValueError("Use the exact lead fingerprint from a Janitor guard receipt")
     for label, value, limit in (("who", who, 120), ("why", why, 360)):
@@ -1557,8 +1558,6 @@ def _janitor_history_role_snapshot(
     root: Path, commit: str, leads: list[dict]
 ) -> tuple[str, dict, dict]:
     """Run the existing passive classifier on the bounded introducing tree."""
-    from tempfile import TemporaryDirectory
-
     env = _janitor_history_git_env()
     try:
         rows = _janitor_history_role_inventory(root, commit)
@@ -1713,8 +1712,6 @@ def _janitor_guard(
     history: bool = False,
     allowlist: dict | None = None,
 ) -> dict:
-    from tempfile import TemporaryDirectory
-
     if history:
         return _janitor_history(root)
 
@@ -2236,8 +2233,6 @@ def _janitor_metadata(row: Any) -> dict:
 
 
 def _janitor_time(value: str | None) -> Any:
-    from datetime import datetime, timezone
-
     now = (
         datetime.fromisoformat(value.replace("Z", "+00:00"))
         if value
@@ -2331,8 +2326,6 @@ def _janitor_hsf_compile(
 
 
 def _janitor_rotation_policy(ages: set) -> tuple[dict, dict]:
-    from tempfile import TemporaryDirectory
-
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     key = Ed25519PrivateKey.generate()
@@ -3408,7 +3401,6 @@ def _save_python(root, names):
 
 def _save_scan(root, names, cache):
     from hashlib import sha256
-    from tempfile import TemporaryDirectory
     from .live_activity import _scope
     from .security_sensors.core import save_sensor_identity
     from .security_sensors.fast_checks import (
@@ -3515,9 +3507,8 @@ def _audit_stamp(path):
 
 def _audit_git_paths(root):
     from time import monotonic
-    from .repo_coordination import _check_git
 
-    raw = _check_git(
+    raw = repo_coordination._check_git(
         root, monotonic() + 5, "rev-parse", "--absolute-git-dir", "--git-common-dir"
     )
     git, common = (root / os.fsdecode(line) for line in raw.splitlines())
@@ -3561,11 +3552,10 @@ def _audit_source(relative):
 
 def _audit_poll(root):
     """No watcher extra installed. Use Git's own tracked and untracked inventory."""
-    from .repo_coordination import _check_git
 
     before = {}
     while True:
-        raw = _check_git(
+        raw = repo_coordination._check_git(
             root, time.monotonic() + 5, "ls-files", "-mo", "--exclude-standard", "-z"
         )
         names = (Path(os.fsdecode(p)) for p in raw.split(b"\0") if p)
@@ -3612,10 +3602,9 @@ def _audit_handoff(root, directory, feature, report):
     """Dispatch at most one selected feature. Never replay a telemetry projection."""
     from hashlib import sha256
     from .assembly_process import run_cli_detailed
-    from .repo_coordination import _check_snapshot, _check_digest
     from .live_activity import write_live_record
 
-    _check_digest(report, "receipt_sha256")
+    repo_coordination._check_digest(report, "receipt_sha256")
     snapshot = report["snapshot"]
     if (
         report["schema"] != "factory.auto-audit.v1"
@@ -3623,7 +3612,10 @@ def _audit_handoff(root, directory, feature, report):
         or not snapshot["paths"]
     ):
         return "BLOCKED"
-    if _check_snapshot(root, time.monotonic() + 5, None, True) != snapshot:
+    if (
+        repo_coordination._check_snapshot(root, time.monotonic() + 5, None, True)
+        != snapshot
+    ):
         return "BLOCKED"
     package = Path(__file__).resolve().parents[1]
     launch = (
@@ -3639,7 +3631,10 @@ def _audit_handoff(root, directory, feature, report):
     state = _assembly_result(result)
     try:
         # Assembly may create drafts. They are never covered by the input audit.
-        if _check_snapshot(root, time.monotonic() + 5, None, False) != snapshot:
+        if (
+            repo_coordination._check_snapshot(root, time.monotonic() + 5, None, False)
+            != snapshot
+        ):
             state = "BLOCKED"
     except (OSError, ValueError, TimeoutError):
         state = "BLOCKED"
@@ -3690,6 +3685,8 @@ class AutoAudit:
         mode, self.paused = policy(root) if policy else ("auto_resolve_safe", False)
         self.manual = mode == "human_approval"
         self.queued = self.busy = False
+        self.prewarm = False
+        self.prewarm_task = None
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
@@ -3793,6 +3790,11 @@ class AutoAudit:
         self.last_update = time.monotonic()
 
     def _check(self):
+        self._touch()
+        if self.prewarm_task is not None:
+            # Interrupt the supervised child before admitting foreground work.
+            self.prewarm_task.result(timeout=4)
+            self.prewarm_task = None
         self.current = {"scope": "staged", "state": "CHECKING"}
         self.publish()
         self.staged = None
@@ -3850,6 +3852,29 @@ class AutoAudit:
         if time.monotonic() - self.last_update >= 5:
             self.publish()
 
+    def _maybe_prewarm(self):
+        """One idle opportunity. A save, staged check or shutdown takes priority."""
+        if not self.prewarm or time.monotonic() - self.last_activity < 5:
+            return
+
+        stamp = self.last_activity
+
+        def keep_running():
+            return not (
+                self.stop.is_set()
+                or self.paused
+                or self.manual
+                or self.queued
+                or self.job
+                or self.last_activity != stamp
+            )
+
+        if keep_running():
+            self.prewarm = False
+            self.prewarm_task = self.pool.submit(
+                prewarm_python, self.root, keep_running
+            )
+
     def _process_event(self, names):
         try:
             if not self._admit(names) and self.current["state"] != "STALE":
@@ -3872,6 +3897,34 @@ class AutoAudit:
             self._process_event(names)
             if self._idle():
                 break
+            self._maybe_prewarm()
         if self.assembly:
             self.current["assembly"] = self.assembly
         return self.current
+
+
+def prewarm_python(root, keep_running):
+    """Prepare local Python observations only. Never produce an audit verdict."""
+
+    from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
+    from .worker_budget import _SCAN_SECONDS
+
+    if not keep_running() or not repo_coordination._static_scan_cache_dir():
+        return "disabled"
+    package = Path(__file__).resolve().parents[1]
+    launch = _SCAN_LAUNCH + (
+        "from factoryline.worker_budget import run_scan_child;"
+        "from factoryline.repo_scan_lanes import _prewarm_observations;"
+        "print(run_scan_child(_prewarm_observations, sys.argv[1]))"
+    )
+    child = run_cli_detailed(
+        sys.executable,
+        ["-I", "-c", launch, str(package), str(root)],
+        package,
+        heartbeat=keep_running,
+        timeout=_SCAN_SECONDS,
+    )
+    if not child["ok"]:
+        return "interrupted" if not keep_running() else "unavailable"
+    state = child["stdout"].decode("ascii", errors="replace").strip()
+    return state if state in {"stored", "reused"} else "unavailable"

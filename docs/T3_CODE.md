@@ -104,6 +104,8 @@ on the two pinned versions. Loopback contract tests use local fixtures.
 
 ## Use Live evidence with the current T3 thread
 
+[See the Live pane](PREVIEW.md#code-factory-live) to locate the handoff and proof trail.
+
 Open the current mission from the linked worktree, then run a wrapped
 daily check. The Live **Agent handoff** brief includes an opaque checkpoint
 digest when both the current Git scope and the latest observed T3 generation

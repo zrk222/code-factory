@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .protocol import _SCRIPT_LANGUAGE_SUFFIXES
+from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 
 from .failure_guidance import explain_failure
 
@@ -115,23 +115,6 @@ def emit_version(as_json: bool) -> int:
 
     print(f"factory {__version__}")
     return 0
-
-
-def cli_command(name: str) -> str:
-    """Prefer the launcher's script directory over an ambient PATH lookup."""
-    script_dirs = [
-        Path(sys.argv[0]).resolve().parent,
-        Path(
-            sys.executable
-        ).parent,  # a venv's bin/, even when its python is a symlink out of the venv
-        Path(sys.executable).resolve().parent,
-    ]
-    for scripts in dict.fromkeys(script_dirs):
-        for suffix in (".exe", ".cmd", ""):
-            candidate = scripts / f"{name}{suffix}"
-            if candidate.exists():
-                return str(candidate)
-    return name
 
 
 _APP_STACK_CHOICES = (
@@ -1539,7 +1522,7 @@ def _doctor_probe_module(
     cached = cache.get(module.name) if cache is not None and fp else None
     if isinstance(cached, dict) and cached.get("fingerprint") == fp:
         return cached.get("help_text"), dict(cached["workflow"])
-    if module.installed:
+    if module.installed and getattr(module, "cli_reachable", True):
         with ThreadPoolExecutor(max_workers=2) as pool:
             help_future = pool.submit(probe_help, module)
             workflow = workflow_canary(module)
@@ -1596,6 +1579,26 @@ def _run_doctor_checks(
     return mods, results
 
 
+def _print_doctor_module(module: Any, check: Any, workflow: dict, mark: str) -> None:
+    version = check.version or "not installed"
+    print(
+        f"  [{mark:>12}]  {module.name:<10} {version:<10} requires >= {check.minimum}"
+    )
+    if check.missing_commands:
+        print(f"                 missing commands: {', '.join(check.missing_commands)}")
+    if workflow.get("version_mismatch"):
+        print(
+            f"                 version mismatch: {workflow.get('binary')} reports a different build "
+            "than the installed package metadata"
+        )
+    if not workflow["ok"]:
+        print(f"                 workflow: {workflow['reason']}")
+        if workflow.get("remediation"):
+            print(f"                 {workflow['remediation']}")
+    elif not workflow.get("provenance_ok"):
+        print("                 provenance: source identity is incomplete")
+
+
 def _build_doctor_check_result(
     module: Any, binary: str | None, help_text: str | None, workflow: dict
 ) -> tuple[Any, dict]:
@@ -1608,6 +1611,11 @@ def _build_doctor_check_result(
     meta = MODULES[module.name]
     check = compatibility(module.name, meta, help_text, reported_version=reported)
     meta_ver = package_version(meta["pip"])
+    if check.installed and not check.cli_reachable:
+        workflow["reason"] = "package installed but CLI entry point unavailable"
+        workflow["remediation"] = (
+            "Add the virtualenv bin/Scripts directory to PATH or repair its console script."
+        )
     workflow["binary"] = binary
     workflow["version_mismatch"] = bool(reported and meta_ver and reported != meta_ver)
     return check, workflow

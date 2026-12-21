@@ -304,6 +304,21 @@ def test_no_manifest_means_no_network(tmp_path, capsys, _hermetic):
     assert _hermetic.calls == []
 
 
+@pytest.mark.parametrize("flags", [[], ["--static-only"]])
+def test_python_only_scan_explains_pattern_scope_and_sql_limits(
+    tmp_path, capsys, flags
+):
+    (tmp_path / "app.py").write_text(
+        "def total(x):\n    return x + 1\n", encoding="utf8"
+    )
+    main(["scan", "--root", str(tmp_path), "--explain", *flags])
+    text = capsys.readouterr().out
+    assert "Python audited 1/1" in text
+    assert "no eligible files for the pattern lane" in text
+    assert "0 pattern leads in 0 files" not in text
+    assert "SQL injection" in text and "unresolved" in text.lower()
+
+
 @pytest.mark.usefixtures("_hermetic")
 def test_text_output_lines(project, capsys):
     assert main(["scan", "--root", str(project), "--check-deps"]) == 0
@@ -1038,6 +1053,9 @@ def test_launch_check_leaves_plain_postgres_projects_alone(tmp_path):
 
 
 def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
+    import secrets
+
+    synthetic_value = "sk_live_" + secrets.token_hex(8)
     (tmp_path / ".gitignore").write_text("# local\n/.env.local\n", encoding="utf-8")
     (tmp_path / ".env").write_text(
         "VITE_SUPABASE_URL=https://demo.supabase.co\n"
@@ -1049,7 +1067,7 @@ def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
     )
     (tmp_path / ".env.local").write_text(
         "NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY=pk_test_abc\n"
-        "NEXT_PUBLIC_PAYMENTS=sk_live_0123456789abcdef\n",
+        f"NEXT_PUBLIC_PAYMENTS={synthetic_value}\n",
         encoding="utf-8",
     )
     (tmp_path / ".env.example").write_text(
@@ -1078,6 +1096,7 @@ def test_launch_check_flags_secrets_shipped_to_the_browser(tmp_path):
     }
     assert "service-role" in rows[(".env", 4)]["message"]
     assert "Stripe secret key" in rows[(".env.local", 2)]["message"]
+    assert synthetic_value not in json.dumps(rows[(".env.local", 2)])
     assert rows[(".env", 5)]["severity"] == "warning"
     assert ".gitignore" in rows[(".env", 5)]["message"]
     for row in rows.values():

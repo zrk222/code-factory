@@ -1986,6 +1986,21 @@ def _proof_noise(node):
     return []
 
 
+def _semantic_return(value):
+    """Change a scalar or drop a term without skipping calls or attribute reads."""
+    match value:
+        case ast.Constant(value=number) if type(number) in (int, float, bool):
+            return ast.Constant(value=type(number)(not number))
+        case ast.BinOp(left=ast.Name() as left, op=ast.Add() | ast.Sub(), right=term):
+            if isinstance(term, ast.Name) or (
+                isinstance(term, ast.Constant)
+                and type(term.value) in (int, float)
+                and term.value != 0
+            ):
+                return left
+    return None
+
+
 def first_proof_mutation_sites(func: Any, source: str = "") -> list[dict[str, Any]]:
     """Mutable sites in one function: walk index, kind and absolute line number."""
     flips = _first_proof_flip_ops()
@@ -1999,8 +2014,13 @@ def first_proof_mutation_sites(func: Any, source: str = "") -> list[dict[str, An
             excluded.update(ast.walk(subtree))
         kind = _first_proof_site_kind(node, flips)
         if kind is not None and node.lineno not in ignored:
+            if kind == 2 and _semantic_return(node.value) is not None:
+                sites.append({"index": index, "kind": 3, "line": node.lineno})
             sites.append({"index": index, "kind": kind, "line": node.lineno})
-    sites.sort(key=lambda site: (site["kind"], site["line"], site["index"]))
+    # Preserve legacy site IDs for replay, but spend the cap on real mutations first.
+    sites.sort(
+        key=lambda site: (site["kind"] == 2, site["kind"], site["line"], site["index"])
+    )
     return sites[:FIRST_PROOF_MAX_SITES]
 
 
@@ -2016,6 +2036,8 @@ def first_proof_apply_site(
         node.ops = [flips[type(node.ops[0])]()] + node.ops[1:]
     elif site["kind"] == 1:
         node.op = ast.Or() if isinstance(node.op, ast.And) else ast.And()
+    elif site["kind"] == 3:
+        node.value = _semantic_return(node.value)
     else:
         node.value = ast.Constant(value=None)
     after = ast.unparse(node)

@@ -4669,13 +4669,13 @@ def test_default_runner_environment_remains_native_context_free(tmp_path, monkey
 
     monkeypatch.setenv("PATH", "original-path")
     monkeypatch.setenv("LOCALAPPDATA", "untrusted-user-cache")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     result = _environment(tmp_path)
     home = str(tmp_path.resolve() / "runtime-home")
+    allowed = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+    allowed.add("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
     expected = {
-        key: value
-        for key, value in os.environ.items()
-        if key.upper()
-        in {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL"}
+        key: value for key, value in os.environ.items() if key.upper() in allowed
     }
     expected.update(
         HOME=home,
@@ -4687,6 +4687,7 @@ def test_default_runner_environment_remains_native_context_free(tmp_path, monkey
         PYTHONHASHSEED="0",
     )
     assert result == expected
+    assert result["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
     assert "LOCALAPPDATA" not in result
 
 

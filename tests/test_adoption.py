@@ -2609,6 +2609,41 @@ def test_critical_and_secret_findings_are_never_accepted_without_a_policy(tmp_pa
     assert gate["new_counts"] == {"CRITICAL": 1, "MEDIUM": 1}
 
 
+@pytest.mark.parametrize("role", ["test_signing_value", "example_signing_default"])
+def test_source_role_signing_waiver_remains_bound_to_finding(tmp_path, role):
+    from factoryline.first_lap import _unwaivable
+
+    rule = "SECURITY_HARDCODED_SECRET"
+    result = _judged_scan(("a", rule, "MEDIUM"), ("b", rule, "CRITICAL"))
+    first, second = result["static_security"]["findings"]
+    first["facts"] = {
+        "source_role": role,
+        "severity_downgrade_from": "CRITICAL",
+        "value_evidence": "configuration_slot",
+    }
+    document, added = accept_scan_findings(
+        result,
+        None,
+        owner="team",
+        reason="reviewed",
+        approver="lead",
+        expires=_utc_day(10),
+    )
+    assert _unwaivable(rule, "CRITICAL", role)
+    assert added == 1 and document["entries"][0]["source_role"] == role
+    write_scan_baseline(tmp_path, None, document)
+    baseline = load_scan_baseline(tmp_path)
+    assert scan_gate(result, baseline=baseline)["new_counts"] == {"CRITICAL": 1}
+    result["static_security"]["findings"] = [first]
+    assert scan_gate(result, fail_on="medium", baseline=baseline)["decision"] == "PASS"
+    first["facts"] = {}
+    assert scan_gate(result, fail_on="medium", baseline=baseline)["decision"] == "FAIL"
+    document["entries"][0]["source_role"] = []
+    write_scan_baseline(tmp_path, None, document)
+    with pytest.raises(ValueError, match="source_role"):
+        load_scan_baseline(tmp_path)
+
+
 @pytest.mark.parametrize("dispute", [True, False])
 def test_baseline_review_metadata_stays_with_its_finding(tmp_path, dispute):
     from factoryline.protocol import _scan_sarif
@@ -2743,6 +2778,41 @@ def test_legacy_secret_acceptances_count_until_the_sunset(tmp_path):
         result, baseline, owner="o", reason="r", expires=_utc_day(10), today=after
     )
     assert dropped["entries"] == []
+
+
+def test_signing_fixture_baseline_does_not_authorize_application_code(tmp_path, capsys):
+    fixture = tmp_path / "tests" / "conftest.py"
+    fixture.parent.mkdir()
+    fixture.write_text(
+        "import pytest\nfrom flask import Flask\n@pytest.fixture\n"
+        "def app():\n    app = Flask(__name__)\n"
+        "    app.config.update(TESTING=True, SECRET_KEY='test key')\n    return app\n"
+    )
+    flags = ("--update-baseline", "--owner", "team", "--reason", "test signing key")
+    code, gate, _, err = _gate_scan(tmp_path, capsys, *flags, "--fail-on", "medium")
+    assert code == 0 and gate["decision"] == "PASS", err
+    assert any(
+        f.get("source_role") == "test_signing_value" for f in gate["accepted_findings"]
+    )
+    (tmp_path / "app.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n"
+        "app.config.update(SECRET_KEY='test key')\n"
+    )
+    code, gate, _, err = _gate_scan(tmp_path, capsys, *flags)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1 and "app.py:3" in err
+
+
+def test_baseline_update_names_each_refused_credential_and_next_action(
+    tmp_path, capsys
+):
+    (tmp_path / "app.py").write_text('SECRET_KEY = "some-unreviewed-secret"\n')
+    flags = ("--update-baseline", "--owner", "team", "--reason", "triage")
+    code, gate, report, err = _gate_scan(tmp_path, capsys, *flags)
+    assert code == 2 and gate["decision"] == "FAIL"
+    finding = report["static_security"]["findings"][0]
+    assert "cannot be accepted" in err and "app.py:1" in err
+    assert f"--dispute {finding['finding_id']}" in err
+    assert "some-unreviewed-secret" not in err
 
 
 def test_scan_dispute_flag_needs_a_distinct_approver(tmp_path, capsys):
@@ -3167,7 +3237,16 @@ def test_scan_recognizes_typed_sqlite_sinks(
     assert [row["line"] for row in rows] == [3]
 
 
-def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, capsys):
+def test_short_unmarked_signing_value_in_test_is_still_critical(tmp_path, capsys):
+    source = tmp_path / "tests" / "test_session.py"
+    source.parent.mkdir()
+    source.write_text("def test_cookie(app):\n    app.secret_key = 'RotateMeNow'\n")
+    code, gate, result, _ = _gate_scan(tmp_path, capsys)
+    assert code == 2 and gate["new_counts"]["CRITICAL"] == 1
+    assert "source_role" not in result["static_security"]["findings"][0]["facts"]
+
+
+def test_short_test_signing_value_is_reviewable(tmp_path, capsys):
     source = tmp_path / "tests" / "test_session.py"
     source.parent.mkdir()
     source.write_text(
@@ -3177,7 +3256,7 @@ def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, 
         "    app.secret_key = 'sample'\n",
         encoding="utf-8",
     )
-    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 2
+    assert main(["scan", str(tmp_path), "--static-only", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     rows = [
         row
@@ -3186,8 +3265,9 @@ def test_test_source_context_does_not_clear_literal_credential_blocks(tmp_path, 
     ]
     assert len(rows) == 1
     assert rows[0]["facts"]["source_role"] == "test_signing_value"
-    assert rows[0]["severity"] == "CRITICAL"
-    assert result["verdict"] == "BLOCKED"
+    assert rows[0]["facts"]["severity_downgrade_from"] == "CRITICAL"
+    assert rows[0]["severity"] == "MEDIUM"
+    assert result["gate"]["decision"] == "PASS"
 
 
 @pytest.mark.parametrize("worker_state", ["OBSERVED", "INCOMPLETE"])
@@ -4038,7 +4118,14 @@ def test_candidate_pairs_test_with_repo_function(tmp_path):
     )
 
 
-def test_only_a_line_the_test_executes_is_changed(tmp_path):
+@pytest.mark.parametrize(
+    "expectation,marker",
+    [
+        ("isinstance(check('y'), int)", "HOLLOW_TEST_DETECTED"),
+        ("check('y') == 0", "TEST_CAUGHT_BREAK"),
+    ],
+)
+def test_only_a_line_the_test_executes_is_changed(tmp_path, expectation, marker):
     root = tmp_path / "repo"
     _first_proof_repo(root, FIRST_PROOF_HOLLOW)
     (root / "shop" / "pricing.py").write_text(
@@ -4047,16 +4134,16 @@ def test_only_a_line_the_test_executes_is_changed(tmp_path):
     )
     (root / "tests" / "test_pricing.py").write_text(
         "from shop.pricing import check\n\n\ndef test_check_returns_int():\n"
-        "    assert isinstance(check('y'), int)\n",
+        f"    assert {expectation}\n",
         encoding="utf-8",
     )
     activation = run_first_proof_on_repo(root, python=sys.executable)["activation"]
     assert activation["subject"]["mutation"] == {
         "line": 4,
         "original": "return 0",
-        "broken": "return None",
+        "broken": "return 1",
     }
-    assert activation["marker"] == "TEST_CAUGHT_BREAK"
+    assert activation["marker"] == marker
 
 
 def test_subproject_and_unittest_tests_are_found(tmp_path):
@@ -4220,6 +4307,59 @@ def test_mutation_registry_verifies_selected_first_proof_before_export(
     (folder / "badge.svg").write_text("forged")
     assert main(args) == 2
     assert (folder / "badge.svg").read_text() == "forged"
+
+
+@pytest.mark.parametrize(
+    "expectation, marker",
+    [("> 0", "HOLLOW_TEST_DETECTED"), ("== 15", "TEST_CAUGHT_BREAK")],
+)
+def test_first_proof_checkout_exercises_shipping_rule(tmp_path, expectation, marker):
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import total\n"
+        f"def test_checkout_works():\n    assert total(10, 1) {expectation}\n",
+    )
+    source = root / "shop/pricing.py"
+    source.write_text(
+        FIRST_PROOF_PRICING + "\ndef total(price, qty):\n    subtotal = price * qty\n"
+        "    return subtotal + (0 if free_shipping(subtotal) else 5)\n",
+        encoding="utf-8",
+    )
+    original = source.read_bytes()
+    result = run_first_proof_on_repo(root, python=sys.executable)["activation"]
+    assert result["marker"] == marker
+    assert result["subject"]["function"].endswith(":free_shipping")
+    assert result["subject"]["mutation"]["original"] == "subtotal >= 50"
+    assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("internal_assertion", [False, True])
+def test_first_proof_runtime_error_is_not_an_assertion(tmp_path, internal_assertion):
+    root = _first_proof_repo(
+        tmp_path / "repo",
+        "from shop.pricing import free_shipping\n"
+        "def test_shipping():\n"
+        "    assert {True: 1}[free_shipping(50)] == 1\n",
+    )
+    if internal_assertion:
+        (root / "shop/pricing.py").write_text(
+            "def free_shipping(subtotal):\n    assert subtotal >= 50\n    return True\n"
+        )
+    with pytest.raises(AdoptionError, match="without a failed test assertion"):
+        run_first_proof_on_repo(root, python=sys.executable)
+
+
+def test_first_proof_limits_smoke_sites_before_semantic_sites():
+    import ast
+
+    from factoryline.e2e_proof import FIRST_PROOF_MAX_SITES, first_proof_mutation_sites
+
+    source = "def adjust(a,b):\n" + "".join(
+        f"    if flag{i}: return a + b\n" for i in range(FIRST_PROOF_MAX_SITES)
+    )
+    sites = first_proof_mutation_sites(ast.parse(source).body[0], source)
+    assert len(sites) == FIRST_PROOF_MAX_SITES
+    assert {site["kind"] for site in sites} == {3}
 
 
 def test_strong_test_reports_caught(tmp_path):
@@ -4724,6 +4864,46 @@ def test_first_proof_runner_never_caches_same_size_mutants(tmp_path):
         )
         assert run.returncode == 1 - value, run.stdout
         assert not list(tmp_path.glob("__pycache__/subject.*.pyc"))
+
+
+@pytest.mark.parametrize("first", ["other", "unchanged"])
+def test_since_earlier_call_cannot_hide_changed_function(tmp_path, monkeypatch, first):
+    import factoryline.adoption as adoption
+
+    monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(tmp_path / ".cache"))
+    (tmp_path / "other.py").write_text("def unrelated(x): return x > 4\n")
+    (tmp_path / "subject.py").write_text(
+        "def same(x): return x > 0\ndef changed(x): return x >= 3\n"
+    )
+    setup = "unrelated" if first == "other" else "v.same"
+    (tmp_path / "test_subject.py").write_text(
+        "from other import unrelated\nimport subject as v\n"
+        f"def test_both():\n    assert {setup}(5)\n    assert v.changed(3)\n"
+    )
+    visited = []
+    original = adoption._first_proof_function
+
+    def count(path, name, cache):
+        visited.append((path.name, name))
+        return original(path, name, cache)
+
+    monkeypatch.setattr(adoption, "_first_proof_function", count)
+    found = adoption._first_proof_candidates_for_lines(tmp_path, {"subject.py": {2}})
+    assert [(c["function"], c["changed_lines"]) for c in found] == [("changed", [2])]
+    assert ("other.py", "unrelated") not in visited
+    assert visited.count(("subject.py", "changed")) == 1
+    visited.clear()
+    assert (
+        adoption._first_proof_candidates_for_lines(tmp_path, {"subject.py": {2}})
+        == found
+    )
+    assert not visited
+    if first == "unchanged":
+        [switched] = adoption._first_proof_candidates_for_lines(
+            tmp_path, {"subject.py": {1}}
+        )
+        assert switched["function"] == "same" and switched["changed_lines"] == [1]
+        assert not visited
 
 
 def test_since_checks_only_the_function_the_change_touched(tmp_path, monkeypatch):
@@ -7903,6 +8083,31 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     assert all(a != b for a, b in zip(left, right))
 
 
+def test_prewarm_reuses_only_exact_python_inputs_across_scan_modes(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_ops import prewarm_python
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache))
+    path = repo / "app.py"
+    path.write_text("answer = 42\n")
+    assert prewarm_python(repo, lambda: True) == "stored"
+    assert prewarm_python(repo, lambda: True) == "reused"
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 1
+    main(["scan", str(repo), "--json", "--no-fast-checks"])
+    full = json.loads(capsys.readouterr().out)
+    assert full["timing"]["python_files_reused"] == 1
+    path.write_text("SECRET_KEY = 'unreviewed-production-key'\n")
+    code, gate, result, _ = _gate_scan(repo, capsys)
+    assert code and gate["decision"] == "FAIL"
+    assert result["timing"]["python_files_reused"] == 0
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    assert prewarm_python(repo, lambda: True) == "disabled"
+
+
 def test_python_scan_repeat_reuses_bound_work_and_records_timing(
     tmp_path, capsys, monkeypatch
 ):
@@ -8168,3 +8373,39 @@ def test_first_proof_ignored_only_has_no_candidate(tmp_path):
     return x > 1  # factory: ignore-mutant
 """)
     assert _first_proof_function(module, "check", {}) is None
+
+
+@pytest.mark.parametrize(
+    "relative, function, value, expected",
+    [
+        ("tests/conftest.py", "fixture", "test key", "MEDIUM"),
+        ("tests/test_config.py", "test", "test key", "MEDIUM"),
+        ("tests/test_config.py", "test", "config", "MEDIUM"),
+        ("tests/test_config.py", "test", "secret_key", "MEDIUM"),
+        ("tests/test_config.py", "test", "? key", "CRITICAL"),
+        ("tests/test_config.py", "test", "A8bc9Z3x", "CRITICAL"),
+        ("tests/test_config.py", "test", "test key plus private material", "CRITICAL"),
+        ("tests/test_config.py", "helper", "test key", "MEDIUM"),
+        ("settings.py", "test", "test key", "CRITICAL"),
+        ("examples/app.py", "helper", "dev", "MEDIUM"),
+    ],
+)
+def test_explicit_flask_test_signing_literals(relative, function, value, expected):
+    import ast
+
+    from factoryline.source_provenance import positional_credential_findings
+
+    prefix = "from flask import Flask\n"
+    if function == "fixture":
+        prefix += "import pytest\n@pytest.fixture\ndef app():\n"
+    else:
+        prefix += f"def {function}_config():\n"
+    tree = ast.parse(
+        prefix
+        + "    app = Flask(__name__)\n"
+        + f"    app.config.update(TESTING=True, SECRET_KEY={value!r})\n"
+        + ("    return app\n" if function == "fixture" else "    assert app.testing\n")
+    )
+    rows = positional_credential_findings(tree, relative, None)
+    assert len(rows) == 1 and rows[0]["severity"] == expected
+    assert value not in rows[0].get("message", "")

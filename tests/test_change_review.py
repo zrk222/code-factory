@@ -1473,6 +1473,7 @@ def test_cli_command_prefers_launcher_directory(tmp_path: Path, monkeypatch) -> 
     launcher.write_text("", encoding="utf-8")
     executable = scripts / "factory.exe"
     executable.write_text("", encoding="utf-8")
+    executable.chmod(0o700)
     monkeypatch.setattr("factoryline.cli_foundations.sys.argv", [str(launcher)])
 
     assert cli_command("factory") == str(executable)

@@ -5882,6 +5882,34 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
     assert len(calls) == 1
 
 
+def test_oracle_helper_reuses_body_for_manual_failure_check(monkeypatch):
+    import ast
+    from factoryline import review_audits as audit
+
+    original = audit._test_oracle_body_nodes
+    calls = []
+
+    def counted(node, aliases):
+        calls.append(node.name)
+        return original(node, aliases)
+
+    monkeypatch.setattr(audit, "_test_oracle_body_nodes", counted)
+    for source, expected in (
+        ("raise AssertionError(n)", True),
+        ("return str(n)", False),
+        ("try: raise AssertionError(n)\n    except AssertionError: pass", False),
+    ):
+        calls.clear()
+        node = ast.parse(f"def verify(n):\n    {source}").body[0]
+        assert (
+            audit._helper_has_oracle(
+                {}, node, {}, set(), unittest_context=False, require_strong=True
+            )
+            is expected
+        )
+        assert calls == ["verify"]
+
+
 def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
     import ast
     from collections import Counter
@@ -5921,12 +5949,106 @@ def test_helper_passes_scope_each_function_once_and_match_uncached(monkeypatch):
     assert (strong, weak) == (expected_strong, expected_weak)
     assert "uses" in strong and "vacuous" not in strong | weak
     per_function = Counter(id(node) for node in scoped if node in tree.body)
-    assert set(per_function.values()) == {2}
+    assert set(per_function.values()) == {1}
 
     replacement = {}
     module._local_assertion_helpers(tree, replacement, memo=memo)
     per_function = Counter(id(node) for node in scoped if node in tree.body)
-    assert set(per_function.values()) == {4}
+    assert set(per_function.values()) == {2}
+
+
+def test_import_projection_visits_only_reachable_helpers_and_keeps_full_results(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    source = """
+def check_edge(n): route(n)
+def route(n): leaf(n)
+def leaf(n): assert n == 0
+def check_weak(n): assert n is not None
+def check_cycle(n): cycle(n)
+def cycle(n): check_cycle(n)
+def verify_alias(n):
+    from . import delegated as call
+    call(n)
+def delegated(n): assert n == 42
+def unrelated(n): assert n == 7
+def unrelated_caller(n): unrelated(n)
+"""
+    full = ast.parse(source)
+    strong = audit._local_assertion_helpers(full, {})
+    weak = audit._local_weak_assertion_helpers(full, {}, strong_helpers=strong)
+    exported = {name for name in strong | weak if audit._is_oracle_helper_name(name)}
+    assert {"check_edge", "verify_alias"} <= strong
+    assert "check_weak" in weak and "check_cycle" not in exported
+    seen = set()
+    original = audit._helper_has_oracle
+
+    def track(memo, node, *args, **kwargs):
+        seen.add(node.name)
+        return original(memo, node, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_helper_has_oracle", track)
+    actual = audit._imported_oracle_helper_sets(
+        {"mod": ("lib", None)}, {"lib": ast.parse(source)}, {}
+    )
+    assert actual == tuple(
+        {f"mod.{name}" for name in names & exported} for names in (strong, weak)
+    )
+    assert {"route", "leaf", "delegated"} <= seen
+    assert not {"unrelated", "unrelated_caller"} & seen
+
+
+def test_import_helper_projection_keeps_exports_without_unneeded_body_walks(
+    monkeypatch,
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    observed = []
+    original = audit._local_assertion_helpers
+
+    def track(tree, *args, **kwargs):
+        observed.append(tree)
+        return original(tree, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_local_assertion_helpers", track)
+    plain = ast.parse(
+        "from pytest import raises as fail_on\ndef utility(): assert True"
+    )
+    helpers = ast.parse("def verify_edge(n): check(n)\ndef check(n): assert n == 0")
+    snapshots = {"lib": plain, "checks": helpers}
+    strong, weak = audit._imported_oracle_helper_sets(
+        {"fail_on": ("lib", "fail_on"), "guard": ("checks", "verify_edge")},
+        snapshots,
+        {},
+    )
+    assert strong == {"fail_on", "guard"} and not weak
+    assert observed == [helpers]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import pytest as guard",
+        "from pytest import raises as guard",
+        "if cond: guard = None",
+        "try: guard()\nexcept Exception as guard: pass",
+        "match item:\n    case {'guard': guard}: pass",
+        "guard = None\nfrom pytest import raises as guard",
+    ],
+)
+def test_oracle_alias_transfer_is_idempotent(statement):
+    import ast
+    from factoryline import review_audits as audit
+
+    body = "\n".join("    " + line for line in statement.splitlines())
+    node = ast.parse(f"def verify_edge(cond, item):\n{body}\n    guard()").body[0]
+    aliases = {"guard": "pytest.raises", "item": "pytest.warns"}
+    scoped = audit._scope_security_aliases(aliases, node)
+    assert audit._scope_security_aliases(scoped, node) == scoped
 
 
 def test_unenrolled_oracle_layout_is_not_cached_after_ast_changes():
@@ -6542,6 +6664,157 @@ def test_security_cli_preserves_over_limit_report_in_receipt(
     )
     assert receipt["schema"] == "factory.security-scan-receipt.v1"
     assert receipt["report"] == result
+
+
+def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
+    import gc
+    import sys
+    from contextvars import copy_context
+    from factoryline import cli_bootstrap, cli_first_lap, worker_budget
+
+    callbacks = gc.callbacks.copy()
+    prefrozen = bool(gc.get_freeze_count())
+    stats = worker_budget._SCAN_STATS.get()
+    progress = worker_budget._SCAN_PROGRESS.get()
+
+    def fail(args, active):
+        assert worker_budget._SCAN_STATS.get() is active
+        assert worker_budget._SCAN_PROGRESS.get() is not progress
+        assert (
+            worker_budget._freeze_full_collection_survivors in gc.callbacks
+        ) is not prefrozen
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(sys, "argv", ["worker", "[{}, false]"])
+    monkeypatch.setattr(cli_first_lap, "_local_analysis", fail)
+
+    def check():
+        with pytest.raises(RuntimeError, match="stop here"):
+            cli_bootstrap._scan_worker()
+        assert gc.callbacks == callbacks
+        assert bool(gc.get_freeze_count()) is prefrozen
+        assert worker_budget._SCAN_STATS.get() is stats
+        assert worker_budget._SCAN_PROGRESS.get() is progress
+
+    copy_context().run(check)
+
+
+def test_scan_child_leaves_preexisting_frozen_heap_alone(monkeypatch):
+    import gc
+    from factoryline import worker_budget
+
+    callbacks = gc.callbacks.copy()
+    monkeypatch.setattr(gc, "get_freeze_count", lambda: 7)
+    monkeypatch.setattr(gc, "unfreeze", lambda: pytest.fail("caller owns frozen heap"))
+    assert worker_budget.run_scan_child(lambda: gc.callbacks.copy()) == callbacks
+
+
+def test_scan_progress_does_not_double_charge_completed_findings():
+    import io
+    import threading
+    from factoryline import assembly_process as ap
+
+    from factoryline.worker_budget import _ScanProgress
+
+    progress = _ScanProgress({"phase": "test"})
+    finding = {"code": "TEST", "path": "one.py", "line": 1}
+    events = (
+        {"file": "one.py", "audited": True, "findings": [finding]},
+        {"coverage": {"files_audited": 1}, "findings": [finding]},
+    )
+    lines = [b"CF_SCAN " + json.dumps(event).encode() + b"\n" for event in events]
+    failed = threading.Event()
+    ap._drain(
+        io.BytesIO(b"".join(lines)),
+        bytearray(),
+        failed,
+        max(map(len, lines)),
+        progress.observe,
+    )
+    assert not failed.is_set()
+    assert progress.partial(1, True)["static_security"]["findings"] == [finding]
+
+
+def test_supervised_scan_rejects_unbounded_input_and_console_scan_restores_budget():
+    from argparse import Namespace
+    from factoryline.worker_budget import _CONSOLE_BUDGET, console_scan, supervised_scan
+
+    for limit in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="positive finite"):
+            supervised_scan(Namespace(time_budget=limit), {}, None, None)
+    assert console_scan(lambda _: _CONSOLE_BUDGET.get(), []) == 90
+    assert _CONSOLE_BUDGET.get() is None
+
+
+def test_seal_deadline_drops_stale_identities_and_warns_of_uncertain_cleanup():
+    from factoryline import compat_sha
+    from factoryline.worker_budget import _ScanProgress, seal_deadline
+
+    stats = dict(phase="inventory", elapsed_ms=1000, python_files_reused=0)
+    partial = _ScanProgress(stats).partial(1, False)
+    partial.update(scan_sha256="stale", run_receipt_sha256="stale")
+    report = seal_deadline(partial, stats, compat_sha)
+    assert "unknown" in report["message"] and "cleanup" in report["message"]
+    assert "scan_sha256" not in report
+    assert report.pop("run_receipt_sha256") == compat_sha(report)
+
+
+def test_scan_time_budget_preserves_completed_files_and_stops_slow_worker(
+    tmp_path, monkeypatch
+):
+    import sys
+    import time
+    from argparse import Namespace
+    from factoryline import assembly_process as ap
+    from factoryline.cli_first_lap import _execute_scan_request
+
+    # Keep startup independent of scanner imports. Exercise the actual supervisor,
+    # clock, worker progress channel and process-tree cleanup.
+    launcher = ap.run_cli_detailed
+    worker = """
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from factoryline.worker_budget import _SCAN_PROGRESS, scan_progress, scan_file_progress
+def emit(event):
+    print("CF_SCAN " + json.dumps(event), file=sys.stderr, flush=True)
+_SCAN_PROGRESS.set((os.getpid(), emit))
+scan_progress(total=10, phase="Python analysis")
+for index in range(10):
+    if index == 1:
+        time.sleep(30)
+    row = {"severity": "HIGH", "code": "TEST_RULE", "path": "first.py", "line": 1}
+    scan_file_progress(str(index), (None, [row], "audited"))
+"""
+
+    def slow_scan(cli, argv, cwd, **kwargs):
+        return launcher(
+            sys.executable, ["-I", "-S", "-c", worker, argv[3]], cwd, **kwargs
+        )
+
+    monkeypatch.setattr(ap, "run_cli_detailed", slow_scan)
+    args = Namespace(
+        root=str(tmp_path), time_budget=1, worker_config=None, require_complete=False
+    )
+    start = time.monotonic()
+    report, code, completed = _execute_scan_request(args, False)
+    assert 0.9 <= time.monotonic() - start < 6
+    assert code == 5 and not completed and report["deadline"]["cleanup_confirmed"]
+    from factoryline import compat_sha
+
+    assert "scan_sha256" not in report
+    assert report["run_receipt_sha256"] == compat_sha(
+        {k: v for k, v in report.items() if k != "run_receipt_sha256"}
+    )
+    assert report["gate"]["decision"] == "BLOCKED" and report["gate"]["failing"] == 1
+    security = report["static_security"]
+    assert security["findings"][0]["path"] == "first.py"
+    assert security["audit_coverage"] == {
+        "reason": "DEADLINE",
+        "complete": False,
+        "files_discovered": 10,
+        "files_audited": 1,
+        "files_remaining": 9,
+    }
 
 
 @pytest.mark.parametrize("limit", [0, -1, True, "500", 2001])
