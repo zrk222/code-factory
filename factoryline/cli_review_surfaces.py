@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cli_coordination as journal
+from . import counterexample as ce
 from .cli_coordination import (
     _display_value,
     _edit_digest,
@@ -114,7 +115,7 @@ def add_parser(sub: Any) -> None:
 
     counterexample = sub.add_parser(
         "counterexample",
-        help="compile and verify deterministic negative-proof obligations without execution",
+        help="plan, review, or explicitly reproduce a pinned functional counterexample",
     )
     counterexample_sub = counterexample.add_subparsers(
         required=True, dest="counterexample_cmd"
@@ -151,7 +152,8 @@ def add_parser(sub: Any) -> None:
         help="advisory v4.1: paired locations, one concrete example",
     )
     pair.add_argument("--second-look", nargs=2, help="fresh pair for unresolved cases")
-    for command in (counterexample_plan, counterexample_verify, pair):
+    probe = ce.add_probe_parser(counterexample_sub)
+    for command in (counterexample_plan, counterexample_verify, pair, probe):
         command.add_argument("--root", default=".")
         command.add_argument("--json", action="store_true")
 
@@ -343,18 +345,14 @@ def _bounded_output(
 
 
 def _handle_counterexample(args):
-    from .counterexample import (
-        CounterexampleError,
-        compile_counterexample_plan,
-        review_counterexample,
-        verify_counterexample_plan,
-        write_counterexample_plan,
-    )
-
     workspace = Path(args.root).resolve()
     try:
+        if args.counterexample_cmd == "reproduce":
+            item = journal.record_probe(workspace, args)
+            print(json.dumps(item, indent=2, sort_keys=True))
+            return 0 if item["execution_verified"] else 2
         if args.counterexample_cmd == "review":
-            item = review_counterexample(workspace, args)
+            item = ce.review_counterexample(workspace, args)
             print(json.dumps(item, indent=2, sort_keys=True))
             return int(item.get("verdict", "PASS") != "PASS")
         if args.counterexample_cmd == "plan":
@@ -362,17 +360,17 @@ def _handle_counterexample(args):
             out = _bounded_output(
                 workspace,
                 args.out,
-                CounterexampleError,
+                ce.CounterexampleError,
                 "COUNTEREXAMPLE_PATH_INVALID",
                 "plan output must stay inside the workspace",
             )
-            payload = compile_counterexample_plan(workspace, source)
-            path = write_counterexample_plan(payload, out)
+            payload = ce.compile_counterexample_plan(workspace, source)
+            path = ce.write_counterexample_plan(payload, out)
             payload = {**payload, "path": str(path.resolve())}
         else:
             plan = _workspace_path(workspace, args.plan)
-            payload = verify_counterexample_plan(workspace, plan)
-    except CounterexampleError as exc:
+            payload = ce.verify_counterexample_plan(workspace, plan)
+    except ce.CounterexampleError as exc:
         return _review_error(args, "counterexample", exc, exc.code)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))

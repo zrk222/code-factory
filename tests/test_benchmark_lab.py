@@ -5136,6 +5136,66 @@ def test_batch_history_requires_actual_typescript_edit_overlap(tmp_path):
     )
 
 
+def test_swe_source_alignment_uses_complete_unique_context_before_scoring():
+    from evals.build_dataset import aligned_deletions
+
+    patch = "--- a/a.py\n+++ b/a.py\n@@ -6,3 +6,3 @@\n before\n-bug\n+fix\n after\n"
+    source = b"other\nbefore\nbug\nafter\n"
+    assert aligned_deletions(patch, {"a.py": source}) == {"a.py": [3]}
+    assert aligned_deletions(patch, {"a.py": b"\n\n\n\n" + source}) == {"a.py": [7]}
+    for bad in (
+        {},
+        {"a.py": b"prefix\n" + source * 2},
+        {"a.py": source.replace(b"after", b"x")},
+    ):
+        with pytest.raises(ValueError):
+            aligned_deletions(patch, bad)
+    with pytest.raises(ValueError):
+        aligned_deletions(patch * 2, {"a.py": source})
+
+
+def test_swe_alignment_ignores_additions_and_handles_old_side_escapes():
+    from evals.build_dataset import aligned_deletions
+
+    patch = (
+        "--- a/a.py\n+++ b/a.py\n@@ -2 +2 @@\n--- mark\n+++ text\n"
+        "\\ No newline at end of file\n"
+        "diff --git a/b.py b/b.py\n--- /dev/null\n+++ b/b.py\n@@ -0,0 +1 @@\n+x\n"
+    )
+    assert aligned_deletions(patch, {"a.py": b"-- mark"}) == {"a.py": [1]}
+    with pytest.raises(ValueError):
+        aligned_deletions(patch.replace("-2 +2", "-2,3 +2"), {"a.py": b"-- mark"})
+
+
+def test_swe_preflight_pins_original_sources_and_records_drift(tmp_path):
+    from evals.build_dataset import preflight_coordinates
+
+    data = b"correct line\n"
+    key = hashlib.sha256(data).hexdigest()
+    (tmp_path / key).write_bytes(data)
+    manifest = tmp_path / "inputs.jsonl"
+    entry = dict(
+        case_id="case-1",
+        sources={"file.py": key},
+        patch="--- a/file.py\n+++ b/file.py\n@@ -3 +3 @@\n-correct line\n+replacement\n",
+    )
+    line = json.dumps(entry).encode() + b"\n"
+    manifest.write_bytes(line)
+    pin = hashlib.sha256(line).hexdigest()
+    result = preflight_coordinates(manifest, pin)
+    assert result["targets"]["case-1"] == {"file.py": [1]}
+    assert result["drifted_cases"] == ["case-1"]
+    assert result["input_sha256"] == pin and not result["scored"]
+    manifest.write_bytes(line * 2)
+    for bad in (pin, hashlib.sha256(line * 2).hexdigest()):
+        with pytest.raises(ValueError):
+            preflight_coordinates(manifest, bad)
+    manifest.write_bytes(line)
+    (tmp_path / key).write_bytes(b"wrong bytes")
+    with pytest.raises(ValueError):
+        preflight_coordinates(manifest, pin)
+
+
 def test_swe_original_lines():
     from evals.build_dataset import _swe_lines
 
@@ -5681,6 +5741,233 @@ def test_single_witness_review_is_explicit_and_bound_to_current_source(
     assert review(*pair)[0] == 2
     submit("peer", True)
     assert review(*pair)[0] == 2
+
+
+def test_paired_probe_requires_execution_at_an_agreed_site(tmp_path):
+    from factoryline import counterexample
+
+    path, pin, _ = _probe_plan(tmp_path)
+    _, parts = counterexample._probe_inputs(path, pin)
+    assert parts["sites"] == [(1, 1)]
+
+
+def test_paired_probe_cli_refuses_unbound_and_overwrite(tmp_path, monkeypatch, capsys):
+    from factoryline import repair_sandbox as pair
+    from factoryline.cli import main
+
+    path, pin, _ = _probe_plan(tmp_path)
+    args = [
+        "counterexample",
+        "reproduce",
+        path.name,
+        "--root",
+        str(tmp_path),
+        "--json",
+        "--plan-sha256",
+        pin,
+        "--out",
+    ]
+    calls = []
+
+    def unavailable(*_):
+        calls.append(1)
+        raise ValueError("private failure")
+
+    monkeypatch.setattr(pair, "_probe_engine", unavailable)
+    assert main([*args, "../outside.json"]) == 2
+    assert main([*args, path.name]) == 2
+    assert not calls
+    capsys.readouterr()
+    assert main([*args, "receipt.json"]) == 2
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    assert json.loads(capsys.readouterr().out) == receipt
+    assert receipt["reviewed_claim"] == "UNVERIFIED"
+    assert receipt["decision"] == "INCOMPLETE" and "private" not in str(receipt)
+    assert main([*args, "receipt.json"]) == 2
+    assert calls == [1]
+
+
+def test_paired_probe_repaired_source_inverts_claim_interpretation():
+    from factoryline.repair_sandbox import _witness_result
+
+    assert _witness_result("REPRODUCED", "original") == "OBSERVED_FAILURE"
+    assert _witness_result("REPRODUCED", "repair") == "EXPECTED_OUTPUT"
+    assert _witness_result("PERSISTS", "repair") == "OBSERVED_FAILURE"
+    assert _witness_result("UNSTABLE", "original") == "UNVERIFIED"
+
+
+def _probe_plan(tmp_path):
+    parts = {
+        "original": b"def ok(n): return n > 5\n",
+        "repair": b"def ok(n): return n >= 5\n",
+        "probe": b"from subject import ok\nprint(ok(5))\n",
+    }
+    plan = {
+        "case_id": "bound-1",
+        "image": "sha256:" + "d" * 64,
+        "scope": "non-security-functional",
+        "reviewed_arm": "original",
+        "failure_sha256": hashlib.sha256(b"False\n").hexdigest(),
+        "expected_sha256": hashlib.sha256(b"True\n").hexdigest(),
+    }
+    packet = "c" * 24
+    sources = {"api.py": hashlib.sha256(parts["original"]).hexdigest()}
+    vote = dict(
+        case_id="bound-1",
+        status="BLOCK",
+        packet=packet,
+        votes=["BLOCK", "BLOCK"],
+        witnesses=1,
+        locations=[[["api.py", 1]], [["api.py", 1]]],
+    )
+    binding = dict(
+        packet=packet,
+        base_sources=sources,
+        source_sha256=hashlib.sha256(
+            json.dumps(sources, separators=(",", ":")).encode()
+        ).hexdigest(),
+    )
+    for name, obj in (("outcome", vote), ("binding", binding)):
+        data = json.dumps(obj).encode()
+        (tmp_path / (name + ".json")).write_bytes(data)
+        plan[name + "_sha256"] = hashlib.sha256(data).hexdigest()
+    for key, data in parts.items():
+        (tmp_path / (key + ".py")).write_bytes(data)
+        plan[key + "_sha256"] = hashlib.sha256(data).hexdigest()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf8")
+    return path, hashlib.sha256(path.read_bytes()).hexdigest(), plan
+
+
+@pytest.mark.parametrize(
+    ("file", "key", "value"),
+    [
+        ("outcome", "status", "PASS"),
+        ("outcome", "case_id", "other"),
+        ("outcome", "witnesses", False),
+        ("outcome", "locations", [[["api.py", 1]], [["api.py", 90]]]),
+        ("binding", "packet", "e" * 24),
+        ("binding", "source_sha256", "0" * 64),
+        ("plan", "scope", "unknown"),
+        ("plan", "reviewed_arm", "repair"),
+        ("plan", "image", "python:latest"),
+    ],
+)
+def test_paired_probe_rejects_unbound_vote(tmp_path, monkeypatch, file, key, value):
+    from factoryline import repair_sandbox as pair
+
+    path, _, plan = _probe_plan(tmp_path)
+    target = tmp_path / (file + ".json")
+    rec = json.loads(target.read_bytes())
+    rec[key] = value
+    target.write_text(json.dumps(rec))
+    if file != "plan":
+        plan[file + "_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    with pytest.raises(ValueError):
+        pair.reproduce_counterexample(
+            path, hashlib.sha256(path.read_bytes()).hexdigest()
+        )
+
+
+@pytest.mark.parametrize("changed", ["original", "repair", "probe", "plan"])
+def test_paired_probe_rejects_stale_inputs_before_dispatch(
+    tmp_path, monkeypatch, changed
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, _ = _probe_plan(tmp_path)
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    (path if changed == "plan" else tmp_path / (changed + ".py")).write_bytes(
+        b"replaced"
+    )
+    with pytest.raises(ValueError, match="digest"):
+        pair.reproduce_counterexample(path, pin)
+
+
+@pytest.mark.parametrize(
+    ("outputs", "status"),
+    [
+        ([b"False\n", b"True\n"], "REPRODUCED"),
+        ([b"False\n", b"False\n"], "PERSISTS"),
+        ([b"True\n", b"True\n"], "NOT_REPRODUCED"),
+        ([b"False\n", b"exception"], "INCONCLUSIVE"),
+        ([b"True\n", b"False\n"], "INCONCLUSIVE"),
+        ([b"False\n", b"True\n", b"False\n", b"False\n"], "UNSTABLE"),
+    ],
+)
+def test_paired_probe_requires_expected_direction(
+    tmp_path, monkeypatch, outputs, status
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, plan = _probe_plan(tmp_path)
+    calls = []
+
+    def run(base, args, timeout):
+        assert base == ["docker", "--host", "unix:///local"]
+        assert {
+            "--network=none",
+            "--pull=never",
+            "--user=1000:1000",
+            "--cap-drop=ALL",
+            "--read-only",
+            plan["image"],
+        } <= set(args)
+        mount = args[args.index("--mount") + 1].split("source=")[1].split(",")[0]
+        assert set(p.name for p in Path(mount).iterdir()) == {"probe.py", "subject.py"}
+        calls.append((Path(mount) / "subject.py").read_bytes())
+        seq = outputs + outputs[::-1]
+        return {"exit_code": 0}, seq[len(calls) - 1] + b"\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(
+        pair, "_probe_engine", lambda *_: ["docker", "--host", "unix:///local"]
+    )
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(pair, "confirm_worker_removal", lambda *_: True)
+    result = pair.reproduce_counterexample(path, pin)
+    assert result["decision"] == status
+    assert result["execution_verified"] is (status == "REPRODUCED")
+    assert not result["independent"] and not result["blocking_authority"]
+    assert result["plan_sha256"] == pin and "False\\n" not in json.dumps(result)
+    assert calls == [
+        (tmp_path / (key + ".py")).read_bytes()
+        for key in ("original", "repair", "repair", "original")
+    ]
+
+
+@pytest.mark.parametrize(
+    "fault", ["exit", "cleanup", "timeout", "early_exit", "off_target"]
+)
+def test_paired_probe_fails_closed_on_worker_errors(tmp_path, monkeypatch, fault):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, _ = _probe_plan(tmp_path)
+    removals = []
+
+    def run(*_):
+        if fault == "off_target":
+            return {"exit_code": 0}, b"False\n\nCF_PROBE_OFF_TARGET\n"
+        if fault == "timeout":
+            raise pair.RuntimeAuditError("timeout", "private text")
+        return {
+            "exit_code": int(fault == "exit")
+        }, b"False\n" if fault == "early_exit" else b"False\n\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: ["docker"])
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(
+        pair,
+        "confirm_worker_removal",
+        lambda *a: removals.append(a[-1]) or fault != "cleanup",
+    )
+    result = pair.reproduce_counterexample(path, pin)
+    assert len(removals) == 1
+    expected = "OFF_TARGET" if fault == "off_target" else "INCOMPLETE"
+    assert result["decision"] == expected and not result["execution_verified"]
+    assert result["reviewed_claim"] == "UNVERIFIED"
+    assert "private text" not in json.dumps(result)
 
 
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
