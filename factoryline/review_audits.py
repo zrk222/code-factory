@@ -893,16 +893,29 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
 def _oracle_ancestor_map(
     body: list[ast.stmt], scope: ast.AST | None = None
 ) -> dict[int, tuple]:
+    """Map every descendant to its lineage, visiting children as iter_child_nodes."""
     parents = {}
+    ast_cls, list_cls = ast.AST, list
     for statement in body:
         ancestors = ((scope, statement),) if scope is not None else ()
         parents[id(statement)] = ancestors
         pending = [(statement, ancestors)]
+        pop, push = pending.pop, pending.append
         while pending:
-            parent, ancestors = pending.pop()
-            for child in ast.iter_child_nodes(parent):
-                parents[id(child)] = (*ancestors, (parent, child))
-                pending.append((child, parents[id(child)]))
+            parent, ancestors = pop()
+            values = parent.__dict__
+            for field in parent._fields:
+                value = values.get(field)
+                if isinstance(value, ast_cls):
+                    children = (value,)
+                elif isinstance(value, list_cls):
+                    children = value
+                else:
+                    continue
+                for child in children:
+                    if isinstance(child, ast_cls):
+                        lineage = parents[id(child)] = (*ancestors, (parent, child))
+                        push((child, lineage))
     return parents
 
 
@@ -2529,12 +2542,14 @@ def _has_local_assertion(
     unittest_context: bool = False,
     strong: bool = False,
     nodes: list[ast.AST] | None = None,
+    vacuous: set[int] | frozenset[int] | None = None,
 ) -> bool:
     """Stop at one witness. The diagnostic pass still collects every weak oracle."""
     nodes = _test_oracle_body_nodes(node, aliases) if nodes is None else nodes
-    vacuous = _direct_test_vacuous_assertions(
-        node, _scope_security_aliases(aliases, node)
-    )
+    if vacuous is None:
+        vacuous = _direct_test_vacuous_assertions(
+            node, _scope_security_aliases(aliases, node)
+        )
     for child in nodes:
         if not isinstance(child, (ast.Assert, ast.Call)) or not _effective_assertion(
             child, aliases
@@ -2612,22 +2627,61 @@ def _strong_local_assertion(
     ) or _has_manual_failure(node, aliases)
 
 
+def _helper_has_oracle(
+    memo: dict,
+    node: ast.AST,
+    aliases: dict[str, str],
+    helpers: set[str],
+    *,
+    unittest_context: bool,
+    require_strong: bool,
+) -> bool:
+    """Match the strong/meaningful oracle checks, scoping each function once."""
+    facts = memo.get(id(node))
+    if facts is None or facts[0] is not node or facts[1] is not aliases:
+        scoped = _scope_security_aliases(aliases, node)
+        vacuous = _direct_test_vacuous_assertions(
+            node, _scope_security_aliases(scoped, node)
+        )
+        facts = [node, aliases, scoped, None, frozenset(vacuous)]
+        memo[id(node)] = facts
+    if _has_local_assertion(
+        node,
+        dict(facts[2]),
+        helpers,
+        unittest_context=unittest_context,
+        strong=require_strong,
+        vacuous=facts[4],
+    ):
+        return True
+    if facts[3] is None:
+        facts[3] = _has_manual_failure(node, dict(facts[2]))
+    return facts[3]
+
+
 def _local_assertion_helpers(
-    tree: ast.Module, aliases: dict[str, str], *, unittest_context: bool = False
+    tree: ast.Module,
+    aliases: dict[str, str],
+    *,
+    unittest_context: bool = False,
+    memo: dict | None = None,
 ) -> set[str]:
     functions = {
         node.name: node for node in tree.body if isinstance(node, _FUNCTION_NODES)
     }
+    memo = {} if memo is None else memo
     helpers: set[str] = set()
     changed = True
     while changed:
         changed = False
         for name, node in functions.items():
-            if name not in helpers and _strong_local_assertion(
+            if name not in helpers and _helper_has_oracle(
+                memo,
                 node,
-                _scope_security_aliases(aliases, node),
+                aliases,
                 helpers,
                 unittest_context=unittest_context,
+                require_strong=True,
             ):
                 helpers.add(name)
                 changed = True
@@ -2640,24 +2694,28 @@ def _local_weak_assertion_helpers(
     *,
     unittest_context: bool = False,
     strong_helpers: set[str] | None = None,
+    memo: dict | None = None,
 ) -> set[str]:
     functions = {
         node.name: node for node in tree.body if isinstance(node, _FUNCTION_NODES)
     }
+    memo = {} if memo is None else memo
     strong = strong_helpers
     if strong is None:
         strong = _local_assertion_helpers(
-            tree, aliases, unittest_context=unittest_context
+            tree, aliases, unittest_context=unittest_context, memo=memo
         )
     return {
         name
         for name, node in functions.items()
         if name not in strong
-        and _meaningful_local_assertion(
+        and _helper_has_oracle(
+            memo,
             node,
-            _scope_security_aliases(aliases, node),
+            aliases,
             strong,
             unittest_context=unittest_context,
+            require_strong=False,
         )
     }
 
@@ -3682,9 +3740,10 @@ def _imported_oracle_helper_sets(
         if summary is None:
             raw_aliases = _module_security_aliases(tree)
             module_aliases = _scope_security_aliases(raw_aliases, tree)
-            strong = _local_assertion_helpers(tree, module_aliases)
+            memo: dict = {}
+            strong = _local_assertion_helpers(tree, module_aliases, memo=memo)
             weak = _local_weak_assertion_helpers(
-                tree, module_aliases, strong_helpers=strong
+                tree, module_aliases, strong_helpers=strong, memo=memo
             )
             exported = {
                 name
@@ -5335,10 +5394,11 @@ def _security_scan_tree(
         tree._oracle_mock_fixture_provenance = context.get(
             "mock_fixture_provenance", {}
         )
-        local_helpers = _local_assertion_helpers(tree, oracle_aliases)
+        helper_memo: dict = {}
+        local_helpers = _local_assertion_helpers(tree, oracle_aliases, memo=helper_memo)
         helper_names = local_helpers | set(context.get("helpers", ()))
         weak_helper_names = _local_weak_assertion_helpers(
-            tree, oracle_aliases, strong_helpers=local_helpers
+            tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
         ) | set(context.get("weak_helpers", ()))
         unittest_methods = _unittest_test_methods(tree, oracle_aliases)
         for cls in tree.body:
