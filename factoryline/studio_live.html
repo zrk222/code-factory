@@ -1784,6 +1784,8 @@
     #brief-event {font-size:clamp(11px,2.65cqi,.8rem);font-weight:650;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
     #brief-event[data-tone="saved"] {color:var(--accent)}
     #brief-event[data-tone="more"] {color:var(--warm)}
+    #brief-event[data-tone="stale"] {color:var(--muted);font-style:italic}
+    #meter-table[data-briefs="stale"] :is(#session-cf,#session-base,#session-saved,#lifetime-cf,#lifetime-base,#lifetime-saved) {opacity:.55}
     @container(max-width:390px) {#meter-source:has(+ #usage-delta[data-live=true]) {display:none}}
     @container(max-width:410px) {
       #meter-table {font-size:clamp(.71rem,3.45cqi,.83rem)}
@@ -3873,7 +3875,7 @@
       }
       document.getElementById("cf-bar").setAttribute("aria-label",short+" · "+(unit||"tokens"));
       document.getElementById("baseline-bar").setAttribute("aria-label",full+" · "+(unit||"tokens"));
-      document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit:"Without CF minus with CF. Negative means more tokens used.";
+      document.getElementById("usage-comparison").title=unit?"Full JSON minus the CF brief in "+unit+". "+BRIEF_SOURCE_TITLE:"Without CF minus with CF. Negative means more tokens used.";
       const tracked=totals?.install!=null || Boolean(editor);
       document.getElementById("manual-pair").hidden=Boolean(editor || native);
       paintBriefEvent(editor,context);
@@ -3947,30 +3949,44 @@
         "Counts update automatically and can include work outside Code Factory. Run a local check or scan to see its summary size. Only matched runs measure end-to-end savings.";
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    const BRIEF_STALE_MS=30*60*1000, BRIEF_SOURCE="From CF briefs · ";
+    const BRIEF_SOURCE_TITLE="CF brief, Full and Saved change only when a Code Factory command returns a brief. Used stays live.";
+    let lastBriefPaint=null;
+    function briefAge(ms) {
+      const minutes=Math.floor(ms/60000), hours=Math.floor(minutes/60);
+      return hours ? hours+" h "+(minutes%60)+" min" : minutes+" min";
+    }
     function paintBriefEvent(editor,context) {
-      const el=document.getElementById("brief-event"), sample=context?.latest;
+      lastBriefPaint={editor,context};
+      const el=document.getElementById("brief-event"), table=document.getElementById("meter-table"), sample=context?.latest;
       const valid=editor && context?.unit==="tokens" && Number.isSafeInteger(sample?.sequence) &&
         sample.sequence>0 && Number.isSafeInteger(sample.at_ms) && sample.at_ms>0 && sample.at_ms<8640000000000000 &&
         [sample.full,sample.brief].every(v=>typeof v==="string" && /^[1-9]\d{0,39}$/.test(v));
       el.hidden=!editor;
+      const age=valid ? Math.max(0,Date.now()-sample.at_ms) : 0, stale=age>BRIEF_STALE_MS;
+      if(stale) table.dataset.briefs="stale"; else delete table.dataset.briefs;
       if(!editor) {el.textContent="";delete el.dataset.sample;return}
       if(!valid) {
         el.dataset.tone="";
-        const idle=context?.session?.pairs ? "Tracking new reports · repeats count once" : "Waiting for a report · run a check";
+        const idle=BRIEF_SOURCE+(context?.session?.pairs ? "tracking new reports · repeats count once" : "waiting for a report · run a check");
         if(el.textContent!==idle) el.textContent=idle;
-        el.removeAttribute("title");
+        el.title=BRIEF_SOURCE_TITLE;
         delete el.dataset.sample;
         return;
       }
-      const key=editor+"-"+sample.sequence+"-"+sample.at_ms;
+      const key=editor+"-"+sample.sequence+"-"+sample.at_ms+(stale?"-"+Math.floor(age/60000):"");
       if(el.dataset.sample===key) return;
-      const fresh=el.dataset.sample!==undefined;
+      const fresh=el.dataset.sample!==undefined && !stale;
       el.dataset.sample=key;
       const diff=BigInt(sample.full)-BigInt(sample.brief);
       const change=diff===0n?"equal size":countFormat.format(diff>0n?diff:-diff)+(diff>0n?" fewer":" more")+" tokens";
-      el.dataset.tone=diff>0n?"saved":diff<0n?"more":"";
-      el.textContent=(sample.repeated?"Repeat · ":"Last brief · ")+change+" · "+meterClock.format(sample.at_ms);
-      el.title=sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.";
+      const at=meterClock.format(sample.at_ms);
+      el.dataset.tone=stale?"stale":diff>0n?"saved":diff<0n?"more":"";
+      el.textContent=BRIEF_SOURCE+(stale ?
+        "none for "+briefAge(age)+" · last "+change+" at "+at+" · Used is live" :
+        (sample.repeated?"Repeat · ":"last ")+change+" · "+at);
+      el.title=stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
+        sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.";
       if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         el.animate([{opacity:.35},{opacity:1}],{duration:420});
     }
@@ -6654,6 +6670,9 @@
     setInterval(() => {
       checkViewerBuild();
     }, 60000);
+    setInterval(() => {
+      if (lastBriefPaint && !paused && !document.hidden) paintBriefEvent(lastBriefPaint.editor, lastBriefPaint.context);
+    }, 30000);
     async function checkViewerBuild() {
       if (!viewerBinding) return;
       try {
