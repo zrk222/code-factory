@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 import sys
@@ -121,6 +125,15 @@ def add_parser(sub: Any) -> None:
     agent_sub.add_parser(
         "claude-start", help="bind the Claude Code session to local checks"
     )
+    agent_sub.add_parser(
+        "claude-pre-tool",
+        help="Claude Code PreToolUse hook: route CF commands through factory-live "
+        "and run strict doctor before the first code edit in a repository",
+    )
+    agent_sub.add_parser(
+        "claude-post-tool",
+        help="Claude Code PostToolUse hook: show CF VERIFIED when a CF check passes",
+    )
     stop_gate = agent_sub.add_parser(
         "stop-gate",
         help="Claude Code Stop hook: block a completion claim that nothing verified "
@@ -132,6 +145,12 @@ def add_parser(sub: Any) -> None:
         help="add this hook to the project's .claude/settings.json",
     )
     stop_gate.add_argument("--root", default=".")
+    stop_gate.add_argument(
+        "--strict",
+        action="store_true",
+        help="also block a stop when code changed and no Code Factory check "
+        "passed after the last edit, whatever the final message says",
+    )
 
 
 def _run_contract_command(args: Any) -> dict[str, Any]:
@@ -439,7 +458,8 @@ def _verification_name(command: str) -> str | None:
     ):
         return None
     head = re.sub(
-        r"^(?:rtk\s+(?:proxy\s+)?)?(?:factory-live\b[^|]*?\s--\s+)?",
+        r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
+        r"(?:factory-live\b[^|]*?\s--\s+)?",
         "",
         command.strip(),
     )
@@ -462,11 +482,23 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     check_name = _verification_name(command)
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
-        passed = bool(output.strip()) and not error and not _FAILED.search(output)
+        passed = _check_passed(check_name, output) and not error
         return ("verify", check_name, passed and "|" not in command)
     if _MUTATE.search(command):
         return ("edit", f"{name} {short}", "")
     return None
+
+
+def _check_passed(name, output, response=None):
+    if not output.strip() or _FAILED.search(output):
+        return False
+    if name.split()[0] not in _CF_CHECK_TOOLS:
+        return True
+    from .agentic_control import cf_verification_passed, tool_failed
+
+    if isinstance(response, dict) and tool_failed(response):
+        return False
+    return cf_verification_passed(name, output)
 
 
 def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
@@ -534,12 +566,32 @@ def _hollow_survivors(root: Path) -> str | None:
     )
 
 
-def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
+def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
+    """Strict mode: a Code Factory check must pass after the latest code edit."""
+    edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
+    if not edits:
+        return None
+    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e)]
+    if not checks:
+        return (
+            "no Code Factory check ran after your last code edit "
+            f"({events[edits[-1]][1]})"
+        )
+    if not checks[-1][2]:
+        return f"the last Code Factory check after your edit did not pass ({checks[-1][1]})"
+    return None
+
+
+def _cf_check(event: tuple) -> bool:
+    return event[0] == "verify" and event[1].split()[0] in _CF_CHECK_TOOLS
+
+
+def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
         return {}
     latest = event.get("last_assistant_message")
-    if isinstance(latest, str) and not _claims(latest):
+    if not strict and isinstance(latest, str) and not _claims(latest):
         return {}  # nothing is claimed, so the transcript need not be read
     try:
         rows = _read_session(event.get("transcript_path"))
@@ -550,8 +602,10 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
         }
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
-    events = _session_events(rows) if claims else []
-    problem = (_unverified(events, root) or _hollow_survivors(root)) if claims else None
+    events = _session_events(rows) if claims or strict else []
+    problem = (_cf_check_problem(events, root) if strict else None) or (
+        (_unverified(events, root) or _hollow_survivors(root)) if claims else None
+    )
     if not problem:
         check = _verified_by(events, root)
         return (
@@ -563,6 +617,8 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
             else {}
         )
     quoted = ", ".join(f'"{claim}"' for claim in claims)
+    if not claims:
+        return _strict_stop_response(problem, bool(event.get("stop_hook_active")))
     if event.get("stop_hook_active"):
         return {
             "systemMessage": f"Code Factory stop gate: Claude stopped with an "
@@ -575,12 +631,191 @@ def _stop_gate_decision(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
+    if active:
+        return {
+            "systemMessage": f"Code Factory stop gate: Claude stopped with unverified "
+            f"code: {problem}. Check it before relying on it."
+        }
+    return {
+        "decision": "block",
+        "reason": f"Code Factory stop gate: {problem}. Run `{_LIVE_PREFIX}factory "
+        "check --json` in the foreground against the current files, then report "
+        "the result. If it cannot pass, say exactly what is unverified.",
+    }
+
+
+# --- Claude Code tool hooks ------------------------------------------------
+# PreToolUse sends CF commands through factory-live, so the live pane records
+# them, and runs strict doctor once per session and repository before the
+# first code edit. PostToolUse puts CF VERIFIED in the chat when a CF check
+# passes. Neither starts a paid check or approves a release.
+_CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
+_CF_CHECK_TOOLS = frozenset({"factory", "forge"})
+_CF_COMMAND = re.compile(
+    r"^(?P<lead>\s*(?:timeout\s+\d+\s+)?)" + _CF_TOOLS + r"(?=\s|$)", re.IGNORECASE
+)
+_CF_CHAINED = re.compile(
+    r"(?:&&|\|\||[;|\n(]|\$\()\s*(?:timeout\s+\d+\s+)?" + _CF_TOOLS + r"(?=\s|$)",
+    re.IGNORECASE,
+)
+_LIVE_PREFIX = "factory-live --root . --host claude -- "
+_LIVE_SCRIPT = (
+    "import sys; from factoryline.cli_bootstrap import live_main; "
+    "sys.exit(live_main(sys.argv[1:]))"
+)
+_DOCTOR_TIMEOUT = 45
+_HOOKS_OFF = frozenset({"off", "0", "false"})
+
+
+def _deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _route_cf_command(command: str) -> dict[str, Any]:
+    """Refuse a direct CF command and name the factory-live command to run."""
+    if match := _CF_COMMAND.match(command):
+        rerun = match["lead"].lstrip() + _LIVE_PREFIX + command[match.end("lead") :]
+        return _deny(
+            "Code Factory: run CF commands through factory-live so the live pane "
+            f"records them. Rerun as: {rerun.strip()}"
+        )
+    if _CF_CHAINED.search(command):
+        return _deny(
+            "Code Factory: run each CF command on its own through factory-live, not "
+            "chained after other commands, so the live pane records it. Use "
+            "`factory-live --root <folder> --host claude -- factory check --json` "
+            "with the folder it acts on."
+        )
+    return {}
+
+
+def _repo_root(folder: Path) -> Path | None:
+    return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
+
+
+def _doctor_marker(session: object, root: Path) -> Path:
+    valid = isinstance(session, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session)
+    key = f"{session if valid else 'unknown'}\0{root}".encode()
+    name = hashlib.sha256(key).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "factoryline-claude" / name
+
+
+def _run_cf_doctor(root: Path) -> dict[str, Any]:
+    """Run `factory doctor --strict --json` through factory-live in ``root``."""
+    command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
+    command += ["--host", "claude", "--", "factory", "doctor", "--strict", "--json"]
+    try:
+        done = subprocess.run(
+            command,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_DOCTOR_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = f"factory doctor could not run ({type(exc).__name__})"
+        return {"ok": False, "url": None, "detail": detail}
+    found = re.search(r"http://127\.0\.0\.1:\d+/\S*", done.stderr + done.stdout)
+    start = done.stdout.find("{")
+    try:
+        report = json.JSONDecoder().raw_decode(done.stdout[start:])[0]
+    except ValueError:
+        report = {}
+    report = report if isinstance(report, dict) and start >= 0 else {}
+    ok = done.returncode == 0 and report.get("ok") is True
+    failed = [
+        f"{key} is false"
+        for key, value in report.items()
+        if key.endswith("_ok") and value is not True
+    ]
+    detail = "" if ok else ", ".join(failed) or f"exit code {done.returncode}"
+    return {"ok": ok, "url": found and found.group(0), "detail": detail}
+
+
+def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
+    """Run strict doctor before the first code edit in a repository this session."""
+    raw = str(
+        (event.get("tool_input") or {}).get(_EDIT_TOOLS[event["tool_name"]]) or ""
+    )
+    path = Path(os.path.abspath(Path(str(event.get("cwd") or ".")) / raw))
+    root = _repo_root(path.parent) if raw else None
+    if root is None or path.suffix.lower() in _DOC_SUFFIXES:
+        return {}
+    marker = _doctor_marker(event.get("session_id"), root)
+    if marker.exists():
+        return {}
+    result = _run_cf_doctor(root)
+    if not result["ok"]:
+        return _deny(
+            f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
+            f"code edits ({result['detail']}). Fix it or report the blocker; do not "
+            "edit around Code Factory."
+        )
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    pane = f" Live pane: {result['url']}." if result["url"] else ""
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "additionalContext": f"Code Factory doctor passed for {root.name}.{pane} "
+            f"After the last edit run `{_LIVE_PREFIX}factory check --json` in the "
+            "foreground with the edited scope.",
+        }
+    }
+
+
+def _claude_pre_tool(event: object) -> dict[str, Any]:
+    if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
+        raise ValueError("expected a Claude Code PreToolUse event")
+    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    name = event.get("tool_name")
+    if name in _SHELL_TOOLS:
+        return _route_cf_command(
+            str((event.get("tool_input") or {}).get("command") or "")
+        )
+    return _doctor_gate(event) if name in _EDIT_TOOLS else {}
+
+
+def _claude_post_tool(event: object) -> dict[str, Any]:
+    """Show CF VERIFIED in the chat as soon as a foreground CF check passes."""
+    if not isinstance(event, dict) or event.get("hook_event_name") != "PostToolUse":
+        raise ValueError("expected a Claude Code PostToolUse event")
+    inputs = event.get("tool_input") or {}
+    command = str(inputs.get("command") or "")
+    name = _verification_name(command)
+    if not name or name.split()[0] not in _CF_CHECK_TOOLS:
+        return {}
+    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    if inputs.get("run_in_background") or "|" in command:
+        return {}
+    response = event.get("tool_response")
+    output = response
+    if isinstance(response, dict):
+        if _FAILED.search(str(response.get("stderr") or "")):
+            return {}
+        output = response.get("stdout")
+    if not _check_passed(name, str(output or ""), response):
+        return {}
+    folder = Path(str(event.get("cwd") or ".")).name
+    return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}."}
+
+
 _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
 
 
 def _stop_gate_command() -> str:
-    import shutil
-
     if factory := shutil.which("factory"):
         return f'"{Path(factory).resolve()}" agent stop-gate'
     return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
@@ -689,7 +924,10 @@ def _claude_start(event):
                 "--host claude -- factory check with the actual edited scope. After the final edit, run a "
                 "foreground check covering that change. In the main reply show ✅ **[CF VERIFIED]** and "
                 "the exact scope only for a demonstrated pass. Report missing, stale, timed out or incomplete "
-                "checks without a stamp. Preserve approval gates. Never start paid checks automatically."
+                "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
+                "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
+                "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
+                "ends only after a passing CF check."
             ),
         }
     }
@@ -702,14 +940,23 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "claude-start":
         return _claude_start(event)
+    if args.agent_cmd == "claude-pre-tool":
+        return _claude_pre_tool(event)
+    if args.agent_cmd == "claude-post-tool":
+        return _claude_post_tool(event)
     if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
         raise ValueError("expected one Claude Code Stop event on standard input")
-    return _stop_gate_decision(event)
+    return _stop_gate_decision(event, strict=bool(getattr(args, "strict", False)))
+
+
+_HOOK_COMMANDS = frozenset(
+    {"stop-gate", "claude-start", "claude-pre-tool", "claude-post-tool"}
+)
 
 
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
-    if args.agent_cmd in {"stop-gate", "claude-start"}:
+    if args.agent_cmd in _HOOK_COMMANDS:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
