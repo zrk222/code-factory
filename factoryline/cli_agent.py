@@ -482,11 +482,23 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     check_name = _verification_name(command)
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
-        passed = bool(output.strip()) and not error and not _FAILED.search(output)
+        passed = _check_passed(check_name, output) and not error
         return ("verify", check_name, passed and "|" not in command)
     if _MUTATE.search(command):
         return ("edit", f"{name} {short}", "")
     return None
+
+
+def _check_passed(name, output, response=None):
+    if not output.strip() or _FAILED.search(output):
+        return False
+    if name.split()[0] not in _CF_CHECK_TOOLS:
+        return True
+    from .agent_contract import cf_verification_passed, tool_failed
+
+    if isinstance(response, dict) and tool_failed(response):
+        return False
+    return cf_verification_passed(name, output)
 
 
 def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
@@ -784,15 +796,17 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     name = _verification_name(command)
     if not name or name.split()[0] not in _CF_CHECK_TOOLS:
         return {}
-    response = event.get("tool_response")
-    if isinstance(response, dict):
-        output = f"{response.get('stdout') or ''} {response.get('stderr') or ''}"
-        stopped = bool(response.get("interrupted"))
-    else:
-        output, stopped = str(response or ""), False
-    if inputs.get("run_in_background") or stopped or "|" in command:
+    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
-    if not output.strip() or _FAILED.search(output):
+    if inputs.get("run_in_background") or "|" in command:
+        return {}
+    response = event.get("tool_response")
+    output = response
+    if isinstance(response, dict):
+        if _FAILED.search(str(response.get("stderr") or "")):
+            return {}
+        output = response.get("stdout")
+    if not _check_passed(name, str(output or ""), response):
         return {}
     folder = Path(str(event.get("cwd") or ".")).name
     return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}."}
