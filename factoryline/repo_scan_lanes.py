@@ -327,10 +327,8 @@ def _cached_python_lane(scan, root, **options):
         stats["phase"] = "checking coverage"
 
 
-def _local_python_reuse(saved, reused):
+def _local_python_reuse(saved, reused, matches_test):
     """Reuse only clean, self-contained rows inside a fresh project analysis."""
-    from .pytest_collection_audit import _pytest_file_matches
-
     flagged = {row["path"] for row in saved["findings"]}
     clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
 
@@ -342,7 +340,7 @@ def _local_python_reuse(saved, reused):
             or sha256(data).hexdigest() != binding["sha256"]
             or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
             or Path(relative).name == "conftest.py"
-            or _pytest_file_matches(relative, patterns["python_files"])
+            or matches_test(relative, patterns["python_files"])
         ):
             return None
         # Even import-free classes can inherit a contract from another module's
@@ -359,6 +357,18 @@ def _local_python_reuse(saved, reused):
         return binding, [], "audited"
 
     return lookup
+
+
+def _match_python_scan(memo, stats, reused, matches_test):
+    saved = _read_python_scan(*memo)
+    if not saved:
+        return None
+    # The HMAC binds shared inputs and the previous report's source digests.
+    # A partial match can supply clean rows, never a whole-workspace verdict.
+    if saved["sources"] == memo[2][1]:
+        return saved
+    stats["reuse_local"] = _local_python_reuse(saved, reused, matches_test)
+    return None
 
 
 def _reuse_python_observations(scan, root, options, stats):
@@ -381,15 +391,18 @@ def _reuse_python_observations(scan, root, options, stats):
     try:
         if stats["reuse"] and not any(k.startswith("oracle_") for k in options):
             memo = _scan_memo(root, options)
-        if memo and (saved := _read_python_scan(*memo)):
-            # The HMAC covers the shared scope and every prior source binding
-            # in the report. Only an exact manifest match can reuse the report.
-            if saved["sources"] != memo[2][1]:
-                stats["reuse_local"] = _local_python_reuse(saved, reused)
-            elif memo[2] == _scan_input_key(root, options):
-                stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
-                stats["cache"] = "reused"
-                return saved
+        if (
+            memo
+            and (
+                saved := _match_python_scan(
+                    memo, stats, reused, audit._pytest_file_matches
+                )
+            )
+            and memo[2] == _scan_input_key(root, options)
+        ):
+            stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
+            stats["cache"] = "reused"
+            return saved
     except errors:
         memo = None
     if not memo and stats.get("prewarm"):
