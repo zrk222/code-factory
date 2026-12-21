@@ -5529,6 +5529,12 @@ def test_functional_v4_scorer_rejects_changed_source_and_reused_reviews(tmp_path
     with pytest.raises(ValueError, match="Repeated reviewer"):
         v4._v4_result(vote, dict(vote, reviewer=" ONE "), src)
     path = tmp_path / "reviews.jsonl"
+    path.write_text(json.dumps(vote))
+    with pytest.raises(ValueError, match="Unbound context"):
+        v4._v4_reviews(path, {token: key}, {token: "a" * 64})
+    path.write_text(json.dumps(dict(vote, map_sha256="a" * 64)))
+    with pytest.raises(ValueError, match="Unbound context"):
+        v4._v4_reviews(path, {token: key})
     for rows, message in (
         ([vote, vote], "Duplicate"),
         ([dict(vote, rubric_sha256="0" * 64)], "Unbound"),
@@ -5663,6 +5669,168 @@ def test_functional_v4_keeps_keys_and_evidence_outside_packets(tmp_path, index, 
     with pytest.raises(SystemExit):
         _run_v4(argparse.ArgumentParser(), args, [])
     assert "separate" in capsys.readouterr().err
+
+
+def test_context_map_limits_hints_to_source_lines_and_does_not_include_review_text():
+    from evals.run_detector_outcomes import context_map
+
+    files = {"pkg/store.py": ["keep"] * 200, "misc.py": ["other = 4"]}
+    files["pkg/store.py"][33] = "def new_value(x):"
+    files["pkg/store.py"][180] = "    return 2"
+    issue = "Calling new_value(0) fails"
+    unsigned = context_map(files, issue, [])
+    assert "34 def new_value" in unsigned
+    assert "181     return" not in unsigned
+    focused = context_map(
+        files, issue, [("pkg/store.py", 181), ("not-here", 1), ("misc.py", 2000)]
+    )
+    assert "181     return 2" in focused and "not-here" not in focused
+    assert len(focused.splitlines()) < 60
+    assert "other = 4" not in focused
+    assert context_map({}, issue, []).endswith("files)\n\n")
+
+
+def test_context_map_uses_only_pinned_matching_panel(tmp_path):
+    from evals import run_detector_outcomes as runner
+    import shutil
+
+    base = runner.lab.SWE_PATH.parents[1] / "results" / "v1.0.0"
+    for name in ("witness-A.jsonl", "witness-B.jsonl", "witness-join.jsonl"):
+        shutil.copyfile(base / name, tmp_path / name)
+    hints = runner._context_anchors(tmp_path)
+    assert len(hints) == 140
+    assert all(isinstance(pair, tuple) and len(pair) == 2 for pair in hints)
+    for name in ("witness-A.jsonl", "witness-join.jsonl"):
+        path = tmp_path / name
+        path.write_bytes(b"{}\n")
+        with pytest.raises(ValueError, match="unrecognized|Unrecognized"):
+            runner._context_anchors(tmp_path)
+        shutil.copyfile(base / name, path)
+
+
+def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement():
+    from evals import run_detector_outcomes as v4
+
+    def row(name, line):
+        items = [_v4_finding(line)] if line else []
+        return dict(
+            reviewer=name,
+            judgment=dict(verdict="BLOCK" if line else "UNCLEAR", findings=items),
+        )
+
+    def decide(a, b, c, d):
+        return v4._cascade(
+            (a, b), ({"t": c}, {"t": d}), "t", {"price.py": ["a", "b", "c"]}
+        )
+
+    a, b = row("a", 1), row("b", 1)
+    c, d = row("c", 2), row("d", 2)
+    assert decide(a, b, None, None) == (("BLOCK", {("price.py", 1)}, False), False)
+    assert decide(None, b, c, d)[0][0] == "MISSING"
+    split = row("b", None)
+    assert decide(a, split, c, d) == (("BLOCK", {("price.py", 2)}, True), True)
+    assert decide(a, split, c, row("d", 1))[0][0] == "UNCLEAR"
+    assert decide(a, split, c, None)[0][0] == "MISSING"
+    assert decide(a, split, c, dict(d, judgment={}))[0][0] == "ERROR"
+    assert decide(a, row("b", 3), c, row("d", None))[0][0] == "BLOCK"
+    with pytest.raises(ValueError, match="Repeated reviewer"):
+        decide(a, split, c, row("A", 2))
+
+
+def test_counterexample_review_uses_exact_current_source_without_disclosing_code(
+    tmp_path, capsys
+):
+    from factoryline.cli_review_surfaces import add_parser, run
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    (tmp_path / "issue.txt").write_text(
+        "full_limit(5) should return True", encoding="utf-8"
+    )
+    source = tmp_path / "price.py"
+    source.write_text(
+        "def full_limit(n):\n    return n > 5  # private detail\n", encoding="utf-8"
+    )
+    command = [
+        "counterexample",
+        "review",
+        "issue.txt",
+        "price.py",
+        "--root",
+        str(tmp_path),
+        "--json",
+    ]
+
+    def invoke(*extra):
+        args = parser.parse_args(command + list(extra))
+        code = run(args)
+        raw = capsys.readouterr()
+        assert "private detail" not in raw.out + raw.err
+        return code, json.loads(raw.out or raw.err)
+
+    code, packet = invoke()
+    assert (
+        code == 0
+        and packet["state"] == "AWAITING_REVIEWS"
+        and not packet["execution_verified"]
+    )
+    assert packet["sites"] == [dict(file="price.py", line=1)]
+    assert "*.py.txt" not in packet["rubric"] and "packet_sha256" in packet["rubric"]
+    assert len(packet["review_engine_sha256"]) == 64
+    command[2] = str(tmp_path / "issue.txt")
+    assert invoke()[0] == 2
+    command[2] = "issue.txt"
+
+    def write(user, verdict):
+        obj = dict(
+            reviewer=user,
+            packet_sha256=packet["packet_sha256"],
+            judgment=dict(
+                verdict=verdict, findings=[_v4_finding(2)] if verdict == "BLOCK" else []
+            ),
+        )
+        (tmp_path / user).write_text(json.dumps(obj))
+
+    write("first", "BLOCK")
+    write("second", "BLOCK")
+    unexpected = json.loads((tmp_path / "second").read_text())
+    unexpected["approved"] = True
+    (tmp_path / "unexpected").write_text(json.dumps(unexpected))
+    assert invoke("--reviews", "first", "unexpected")[0] == 2
+    assert invoke("--reviews", "first", "first")[0] != 0
+    code, pair = invoke("--reviews", "first", "second")
+    assert pair["review_status"] == ["BLOCK", "BLOCK"]
+    assert code == 1 and pair["verdict"] == "BLOCK" and not pair["blocking_authority"]
+    assert (
+        pair["exact_matches"] == 1
+        and "counterexample" not in pair.get("matches", [{}])[0]
+    )
+    write("second", "UNCLEAR")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "UNCLEAR"
+    opts = ("--reviews", "first", "second", "--second-look", "third", "fourth")
+    write("third", "BLOCK")
+    write("fourth", "UNCLEAR")
+    assert invoke(*opts)[1]["verdict"] == "UNCLEAR"
+    write("fourth", "BLOCK")
+    code, extra = invoke(*opts)
+    assert code == 1 and extra["verdict"] == "BLOCK"
+    assert len(extra["review_sha256"]) == 4 and extra["evidence_pair"] == 2
+    assert invoke(*opts[:-1], "first")[0] == 2
+    assert invoke("--second-look", "third", "fourth")[0] == 2
+    write("second", "PASS")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "WARN"
+    write("first", "PASS")
+    write("second", "PASS")
+    assert invoke("--reviews", "first", "second")[1]["verdict"] == "PASS"
+    assert invoke(*opts)[0] == 2
+    source.write_text("def full_limit(n):\n    return n >= 5\n")
+    assert invoke("--reviews", "first", "second")[0] != 0
+    assert invoke("--anchor", "price.py:999")[0] != 0
+    assert invoke("--anchor", "other.py:1")[0] != 0
+    command[3] = "../outside.py"
+    assert invoke()[0] == 2
+    command[3] = "price.py"
+    assert invoke("--anchor", "price.py:2")[1]["sites"][0]["line"] == 2
 
 
 def test_swe_frozen(tmp_path):

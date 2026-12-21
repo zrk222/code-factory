@@ -89,6 +89,42 @@ packet at a time to an isolated reviewer with no sibling directory access.
 Require a reproduced failing input before treating a prediction as a defect
 that can block delivery.
 
+### Review a reported functional bug in your own Python project
+
+Save the expected behavior in `issue.txt`. Supply the relevant source and
+optional locations from your own investigation. Run from the workspace root.
+
+```sh
+factory counterexample review issue.txt price.py --anchor price.py:12 --json
+factory counterexample review issue.txt price.py --anchor price.py:12 --reviews a.json b.json --json
+```
+
+The first command ranks up to six sites and returns a rubric and packet
+digest. Give each reviewer the same issue, source, sites and rubric, keeping
+their answers separate. Each saves one object with this structure.
+
+```json
+{"reviewer":"alice","packet_sha256":"<digest from the first command>","judgment":{"verdict":"PASS","findings":[]}}
+```
+
+Use different reviewer IDs. Repeat the file and anchor arguments exactly.
+Changes to the issue, source, review engine or anchors invalidate prior votes.
+The command reads up to twelve Python files totaling 4 MiB. It makes no
+model calls and runs no project code. The receipt shows locations and vote
+status, omitting source and reviewer prose. Only a matching pair with
+supported traces can produce an advisory `BLOCK`. Check the predictions
+against the actual behavior before acting. Exit 0 means packet prepared
+or both reviewers passed. Exit 1 means review needed. Exit 2 means invalid
+input. The command uses no benchmark history.
+
+If `second_look_recommended` is true, ask two different reviewers to check
+the same packet without sharing the first answers. Repeat the second command
+with `--second-look c.json d.json` appended. Code Factory keeps the first
+decision unless both new reviewers supply supported examples at the exact
+same location. It never pairs votes from different rounds. A two-reviewer
+pass or an exact match in the first round ends the review. The receipt
+reports both rounds' status, four file hashes and the selected pair.
+
 ### Paired counterexamples on the public panel
 
 Use `functional-v4` for the reported functional issue only. Prepare all 140
@@ -118,6 +154,24 @@ counts every unclear case in its original denominator. Local predictions on
 this exposed panel cannot establish independent recall or a production
 false-positive rate. The scorer checks locations and format. Reproducing the
 failure and authenticating reviewer independence are separate checks.
+
+For a development comparison, add `--context-map` to **both** commands.
+Use a new output directory. The map shows up to six short source excerpts
+using issue identifiers and coordinates from the frozen witness reviews.
+It omits prior review text and verdicts. Those coordinates still come from
+the exposed panel, including the batch with possible cross-packet reads.
+Use the full source to verify a claim. A line appearing on the map earns
+no credit. Each review row must also include `map_sha256` for its delivered
+`map.txt`. Scoring rebuilds every map from the pinned inputs and rejects any
+mismatch. This mode cannot establish held-out performance.
+
+To replay the second look, use the same join file and source packets. Pass
+the original plain tables with `--reviews A.jsonl B.jsonl`, then append
+`--context-map --second-look mapped-A.jsonl mapped-B.jsonl`. Only the second
+pair consumes the map. Missing requested votes or invalid judgments withhold
+the score. The receipt marks this retrospective comparison as `post_hoc`.
+The count of second looks describes routing on replay. All four sets of
+judgments were collected in full for development.
 
 ## Q9 hosted static results · 2026-12-11
 
