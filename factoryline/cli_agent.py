@@ -690,8 +690,8 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
         return _deny(
             f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
             f"code edits ({result['detail']}). Apply that fix, or run `factory-live "
-            f'--root "{root}" --host claude -- factory doctor --strict` to see each '
-            "failing brick's fix, then retry this edit."
+            f'--root "{root}" --host claude -- factory doctor --strict` for each '
+            "brick's fix and retry, or set FACTORY_CLAUDE_HOOKS=off to pause hooks."
         )
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()

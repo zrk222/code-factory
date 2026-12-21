@@ -3885,7 +3885,8 @@ def test_claude_pre_tool_runs_doctor_once_per_repo_before_the_first_code_edit(
     reason = blocked["permissionDecisionReason"]
     assert "(provenance_ok is false). Apply that fix, or run `factory-live" in reason
     assert f'--root "{repo}" --host claude -- factory doctor --strict`' in reason
-    assert reason.endswith("then retry this edit.")
+    assert "factory doctor --strict` for each brick's fix and retry" in reason
+    assert reason.endswith("or set FACTORY_CLAUDE_HOOKS=off to pause hooks.")
     outcome.update(ok=True, url="http://127.0.0.1:5/activity", detail="")
     allowed = edit(repo / "src" / "app.py")["hookSpecificOutput"]
     assert "permissionDecision" not in allowed
