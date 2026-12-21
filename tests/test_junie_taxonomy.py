@@ -1394,6 +1394,7 @@ def test_junie_candidate_workflow_declares_native_commands_without_dispatch():
     assert "concurrent filesystem replacement" in workflow["boundary"]
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_junie_native_python_security_receipt_and_completeness_guidance():
     from pathlib import Path
 

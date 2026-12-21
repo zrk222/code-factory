@@ -5513,6 +5513,7 @@ def test_case_outcome_conflicts_link_only_the_same_native_case() -> None:
     )
 
 
+@pytest.mark.usefixtures("no_plugin_autoload")
 def test_local_review_claim_verdict_binds_a_current_native_case(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

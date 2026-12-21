@@ -307,3 +307,9 @@ def isolated_ty_host_configuration(monkeypatch, tmp_path_factory):
         "TY_CONFIG_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def no_plugin_autoload(monkeypatch):
+    """Probe workers need no installed pytest plugins; each costs seconds to load."""
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
