@@ -2,9 +2,7 @@
 
 ## Unreleased
 
-- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates.
-
-## 0.55.0 (2026-12-20)
+## 0.55.0 (2026-12-21)
 
 - **Measured review context** — [85 reports across Codex and Claude Code](docs/SAVINGS_TRACKER.md#codex-and-claude-code) took 26,219 tokens as briefs and 2,172,470 as full JSON. That leaves 2,146,251 fewer tokens (98.8%) to send if you choose the briefs. Deterministic local checks use zero model tokens. Receipts record the checks, inputs, verdict and coverage gaps. Agent work and optional model reviews are separate.
 - **Claude verification** — Foreground checks need a positive result before the plugin displays CF VERIFIED. Failed exits, startup text and no-op results cannot earn a stamp. The settings installer retries short Windows locks and preserves concurrent edits (#894, #896).
@@ -27,6 +25,9 @@
 
 ### Daily checks and proof
 
+- **Claude Code** — The hook names the next repair for an invalid check. Help text stays out of the hook response and quoted command examples no longer interrupt work (#897).
+- **Live** — When a scan exits with code 2 and records no verdict, its history says “Not run”. It cannot clear a previous finding. Check the terminal for the original error (#900).
+- **Paired functional review** — `factory counterexample review` locates candidate lines in supplied Python files and checks two local reviews against the current source. An optional `--second-look` accepts a fresh pair for unresolved cases. The command reports predictions without running project code, calling a model or changing release gates (#899).
 - **First Proof** — Repeat checks reuse test calls and function boundaries when file contents match. Each run still selects the functions touched by the current diff, even when a test calls an unchanged function first (#894, #898).
 - **First Proof on a diff** — An unrelated helper call can no longer hide a later call to a changed function in the same test. Discovery filters resolved imports by the changed paths before looking for mutations.
 
