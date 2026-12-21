@@ -140,6 +140,18 @@ def add_parser(sub: Any) -> None:
     )
     counterexample_verify.add_argument("--root", default=".")
     counterexample_verify.add_argument("--json", action="store_true")
+    pair = counterexample_sub.add_parser(
+        "review", help="locate a reported Python issue or check two local predictions"
+    )
+    pair.add_argument("issue", help="workspace text file describing the issue")
+    pair.add_argument("files", nargs="+", help="relative Python source paths")
+    pair.add_argument("--root", default=".")
+    pair.add_argument(
+        "--anchor", action="append", default=[], help="candidate path:line"
+    )
+    pair.add_argument("--reviews", nargs=2, help="two local reviewer JSON files")
+    pair.add_argument("--second-look", nargs=2, help="fresh pair for unresolved cases")
+    pair.add_argument("--json", action="store_true")
 
     guardrail = sub.add_parser(
         "guardrail",
@@ -332,12 +344,17 @@ def _handle_counterexample(args):
     from .counterexample import (
         CounterexampleError,
         compile_counterexample_plan,
+        review_counterexample,
         verify_counterexample_plan,
         write_counterexample_plan,
     )
 
     workspace = Path(args.root).resolve()
     try:
+        if args.counterexample_cmd == "review":
+            item = review_counterexample(workspace, args)
+            print(json.dumps(item, indent=2, sort_keys=True))
+            return int(item.get("verdict", "PASS") != "PASS")
         if args.counterexample_cmd == "plan":
             source = _workspace_path(workspace, args.source)
             out = _bounded_output(
