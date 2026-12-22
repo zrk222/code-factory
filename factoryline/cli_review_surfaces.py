@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import cli_coordination as journal
+from . import counterexample as ce
 from .cli_coordination import (
     _display_value,
     _edit_digest,
@@ -94,27 +95,24 @@ def add_parser(sub: Any) -> None:
     adoption_status = adoption_sub.add_parser(
         "status", help="read local aggregate activation milestones"
     )
-    adoption_status.add_argument("--root", default=".")
-    adoption_status.add_argument("--json", action="store_true")
     adoption_record = adoption_sub.add_parser(
         "record", help="record one explicit local activation milestone"
     )
     adoption_record.add_argument(
         "milestone", choices=["first_proof_completed", "seven_day_return"]
     )
-    adoption_record.add_argument("--root", default=".")
     adoption_record.add_argument("--evidence-sha256")
-    adoption_record.add_argument("--json", action="store_true")
     adoption_export = adoption_sub.add_parser(
         "export", help="write an aggregate, identity-free activation status receipt"
     )
-    adoption_export.add_argument("--root", default=".")
     adoption_export.add_argument("--out", required=True)
-    adoption_export.add_argument("--json", action="store_true")
+    for command in (adoption_status, adoption_record, adoption_export):
+        command.add_argument("--root", default=".")
+        command.add_argument("--json", action="store_true")
 
     counterexample = sub.add_parser(
         "counterexample",
-        help="compile and verify deterministic negative-proof obligations without execution",
+        help="plan, review, or explicitly reproduce a pinned functional counterexample",
     )
     counterexample_sub = counterexample.add_subparsers(
         required=True, dest="counterexample_cmd"
@@ -142,6 +140,11 @@ def add_parser(sub: Any) -> None:
     pair.add_argument("issue", help="workspace text file describing the issue")
     pair.add_argument("files", nargs="+", help="relative Python source paths")
     pair.add_argument(
+        "--import-context",
+        action="store_true",
+        help="bind direct local imports as trace evidence only",
+    )
+    pair.add_argument(
         "--anchor", action="append", default=[], help="candidate path:line"
     )
     pair.add_argument("--reviews", nargs=2, help="two local reviewer JSON files")
@@ -151,7 +154,8 @@ def add_parser(sub: Any) -> None:
         help="advisory v4.1: paired locations, one concrete example",
     )
     pair.add_argument("--second-look", nargs=2, help="fresh pair for unresolved cases")
-    for command in (counterexample_plan, counterexample_verify, pair):
+    probe = ce.add_probe_parser(counterexample_sub)
+    for command in (counterexample_plan, counterexample_verify, pair, probe):
         command.add_argument("--root", default=".")
         command.add_argument("--json", action="store_true")
 
@@ -343,18 +347,14 @@ def _bounded_output(
 
 
 def _handle_counterexample(args):
-    from .counterexample import (
-        CounterexampleError,
-        compile_counterexample_plan,
-        review_counterexample,
-        verify_counterexample_plan,
-        write_counterexample_plan,
-    )
-
     workspace = Path(args.root).resolve()
     try:
+        if args.counterexample_cmd == "reproduce":
+            item = journal.record_probe(workspace, args)
+            print(json.dumps(item, indent=2, sort_keys=True))
+            return 0 if item["execution_verified"] else 2
         if args.counterexample_cmd == "review":
-            item = review_counterexample(workspace, args)
+            item = ce.review_counterexample(workspace, args)
             print(json.dumps(item, indent=2, sort_keys=True))
             return int(item.get("verdict", "PASS") != "PASS")
         if args.counterexample_cmd == "plan":
@@ -362,17 +362,17 @@ def _handle_counterexample(args):
             out = _bounded_output(
                 workspace,
                 args.out,
-                CounterexampleError,
+                ce.CounterexampleError,
                 "COUNTEREXAMPLE_PATH_INVALID",
                 "plan output must stay inside the workspace",
             )
-            payload = compile_counterexample_plan(workspace, source)
-            path = write_counterexample_plan(payload, out)
+            payload = ce.compile_counterexample_plan(workspace, source)
+            path = ce.write_counterexample_plan(payload, out)
             payload = {**payload, "path": str(path.resolve())}
         else:
             plan = _workspace_path(workspace, args.plan)
-            payload = verify_counterexample_plan(workspace, plan)
-    except CounterexampleError as exc:
+            payload = ce.verify_counterexample_plan(workspace, plan)
+    except ce.CounterexampleError as exc:
         return _review_error(args, "counterexample", exc, exc.code)
     if args.json:
         print(json.dumps(payload, indent=2, sort_keys=True))

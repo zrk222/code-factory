@@ -2696,6 +2696,7 @@ def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
         capture_predicate=lambda node: _sanitizer_capture_allowed(
             node, call, head, expected, aliases, audit
         ),
+        foreign_root=expected.partition(".")[0],
     )
     return any(
         _sanitizer_path_overlaps(path, attribute, expected)

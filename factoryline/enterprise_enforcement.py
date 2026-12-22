@@ -42,6 +42,7 @@ from .enterprise_receipts import (
     load_entitlements,
     mismatched_entitlement_for,
     require_commercial_issuer,
+    resolve_commercial_subject as resolve_commercial_subject,
     resolve_commercial_subject_info,
     save_activation_binding,
     verify_entitlement_envelope,

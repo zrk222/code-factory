@@ -61,7 +61,10 @@ private report into the agent prompt. A new check must verify the actual artifac
 works in your installed CLI. With the Code Factory marketplace configured,
 run `/plugin install code-factory-live@code-factory` in Claude Code. The next
 session gets the local workflow by default. The startup hook binds the Claude
-session ID through Claude's shell environment file when available. Before a
+session ID through Claude's shell environment file when available. Before each
+prompt, `claude-prompt` starts or reuses the folder's Live viewer. It tells the
+agent the URL when the pane is new to the session or comes back on a different
+port, and says plainly when it could not start; otherwise it stays silent. Before a
 tool runs, a `factory`, `specline`, `forgeline`, `hsf`, `prestige` or
 `appforge` command is refused with the exact `factory-live --root . --host
 claude -- …` command to run instead, so the live pane records it. The first
@@ -77,6 +80,23 @@ last edit, and any completion claim is still checked against the transcript.
 A repeated stop goes through with a visible warning. None of this confers
 release approval. Keep unavailable checks explicit. This plugin starts no paid
 service.
+
+**Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
+through their own hook files. Run `factory agent host-hook --host codex
+--install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,
+Cursor and Copilot get project hooks in `.codex/hooks.json`,
+`.cursor/hooks.json` or `.github/hooks/code-factory.json`. Junie reads hooks
+only from `~/.junie/config.json`, so it needs `--user`. The command adds a
+post-tool hook and a stop hook, keeps your other hooks and replaces earlier
+Code Factory entries. Codex also asks you to trust new hooks in `/hooks`.
+The first code edit of a session runs `factory doctor --strict`. The pass is
+cached as it is for Claude. That edit also names the Live pane. A foreground
+`factory check` that passes shows **✅ [CF VERIFIED]**. A turn that edited code
+ends only after a CF check passed after the last edit. A second stop goes
+through with a warning. Codex, Copilot and Junie show these messages directly.
+Cursor has no hook field that shows a message, so the hooks ask the agent to
+repeat the CF line in its reply, and the stop gate submits a follow-up message.
+`FACTORY_AGENT_HOOKS=off` pauses these hooks.
 
 To pause Code Factory's PreToolUse and PostToolUse hooks, set
 `FACTORY_CLAUDE_HOOKS=off` in the environment that starts Claude Code. SessionStart

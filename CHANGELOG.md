@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Python scans** — After a source edit, workspace scans can reuse clean results for unchanged, self-contained modules. The scanner rebuilds shared context and rejects partial reuse if the workspace changes during verification. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).
+- **Staged checks** — Rechecking unchanged staged files now reuses the authenticated Python analysis, instead of scanning a fresh copy each time. Any change to the captured bytes, settings or scanner forces a new scan. The scan cache also stops adding a folder for every temporary capture, and keeps the 64 newest workspace folders. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).
 - **Claude Code** — A denied first edit now explains how to pause the tool hooks alongside the install and repair steps. The strict Stop hook remains active. [Hook settings and viewer lifetime](docs/AI_CLIENTS.md).
 - **RED-TEAM** — The [offline quick start](docs/START_HERE.md#red-team-quick-start) walks through a synthetic job, including why its report exits with code 5.
 - **Python compatibility** — Janitor preserves the existing UTC receipt format without using a deprecated clock. Tests build complete Python syntax trees and keep Git operations inside disposable repositories.

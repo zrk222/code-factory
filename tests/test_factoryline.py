@@ -2207,7 +2207,8 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert lines[0] == f"Code Factory: {tmp_path.name}"
-    assert "next     : Inspect evidence gaps" in lines
+    assert "next     : See whether one of your tests catches a real break" in lines
+    assert any("factory first-proof --mine --root" in line for line in lines)
     assert (
         "proof    : 0 receipts, 0 traces, 0 challenges, 0 passports, 0 loop passports"
         in lines
@@ -2866,6 +2867,86 @@ def test_provenance_cache_keeps_other_installs_and_prunes_the_oldest(
         "provenance-install2.json",
         "provenance-install3.json",
     ]
+
+
+def test_provenance_cache_directory_preserves_override_precedence(
+    tmp_path, monkeypatch
+):
+    from factoryline.ops_telemetry import _provenance_cache_dir
+
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path / "explicit"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert _provenance_cache_dir() == tmp_path / "explicit"
+    monkeypatch.delenv("FACTORYLINE_CACHE_DIR")
+    assert _provenance_cache_dir() == tmp_path / "xdg" / "factoryline"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert _provenance_cache_dir() == Path.home() / ".cache" / "factoryline"
+
+
+def test_provenance_cache_denial_attempts_once_and_keeps_lifecycle_receipt(
+    tmp_path, monkeypatch
+):
+    import os
+    import time
+
+    import factoryline.ops_telemetry as telemetry
+    from factoryline import protocol
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(cache))
+    identity = {
+        "schema": "factoryline.provenance.v1",
+        "build_hash": "verified-build",
+        "source_commit": "verified-source",
+        "install_origin": "site-packages",
+        "identity_complete": True,
+    }
+    monkeypatch.setattr(protocol, "provenance", lambda: identity)
+    real_open, attempts = os.open, []
+
+    def denied(path, *args, **kwargs):
+        if Path(path).name.startswith(".provenance-"):
+            attempts.append(path)
+            assert len(attempts) == 1, "PermissionError must not retry"
+            raise PermissionError("sandbox denied cache write")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", denied)
+    telemetry._cached_provenance.cache_clear()
+    try:
+        receipt = telemetry.record_lifecycle(
+            tmp_path,
+            ["check"],
+            started_monotonic=time.monotonic(),
+            exit_code=0,
+            status="completed",
+        )
+        assert telemetry._cached_provenance() == identity
+        observed = json.loads(receipt.read_text())["provenance"]
+        assert all(
+            observed[key] == identity[key] for key in identity if key != "schema"
+        )
+        assert len(attempts) == 1
+        assert list(cache.iterdir()) == []
+    finally:
+        telemetry._cached_provenance.cache_clear()
+
+
+def test_provenance_cache_concurrent_writers_publish_complete_json(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import factoryline.ops_telemetry as telemetry
+
+    target = tmp_path / "provenance-current.json"
+    values = [dict(schema="factoryline.provenance.v1", writer=i) for i in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(
+            pool.map(
+                lambda value: telemetry._write_provenance_cache(target, value), values
+            )
+        )
+    assert json.loads(target.read_text()) in values
+    assert list(tmp_path.iterdir()) == [target]
 
 
 def test_bare_factory_parses_without_building_every_command_parser(monkeypatch):

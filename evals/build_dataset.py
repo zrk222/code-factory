@@ -35,10 +35,13 @@ def _hunk(line, path):
     return start, old, new
 
 
-def _consume(line, start, old, new):
+def _consume(line, start, old, new, body, deleted):
     if not line or line[0] not in " +-":
         raise ValueError("invalid diff body")
+    if line[0] == "-":
+        deleted.append(len(body))
     if line[0] != "+":
+        body.append(line[1:])
         old -= 1
         start += 1
     new -= line[0] != "-"
@@ -47,26 +50,71 @@ def _consume(line, start, old, new):
     return start, old, new
 
 
-def _swe_lines(patch):
-    """Count both sides, recording only actual deletions on the original side."""
-    result = {}
+def _old_hunks(patch):
+    """Keep the entire preimage, including context, independent of predictions."""
     path = None
     start = old = new = 0
+    body, deleted = [], []
     for line in patch.split("\n"):
         if line.startswith("\\ No newline"):
             continue
         if old or new:
-            if line.startswith("-") and path:
-                result.setdefault(path, []).append(start)
-            start, old, new = _consume(line, start, old, new)
+            start, old, new = _consume(line, start, old, new, body, deleted)
+            if not old and not new and body:
+                yield path, start - len(body), body, deleted
         elif line.startswith("diff --git "):
             path = None
         elif line.startswith("--- "):
             path = line[6:] if line.startswith("--- a/") else None
         elif line.startswith("@@"):
             start, old, new = _hunk(line, path)
+            body, deleted = [], []
     if old or new:
         raise ValueError("truncated hunk")
+
+
+def _swe_lines(patch):
+    """Reproduce historical panels which used the unadjusted patch coordinates."""
+    result = {}
+    for path, start, _, offsets in _old_hunks(patch):
+        if offsets:
+            result.setdefault(path, []).extend(start + i for i in offsets)
+    return result
+
+
+def _locate_preimage(lines, start, body):
+    at = start - 1
+    if lines[at : at + len(body)] == body:
+        return start
+    matches = (
+        i + 1
+        for i, text in enumerate(lines)
+        if text == body[0] and lines[i : i + len(body)] == body
+    )
+    found = next(matches, None)
+    if found is None or next(matches, None) is not None:
+        raise ValueError("missing or ambiguous preimage")
+    return found
+
+
+def aligned_deletions(patch, originals):
+    """For new panels, bind old-side Python lines to source before sealing."""
+    result, sources, last = {}, {}, {}
+    for path, start, body, offsets in _old_hunks(patch):
+        if not path.endswith(".py"):
+            continue
+        if path not in sources:
+            if path not in originals:
+                raise ValueError("missing original source")
+            sources[path] = originals[path].decode("utf-8").split("\n")
+            if sources[path][-1] == "":
+                sources[path].pop()
+        first = _locate_preimage(sources[path], start, body)
+        if first <= last.get(path, 0):
+            raise ValueError("overlapping or reordered preimages")
+        last[path] = first + len(body) - 1
+        if offsets:
+            result.setdefault(path, []).extend(first + i for i in offsets)
     return result
 
 
@@ -131,6 +179,59 @@ def _swe_fields(pairs):
     if len(dict(pairs)) != len(pairs):
         raise ValueError("duplicate outcome field")
     return dict(pairs)
+
+
+def _verified_sources(directory, sources):
+    if not isinstance(sources, dict) or not sources:
+        raise ValueError("missing original digests")
+    data = {}
+    for path, digest in sources.items():
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("invalid source pin")
+        file = directory / digest
+        if file.resolve() != file or not file.is_file():
+            raise ValueError("expected a regular pinned source")
+        data[path] = file.read_bytes()
+        if hashlib.sha256(data[path]).hexdigest() != digest:
+            raise ValueError("source changed")
+    return data
+
+
+def _coordinate_input(line, existing):
+    row = json.loads(line, object_pairs_hook=_swe_fields)
+    if not isinstance(row, dict) or set(row) != {"case_id", "patch", "sources"}:
+        raise ValueError("expected only case_id, patch and sources")
+    key = row["case_id"]
+    if not isinstance(key, str) or not key.strip() or key in existing:
+        raise ValueError("invalid or duplicate case")
+    if not isinstance(row["patch"], str):
+        raise ValueError("expected a textual patch")
+    return key, row
+
+
+def preflight_coordinates(manifest, pin):
+    """Custodian-only label preparation. No reviewer locations or outcomes."""
+    raw = manifest.read_bytes()
+    if not raw or hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("empty or changed input manifest")
+    targets, drift = {}, []
+    directory = manifest.resolve().parent
+    for line in raw.splitlines():
+        key, row = _coordinate_input(line, targets)
+        sources = _verified_sources(directory, row["sources"])
+        targets[key] = aligned_deletions(row["patch"], sources)
+        if not targets[key]:
+            raise ValueError("no original Python deletion to score")
+        declared = _swe_lines(row["patch"])
+        if any(declared[p] != lines for p, lines in targets[key].items()):
+            drift.append(key)
+    return dict(
+        schema="factory.source-coordinates.v1",
+        targets=targets,
+        drifted_cases=drift,
+        input_sha256=pin,
+        scored=False,
+    )
 
 
 def _valid_record(row):
@@ -282,6 +383,17 @@ def _audit_context(source):
     )
 
 
+def _write_coordinates(args, parser):
+    if not args.out or not args.input_sha256:
+        parser.error("--align requires --input-sha256 and a private --out file")
+    receipt = preflight_coordinates(args.align, args.input_sha256)
+    with args.out.open("xb") as dest:
+        dest.write(canonical_bytes(receipt) + b"\n")
+    counts = dict(cases=len(receipt["targets"]), drift=len(receipt["drifted_cases"]))
+    print(json.dumps(counts))
+    return 0
+
+
 def main():
     """Build the frozen set or evaluate a complete reviewer table in a new file."""
     import argparse
@@ -295,9 +407,13 @@ def main():
         help="Report omitted Python patch destinations without changing the frozen panel",
     )
     modes.add_argument("--outcomes", type=Path)
+    modes.add_argument("--align", type=Path, help="private preflight before review")
+    parser.add_argument("--input-sha256")
     parser.add_argument("--outcomes-sha256")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.align:
+        return _write_coordinates(args, parser)
     if args.dataset:
         _swe_freeze(args.dataset)
     receipt = (

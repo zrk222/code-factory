@@ -166,9 +166,16 @@ def test_claude_live_plugin_has_scoped_start_and_stop_hooks():
     home = ROOT / plugin["source"]
     assert _json(home / ".claude-plugin/plugin.json")["name"] == plugin["name"]
     hooks = _json(home / "hooks/hooks.json")["hooks"]
-    assert set(hooks) == {"SessionStart", "PreToolUse", "PostToolUse", "Stop"}
+    assert set(hooks) == {
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    }
     for event, command, timeout in (
         ("SessionStart", "claude-start", 10),
+        ("UserPromptSubmit", "claude-prompt", 25),
         ("PreToolUse", "claude-pre-tool", 60),
         ("PostToolUse", "claude-post-tool", 10),
         ("Stop", "stop-gate --strict", 30),

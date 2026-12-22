@@ -3,7 +3,13 @@ from __future__ import annotations
 import pytest
 
 from factoryline.control_plane import ControlPlaneError
-from factoryline.integrations import normalize_scm_event, principal_from_verified_oidc
+from factoryline.integrations import (
+    IssueIntegrationError,
+    _issue_target,
+    _IssueNoRedirect,
+    normalize_scm_event,
+    principal_from_verified_oidc,
+)
 
 
 def test_oidc_claims_require_verified_trusted_identity():
@@ -1926,3 +1932,38 @@ def test_jira_browser_cli_routes_are_read_only(tmp_path, monkeypatch, capsys):
     assert calls[-1] == (["jira", "auth", "status"], 30)
     captured = capsys.readouterr()
     assert "never-forward-private" not in captured.out + captured.err
+
+
+@pytest.mark.parametrize(
+    ("provider", "issue", "site", "code"),
+    [
+        ("jira", "ENG-1", "http://acme.atlassian.net", "ISSUE_SITE_INVALID"),
+        ("jira", "ENG-1", "https://169.254.169.254", "ISSUE_SITE_INVALID"),
+        ("jira", "ENG-1", "https://acme.atlassian.net.evil.test", "ISSUE_SITE_INVALID"),
+        ("jira", "ENG-1", "https://acme.atlassian.net/../x", "ISSUE_SITE_INVALID"),
+        ("jira", "ENG-1", "https://user@acme.atlassian.net", "ISSUE_SITE_INVALID"),
+        (
+            "jira",
+            "ENG-1/../../admin",
+            "https://acme.atlassian.net",
+            "ISSUE_IDENTIFIER_INVALID",
+        ),
+        ("jira", "ENG-1?x=1", "https://acme.atlassian.net", "ISSUE_IDENTIFIER_INVALID"),
+        ("linear", "ENG-1", "https://attacker.test", "ISSUE_SITE_INVALID"),
+        ("gitlab", "ENG-1", "", "ISSUE_PROVIDER_UNSUPPORTED"),
+    ],
+)
+def test_issue_requests_only_reach_fixed_provider_hosts(provider, issue, site, code):
+    with pytest.raises(IssueIntegrationError, match=code):
+        _issue_target(provider, issue, site)
+
+
+def test_issue_targets_accept_only_the_provider_api_origin():
+    assert _issue_target("jira", "ENG-12", "https://acme.atlassian.net") == (
+        "https://acme.atlassian.net"
+    )
+    assert _issue_target("linear", "ENG-12", "") == "https://api.linear.app/graphql"
+    with pytest.raises(IssueIntegrationError, match="ISSUE_REDIRECT_REJECTED"):
+        _IssueNoRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://x.test"
+        )

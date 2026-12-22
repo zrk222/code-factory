@@ -282,6 +282,28 @@ jobs:
                       test_scope = "docs-only"
           print(f"test_scope={test_scope}")
           PY
+      - name: Check reviewed isolation sources
+        run: |
+          python3 -I - <<'PY'
+          import ast
+          import hashlib
+          from pathlib import Path
+
+          # Inspect the reviewed map without importing candidate code or installing dependencies.
+          source = ast.parse(Path("factoryline/hosted_control.py").read_bytes())
+          table = next(stmt.value for stmt in source.body if isinstance(stmt, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == "_ISOLATION_PINS" for t in stmt.targets))
+          required = {"tests/test_hosted_postgres.py", "tests/test_hosted_control.py", "tests/test_meta_connector_api.py"}
+          for key, value in zip(table.keys, table.values, strict=True):
+              name = ("tests/test_hosted_postgres.py" if isinstance(key, ast.Name)
+                      and key.id == "_POSTGRES_TEST" else ast.literal_eval(key))
+              required.remove(name)
+              digest = hashlib.sha256(Path(name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+              if digest != ast.literal_eval(value):
+                  raise SystemExit(f"Review {name} and its isolation pin before running the matrix.")
+          if required:
+              raise SystemExit(f"Missing reviewed isolation sources: {sorted(required)}")
+          PY
 
   registered-recall-retention:
     needs: registered-recall-scope
@@ -546,15 +568,16 @@ jobs:
           if-no-files-found: error
 
   macos-shards:
-    name: macOS Python 3.12 shard ${{ matrix.shard }}/4
+    name: macOS Python 3.12 shard ${{ matrix.shard }}/2
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
+    # Runner supply limits this job, not test time. Two shards need half the runners.
     runs-on: macos-26
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -581,7 +604,7 @@ jobs:
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=35
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard results
         if: always()
@@ -623,7 +646,7 @@ jobs:
           from xml.etree import ElementTree as ET
 
           report = ET.Element("testsuites")
-          for shard in range(1, 5):
+          for shard in range(1, 3):
               path = Path(f"macos-shard-reports/pytest-macos-latest-3.12-shard-{shard}/pytest-results.xml")
               root = ET.parse(path).getroot()
               suites = root.findall("testsuite")
@@ -644,7 +667,7 @@ jobs:
   ubuntu-shards:
     name: Ubuntu Python ${{ matrix.python }} shard ${{ matrix.shard }}/2
     needs: registered-recall-scope
-    if: ${{ !cancelled() && !(needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'docs-only') }}
+    if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -687,7 +710,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pytest-ubuntu-latest-${{ matrix.python }}-shard-${{ matrix.shard }}
+          name: pytest-ubuntu-latest-${{ matrix.python }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: pytest-results.xml
           if-no-files-found: error
 
@@ -716,7 +739,7 @@ jobs:
   windows-shards:
     name: Windows Python ${{ matrix.python }} shard ${{ matrix.shard }}/4
     needs: registered-recall-scope
-    if: ${{ !cancelled() && !(needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'docs-only') }}
+    if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
@@ -752,7 +775,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: pytest-windows-latest-${{ matrix.python }}-shard-${{ matrix.shard }}
+          name: pytest-windows-latest-${{ matrix.python }}-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
           path: |
             pytest-results.xml
           if-no-files-found: error

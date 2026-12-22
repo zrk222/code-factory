@@ -8072,6 +8072,10 @@ def test_spawned_provider_rejects_incomplete_or_mismatched_model(tmp_path):
     payload = (tmp_path, {path: data}, set(), True, {})
     wrong = {(path, hashlib.sha256(data).hexdigest()): "a" * 64}
     assert scan_pool._run_spawned_scan_chunk((*payload, (path,), [], wrong)) is None
+    # With the file on disk the trees can be rebuilt, but the digest is still wrong.
+    path.write_bytes(data)
+    assert scan_pool._run_spawned_scan_chunk((*payload, (path,), [], wrong)) is None
+    assert scan_pool._run_spawned_scan_chunk((*payload, (path,), [])) is not None
     assert (
         scan_pool._run_spawned_scan_chunk(
             (*payload, (path, tmp_path / "missing.py"), [])
@@ -8089,13 +8093,13 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     for path in sorted(tmp_path.glob("*.py")):
         retained[path] = path.read_bytes()
     caller = tmp_path / "a_caller.py"
-    seen, original = [], provider.security_snapshot_model
+    seen, original = [], provider._own_security_snapshot
 
     def record(root, snapshots, *rest, **kwargs):
         seen.append(set(snapshots))
         return original(root, snapshots, *rest, **kwargs)
 
-    monkeypatch.setattr(provider, "security_snapshot_model", record)
+    monkeypatch.setattr(provider, "_own_security_snapshot", record)
     jobs.append((caller, (), {}, {}, None))
     chunks = scan_pool._spawn_scan_chunks(
         jobs, 1, tmp_path, retained, set(), True, {}, tuple(retained)

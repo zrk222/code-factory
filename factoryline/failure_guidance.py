@@ -550,3 +550,16 @@ def triage_ci_failure(index: Path, signature: dict[str, Any]) -> dict[str, Any]:
         if known
         else "Diagnose the failure; record the executed, passing fix receipt so the next recurrence is recalled.",
     }
+
+
+def nothing_staged(git, root, deadline) -> str:
+    """Tell an empty check what to do next, from the working tree."""
+    try:
+        changed = len(git(root, deadline, "status", "--porcelain").splitlines())
+    except ValueError:  # a slow or unreadable status only shortens the hint
+        return "Nothing staged. No checks ran."
+    if changed:
+        hint = f"{changed} changed file(s) are not staged. Run git add, then factory check."
+    else:
+        hint = "To check committed work, run factory check --since <base branch>."
+    return f"Nothing staged. No checks ran. {hint}"

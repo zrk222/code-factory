@@ -3539,6 +3539,10 @@ def _oracle_context_cache_key(
         _security_loop_outcomes,
         _security_literal_loop_findings,
         _security_fixpoint_loop_findings,
+        _security_structural_bounded,
+        _security_structural_origins,
+        _security_structural_oversized,
+        _security_structural_widen,
     )
     from .context_efficiency import (
         _consume_security_snapshots,
@@ -3570,6 +3574,10 @@ def _oracle_context_cache_key(
         _security_loop_outcomes,
         _security_literal_loop_findings,
         _security_fixpoint_loop_findings,
+        _security_structural_bounded,
+        _security_structural_origins,
+        _security_structural_oversized,
+        _security_structural_widen,
         integrity._security_leaf_block_findings,
         integrity._security_caught_block_findings,
         integrity._security_try_block_flow,

@@ -1,6 +1,9 @@
 import sys
+import threading
 import time
 from types import SimpleNamespace
+import json
+
 import pytest
 import factoryline.assembly_process as assembly_process
 from factoryline.assembly_process import run_cli, run_cli_detailed
@@ -469,6 +472,137 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):
+    calls = []
+    proc = assembly_process
+    child = SimpleNamespace(pid=17, poll=lambda: 0, wait=lambda timeout: 0)
+    monkeypatch.setattr(proc, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        proc.subprocess, "run", lambda args, **kw: calls.append((args, kw))
+    )
+    proc._emergency_terminate(child)
+    assert proc._terminate_unit(child, proc._CleanupUnit(pgid=17)) is False
+    assert len(calls) == 2
+    for argv, options in calls:
+        assert argv == ["taskkill", "/PID", "17", "/T", "/F"]
+        assert options["timeout"] == proc.CLEANUP_TIMEOUT_SECONDS
+        assert options["creationflags"] == proc.WINDOWS_CREATE_NO_WINDOW
+        assert options["stdout"] == options["stderr"] == proc.subprocess.DEVNULL
+
+
+@pytest.mark.parametrize(("late_total", "listed"), [(3, 2), (2, 1)])
+def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, listed):
+    """A late child or truncated PID list invalidates even a signalled snapshot."""
+    totals = iter([2, late_total])
+    api = SimpleNamespace(
+        TerminateJobObject=lambda *_: True, WaitForSingleObject=lambda *_: 0
+    )
+    child = SimpleNamespace(pid=10, poll=lambda: 0)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+
+    def query(job, kind, value):
+        assert job == 123
+        if kind == 1:
+            value.counts[1] = next(totals)
+        else:
+            assert kind == 3
+            value.assigned, value.listed = 2, listed
+            value.pids[:2] = [10, 11]
+
+    monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        assembly_process.ctypes, "WinDLL", lambda *_: api, raising=False
+    )
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_open_member", lambda k, j, pid: pid)
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    assert assembly_process._terminate_unit(child, unit)
+    assert assembly_process._unit_status(child, unit) is None
+
+
+def test_windows_exited_root_observes_remaining_member(monkeypatch):
+    child = SimpleNamespace(poll=lambda: 0)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+    api = SimpleNamespace(WaitForSingleObject=lambda *_: 258)
+
+    def query(job, kind, value):
+        assert job == 123 and kind == 1
+        value.counts[1] = 2
+
+    monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_job_members", lambda job: [11])
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    assert assembly_process._unit_status(child, unit) is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows Job Object members")
+def test_windows_cleanup_waits_for_descendants_to_finish_exiting(tmp_path):
+    api = assembly_process._windows_identity_api()
+    parent = (
+        "import subprocess,sys,time;"
+        "p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)']);"
+        "print(p.pid,flush=True);time.sleep(60)"
+    )
+    for _ in range(5):
+        child, unit, error = assembly_process._launch(
+            sys.executable, ["-I", "-c", parent], tmp_path
+        )
+        assert error is None
+        descendant = None
+        try:
+            pids = []
+            reader = threading.Thread(
+                target=lambda pipe=child.stdout, out=pids: out.append(
+                    pipe.readline(32)
+                ),
+                daemon=True,
+            )
+            reader.start()
+            reader.join(timeout=5)
+            assert not reader.is_alive() and pids[0].strip().isdigit()
+            descendant = api.OpenProcess(0x00100000, False, int(pids[0]))
+            assert descendant and api.WaitForSingleObject(descendant, 0) != 0
+            assert assembly_process._stop(child, unit) is True
+            assert api.WaitForSingleObject(descendant, 0) == 0
+        finally:
+            assembly_process._stop(child, unit)
+            unit.close()
+            child.stdout.close()
+            child.stderr.close()
+            if descendant:
+                api.CloseHandle(descendant)
+    assert unit.members == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows Job Object members")
+def test_windows_cleanup_stays_unconfirmed_when_job_members_are_unreadable(
+    monkeypatch, tmp_path
+):
+    child, unit, error = assembly_process._launch(
+        sys.executable, ["-I", "-c", "import time;time.sleep(60)"], tmp_path
+    )
+    assert error is None
+
+    def refuse(*_args):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(assembly_process, "_windows_open_member", refuse)
+    monkeypatch.setattr(assembly_process, "CLEANUP_TIMEOUT_SECONDS", 1.0)
+    try:
+        assert assembly_process._stop(child, unit) is False
+        assert child.poll() is not None
+        monkeypatch.undo()
+        monkeypatch.setattr(assembly_process, "CLEANUP_TIMEOUT_SECONDS", 0.2)
+        assert assembly_process._await_cleanup(child, unit, terminate=False) is False
+        assembly_process._terminate_unit(child, unit)
+        assert assembly_process._unit_status(child, unit) is None
+    finally:
+        unit.close()
+        child.stdout.close()
+        child.stderr.close()
+
+
 @pytest.mark.parametrize(
     "process_snapshot",
     [{101: assembly_process._PosixProcess(101, 1, 101, "escaped")}, None],
@@ -889,7 +1023,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-26"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2, 3, 4]}
+    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
     assert macos_shards["strategy"]["fail-fast"] is False
     macos_tests = [
         step
@@ -913,7 +1047,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'ln -s "$gnubin/sha256sum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 "
+        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
@@ -923,9 +1057,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert "--junitxml=native-process-parity.junit.xml" in workflow
 
 
-@pytest.mark.parametrize(
-    "present", [(1, 2, 3, 4), (1, 2), (1, 2, 3), (2, 3, 4), (1, 3, 4), (1, 2, 4)]
-)
+@pytest.mark.parametrize("present", [(1, 2), (1,), (2,), ()])
 def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     import subprocess
     import sys
@@ -964,14 +1096,109 @@ def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     )
 
     report = tmp_path / "pytest-results.xml"
-    if len(present) == 4:
+    if len(present) == 2:
         assert result.returncode == 0, result.stderr
         assert [
             case.get("name") for case in ElementTree.parse(report).iter("testcase")
-        ] == ["case-1", "case-2", "case-3", "case-4"]
+        ] == ["case-1", "case-2"]
     else:
         assert result.returncode != 0
         assert not report.exists()
+
+
+def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
+    """Run the workflow's own script against fake GitHub responses."""
+    import shutil
+    import subprocess
+
+    import yaml
+
+    if not shutil.which("node"):
+        pytest.skip("Node runs the workflow script")
+    text = Path(".github/workflows/ci-runner-retry.yml").read_text(encoding="utf-8")
+    step = yaml.safe_load(text)["jobs"]["retry"]["steps"][0]
+    event = {
+        "id": 7,
+        "path": ".github/workflows/ci.yml",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "head_branch": "main",
+        "head_sha": "a" * 40,
+        "head_repository": {"id": 1},
+        **run,
+    }
+    data = json.dumps({"run": event, "jobs": jobs, "tip": tip})
+    program = f"""
+    const input = {data};
+    const reruns = [];
+    const actions = {{reRunWorkflowFailedJobs: async args => reruns.push(args.run_id)}};
+    const repos = {{getBranch: async () => ({{data: {{commit: {{sha: input.tip}}}}}})}};
+    const github = {{paginate: async () => input.jobs, rest: {{actions, repos}}}};
+    const core = {{info() {{}}, notice() {{}}}};
+    const context = {{repo: {{owner: 'o', repo: 'r'}},
+      payload: {{workflow_run: input.run, repository: {{id: 1}}}}}};
+    (async () => {{ {step["with"]["script"]} }})().then(
+      () => console.log(JSON.stringify(reruns)));
+    """
+    path = tmp_path / "retry.cjs"
+    path.write_text(program, encoding="utf-8")
+    done = subprocess.run(
+        ["node", str(path)], capture_output=True, text=True, timeout=20, check=True
+    )
+    return json.loads(done.stdout)
+
+
+def _ci_job(name, conclusion="failure", runner=5, steps=3):
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "runner_id": runner,
+        "steps": [{}] * steps,
+    }
+
+
+_UNSERVED = _ci_job("macOS Python 3.12 shard 2/2", "cancelled", 0, 0)
+_MAC_SUMMARY = _ci_job("test (macos-latest, 3.12)")
+
+
+def test_runner_retry_reruns_only_jobs_that_never_started(tmp_path):
+    passed = _ci_job("macOS Python 3.12 shard 1/2", "success")
+    assert _runner_retry(tmp_path, [passed, _UNSERVED, _MAC_SUMMARY]) == [7]
+    assert _runner_retry(tmp_path, [_UNSERVED, _MAC_SUMMARY], run_attempt=2) == [7]
+
+
+@pytest.mark.parametrize(
+    ("jobs", "changes"),
+    [
+        ([_MAC_SUMMARY], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("candidate-quality")], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("Windows Python 3.12 shard 1/4")], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("test (ubuntu-latest, 3.12)")], {}),
+        ([_ci_job("macOS Python 3.12 shard 1/2", "cancelled"), _MAC_SUMMARY], {}),
+        ([_ci_job("macOS Python 3.12 shard 1/2"), _UNSERVED, _MAC_SUMMARY], {}),
+        ([_UNSERVED, _MAC_SUMMARY], {"tip": "b" * 40}),
+        ([_UNSERVED, _MAC_SUMMARY], {"run_attempt": 3}),
+        ([_UNSERVED, _MAC_SUMMARY], {"conclusion": "cancelled"}),
+        ([_UNSERVED, _MAC_SUMMARY], {"head_repository": {"id": 2}}),
+        ([_UNSERVED, _MAC_SUMMARY], {"path": ".github/workflows/other.yml"}),
+    ],
+)
+def test_runner_retry_leaves_real_failures_and_stale_runs_alone(
+    tmp_path, jobs, changes
+):
+    assert _runner_retry(tmp_path, jobs, **changes) == []
+
+
+def test_runner_retry_never_checks_out_code():
+    import yaml
+
+    text = Path(".github/workflows/ci-runner-retry.yml").read_text(encoding="utf-8")
+    job = yaml.safe_load(text)["jobs"]["retry"]
+    assert yaml.safe_load(text)["permissions"] == {}
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
+    assert [step["uses"].split("@")[0] for step in job["steps"]] == [
+        "actions/github-script"
+    ]
 
 
 def test_ci_preserves_all_protected_status_identities():
@@ -1120,6 +1347,37 @@ def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
         assert output == expected_output
 
 
+def test_ci_checks_reviewed_sources_before_secondary_runners(tmp_path):
+    import subprocess
+    import sys
+
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    scope = jobs["registered-recall-scope"]
+    step = next(
+        s for s in scope["steps"] if s.get("name") == "Check reviewed isolation sources"
+    )
+    assert not step.get("continue-on-error") and "if" not in step
+    for platform in ("macos", "ubuntu", "windows"):
+        guard = jobs[f"{platform}-shards"]["if"]
+        assert "scope.result == 'success' &&" in guard
+        assert "scope.outputs.test_scope == 'full'" in guard
+    script = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    (tmp_path / "factoryline").mkdir()
+    (tmp_path / "tests").mkdir()
+    from factoryline.hosted_control import _ISOLATION_PINS
+
+    for name in ["factoryline/hosted_control.py", *_ISOLATION_PINS]:
+        (tmp_path / name).write_bytes(Path(name).read_bytes())
+    command = [sys.executable, "-I", "-c", script]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    changed = "tests/test_meta_connector_api.py"
+    (tmp_path / changed).write_bytes(b"changed")
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode and changed in result.stderr
+
+
 def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path):
     import yaml
 
@@ -1204,6 +1462,14 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     assert "--deselect" not in command and "--ignore" not in command
     assert "Preflight public Node intake" not in steps
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
+    upload = steps["Upload test results and timing evidence"]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == (
+        f"pytest-{os}-latest-${{{{ matrix.python }}}}-shard-"
+        "${{ matrix.shard }}-attempt-${{ github.run_attempt }}"
+    )
+    assert upload["with"]["path"].strip() == "pytest-results.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
     gate = jobs[f"{os}-test"]
     assert gate["name"] == "test (" + os + "-latest, ${{ matrix.python }})"
     assert set(gate["needs"]) == {f"{os}-shards", "registered-recall-scope"}
@@ -1470,3 +1736,24 @@ def test_native_matrix_and_core_share_companion_python_floor():
     workflow = Path(".github/workflows/audit-benchmark.yml").read_text(encoding="utf-8")
     assert '["3.11","3.12","3.13"]' in workflow
     assert '"3.10"' not in workflow
+
+
+def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
+    import yaml
+
+    publish = Path(".github/workflows/publish.yml").read_text(encoding="utf-8")
+    trusted_refs = {
+        "main",
+        "${{ github.sha }}",
+        "${{ needs.guard.outputs.candidate_commit }}",
+    }
+    for name, job in yaml.safe_load(publish)["jobs"].items():
+        for step in job.get("steps", []):
+            uses, options = step.get("uses", ""), step.get("with") or {}
+            assert "actions/cache" not in uses, name
+            assert not {"cache", "cache-dependency-path"} & set(options), (name, uses)
+            if "setup-gradle" in uses:
+                assert options.get("cache-disabled") is True, name
+            if "actions/checkout" in uses and "ref" in options:
+                assert options["ref"] in trusted_refs, (name, options["ref"])
+    assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
