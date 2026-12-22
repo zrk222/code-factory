@@ -584,6 +584,7 @@ def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> Non
         if time.monotonic() >= deadline:
             break
         _close_windows_handles(unit.members)
+        unit.members = []
         time.sleep(0.001)
     _close_windows_handles(unit.members)
     unit.members = None

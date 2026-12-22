@@ -561,6 +561,18 @@ def test_windows_snapshot_waits_for_settled_membership(
     assert len(opened) - len(closed) == len(members or [])
 
 
+def test_windows_snapshot_closes_each_handle_once_when_counts_fail(monkeypatch):
+    """A second close could hit a handle that another thread was just given."""
+    closed = []
+    api = SimpleNamespace(CloseHandle=closed.append)
+    monkeypatch.setattr(assembly_process, "_windows_job_counts", lambda job: None)
+    monkeypatch.setattr(assembly_process, "_windows_job_members", lambda job: [77])
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+    assembly_process._windows_snapshot(unit, (1, 1))
+    assert unit.members is None and closed == [77]
+
+
 def test_windows_exited_root_observes_remaining_member(monkeypatch):
     child = SimpleNamespace(poll=lambda: 0)
     unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
