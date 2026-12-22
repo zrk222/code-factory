@@ -276,7 +276,8 @@ def _verification_name(command: str) -> str | None:
         return None
     head = re.sub(
         r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
-        r"(?:factory-live\b[^|]*?\s--\s+)?",
+        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
+        r"[^|]*?\s--\s+)?",
         "",
         command.strip(),
     )
@@ -300,12 +301,33 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
         passed = _check_passed(check_name, output) and not error
-        return ("verify", check_name, passed and "|" not in command)
+        clean = not (passed or error) and _found_nothing(check_name, output)
+        kind = "clean" if clean and "|" not in command else "verify"
+        return (kind, check_name, passed and "|" not in command)
     if _MUTATE.search(command):
         targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(command))
         only = targets and not _MUTATE.search(_REDIRECT.sub(" ", command))
         return ("edit", f"{name} {short}", targets if only else "")
     return None
+
+
+def _found_nothing(name: str, output: str) -> bool:
+    """A `factory check` that reported NO_CHANGES, which verifies no code."""
+    with contextlib.suppress(ValueError, AttributeError, RecursionError):
+        report = json.loads(output[output.find("{") :])
+        return name == "factory check" and report.get("verdict") == "NO_CHANGES"
+    return False
+
+
+def _repo_untouched(edit: tuple, root: Path) -> bool:
+    """A shell edit that left no tracked, untracked or unpushed change behind."""
+    if edit[2] or edit[1].split()[0] not in _SHELL_TOOLS:
+        return False  # an editor tool, or a redirect into a project file
+    git = partial(_git_out, root)
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        ahead = git("rev-list", "-n1", "HEAD", "--not", "--remotes")
+        return not (ahead or _check_dirty(git, "HEAD"))
+    return False
 
 
 def _check_passed(name, output, response=None):
@@ -395,13 +417,13 @@ def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
     edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
     if not edits:
         return None
-    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e)]
+    last = events[edits[-1]]
+    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e) or e[0] == "clean"]
     if not checks:
-        return (
-            "no Code Factory check ran after your last code edit "
-            f"({events[edits[-1]][1]})"
-        )
-    if not checks[-1][2]:
+        return f"no Code Factory check ran after your last code edit ({last[1]})"
+    if checks[-1][0] == "clean" and not _repo_untouched(last, root):
+        return f"the last Code Factory check found nothing to check, not your edit ({last[1]})"
+    if checks[-1][0] != "clean" and not checks[-1][2]:
         return f"the last Code Factory check after your edit did not pass ({checks[-1][1]})"
     return None
 
