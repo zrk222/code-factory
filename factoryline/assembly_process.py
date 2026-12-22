@@ -29,6 +29,7 @@ import io
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
+MEMBER_LIST_SETTLE_SECONDS = 1.0
 READ_CHUNK_BYTES = 65_536
 PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 PROCESS_SNAPSHOT_INTERVAL_SECONDS = 0.25
@@ -245,13 +246,9 @@ class _CleanupUnit:
             return
         members, self.members = self.members or [], []
         try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            for handle in (*members, self.job_handle):
-                kernel32.CloseHandle(ctypes.c_void_p(handle))
+            _close_windows_handles([*members, self.job_handle])
         except (AttributeError, OSError):
-            # The caller already has a fail-closed cleanup result; handle
-            # closure is best effort and must not mask it.
-            pass
+            pass  # Best effort. The caller already has a fail-closed result.
         finally:
             self.job_handle = None
 
@@ -263,7 +260,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _windows_identity_api()
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.SetInformationJobObject.argtypes = [
@@ -305,14 +302,14 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
         if not kernel32.SetInformationJobObject(
             handle, 9, ctypes.byref(value), ctypes.sizeof(value)
         ):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"SetInformationJobObject failed: {error}"
-        if not kernel32.AssignProcessToJobObject(handle, child._handle):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"AssignProcessToJobObject failed: {error}"
-        return handle, None
+            step = "SetInformationJobObject"
+        elif not kernel32.AssignProcessToJobObject(handle, child._handle):
+            step = "AssignProcessToJobObject"
+        else:
+            return handle, None
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(handle)
+        return None, f"{step} failed: {error}"
     except (AttributeError, OSError, TypeError, ValueError) as error:
         return None, f"Windows Job Object setup failed: {error}"
 
@@ -541,6 +538,11 @@ def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
     return None
 
 
+def _close_windows_handles(handles: list[int] | None) -> None:
+    for handle in handles or ():
+        _windows_identity_api().CloseHandle(handle)
+
+
 def _windows_job_members(job_handle: int) -> list[int] | None:
     """Retain handles because active counts can fall before processes signal."""
     members: list[int] = []
@@ -554,20 +556,31 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
                 members.append(handle)
         return members
     except (AttributeError, OSError, TypeError, ValueError):
-        for handle in members:
-            kernel32.CloseHandle(handle)
+        _close_windows_handles(members)
         return None
 
 
 def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> None:
-    """Bind handles once. Retrying a partial snapshot could lose draining members."""
+    """Bind handles once, when no member is joining or leaving.
+
+    Rereading is safe only before termination: a member that leaves by itself
+    signals before Windows unlists it, but a terminated one can still be running.
+    """
     if unit.snapshot_total is not None or unit.members is None:
         return
-    if counts is None or unit.job_handle is None:
-        unit.members = None
-        return
-    unit.snapshot_total = counts[0]
-    unit.members = _windows_job_members(unit.job_handle)
+    deadline = time.monotonic() + MEMBER_LIST_SETTLE_SECONDS
+    while counts is not None and unit.job_handle is not None:
+        unit.snapshot_total = counts[0]
+        unit.members = _windows_job_members(unit.job_handle)
+        counts = _windows_job_counts(unit.job_handle)
+        if unit.members is not None and counts and counts[0] == unit.snapshot_total:
+            return
+        members, unit.members = unit.members, None
+        _close_windows_handles(members)
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.001)
+    unit.members = None
 
 
 def _windows_members_exited(members: list[int] | None) -> bool | None:
@@ -684,9 +697,11 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
         return False
     if os.name == "nt":
         counts = _windows_job_counts(unit.job_handle)
-        if counts is None or counts[1]:
-            return None if counts is None else False
-        if counts[0] > 1 and unit.snapshot_total is None:
+        if counts is None:
+            return None
+        if counts[1]:
+            return False
+        if counts[0] > 1:
             _windows_snapshot(unit, counts)
         if unit.snapshot_total is not None and counts[0] != unit.snapshot_total:
             # A child joined after enumeration. Its exit was never observed.
@@ -703,8 +718,8 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     try:
         if os.name == "nt":
             if unit.job_handle is not None:
+                kernel32 = ctypes.WinDLL("kernel32")  # load before the snapshot
                 _windows_snapshot(unit, _windows_job_counts(unit.job_handle))
-                kernel32 = ctypes.WinDLL("kernel32")
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(unit.job_handle), 1):
                     clean = False
             else:
