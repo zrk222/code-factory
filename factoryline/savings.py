@@ -789,7 +789,8 @@ def _native_snapshot(root, host, session, home, window):
                 identity["reply"] = reply
         else:
             total, stamp = _opencode_latest(root)
-        elapsed = time.time() - stamp
+        # Match the UTC clock used to stamp replies even on coarse Windows clocks.
+        elapsed = datetime.now(timezone.utc).timestamp() - stamp
         if type(total) is int and total >= 0 and elapsed >= 0:
             return dict(
                 source=host,

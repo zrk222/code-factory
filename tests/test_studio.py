@@ -7282,6 +7282,31 @@ def test_live_meter_automatic_claude_reply_is_bounded_and_private(
     assert savings.native_usage(tmp_path, app) is None
 
 
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [(-1, None), (0, "current"), (300, "current"), (301, "history")],
+)
+def test_live_meter_opencode_clock_boundaries(tmp_path, monkeypatch, age, expected):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    now = datetime(2026, 12, 22, 12, 0, 0, 123456, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    # Simulate a wall clock one tick behind the timestamp recorded by the IDE.
+    monkeypatch.setattr(savings, "datetime", Clock)
+    monkeypatch.setattr(savings.time, "time", lambda: now.timestamp() - 0.001)
+    monkeypatch.setattr(
+        savings, "_opencode_latest", lambda root: (124, now.timestamp() - age)
+    )
+    result = savings.native_usage(tmp_path, "opencode")
+    assert (result["age"] if result else None) == expected
+
+
 def test_live_meter_automatic_opencode_has_no_raw_identity(tmp_path):
     from datetime import datetime, timezone
     from factoryline import savings
