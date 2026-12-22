@@ -10034,7 +10034,7 @@ def test_live_failed_target_survives_rotation_until_proven(
         ).record(status="finished", exit_code=code)
 
     finish("private/screen.html", exit_code)
-    for _ in range(8):
+    for _ in range(5):
         finish("elsewhere/screen.html", 0)
     view = live.live_view_snapshot(tmp_path)
     assert view["focus"] == {
@@ -10045,7 +10045,7 @@ def test_live_failed_target_survives_rotation_until_proven(
     assert "private/screen" not in json.dumps(view)
     finish("private/screen.html", 0)
     assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 1
-    for _ in range(8):
+    for _ in range(5):
         finish("elsewhere/screen.html", 0)
     assert live.live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
 
@@ -11709,6 +11709,189 @@ def test_live_foundry_modes_and_opt_in_previews(tmp_path):
             assert not errors
 
 
+def test_live_factory_floor_ships_without_external_resources():
+    import re
+
+    html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        encoding="utf-8"
+    )
+    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", html))
+    # Two link targets and the SVG namespace. None is fetched by the page.
+    assert hosts == {"github.com", "buy.stripe.com", "www.w3.org"}
+    assert not re.search(r"@import|@font-face|<link\b|<img\b|<script[^>]+src=", html)
+    assert not re.findall(r"url\((?!#)", html)
+    scene = html[
+        html.index("const STATION_X=") : html.index('const floor = pilotNode("found')
+    ]
+    assert 'getContext("webgl2"' in scene
+    assert not re.search(r"fetch\(|XMLHttp|new Image|import\(|\beval\b|Worker", scene)
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_live_factory_floor_is_truthful_and_scoped_to_its_mode(tmp_path, motion):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    frame = live_view_snapshot(tmp_path)
+    policy = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:"
+    )
+    errors, urls = [], []
+
+    def respond(route):
+        urls.append(route.request.url)
+        if "/activity" in route.request.url:
+            route.fulfill(
+                body=_activity_html("fixture"),
+                content_type="text/html",
+                headers={"Content-Security-Policy": policy},
+            )
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 380, "height": 800}, reduced_motion=motion
+            )
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on(
+                "console",
+                lambda m: errors.append(m.text)
+                if "Content Security Policy" in m.text
+                else None,
+            )
+            page.route("**/*", respond)
+            page.goto("http://studio.test/activity?view=guided&panel=1")
+            floor = page.locator("#foundry-floor")
+            scene = page.locator(".foundry-scene")
+            stages = page.locator("#foundry-stage-pills [data-stage]")
+            expect(floor).to_have_attribute("data-empty", "true")
+            expect(page.locator("#hud-streak")).to_have_text("Streak 0")
+            assert not page.locator("#foundry-stage-pills [title]").count()
+            # A machine without WebGL2 keeps the drawn line instead of a blank stage.
+            render = scene.get_attribute("data-render")
+            assert render in ("webgl", "flat")
+            expect(
+                page.locator("canvas" if render == "webgl" else ".foundry-flat")
+            ).to_be_visible()
+            expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
+            expect(page.locator("#hud-badges")).to_contain_text("Badges 0/4")
+            for stage in stages.all():
+                expect(stage).to_contain_text("Level 0")
+
+            # Let a poll in flight finish, then supply each frame directly.
+            page.evaluate("poll = () => {}")
+            page.wait_for_timeout(900)
+            page.evaluate("""() => {
+              const op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+              window.week={checks:7,passes:3,streak:2,repairs:0,boss_wins:0,days:[0,0,0,0,0,0,3]};
+              window.base=latestLive;
+              paint({...base,active_by_brick:{factory:op},operations:[op],weekly:week,
+                proof_outcomes:{...base.proof_outcomes,caught:1}});
+            }""")
+            expect(floor).to_have_attribute("data-cooking", "true")
+            for stage, level in zip(stages.all(), (3, 2, 1, 0)):
+                expect(stage).to_contain_text(f"Level {level}")
+            expect(page.locator("#hud-streak")).to_have_text("Streak 2")
+            expect(stages.nth(2)).to_have_attribute("aria-current", "step")
+            stages.nth(0).click()
+            expect(page.locator("#stage-tip")).to_contain_text(
+                "Level 3 · 7 checks run in the last 7 days. Level 4 at 15."
+            )
+            stages.nth(0).click()
+            if render == "webgl":
+                expect(scene).to_have_attribute(
+                    "data-motion", "still" if motion == "reduce" else "running"
+                )
+            if render == "webgl" and motion != "reduce":
+                page.locator("#foundry-style-enterprise").click()
+                expect(scene).to_have_attribute("data-motion", "still")
+                page.locator("#foundry-style-solo").click()
+
+            def assert_unsealed():
+                expect(floor).to_have_attribute("data-sealed", "false")
+                expect(page.locator("#hud-seal")).to_be_hidden()
+                expect(stages.nth(3)).to_have_attribute("data-lit", "idle")
+                assert floor.get_attribute("data-just-sealed") is None
+
+            assert_unsealed()
+            # PASS from an earlier change is history. It must not light the vault.
+            page.evaluate("""() => {
+              window.passed={verdict:"PASS",scope:"staged",receipt_bound:true,receipt_sha256:"a".repeat(64),
+                milestone:"passed",lanes:1,elapsed_ms:5};
+              scopeData={state:"changed",receipt:"a".repeat(64)}; scopePoll=performance.now();
+              paint({...base,weekly:week,daily_check:passed});
+            }""")
+            expect(page.locator("#foundry-status-pill")).to_have_text("Last check")
+            assert_unsealed()
+            page.evaluate("""() => {
+              const pin="b".repeat(64);
+              scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+              paint({...base,weekly:week,daily_check:{...passed,receipt_sha256:pin}});
+            }""")
+            expect(floor).to_have_attribute("data-sealed", "true")
+            expect(page.locator("#hud-seal")).to_have_text("Proof sealed · bbbbbbbb")
+            assert (floor.get_attribute("data-just-sealed") == "true") is (
+                motion == "no-preference"
+            )
+            page.evaluate("""() => {
+              const failed={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+                started_at:"2026-01-01T00:00:00Z"};
+              paint({...base,weekly:week,operations:[failed],issue_history:[failed],latest_by_brick:{factory:failed},
+                daily_check:{...passed,verdict:"BLOCK"},
+                focus:{situation:"ATTENTION",focus_brick:"factory",next_action:"REVIEW_FAILURE"}});
+            }""")
+            assert_unsealed()
+            expect(floor).to_have_attribute("data-alert", "true")
+            expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+            # The blocker sits directly under the scene, ahead of every score.
+            assert page.evaluate("""() => {
+              const top=id=>document.getElementById(id).getBoundingClientRect().top;
+              return top("foundry-stage-pills")<top("focus-step") && top("focus-step")<top("summary") &&
+                document.documentElement.scrollWidth<=innerWidth;
+            }""")
+            if motion == "reduce":
+                assert floor.evaluate("""el => !el.getAnimations({subtree:true})
+                    .some(a => a.playState==="running" && a.animationName)""")
+
+            page.locator('[data-cf-set-mode="balanced"]').click()
+            for hidden in (".foundry-stage-wrap", "#game-hud", "canvas"):
+                expect(page.locator(hidden)).to_be_hidden()
+            for level in page.locator(".stage-level").all():
+                expect(level).to_be_hidden()
+            expect(floor).to_be_visible()
+            assert page.locator("#foundry-floor #focus-step").count() == 0
+            page.locator('[data-cf-set-mode="senior"]').click()
+            page.evaluate("weekly.open=true; trail.open=true")
+            expect(page.locator("#week-head")).to_contain_text("3 changes passed")
+            expect(page.locator("#week-head")).not_to_contain_text("in a row")
+            for selector in (
+                "#foundry-floor",
+                ".foundry-scene",
+                "#game-hud",
+                "#hud-seal",
+                "#proof-trail",
+                ".achievements",
+                "#week-prize",
+            ):
+                expect(page.locator(selector)).to_be_hidden()
+
+            # Senior never starts the renderer when it is the saved mode.
+            page.reload()
+            expect(page.locator("html")).to_have_attribute("data-cf-mode", "senior")
+            expect(page.locator("#senior-verdict")).not_to_have_text("Loading")
+            expect(scene).to_have_attribute("data-render", "pending")
+            assert all(url.startswith("http://studio.test/") for url in urls)
+            assert not errors
+
+
 def test_live_verified_fixes_do_not_scan_unreviewed_scope(tmp_path, monkeypatch):
     from factoryline import fix_workflow, review_audits
 
@@ -12101,3 +12284,82 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
     assert _safe_yaml(b"steps: []") == "safe"
+
+
+def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 380, "height": 800})
+            # Count invalid camera matrices and the size of each drawn effect layer.
+            page.add_init_script("""
+              window.bad=0; window.drawn=[0];
+              const gl=WebGL2RenderingContext.prototype;
+              const matrix=gl.uniformMatrix4fv, data=gl.bufferData;
+              gl.uniformMatrix4fv=function(...a){if([...a[2]].some(Number.isNaN))bad++;return matrix.apply(this,a)};
+              gl.bufferData=function(...a){if(a[2]===gl.STREAM_DRAW)drawn.push(a[1].length);return data.apply(this,a)};
+            """)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/*", respond)
+            page.goto("http://studio.test/activity?view=guided&panel=1")
+            scene = page.locator(".foundry-scene")
+            api.expect(scene).not_to_have_attribute("data-render", "pending")
+            assert not errors
+            if scene.get_attribute("data-render") != "webgl":
+                pytest.skip("The scene requires WebGL2")
+            page.evaluate("poll = () => {}")
+            page.wait_for_timeout(900)
+            page.evaluate("""() => {
+              const pin="b".repeat(64);
+              window.base=latestLive;
+              window.op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+              window.run=()=>paint({...base,active_by_brick:{factory:op},operations:[op]});
+              window.seal=()=>{
+                scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+                paint({...base,daily_check:{verdict:"PASS",scope:"staged",receipt_bound:true,
+                  receipt_sha256:pin,milestone:"passed",lanes:1,elapsed_ms:5}});
+              };
+            }""")
+            # Leaving Factory with a frame pending must not poison the camera.
+            page.evaluate("run()")
+            for _ in range(5):
+                for mode in ("balanced", "factory"):
+                    page.locator(f'[data-cf-set-mode="{mode}"]').click()
+                    page.wait_for_timeout(60)
+            assert page.evaluate("bad") == 0
+
+            # A new run ends the celebration within the next two drawn frames.
+            burst, after = page.evaluate("""async () => {
+              const until=async done=>{ while(!done()) await new Promise(requestAnimationFrame); };
+              paint(base); seal();
+              await until(()=>drawn.at(-1)>5000);
+              const burst=drawn.at(-1), seen=drawn.length;
+              run();
+              await until(()=>drawn.length>=seen+2);
+              return [burst, drawn.at(-1)];
+            }""")
+            assert after < burst / 2
+
+            page.locator("#foundry-style-enterprise").click()
+            page.evaluate("""() => {
+              document.querySelector("#hud-seal").hidden=false;
+              document.querySelector("[data-stage]").classList.add("level-up");
+            }""")
+            assert page.locator("#foundry-floor").evaluate("""el =>
+              !el.getAnimations({subtree:true}).some(a =>
+                ["hud-stamp","level-up"].includes(a.animationName))""")
