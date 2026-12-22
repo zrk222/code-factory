@@ -910,7 +910,7 @@ def load_review_sources(root, names):
             raise ValueError("Duplicate source")
         raw = read_review_file(root, key, remaining)
         remaining -= len(raw)
-        files[key] = raw.decode("utf-8").splitlines()
+        files[key] = [line.decode("utf-8") for line in raw.splitlines()]
         bindings[key] = hashlib.sha256(raw).hexdigest()
     return files, bindings
 
@@ -993,7 +993,7 @@ def load_review_context(root, files, imports):
         item = _import_file(root, stem, files, remaining)
         if item:
             name, raw = item
-            context[name] = raw.decode("utf-8").splitlines()
+            context[name] = [line.decode("utf-8") for line in raw.splitlines()]
             digests[name] = hashlib.sha256(raw).hexdigest()
             remaining -= len(raw)
     return context, digests

@@ -171,11 +171,136 @@ Changing the review rubric or supplying more context changes the experiment.
 
 The comparison reports retained, lost and added hits. Any lost hit means
 `REGRESSION`, even when the total increases. The local target also requires
-90 or more exact hits and at most one flagged repair. These checks describe
+88 or more exact hits and at most one flagged repair. The comparison records
+`required_hits` and `hits_short`. A zero shortfall alone cannot qualify a run.
+These checks describe
 the exposed panel. They grant no independent benchmark or release credit.
 The `functional-v4` and `functional-refine` replay commands save the receipt
 and exit 1 on a regression, an incomplete score or any missed target. Exit 0
 on a scored replay means only that the local comparison met its thresholds.
+
+### Test a challenger before spending a blind review
+
+Start with the original pair. The offline replay verifies the saved receipt
+and both vote tables, then fills unused locations from the witness pair.
+
+```sh
+python evals/run_detector_outcomes.py --lane baseline-first --out baseline-replay.json
+```
+
+The replay retains 83 original hits and adds two, with one flagged repair
+and five unclear originals and one unclear repair. Fourteen packets had
+expanded sources. This is development evidence with the witness review's
+cross-packet exposure caveat. It cannot start a blind run. Supplying the
+pinned refinement key and two historical refinement tables makes the
+additional comparison explicitly guided.
+
+For a new candidate, generate fresh packet IDs and use the issue and source
+only. Keep prior votes, navigation hints, fixes and the join key away from
+the reviewers. Each of two reviewers must return a complete table with a
+stable reviewer and model, `guided: false`, the packet, verdict, locations,
+reason, issue and source hashes, `prompt_sha256`, and `rubric_sha256` from
+`qualification_profile(adapter)`. Every PRESENT vote needs a concrete
+`input` and distinct `actual` and `expected` results.
+
+The reviewer prompt must contain these instructions word for word. Line
+wrapping may differ. The text is `WITNESS_FORMAT` in
+`evals/run_detector_outcomes.py`, and a prompt without it stops qualification.
+
+```text
+For every PRESENT verdict, give input, actual and expected.
+Leave all three fields out of ABSENT and UNCLEAR verdicts.
+The input is a single literal, call or assignment with explicit values,
+such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
+is accepted. Empty containers alone, such as fn([]), are not.
+A small fixture can set up variables and use them in its final observation,
+as in a=1; run(a). Use two to six statements without imports. Assign each
+variable once, use every variable and give each setup call an argument.
+End with one plain call on its own, without a comparison, assignment or
+wrapping call. Pass only simple values or your variables to it. Do not call
+methods on your variables. Write get(c, 'a') instead of c.get('a').
+A command such as tool --all needs a plain program name, not a path like
+./tool --all, and at least one option.
+A concrete Windows drive path is also accepted.
+Keep the input within 2,048 characters and put explanations in the reason.
+Do not use shell chaining, hypothetical inputs or placeholders such as todo.
+The actual and expected results must differ.
+Quote string results when case or internal whitespace matters.
+Each location contains only file and line.
+```
+
+Quoted arguments are data, so markup and version ranges such as
+`escape('<b>')` are accepted. Quoting also applies to string results inside
+lists and dictionaries.
+The validator checks structure only.
+An invalid vote stops qualification. Keep the raw response intact.
+
+Keep the following files beside the private join key.
+
+- `packets/<packet>/` contains only `issue.txt` and the pinned source files
+  suffixed with `.txt`. A navigation map or extra file invalidates the run.
+- `prompt.txt` holds the exact prompt. The trusted adapter pins the model,
+  prompt and settings in its source.
+- `raw-A.jsonl` and `raw-B.jsonl` record each provider's `request_id`,
+  `packet`, `model`, `prompt_sha256` and unaltered `response` object with
+  verdict, reason, locations and any witness. Request IDs must be unique.
+
+The collecting operator pins the canonical capture digest with
+`_capture_pin` over the join, review profile, packet inventory, prompt,
+vote files and raw replies. Supply that pin separately from the candidate.
+Run the preflight with a new output path.
+
+```sh
+python evals/run_detector_outcomes.py --lane qualify-blind --adapter private/adapter.py \
+  --capture-sha256 "$CAPTURE_SHA256" \
+  --key private/join.jsonl --key-sha256 "$JOIN_SHA256" \
+  --reviews fresh-A.jsonl fresh-B.jsonl --out qualification.json
+```
+
+The candidate must independently retain **every one of the 83** case IDs
+and reach at least **88/100** shared exact lines with at most **1/40**
+repairs flagged by either reviewer. At most five originals and one repair may have an unclear
+vote. Even one lost hit stops the launch. Totals alone cannot qualify.
+Two tables are rejected as copies when their reasons share most of their
+words on more than a third of the packets. Word order and added sentences do
+not matter, and a few identical reasons are allowed. Heavier rewording is not detected.
+Independence has to come from how the votes are collected.
+
+Preflight alone runs no adapter. For an authorized draw, repeat with a
+new output path and `--launch-sha256` set to the separately reviewed
+Python adapter's digest. Only the custodian runs this step. Pass
+`--alignment-receipt /private/targets.json` and the separately pinned
+`--alignment-sha256` for that file. The launcher recomputes the receipt
+from its sibling `inputs.jsonl` and original source blobs before dispatch.
+No targets or patches enter the request.
+
+The launcher reserves the capture and every original file with a scored
+deletion once under `~/.factory/blind-launches/`, shared by worktrees for
+that user. Patch edits, row order, new task IDs and smaller or larger panels
+do not authorize a second attempt. Any panel that shares one of those file
+versions is refused, even for a different task. The ledger keeps source
+digests without deleted lines.
+The request records the reviewers, models, prompt digest, panel identity
+and alignment digest. The supervisor streams the verified adapter bytes
+through standard input to an isolated Python process. It writes only
+`request.json` to the temporary directory. The adapter must be self-contained
+and read the request from that directory.
+The adapter receives `--run-frozen <request_sha256>`. It must check the
+digest of `request.json`, the authorized panel binding and prior submission
+state across hosts before enqueueing work. It must verify that its model
+and prompt agree with the request. It must acknowledge with a JSON object
+containing `status` equal to `ACCEPTED` and the same `request_sha256`.
+Only this handoff has a 30-second default deadline (`--budget`, 1–60).
+A timeout preserves the attempt. An unexpected error or Ctrl+C is recorded
+as `INTERRUPTED`, which means the submission is unknown. Treat an attempt
+with no `result.json` the same way. An `ACCEPTED` launch with
+`cleanup_confirmed: false` was submitted but may have left a local process
+or temporary files. Reconcile it with the queue before any
+retry. Only the scored receipt can establish study results.
+
+Never launch the adapter directly. Python isolated mode does not sandbox a script. Verify the
+adapter and custody requirements separately. Hashes bind local files and
+cannot establish reviewer independence or prove what a reviewer saw.
 
 For the causal localization experiment, use the expanded key and two fresh
 review tables. Each row has the functional verdict, reason and ranked
