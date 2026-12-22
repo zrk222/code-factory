@@ -19,7 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
-from .worker_budget import _SCAN_STATS as _SCAN_STATS
+from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -828,7 +828,7 @@ def _scan_input_key(root, options):
     sql_bindings = [(p, hashlib.sha256(read(root, p)).hexdigest()) for p in sql]
     patterns = audit._pytest_collection_settings(collection)["python_files"]
     snapshot = [
-        str(root),
+        scan_identity(root),
         sys.version,
         sys.platform,
         _static_scan_engine_digest(),
@@ -853,7 +853,7 @@ def _scan_input_key(root, options):
 
 
 def _scan_memo(workspace, options):
-    from .repo_coordination import _static_scan_cache_dir
+    from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
 
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
@@ -862,11 +862,11 @@ def _scan_memo(workspace, options):
     if scope is None or not (key := _scan_auth_key(workspace)):
         return None
     shard = folder / (
-        "python-" + hashlib.sha256(str(workspace).encode()).hexdigest()[:24]
+        "python-" + hashlib.sha256(scan_identity(workspace).encode()).hexdigest()[:24]
     )
     if shard.resolve() != shard:
         return None
-    shard.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _make_scan_shard(shard)
     return shard / "observations.bin", key, scope
 
 

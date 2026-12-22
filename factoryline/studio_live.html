@@ -885,14 +885,14 @@
     [data-panel="true"] #theme-toggle {gap:4px;font-size:0;min-width:44px}
     [data-panel="true"] #theme-toggle svg {width:14px;height:14px}
     [data-panel="true"] #theme-toggle .report-track {flex:none}
-    [data-panel="true"] .controls .pill {padding:4px 7px;font-size:.74rem;gap:5px}
+    [data-panel="true"] .controls .pill {padding:4px 7px;font-size:max(12px,.74rem);gap:5px}
     [data-panel="true"] .summary {grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-top:8px}
     [data-panel="true"] .summary .stat-card {border-radius:9px;padding:7px;min-height:54px}
-    [data-panel="true"] .stat-label {min-width:0;font-size:.67rem;line-height:1.5;letter-spacing:0;text-transform:none}
+    [data-panel="true"] .stat-label {min-width:0;font-size:max(12px,.67rem);line-height:1.5;letter-spacing:0;text-transform:none}
     [data-panel="true"] .stat-badge {display:none}
     [data-panel="true"] .stat-value {font-size:1.07rem;line-height:1.5}
     [data-panel="true"] .stat-card:not(.stat-tokens) .stat-sub {display:none}
-    [data-panel="true"] #prior-checks:not([hidden]) {font-size:.65rem;overflow-wrap:anywhere}
+    [data-panel="true"] #prior-checks:not([hidden]) {font-size:max(12px,.65rem);overflow-wrap:anywhere}
     [data-panel="true"] #token-savings {grid-column:1/-1}
     [data-panel="true"] .pilot {margin:8px 0;border-radius:11px}
     .panel-coach {display:contents}
@@ -912,12 +912,12 @@
     [data-panel="true"] .modes button {min-height:44px}
     [data-panel="true"] .pilot-actions {padding:6px 8px;gap:4px;font-size:.8rem}
     [data-panel="true"] .pilot-copy {flex-basis:150px}
-    [data-panel="true"] .pilot-copy p {font-size:.73rem}
-    [data-panel="true"] .pilot-actions .chip {padding:4px 7px;min-height:44px;font-size:.75rem}
+    [data-panel="true"] .pilot-copy p {font-size:max(12px,.73rem)}
+    [data-panel="true"] .pilot-actions .chip {padding:4px 7px;min-height:44px;font-size:max(12px,.75rem)}
     [data-panel="true"] .pipeline-wrap {margin-top:8px;padding:8px;border-radius:12px}
     [data-panel="true"] .pipeline-header {margin-bottom:4px;gap:4px}
     [data-panel="true"] .handoff-banner {padding:6px;gap:4px;margin-bottom:7px}
-    [data-panel="true"] :is(.handoff-chain,.handoff-tag,.handoff-node) {font-size:.72rem}
+    [data-panel="true"] :is(.handoff-chain,.handoff-tag,.handoff-node) {font-size:max(12px,.72rem)}
     [data-panel="true"] .handoff-chain {gap:4px;min-width:0}
     [data-panel="true"] .handoff-node {padding:4px}
     [data-panel="true"] .conduit-svg {width:25px}
@@ -927,12 +927,12 @@
     [data-panel="true"] .brick:not([data-brick="redteam"]) {display:flex;align-items:flex-start;gap:0}
     [data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {width:24px;height:19px;margin:0 0 2px}
     [data-panel="true"] .brick-head {display:block;width:100%;margin:0;min-width:0}
-    [data-panel="true"] .brick-title {font-size:.76rem;line-height:1.5;word-break:normal}
-    [data-panel="true"] .brick-description {font-size:.69rem;line-height:1.5;margin:2px 0;overflow-wrap:anywhere}
+    [data-panel="true"] .brick-title {font-size:max(12px,.76rem);line-height:1.5;word-break:normal}
+    [data-panel="true"] .brick-description {font-size:max(12px,.69rem);line-height:1.5;margin:2px 0;overflow-wrap:anywhere}
     [data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {
       display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
     }
-    [data-panel="true"] .brick-state {font-size:.67rem;padding:2px 4px;margin:3px 0 0;white-space:normal;overflow-wrap:anywhere}
+    [data-panel="true"] .brick-state {font-size:max(12px,.67rem);padding:2px 4px;margin:3px 0 0;white-space:normal;overflow-wrap:anywhere}
     [data-panel="true"] .brick[data-brick="redteam"] {grid-template-columns:28px minmax(0,1fr) auto;column-gap:7px;min-height:50px;padding-right:53px}
     [data-panel="true"] .brick[data-brick="redteam"] .glyph {width:26px;height:23px}
     [data-panel="true"] .panel {padding:9px;border-radius:11px;overflow-wrap:anywhere}
@@ -1811,7 +1811,7 @@
       html .bar .controls :is(#theme-toggle,#appforge-gallery,#pause,#factory-tools) {min-width:32px;padding-inline:4px;min-height:36px}
       html .bar #connection {min-height:30px;padding-inline:6px}
       html[data-panel="true"][data-cf-mode] .bar .controls :is(#appforge-gallery,#theme-toggle) {width:32px;min-width:32px;min-height:36px;padding:3px}
-      html[data-panel="true"][data-cf-mode] .bar .controls #pause {padding-inline:3px}
+      html[data-panel="true"][data-cf-mode] .bar .controls #pause {padding-inline:3px;font-size:max(12px,.76rem)}
       .bar #factory-tools::after {display:none}
       #foundry-floor #foundry-mode-switch button {min-height:32px;padding:3px 5px}
     }
@@ -4919,6 +4919,14 @@
       return ({PASS:"Checks passed",WARN:"Check needs review",BLOCK:"Change blocked",
         INCOMPLETE:"Evidence incomplete"})[check?.verdict] || "Recheck required";
     }
+    function prDeliveryReady(check, ctx) {
+      const lenses=check?.review?.lenses;
+      return currentScope(check) && ctx?.scope==="pr" && check.scope==="pr" && check.verdict==="PASS" &&
+        dependencyBase(check) && /^[a-f0-9]{12}$/.test(ctx.head) && /^[a-f0-9]{64}$/.test(check.binding?.snapshot_sha256) &&
+        ctx.snapshot===check.binding.snapshot_sha256.slice(0,12) && !dependencyGap(check) && !check.file_limits?.length &&
+        check.review?.priority==="continue" && !check.review.repair &&
+        ["correctness","security","performance","ux","reliability"].every(name=>lenses?.[name]?.state==="checked");
+    }
     function drawScope(data) {
       paintSenior(data);
       if (!data?.review_context || paused || document.hidden || failures) return;
@@ -4970,7 +4978,9 @@
           pilotNode("prepare-note").textContent=(area==="Staged"?"After committing, run from a clean worktree. ":"Run from a clean worktree. ")+
             "Copying stays local. Running shares package names and versions with OSV.";
         }
-        else pilotNode("prepare-note").textContent=check.review?.next_action || "Review the local receipt and any missing checks.";
+        else pilotNode("prepare-note").textContent=prDeliveryReady(check,ctx) ? "Reuse this head and watch required checks once after authorized delivery." :
+          area==="PR" && check.verdict==="PASS" ? "Review missing local evidence and recheck this PR scope." :
+          check.review?.next_action || "Review the local receipt and any missing checks.";
         const canCopy=deps && dependencyBase(check);
         pilotNext.dataset.target=canCopy?"dependencies":"current";
         pilotNext.textContent=canCopy?"Copy dependency check":"Review current evidence";

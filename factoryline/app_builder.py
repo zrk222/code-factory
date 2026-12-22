@@ -2982,3 +2982,35 @@ def run_turbo_batch_launch_check(
         },
     }
     return {**body, "batch_sha256": sha256(_studio_json(body)).hexdigest()}
+
+
+def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
+    misses = [
+        {
+            "priority": 1,
+            "check": mutant["unit"],
+            "evidence": mutant["evidence"],
+            "remediation": f"Strengthen source rule check for '{mutant['unit']}' ({mutant['evidence']}).",
+        }
+        for mutant in challenge["mutations"]
+        if not mutant["killed"]
+    ]
+    misses.extend(
+        {
+            "priority": 2,
+            "check": f"{mutant['group']}:{mutant['token']}",
+            "evidence": mutant["failure_class"],
+            "remediation": f"Exercise design token {mutant['group']}:{mutant['token']} in HTML/CSS ({mutant['failure_class']}).",
+        }
+        for mutant in design["mutations"]["mutations"]
+        if not mutant["killed"]
+    )
+    return sorted(misses, key=lambda row: (row["priority"], row["check"]))
+
+
+def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
+    return observed.get("css") == expected["css"] and all(
+        (observed.get(label) or {}).get(field) == expected[label][field]
+        for label in ("html", "contract")
+        for field in ("path", "sha256")
+    )

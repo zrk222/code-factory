@@ -28,7 +28,11 @@ from .security_effect_audit import (
     _subtree_ast_sizes as _subtree_ast_sizes,
 )
 import hashlib
+import io
+from functools import partial
 import re
+import tokenize
+import unicodedata
 from copy import deepcopy
 from collections import OrderedDict, defaultdict
 
@@ -391,6 +395,7 @@ def _fingerprint_epoch_helpers():
         binding_walker_epoch,
         _owned_ast_query_facts,
         _owned_ast_query_nodes,
+        _owned_ast_query_covers,
         provider_walk,
         provider_imports,
         review_audits.provider_imports,
@@ -410,6 +415,37 @@ def _fingerprint_epoch_helpers():
         ast.walk,
         ast.iter_fields,
     )
+
+
+def _foreign_source_silent(module, source_path, data, source_hash, root):
+    """Prove from text that a parsed file cannot record a path under `root`.
+
+    Every recorded path starts with an imported module name or an identifier, so
+    the root must appear in the source. Python reads identifiers in NFKC form, so
+    other text is searched in that form. A file that did not parse is never silent.
+    """
+    if root is None:
+        return False
+    context = getattr(module, "_security_oracle_context", None)
+    model = context.get("_security_source_model") if type(context) is dict else None
+    tree = getattr(model, "snapshots", {}).get(source_path)
+    if getattr(tree, "_oracle_source_sha256", None) != source_hash:
+        return False
+    try:
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    except SyntaxError:
+        return False
+    if encoding != "utf-8":
+        return False  # Another codec can spell the name with different bytes.
+    if data.isascii() and root.isascii():
+        word = rb"(?<![A-Za-z0-9_])" + re.escape(root.encode()) + rb"(?![A-Za-z0-9_])"
+        return re.search(word, data) is None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    normal = partial(unicodedata.normalize, "NFKC")
+    return not text.startswith("\ufeff") and normal(root) not in normal(text)
 
 
 def _provider_source_digest(module, data):
@@ -517,22 +553,35 @@ def provider_registry_possible(nodes, aliases, audit, path_helpers):
     )
 
 
-def _owned_ast_query_nodes(epoch):
-    """Build strong node membership once, enrolling every owning module path."""
-    nodes = {}
-    for module, paths in epoch.owned.items():
-        if not all(epoch.index.validate(path) for path in paths):
+def _owned_ast_query_nodes(epoch, facts, module):
+    """Enroll one owned module after validating every path that owns it."""
+    facts.waiting.pop(module)
+    if not all(epoch.index.validate(path) for path in epoch.owned[module]):
+        return
+    nodes = facts.nodes
+    pending = [module]
+    while pending:
+        node = pending.pop()
+        row = nodes.get(id(node))
+        owners = row[1:] if row is not None else ()
+        if module in owners:
             continue
-        pending = [module]
-        while pending:
-            node = pending.pop()
-            row = nodes.get(id(node))
-            owners = row[1:] if row is not None else ()
-            if module in owners:
-                continue
-            nodes[id(node)] = (node, *owners, module)
-            pending.extend(ast.iter_child_nodes(node))
-    return nodes
+        nodes[id(node)] = (node, *owners, module)
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _owned_ast_query_covers(epoch, facts, roots):
+    """Enroll modules only until they cover the roots; a miss still tries them all."""
+    from .audit_action_refs import _valid_owned_roots
+
+    for root in roots:
+        if isinstance(root, ast.Module) and root in facts.waiting:
+            _owned_ast_query_nodes(epoch, facts, root)
+    while not _valid_owned_roots(facts, roots):
+        if not roots or not facts.waiting:
+            return False
+        _owned_ast_query_nodes(epoch, facts, next(iter(facts.waiting)))
+    return True
 
 
 def _owned_ast_query_facts(epoch, roots, *, source=None):
@@ -546,11 +595,14 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
         return None
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
-            nodes=_owned_ast_query_nodes(epoch), bindings={}, imports={}, bound_names={}
+            nodes={},
+            waiting=dict.fromkeys(epoch.owned),
+            bindings={},
+            imports={},
+            bound_names={},
         )
-    from .audit_action_refs import _valid_owned_roots
-
-    return epoch.query_facts if _valid_owned_roots(epoch.query_facts, roots) else None
+    facts = epoch.query_facts
+    return facts if _owned_ast_query_covers(epoch, facts, roots) else None
 
 
 def binding_walker_epoch():
@@ -1432,7 +1484,7 @@ def _captured_import_statement(node, name):
 
 
 def captured_import_module(source, path, name):
-    """Resolve an imported module through the same strict caller-relative search."""
+    """Native absolute module lookup ignores aliases. Custom resolvers may differ."""
     tree = source.snapshots.get(path)
     if not isinstance(tree, ast.Module) or not source.validate(path):
         return False, None
@@ -1440,15 +1492,12 @@ def captured_import_module(source, path, name):
     if not statements:
         return False, None
     inventory = captured_import_inventory(source)
+    resolver = resolve_import_source
+    if resolver is _NATIVE_RESOLVE and resolver.__code__ is _RESOLVE_CODE:
+        statements = statements[:1]
     targets = {
-        resolve_import_source(
-            source.root,
-            path,
-            node,
-            name,
-            inventory,
-            captured=True,
-            source_index=source,
+        resolver(
+            source.root, path, node, name, inventory, captured=True, source_index=source
         )
         for node in statements
     }
@@ -1647,6 +1696,9 @@ def resolve_import_source(
     return _select_resolved_import(
         matches, captured, imported, source_index, eligible, package_binding_exclude
     )
+
+
+_NATIVE_RESOLVE, _RESOLVE_CODE = resolve_import_source, resolve_import_source.__code__
 
 
 def _matching_import_sources(choices, root_abs, sources, *, captured):
@@ -2177,6 +2229,7 @@ def import_resolution_helpers():
         _foreign_provider_inputs,
         _project_provider_inventory,
         _foreign_provider_source_bytes,
+        _foreign_source_silent,
         _foreign_provider_source_mutations,
         _resolved_ast_name,
         _security_aliases,
@@ -2909,6 +2962,8 @@ def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
         _security_calls_by_statement={},
     )
     _bind_security_parents(tree, nodes)
+    # Enroll this module first, so its statements never pull in the others.
+    _owned_ast_query_facts(_FINGERPRINT_EPOCH.get(), (tree,))
     _bind_security_scope_node(tree, tree, set(), tree)
     if source_sha:
         tree._security_scopes_bound_sha256 = source_sha
@@ -3044,6 +3099,9 @@ def _bound_names(statement: ast.AST) -> set[str]:
         cached = epoch.query_facts.bound_names.get(id(statement))
         if cached is not None and cached[0] is statement:
             return set(cached[1])
+        if id(statement) not in epoch.query_facts.nodes and epoch.query_facts.nodes:
+            # Synthetic statements are never owned. A miss only skips this cache.
+            return _bound_names_uncached(statement)
     facts = _owned_ast_query_facts(epoch, (statement,))
     if facts is None:
         return _bound_names_uncached(statement)
@@ -3087,6 +3145,63 @@ def _bound_names_uncached(statement: ast.AST) -> set[str]:
     if sidecars and hasattr(statement, "_scan_bound_names"):
         statement._scan_bound_names = frozenset(names)
     return names
+
+
+_STRUCTURAL_VALUE_REPEATS = 4096
+_STRUCTURAL_VALUE_DEPTH = 64
+_STRUCTURAL_WIDEN_PASS = 4
+_STRUCTURAL_OVERSIZED = ("VALUE_SIZE_BUDGET", (), "")
+
+
+def _security_structural_bounded(value):
+    """Collapse a value that repeats or nests itself too often to its origins.
+
+    `a = {"x": a, "y": a}` doubles the value each time, so comparing or joining it
+    never finishes. A large literal repeats nothing and keeps full detail.
+    """
+    pending, visited, repeats = [(value, 0)], set(), 0
+    while pending:
+        item, depth = pending.pop()
+        repeats += id(item) in visited
+        if repeats > _STRUCTURAL_VALUE_REPEATS or depth > _STRUCTURAL_VALUE_DEPTH:
+            return _security_structural_origins(value, (_STRUCTURAL_OVERSIZED,))
+        visited.add(id(item))
+        pending.extend((child, depth + 1) for _, child in item.items)
+    return value
+
+
+def _security_structural_oversized(value):
+    """Whether a collapsed value, or a read from one, still carries an origin."""
+    return bool(value.roots) and _STRUCTURAL_OVERSIZED in value.trace
+
+
+def _security_structural_origins(value, trace=()):
+    roots, visited, pending = set(), set(), [value]
+    while pending:
+        item = pending.pop()
+        if id(item) not in visited:
+            visited.add(id(item))
+            roots.update(item.roots, item.class_roots)
+            pending.extend(child for _, child in item.items)
+    return type(value)(
+        roots=frozenset(roots),
+        class_roots=value.class_roots,
+        unknown=True,
+        content_unknown=True,
+        trace=trace,
+    )
+
+
+def _security_structural_widen(state, previous):
+    """Reduce values that still change after many passes to their origins.
+
+    Origins can only be added, so a loop that keeps nesting a value settles.
+    """
+    before = getattr(previous, "values", {})
+    for name, value in getattr(state, "values", {}).items():
+        if value != before.get(name):
+            kept = tuple(step for step in value.trace if step == _STRUCTURAL_OVERSIZED)
+            state.values[name] = _security_structural_origins(value, kept)
 
 
 class _SecurityFlowState(set):
@@ -3332,6 +3447,80 @@ def _security_literal_loop_findings(
     return findings, exits
 
 
+_SECURITY_OBSERVED_LEAVES = frozenset(
+    "open save execute debug info warning error critical exception log".split()
+)
+
+
+def _security_observable_scopes(nodes, aliases):
+    """Ids of scopes whose flow walk can emit a finding or bind evidence; None walks all.
+
+    The walk reports only at a sink call, a password comparison or an exhausted loop,
+    and later readers use only the values it leaves on sink, shell and log calls.
+    Those gates do not depend on flow state, so any other scope is provably silent.
+    """
+    observable, forwards = set(), {}
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            scope = getattr(node, "_security_lexical_scope", None)
+            if scope is None:
+                return None
+            if id(scope) not in observable and _security_call_observable(
+                node, aliases, forwards
+            ):
+                observable.add(id(scope))
+        elif isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and node.value.casefold() == "password":
+                scope = getattr(node, "_security_lexical_scope", None)
+                if scope is None:
+                    return None
+                observable.add(id(scope))
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            scope = getattr(
+                getattr(node, "iter", None) or node.test,
+                "_security_lexical_scope",
+                None,
+            )
+            if scope is None:
+                return None
+            observable.add(id(scope))
+    return observable
+
+
+def _security_call_observable(call, aliases, forwards):
+    """Whether any flow state could make this call report or carry evidence."""
+    flow = sys.modules["factoryline.review_integrity"]
+    # Read the method itself: `connect().cursor().execute` has no dotted name.
+    leaves = {
+        getattr(call.func, "attr", None) or getattr(call.func, "id", ""),
+        flow.security_call_name(call, aliases).rpartition(".")[2],
+    }
+    if not leaves.isdisjoint(_SECURITY_OBSERVED_LEAVES):
+        return True
+    if _security_primitive_call(call, aliases):
+        return True
+    function = flow._security_local_helper_definition(call)
+    if function is None:
+        return False
+    if id(function) not in forwards:
+        # A tainted argument is walked into the callee to bind its primitive calls.
+        forwards[id(function)] = any(
+            isinstance(node, ast.Call) and _security_primitive_call(node, aliases)
+            for node in ast.walk(function)
+        )
+    return forwards[id(function)]
+
+
+def _security_primitive_call(call, aliases):
+    flow = sys.modules["factoryline.review_integrity"]
+    name = flow.security_call_name(call, aliases)
+    return (
+        name.startswith("requests.")
+        or name in flow._mod("finite_capture").shell_execution_calls()
+        or flow._mod("review_audits")._security_call_finding(name, "", call) is not None
+    )
+
+
 def _security_fixpoint_loop_findings(
     statement, flow, walk, inspect, bind_targets, items, endless, expression, targets
 ):
@@ -3347,7 +3536,7 @@ def _security_fixpoint_loop_findings(
     exits, exhausted = {}, {}
     if not endless:
         _security_merge_exit_states(exhausted, {"normal": flow})
-    for _ in range(64):
+    for passes in range(64):
         iteration = [values.copy() for values in head]
         if targets:
             bind_targets(expression, targets, iteration)
@@ -3360,6 +3549,8 @@ def _security_fixpoint_loop_findings(
             _security_merge_exit_states(exhausted, feedback)
         next_head = [values.copy() for values in flow]
         _security_merge_branch_states(next_head, [head, feedback["normal"]])
+        if passes >= _STRUCTURAL_WIDEN_PASS:
+            _security_structural_widen(next_head[0], head[0])
         if all(
             left == right
             and getattr(left, "values", {}) == getattr(right, "values", {})

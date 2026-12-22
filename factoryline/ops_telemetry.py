@@ -335,28 +335,24 @@ def provenance_cache_key(package_dir: Path) -> str:
 
 
 def _provenance_cache_dir() -> Path:
-    configured = os.environ.get("FACTORYLINE_CACHE_DIR") or os.environ.get(
-        "XDG_CACHE_HOME"
+    if configured := os.environ.get("FACTORYLINE_CACHE_DIR"):
+        return Path(configured)
+    return (
+        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "factoryline"
     )
-    base = Path(configured) if configured else Path.home() / ".cache"
-    return base if os.environ.get("FACTORYLINE_CACHE_DIR") else base / "factoryline"
 
 
 @lru_cache(maxsize=1)
 def _cached_provenance() -> dict[str, Any]:
     """X-SPD-2: reuse the build hash across processes while no source file or git state changed."""
     package_dir = Path(__file__).resolve().parent
+    cache: Path | None = None
     try:
-        cache: Path | None = (
+        cache = (
             _provenance_cache_dir()
             / f"provenance-{provenance_cache_key(package_dir)}.json"
         )
-    except OSError:
-        cache = None
-    try:
-        cached = (
-            json.loads(cache.read_text(encoding="utf-8")) if cache is not None else None
-        )
+        cached = json.loads(cache.read_text(encoding="utf-8"))
         if (
             isinstance(cached, dict)
             and cached.get("schema") == "factoryline.provenance.v1"
@@ -373,14 +369,18 @@ def _cached_provenance() -> dict[str, Any]:
 
 
 def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
-    import tempfile
-
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=cache.parent, prefix=".provenance-")
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, sort_keys=True)
-        os.replace(temporary, cache)
+        # Avoid mkstemp's Windows PermissionError retries in this optional cache.
+        temporary = cache.with_name(f".provenance-{uuid.uuid4().hex}.tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(value, stream, sort_keys=True)
+            os.replace(temporary, cache)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         entries = sorted(
             cache.parent.glob("provenance-*.json"), key=lambda p: p.stat().st_mtime_ns
         )

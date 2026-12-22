@@ -8,6 +8,8 @@ import re
 import ast
 from contextlib import nullcontext
 from .import_context import (
+    _security_observable_scopes,
+    _security_structural_oversized,
     _security_loop_block_findings as _security_loop_block_findings,
     _bound_names as _bound_names,
     _security_call_leaf as _security_call_leaf,
@@ -3569,7 +3571,10 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
         for node in nodes
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef))
     ]
+    observable = _security_observable_scopes(nodes, aliases)
     for scope in scopes:
+        if observable is not None and id(scope) not in observable:
+            continue
         findings.extend(
             _security_scope_source_sink_findings(relative, scope, aliases, helpers)
         )
@@ -4359,6 +4364,8 @@ def _security_expr_tainted(
         structural = _security_structural_expression(node, requests, aliases)
     if structural is not None and not structural.unknown:
         return bool(structural.roots)
+    if structural is not None and _security_structural_oversized(structural):
+        return True
     if isinstance(node, ast.Name):
         return node.id in requests or node.id in parameters
     if isinstance(node, ast.Call):
