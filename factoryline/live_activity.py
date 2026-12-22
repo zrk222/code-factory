@@ -3005,6 +3005,8 @@ def _priority(activity, assembly, check):
         return "RUNNING", "factory", "WAIT_FOR_RESULT"
     if check.get("verdict") in ("WARN", "INCOMPLETE", "BLOCK"):
         return "GAPS", "factory", "INSPECT_LAST_CHECK"
+    if check.get("scope") == "pr":
+        return "IDLE", "factory", "RECHECK_PR_SCOPE"
     return "IDLE", "factory", "CHECK_CHANGES"
 
 

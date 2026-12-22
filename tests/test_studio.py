@@ -6277,7 +6277,7 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 url = "http://127.0.0.1:" + str(server.server_port) + "/activity"
                 if compact:
                     page.set_viewport_size({"width": 390, "height": 820})
-                    url += "?panel=1"
+                    url += "?view=guided&panel=1"
                 page.goto(url)
                 if compact:
                     api.expect(page.locator("#studio-state")).to_have_text(
@@ -6459,10 +6459,31 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                         tmp_path, time.monotonic() + 5, head, False
                     ),
                 )
+                report["review"] = dict(
+                    priority="continue",
+                    lenses={
+                        name: {"state": "checked"}
+                        for name in (
+                            "correctness",
+                            "security",
+                            "performance",
+                            "ux",
+                            "reliability",
+                        )
+                    },
+                )
                 report["receipt_sha256"] = live.compat_sha(report)
                 live.record_daily_check(tmp_path, report, operation=review.path)
                 review.record(status="finished", exit_code=0)
                 api.expect(title).to_have_text("Checks passed")
+                api.expect(page.locator("#prepare-note")).to_have_text(
+                    "Reuse this head and watch required checks once after authorized delivery."
+                )
+                assert page.evaluate("""()=>{
+                  const check=structuredClone(latestLive.daily_check);
+                  check.review.lenses.security.state="unmeasured";
+                  return !prDeliveryReady(check,scopeData) && !prDeliveryReady(latestLive.daily_check,{...scopeData,head:null});
+                }""")
                 git(
                     "-c",
                     "user.name=Test",
@@ -6494,6 +6515,29 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 )
         finally:
             server.shutdown()
+
+
+def test_pr_delivery_operations_panel_without_current_scope_rechecks(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.mcp import _client_status
+    from factoryline.cli_studio import _panel_lines
+
+    check = dict(scope="pr", verdict="PASS", receipt_bound=True)
+    monkeypatch.setattr(live, "_workspace_operations", lambda root: ([], check))
+    monkeypatch.setattr(
+        live, "_review_context", lambda *args: pytest.fail("idle panel polled Git")
+    )
+    panel = live.operations_panel(tmp_path)
+    assert panel["next_action"] == "RECHECK_PR_SCOPE"
+    assert _client_status(tmp_path, {"activity": True}) == panel
+    assert "recheck pr scope" in " ".join(_panel_lines(panel, 0, 120))
+    assert not panel["release_approval"]
+    check["verdict"] = "BLOCK"
+    assert live.operations_panel(tmp_path)["next_action"] == "INSPECT_LAST_CHECK"
+    check.update(scope="staged", verdict="PASS")
+    assert live.operations_panel(tmp_path)["next_action"] == "CHECK_CHANGES"
 
 
 def test_live_review_follows_the_index_and_rejects_invalid_evidence(

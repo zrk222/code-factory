@@ -1811,7 +1811,7 @@
       html .bar .controls :is(#theme-toggle,#appforge-gallery,#pause,#factory-tools) {min-width:32px;padding-inline:4px;min-height:36px}
       html .bar #connection {min-height:30px;padding-inline:6px}
       html[data-panel="true"][data-cf-mode] .bar .controls :is(#appforge-gallery,#theme-toggle) {width:32px;min-width:32px;min-height:36px;padding:3px}
-      html[data-panel="true"][data-cf-mode] .bar .controls #pause {padding-inline:3px}
+      html[data-panel="true"][data-cf-mode] .bar .controls #pause {padding-inline:3px;font-size:max(12px,.76rem)}
       .bar #factory-tools::after {display:none}
       #foundry-floor #foundry-mode-switch button {min-height:32px;padding:3px 5px}
     }
@@ -4919,6 +4919,14 @@
       return ({PASS:"Checks passed",WARN:"Check needs review",BLOCK:"Change blocked",
         INCOMPLETE:"Evidence incomplete"})[check?.verdict] || "Recheck required";
     }
+    function prDeliveryReady(check, ctx) {
+      const lenses=check?.review?.lenses;
+      return currentScope(check) && ctx?.scope==="pr" && check.scope==="pr" && check.verdict==="PASS" &&
+        dependencyBase(check) && /^[a-f0-9]{12}$/.test(ctx.head) && /^[a-f0-9]{64}$/.test(check.binding?.snapshot_sha256) &&
+        ctx.snapshot===check.binding.snapshot_sha256.slice(0,12) && !dependencyGap(check) && !check.file_limits?.length &&
+        check.review?.priority==="continue" && !check.review.repair &&
+        ["correctness","security","performance","ux","reliability"].every(name=>lenses?.[name]?.state==="checked");
+    }
     function drawScope(data) {
       paintSenior(data);
       if (!data?.review_context || paused || document.hidden || failures) return;
@@ -4970,7 +4978,9 @@
           pilotNode("prepare-note").textContent=(area==="Staged"?"After committing, run from a clean worktree. ":"Run from a clean worktree. ")+
             "Copying stays local. Running shares package names and versions with OSV.";
         }
-        else pilotNode("prepare-note").textContent=check.review?.next_action || "Review the local receipt and any missing checks.";
+        else pilotNode("prepare-note").textContent=prDeliveryReady(check,ctx) ? "Reuse this head and watch required checks once after authorized delivery." :
+          area==="PR" && check.verdict==="PASS" ? "Review missing local evidence and recheck this PR scope." :
+          check.review?.next_action || "Review the local receipt and any missing checks.";
         const canCopy=deps && dependencyBase(check);
         pilotNext.dataset.target=canCopy?"dependencies":"current";
         pilotNext.textContent=canCopy?"Copy dependency check":"Review current evidence";
