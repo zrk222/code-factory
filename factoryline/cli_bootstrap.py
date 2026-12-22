@@ -119,32 +119,41 @@ def main(argv=None) -> int:
         finally:  # argparse exits after printing the command list
             print(_PRE_PARSER_HELP, end="")
     if values[:1] == ["--version"]:
-        if "--json" not in values:
-            from . import __version__
-
-            print(f"factory {__version__}")
-            return 0
-        from .protocol import _emit_version
-
-        return _emit_version("--json" in values)
+        return _show_version("--json" in values)
     if tuple(values) in _TOOL_HOOKS:
         return _run_tool_hook(values[1])
-    attach = values[:1] == ["studio"] and "--attach" in values
-    if attach or values[:1] == ["live"]:
-        from .cli_studio import attach_studio, run_live
-
-        if attach:
-            return attach_studio(values[1:], _auto_panel, _terminal_host())
-        return run_live(
-            values[1:],
-            panel_selector=_auto_panel,
-            shell_host=_terminal_host(),
-            launch_policy=apply_launch_default_mode,
-        )
+    if values[:1] == ["live"] or (values[:1] == ["studio"] and "--attach" in values):
+        return _run_live_surface(values)
 
     if _unobserved(values, os.environ):
         return _run_command(values)
     return _dispatch_local(values, os.environ.get("FACTORY_LIVE_HOST"))
+
+
+def _show_version(as_json: bool) -> int:
+    """Print the version; load the provenance report only for JSON."""
+    if not as_json:
+        from . import __version__
+
+        print(f"factory {__version__}")
+        return 0
+    from .protocol import _emit_version
+
+    return _emit_version(as_json)
+
+
+def _run_live_surface(values: list[str]) -> int:
+    """Open the Live pane or attach Studio without loading the full CLI."""
+    from .cli_studio import attach_studio, run_live
+
+    if values[0] == "studio":
+        return attach_studio(values[1:], _auto_panel, _terminal_host())
+    return run_live(
+        values[1:],
+        panel_selector=_auto_panel,
+        shell_host=_terminal_host(),
+        launch_policy=apply_launch_default_mode,
+    )
 
 
 _TOOL_HOOKS = {("agent", "claude-pre-tool"), ("agent", "claude-post-tool")}
