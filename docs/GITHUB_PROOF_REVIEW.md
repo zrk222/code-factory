@@ -77,13 +77,14 @@ An unavailable, inconsistent or truncated response exits 3 with no selection.
 | `WATCH` | Keep one watcher for this head. A second push restarts work. |
 | `FIX_CHECKS` | Inspect failed jobs. For a confirmed infrastructure interruption on the unchanged head, retry only the failed jobs once with `gh run rerun RUN_ID --failed`. Fix reproducible test failures first. |
 | `UPDATE_ONE` | Verify the PR is open, the remote branch exists, and both commit IDs still match. Merge the current base into this one branch with authorization, then refresh the queue. |
-| `WAIT_BASE` | Wait for the selected branch to settle before refreshing another behind branch. |
+| `WAIT_BASE` | If `batch` lists this PR, use the batch. Otherwise wait for the selected branch to settle before refreshing another behind branch. |
 | `CARRIED` | Leave it alone. The bundle in `carried_by` contains this exact head. A new push here is not in the bundle and needs its own run. |
 | `STACK`, `FORK`, `DRAFT`, `MANUAL`, `CONFLICT`, `REVIEW` | Resolve the prerequisite, permission, conflict or review separately. |
 | `UNVERIFIED` | Refresh missing or stale GitHub data. No readiness claim applies. |
 
 `next` prioritizes an auto-merge PR to verify, then one to watch, then
-one behind branch to update. Ties favor the PR that carries the most others,
+one behind branch to update. When `batch` is present, no single branch is
+picked for an update, so `next` can be empty. Ties favor the PR that carries the most others,
 then the lowest number. A different
 target branch is treated as a separate stack. The aggregate check signal is
 advisory. Only GitHub knows current branch protection and required reviews.
@@ -92,10 +93,17 @@ A bundle holds its PRs only while it can land by itself: automatic merge on,
 no conflict, no failed check and no missing review. Otherwise each PR shows its own action again.
 `BUNDLE_NEEDS_MERGE_COMMIT` means the bundle would squash or rebase, so GitHub
 would not close its PRs as merged. Choose a merge commit for a bundle.
+A PR with requested changes is never shown as `CARRIED`. Every open PR that
+contains its head shows `BUNDLE_HAS_REQUESTED_CHANGES` and names it in
+`requested_changes`. Resolve that review before the bundle merges. Until then
+the bundle is not offered for an update or a batch.
 
 `batch` lists two or more green, behind PRs with automatic merge that share no
-changed file with each other or with a PR that may land first. A renamed file
-or an unverified PR blocks the suggestion. Merge those heads into
+changed file with each other or with an automatic-merge PR that may land first.
+A waiting PR with a renamed file or an incomplete file list is left out. If a PR
+that may land first has either, or is unverified, there is no batch. PRs without
+automatic merge are not considered, so check for one that a person is about to
+merge. Merge those heads into
 one branch cut from the default branch and open one PR for them. They then need
 one CI run, not one each. Separate files can still conflict in behavior, so the
 combined checks decide.

@@ -6463,6 +6463,68 @@ def test_queue_warns_every_squash_holder_that_could_merge_first():
     assert "warning" not in items[9]
 
 
+@pytest.mark.parametrize(
+    ("rejected", "action"),
+    [
+        ({}, "REVIEW"),
+        ({"isDraft": True}, "DRAFT"),
+        ({"checks": "FAILURE"}, "FIX_CHECKS"),
+    ],
+)
+def test_queue_shows_requested_changes_that_a_bundle_would_ship(rejected, action):
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    one, two = f"{1:040x}", f"{2:040x}"
+    _, items = _bundled_plan(
+        _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", **rejected),
+        _bundled_pr(2),
+        _bundled_pr(9, holds=[one, two], checks="PENDING", autoMergeRequest=squash),
+    )
+    assert items[1]["action"] == action and "carried_by" not in items[1]
+    assert items[2]["carried_by"] == 9
+    # The rejected code matters more than how the bundle merges.
+    assert items[9]["warning"] == "BUNDLE_HAS_REQUESTED_CHANGES"
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        {"checks": "PENDING"},
+        {"autoMergeRequest": None},
+        {"checks": "FAILURE"},
+        {"reviewDecision": "REVIEW_REQUIRED"},
+    ],
+)
+def test_queue_names_the_rejected_pr_on_every_bundle_that_holds_it(bundle):
+    _, items = _bundled_plan(
+        _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", checks="PENDING"),
+        _bundled_pr(9, holds=[f"{1:040x}"], **bundle),
+    )
+    assert items[9]["warning"] == "BUNDLE_HAS_REQUESTED_CHANGES"
+    assert items[9]["requested_changes"] == [1]
+    assert "requested_changes" not in items[1]
+
+
+def test_queue_never_offers_a_bundle_with_requested_changes_for_an_update():
+    rejected = _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", autoMergeRequest=None)
+    bundle = _bundled_pr(9, holds=[f"{1:040x}"], files=["a.py", "b.py"])
+    others = [_bundled_pr(n, files=[f"{n}.py"]) for n in (3, 4)]
+    assert _bundled_plan(rejected, bundle, *others)[0]["batch"] == [3, 4]
+    plan, items = _bundled_plan(rejected, bundle, others[0])
+    assert "batch" not in plan and plan["next"] == 3
+    plan, items = _bundled_plan(rejected, bundle)
+    assert plan["next"] is None and items[9]["action"] == "WAIT_BASE"
+
+
+def test_queue_gives_one_instruction_when_a_batch_exists():
+    prs = [_bundled_pr(n, files=[f"{n}.py"]) for n in (1, 3)]
+    plan, items = _bundled_plan(*prs)
+    assert plan["batch"] == [1, 3] and plan["next"] is None
+    assert {item["action"] for item in items.values()} == {"WAIT_BASE"}
+    # Without a batch, one branch is still picked for an update.
+    plan, items = _bundled_plan(prs[0])
+    assert plan["next"] == 1 and items[1]["action"] == "UPDATE_ONE"
+
+
 def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, capsys):
     from factoryline import cli_github
 

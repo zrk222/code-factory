@@ -614,11 +614,31 @@ def _queue_lands(item, pr):
     )
 
 
+def _queue_flag_rejected(items, prs):
+    """Name each PR with requested changes on every PR that would ship its head."""
+    rejected = [
+        n for n in sorted(prs) if prs[n]["reviewDecision"] == "CHANGES_REQUESTED"
+    ]
+    for m, pr in prs.items():
+        contents = _queue_contents(pr) if rejected else set()
+        held = [n for n in rejected if n != m and items[n]["head_sha"] in contents]
+        if held:
+            items[m].update(
+                warning="BUNDLE_HAS_REQUESTED_CHANGES", requested_changes=held
+            )
+
+
+def _queue_waits(item):
+    """A bundle with requested changes needs that review, not another CI run."""
+    return item["action"] == "WAIT_BASE" and "requested_changes" not in item
+
+
 def _queue_carry(items, prs):
     """Mark PRs whose exact head a landing PR already contains.
 
     An unlisted commit only hides a match, so truncated history never invents one.
     """
+    _queue_flag_rejected(items, prs)
     landing = [n for n, pr in prs.items() if _queue_lands(items[n], pr)]
     contents = {n: _queue_contents(prs[n]) for n in landing}
     carried = {}
@@ -631,7 +651,8 @@ def _queue_carry(items, prs):
             and head in contents[m]
             and (items[m]["head_sha"] != head or m < n)
         ]
-        if holders and item["action"] in _QUEUE_CARRIED:
+        rejected = prs[n]["reviewDecision"] == "CHANGES_REQUESTED"
+        if holders and not rejected and item["action"] in _QUEUE_CARRIED:
             # The widest holder is the bundle; a holder inside it lands with it.
             carried[n] = max(holders, key=lambda m: (len(contents[m]), -m))
             _queue_warn_squash(holders, items, prs)
@@ -644,7 +665,7 @@ def _queue_warn_squash(holders, items, prs):
     """Any holder may merge first, so each one needs a merge commit."""
     for m in holders:
         if prs[m]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
-            items[m]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
+            items[m].setdefault("warning", "BUNDLE_NEEDS_MERGE_COMMIT")
 
 
 def _queue_files(pr):
@@ -676,7 +697,7 @@ def _queue_claimed(items, prs):
 
 def _queue_batch(items, prs):
     """Pick green, behind PRs that share no file, so one CI run can test them all."""
-    waiting = [n for n in sorted(items) if items[n]["action"] == "WAIT_BASE"]
+    waiting = [n for n in sorted(items) if _queue_waits(items[n])]
     claimed = _queue_claimed(items, prs)
     if claimed is None:
         return []
