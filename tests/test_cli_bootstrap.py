@@ -6364,6 +6364,9 @@ def test_queue_holds_prs_that_a_landing_bundle_already_contains():
         {"autoMergeRequest": None},
         {"baseRefName": "other"},
         {"contents": {"nodes": []}},
+        {"contents": {"nodes": [{"commit": {"oid": f"{1:040x}"}}]}},
+        {"checks": "PENDING", "reviewDecision": "CHANGES_REQUESTED"},
+        {"checks": "PENDING", "reviewDecision": "REVIEW_REQUIRED"},
     ],
 )
 def test_queue_releases_prs_when_the_bundle_cannot_land(bundle):
@@ -6416,6 +6419,48 @@ def test_queue_batches_only_green_prs_that_share_no_file():
     assert _bundled_plan(*prs, active)[0]["batch"] == [1, 7]
     unknown = {**active, "files": truncated}
     assert "batch" not in _bundled_plan(*prs, unknown)[0]
+
+
+@pytest.mark.parametrize(
+    ("first", "batch"),
+    [
+        ({"mergeStateStatus": "UNKNOWN"}, None),
+        ({"mergeStateStatus": "UNSTABLE"}, None),
+        ({"headRef": None}, None),
+        ({"isCrossRepository": True, "checks": "PENDING"}, [3, 4]),
+        ({"mergeStateStatus": "BLOCKED"}, [3, 4]),
+        ({"checks": "PENDING", "files": [None]}, None),
+        ({"checks": "FAILURE"}, [2, 3, 4]),
+    ],
+)
+def test_queue_batch_avoids_files_of_any_pr_that_may_merge_first(first, batch):
+    prs = [
+        _bundled_pr(1, **{"files": ["x.py"], **first}),
+        _bundled_pr(2, files=["x.py"]),
+        _bundled_pr(3, files=["y.py"]),
+        _bundled_pr(4, files=["z.py"]),
+    ]
+    assert _bundled_plan(*prs)[0].get("batch") == batch
+
+
+def test_queue_batch_skips_a_rename_because_its_old_path_is_unknown():
+    renamed = _bundled_pr(1, files=["new.py"])
+    renamed["files"]["nodes"][0]["changeType"] = "RENAMED"
+    prs = [_bundled_pr(n, files=[f"{n}.py"]) for n in (2, 3)]
+    assert _bundled_plan(renamed, *prs)[0]["batch"] == [2, 3]
+
+
+def test_queue_warns_every_squash_holder_that_could_merge_first():
+    head = f"{1:040x}"
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    plan, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(8, holds=[head], mergeStateStatus="CLEAN", autoMergeRequest=squash),
+        _bundled_pr(9, holds=[head, "c" * 40], checks="PENDING"),
+    )
+    assert items[1]["carried_by"] == 9 and plan["next"] == 8
+    assert items[8]["warning"] == "BUNDLE_NEEDS_MERGE_COMMIT"
+    assert "warning" not in items[9]
 
 
 def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, capsys):

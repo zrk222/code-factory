@@ -89,12 +89,13 @@ target branch is treated as a separate stack. The aggregate check signal is
 advisory. Only GitHub knows current branch protection and required reviews.
 
 A bundle holds its PRs only while it can land by itself: automatic merge on,
-no conflict and no failed check. Otherwise each PR shows its own action again.
+no conflict, no failed check and no missing review. Otherwise each PR shows its own action again.
 `BUNDLE_NEEDS_MERGE_COMMIT` means the bundle would squash or rebase, so GitHub
 would not close its PRs as merged. Choose a merge commit for a bundle.
 
 `batch` lists two or more green, behind PRs with automatic merge that share no
-changed file with each other or with a PR about to land. Merge those heads into
+changed file with each other or with a PR that may land first. A renamed file
+or an unverified PR blocks the suggestion. Merge those heads into
 one branch cut from the default branch and open one PR for them. They then need
 one CI run, not one each. Separate files can still conflict in behavior, so the
 combined checks decide.

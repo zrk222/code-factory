@@ -333,7 +333,7 @@ query($owner: String!, $repository: String!) {
         baseRef { target { oid } } headRef { target { oid } }
         reviewDecision mergeStateStatus autoMergeRequest { enabledAt mergeMethod }
         contents: commits(last: 100) { nodes { commit { oid } } }
-        files(first: 100) { totalCount nodes { path } }
+        files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
       }
     }
@@ -386,7 +386,24 @@ def _queue_action(pr, branch):
 
 
 _QUEUE_LANDING = {"VERIFY", "WATCH", "WAIT_BASE"}
+_QUEUE_MAY_LAND = {"VERIFY", "WATCH", "REVIEW", "FORK", "UNVERIFIED"}
 _QUEUE_CARRIED = _QUEUE_LANDING | {"FIX_CHECKS", "CONFLICT", "REVIEW", "MANUAL"}
+
+
+def _queue_contents(pr):
+    """Return the PR's commits, or none when the list lacks its own head."""
+    rows = (pr.get("contents") or {"nodes": []})["nodes"]
+    commits = {row["commit"]["oid"] for row in rows}
+    return commits if pr["headRefOid"] in commits else set()
+
+
+def _queue_lands(item, pr):
+    """Report whether a PR can merge without another push, review or approval."""
+    return (
+        item["auto"]
+        and item["action"] in _QUEUE_LANDING
+        and pr["reviewDecision"] in (None, "APPROVED")
+    )
 
 
 def _queue_carry(items, prs):
@@ -394,13 +411,8 @@ def _queue_carry(items, prs):
 
     An unlisted commit only hides a match, so truncated history never invents one.
     """
-    contents = {
-        n: {row["commit"]["oid"] for row in pr["contents"]["nodes"]}
-        for n, pr in prs.items()
-        if pr.get("contents")
-    }
-    landing = [n for n in contents if items[n]["auto"]]
-    landing = [n for n in landing if items[n]["action"] in _QUEUE_LANDING]
+    landing = [n for n, pr in prs.items() if _queue_lands(items[n], pr)]
+    contents = {n: _queue_contents(prs[n]) for n in landing}
     carried = {}
     for n, item in items.items():
         head = item["head_sha"]
@@ -414,32 +426,52 @@ def _queue_carry(items, prs):
         if holders and item["action"] in _QUEUE_CARRIED:
             # The widest holder is the bundle; a holder inside it lands with it.
             carried[n] = max(holders, key=lambda m: (len(contents[m]), -m))
+            _queue_warn_squash(holders, items, prs)
     for n, holder in carried.items():
         items[n].update(action="CARRIED", carried_by=holder)
-        if prs[holder]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
-            items[holder]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
     return Counter(carried.values())
 
 
+def _queue_warn_squash(holders, items, prs):
+    """Any holder may merge first, so each one needs a merge commit."""
+    for m in holders:
+        if prs[m]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
+            items[m]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
+
+
 def _queue_files(pr):
-    """Return every changed path, or None when the list is missing or cut short."""
+    """Return every changed path, or None when the list may miss one.
+
+    GitHub lists a renamed file by its new path only.
+    """
     files = pr.get("files")
     if not files or files["totalCount"] != len(files["nodes"]):
         return None
-    return {row["path"] for row in files["nodes"]}
+    if any(row.get("changeType") == "RENAMED" for row in files["nodes"]):
+        return None
+    paths = {row["path"] for row in files["nodes"]}
+    return paths if all(isinstance(p, str) and p for p in paths) else None
+
+
+def _queue_claimed(items, prs):
+    """Collect files of PRs that may merge first, or None when any is unknown."""
+    claimed = set()
+    for n, item in items.items():
+        if not item["auto"] or item["action"] not in _QUEUE_MAY_LAND:
+            continue
+        paths = _queue_files(prs[n])
+        if item["action"] == "UNVERIFIED" or paths is None:
+            return None
+        claimed |= paths
+    return claimed
 
 
 def _queue_batch(items, prs):
     """Pick green, behind PRs that share no file, so one CI run can test them all."""
-    waiting, claimed = [], set()
-    for n in sorted(items):
-        if items[n]["auto"] and items[n]["action"] == "WAIT_BASE":
-            waiting.append(n)
-        elif items[n]["auto"] and items[n]["action"] in _QUEUE_LANDING:
-            paths = _queue_files(prs[n])
-            if paths is None:
-                return []
-            claimed |= paths
+    waiting = [n for n in sorted(items) if items[n]["action"] == "WAIT_BASE"]
+    claimed = _queue_claimed(items, prs)
+    if claimed is None:
+        return []
     batch = []
     for n in waiting:
         paths = _queue_files(prs[n])
