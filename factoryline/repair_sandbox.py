@@ -8,7 +8,7 @@ container. This module never commits, merges, publishes, or deploys.
 from __future__ import annotations
 
 from . import canonical_json_bytes as _canonical, sha256_hex
-from .counterexample import _probe_inputs
+from .counterexample import _pinned_input, _probe_inputs, _review_fields
 
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -3478,9 +3478,108 @@ def _witness_result(status, arm):
     return "UNVERIFIED"
 
 
-def reproduce_counterexample(path: Path, pin: str):
+def _reported_failure_contract(root, pin, plan, parts):
+    """Bind a separately reviewed predicate to the original issue and probe."""
+    contract = json.loads(
+        _pinned_input(root, "reported-contract.json", pin),
+        object_pairs_hook=_review_fields,
+    )
+    if (
+        not isinstance(contract, dict)
+        or contract.keys()
+        != {
+            "schema",
+            "issue_sha256",
+            "trigger_excerpt",
+            "failure_excerpt",
+            "predicate",
+            "probe_sha256",
+            "expected",
+            "failure",
+        }
+        or contract["schema"] != "factory.reported-failure-contract.v1"
+    ):
+        raise ValueError("Invalid reported failure contract")
+    issue = _pinned_input(root, "issue.txt", contract["issue_sha256"]).decode("utf-8")
+    if not all(
+        isinstance(contract[key], str)
+        and 8 <= len(contract[key].strip()) <= 2048
+        and contract[key] in issue
+        for key in ("trigger_excerpt", "failure_excerpt")
+    ):
+        raise ValueError("Unbound reported issue excerpts")
+    if (
+        not isinstance(contract["predicate"], str)
+        or not 8 <= len(contract["predicate"].strip()) <= 2048
+        or contract["probe_sha256"] != plan["probe_sha256"]
+        or contract["expected"] is not False
+        or contract["failure"] is not True
+        or plan["expected_sha256"] != sha256_hex(b"false\n")
+        or plan["failure_sha256"] != sha256_hex(b"true\n")
+    ):
+        raise ValueError("Unbound reported failure predicate")
+    parts["sites"] = [(x, y) for x, y in parts["sites"] if x == y]
+    if not parts["sites"]:
+        raise ValueError("Reported failure requires exact review agreement")
+    vote = json.loads(
+        _pinned_input(root, "outcome.json", plan["outcome_sha256"]),
+        object_pairs_hook=_review_fields,
+    )
+    return {
+        "issue_sha256": contract["issue_sha256"],
+        "contract_sha256": pin,
+        "paired_predicate_bound": _reported_witness_sites(vote, pin, parts),
+    }
+
+
+def _reported_witness_sites(vote, pin, parts):
+    witnesses = vote.get("reported_failure_witnesses")
+    if witnesses is None:
+        return False
+    if (
+        not isinstance(witnesses, list)
+        or len(witnesses) != 2
+        or not all(
+            isinstance(w, dict)
+            and w.keys() == {"contract_sha256", "site", "reported_failure"}
+            and w["contract_sha256"] == pin
+            and type(w["reported_failure"]) is bool
+            and isinstance(w["site"], list)
+            and len(w["site"]) == 2
+            and isinstance(w["site"][0], str)
+            and type(w["site"][1]) is int
+            and w["site"] in locations
+            for w, locations in zip(witnesses, vote["locations"])
+        )
+    ):
+        raise ValueError("Unbound reported failure witness")
+    site = witnesses[0]["site"]
+    if site != witnesses[1]["site"] or (site[1], site[1]) not in parts["sites"]:
+        raise ValueError("Reported failure witnesses must agree on the same exact site")
+    parts["sites"] = [(site[1], site[1])]
+    return all(w["reported_failure"] for w in witnesses)
+
+
+def _reported_issue_admission(status, arm, binding):
+    if binding.get("paired_predicate_bound") and (
+        status == "PERSISTS" or (status == "REPRODUCED" and arm == "original")
+    ):
+        admission, lead = "REPORTED_FAILURE_OBSERVED", "REPORTED_FINDING"
+    elif status == "REPRODUCED" and arm == "repair":
+        admission, lead = "REPORTED_BEHAVIOR_SATISFIED", "RESIDUAL_LEAD"
+    else:
+        admission, lead = "UNCLEAR", "UNVERIFIED_LEAD"
+    return dict(binding, admission=admission, retained_review=lead)
+
+
+def reproduce_counterexample(path: Path, pin: str, *, reported_contract_sha256=None):
     """Run a separately reviewed, hash-pinned probe. Never evaluate reviewer text."""
     plan, parts = _probe_inputs(path, pin)
+    issue_binding = None
+    if reported_contract_sha256 is not None:
+        issue_binding = _reported_failure_contract(
+            path.parent.resolve(), reported_contract_sha256, plan, parts
+        )
     observed = {"original": [], "repair": []}
     phase = "engine"
     try:
@@ -3511,5 +3610,9 @@ def reproduce_counterexample(path: Path, pin: str):
         independent=False,
         blocking_authority=False,
     )
+    if issue_binding is not None:
+        receipt["reported_issue"] = _reported_issue_admission(
+            status, plan["reviewed_arm"], issue_binding
+        )
     receipt["receipt_sha256"] = sha256_hex(_canonical(receipt))
     return receipt

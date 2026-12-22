@@ -6075,6 +6075,197 @@ def test_paired_probe_fails_closed_on_worker_errors(tmp_path, monkeypatch, fault
     assert "private text" not in json.dumps(result)
 
 
+def _reported_probe_plan(tmp_path, fixture):
+    path, _, plan = _probe_plan(tmp_path)
+    if fixture == "sibling":
+        original = "def discover(paths):\n    return paths\n"
+        repair = "def discover(paths):\n    return [p for p in paths if not p.startswith('ignored')]\n"
+        trigger = "discover(['ignored/item', 'bar'])"
+        probe = (
+            "from subject import discover\nimport json\nprint(json.dumps('ignored/item' in "
+            + trigger
+            + "))\n"
+        )
+        failure = "An ignored item is still discovered."
+    else:
+        original = "def root(n):\n    return []\n"
+        repair = f"def root(n):\n    return [{0 if fixture == 'shape' else 1}]\n"
+        trigger = "root(n=5)"
+        probe = (
+            "from subject import root\nimport json\nprint(json.dumps(0 not in "
+            + trigger
+            + "))\n"
+        )
+        failure = "The result does not contain the zero root."
+    issue = f"When calling {trigger}, {failure}"
+    (tmp_path / "issue.txt").write_text(issue, encoding="utf-8")
+    for key, text in (("original", original), ("repair", repair), ("probe", probe)):
+        data = text.encode()
+        (tmp_path / (key + ".py")).write_bytes(data)
+        plan[key + "_sha256"] = hashlib.sha256(data).hexdigest()
+    plan.update(
+        reviewed_arm="repair",
+        failure_sha256=hashlib.sha256(b"true\n").hexdigest(),
+        expected_sha256=hashlib.sha256(b"false\n").hexdigest(),
+    )
+    vote_path = tmp_path / "outcome.json"
+    vote = json.loads(vote_path.read_text())
+    vote["locations"] = [[["api.py", 2]], [["api.py", 2]]]
+    vote_path.write_text(json.dumps(vote))
+    plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+    binding_path = tmp_path / "binding.json"
+    binding = json.loads(binding_path.read_text())
+    binding["base_sources"] = {"api.py": plan["original_sha256"]}
+    binding["source_sha256"] = hashlib.sha256(
+        json.dumps({"api.py": plan["repair_sha256"]}, separators=(",", ":")).encode()
+    ).hexdigest()
+    binding_path.write_text(json.dumps(binding))
+    plan["binding_sha256"] = hashlib.sha256(binding_path.read_bytes()).hexdigest()
+    path.write_text(json.dumps(plan))
+    contract = dict(
+        schema="factory.reported-failure-contract.v1",
+        issue_sha256=hashlib.sha256((tmp_path / "issue.txt").read_bytes()).hexdigest(),
+        trigger_excerpt=trigger,
+        failure_excerpt=failure,
+        predicate=failure,
+        probe_sha256=plan["probe_sha256"],
+        expected=False,
+        failure=True,
+    )
+    contract_path = tmp_path / "reported-contract.json"
+    contract_path.write_text(json.dumps(contract))
+    contract_pin = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    if fixture == "unresolved":
+        vote["reported_failure_witnesses"] = [
+            dict(
+                contract_sha256=contract_pin, site=["api.py", 2], reported_failure=True
+            )
+            for _ in range(2)
+        ]
+        vote_path.write_text(json.dumps(vote))
+        plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+    return (
+        path,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        contract_pin,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fixture", "admission", "lead"),
+    [
+        ("sibling", "REPORTED_BEHAVIOR_SATISFIED", "RESIDUAL_LEAD"),
+        ("shape", "REPORTED_BEHAVIOR_SATISFIED", "RESIDUAL_LEAD"),
+        ("unresolved", "REPORTED_FAILURE_OBSERVED", "REPORTED_FINDING"),
+        ("unbound", "UNCLEAR", "UNVERIFIED_LEAD"),
+    ],
+)
+def test_reported_failure_contract_admits_only_original_failure(
+    tmp_path, monkeypatch, fixture, admission, lead
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, contract_pin = _reported_probe_plan(tmp_path, fixture)
+
+    def run(base, args, timeout):
+        mount = args[args.index("--mount") + 1].split("source=")[1].split(",")[0]
+        result = subprocess.run(
+            [sys.executable, "-B", str(Path(mount) / "probe.py")],
+            cwd=mount,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        return {"exit_code": 0}, result.stdout.replace(
+            b"\r\n", b"\n"
+        ) + b"\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: ["docker"])
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(pair, "confirm_worker_removal", lambda *_: True)
+    result = pair.reproduce_counterexample(
+        path, pin, reported_contract_sha256=contract_pin
+    )
+    assert result["reported_issue"]["admission"] == admission
+    assert result["reported_issue"]["retained_review"] == lead
+    assert result["reported_issue"]["contract_sha256"] == contract_pin
+    assert result["blocking_authority"] is False
+    # Independently exercise the repaired candidate's residual defect.
+    if fixture in ("sibling", "shape"):
+        target = (
+            "discover(['ignored_extra/item']) == []"
+            if fixture == "sibling"
+            else "isinstance(root(5), list)"
+        )
+        program = (tmp_path / "repair.py").read_text() + "\nassert " + target
+        subprocess.run([sys.executable, "-B", "-c", program], check=True, timeout=5)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["pin", "issue", "excerpt", "predicate", "nearby", "witness-pin", "witness-type"],
+)
+def test_reported_failure_contract_refuses_unbound_evidence(
+    tmp_path, monkeypatch, fault
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, contract_pin = _reported_probe_plan(
+        tmp_path, "unresolved" if fault.startswith("witness-") else "shape"
+    )
+    contract_path = tmp_path / "reported-contract.json"
+    contract = json.loads(contract_path.read_text())
+    if fault == "pin":
+        contract_pin = "0" * 64
+    elif fault == "issue":
+        (tmp_path / "issue.txt").write_text("Changed reported failure.")
+    elif fault in ("excerpt", "predicate"):
+        key = "failure_excerpt" if fault == "excerpt" else "expected"
+        contract[key] = "unrelated failure" if fault == "excerpt" else 0
+        contract_path.write_text(json.dumps(contract))
+        contract_pin = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    else:
+        vote_path = tmp_path / "outcome.json"
+        vote = json.loads(vote_path.read_text())
+        if fault == "nearby":
+            vote["locations"][1] = [["api.py", 1]]
+        elif fault == "witness-pin":
+            vote["reported_failure_witnesses"][1]["contract_sha256"] = "0" * 64
+        else:
+            vote["reported_failure_witnesses"][1]["reported_failure"] = 1
+        vote_path.write_text(json.dumps(vote))
+        plan = json.loads(path.read_text())
+        plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+        pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    with pytest.raises(ValueError):
+        pair.reproduce_counterexample(path, pin, reported_contract_sha256=contract_pin)
+
+
+def test_reported_failure_contract_keeps_unverified_lead():
+    from factoryline.repair_sandbox import _reported_issue_admission
+
+    for decision in (
+        "NOT_REPRODUCED",
+        "OFF_TARGET",
+        "INCOMPLETE",
+        "UNSTABLE",
+        "INCONCLUSIVE",
+    ):
+        assert _reported_issue_admission(decision, "repair", {}) == {
+            "admission": "UNCLEAR",
+            "retained_review": "UNVERIFIED_LEAD",
+        }
+    assert (
+        _reported_issue_admission(
+            "PERSISTS", "repair", {"paired_predicate_bound": False}
+        )["admission"]
+        == "UNCLEAR"
+    )
+
+
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
     from evals.run_detector_outcomes import (
         confirm_paired_verdict,
