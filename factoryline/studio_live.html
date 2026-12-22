@@ -4657,11 +4657,17 @@
       }
     }
     async function checkReports(read = false) {
-      if (controls.hidden || paused || document.hidden || reportRequest) return;
+      if (controls.hidden || paused || document.hidden) return;
+      if (reportRequest) {
+        // An explicit summary read takes priority over a status poll, once.
+        if (!read || readBrief.disabled) return;
+        reportRequest.abort();
+      }
       const request = new AbortController();
       reportRequest = request;
       const timeout = setTimeout(() => request.abort(), 6000);
-      refreshJobs.disabled = readBrief.disabled = true;
+      refreshJobs.disabled = true;
+      readBrief.disabled = read;
       health.textContent = read ? "Reading report summary…" : "Checking reporting service…";
       try {
         const reply = await fetch("/api/live/reporting" + (read ? "/summary" : ""), {

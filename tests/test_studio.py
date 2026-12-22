@@ -5293,7 +5293,20 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#bridge-status")).to_have_text("1 active on key")
             expect(page.locator("#bridge-request")).to_be_hidden()
             assert len(reports) == 1
-            page.locator("#report-read").click()
+            # Hold a background poll across the click. A ready report must stay readable.
+            assert page.evaluate("""() => {
+              const original = window.fetch;
+              window.fetch = (_, {signal}) => {
+                window.fetch = original;
+                return new Promise((resolve, reject) => {
+                  signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+                });
+              };
+              checkReports();
+              return reportRequest !== null && !readBrief.disabled;
+            }""")
+            with page.expect_response("http://studio.test/api/live/reporting/summary"):
+                page.locator("#report-read").click()
             expect(page.locator("#report-summary")).to_contain_text("Full trial")
             assert reports[-1].endswith("/summary")
             expect(page.locator("#bridge-request")).to_have_text("Request Pro access")
