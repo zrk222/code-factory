@@ -75,6 +75,7 @@ OFFERS = {"report": (2900, None), "month": (1295, "month"), "year": (13995, "yea
 _PREFIX = "/api/commerce/v1/"
 _ORDER = re.compile(r"[0-9a-f]{32}")
 _SUPPORT = "rick@sudhi.app"
+_STRIPE_TIMEOUT_SECONDS = 6
 
 
 class ProviderUnavailable(Exception):
@@ -93,7 +94,9 @@ class _Stripe:
 
         self.error = stripe.StripeError
         self.api = stripe.StripeClient(
-            key, max_network_retries=0, http_client=stripe.RequestsClient(timeout=6)
+            key,
+            max_network_retries=0,
+            http_client=stripe.RequestsClient(timeout=_STRIPE_TIMEOUT_SECONDS),
         ).v1
 
     def _call(self, operation, *args, **kwargs):
@@ -383,12 +386,24 @@ def _start_checkout(core, provider, terms):
 
 def _await_checkout(core, order):
     # Never hold a transaction open during Stripe I/O or while waiting on another buyer request.
-    for delay in (0, 0.025, 0.05, 0.1, 0.2, 0.4):
-        time.sleep(delay)
-        session = _read_order(core, order)[1][0]
+    # Allow the bounded provider request to finish, plus time to persist its result.
+    deadline = time.monotonic() + _STRIPE_TIMEOUT_SECONDS + 1
+    delay = 0.025
+    while True:
+        with core._db() as db:
+            row = db.execute(
+                "SELECT session,lease_until FROM muse_orders WHERE id=?", (order,)
+            ).fetchone()
+        if row is None:
+            _reject("NOT_FOUND", "404 Not Found")
+        session, lease_until = row
         if session and session.startswith("cs_test_"):
             return session
-    raise ProviderUnavailable
+        remaining = deadline - time.monotonic()
+        if lease_until <= time.time() or remaining <= 0:
+            raise ProviderUnavailable
+        time.sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.4)
 
 
 def _finish_checkout(core, provider, params, order):

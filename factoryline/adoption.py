@@ -2399,8 +2399,9 @@ def _first_proof_not_runnable(
         hint = "the mutation caused an error without a failed test assertion"
     else:
         hint = (
-            f"none of {len(tried)} candidate tests passed on your unchanged code with"
-            f" {python}; pass --python with the project's interpreter"
+            f"none of {len(tried)} candidate tests passed on your current code with"
+            f" {python}. If they fail for you too, fix them first; otherwise pass"
+            " --python with the project's interpreter"
         )
     return AdoptionError("E_FIRST_PROOF_NOT_RUNNABLE", hint)
 

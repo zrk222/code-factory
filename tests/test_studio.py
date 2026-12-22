@@ -21,6 +21,7 @@ from factoryline.app_builder import (
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
+    _workspace_port,
     continue_from_studio,
     create_from_studio,
     create_product_mission_from_studio,
@@ -6293,7 +6294,7 @@ def test_live_scope_updates_without_waiting_for_another_command(
                 url = "http://127.0.0.1:" + str(server.server_port) + "/activity"
                 if compact:
                     page.set_viewport_size({"width": 390, "height": 820})
-                    url += "?panel=1"
+                    url += "?view=guided&panel=1"
                 page.goto(url)
                 if compact:
                     api.expect(page.locator("#studio-state")).to_have_text(
@@ -6475,10 +6476,31 @@ def test_live_scope_updates_without_waiting_for_another_command(
                         tmp_path, time.monotonic() + 5, head, False
                     ),
                 )
+                report["review"] = dict(
+                    priority="continue",
+                    lenses={
+                        name: {"state": "checked"}
+                        for name in (
+                            "correctness",
+                            "security",
+                            "performance",
+                            "ux",
+                            "reliability",
+                        )
+                    },
+                )
                 report["receipt_sha256"] = live.compat_sha(report)
                 live.record_daily_check(tmp_path, report, operation=review.path)
                 review.record(status="finished", exit_code=0)
                 api.expect(title).to_have_text("Checks passed")
+                api.expect(page.locator("#prepare-note")).to_have_text(
+                    "Reuse this head and watch required checks once after authorized delivery."
+                )
+                assert page.evaluate("""()=>{
+                  const check=structuredClone(latestLive.daily_check);
+                  check.review.lenses.security.state="unmeasured";
+                  return !prDeliveryReady(check,scopeData) && !prDeliveryReady(latestLive.daily_check,{...scopeData,head:null});
+                }""")
                 git(
                     "-c",
                     "user.name=Test",
@@ -6510,6 +6532,29 @@ def test_live_scope_updates_without_waiting_for_another_command(
                 )
         finally:
             server.shutdown()
+
+
+def test_pr_delivery_operations_panel_without_current_scope_rechecks(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+    from factoryline.mcp import _client_status
+    from factoryline.cli_studio import _panel_lines
+
+    check = dict(scope="pr", verdict="PASS", receipt_bound=True)
+    monkeypatch.setattr(live, "_workspace_operations", lambda root: ([], check))
+    monkeypatch.setattr(
+        live, "_review_context", lambda *args: pytest.fail("idle panel polled Git")
+    )
+    panel = live.operations_panel(tmp_path)
+    assert panel["next_action"] == "RECHECK_PR_SCOPE"
+    assert _client_status(tmp_path, {"activity": True}) == panel
+    assert "recheck pr scope" in " ".join(_panel_lines(panel, 0, 120))
+    assert not panel["release_approval"]
+    check["verdict"] = "BLOCK"
+    assert live.operations_panel(tmp_path)["next_action"] == "INSPECT_LAST_CHECK"
+    check.update(scope="staged", verdict="PASS")
+    assert live.operations_panel(tmp_path)["next_action"] == "CHECK_CHANGES"
 
 
 def test_live_review_follows_the_index_and_rejects_invalid_evidence(
@@ -8457,6 +8502,69 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
         assert starts[-1][0] != port == holder.server_port
         with pytest.raises(OSError):
             studio.serve_activity(tmp_path, directory, port, background=True)
+
+
+def _serve_live_ports(studio, live, monkeypatch):
+    ports = []
+
+    def once(server, directory):
+        ports.append(server.server_port)
+        live.publish_viewer(directory, server.server_port)
+
+    monkeypatch.setattr(studio, "_watch_activity", once)
+    return ports
+
+
+def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    expected = _workspace_port(tmp_path)
+    assert _workspace_port(tmp_path) == expected
+    for _ in range(2):
+        # A new build leaves no reusable marker. The open tab must still work.
+        for name in ("viewer.json", "viewer-builds.json"):
+            (directory / name).unlink(missing_ok=True)
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert ports == [expected, expected]
+
+
+def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
+    from factoryline import studio
+
+    ports = [_workspace_port(tmp_path / f"workspace-{n}") for n in range(10)]
+    low = studio._WORKSPACE_PORT_BASE
+    assert all(low <= port < low + studio._WORKSPACE_PORT_SPAN for port in ports)
+    assert len(set(ports)) >= 9
+
+
+def test_live_viewer_moves_past_a_busy_workspace_port(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    expected = _workspace_port(tmp_path)
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    following = base + (expected - base + 1) % span
+    # Another workspace's viewer or an unrelated process holds the port.
+    with studio._LiveServer(("127.0.0.1", expected), studio._ActivityHandler):
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert ports == [following]
+
+
+def test_live_explicit_port_overrides_the_workspace_port(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    with studio._LiveServer(("127.0.0.1", 0), studio._ActivityHandler) as probe:
+        chosen = probe.server_port
+    assert chosen != _workspace_port(tmp_path)
+    studio.serve_activity(tmp_path, directory, chosen, background=True)
+    assert ports == [chosen]
 
 
 def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path):

@@ -1986,17 +1986,33 @@ def test_commerce_webhook_reconciles_against_current_provider(commerce, monkeypa
     assert "report" not in call(order)[1]
 
 
-def test_commerce_racing_approvals_use_one_session(commerce, monkeypatch):
+@pytest.mark.parametrize("provider_unavailable", [False, True])
+def test_commerce_racing_approvals_use_one_session(
+    commerce, monkeypatch, provider_unavailable
+):
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
     call, client, _, _ = commerce
     create = client.create
+    await_checkout = vercel_entrypoint._await_checkout
+    contenders = Barrier(4, timeout=10)
+    attempts = []
 
     def slow_create(*args):
-        time.sleep(0.12)
+        attempts.append(1)
+        contenders.wait()
+        time.sleep(1.2)
+        if provider_unavailable:
+            raise vercel_entrypoint.ProviderUnavailable
         return create(*args)
 
+    def synchronized_await(*args):
+        contenders.wait()
+        return await_checkout(*args)
+
     monkeypatch.setattr(client, "create", slow_create)
+    monkeypatch.setattr(vercel_entrypoint, "_await_checkout", synchronized_await)
     with ThreadPoolExecutor(max_workers=4) as pool:
         quotes = list(pool.map(lambda _: _order(commerce), range(4)))
         order, approval = quotes[0]
@@ -2004,8 +2020,18 @@ def test_commerce_racing_approvals_use_one_session(commerce, monkeypatch):
         sessions = list(
             pool.map(lambda _: call(order + "/checkout", approval), range(4))
         )
-    assert all(s[0] == "200 OK" for s in sessions)
-    assert len(client.sessions) == client.creates == 1, sessions
+    assert len(attempts) == 1
+    expected = "503 Service Unavailable" if provider_unavailable else "200 OK"
+    assert all(s[0] == expected for s in sessions), sessions
+    assert all(s == sessions[0] for s in sessions), sessions
+    assert (
+        len(client.sessions) == client.creates == (0 if provider_unavailable else 1)
+    ), sessions
+    if provider_unavailable:
+        monkeypatch.setattr(client, "create", create)
+        monkeypatch.setattr(vercel_entrypoint, "_await_checkout", await_checkout)
+        assert call(order + "/checkout", approval)[0] == "200 OK"
+        assert len(client.sessions) == client.creates == 1
     assert len(call("orders")[1]["orders"]) == 1
 
 

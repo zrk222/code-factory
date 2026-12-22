@@ -1,4 +1,5 @@
 import argparse
+import ast
 import copy
 import hashlib
 import json
@@ -5136,6 +5137,66 @@ def test_batch_history_requires_actual_typescript_edit_overlap(tmp_path):
     )
 
 
+def test_swe_source_alignment_uses_complete_unique_context_before_scoring():
+    from evals.build_dataset import aligned_deletions
+
+    patch = "--- a/a.py\n+++ b/a.py\n@@ -6,3 +6,3 @@\n before\n-bug\n+fix\n after\n"
+    source = b"other\nbefore\nbug\nafter\n"
+    assert aligned_deletions(patch, {"a.py": source}) == {"a.py": [3]}
+    assert aligned_deletions(patch, {"a.py": b"\n\n\n\n" + source}) == {"a.py": [7]}
+    for bad in (
+        {},
+        {"a.py": b"prefix\n" + source * 2},
+        {"a.py": source.replace(b"after", b"x")},
+    ):
+        with pytest.raises(ValueError):
+            aligned_deletions(patch, bad)
+    with pytest.raises(ValueError):
+        aligned_deletions(patch * 2, {"a.py": source})
+
+
+def test_swe_alignment_ignores_additions_and_handles_old_side_escapes():
+    from evals.build_dataset import aligned_deletions
+
+    patch = (
+        "--- a/a.py\n+++ b/a.py\n@@ -2 +2 @@\n--- mark\n+++ text\n"
+        "\\ No newline at end of file\n"
+        "diff --git a/b.py b/b.py\n--- /dev/null\n+++ b/b.py\n@@ -0,0 +1 @@\n+x\n"
+    )
+    assert aligned_deletions(patch, {"a.py": b"-- mark"}) == {"a.py": [1]}
+    with pytest.raises(ValueError):
+        aligned_deletions(patch.replace("-2 +2", "-2,3 +2"), {"a.py": b"-- mark"})
+
+
+def test_swe_preflight_pins_original_sources_and_records_drift(tmp_path):
+    from evals.build_dataset import preflight_coordinates
+
+    data = b"correct line\n"
+    key = hashlib.sha256(data).hexdigest()
+    (tmp_path / key).write_bytes(data)
+    manifest = tmp_path / "inputs.jsonl"
+    entry = dict(
+        case_id="case-1",
+        sources={"file.py": key},
+        patch="--- a/file.py\n+++ b/file.py\n@@ -3 +3 @@\n-correct line\n+replacement\n",
+    )
+    line = json.dumps(entry).encode() + b"\n"
+    manifest.write_bytes(line)
+    pin = hashlib.sha256(line).hexdigest()
+    result = preflight_coordinates(manifest, pin)
+    assert result["targets"]["case-1"] == {"file.py": [1]}
+    assert result["drifted_cases"] == ["case-1"]
+    assert result["input_sha256"] == pin and not result["scored"]
+    manifest.write_bytes(line * 2)
+    for bad in (pin, hashlib.sha256(line * 2).hexdigest()):
+        with pytest.raises(ValueError):
+            preflight_coordinates(manifest, bad)
+    manifest.write_bytes(line)
+    (tmp_path / key).write_bytes(b"wrong bytes")
+    with pytest.raises(ValueError):
+        preflight_coordinates(manifest, pin)
+
+
 def test_swe_original_lines():
     from evals.build_dataset import _swe_lines
 
@@ -5524,11 +5585,26 @@ def _v4_finding(line=1):
         ("pylint mytest.py -v", True),
         ("git status --short --branch", True),
         ("tool --format json --verbose", True),
+        ('python -c "count = 1; print(count)"', True),
+        ("tool --select 'one; two'", True),
+        ('tool --select="one;two"', True),
+        ("tool --select 'one;two';echo test", False),
+        ('python -c "print(1); print(2)" | more', False),
+        ("tool --select x;next", False),
+        ("tool --select 'unterminated", False),
+        ('tool "text --flag inside a string"', False),
+        ('tool --select "a;b" > out', False),
+        ('tool --select "$(other);two"', False),
+        ('tool --select "${UNKNOWN};two"', False),
+        (r"tool --select $(other) C:\pkg\file.py", False),
+        ("tool --select a && other", False),
         ("tool --verbose report.txt", True),
         ("Windows package C:/Azure/Python/PIsys/conftest.py", True),
         (r"C:\pkg\My Project\test_file.py", True),
         ("fn(x=0, flag=True)", True),
         ("value = 42", True),
+        ('value = "text --flag inside a string"', True),
+        ("value = -int(42)", True),
         ("with a path", False),
         ("placeholder =", False),
         ("unfinished(", False),
@@ -5554,6 +5630,95 @@ def test_single_witness_inputs_are_data(value, valid):
     assert not _single_witness(
         dict(ce, actual_vs_expected="actual: same; expected: same")
     )
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "left = [1]; right = [2]; combine(left, right)",
+        "value = -5; compute(n=value)",
+        "left = {'n': 1}; right = {'n': 2}; out = merge([left, right]); out['n'] = 3",
+        "a = lib.Box(data=[1]); b = lib.Box(data=[2]); c = lib.merge([a, b]); c.data[0] = 9",
+        "config = {'retry': False}\nconfigure(config)",
+        "items = [2, 3]; items[1] = -4",
+        "a=1; b=2; c=3; d=4; e=5; collect(a,b,c,d,e)",
+    ],
+)
+def test_paired_fixture_binds_local_inputs_in_order(example):
+    from factoryline.counterexample import _single_witness, confirm_paired_verdict
+
+    finding = _v4_finding(1)
+    ce = finding["counterexample"]
+    ce.update(
+        input=example,
+        actual_vs_expected="actual: data changed; expected: data is unchanged",
+        trace=[
+            dict(
+                file="price.py",
+                line=1,
+                source_line="return output",
+                reason="The function returned the original object.",
+            )
+        ],
+    )
+    assert _single_witness({k: ce[k] for k in ("input", "actual_vs_expected")})
+    vote = dict(verdict="BLOCK", findings=[finding])
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return output"]})["verdict"]
+        == "BLOCK"
+    )
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return other"]})["verdict"]
+        == "UNCLEAR"
+    )
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "a = 1; combine([a, missing])",
+        "a = [later]; later = 2; combine(a, later)",
+        "a = 1; b = 2; combine(a)",
+        "a = 1; a = 2; combine(a)",
+        "a = 1; combine(a, ...)",
+        "a = [1, ...]; combine(a)",
+        "a = 1; combine(a, **unknown)",
+        "a = 1; combine(x=a, x=2)",
+        "callback = 1; callback(callback)",
+        "a = 1; a['field'] = 0",
+        "a = 1; b = a; b.attrs['field'] = 0",
+        "a = (1,); a[0] = 2",
+        "a = {}; a.attrs['name'] = 2",
+        "a = []; a['val'] = 1",
+        "a = []; a[0] = 1",
+        "a = [1]; alias = a; alias[1] = 3",
+        "a = -[1]; compute(a)",
+        "a = [1]; b = -a; compute(b)",
+        "a = 1; b = lib.Box(a); lib.open(b)",
+        "a = 1; b = os.System(a); os.system(b)",
+        "a = 1; b = lib.Box(a); lib = 3; merge(b,lib)",
+        "a = 1; exec(a)",
+        "a = 'bar'; open(a)",
+        "a = 'input'; os.system(a)",
+        "a = 1; x = unknown.method(a); call(x)",
+        "a = 1; print(a); call(a)",
+        "a = 1; b = call(a); alien['k'] = b",
+        "a = {}; a['x'] = unknown",
+        "a = 1; external.key = a",
+        "a = [1]; a.__dict__['key'] = 0",
+        "a = 1; b = lambda: a; call(b)",
+        "a = 1; b = call(a); b.update({'x': 2})",
+        "x = 1; import sys; fn(x)",
+        "a=1; b=2; c=3; d=4; e=5; f=6; collect(a,b,c,d,e,f)",
+        "a = [" + "1," * 160 + "]; call(a)",
+        "a = 1; b = 2",
+        "fn(1, ...)",
+    ],
+)
+def test_paired_fixture_rejects_unbound_or_non_data_statements(example):
+    from factoryline.counterexample import _concrete_input
+
+    assert not _concrete_input(example)
 
 
 def test_single_witness_cli_and_path_contrasts_are_preserved():
@@ -5683,6 +5848,424 @@ def test_single_witness_review_is_explicit_and_bound_to_current_source(
     assert review(*pair)[0] == 2
 
 
+def test_paired_probe_requires_execution_at_an_agreed_site(tmp_path):
+    from factoryline import counterexample
+
+    path, pin, _ = _probe_plan(tmp_path)
+    _, parts = counterexample._probe_inputs(path, pin)
+    assert parts["sites"] == [(1, 1)]
+
+
+def test_paired_probe_cli_refuses_unbound_and_overwrite(tmp_path, monkeypatch, capsys):
+    from factoryline import repair_sandbox as pair
+    from factoryline.cli import main
+
+    path, pin, _ = _probe_plan(tmp_path)
+    args = [
+        "counterexample",
+        "reproduce",
+        path.name,
+        "--root",
+        str(tmp_path),
+        "--json",
+        "--plan-sha256",
+        pin,
+        "--out",
+    ]
+    calls = []
+
+    def unavailable(*_):
+        calls.append(1)
+        raise ValueError("private failure")
+
+    monkeypatch.setattr(pair, "_probe_engine", unavailable)
+    assert main([*args, "../outside.json"]) == 2
+    assert main([*args, path.name]) == 2
+    assert not calls
+    capsys.readouterr()
+    assert main([*args, "receipt.json"]) == 2
+    receipt = json.loads((tmp_path / "receipt.json").read_bytes())
+    assert json.loads(capsys.readouterr().out) == receipt
+    assert receipt["reviewed_claim"] == "UNVERIFIED"
+    assert receipt["decision"] == "INCOMPLETE" and "private" not in str(receipt)
+    assert main([*args, "receipt.json"]) == 2
+    assert calls == [1]
+
+
+def test_paired_probe_repaired_source_inverts_claim_interpretation():
+    from factoryline.repair_sandbox import _witness_result
+
+    assert _witness_result("REPRODUCED", "original") == "OBSERVED_FAILURE"
+    assert _witness_result("REPRODUCED", "repair") == "EXPECTED_OUTPUT"
+    assert _witness_result("PERSISTS", "repair") == "OBSERVED_FAILURE"
+    assert _witness_result("UNSTABLE", "original") == "UNVERIFIED"
+
+
+def _probe_plan(tmp_path):
+    parts = {
+        "original": b"def ok(n): return n > 5\n",
+        "repair": b"def ok(n): return n >= 5\n",
+        "probe": b"from subject import ok\nprint(ok(5))\n",
+    }
+    plan = {
+        "case_id": "bound-1",
+        "image": "sha256:" + "d" * 64,
+        "scope": "non-security-functional",
+        "reviewed_arm": "original",
+        "failure_sha256": hashlib.sha256(b"False\n").hexdigest(),
+        "expected_sha256": hashlib.sha256(b"True\n").hexdigest(),
+    }
+    packet = "c" * 24
+    sources = {"api.py": hashlib.sha256(parts["original"]).hexdigest()}
+    vote = dict(
+        case_id="bound-1",
+        status="BLOCK",
+        packet=packet,
+        votes=["BLOCK", "BLOCK"],
+        witnesses=1,
+        locations=[[["api.py", 1]], [["api.py", 1]]],
+    )
+    binding = dict(
+        packet=packet,
+        base_sources=sources,
+        source_sha256=hashlib.sha256(
+            json.dumps(sources, separators=(",", ":")).encode()
+        ).hexdigest(),
+    )
+    for name, obj in (("outcome", vote), ("binding", binding)):
+        data = json.dumps(obj).encode()
+        (tmp_path / (name + ".json")).write_bytes(data)
+        plan[name + "_sha256"] = hashlib.sha256(data).hexdigest()
+    for key, data in parts.items():
+        (tmp_path / (key + ".py")).write_bytes(data)
+        plan[key + "_sha256"] = hashlib.sha256(data).hexdigest()
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf8")
+    return path, hashlib.sha256(path.read_bytes()).hexdigest(), plan
+
+
+@pytest.mark.parametrize(
+    ("file", "key", "value"),
+    [
+        ("outcome", "status", "PASS"),
+        ("outcome", "case_id", "other"),
+        ("outcome", "witnesses", False),
+        ("outcome", "locations", [[["api.py", 1]], [["api.py", 90]]]),
+        ("binding", "packet", "e" * 24),
+        ("binding", "source_sha256", "0" * 64),
+        ("plan", "scope", "unknown"),
+        ("plan", "reviewed_arm", "repair"),
+        ("plan", "image", "python:latest"),
+    ],
+)
+def test_paired_probe_rejects_unbound_vote(tmp_path, monkeypatch, file, key, value):
+    from factoryline import repair_sandbox as pair
+
+    path, _, plan = _probe_plan(tmp_path)
+    target = tmp_path / (file + ".json")
+    rec = json.loads(target.read_bytes())
+    rec[key] = value
+    target.write_text(json.dumps(rec))
+    if file != "plan":
+        plan[file + "_sha256"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    with pytest.raises(ValueError):
+        pair.reproduce_counterexample(
+            path, hashlib.sha256(path.read_bytes()).hexdigest()
+        )
+
+
+@pytest.mark.parametrize("changed", ["original", "repair", "probe", "plan"])
+def test_paired_probe_rejects_stale_inputs_before_dispatch(
+    tmp_path, monkeypatch, changed
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, _ = _probe_plan(tmp_path)
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    (path if changed == "plan" else tmp_path / (changed + ".py")).write_bytes(
+        b"replaced"
+    )
+    with pytest.raises(ValueError, match="digest"):
+        pair.reproduce_counterexample(path, pin)
+
+
+@pytest.mark.parametrize(
+    ("outputs", "status"),
+    [
+        ([b"False\n", b"True\n"], "REPRODUCED"),
+        ([b"False\n", b"False\n"], "PERSISTS"),
+        ([b"True\n", b"True\n"], "NOT_REPRODUCED"),
+        ([b"False\n", b"exception"], "INCONCLUSIVE"),
+        ([b"True\n", b"False\n"], "INCONCLUSIVE"),
+        ([b"False\n", b"True\n", b"False\n", b"False\n"], "UNSTABLE"),
+    ],
+)
+def test_paired_probe_requires_expected_direction(
+    tmp_path, monkeypatch, outputs, status
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, plan = _probe_plan(tmp_path)
+    calls = []
+
+    def run(base, args, timeout):
+        assert base == ["docker", "--host", "unix:///local"]
+        assert {
+            "--network=none",
+            "--pull=never",
+            "--user=1000:1000",
+            "--cap-drop=ALL",
+            "--read-only",
+            plan["image"],
+        } <= set(args)
+        mount = args[args.index("--mount") + 1].split("source=")[1].split(",")[0]
+        assert set(p.name for p in Path(mount).iterdir()) == {"probe.py", "subject.py"}
+        calls.append((Path(mount) / "subject.py").read_bytes())
+        seq = outputs + outputs[::-1]
+        return {"exit_code": 0}, seq[len(calls) - 1] + b"\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(
+        pair, "_probe_engine", lambda *_: ["docker", "--host", "unix:///local"]
+    )
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(pair, "confirm_worker_removal", lambda *_: True)
+    result = pair.reproduce_counterexample(path, pin)
+    assert result["decision"] == status
+    assert result["execution_verified"] is (status == "REPRODUCED")
+    assert not result["independent"] and not result["blocking_authority"]
+    assert result["plan_sha256"] == pin and "False\\n" not in json.dumps(result)
+    assert calls == [
+        (tmp_path / (key + ".py")).read_bytes()
+        for key in ("original", "repair", "repair", "original")
+    ]
+
+
+@pytest.mark.parametrize(
+    "fault", ["exit", "cleanup", "timeout", "early_exit", "off_target"]
+)
+def test_paired_probe_fails_closed_on_worker_errors(tmp_path, monkeypatch, fault):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, _ = _probe_plan(tmp_path)
+    removals = []
+
+    def run(*_):
+        if fault == "off_target":
+            return {"exit_code": 0}, b"False\n\nCF_PROBE_OFF_TARGET\n"
+        if fault == "timeout":
+            raise pair.RuntimeAuditError("timeout", "private text")
+        return {
+            "exit_code": int(fault == "exit")
+        }, b"False\n" if fault == "early_exit" else b"False\n\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: ["docker"])
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(
+        pair,
+        "confirm_worker_removal",
+        lambda *a: removals.append(a[-1]) or fault != "cleanup",
+    )
+    result = pair.reproduce_counterexample(path, pin)
+    assert len(removals) == 1
+    expected = "OFF_TARGET" if fault == "off_target" else "INCOMPLETE"
+    assert result["decision"] == expected and not result["execution_verified"]
+    assert result["reviewed_claim"] == "UNVERIFIED"
+    assert "private text" not in json.dumps(result)
+
+
+def _reported_probe_plan(tmp_path, fixture):
+    path, _, plan = _probe_plan(tmp_path)
+    if fixture == "sibling":
+        original = "def discover(paths):\n    return paths\n"
+        repair = "def discover(paths):\n    return [p for p in paths if not p.startswith('ignored')]\n"
+        trigger = "discover(['ignored/item', 'bar'])"
+        probe = (
+            "from subject import discover\nimport json\nprint(json.dumps('ignored/item' in "
+            + trigger
+            + "))\n"
+        )
+        failure = "An ignored item is still discovered."
+    else:
+        original = "def root(n):\n    return []\n"
+        repair = f"def root(n):\n    return [{0 if fixture == 'shape' else 1}]\n"
+        trigger = "root(n=5)"
+        probe = (
+            "from subject import root\nimport json\nprint(json.dumps(0 not in "
+            + trigger
+            + "))\n"
+        )
+        failure = "The result does not contain the zero root."
+    issue = f"When calling {trigger}, {failure}"
+    (tmp_path / "issue.txt").write_text(issue, encoding="utf-8")
+    for key, text in (("original", original), ("repair", repair), ("probe", probe)):
+        data = text.encode()
+        (tmp_path / (key + ".py")).write_bytes(data)
+        plan[key + "_sha256"] = hashlib.sha256(data).hexdigest()
+    plan.update(
+        reviewed_arm="repair",
+        failure_sha256=hashlib.sha256(b"true\n").hexdigest(),
+        expected_sha256=hashlib.sha256(b"false\n").hexdigest(),
+    )
+    vote_path = tmp_path / "outcome.json"
+    vote = json.loads(vote_path.read_text())
+    vote["locations"] = [[["api.py", 2]], [["api.py", 2]]]
+    vote_path.write_text(json.dumps(vote))
+    plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+    binding_path = tmp_path / "binding.json"
+    binding = json.loads(binding_path.read_text())
+    binding["base_sources"] = {"api.py": plan["original_sha256"]}
+    binding["source_sha256"] = hashlib.sha256(
+        json.dumps({"api.py": plan["repair_sha256"]}, separators=(",", ":")).encode()
+    ).hexdigest()
+    binding_path.write_text(json.dumps(binding))
+    plan["binding_sha256"] = hashlib.sha256(binding_path.read_bytes()).hexdigest()
+    path.write_text(json.dumps(plan))
+    contract = dict(
+        schema="factory.reported-failure-contract.v1",
+        issue_sha256=hashlib.sha256((tmp_path / "issue.txt").read_bytes()).hexdigest(),
+        trigger_excerpt=trigger,
+        failure_excerpt=failure,
+        predicate=failure,
+        probe_sha256=plan["probe_sha256"],
+        expected=False,
+        failure=True,
+    )
+    contract_path = tmp_path / "reported-contract.json"
+    contract_path.write_text(json.dumps(contract))
+    contract_pin = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    if fixture == "unresolved":
+        vote["reported_failure_witnesses"] = [
+            dict(
+                contract_sha256=contract_pin, site=["api.py", 2], reported_failure=True
+            )
+            for _ in range(2)
+        ]
+        vote_path.write_text(json.dumps(vote))
+        plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+    return (
+        path,
+        hashlib.sha256(path.read_bytes()).hexdigest(),
+        contract_pin,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fixture", "admission", "lead"),
+    [
+        ("sibling", "REPORTED_BEHAVIOR_SATISFIED", "RESIDUAL_LEAD"),
+        ("shape", "REPORTED_BEHAVIOR_SATISFIED", "RESIDUAL_LEAD"),
+        ("unresolved", "REPORTED_FAILURE_OBSERVED", "REPORTED_FINDING"),
+        ("unbound", "UNCLEAR", "UNVERIFIED_LEAD"),
+    ],
+)
+def test_reported_failure_contract_admits_only_original_failure(
+    tmp_path, monkeypatch, fixture, admission, lead
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, contract_pin = _reported_probe_plan(tmp_path, fixture)
+
+    def run(base, args, timeout):
+        mount = args[args.index("--mount") + 1].split("source=")[1].split(",")[0]
+        result = subprocess.run(
+            [sys.executable, "-B", str(Path(mount) / "probe.py")],
+            cwd=mount,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        return {"exit_code": 0}, result.stdout.replace(
+            b"\r\n", b"\n"
+        ) + b"\nCF_PROBE_COMPLETE\n"
+
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: ["docker"])
+    monkeypatch.setattr(pair, "run_docker_control", run)
+    monkeypatch.setattr(pair, "confirm_worker_removal", lambda *_: True)
+    result = pair.reproduce_counterexample(
+        path, pin, reported_contract_sha256=contract_pin
+    )
+    assert result["reported_issue"]["admission"] == admission
+    assert result["reported_issue"]["retained_review"] == lead
+    assert result["reported_issue"]["contract_sha256"] == contract_pin
+    assert result["blocking_authority"] is False
+    # Independently exercise the repaired candidate's residual defect.
+    if fixture in ("sibling", "shape"):
+        target = (
+            "discover(['ignored_extra/item']) == []"
+            if fixture == "sibling"
+            else "isinstance(root(5), list)"
+        )
+        program = (tmp_path / "repair.py").read_text() + "\nassert " + target
+        subprocess.run([sys.executable, "-B", "-c", program], check=True, timeout=5)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["pin", "issue", "excerpt", "predicate", "nearby", "witness-pin", "witness-type"],
+)
+def test_reported_failure_contract_refuses_unbound_evidence(
+    tmp_path, monkeypatch, fault
+):
+    from factoryline import repair_sandbox as pair
+
+    path, pin, contract_pin = _reported_probe_plan(
+        tmp_path, "unresolved" if fault.startswith("witness-") else "shape"
+    )
+    contract_path = tmp_path / "reported-contract.json"
+    contract = json.loads(contract_path.read_text())
+    if fault == "pin":
+        contract_pin = "0" * 64
+    elif fault == "issue":
+        (tmp_path / "issue.txt").write_text("Changed reported failure.")
+    elif fault in ("excerpt", "predicate"):
+        key = "failure_excerpt" if fault == "excerpt" else "expected"
+        contract[key] = "unrelated failure" if fault == "excerpt" else 0
+        contract_path.write_text(json.dumps(contract))
+        contract_pin = hashlib.sha256(contract_path.read_bytes()).hexdigest()
+    else:
+        vote_path = tmp_path / "outcome.json"
+        vote = json.loads(vote_path.read_text())
+        if fault == "nearby":
+            vote["locations"][1] = [["api.py", 1]]
+        elif fault == "witness-pin":
+            vote["reported_failure_witnesses"][1]["contract_sha256"] = "0" * 64
+        else:
+            vote["reported_failure_witnesses"][1]["reported_failure"] = 1
+        vote_path.write_text(json.dumps(vote))
+        plan = json.loads(path.read_text())
+        plan["outcome_sha256"] = hashlib.sha256(vote_path.read_bytes()).hexdigest()
+        path.write_text(json.dumps(plan))
+        pin = hashlib.sha256(path.read_bytes()).hexdigest()
+    monkeypatch.setattr(pair, "_probe_engine", lambda *_: pytest.fail("started Docker"))
+    with pytest.raises(ValueError):
+        pair.reproduce_counterexample(path, pin, reported_contract_sha256=contract_pin)
+
+
+def test_reported_failure_contract_keeps_unverified_lead():
+    from factoryline.repair_sandbox import _reported_issue_admission
+
+    for decision in (
+        "NOT_REPRODUCED",
+        "OFF_TARGET",
+        "INCOMPLETE",
+        "UNSTABLE",
+        "INCONCLUSIVE",
+    ):
+        assert _reported_issue_admission(decision, "repair", {}) == {
+            "admission": "UNCLEAR",
+            "retained_review": "UNVERIFIED_LEAD",
+        }
+    assert (
+        _reported_issue_admission(
+            "PERSISTS", "repair", {"paired_predicate_bound": False}
+        )["admission"]
+        == "UNCLEAR"
+    )
+
+
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
     from evals.run_detector_outcomes import (
         confirm_paired_verdict,
@@ -5722,6 +6305,349 @@ def test_functional_v4_requires_two_concrete_source_bound_witnesses():
             confirm_paired_verdict(vote, dict(vote, findings=[bad]), src)["verdict"]
             == "UNCLEAR"
         )
+
+
+def test_paired_structured_trace_requires_exact_bound_source_and_primary():
+    from factoryline.counterexample import confirm_paired_verdict
+
+    src = {
+        "pkg/price.py": ["def full(n):", "    return n > 5", ""],
+        "cart.py": ["from pkg.price import full", "result = full(5)"],
+    }
+    primary = dict(
+        file="pkg/price.py",
+        line=2,
+        source_line="    return n > 5",
+        reason="Equality comparison rejects the limit.",
+    )
+    caller = dict(
+        file="cart.py",
+        line=2,
+        source_line="result = full(5)",
+        reason="The caller supplies the inclusive limit.",
+    )
+
+    def vote(trace, example="full(n=int(5))", line=2):
+        finding = dict(_v4_finding(line), file="pkg/price.py")
+        finding["counterexample"].update(trace=trace, input=example)
+        return dict(verdict="BLOCK", findings=[finding])
+
+    good = vote([caller, primary])
+    result = confirm_paired_verdict(good, good, src)
+    assert result["verdict"] == "BLOCK"
+    assert result["confirmed_findings"][0]["line"] == 2
+    assert result["confirmed_findings"][0]["peer_line"] == 2
+    assert (
+        confirm_paired_verdict(
+            good,
+            good,
+            {path: [line.encode() for line in lines] for path, lines in src.items()},
+        )["verdict"]
+        == "BLOCK"
+    )
+    assert confirm_paired_verdict(good, good)["verdict"] == "UNCLEAR"
+
+    for bad in (
+        vote([caller]),
+        vote([primary, primary]),
+        vote([primary | {"file": "price.py"}]),
+        vote([primary | {"file": "other/price.py"}]),
+        vote([primary | {"source_line": "return n > 5"}]),
+        vote([primary | {"source_line": "    return n >= 5"}]),
+        vote([primary | {"line": True}]),
+        vote([primary | {"line": 4}]),
+        vote([primary, primary | {"line": 3, "source_line": ""}]),
+        vote([primary | {"reason": "unknown caller rejects equality"}]),
+        vote([primary], "The user calls full at the limit"),
+        vote([primary], line=1),
+    ):
+        assert confirm_paired_verdict(good, bad, src)["verdict"] == "UNCLEAR"
+
+
+def test_paired_structured_trace_rubric_requests_bound_sites():
+    from factoryline.counterexample import LOCAL_RUBRIC, V4_RUBRIC
+
+    assert "file, line, source_line and reason" in LOCAL_RUBRIC
+    assert "complete exact source line including indentation" in LOCAL_RUBRIC
+    assert "three strings" in V4_RUBRIC
+
+
+def test_paired_structured_trace_packet_binds_source_before_review(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    (tmp_path / "issue.txt").write_text("Calling full(5) should succeed.")
+    source = tmp_path / "price.py"
+    source.write_text("def full(n):\n    return n > 5\n")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        anchor=[],
+        reviews=None,
+        second_look=None,
+        single_witness=False,
+    )
+    packet = review_counterexample(tmp_path, args)
+    assert "source_line and reason" in packet["rubric"]
+    finding = _v4_finding(2)
+    finding["counterexample"].update(
+        input="full(n=int(5))",
+        trace=[
+            dict(
+                file="price.py",
+                line=2,
+                source_line="    return n > 5",
+                reason="Comparison rejects the inclusive limit.",
+            )
+        ],
+    )
+    for who in ("first", "peer"):
+        (tmp_path / (who + ".json")).write_text(
+            json.dumps(
+                dict(
+                    reviewer=who,
+                    packet_sha256=packet["packet_sha256"],
+                    judgment=dict(verdict="BLOCK", findings=[finding]),
+                )
+            )
+        )
+    args.reviews = ["first.json", "peer.json"]
+    assert review_counterexample(tmp_path, args)["exact_matches"] == 1
+    source.write_text("def full(n):\n    return n >= 5\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_binds_auxiliary_proof_without_location_credit(tmp_path):
+    from factoryline.cli_review_surfaces import add_parser
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("full(5) must be inclusive.")
+    (pkg / "price.py").write_text(
+        "from .limits import limit\ndef full(n):\n    return n > limit()\n"
+    )
+    helper = pkg / "limits.py"
+    helper.write_text("def limit(): return 5\nraise RuntimeError('no imports')\n")
+    args = parser.parse_args(["counterexample", "review", "issue.txt", "shop/price.py"])
+    ordinary = review_counterexample(tmp_path, args)
+    assert "context_sha256" not in ordinary
+    args = parser.parse_args(
+        ["counterexample", "review", "issue.txt", "shop/price.py", "--import-context"]
+    )
+    packet = review_counterexample(tmp_path, args)
+    assert packet["context_sha256"] == {
+        "shop/limits.py": hashlib.sha256(helper.read_bytes()).hexdigest()
+    }
+    assert "no imports" not in json.dumps(packet)
+    assert ordinary["packet_sha256"] != packet["packet_sha256"]
+    assert (
+        ordinary["sites"] == packet["sites"]
+        and ordinary["causal_sites"] == packet["causal_sites"]
+    )
+    finding = dict(_v4_finding(3), file="shop/price.py")
+    finding["counterexample"].update(
+        input="full(n=int(5))",
+        trace=[
+            dict(
+                file="shop/limits.py",
+                line=1,
+                source_line="def limit(): return 5",
+                reason="The helper fixes the inclusive limit at five.",
+            ),
+            dict(
+                file="shop/price.py",
+                line=3,
+                source_line="    return n > limit()",
+                reason="At equality the strict comparison returns false.",
+            ),
+        ],
+    )
+    args.reviews = ["left", "right"]
+
+    def bind():
+        for name in args.reviews:
+            (tmp_path / name).write_text(
+                json.dumps(
+                    dict(
+                        reviewer=name,
+                        packet_sha256=packet["packet_sha256"],
+                        judgment=dict(verdict="BLOCK", findings=[finding]),
+                    )
+                )
+            )
+
+    bind()
+    result = review_counterexample(tmp_path, args)
+    assert result["exact_matches"] == 1 and result["candidate_locations"] == []
+    assert not result["execution_verified"] and not result["blocking_authority"]
+    finding.update(file="shop/limits.py", line=1)
+    bind()
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+    finding.update(file="shop/price.py", line=3)
+    bind()
+    helper.write_text("def limit(): return 4\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_has_strict_scope_size_and_parse_bounds(
+    tmp_path, monkeypatch
+):
+    from factoryline.counterexample import review_counterexample
+
+    pkg = tmp_path / "src" / "shop"
+    pkg.mkdir(parents=True)
+    (tmp_path / "issue.txt").write_text("Does price include tax?")
+    source = pkg / "price.py"
+    source.write_text(
+        "from .core import Policy\nfrom .unused import ignored\nfrom foreign.core import external\n"
+        "from .test_prices import test_rule\nfrom .oversize import extra\n"
+        + "".join(f"from .fee{i} import charge{i}\n" for i in range(8))
+        + "class Price(Policy): pass\nexternal(test_rule(extra()))\n"
+        + "".join(f"charge{i}()\n" for i in range(8))
+    )
+    for name in ["core", "unused", "test_prices", *(f"fee{i}" for i in range(8))]:
+        (pkg / (name + ".py")).write_text("from .second import hidden\nhidden()\n")
+    (pkg / "second.py").write_text("raise AssertionError\n")
+    (pkg / "oversize.py").write_bytes(b"x" * 160001)
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["src/shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
+    original, calls = ast.parse, []
+
+    def observe(text, *a, **kw):
+        calls.append(text)
+        return original(text, *a, **kw)
+
+    monkeypatch.setattr(ast, "parse", observe)
+    packet = review_counterexample(tmp_path, args)
+    assert len(calls) == 1
+    assert list(packet["context_sha256"]) == [
+        "src/shop/core.py",
+        *(f"src/shop/fee{i}.py" for i in range(4)),
+    ]
+    (pkg / "core.py").write_bytes(b"x" * 160000)
+    assert list(review_counterexample(tmp_path, args)["context_sha256"]) == [
+        "src/shop/core.py"
+    ]
+    source.write_text("from .core import invalid syntax!!")
+    assert not review_counterexample(tmp_path, args)["context_sha256"]
+
+
+def test_review_import_context_rejects_external_symlink(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("Verify price.")
+    (pkg / "price.py").write_text("from .limits import limit\nlimit()")
+    (tmp_path / "other.py").write_text("raise AssertionError")
+    try:
+        (pkg / "limits.py").symlink_to(tmp_path / "other.py")
+    except OSError:
+        pytest.skip("File symlinks unavailable")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_routes_trace_sites_only_as_fresh_candidates(tmp_path):
+    from factoryline.counterexample import review_counterexample
+
+    lines = ["x = n + 1", "y = x * 2", "return y"]
+    (tmp_path / "price.py").write_text("\n".join(lines))
+    (tmp_path / "issue.txt").write_text("Expected a total of 10 for n=5.")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        anchor=[],
+        reviews=None,
+        second_look=None,
+        single_witness=False,
+    )
+    packet = review_counterexample(tmp_path, args)
+
+    def write(name, steps, *, stale=False):
+        finding = _v4_finding(3)
+        trace = [
+            dict(
+                file="price.py",
+                line=n,
+                source_line=lines[n - 1],
+                reason="The extra unit propagates into the total.",
+            )
+            for n in steps
+        ]
+        if stale:
+            trace[0]["source_line"] = "stale source"
+        finding["counterexample"].update(input="total(n=int(5))", trace=trace)
+        (tmp_path / name).write_text(
+            json.dumps(
+                dict(
+                    reviewer=name,
+                    packet_sha256=packet["packet_sha256"],
+                    judgment=dict(verdict="BLOCK", findings=[finding]),
+                )
+            )
+        )
+
+    write("left", [1, 2, 3])
+    write("right", [2, 3])
+    args.reviews = ["left", "right"]
+    reviewed = review_counterexample(tmp_path, args)
+    assert reviewed["matches"] == [dict(file="price.py", line=3, peer_line=3)]
+    assert reviewed["fresh_review_recommended"]
+    assert not reviewed["second_look_recommended"]
+    assert reviewed["candidate_locations"] == [
+        dict(file="price.py", line=2),
+        dict(file="price.py", line=1),
+    ]
+    assert "propagates" not in json.dumps(reviewed)
+    assert not reviewed["execution_verified"]
+    args.reviews = None
+    args.anchor = ["price.py:2"]
+    anchored = review_counterexample(tmp_path, args)
+    assert anchored["packet_sha256"] != packet["packet_sha256"]
+    assert anchored["sites"][0] == dict(file="price.py", line=2)
+    args.reviews = ["left", "right"]
+    args.anchor = []
+    write("left", [1, 2, 3], stale=True)
+    retry = review_counterexample(tmp_path, args)
+    assert retry["exact_matches"] == 0
+    assert retry["candidate_locations"] == [
+        dict(file="price.py", line=3),
+        dict(file="price.py", line=2),
+    ]
+
+
+def test_review_route_reserves_space_for_shared_traces_and_keeps_legacy_ranges():
+    from factoryline.counterexample import _trace_steps
+    from factoryline.evidence_frontier import candidate_review_routes
+
+    source = "price.py"
+    assert _trace_steps("price.py:5\u20136", None) == {(source, 5), (source, 6)}
+    primary = [{(source, n) for n in lines} for lines in ((1, 2, 3), (4, 5, 6))]
+    finding = dict(counterexample=dict(trace=[dict(file=source, line=9)]))
+    valid = [{(source, 1): finding}, {(source, 4): finding}]
+    routes, _ = candidate_review_routes("packet", ["a", "b"], primary, set(), valid)
+    assert len(routes) == 6
+    assert {row["line"] for row in routes} == {1, 2, 3, 4, 5, 9}
 
 
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
@@ -6011,6 +6937,151 @@ def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement(
         decide(a, split, c, row("A", 2))
 
 
+def test_concrete_fixture_accepts_six_steps_and_rejects_unused_or_extra_bindings():
+    import ast
+
+    from factoryline.evidence_frontier import concrete_fixture
+
+    setup = "a=1; b=2; c=3; d=4; e=5; "
+    assert concrete_fixture(ast.parse(setup + "collect(a,b,c,d,e)").body)
+    assert not concrete_fixture(ast.parse(setup + "collect(a,b,c,d)").body)
+    assert not concrete_fixture(ast.parse(setup + "f=6; collect(a,b,c,d,e,f)").body)
+
+
+def test_read_review_file_enforces_exact_byte_limit(tmp_path):
+    from factoryline.evidence_frontier import read_review_file
+
+    raw = "π=1".encode()
+    (tmp_path / "formula.py").write_bytes(raw)
+    assert read_review_file(tmp_path, "formula.py", len(raw)) == raw
+    with pytest.raises(ValueError, match="oversized"):
+        read_review_file(tmp_path, "formula.py", len(raw) - 1)
+
+
+def test_load_review_sources_rejects_normalized_duplicate_names(tmp_path):
+    from factoryline.evidence_frontier import load_review_sources
+
+    (tmp_path / "rule.py").write_bytes(b"rule = 1\r\n")
+    files, pins = load_review_sources(tmp_path, ["./rule.py"])
+    assert files == {"rule.py": ["rule = 1"]}
+    assert pins == {"rule.py": hashlib.sha256(b"rule = 1\r\n").hexdigest()}
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_review_sources(tmp_path, ["rule.py", "./rule.py"])
+
+
+def test_load_review_context_prioritizes_base_and_keeps_five_files(tmp_path):
+    from factoryline.evidence_frontier import load_review_context
+
+    imports = {f"dep{i}": (i == 0, i) for i in range(7)}
+    for name in imports:
+        (tmp_path / f"{name}.py").write_text(f"value = {name[-1]}", encoding="utf-8")
+    files, pins = load_review_context(tmp_path, {}, imports)
+    assert list(files) == [f"dep{i}.py" for i in (0, 6, 5, 4, 3)]
+    assert set(pins) == set(files)
+
+
+def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
+    from factoryline.evidence_frontier import rank_source_spans
+
+    files = {"a.py": ["find_status()"] * 12, "b.py": ["find_status()"]}
+    anchors = [("a.py", n) for n in (0, 1, 2, 13)]
+    assert rank_source_spans(files, "find_status", anchors) == [
+        ("a.py", 1),
+        ("a.py", 2),
+        ("a.py", 10),
+        ("b.py", 1),
+    ]
+
+
+def test_advisory_source_locations_ignores_non_block_and_blank_source():
+    from factoryline.evidence_frontier import advisory_source_locations
+
+    files = {"a.py": ["pass", " "]}
+    vote = {
+        "verdict": "WARN",
+        "findings": [{"file": "a.py", "line": n} for n in range(4)],
+    }
+    assert advisory_source_locations(vote, files) == set()
+    vote["verdict"] = "BLOCK"
+    assert advisory_source_locations(vote, files) == {("a.py", 1)}
+
+
+def test_add_probe_parser_and_record_probe_retain_independent_pin(
+    tmp_path, monkeypatch
+):
+    import argparse
+    from factoryline import cli_coordination, counterexample, repair_sandbox
+
+    parser = argparse.ArgumentParser()
+    counterexample.add_probe_parser(parser.add_subparsers())
+    args = parser.parse_args(
+        [
+            "reproduce",
+            "plan.json",
+            "--plan-sha256",
+            "a" * 64,
+            "--reported-contract-sha256",
+            "b" * 64,
+            "--out",
+            "probe.json",
+        ]
+    )
+    calls = []
+
+    def reproduce(plan, pin, *, reported_contract_sha256):
+        calls.append((plan, pin, reported_contract_sha256))
+        return {"decision": "INCOMPLETE"}
+
+    monkeypatch.setattr(repair_sandbox, "reproduce_counterexample", reproduce)
+    result = cli_coordination.record_probe(tmp_path, args)
+    assert calls == [(tmp_path / "plan.json", "a" * 64, "b" * 64)]
+    assert json.loads((tmp_path / "probe.json").read_bytes()) == result
+    with pytest.raises(counterexample.CounterexampleError):
+        cli_coordination.record_probe(tmp_path, args)
+    assert len(calls) == 1
+
+
+def test_rank_causal_source_sites_inside_named_scope():
+    from factoryline.evidence_frontier import rank_causal_source_sites as _causal_sites
+
+    files = {
+        "billing.py": [
+            "def find_status(count):",
+            "    if count >= 0:",
+            "        return 'active'",
+            "    return 'inactive'",
+            "",
+            "def unrelated(status):",
+            "    return status",
+        ],
+        "broken.py": ["def find_status(", "return 'active'"],
+    }
+    issue = "find_status(0) incorrectly returns active instead of inactive."
+    sites = _causal_sites(files, issue)
+    assert ("billing.py", 2) in sites
+    assert ("billing.py", 3) in sites or ("billing.py", 4) in sites
+    assert len(sites) <= 6
+    assert sites == _causal_sites(dict(reversed(list(files.items()))), issue)
+    assert all(name != "broken.py" for name, _ in sites)
+    assert ("billing.py", 5) not in sites
+
+
+def test_reported_traceback_must_resolve_to_one_executable_source():
+    from factoryline.counterexample import _causal_sites
+
+    files = {
+        "pkg/a/status.py": ["def run():", "    return 1", "    # return 2"],
+        "pkg/b/status.py": ["def run():", "    return 1", "    # return 2"],
+    }
+    assert _causal_sites(files, 'File "/old/pkg/a/status.py", line 2')[0] == (
+        "pkg/a/status.py",
+        2,
+    )
+    assert not _causal_sites(files, "status.py:2")
+    assert not _causal_sites(files, 'File "/old/pkg/a/status.py", line 3')
+    assert not _causal_sites(files, "pkg/a/status.py:" + "9" * 5000)
+
+
 def test_counterexample_review_uses_exact_current_source_without_disclosing_code(
     tmp_path, capsys
 ):
@@ -6049,6 +7120,7 @@ def test_counterexample_review_uses_exact_current_source_without_disclosing_code
         and not packet["execution_verified"]
     )
     assert packet["sites"] == [dict(file="price.py", line=1)]
+    assert {"file": "price.py", "line": 2} in packet["causal_sites"]
     assert "*.py.txt" not in packet["rubric"] and "packet_sha256" in packet["rubric"]
     assert len(packet["review_engine_sha256"]) == 64
     command[2] = str(tmp_path / "issue.txt")

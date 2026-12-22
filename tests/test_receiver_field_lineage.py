@@ -47,8 +47,12 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
                 self.label = label
 
             def display(self):
+                import logging
+
                 left = self.label
                 right = self.label
+                # A log call makes both reads observable to the flow analysis.
+                logging.info("%s %s", left, right)
                 return left, right
 
         def ready():
@@ -797,8 +801,9 @@ def test_invalid_generator_construction_cannot_prove_receiver_effects(iterable):
     )
     assert summary.status == "UNKNOWN"
     assert "unmodeled nested definition-time effects" in summary.unknowns
+    value = ast.literal_eval(iterable)
     with pytest.raises(TypeError):
-        eval(f"(item for item in {iterable})")
+        _ = (item for item in value)
 
 
 @pytest.mark.parametrize(

@@ -280,7 +280,10 @@ def test_public_ctas_are_outcome_led_and_preserve_proof_boundaries():
 
     value = "Catch AI-generated tests that could never fail — before review."
     assert "Your tests pass. Would they catch a broken feature?" in concise_readme
-    assert "uvx --from factoryline-code-factory factory first-proof" in concise_readme
+    assert (
+        "uvx --python 3.11 --from factoryline-code-factory factory first-proof"
+        in concise_readme
+    )
     assert "keeps your source and release decisions local" in concise_readme
     assert "Software certification requires a separate assessment" in concise_readme
     assert "factory --help" in concise_readme

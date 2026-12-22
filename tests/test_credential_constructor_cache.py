@@ -3370,6 +3370,26 @@ def query_facts_memo(tmp_path):
     return memo, paths
 
 
+def test_query_index_enrolls_only_the_modules_it_is_asked_about(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    source = memo.index.snapshots[paths["source.py"]]
+    target = memo.index.snapshots[paths["target.py"]]
+    synthetic = ast.parse("made = 1").body[0]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        assert context._owned_ast_query_facts(epoch, (source,)) is not None
+        assert list(epoch.query_facts.waiting) == [target]
+        # A statement that no module owns must not pull in the other modules.
+        assert context._bound_names(synthetic) == {"made"}
+        assert list(epoch.query_facts.waiting) == [target]
+        assert context._owned_ast_query_facts(epoch, (target.body[0],)) is not None
+        assert not epoch.query_facts.waiting
+        assert context._owned_ast_query_facts(epoch, (synthetic,)) is None
+    assert batch.accepted
+
+
 def test_provider_imports_only_reuse_exact_owned_walks(tmp_path):
     from factoryline import import_context as context
 
@@ -3477,7 +3497,8 @@ def test_query_facts_reconstructed_roots_share_events_and_name_results(
             actual.clear()
         assert provider.binding_statements(list(statements), "different") == []
         assert len(calls) == after_first
-        assert set(memo.index.validated) == set(memo.index.snapshots)
+        # Only the module that was asked about is validated, before its first use.
+        assert set(memo.index.validated) == {paths["source.py"]}
         assert provider.function_bindings(statements[-1], "x", audit)
         assert provider.function_bindings(statements[-1], "different", audit) == []
     assert batch.accepted
@@ -3677,6 +3698,32 @@ def test_captured_factory_call_respects_regular_package_precedence(tmp_path, var
         assert selected.path == paths[expected]
         assert isinstance(selected.arguments["override"], ast.Constant)
         assert selected.arguments["override"].value is None
+
+
+def test_repeated_absolute_imports_share_one_search_per_lookup(tmp_path, monkeypatch):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": "import target\nfrom target import VALUE\nimport target as t\n",
+            "target.py": "VALUE=1\n",
+        },
+    )
+    searches = []
+    original = context._matching_import_sources
+
+    def record(*args, **kwargs):
+        searches.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(context, "_matching_import_sources", record)
+    for expected in (1, 2):
+        assert context.captured_import_module(index, paths["source.py"], "target") == (
+            True,
+            paths["target.py"],
+        )
+        assert len(searches) == expected
 
 
 def test_query_facts_import_resolution_ambiguity_remains_fresh(tmp_path, monkeypatch):

@@ -7670,6 +7670,35 @@ def test_shared_workspace_binder_and_public_consumer_inventory_reject_stale_rows
     assert contexts[path]["finite_template_inputs"] == {}
 
 
+def test_symbolic_context_reset_on_partial_bind_failure(tmp_path, monkeypatch):
+    from factoryline import review_integrity as integrity
+    from factoryline import source_provenance as sources
+
+    paths = (tmp_path / "a.py", tmp_path / "b.py")
+    contexts = {p: {"unrelated": 1} for p in paths}
+
+    def fail_after_first_binding(*args):
+        contexts[paths[0]]["credential_consumers"]["partial"] = True
+        contexts[paths[0]]["finite_template_inputs"]["partial"] = True
+        raise ValueError("invalid evidence")
+
+    monkeypatch.setattr(
+        sources, "_symbolic_consumers_possible", fail_after_first_binding
+    )
+    sources.bind_public_symbolic_consumers(
+        tmp_path, {}, {}, contexts, {}, dict.fromkeys(paths), integrity
+    )
+    for value in contexts.values():
+        assert value == {
+            "credential_consumers": {},
+            "finite_template_inputs": {},
+            "unrelated": 1,
+        }
+    assert sources._clear_symbolic_evidence in sources.credential_consumer_helpers(
+        integrity
+    )
+
+
 def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
     monkeypatch,
 ):
@@ -7714,6 +7743,22 @@ def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
         )
     assert provider._helper_snapshot(integrity.credential_consumer_helpers) == before
     assert source_provenance.public_symbolic_binding is original
+
+
+def test_empty_symbolic_findings_do_not_rehash_the_source(monkeypatch):
+    from factoryline import source_provenance
+
+    def unexpected_context(*args):
+        pytest.fail("empty findings cannot consume a source proof")
+
+    monkeypatch.setattr(
+        source_provenance, "_symbolic_finding_context", unexpected_context
+    )
+    findings = []
+    assert (
+        source_provenance.public_symbolic_findings("source.py", None, findings, None)
+        is findings
+    )
 
 
 def test_public_symbolic_boundary_preserves_unproved_primitive_and_rejects_unbound_facts():
@@ -8312,3 +8357,253 @@ def test_resolved_contracts_are_scanner_independent_and_cache_bound(tmp_path):
     assert any(edge["kind"] == "implementation_contract" for edge in edges)
     assert leaf._bind_resolved_contracts in facade.project_contract_helpers()
     assert facade.bind_project_contracts in facade.project_contract_helpers()
+
+
+_SCAN_SHORTCUT_SOURCES = {
+    "sink": """
+        from flask import request
+        def view():
+            name = request.args["name"]
+            return open(name).read()
+        def quiet(value):
+            return value + 1
+        """,
+    "forwarded_helper": """
+        import os
+        from flask import request
+        def run(command):
+            os.system(command)
+        def view():
+            command = request.args["c"]
+            run(command)
+        """,
+    "nested_helper_and_loop": """
+        import subprocess
+        from flask import request
+        def view():
+            parts = []
+            for item in request.args.getlist("x"):
+                parts.append(item)
+            while parts:
+                command = parts.pop()
+                subprocess.run(command, shell=True)
+        """,
+    "http": """
+        import requests
+        from flask import request
+        def view():
+            return requests.get(request.args["url"])
+        """,
+    "sql": """
+        import sqlite3
+        from flask import request
+        def view():
+            db = sqlite3.connect("x.db")
+            cursor = db.cursor()
+            cursor.execute("select " + request.args["q"])
+        """,
+    "sql_chained_cursor": """
+        import sqlite3
+        from flask import request
+        def view():
+            conn = sqlite3.connect("x.db")
+            conn.cursor().execute("select " + request.args["q"])
+        """,
+    "sql_chained_connection": """
+        import sqlite3
+        from flask import request
+        def view():
+            sqlite3.connect("x.db").execute("select " + request.args["q"])
+        """,
+    "password": """
+        from flask import request
+        def view(user):
+            supplied = request.form["password"]
+            return supplied == user.password
+        """,
+    "logging": """
+        import logging
+        from flask import request
+        def view():
+            logging.info(request.args["name"])
+        def quiet():
+            return 1
+        """,
+    "secret_enum": """
+        from enum import Enum
+        class Role(str, Enum):
+            API_TOKEN = "token"
+            PASSWORD = "password"
+        def label():
+            return Role.API_TOKEN
+        """,
+}
+
+
+def _scan_shortcut_report(root, name, source):
+    root.mkdir()
+    (root / "app.py").write_text(textwrap.dedent(source), encoding="utf-8")
+    # The second file replaces a helper of the first and is not plain ASCII.
+    (root / "other.py").write_text(
+        "import app\n# caf\u00e9\ndef patch(new):\n    app.run = new\n",
+        encoding="utf-8",
+    )
+    return review_audits.security_scan(root)
+
+
+@pytest.mark.parametrize("name", sorted(_SCAN_SHORTCUT_SOURCES))
+def test_scan_shortcuts_match_the_full_walk(tmp_path, monkeypatch, name):
+    from factoryline import import_context, source_provenance
+
+    source = _SCAN_SHORTCUT_SOURCES[name]
+    fast = _scan_shortcut_report(tmp_path / "scan", name, source)
+    monkeypatch.setattr(
+        review_integrity, "_security_observable_scopes", lambda nodes, aliases: None
+    )
+    monkeypatch.setattr(import_context, "_foreign_source_silent", lambda *args: False)
+    monkeypatch.setattr(
+        source_provenance, "_symbolic_consumers_possible", lambda *args: True
+    )
+    (tmp_path / "scan").rename(tmp_path / "used")
+    full = _scan_shortcut_report(tmp_path / "scan", name, source)
+
+    assert fast["findings"] == full["findings"]
+    assert fast["audit_sha256"] == full["audit_sha256"]
+    if name not in {"password", "secret_enum"}:
+        assert full["findings"], "the fixture must exercise a real finding"
+
+
+def test_taint_walk_skips_only_scopes_that_cannot_report(tmp_path, monkeypatch):
+    walked = []
+    original = review_integrity._security_scope_source_sink_findings
+
+    def record(relative, scope, *args, **kwargs):
+        walked.append(getattr(scope, "name", "<module>"))
+        return original(relative, scope, *args, **kwargs)
+
+    monkeypatch.setattr(
+        review_integrity, "_security_scope_source_sink_findings", record
+    )
+    _scan_shortcut_report(
+        tmp_path / "scan",
+        "scopes",
+        """
+        def quiet(value):
+            return value + 1
+        def looped(values):
+            while values:
+                values = values[1:]
+        def writes(path):
+            return open(path)
+        def checks(user):
+            return user["password"]
+        """,
+    )
+    assert "quiet" not in walked
+    assert {"looped", "writes", "checks"} <= set(walked)
+
+
+@pytest.mark.parametrize(
+    ("source", "root", "silent"),
+    [
+        ("import json\n", "shlex", True),
+        ("import shlex\n", "shlex", False),
+        ("import shlex_tools\n", "shlex", True),
+        ("from a import b as shlex\n", "shlex", False),
+        ("note = 'caf\u00e9'\n", "shlex", True),
+        ("import \uff53hlex\n", "shlex", False),
+        ("\ufeffimport json\n", "shlex", False),
+        ("# coding: unicode_escape\nimport \\x73hlex\n", "shlex", False),
+        ("# coding: utf-7\nimport +AHM-hlex\n", "shlex", False),
+        ("# coding: utf-8\nimport json\n", "shlex", True),
+    ],
+)
+def test_foreign_source_is_silent_only_without_the_name(source, root, silent):
+    from types import SimpleNamespace
+
+    from factoryline.import_context import _foreign_source_silent
+
+    data = source.encode("utf-8")
+    digest = hashlib.sha256(data).hexdigest()
+    tree = ast.parse(data)
+    tree._oracle_source_sha256 = digest
+    module = ast.parse("")
+    model = SimpleNamespace(snapshots={"other.py": tree})
+    module._security_oracle_context = {"_security_source_model": model}
+
+    assert _foreign_source_silent(module, "other.py", data, digest, root) is silent
+    assert not _foreign_source_silent(module, "other.py", data, digest, None)
+    # A file that was never parsed must keep its conservative wildcard facts.
+    assert not _foreign_source_silent(module, "missing.py", data, digest, root)
+    assert not _foreign_source_silent(module, "other.py", data, "0" * 64, root)
+
+
+def _loop_flow_source(body):
+    return f"""
+        from flask import request
+        def view(z):
+            a = request.args.get("q")
+            b = "x"
+            while z:
+                {body}
+            return open(a)
+        """
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "a = {'k': a, 'j': a}",
+        "a = (a, a)",
+        "a, b = {'k': b, 'j': a}, [a, b]",
+        "a = {'k': b, 'j': a}; b = [a, b]",
+    ],
+)
+def test_loops_that_grow_a_value_finish_and_keep_the_finding(tmp_path, body):
+    import time
+
+    started = time.process_time()
+    report = _scan_shortcut_report(tmp_path / "scan", "loop", _loop_flow_source(body))
+    # Before the size bound these took 22 seconds, or never finished.
+    assert time.process_time() - started < 15
+    assert "SECURITY_PATH_TRAVERSAL" in json.dumps(report["findings"])
+
+
+def test_oversized_tracked_values_collapse_without_losing_origins():
+    from factoryline import import_context as context
+    from factoryline.credential_role_identity_effects import _Value
+
+    small = _Value(items=(("k", _Value(roots=frozenset({"q"}))),))
+    literal = _Value(items=tuple((key, _Value()) for key in range(9000)))
+    for value in (small, literal):
+        assert context._security_structural_bounded(value) is value
+    wide = _Value(roots=frozenset({"q"}), class_roots=frozenset({"Role"}))
+    deep = wide
+    for _ in range(200):
+        wide = _Value(items=(("k", wide), ("j", wide)))
+        deep = _Value(items=((0, deep),))
+    for value in (wide, deep):
+        bounded = context._security_structural_bounded(value)
+        assert bounded.roots == {"q", "Role"} and not bounded.items
+        assert bounded.unknown and bounded.content_unknown
+        assert context._security_structural_oversized(bounded)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["t = {%s, 'q': q}" % ", ".join(f"'k{n}': 'v'" for n in range(4100))]
+        + ["return open(t['q'])"],
+        ["a = q"] + ["a = {'k': a}"] * 70 + ["return open(a%s)" % ("['k']" * 70)],
+        ["a = q"] + ["a = [a, a]"] * 14 + ["return open('x' + a%s)" % ("[0]" * 14)],
+    ],
+    ids=["large_literal", "deep", "doubled"],
+)
+def test_reads_from_oversized_values_still_report(tmp_path, lines):
+    body = "\n    ".join(["q = same(request.args['q'])", *lines])
+    source = (
+        "from flask import request\ndef same(v):\n    return v\n"
+        f"def view():\n    {body}\n"
+    )
+    report = _scan_shortcut_report(tmp_path / "scan", "oversized", source)
+    assert "SECURITY_PATH_TRAVERSAL" in json.dumps(report["findings"])
