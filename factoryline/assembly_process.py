@@ -300,8 +300,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
         if not handle:
             return None, f"CreateJobObjectW failed: {ctypes.get_last_error()}"
         value = ExtendedLimitInformation()
-        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. Closing this handle is a bounded
-        # final backstop if the explicit termination path races process exit.
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE backs up explicit termination.
         value.BasicLimitInformation.LimitFlags = 0x00002000
         if not kernel32.SetInformationJobObject(
             handle, 9, ctypes.byref(value), ctypes.sizeof(value)
@@ -319,12 +318,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
 
 
 def _resume_windows_process(child: subprocess.Popen) -> tuple[bool, str | None]:
-    """Resume a suspended child only after its Job Object has been assigned.
-
-    Popen closes the primary thread handle, so ``ResumeThread`` is unavailable.
-    ``NtResumeProcess`` uses the retained process handle and keeps the
-    bind-before-run order. A missing API or non-zero NTSTATUS fails the launch.
-    """
+    """Resume only after job binding. Popen retains the process handle, not the thread."""
     if os.name != "nt":
         return True, None
     try:
@@ -402,10 +396,7 @@ def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
             if len(fields) != 4:
                 return None
             pid, ppid, pgid = (int(value) for value in fields[:3])
-            # Linux can report pgid=0 for host-owned processes (for example
-            # PID 1 in a container).  Those rows are still valid lineage
-            # observations; rejecting the entire snapshot would disable
-            # escaped-descendant detection for the invocation we care about.
+            # Keep Linux pgid=0 rows (e.g. container PID 1) for lineage tracing.
             if pid <= 0 or ppid < 0 or pgid < 0 or not fields[3]:
                 return None
             observed[pid] = _PosixProcess(pid, ppid, pgid, fields[3])
@@ -551,10 +542,7 @@ def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
 
 
 def _windows_job_members(job_handle: int) -> list[int] | None:
-    """Open the job's processes, or return ``None`` if any cannot be observed.
-
-    Windows lowers the active count before a process finishes exiting.
-    """
+    """Retain handles because active counts can fall before processes signal."""
     members: list[int] = []
     try:
         _windows_job_query(job_handle, 3, value := _JobMembers())
@@ -615,18 +603,23 @@ def _drain(
         stream.close()
 
 
+def _taskkill_tree(pid: int) -> None:
+    """Fallback for an unbound Windows child. Exit remains unconfirmed."""
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=CLEANUP_TIMEOUT_SECONDS,
+        creationflags=WINDOWS_CREATE_NO_WINDOW,
+        check=False,
+    )
+
+
 def _emergency_terminate(child: subprocess.Popen) -> None:
     """Best-effort fallback used when the cleanup unit cannot be created."""
     try:
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=CLEANUP_TIMEOUT_SECONDS,
-                creationflags=WINDOWS_CREATE_NO_WINDOW,
-                check=False,
-            )
+            _taskkill_tree(child.pid)
         else:
             os.killpg(child.pid, signal.SIGKILL)
     except (OSError, subprocess.TimeoutExpired):
@@ -715,14 +708,7 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(unit.job_handle), 1):
                     clean = False
             else:
-                subprocess.run(
-                    ["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=CLEANUP_TIMEOUT_SECONDS,
-                    creationflags=WINDOWS_CREATE_NO_WINDOW,
-                    check=False,
-                )
+                _taskkill_tree(child.pid)
                 clean = False
         else:
             status = _posix_group_status(unit.pgid)
@@ -933,11 +919,7 @@ def run_cli_detailed(
     started_observer: Callable[[dict[str, object]], None] | None = None,
     stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
-    """Confirm cleanup only after the root, streams and observable unit members exit.
-
-    The start observer gets PID and creation identity. Missing identity or observer
-    failure triggers cleanup and propagates. Use run_cli for the two-value API.
-    """
+    """Verify root, streams and observed members. Identity or observer errors trigger cleanup."""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("positive finite execution deadline required")
     if type(max_stream_bytes) is not int or max_stream_bytes <= 0:
@@ -1206,12 +1188,7 @@ def _worker_result(reason: str, cleanup: bool, reply: dict | None = None) -> dic
 
 
 class _StagedScanWorker:
-    """Persistent isolated -I child for fixed offline `scan --staged` calls.
-
-    The worker runs inside the same Job Object or process group as other checks,
-    restarts when scanner code changes, and reports cleanup only when `_stop`
-    observes that its whole process tree has exited.
-    """
+    """Isolated offline staged scanner. Restart on code changes and verify tree exit."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

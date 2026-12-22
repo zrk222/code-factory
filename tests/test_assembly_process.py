@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 from types import SimpleNamespace
 import json
@@ -471,6 +472,24 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):
+    calls = []
+    proc = assembly_process
+    child = SimpleNamespace(pid=17, poll=lambda: 0, wait=lambda timeout: 0)
+    monkeypatch.setattr(proc, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        proc.subprocess, "run", lambda args, **kw: calls.append((args, kw))
+    )
+    proc._emergency_terminate(child)
+    assert proc._terminate_unit(child, proc._CleanupUnit(pgid=17)) is False
+    assert len(calls) == 2
+    for argv, options in calls:
+        assert argv == ["taskkill", "/PID", "17", "/T", "/F"]
+        assert options["timeout"] == proc.CLEANUP_TIMEOUT_SECONDS
+        assert options["creationflags"] == proc.WINDOWS_CREATE_NO_WINDOW
+        assert options["stdout"] == options["stderr"] == proc.subprocess.DEVNULL
+
+
 @pytest.mark.parametrize(("late_total", "listed"), [(3, 2), (2, 1)])
 def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, listed):
     """A late child or truncated PID list invalidates even a signalled snapshot."""
@@ -521,24 +540,28 @@ def test_windows_exited_root_observes_remaining_member(monkeypatch):
 def test_windows_cleanup_waits_for_descendants_to_finish_exiting(tmp_path):
     api = assembly_process._windows_identity_api()
     parent = (
-        "import subprocess,sys,time,pathlib;"
+        "import subprocess,sys,time;"
         "p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)']);"
-        "f=pathlib.Path('started');f.write_text(str(p.pid));"
-        "f.replace(sys.argv[1]);time.sleep(60)"
+        "print(p.pid,flush=True);time.sleep(60)"
     )
-    for i in range(5):
-        ready = tmp_path / f"ready-{i}"
+    for _ in range(5):
         child, unit, error = assembly_process._launch(
-            sys.executable, ["-I", "-c", parent, ready.name], tmp_path
+            sys.executable, ["-I", "-c", parent], tmp_path
         )
         assert error is None
         descendant = None
         try:
-            deadline = time.monotonic() + 5
-            while not ready.exists():
-                assert child.poll() is None and time.monotonic() < deadline
-                time.sleep(0.01)
-            descendant = api.OpenProcess(0x00100000, False, int(ready.read_text()))
+            pids = []
+            reader = threading.Thread(
+                target=lambda pipe=child.stdout, out=pids: out.append(
+                    pipe.readline(32)
+                ),
+                daemon=True,
+            )
+            reader.start()
+            reader.join(timeout=5)
+            assert not reader.is_alive() and pids[0].strip().isdigit()
+            descendant = api.OpenProcess(0x00100000, False, int(pids[0]))
             assert descendant and api.WaitForSingleObject(descendant, 0) != 0
             assert assembly_process._stop(child, unit) is True
             assert api.WaitForSingleObject(descendant, 0) == 0
