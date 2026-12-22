@@ -1,4 +1,5 @@
 import argparse
+import ast
 import copy
 import hashlib
 import json
@@ -5524,11 +5525,26 @@ def _v4_finding(line=1):
         ("pylint mytest.py -v", True),
         ("git status --short --branch", True),
         ("tool --format json --verbose", True),
+        ('python -c "count = 1; print(count)"', True),
+        ("tool --select 'one; two'", True),
+        ('tool --select="one;two"', True),
+        ("tool --select 'one;two';echo test", False),
+        ('python -c "print(1); print(2)" | more', False),
+        ("tool --select x;next", False),
+        ("tool --select 'unterminated", False),
+        ('tool "text --flag inside a string"', False),
+        ('tool --select "a;b" > out', False),
+        ('tool --select "$(other);two"', False),
+        ('tool --select "${UNKNOWN};two"', False),
+        (r"tool --select $(other) C:\pkg\file.py", False),
+        ("tool --select a && other", False),
         ("tool --verbose report.txt", True),
         ("Windows package C:/Azure/Python/PIsys/conftest.py", True),
         (r"C:\pkg\My Project\test_file.py", True),
         ("fn(x=0, flag=True)", True),
         ("value = 42", True),
+        ('value = "text --flag inside a string"', True),
+        ("value = -int(42)", True),
         ("with a path", False),
         ("placeholder =", False),
         ("unfinished(", False),
@@ -5554,6 +5570,95 @@ def test_single_witness_inputs_are_data(value, valid):
     assert not _single_witness(
         dict(ce, actual_vs_expected="actual: same; expected: same")
     )
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "left = [1]; right = [2]; combine(left, right)",
+        "value = -5; compute(n=value)",
+        "left = {'n': 1}; right = {'n': 2}; out = merge([left, right]); out['n'] = 3",
+        "a = lib.Box(data=[1]); b = lib.Box(data=[2]); c = lib.merge([a, b]); c.data[0] = 9",
+        "config = {'retry': False}\nconfigure(config)",
+        "items = [2, 3]; items[1] = -4",
+        "a=1; b=2; c=3; d=4; e=5; collect(a,b,c,d,e)",
+    ],
+)
+def test_paired_fixture_binds_local_inputs_in_order(example):
+    from factoryline.counterexample import _single_witness, confirm_paired_verdict
+
+    finding = _v4_finding(1)
+    ce = finding["counterexample"]
+    ce.update(
+        input=example,
+        actual_vs_expected="actual: data changed; expected: data is unchanged",
+        trace=[
+            dict(
+                file="price.py",
+                line=1,
+                source_line="return output",
+                reason="The function returned the original object.",
+            )
+        ],
+    )
+    assert _single_witness({k: ce[k] for k in ("input", "actual_vs_expected")})
+    vote = dict(verdict="BLOCK", findings=[finding])
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return output"]})["verdict"]
+        == "BLOCK"
+    )
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return other"]})["verdict"]
+        == "UNCLEAR"
+    )
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "a = 1; combine([a, missing])",
+        "a = [later]; later = 2; combine(a, later)",
+        "a = 1; b = 2; combine(a)",
+        "a = 1; a = 2; combine(a)",
+        "a = 1; combine(a, ...)",
+        "a = [1, ...]; combine(a)",
+        "a = 1; combine(a, **unknown)",
+        "a = 1; combine(x=a, x=2)",
+        "callback = 1; callback(callback)",
+        "a = 1; a['field'] = 0",
+        "a = 1; b = a; b.attrs['field'] = 0",
+        "a = (1,); a[0] = 2",
+        "a = {}; a.attrs['name'] = 2",
+        "a = []; a['val'] = 1",
+        "a = []; a[0] = 1",
+        "a = [1]; alias = a; alias[1] = 3",
+        "a = -[1]; compute(a)",
+        "a = [1]; b = -a; compute(b)",
+        "a = 1; b = lib.Box(a); lib.open(b)",
+        "a = 1; b = os.System(a); os.system(b)",
+        "a = 1; b = lib.Box(a); lib = 3; merge(b,lib)",
+        "a = 1; exec(a)",
+        "a = 'bar'; open(a)",
+        "a = 'input'; os.system(a)",
+        "a = 1; x = unknown.method(a); call(x)",
+        "a = 1; print(a); call(a)",
+        "a = 1; b = call(a); alien['k'] = b",
+        "a = {}; a['x'] = unknown",
+        "a = 1; external.key = a",
+        "a = [1]; a.__dict__['key'] = 0",
+        "a = 1; b = lambda: a; call(b)",
+        "a = 1; b = call(a); b.update({'x': 2})",
+        "x = 1; import sys; fn(x)",
+        "a=1; b=2; c=3; d=4; e=5; f=6; collect(a,b,c,d,e,f)",
+        "a = [" + "1," * 160 + "]; call(a)",
+        "a = 1; b = 2",
+        "fn(1, ...)",
+    ],
+)
+def test_paired_fixture_rejects_unbound_or_non_data_statements(example):
+    from factoryline.counterexample import _concrete_input
+
+    assert not _concrete_input(example)
 
 
 def test_single_witness_cli_and_path_contrasts_are_preserved():
@@ -5832,6 +5937,239 @@ def test_paired_structured_trace_packet_binds_source_before_review(tmp_path):
     source.write_text("def full(n):\n    return n >= 5\n")
     with pytest.raises(CounterexampleError):
         review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_binds_auxiliary_proof_without_location_credit(tmp_path):
+    from factoryline.cli_review_surfaces import add_parser
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("full(5) must be inclusive.")
+    (pkg / "price.py").write_text(
+        "from .limits import limit\ndef full(n):\n    return n > limit()\n"
+    )
+    helper = pkg / "limits.py"
+    helper.write_text("def limit(): return 5\nraise RuntimeError('no imports')\n")
+    args = parser.parse_args(["counterexample", "review", "issue.txt", "shop/price.py"])
+    ordinary = review_counterexample(tmp_path, args)
+    assert "context_sha256" not in ordinary
+    args = parser.parse_args(
+        ["counterexample", "review", "issue.txt", "shop/price.py", "--import-context"]
+    )
+    packet = review_counterexample(tmp_path, args)
+    assert packet["context_sha256"] == {
+        "shop/limits.py": hashlib.sha256(helper.read_bytes()).hexdigest()
+    }
+    assert "no imports" not in json.dumps(packet)
+    assert ordinary["packet_sha256"] != packet["packet_sha256"]
+    assert (
+        ordinary["sites"] == packet["sites"]
+        and ordinary["causal_sites"] == packet["causal_sites"]
+    )
+    finding = dict(_v4_finding(3), file="shop/price.py")
+    finding["counterexample"].update(
+        input="full(n=int(5))",
+        trace=[
+            dict(
+                file="shop/limits.py",
+                line=1,
+                source_line="def limit(): return 5",
+                reason="The helper fixes the inclusive limit at five.",
+            ),
+            dict(
+                file="shop/price.py",
+                line=3,
+                source_line="    return n > limit()",
+                reason="At equality the strict comparison returns false.",
+            ),
+        ],
+    )
+    args.reviews = ["left", "right"]
+
+    def bind():
+        for name in args.reviews:
+            (tmp_path / name).write_text(
+                json.dumps(
+                    dict(
+                        reviewer=name,
+                        packet_sha256=packet["packet_sha256"],
+                        judgment=dict(verdict="BLOCK", findings=[finding]),
+                    )
+                )
+            )
+
+    bind()
+    result = review_counterexample(tmp_path, args)
+    assert result["exact_matches"] == 1 and result["candidate_locations"] == []
+    assert not result["execution_verified"] and not result["blocking_authority"]
+    finding.update(file="shop/limits.py", line=1)
+    bind()
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+    finding.update(file="shop/price.py", line=3)
+    bind()
+    helper.write_text("def limit(): return 4\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_has_strict_scope_size_and_parse_bounds(
+    tmp_path, monkeypatch
+):
+    from factoryline.counterexample import review_counterexample
+
+    pkg = tmp_path / "src" / "shop"
+    pkg.mkdir(parents=True)
+    (tmp_path / "issue.txt").write_text("Does price include tax?")
+    source = pkg / "price.py"
+    source.write_text(
+        "from .core import Policy\nfrom .unused import ignored\nfrom foreign.core import external\n"
+        "from .test_prices import test_rule\nfrom .oversize import extra\n"
+        + "".join(f"from .fee{i} import charge{i}\n" for i in range(8))
+        + "class Price(Policy): pass\nexternal(test_rule(extra()))\n"
+        + "".join(f"charge{i}()\n" for i in range(8))
+    )
+    for name in ["core", "unused", "test_prices", *(f"fee{i}" for i in range(8))]:
+        (pkg / (name + ".py")).write_text("from .second import hidden\nhidden()\n")
+    (pkg / "second.py").write_text("raise AssertionError\n")
+    (pkg / "oversize.py").write_bytes(b"x" * 160001)
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["src/shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
+    original, calls = ast.parse, []
+
+    def observe(text, *a, **kw):
+        calls.append(text)
+        return original(text, *a, **kw)
+
+    monkeypatch.setattr(ast, "parse", observe)
+    packet = review_counterexample(tmp_path, args)
+    assert len(calls) == 1
+    assert list(packet["context_sha256"]) == [
+        "src/shop/core.py",
+        *(f"src/shop/fee{i}.py" for i in range(4)),
+    ]
+    (pkg / "core.py").write_bytes(b"x" * 160000)
+    assert list(review_counterexample(tmp_path, args)["context_sha256"]) == [
+        "src/shop/core.py"
+    ]
+    source.write_text("from .core import invalid syntax!!")
+    assert not review_counterexample(tmp_path, args)["context_sha256"]
+
+
+def test_review_import_context_rejects_external_symlink(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("Verify price.")
+    (pkg / "price.py").write_text("from .limits import limit\nlimit()")
+    (tmp_path / "other.py").write_text("raise AssertionError")
+    try:
+        (pkg / "limits.py").symlink_to(tmp_path / "other.py")
+    except OSError:
+        pytest.skip("File symlinks unavailable")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_routes_trace_sites_only_as_fresh_candidates(tmp_path):
+    from factoryline.counterexample import review_counterexample
+
+    lines = ["x = n + 1", "y = x * 2", "return y"]
+    (tmp_path / "price.py").write_text("\n".join(lines))
+    (tmp_path / "issue.txt").write_text("Expected a total of 10 for n=5.")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        anchor=[],
+        reviews=None,
+        second_look=None,
+        single_witness=False,
+    )
+    packet = review_counterexample(tmp_path, args)
+
+    def write(name, steps, *, stale=False):
+        finding = _v4_finding(3)
+        trace = [
+            dict(
+                file="price.py",
+                line=n,
+                source_line=lines[n - 1],
+                reason="The extra unit propagates into the total.",
+            )
+            for n in steps
+        ]
+        if stale:
+            trace[0]["source_line"] = "stale source"
+        finding["counterexample"].update(input="total(n=int(5))", trace=trace)
+        (tmp_path / name).write_text(
+            json.dumps(
+                dict(
+                    reviewer=name,
+                    packet_sha256=packet["packet_sha256"],
+                    judgment=dict(verdict="BLOCK", findings=[finding]),
+                )
+            )
+        )
+
+    write("left", [1, 2, 3])
+    write("right", [2, 3])
+    args.reviews = ["left", "right"]
+    reviewed = review_counterexample(tmp_path, args)
+    assert reviewed["matches"] == [dict(file="price.py", line=3, peer_line=3)]
+    assert reviewed["fresh_review_recommended"]
+    assert not reviewed["second_look_recommended"]
+    assert reviewed["candidate_locations"] == [
+        dict(file="price.py", line=2),
+        dict(file="price.py", line=1),
+    ]
+    assert "propagates" not in json.dumps(reviewed)
+    assert not reviewed["execution_verified"]
+    args.reviews = None
+    args.anchor = ["price.py:2"]
+    anchored = review_counterexample(tmp_path, args)
+    assert anchored["packet_sha256"] != packet["packet_sha256"]
+    assert anchored["sites"][0] == dict(file="price.py", line=2)
+    args.reviews = ["left", "right"]
+    args.anchor = []
+    write("left", [1, 2, 3], stale=True)
+    retry = review_counterexample(tmp_path, args)
+    assert retry["exact_matches"] == 0
+    assert retry["candidate_locations"] == [
+        dict(file="price.py", line=3),
+        dict(file="price.py", line=2),
+    ]
+
+
+def test_review_route_reserves_space_for_shared_traces_and_keeps_legacy_ranges():
+    from factoryline.counterexample import _trace_steps
+    from factoryline.evidence_frontier import candidate_review_routes
+
+    source = "price.py"
+    assert _trace_steps("price.py:5\u20136", None) == {(source, 5), (source, 6)}
+    primary = [{(source, n) for n in lines} for lines in ((1, 2, 3), (4, 5, 6))]
+    finding = dict(counterexample=dict(trace=[dict(file=source, line=9)]))
+    valid = [{(source, 1): finding}, {(source, 4): finding}]
+    routes, _ = candidate_review_routes("packet", ["a", "b"], primary, set(), valid)
+    assert len(routes) == 6
+    assert {row["line"] for row in routes} == {1, 2, 3, 4, 5, 9}
 
 
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
@@ -6121,6 +6459,47 @@ def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement(
         decide(a, split, c, row("A", 2))
 
 
+def test_issue_causal_sites_rank_behavior_inside_named_scope():
+    from factoryline.counterexample import _causal_sites
+
+    files = {
+        "billing.py": [
+            "def find_status(count):",
+            "    if count >= 0:",
+            "        return 'active'",
+            "    return 'inactive'",
+            "",
+            "def unrelated(status):",
+            "    return status",
+        ],
+        "broken.py": ["def find_status(", "return 'active'"],
+    }
+    issue = "find_status(0) incorrectly returns active instead of inactive."
+    sites = _causal_sites(files, issue)
+    assert ("billing.py", 2) in sites
+    assert ("billing.py", 3) in sites or ("billing.py", 4) in sites
+    assert len(sites) <= 6
+    assert sites == _causal_sites(dict(reversed(list(files.items()))), issue)
+    assert all(name != "broken.py" for name, _ in sites)
+    assert ("billing.py", 5) not in sites
+
+
+def test_reported_traceback_must_resolve_to_one_executable_source():
+    from factoryline.counterexample import _causal_sites
+
+    files = {
+        "pkg/a/status.py": ["def run():", "    return 1", "    # return 2"],
+        "pkg/b/status.py": ["def run():", "    return 1", "    # return 2"],
+    }
+    assert _causal_sites(files, 'File "/old/pkg/a/status.py", line 2')[0] == (
+        "pkg/a/status.py",
+        2,
+    )
+    assert not _causal_sites(files, "status.py:2")
+    assert not _causal_sites(files, 'File "/old/pkg/a/status.py", line 3')
+    assert not _causal_sites(files, "pkg/a/status.py:" + "9" * 5000)
+
+
 def test_counterexample_review_uses_exact_current_source_without_disclosing_code(
     tmp_path, capsys
 ):
@@ -6159,6 +6538,7 @@ def test_counterexample_review_uses_exact_current_source_without_disclosing_code
         and not packet["execution_verified"]
     )
     assert packet["sites"] == [dict(file="price.py", line=1)]
+    assert {"file": "price.py", "line": 2} in packet["causal_sites"]
     assert "*.py.txt" not in packet["rubric"] and "packet_sha256" in packet["rubric"]
     assert len(packet["review_engine_sha256"]) == 64
     command[2] = str(tmp_path / "issue.txt")

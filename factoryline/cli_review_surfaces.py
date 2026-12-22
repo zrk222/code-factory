@@ -94,23 +94,20 @@ def add_parser(sub: Any) -> None:
     adoption_status = adoption_sub.add_parser(
         "status", help="read local aggregate activation milestones"
     )
-    adoption_status.add_argument("--root", default=".")
-    adoption_status.add_argument("--json", action="store_true")
     adoption_record = adoption_sub.add_parser(
         "record", help="record one explicit local activation milestone"
     )
     adoption_record.add_argument(
         "milestone", choices=["first_proof_completed", "seven_day_return"]
     )
-    adoption_record.add_argument("--root", default=".")
     adoption_record.add_argument("--evidence-sha256")
-    adoption_record.add_argument("--json", action="store_true")
     adoption_export = adoption_sub.add_parser(
         "export", help="write an aggregate, identity-free activation status receipt"
     )
-    adoption_export.add_argument("--root", default=".")
     adoption_export.add_argument("--out", required=True)
-    adoption_export.add_argument("--json", action="store_true")
+    for command in (adoption_status, adoption_record, adoption_export):
+        command.add_argument("--root", default=".")
+        command.add_argument("--json", action="store_true")
 
     counterexample = sub.add_parser(
         "counterexample",
@@ -141,6 +138,11 @@ def add_parser(sub: Any) -> None:
     )
     pair.add_argument("issue", help="workspace text file describing the issue")
     pair.add_argument("files", nargs="+", help="relative Python source paths")
+    pair.add_argument(
+        "--import-context",
+        action="store_true",
+        help="bind direct local imports as trace evidence only",
+    )
     pair.add_argument(
         "--anchor", action="append", default=[], help="candidate path:line"
     )
