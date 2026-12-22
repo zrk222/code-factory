@@ -3679,6 +3679,32 @@ def test_captured_factory_call_respects_regular_package_precedence(tmp_path, var
         assert selected.arguments["override"].value is None
 
 
+def test_repeated_absolute_imports_share_one_search_per_lookup(tmp_path, monkeypatch):
+    from factoryline import import_context as context
+
+    index, paths = _snapshot(
+        tmp_path,
+        {
+            "source.py": "import target\nfrom target import VALUE\nimport target as t\n",
+            "target.py": "VALUE=1\n",
+        },
+    )
+    searches = []
+    original = context._matching_import_sources
+
+    def record(*args, **kwargs):
+        searches.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(context, "_matching_import_sources", record)
+    for expected in (1, 2):
+        assert context.captured_import_module(index, paths["source.py"], "target") == (
+            True,
+            paths["target.py"],
+        )
+        assert len(searches) == expected
+
+
 def test_query_facts_import_resolution_ambiguity_remains_fresh(tmp_path, monkeypatch):
     from factoryline import import_context as context
 

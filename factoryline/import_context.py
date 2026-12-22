@@ -1432,7 +1432,7 @@ def _captured_import_statement(node, name):
 
 
 def captured_import_module(source, path, name):
-    """Resolve an imported module through the same strict caller-relative search."""
+    """Native absolute module lookup ignores aliases. Custom resolvers may differ."""
     tree = source.snapshots.get(path)
     if not isinstance(tree, ast.Module) or not source.validate(path):
         return False, None
@@ -1440,15 +1440,12 @@ def captured_import_module(source, path, name):
     if not statements:
         return False, None
     inventory = captured_import_inventory(source)
+    resolver = resolve_import_source
+    if resolver is _NATIVE_RESOLVE and resolver.__code__ is _RESOLVE_CODE:
+        statements = statements[:1]
     targets = {
-        resolve_import_source(
-            source.root,
-            path,
-            node,
-            name,
-            inventory,
-            captured=True,
-            source_index=source,
+        resolver(
+            source.root, path, node, name, inventory, captured=True, source_index=source
         )
         for node in statements
     }
@@ -1647,6 +1644,9 @@ def resolve_import_source(
     return _select_resolved_import(
         matches, captured, imported, source_index, eligible, package_binding_exclude
     )
+
+
+_NATIVE_RESOLVE, _RESOLVE_CODE = resolve_import_source, resolve_import_source.__code__
 
 
 def _matching_import_sources(choices, root_abs, sources, *, captured):
