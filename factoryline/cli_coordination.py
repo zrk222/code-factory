@@ -6,7 +6,8 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from . import compat_sha
+from . import compat_sha, canonical_json_bytes
+from .counterexample import CounterexampleError
 from contextlib import ExitStack
 import os
 import stat
@@ -965,3 +966,26 @@ def run_assertion_repair(args, child, rehearse):
         else "Verified one assertion against the original break. Review with git diff or reverse with factory undo."
     )
     return 0
+
+
+def record_probe(workspace, args):
+    """Run a pinned probe and write its local receipt to a new workspace file."""
+    from .repair_sandbox import reproduce_counterexample
+
+    try:
+        plan, out = workspace / args.plan, workspace / args.out
+        for path in (plan, out):
+            path.resolve().relative_to(workspace)
+            if path != path.resolve():
+                raise ValueError("Unsafe path")
+        if out.exists() or out.is_symlink() or not out.parent.is_dir():
+            raise ValueError("Expected a new output")
+        result = reproduce_counterexample(plan, args.plan_sha256)
+        with out.open("xb") as stream:
+            stream.write(canonical_json_bytes(result) + b"\n")
+        return result
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise CounterexampleError(
+            "PROBE_INPUT_ERROR",
+            "Check pinned inputs and use a new workspace receipt path",
+        ) from exc

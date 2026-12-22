@@ -53,6 +53,53 @@ these examples before. This gives no independent, Hunter v4, Q16, CVE,
 mutation survival or release credit. The [independent receipt](../evals/results/v1.0.0/benchmark_receipt.json)
 remains unscored.
 
+### Check coordinates before a new blind review
+
+The custodian runs `python evals/build_dataset.py --align private/inputs.jsonl
+--input-sha256 DIGEST --out private/targets.json` **before** dispatch. Each row
+contains only `case_id`, the unified diff in `patch`, and `sources` mapping paths
+to SHA-256 digests. Store original files beside the manifest under their digest.
+Keep all inputs and targets outside reviewer mounts. Record the output digest
+in the protocol. This command prints counts only and refuses overwrites.
+
+Check the complete original hunk at its declared position. If it differs, accept
+only a unique full match elsewhere. Missing, ambiguous, overlapping or reordered
+matches stop preparation. Report additions separately when no deleted Python
+line can represent the fix. Keep the frozen score and report any retrospective
+coordinate correction as a separate sensitivity check.
+
+### Reproduce one functional claim locally
+
+After review, use `factory counterexample reproduce private/plan.json
+--plan-sha256 DIGEST --out private/result.json --json` in a trusted workspace.
+Inspect the probe and both snapshots before approving the digest. Only use
+reviewed, non-adversarial functional examples. A digest binds bytes, it cannot
+identify who approved them. The default review command never runs a probe.
+
+Store the following beside the plan.
+
+- `original.py` and `repair.py` contain one source file before and after the fix.
+- `probe.py` loads `subject.py` and prints the observation. Keep stdout under
+  4 KiB. Both snapshots run twice in reverse order in fresh, network-disabled
+  containers with a read-only source mount and a ten-second limit per run.
+- `outcome.json` holds the paired BLOCK record including both location lists.
+  `binding.json` binds the same packet to the original source digest and the
+  reviewed snapshot's canonical path-to-digest map.
+
+The plan names `case_id`, `scope` (`non-security-functional`), `reviewed_arm`
+(`original` or `repair`) and `image` (a local Python image ID with the
+`sha256:` prefix). Supply `original_sha256`, `repair_sha256`, `probe_sha256`,
+`outcome_sha256`, `binding_sha256`, and the two distinct stdout digests
+`failure_sha256` and `expected_sha256`, including the final newline.
+
+Read `reviewed_claim` alongside `decision`. A repeatable failure followed by
+the expected repair output earns `REPRODUCED` and exit 0. On a reviewed
+repair this is evidence **against** the predicted failure. `PERSISTS` means
+both versions failed. `OFF_TARGET` means the probe missed the agreed sites.
+Other outcomes include `NOT_REPRODUCED`, `UNSTABLE`, `INCONCLUSIVE` and
+`INCOMPLETE`. These return exit 2. Execution evidence is local to the probe.
+It cannot award independent credit or change a benchmark score.
+
 ### Sensitivity to missing context and stricter review
 
 The [second receipt](../evals/results/v1.0.0/witness_receipt.json) keeps the

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 from . import canonical_json_compat_bytes as _canonical
+from . import canonical_json_bytes, sha256_hex
 from .evidence_frontier import (
     advisory_source_locations,
     candidate_review_routes,
@@ -849,3 +850,135 @@ def write_counterexample_plan(plan: dict[str, Any], out_path: Path) -> Path:
     temporary.write_bytes(_canonical(plan))
     temporary.replace(target)
     return target
+
+
+def _pinned_input(root, name, pin):
+    data = _review_file(root, name, 4 * 1024 * 1024)
+    if sha256_hex(data) != pin:
+        raise ValueError("Probe input digest mismatch")
+    return data
+
+
+def _bound_lines(rows, source, lines):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 3:
+        raise ValueError("Invalid review sites")
+    sites = set()
+    for item in rows:
+        if not isinstance(item, list) or len(item) != 2 or item[0] != source:
+            raise ValueError("Unexpected review path")
+        n = item[1]
+        if (
+            type(n) is not int
+            or not 1 <= n <= len(lines)
+            or not lines[n - 1].strip()
+            or n in sites
+        ):
+            raise ValueError("Invalid review line")
+        sites.add(n)
+    return sites
+
+
+def _probe_binding(plan, vote, binding, parts):
+    if not isinstance(binding, dict) or not isinstance(vote, dict):
+        raise ValueError("Invalid review records")
+    packet = vote.get("packet")
+    if (
+        not isinstance(packet, str)
+        or not re.fullmatch("[a-f0-9]{24}", packet)
+        or binding.get("packet") != packet
+        or vote.get("case_id") != plan["case_id"]
+        or vote.get("status") != "BLOCK"
+        or vote.get("votes") != ["BLOCK", "BLOCK"]
+        or type(vote.get("witnesses")) is not int
+        or vote["witnesses"] not in (1, 2)
+    ):
+        raise ValueError("Expected a paired functional BLOCK for this packet")
+    parts["sites"] = _probe_sites(plan, vote, binding, parts)
+
+
+def _probe_sites(plan, vote, binding, parts):
+    sources = binding.get("base_sources")
+    if not isinstance(sources, dict) or len(sources) != 1:
+        raise ValueError("Probe requires one reviewed Python source")
+    source = next(iter(sources))
+    arm = plan["reviewed_arm"]
+    target = sha256_hex(canonical_json_bytes({source: plan[arm + "_sha256"]}))
+    if (
+        not source.endswith(".py")
+        or sources[source] != plan["original_sha256"]
+        or binding.get("source_sha256") != target
+    ):
+        raise ValueError("Unbound source digest")
+    rows = vote.get("locations")
+    if not isinstance(rows, list) or len(rows) != 2:
+        raise ValueError("Expected two location sets")
+    a, b = (_bound_lines(row, source, parts[arm].splitlines()) for row in rows)
+    agreed = sorted((x, y) for x in a for y in b if abs(x - y) <= 8)
+    if not agreed:
+        raise ValueError("No location agreement")
+    return agreed
+
+
+def _probe_inputs(path, pin):
+    root = path.parent.resolve()
+    raw = _pinned_input(root, path.name, pin)
+    plan = json.loads(raw, object_pairs_hook=_review_fields)
+    keys = {"probe", "original", "repair", "expected", "failure", "outcome", "binding"}
+    if not isinstance(plan, dict) or set(plan) != {
+        "case_id",
+        "image",
+        "scope",
+        "reviewed_arm",
+    } | {k + "_sha256" for k in keys}:
+        raise ValueError("Invalid probe plan")
+    if not all(
+        isinstance(plan[k + "_sha256"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", plan[k + "_sha256"])
+        for k in keys
+    ):
+        raise ValueError("Invalid probe digest")
+    _check_probe_spec(plan)
+    vote, binding = (
+        json.loads(
+            _pinned_input(root, key + ".json", plan[key + "_sha256"]),
+            object_pairs_hook=_review_fields,
+        )
+        for key in ("outcome", "binding")
+    )
+    parts = {
+        k: _pinned_input(root, k + ".py", plan[k + "_sha256"])
+        for k in ("probe", "original", "repair")
+    }
+    _probe_binding(plan, vote, binding, parts)
+    return plan, parts
+
+
+def _check_probe_spec(plan):
+    if (
+        not isinstance(plan["image"], str)
+        or not re.fullmatch(r"sha256:[a-f0-9]{64}", plan["image"])
+        or not isinstance(plan["case_id"], str)
+        or not _IDENTIFIER.fullmatch(plan["case_id"])
+        or plan["scope"] != "non-security-functional"
+        or plan["reviewed_arm"] not in ("original", "repair")
+    ):
+        raise ValueError("Expected a pinned local functional case")
+    a, b = plan["failure_sha256"], plan["expected_sha256"]
+    if (
+        a == b
+        or sha256_hex(b"") in (a, b)
+        or plan["original_sha256"] == plan["repair_sha256"]
+    ):
+        raise ValueError("Require distinct snapshots and distinct nonempty outputs")
+
+
+def add_probe_parser(counterexample_sub):
+    """Register the offline reproduction command with mandatory plan and output pins."""
+    probe = counterexample_sub.add_parser(
+        "reproduce",
+        help="run an explicitly reviewed functional probe in offline Docker",
+    )
+    probe.add_argument("plan", help="workspace-relative probe plan")
+    probe.add_argument("--plan-sha256", required=True, help="reviewed plan digest")
+    probe.add_argument("--out", required=True, help="new workspace receipt")
+    return probe

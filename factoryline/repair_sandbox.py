@@ -7,7 +7,8 @@ container. This module never commits, merges, publishes, or deploys.
 
 from __future__ import annotations
 
-from . import canonical_json_bytes as _canonical
+from . import canonical_json_bytes as _canonical, sha256_hex
+from .counterexample import _probe_inputs
 
 from hashlib import sha256
 from datetime import datetime, timezone
@@ -3375,3 +3376,140 @@ def _revalidate_mission_binding(workspace: Path, binding: dict[str, Any]) -> Non
             "MISSION_REPAIR_BINDING_DRIFT",
             "mission repair binding changed during execution",
         )
+
+
+def _probe_engine(root, image):
+    context = _active_docker_context(root)
+    result = _docker(
+        root,
+        context,
+        ["context", "inspect", "--format", "{{json .Endpoints.docker}}", context],
+        10,
+    )
+    if not result.get("ok"):
+        raise ValueError("Local Docker context unavailable")
+    endpoint = _local_docker_endpoint(result["stdout"])
+    base = ["docker", "--host", endpoint]
+    verify_local_worker_image(run_docker_control, base, image, ())
+    return base
+
+
+_PROBE_DRIVER = r"""
+import runpy,sys
+seen=set()
+def witness(frame,event,arg):
+    if frame.f_code.co_filename != '/src/subject.py':
+        return None
+    if event=='line':
+        seen.add(frame.f_lineno)
+    return witness
+sys.path.insert(0,'/src')
+sys.settrace(witness)
+runpy.run_path('/src/probe.py',run_name='__main__')
+sys.settrace(None)
+sites=__SITES__
+if not seen or (sites and not any(x in seen and y in seen for x,y in sites)):
+    print('\nCF_PROBE_OFF_TARGET')
+else:
+    print('\nCF_PROBE_COMPLETE')
+"""
+
+
+def _run_probe(base, plan, parts, arm, pin):
+    control = run_docker_control
+    name = "cf-probe-" + secrets.token_hex(16)
+    with tempfile.TemporaryDirectory(prefix="cf-probe-") as temp:
+        folder = Path(temp).resolve()
+        (folder / "subject.py").write_bytes(parts[arm])
+        (folder / "probe.py").write_bytes(parts["probe"])
+        lane = dict(
+            image=plan["image"],
+            memory_mib=256,
+            argv=[
+                "/usr/local/bin/python",
+                "-I",
+                "-B",
+                "-S",
+                "-c",
+                _PROBE_DRIVER.replace(
+                    "__SITES__",
+                    repr(parts["sites"] if arm == plan["reviewed_arm"] else []),
+                ),
+            ],
+        )
+        args = isolated_worker_argv(base, lane, folder, name, name, pin)
+        try:
+            facts, output = control(base, args[len(base) :], 10)
+        finally:
+            removed = confirm_worker_removal(control, base, name)
+        if (
+            removed
+            and facts["exit_code"] == 0
+            and output.endswith(b"\nCF_PROBE_OFF_TARGET\n")
+        ):
+            return None
+        marker = b"\nCF_PROBE_COMPLETE\n"
+        if (
+            not removed
+            or facts["exit_code"] != 0
+            or not output.endswith(marker)
+            or not output.removesuffix(marker).strip()
+            or len(output) > 4096
+        ):
+            raise ValueError("Probe did not complete cleanly")
+        return sha256_hex(output.removesuffix(marker))
+
+
+def _probe_status(plan, observed):
+    if any(v[0] != v[1] for v in observed.values()):
+        return "UNSTABLE"
+    fail, expected = plan["failure_sha256"], plan["expected_sha256"]
+    return {
+        (fail, expected): "REPRODUCED",
+        (fail, fail): "PERSISTS",
+        (expected, expected): "NOT_REPRODUCED",
+    }.get((observed["original"][0], observed["repair"][0]), "INCONCLUSIVE")
+
+
+def _witness_result(status, arm):
+    if status in {"REPRODUCED", "NOT_REPRODUCED", "PERSISTS"}:
+        failed = status == "PERSISTS" or (status == "REPRODUCED" and arm == "original")
+        return "OBSERVED_FAILURE" if failed else "EXPECTED_OUTPUT"
+    return "UNVERIFIED"
+
+
+def reproduce_counterexample(path: Path, pin: str):
+    """Run a separately reviewed, hash-pinned probe. Never evaluate reviewer text."""
+    plan, parts = _probe_inputs(path, pin)
+    observed = {"original": [], "repair": []}
+    phase = "engine"
+    try:
+        with tempfile.TemporaryDirectory(prefix="cf-engine-") as root:
+            base = _probe_engine(Path(root), plan["image"])
+        for arm in ("original", "repair", "repair", "original"):
+            phase = arm
+            digest = _run_probe(base, plan, parts, arm, pin)
+            if digest is None:
+                status = "OFF_TARGET"
+                break
+            observed[arm].append(digest)
+        else:
+            status = _probe_status(plan, observed)
+    except (OSError, ValueError, RepairSandboxError, RuntimeAuditError):
+        status = "INCOMPLETE"
+    receipt = dict(
+        schema="factory.paired-reproduction.v1",
+        plan_sha256=pin,
+        **plan,
+        driver_sha256=sha256_hex(Path(__file__).read_bytes()),
+        observed_sha256=observed,
+        decision=status,
+        incomplete_phase=phase if status in ("INCOMPLETE", "OFF_TARGET") else None,
+        scope_limit="Local reviewed non-adversarial probe only. No authentication or panel-wide verification.",
+        execution_verified=status == "REPRODUCED",
+        reviewed_claim=_witness_result(status, plan["reviewed_arm"]),
+        independent=False,
+        blocking_authority=False,
+    )
+    receipt["receipt_sha256"] = sha256_hex(_canonical(receipt))
+    return receipt
