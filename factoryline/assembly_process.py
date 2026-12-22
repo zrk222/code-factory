@@ -29,6 +29,7 @@ import io
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
+MEMBER_LIST_SETTLE_SECONDS = 1.0
 READ_CHUNK_BYTES = 65_536
 PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 PROCESS_SNAPSHOT_INTERVAL_SECONDS = 0.25
@@ -541,6 +542,12 @@ def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
     return None
 
 
+def _close_windows_handles(handles: list[int] | None) -> None:
+    kernel32 = _windows_identity_api() if handles else None
+    for handle in handles or ():
+        kernel32.CloseHandle(handle)
+
+
 def _windows_job_members(job_handle: int) -> list[int] | None:
     """Retain handles because active counts can fall before processes signal."""
     members: list[int] = []
@@ -560,14 +567,26 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
 
 
 def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> None:
-    """Bind handles once. Retrying a partial snapshot could lose draining members."""
+    """Bind handles once, when no member is joining or leaving.
+
+    Rereading is safe only before termination: a member that leaves by itself
+    signals before Windows unlists it, but a terminated one can still be running.
+    """
     if unit.snapshot_total is not None or unit.members is None:
         return
-    if counts is None or unit.job_handle is None:
-        unit.members = None
-        return
-    unit.snapshot_total = counts[0]
-    unit.members = _windows_job_members(unit.job_handle)
+    deadline = time.monotonic() + MEMBER_LIST_SETTLE_SECONDS
+    while counts is not None and unit.job_handle is not None:
+        unit.snapshot_total = counts[0]
+        unit.members = _windows_job_members(unit.job_handle)
+        counts = _windows_job_counts(unit.job_handle)
+        if unit.members is not None and counts and counts[0] == unit.snapshot_total:
+            return
+        if time.monotonic() >= deadline:
+            break
+        _close_windows_handles(unit.members)
+        time.sleep(0.001)
+    _close_windows_handles(unit.members)
+    unit.members = None
 
 
 def _windows_members_exited(members: list[int] | None) -> bool | None:
@@ -703,8 +722,8 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     try:
         if os.name == "nt":
             if unit.job_handle is not None:
+                kernel32 = ctypes.WinDLL("kernel32")  # load before the snapshot
                 _windows_snapshot(unit, _windows_job_counts(unit.job_handle))
-                kernel32 = ctypes.WinDLL("kernel32")
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(unit.job_handle), 1):
                     clean = False
             else:

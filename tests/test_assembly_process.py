@@ -493,17 +493,19 @@ def test_unbound_windows_cleanup_uses_bounded_tree_fallback(monkeypatch):
 @pytest.mark.parametrize(("late_total", "listed"), [(3, 2), (2, 1)])
 def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, listed):
     """A late child or truncated PID list invalidates even a signalled snapshot."""
-    totals = iter([2, late_total])
+    terminated = []
     api = SimpleNamespace(
-        TerminateJobObject=lambda *_: True, WaitForSingleObject=lambda *_: 0
+        TerminateJobObject=lambda *_: terminated.append(True) or True,
+        WaitForSingleObject=lambda *_: 0,
     )
     child = SimpleNamespace(pid=10, poll=lambda: 0)
+    monkeypatch.setattr(assembly_process, "MEMBER_LIST_SETTLE_SECONDS", 0.05)
     unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
 
     def query(job, kind, value):
         assert job == 123
         if kind == 1:
-            value.counts[1] = next(totals)
+            value.counts[1] = late_total if terminated else 2
         else:
             assert kind == 3
             value.assigned, value.listed = 2, listed
@@ -518,6 +520,45 @@ def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, li
     monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
     assert assembly_process._terminate_unit(child, unit)
     assert assembly_process._unit_status(child, unit) is None
+
+
+@pytest.mark.parametrize("unsettled", ["unlisted", "refused", "joining"])
+@pytest.mark.parametrize(("bad_reads", "members"), [(3, [10]), (None, None)])
+def test_windows_snapshot_waits_for_settled_membership(
+    monkeypatch, unsettled, bad_reads, members
+):
+    """A member can be unlisted, refuse access or join while the job is read."""
+    reads, opened, closed = [], [], []
+
+    def bad(kind):
+        return unsettled == kind and (bad_reads is None or len(reads) <= bad_reads)
+
+    def query(job, kind, value):
+        if kind == 1:
+            value.counts[1] = 1 + (len(reads) if bad("joining") else 9)
+            return
+        reads.append(job)
+        value.assigned, value.listed = 1 + bad("unlisted"), 1
+        value.pids[0] = 10
+
+    def open_member(kernel32, job, pid):
+        if bad("refused"):
+            raise OSError("access denied")
+        opened.append(pid)
+        return pid
+
+    api = SimpleNamespace(CloseHandle=closed.append)
+    monkeypatch.setattr(assembly_process, "MEMBER_LIST_SETTLE_SECONDS", 0.2)
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_open_member", open_member)
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    monkeypatch.setattr(
+        assembly_process, "os", SimpleNamespace(name="nt", getpid=os.getpid)
+    )
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+    assembly_process._windows_snapshot(unit, assembly_process._windows_job_counts(123))
+    assert unit.members == members and len(reads) > 1
+    assert len(opened) - len(closed) == len(members or [])
 
 
 def test_windows_exited_root_observes_remaining_member(monkeypatch):
