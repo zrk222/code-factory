@@ -21,6 +21,7 @@ from factoryline.app_builder import (
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
+    _workspace_port,
     continue_from_studio,
     create_from_studio,
     create_product_mission_from_studio,
@@ -8485,6 +8486,69 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
         assert starts[-1][0] != port == holder.server_port
         with pytest.raises(OSError):
             studio.serve_activity(tmp_path, directory, port, background=True)
+
+
+def _serve_live_ports(studio, live, monkeypatch):
+    ports = []
+
+    def once(server, directory):
+        ports.append(server.server_port)
+        live.publish_viewer(directory, server.server_port)
+
+    monkeypatch.setattr(studio, "_watch_activity", once)
+    return ports
+
+
+def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    expected = _workspace_port(tmp_path)
+    assert _workspace_port(tmp_path) == expected
+    for _ in range(2):
+        # A new build leaves no reusable marker. The open tab must still work.
+        for name in ("viewer.json", "viewer-builds.json"):
+            (directory / name).unlink(missing_ok=True)
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert ports == [expected, expected]
+
+
+def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
+    from factoryline import studio
+
+    ports = [_workspace_port(tmp_path / f"workspace-{n}") for n in range(10)]
+    low = studio._WORKSPACE_PORT_BASE
+    assert all(low <= port < low + studio._WORKSPACE_PORT_SPAN for port in ports)
+    assert len(set(ports)) >= 9
+
+
+def test_live_viewer_moves_past_a_busy_workspace_port(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    expected = _workspace_port(tmp_path)
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    following = base + (expected - base + 1) % span
+    # Another workspace's viewer or an unrelated process holds the port.
+    with studio._LiveServer(("127.0.0.1", expected), studio._ActivityHandler):
+        studio.serve_activity(tmp_path, directory, 0, background=True)
+    assert ports == [following]
+
+
+def test_live_explicit_port_overrides_the_workspace_port(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    ports = _serve_live_ports(studio, live, monkeypatch)
+    with studio._LiveServer(("127.0.0.1", 0), studio._ActivityHandler) as probe:
+        chosen = probe.server_port
+    assert chosen != _workspace_port(tmp_path)
+    studio.serve_activity(tmp_path, directory, chosen, background=True)
+    assert ports == [chosen]
 
 
 def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path):
