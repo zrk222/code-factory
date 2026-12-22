@@ -9299,66 +9299,61 @@ def test_reviewed_findings_resolve_the_failed_scan_without_hiding_the_count(
     assert view["focus"]["situation"] == "IDLE"
 
 
-@pytest.mark.parametrize(
-    "problem",
-    [
-        "new",
-        "new_medium",
-        "expired",
-        "unaccepted",
-        "swapped",
-        "tampered",
-        "partial",
-        "gap",
-        "lead",
-        "fast_check",
-        "regression",
-        "no_baseline",
-    ],
-)
-def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem):
+_NEW_FINDINGS = {
+    "new": "\ndef again(y): subprocess.run(y, shell=True)\n",
+    "new_medium": (
+        "\nclass Later:\n    def run(self):\n        raise NotImplementedError\n"
+    ),
+}
+_SAMPLE_FAST_CHECKS = {
+    "findings": [{"rule_id": "sample"}],
+    "patterns": {"state": "OK"},
+    "dependencies": {"state": "SKIPPED"},
+}
+_UNSEALED_PROBLEMS = {
+    "expired": lambda result: result["gate"]["accepted_findings"][0].update(
+        expires="2020-01-01"
+    ),
+    "unaccepted": lambda result: result["gate"].update(new_counts={"LOW": 1}),
+    "swapped": lambda result: result["gate"]["accepted_findings"][0].update(
+        finding_id="0" * 64
+    ),
+    "tampered": lambda result: result["static_security"]["findings"][0].update(line=99),
+    "no_baseline": lambda result: result["gate"].update(baseline=None),
+    "fast_check": lambda result: result.update(fast_checks=_SAMPLE_FAST_CHECKS),
+}
+# These carry a valid receipt, so only the reviewed rule itself can refuse them.
+_SEALED_PROBLEMS = {
+    "partial": lambda result: result["static_security"]["audit_coverage"].update(
+        complete=False
+    ),
+    "gap": lambda result: result["file_policy"].update(state="INCOMPLETE", gaps=1),
+    "lead": lambda result: result["file_policy"].update(state="REVIEW", leads=[{}]),
+    "regression": lambda result: result["static_security"].update(regressions=[{}]),
+}
+
+
+def _sealed_change(problem):
     from factoryline import compat_sha
 
     def change(result):
-        gate, static = result["gate"], result["static_security"]
-        if problem == "expired":
-            gate["accepted_findings"][0]["expires"] = "2020-01-01"
-        elif problem == "unaccepted":
-            gate["new_counts"] = {"LOW": 1}
-        elif problem == "swapped":
-            gate["accepted_findings"][0]["finding_id"] = "0" * 64
-        elif problem == "tampered":
-            static["findings"][0]["line"] += 1
-        elif problem == "no_baseline":
-            gate["baseline"] = None
-        elif problem == "fast_check":
-            result["fast_checks"] = {
-                "findings": [{"rule_id": "sample"}],
-                "patterns": {"state": "OK"},
-                "dependencies": {"state": "SKIPPED"},
-            }
-        else:
-            if problem == "partial":
-                static["audit_coverage"]["complete"] = False
-            elif problem == "gap":
-                result["file_policy"].update(state="INCOMPLETE", gaps=1)
-            elif problem == "lead":
-                result["file_policy"].update(state="REVIEW", leads=[{}])
-            elif problem == "regression":
-                static["regressions"] = [{}]
-            else:
-                return
-            result.pop("run_receipt_sha256")
-            pinned = {k: v for k, v in result.items() if k != "gate"}
-            result["run_receipt_sha256"] = compat_sha(pinned)
+        _SEALED_PROBLEMS[problem](result)
+        result.pop("run_receipt_sha256")
+        pinned = {key: value for key, value in result.items() if key != "gate"}
+        result["run_receipt_sha256"] = compat_sha(pinned)
 
-    if problem.startswith("new"):
-        extra = (
-            "\nclass Later:\n    def run(self):\n        raise NotImplementedError\n"
-        )
-        if problem == "new":
-            extra = "\ndef again(y): subprocess.run(y, shell=True)\n"
-        reviewed_scan.app.write_text(reviewed_scan.app.read_text() + extra)
+    return change
+
+
+@pytest.mark.parametrize(
+    "problem", [*_NEW_FINDINGS, *_UNSEALED_PROBLEMS, *_SEALED_PROBLEMS]
+)
+def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem):
+    source = reviewed_scan.app.read_text() + _NEW_FINDINGS.get(problem, "")
+    reviewed_scan.app.write_text(source)
+    change = _UNSEALED_PROBLEMS.get(problem)
+    if problem in _SEALED_PROBLEMS:
+        change = _sealed_change(problem)
     row, view = reviewed_scan(change=change)
     assert row["verdict"] in ("BLOCK", "INCOMPLETE")
     assert row["observations"] >= 1 and "accepted" not in row

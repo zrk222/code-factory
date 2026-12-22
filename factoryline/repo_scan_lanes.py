@@ -444,6 +444,18 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     return None
 
 
+def _store_python_scan(memo, result, stats):
+    """Store a complete result; its partial rows are then no longer needed."""
+    if _save_python_scan(*memo, result):
+        stats["cache"] = "stored"
+        memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
+
+
+def _drop_scan_hooks(stats):
+    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows"):
+        stats.pop(name, None)
+
+
 def _reuse_python_observations(scan, root, options, stats):
     from . import review_audits as audit
     from .context_efficiency import _scan_memo, _scan_input_key
@@ -487,15 +499,12 @@ def _reuse_python_observations(scan, root, options, stats):
     try:
         result = scan(root, **options)
     finally:
-        for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows"):
-            stats.pop(name, None)
+        _drop_scan_hooks(stats)
     stable = False
     try:
         if memo and result.get("sources") == memo[2][1] and unchanged():
             stable = True
-            if _save_python_scan(*memo, result):
-                stats["cache"] = "stored"
-                memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
+            _store_python_scan(memo, result, stats)
     except errors:
         pass
     if reused and not stable:

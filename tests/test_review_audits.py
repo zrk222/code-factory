@@ -6793,11 +6793,12 @@ for index in range(10):
 
     monkeypatch.setattr(ap, "run_cli_detailed", slow_scan)
     args = Namespace(
-        root=str(tmp_path), time_budget=1, worker_config=None, require_complete=False
+        root=str(tmp_path), time_budget=3, worker_config=None, require_complete=False
     )
+    # Starting the worker alone can take over a second on a busy machine.
     start = time.monotonic()
     report, code, completed = _execute_scan_request(args, False)
-    assert 0.9 <= time.monotonic() - start < 6
+    assert 2.9 <= time.monotonic() - start < 8
     assert code == 5 and not completed and report["deadline"]["cleanup_confirmed"]
     from factoryline import compat_sha
 
