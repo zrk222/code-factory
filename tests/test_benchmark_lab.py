@@ -5724,6 +5724,116 @@ def test_functional_v4_requires_two_concrete_source_bound_witnesses():
         )
 
 
+def test_paired_structured_trace_requires_exact_bound_source_and_primary():
+    from factoryline.counterexample import confirm_paired_verdict
+
+    src = {
+        "pkg/price.py": ["def full(n):", "    return n > 5", ""],
+        "cart.py": ["from pkg.price import full", "result = full(5)"],
+    }
+    primary = dict(
+        file="pkg/price.py",
+        line=2,
+        source_line="    return n > 5",
+        reason="Equality comparison rejects the limit.",
+    )
+    caller = dict(
+        file="cart.py",
+        line=2,
+        source_line="result = full(5)",
+        reason="The caller supplies the inclusive limit.",
+    )
+
+    def vote(trace, example="full(n=int(5))", line=2):
+        finding = dict(_v4_finding(line), file="pkg/price.py")
+        finding["counterexample"].update(trace=trace, input=example)
+        return dict(verdict="BLOCK", findings=[finding])
+
+    good = vote([caller, primary])
+    result = confirm_paired_verdict(good, good, src)
+    assert result["verdict"] == "BLOCK"
+    assert result["confirmed_findings"][0]["line"] == 2
+    assert result["confirmed_findings"][0]["peer_line"] == 2
+    assert (
+        confirm_paired_verdict(
+            good,
+            good,
+            {path: [line.encode() for line in lines] for path, lines in src.items()},
+        )["verdict"]
+        == "BLOCK"
+    )
+    assert confirm_paired_verdict(good, good)["verdict"] == "UNCLEAR"
+
+    for bad in (
+        vote([caller]),
+        vote([primary, primary]),
+        vote([primary | {"file": "price.py"}]),
+        vote([primary | {"file": "other/price.py"}]),
+        vote([primary | {"source_line": "return n > 5"}]),
+        vote([primary | {"source_line": "    return n >= 5"}]),
+        vote([primary | {"line": True}]),
+        vote([primary | {"line": 4}]),
+        vote([primary, primary | {"line": 3, "source_line": ""}]),
+        vote([primary | {"reason": "unknown caller rejects equality"}]),
+        vote([primary], "The user calls full at the limit"),
+        vote([primary], line=1),
+    ):
+        assert confirm_paired_verdict(good, bad, src)["verdict"] == "UNCLEAR"
+
+
+def test_paired_structured_trace_rubric_requests_bound_sites():
+    from factoryline.counterexample import LOCAL_RUBRIC, V4_RUBRIC
+
+    assert "file, line, source_line and reason" in LOCAL_RUBRIC
+    assert "complete exact source line including indentation" in LOCAL_RUBRIC
+    assert "three strings" in V4_RUBRIC
+
+
+def test_paired_structured_trace_packet_binds_source_before_review(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    (tmp_path / "issue.txt").write_text("Calling full(5) should succeed.")
+    source = tmp_path / "price.py"
+    source.write_text("def full(n):\n    return n > 5\n")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        anchor=[],
+        reviews=None,
+        second_look=None,
+        single_witness=False,
+    )
+    packet = review_counterexample(tmp_path, args)
+    assert "source_line and reason" in packet["rubric"]
+    finding = _v4_finding(2)
+    finding["counterexample"].update(
+        input="full(n=int(5))",
+        trace=[
+            dict(
+                file="price.py",
+                line=2,
+                source_line="    return n > 5",
+                reason="Comparison rejects the inclusive limit.",
+            )
+        ],
+    )
+    for who in ("first", "peer"):
+        (tmp_path / (who + ".json")).write_text(
+            json.dumps(
+                dict(
+                    reviewer=who,
+                    packet_sha256=packet["packet_sha256"],
+                    judgment=dict(verdict="BLOCK", findings=[finding]),
+                )
+            )
+        )
+    args.reviews = ["first.json", "peer.json"]
+    assert review_counterexample(tmp_path, args)["exact_matches"] == 1
+    source.write_text("def full(n):\n    return n >= 5\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
     from evals.run_detector_outcomes import confirm_paired_verdict
 
