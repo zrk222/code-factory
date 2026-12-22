@@ -373,14 +373,19 @@ def _cached_provenance() -> dict[str, Any]:
 
 
 def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
-    import tempfile
-
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=cache.parent, prefix=".provenance-")
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(value, stream, sort_keys=True)
-        os.replace(temporary, cache)
+        # Windows mkstemp retries PermissionError when a directory appears writable.
+        # This optional cache needs one exclusive attempt, even in a sandbox.
+        temporary = cache.with_name(f".provenance-{uuid.uuid4().hex}.tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(value, stream, sort_keys=True)
+            os.replace(temporary, cache)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         entries = sorted(
             cache.parent.glob("provenance-*.json"), key=lambda p: p.stat().st_mtime_ns
         )

@@ -2868,6 +2868,72 @@ def test_provenance_cache_keeps_other_installs_and_prunes_the_oldest(
     ]
 
 
+def test_provenance_cache_denial_attempts_once_and_keeps_lifecycle_receipt(
+    tmp_path, monkeypatch
+):
+    import os
+    import time
+
+    import factoryline.ops_telemetry as telemetry
+    from factoryline import protocol
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(cache))
+    identity = {
+        "schema": "factoryline.provenance.v1",
+        "build_hash": "verified-build",
+        "source_commit": "verified-source",
+        "install_origin": "site-packages",
+        "identity_complete": True,
+    }
+    monkeypatch.setattr(protocol, "provenance", lambda: identity)
+    real_open, attempts = os.open, []
+
+    def denied(path, *args, **kwargs):
+        if Path(path).name.startswith(".provenance-"):
+            attempts.append(path)
+            assert len(attempts) == 1, "PermissionError must not retry"
+            raise PermissionError("sandbox denied cache write")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", denied)
+    telemetry._cached_provenance.cache_clear()
+    try:
+        receipt = telemetry.record_lifecycle(
+            tmp_path,
+            ["check"],
+            started_monotonic=time.monotonic(),
+            exit_code=0,
+            status="completed",
+        )
+        assert telemetry._cached_provenance() == identity
+        observed = json.loads(receipt.read_text())["provenance"]
+        assert all(
+            observed[key] == identity[key] for key in identity if key != "schema"
+        )
+        assert len(attempts) == 1
+        assert list(cache.iterdir()) == []
+    finally:
+        telemetry._cached_provenance.cache_clear()
+
+
+def test_provenance_cache_concurrent_writers_publish_complete_json(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import factoryline.ops_telemetry as telemetry
+
+    target = tmp_path / "provenance-current.json"
+    values = [dict(schema="factoryline.provenance.v1", writer=i) for i in range(4)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(
+            pool.map(
+                lambda value: telemetry._write_provenance_cache(target, value), values
+            )
+        )
+    assert json.loads(target.read_text()) in values
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_bare_factory_parses_without_building_every_command_parser(monkeypatch):
     from factoryline import cli
 
