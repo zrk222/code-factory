@@ -10,7 +10,7 @@ state the missing capability. Never infer approval from a previous pass.
 
 - For a checkpoint, ask the owner. For running work, inspect progress and avoid duplicate runs.
 - For an open failure, inspect the affected brick and original output. For a stopped heartbeat, confirm the process state first.
-- Before editing, use `factory.graph_ops` to inspect changed paths and proof inputs. Keep unsupported paths visible.
+- Before editing, use `factory.graph_ops` with `format=json` to inspect changed paths and proof inputs. Keep unsupported paths visible.
 - Use Cursor's normal terminal permissions. Open `factory live --host cursor --terminal` for the live panel and browser link.
 - In a trusted workspace, run `factory live --host cursor -- factory check --staged` when staged checks are requested. Do not stage unrelated edits or authorize project tests automatically.
 - For a repair, rerun the same check on the same target. Verify the current revision and cite the receipt, uncovered work and one next action. A successful process is not release approval.

@@ -489,6 +489,35 @@ def _content(payload: object) -> dict[str, object]:
     return {"content": [{"type": "text", "text": _canonical(payload)}]}
 
 
+def _full_detail(arguments: object, name: str, extra: tuple[str, ...] = ()) -> bool:
+    if not isinstance(arguments, dict) or set(arguments) - {"detail", *extra}:
+        accepted = " and ".join((*extra, "detail"))
+        raise McpError(f"{name} accepts only optional {accepted}")
+    detail = arguments.get("detail", "brief")
+    if not isinstance(detail, str) or detail not in {"brief", "full"}:
+        raise McpError("detail must be brief or full")
+    return detail == "full"
+
+
+def _brief(value: object, nested: bool = False) -> object:
+    """Drop repeated boilerplate below the top level. No reading is dropped."""
+    if isinstance(value, list):
+        return [_brief(entry, True) for entry in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: _brief(entry, True)
+        for key, entry in value.items()
+        if not (nested and _is_boilerplate(key, entry))
+    }
+
+
+def _is_boilerplate(key: str, value: object) -> bool:
+    if key in {"claim_boundary", "schema"}:
+        return True
+    return key == "authority" and isinstance(value, dict) and not any(value.values())
+
+
 def _normalize_changed_path(entry: object) -> str:
     if not isinstance(entry, str) or not 1 <= len(entry) <= 512:
         raise McpError("each changed path must contain 1 to 512 characters")
@@ -528,7 +557,7 @@ def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
 
     if not isinstance(arguments, dict) or set(arguments) - {"format"}:
         raise McpError("factory.graph_ops accepts only optional format")
-    output_format = arguments.get("format", "json")
+    output_format = arguments.get("format", "summary")
     if not isinstance(output_format, str) or output_format not in {"json", "summary"}:
         raise McpError("format must be json or summary")
     graph = graph_ops_snapshot(root)
@@ -1898,6 +1927,35 @@ def _audit_taxonomy(arguments: object) -> dict[str, object]:
     }
 
 
+_GITHUB_COLUMNS = {
+    "account_repositories": (
+        "full_name",
+        "language",
+        "open_issues_count",
+        "pushed_at",
+        "private",
+        "archived",
+    ),
+    "actions": ("id", "name", "status", "conclusion", "head_branch", "updated_at"),
+    "issues": ("html_url", "title", "labels", "updated_at"),
+    "pull_requests": ("html_url", "title", "draft", "updated_at"),
+    "releases": ("tag_name", "published_at", "draft", "prerelease"),
+}
+
+
+def _github_table(name: str, section: dict[str, object]) -> dict[str, object]:
+    """Name each column once instead of repeating it in every row."""
+    columns, items = _GITHUB_COLUMNS.get(name), section.get("items")
+    if columns is None or not isinstance(items, list):
+        return section
+    return {
+        **{key: value for key, value in section.items() if key != "items"},
+        "external_text_trust": "UNTRUSTED",
+        "columns": list(columns),
+        "rows": [[item.get(column) for column in columns] for item in items],
+    }
+
+
 def _github_queue(root: Path) -> dict[str, object]:
     from .cli_github import github_queue_snapshot
     from .github_account_overview import _default_runner, _parse_remote, _run_git
@@ -1922,8 +1980,7 @@ def _github_overview(root: Path, arguments: object) -> dict[str, object]:
         and arguments["queue"] is True
     ):
         return _github_queue(root)
-    if not isinstance(arguments, dict) or set(arguments) - {"limit"}:
-        raise McpError("factory.github_overview accepts limit or queue=true alone")
+    full = _full_detail(arguments, "factory.github_overview", ("limit",))
     limit = arguments.get("limit", 30)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise McpError("limit must be an integer between 1 and 100")
@@ -1936,9 +1993,18 @@ def _github_overview(root: Path, arguments: object) -> dict[str, object]:
         overview = build_github_account_overview(root, limit=limit)
     except GitHubOverviewError as exc:
         raise McpError(str(exc), exc.code) from exc
+    folded: dict[str, object] = {}
+    if not full:
+        tables = {
+            name: _github_table(name, section)
+            for name, section in overview["sections"].items()
+        }
+        overview = {**overview, "sections": tables}
+        folded["omitted"] = "Less used columns. Request detail=full for every field."
     return {
         "marker": "MCP_GITHUB_OVERVIEW_READ_ONLY",
         "overview": overview,
+        **folded,
         "scope": "Bounded repositories and open pull requests/issues visible to the existing gh session plus detailed operational context for the current workspace origin; no credential values, response persistence, writes, review, approval, or merge authority.",
     }
 
@@ -2608,6 +2674,10 @@ _TOOL_HANDLERS: dict[str, Any] = {
 }
 
 
+# These two repeat one permission block for every gate they report.
+_FOLDED_STATUS_TOOLS = {"factory.appforge_status", "factory.mission_control_status"}
+
+
 def _tool_call(root: Path, params: object) -> dict[str, object]:
     if not isinstance(params, dict) or set(params) - {"name", "arguments"}:
         raise McpError("tools/call requires name and optional arguments")
@@ -2617,13 +2687,22 @@ def _tool_call(root: Path, params: object) -> dict[str, object]:
         raise McpError("tools/call name must be a string")
     if name in _PROJECTION_STATUS_TOOLS:
         marker, summary, fn, scope = _PROJECTION_STATUS_TOOLS[name]
-        _require_empty(arguments, name)
+        folded: dict[str, object] = {}
+        if name in _FOLDED_STATUS_TOOLS and not _full_detail(arguments, name):
+            folded["omitted"] = (
+                "Nested schema, claim_boundary and all-false authority fields. "
+                "Request detail=full for them."
+            )
+        elif name not in _FOLDED_STATUS_TOOLS:
+            _require_empty(arguments, name)
+        status = fn(root)
         return _content(
             {
                 "marker": marker,
                 "action_summary": summary,
-                "status": fn(root),
+                "status": _brief(status) if folded else status,
                 "scope": scope,
+                **folded,
             }
         )
     if name in _APPFORGE_READS:
