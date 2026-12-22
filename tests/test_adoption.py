@@ -7149,12 +7149,21 @@ def test_first_proof_cache_gives_the_same_pick_without_parsing_again(
     repo, store = tmp_path / "repo", tmp_path / "store"
     repo.mkdir()
     _price_repo(repo)
+    # Both filenames match price.py. The first file has no relevant calls.
+    (repo / "other.py").write_text(
+        "def other(n):\n    return n > 0\n", encoding="utf-8"
+    )
+    (repo / "price_test.py").write_text(
+        "from other import other\n\ndef test_other():\n    assert other(1)\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, "off")
     plain = _proof_selection(repo, {"price.py": {2}})
+    assert [item["function"] for item in plain[0]] == ["price"]
     monkeypatch.setenv(FIRST_PROOF_CACHE_ENV, str(store))
     cold = _proof_selection(repo, {"price.py": {2}})
-    assert cold == plain and plain[0][0]["function"] == "price"
-    assert len(list(store.glob("*.json"))) == 2
+    assert cold == plain
+    assert len(list(store.glob("*.json"))) == 3
 
     def no_parse(*args, **kwargs):
         raise AssertionError("a warm run must not parse")
