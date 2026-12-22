@@ -801,8 +801,9 @@ def test_invalid_generator_construction_cannot_prove_receiver_effects(iterable):
     )
     assert summary.status == "UNKNOWN"
     assert "unmodeled nested definition-time effects" in summary.unknowns
+    value = ast.literal_eval(iterable)
     with pytest.raises(TypeError):
-        eval(f"(item for item in {iterable})")
+        _ = (item for item in value)
 
 
 @pytest.mark.parametrize(
