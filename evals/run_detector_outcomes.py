@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import concurrent.futures
 import hashlib
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -894,6 +896,30 @@ _BINDINGS = {
 }
 
 
+# Reviewers must see the rules that _check_qualification_witness enforces.
+WITNESS_FORMAT = """\
+For every PRESENT verdict, give input, actual and expected.
+Leave all three fields out of ABSENT and UNCLEAR verdicts.
+The input is a single literal, call or assignment with explicit values,
+such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
+is accepted. Empty containers alone, such as fn([]), are not.
+A small fixture can set up variables and use them in its final observation,
+as in a=1; run(a). Use two to six statements without imports. Assign each
+variable once, use every variable and give each setup call an argument.
+End with one plain call on its own, without a comparison, assignment or
+wrapping call. Pass only simple values or your variables to it. Do not call
+methods on your variables. Write get(c, 'a') instead of c.get('a').
+A command such as tool --all needs a plain program name, not a path like
+./tool --all, and at least one option.
+A concrete Windows drive path is also accepted.
+Keep the input within 2,048 characters and put explanations in the reason.
+Do not use shell chaining, hypothetical inputs or placeholders such as todo.
+The actual and expected results must differ.
+Quote string results when case or internal whitespace matters.
+Each location contains only file and line.
+"""
+
+
 def _source_inventory(directory, keys):
     """Only the issue and pinned source files may enter an unguided packet."""
     if directory.is_symlink() or {p.name for p in directory.iterdir()} != keys.keys():
@@ -993,21 +1019,40 @@ def _check_fresh_assignment(keys, tables):
             raise ValueError("Each table requires a stable reviewer and model identity")
         for vote in rows:
             _check_qualification_vote(vote)
-    reasons = {}
-    for table in tables:
-        for vote in table:
-            key = (vote["packet"], vote["verdict"])
-            reason = _canonical_reason(vote["reason"])
-            if reasons.get(key) == reason:
-                raise ValueError("Copied reviewer reasoning")
-            reasons[key] = reason
+    _check_table_independence(tables)
 
 
-def _canonical_reason(reason):
-    import unicodedata
+# The historical pairs reach this overlap on 19 and 28 of 140 packets. In 20 trials
+# per table, copies with 30% of their words replaced reached it on 75 or more.
+_NEAR_COPY = 0.7
+_MAX_NEAR_COPIES = 1 / 3
+# A copy padded with extra text still contains nearly every word of the original.
+_CONTAINED_COPY = 0.9
+_MIN_CONTAINED_WORDS = 5
 
+
+def _check_table_independence(tables):
+    """Catch careless copying. Matching words cannot prove independent review."""
+    first, second = (
+        {v["packet"]: _reason_words(v["reason"]) for v in rows} for rows in tables
+    )
+    copies = sum(_near_copy(first[token], second[token]) for token in first)
+    if copies > _MAX_NEAR_COPIES * len(first):
+        raise ValueError("Copied reviewer table")
+
+
+def _near_copy(left, right):
+    """Compare the words in common, whatever their order."""
+    shared, sizes = (left & right).total(), (left.total(), right.total())
+    contained = shared >= _CONTAINED_COPY * min(sizes)
+    return 2 * shared >= _NEAR_COPY * sum(sizes) or (
+        contained and min(sizes) >= _MIN_CONTAINED_WORDS
+    )
+
+
+def _reason_words(reason):
     normalized = unicodedata.normalize("NFKC", reason).casefold()
-    return "".join(character for character in normalized if character.isalnum())
+    return Counter(re.findall(r"\w+", normalized))
 
 
 def _capture_pin(pin, profile, inventory, prompt, votes, raw):
@@ -1026,13 +1071,18 @@ def _capture_pin(pin, profile, inventory, prompt, votes, raw):
     )
 
 
+def _check_prompt(prompt):
+    """Require the stated witness format, however its lines are wrapped."""
+    if " ".join(WITNESS_FORMAT.split()) not in " ".join(prompt.decode("utf-8").split()):
+        raise ValueError("The reviewer prompt must state the witness format")
+
+
 def _verify_capture(join, pin, profile, keys, digests, tables, capture):
     from evals import score_benchmark as score
 
     inventory = _source_inventory(join.parent / "packets", keys)
     prompt = (join.parent / "prompt.txt").read_bytes()
-    if not prompt.strip():
-        raise ValueError("Empty prompt")
+    _check_prompt(prompt)
     prompt_pin = sha(prompt)
     raw_tables = [score.read_rows(join.parent / f"raw-{arm}.jsonl") for arm in "AB"]
     pins = [digest for _, digest in raw_tables]
@@ -1148,7 +1198,7 @@ def _adapter_status(child, digest):
 def _run_handoff(code, request, digest, budget):
     from factoryline.assembly_process import run_cli_detailed
 
-    status, cleaned = "FAILED", False
+    status, cleaned = "INTERRUPTED", False
     try:
         with tempfile.TemporaryDirectory(prefix="cf-request-") as temporary:
             work = Path(temporary)
@@ -1213,8 +1263,12 @@ def _launch_once(report, code, alignment, budget, sources):
     )
     digest = sha(request)
     _reserve(directory, request, sources)
-    result = _run_handoff(code, request, digest, budget)
-    (directory / "result.json").write_bytes(lab.canonical_bytes(result))
+    # Any escaping error leaves the submission unknown, so never call it a failure.
+    result = dict(request_sha256=digest, status="INTERRUPTED", cleanup_confirmed=False)
+    try:
+        result = _run_handoff(code, request, digest, budget)
+    finally:
+        (directory / "result.json").write_bytes(lab.canonical_bytes(result))
     return result
 
 

@@ -5555,7 +5555,9 @@ def _synthetic_qualification(tmp_path, monkeypatch):
     trusted = panel.sha(adapter.read_bytes())
     profile = panel.qualification_profile(adapter)
     files = [tmp_path / arm for arm in "AB"]
-    (tmp_path / "prompt.txt").write_bytes(b"synthetic issue only")
+    (tmp_path / "prompt.txt").write_text(
+        "Synthetic issue only.\n" + panel.WITNESS_FORMAT, encoding="utf-8"
+    )
     prompt = panel.sha((tmp_path / "prompt.txt").read_bytes())
     receipt = tmp_path / "coordinates.json"
     raw = b"before\n"
@@ -5611,7 +5613,9 @@ def _synthetic_qualification(tmp_path, monkeypatch):
                         issue_sha256=k["issue_sha256"],
                         source_sha256=k["source_sha256"],
                         rubric_sha256=profile,
-                        reason=f"Unit fixture reviewer {f.name if not copy else 'same'} for {k['packet']}",
+                        reason=f"Unit fixture reviewer checked {k['packet']}"
+                        if copy or f.name == "A"
+                        else f"Separate look at {k['packet']}",
                         model=f"fixture-{f.name}",
                         prompt_sha256=prompt,
                     )
@@ -5728,10 +5732,117 @@ def test_blind_fresh_assignment_rejects_normalized_copies(monkeypatch):
         reason="No defect found",
     )
     second = dict(vote, reviewer="B", model="b", reason="ＮＯ  defect, found.")
-    with pytest.raises(ValueError, match="Copied reviewer reasoning"):
+    with pytest.raises(ValueError, match="Copied reviewer table"):
         panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
     second["reason"] = "The input is handled correctly"
     panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
+
+
+def test_lightly_edited_copies_are_rejected_but_historical_pairs_are_not():
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    for name in ("functional", "witness"):
+        first, second = (
+            score.read_rows(root / f"{name}-{arm}.jsonl")[0] for arm in "AB"
+        )
+        # Independent reviewers sometimes describe the same line in similar words.
+        panel._check_table_independence([first, second])
+        for suffix in ("", " x", " (second reviewer)"):
+            copied = [dict(v, reason=v["reason"] + suffix) for v in reversed(first)]
+            # Changing one vote does not make the rest of the table independent.
+            changed = "ABSENT" if copied[0]["verdict"] != "ABSENT" else "UNCLEAR"
+            copied[0] = dict(copied[0], verdict=changed, reason="Another view entirely")
+            with pytest.raises(ValueError, match="Copied reviewer table"):
+                panel._check_table_independence([first, copied])
+
+
+def _public_votes(name, arm):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    return score.read_rows(root / f"{name}-{arm}.jsonl")[0]
+
+
+def _replace_words(text, seed):
+    import random
+
+    words = text.split()
+    chosen = random.Random(seed).sample(range(len(words)), round(len(words) * 0.3))
+    return " ".join("thing" if i in chosen else w for i, w in enumerate(words))
+
+
+def _swap_halves(text, seed):
+    words = text.split()
+    return " ".join(words[len(words) // 2 :] + words[: len(words) // 2])
+
+
+def _append_sentence(text, seed):
+    return (
+        text + " I checked this carefully against the supplied source and issue text."
+    )
+
+
+@pytest.mark.parametrize("edit", [_replace_words, _swap_halves, _append_sentence])
+@pytest.mark.parametrize("name", ["functional", "witness"])
+def test_reworded_reviewer_tables_are_rejected(name, edit):
+    from evals import run_detector_outcomes as panel
+
+    first = _public_votes(name, "A")
+    for seed in range(5):
+        copied = [dict(v, reason=edit(v["reason"], seed)) for v in first]
+        with pytest.raises(ValueError, match="Copied reviewer table"):
+            panel._check_table_independence([first, copied])
+
+
+@pytest.mark.parametrize("name", ["functional", "witness"])
+def test_terse_and_detailed_reviewers_are_not_copies(name):
+    from evals import run_detector_outcomes as panel
+
+    detailed = _public_votes(name, "B")
+    terse = [dict(v, reason="Correct.") for v in detailed]
+    assert panel._check_table_independence([terse, detailed]) is None
+    reasons = [v["reason"] for v in detailed]
+    long = [
+        dict(v, reason=" ".join(reasons[i - 8 : i] or reasons[-8:]))
+        for i, v in enumerate(detailed)
+    ]
+    assert panel._check_table_independence([terse, long]) is None
+
+
+def test_a_few_identical_reasons_do_not_reject_an_honest_pair(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    tables = [
+        [dict(v, model=arm, reviewer=arm) for v in _public_votes("functional", arm)]
+        for arm in "AB"
+    ]
+    second = {v["packet"]: v for v in tables[1]}
+    same = [
+        v
+        for v in tables[0]
+        if (v["verdict"], v["reason"].casefold())
+        == (second[v["packet"]]["verdict"], second[v["packet"]]["reason"].casefold())
+    ]
+    assert same, "The public pair should contain an identical reason"
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    assert (
+        panel._check_fresh_assignment({v["packet"]: {} for v in tables[0]}, tables)
+        is None
+    )
+
+
+def test_blind_gate_applies_the_table_independence_check(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    vote = dict(packet="1" * 24, reviewer="A", model="a", verdict="ABSENT")
+    first = dict(vote, reason="The boundary is handled correctly")
+    second = dict(first, reviewer="B", reason=first["reason"] + " x")
+    with pytest.raises(ValueError, match="Copied reviewer table"):
+        panel._check_fresh_assignment({vote["packet"]: {}}, [[first], [second]])
 
 
 def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch):
@@ -5785,6 +5896,50 @@ def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="qualification"):
         dispatch()
     assert calls.read_bytes() == b"x"
+
+
+def test_reviewer_prompt_must_state_the_witness_format(tmp_path, monkeypatch):
+    from evals import run_detector_outcomes as panel
+
+    simulate, _, keep, other, _, calls, *_ = _synthetic_qualification(
+        tmp_path, monkeypatch
+    )
+    prompt = tmp_path / "prompt.txt"
+    for text in ("Review the issue.", panel.WITNESS_FORMAT[:-40]):
+        prompt.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="witness format"):
+            simulate(keep + other[:7], 1)
+    assert not calls.exists()
+    # Wrapping the lines does not change the instructions.
+    panel._check_prompt(("Task\n" + panel.WITNESS_FORMAT.replace(" ", "\r\n")).encode())
+
+
+def test_documented_witness_format_matches_the_gate_and_its_examples():
+    from evals import run_detector_outcomes as panel
+
+    guide = Path(panel.__file__).parents[1] / "docs" / "RECALL_PRECISION.md"
+    documented = " ".join(guide.read_text(encoding="utf-8").split())
+    assert " ".join(panel.WITNESS_FORMAT.split()) in documented
+    result = dict(actual="returns 1", expected="returns 2")
+    accepted = ("fn(x=0)", "args={'limit': 0}", "a=1; run(a)", "fn()", "tool --all")
+    for example in accepted:
+        assert example in panel.WITNESS_FORMAT
+        panel._check_qualification_witness(dict(result, input=example))
+    panel._check_qualification_witness(dict(result, input="c=Cache(0); get(c, 'a')"))
+    fixtures = (
+        "import os; os.f(1)",
+        "a=Foo(); run(a)",
+        "a=1; a=2; run(a)",
+        "c=Cache(0); c.get('a')",
+        "a=1; run(a) == 2",
+        "a=1; r=run(a)",
+        "a=1; print(run(a))",
+    )
+    for example in ("fn([])", "./tool --all", "todo.add(1)", *fixtures):
+        with pytest.raises(ValueError, match="concrete functional witness"):
+            panel._check_qualification_witness(dict(result, input=example))
+    for example in ("fn([])", "./tool --all", "todo", "c.get('a')"):
+        assert example in panel.WITNESS_FORMAT
 
 
 def test_blind_packet_rejects_hints_and_requires_concrete_witness(tmp_path):
@@ -5861,6 +6016,35 @@ def test_busy_cleanup_keeps_timeout_and_blocks_rewrapped_panel(tmp_path, monkeyp
             1,
             {"1" * 64},
         )
+
+
+@pytest.mark.parametrize(
+    "error", [OSError, ValueError, RuntimeError, KeyboardInterrupt]
+)
+def test_interrupted_handoff_records_an_unknown_outcome(tmp_path, monkeypatch, error):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+
+    def interrupt(*args, **kwargs):
+        raise error("stopped")
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", interrupt)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+    if error is OSError:
+        runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    else:
+        with pytest.raises(error, match="stopped"):
+            runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    attempt = tmp_path / ("e" * 64)
+    assert json.loads((attempt / "result.json").read_bytes()) == dict(
+        request_sha256=runner.sha((attempt / "request.json").read_bytes()),
+        status="INTERRUPTED",
+        cleanup_confirmed=False,
+    )
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
 
 
 @pytest.mark.parametrize("busy", [False, True])

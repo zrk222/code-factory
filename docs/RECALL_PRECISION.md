@@ -203,16 +203,35 @@ reason, issue and source hashes, `prompt_sha256`, and `rubric_sha256` from
 `qualification_profile(adapter)`. Every PRESENT vote needs a concrete
 `input` and distinct `actual` and `expected` results.
 
-Include the following input instructions in the reviewer prompt. Give a
-single literal, call or assignment with explicit values, such as
-`fn(x=0)` or `args={'limit': 0}`. A small fixture can set up variables and
-use them in its final observation, as in `a=1; run(a)`. A command with an
-option or a concrete Windows drive path is also accepted. Keep the input
-within 2,048 characters and put explanations in the reason. Avoid shell
-chaining, placeholders and hypothetical inputs. Quoted arguments are data,
-so markup and version ranges such as `escape('<b>')` are accepted. Quote
-string results, including those in lists and dictionaries, when case or
-internal whitespace matters. Each location contains only `file` and `line`.
+The reviewer prompt must contain these instructions word for word. Line
+wrapping may differ. The text is `WITNESS_FORMAT` in
+`evals/run_detector_outcomes.py`, and a prompt without it stops qualification.
+
+```text
+For every PRESENT verdict, give input, actual and expected.
+Leave all three fields out of ABSENT and UNCLEAR verdicts.
+The input is a single literal, call or assignment with explicit values,
+such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
+is accepted. Empty containers alone, such as fn([]), are not.
+A small fixture can set up variables and use them in its final observation,
+as in a=1; run(a). Use two to six statements without imports. Assign each
+variable once, use every variable and give each setup call an argument.
+End with one plain call on its own, without a comparison, assignment or
+wrapping call. Pass only simple values or your variables to it. Do not call
+methods on your variables. Write get(c, 'a') instead of c.get('a').
+A command such as tool --all needs a plain program name, not a path like
+./tool --all, and at least one option.
+A concrete Windows drive path is also accepted.
+Keep the input within 2,048 characters and put explanations in the reason.
+Do not use shell chaining, hypothetical inputs or placeholders such as todo.
+The actual and expected results must differ.
+Quote string results when case or internal whitespace matters.
+Each location contains only file and line.
+```
+
+Quoted arguments are data, so markup and version ranges such as
+`escape('<b>')` are accepted. Quoting also applies to string results inside
+lists and dictionaries.
 The validator checks structure only.
 An invalid vote stops qualification. Keep the raw response intact.
 
@@ -242,6 +261,10 @@ The candidate must independently retain **every one of the 83** case IDs
 and reach at least **88/100** shared exact lines with at most **1/40**
 repairs flagged by either reviewer. At most five originals and one repair may have an unclear
 vote. Even one lost hit stops the launch. Totals alone cannot qualify.
+Two tables are rejected as copies when their reasons share most of their
+words on more than a third of the packets. Word order and added sentences do
+not matter, and a few identical reasons are allowed. Heavier rewording is not detected.
+Independence has to come from how the votes are collected.
 
 Preflight alone runs no adapter. For an authorized draw, repeat with a
 new output path and `--launch-sha256` set to the separately reviewed
@@ -268,7 +291,9 @@ state across hosts before enqueueing work. It must verify that its model
 and prompt agree with the request. It must acknowledge with a JSON object
 containing `status` equal to `ACCEPTED` and the same `request_sha256`.
 Only this handoff has a 30-second default deadline (`--budget`, 1–60).
-A timeout preserves the attempt. An `ACCEPTED` launch with
+A timeout preserves the attempt. An unexpected error or Ctrl+C is recorded
+as `INTERRUPTED`, which means the submission is unknown. Treat an attempt
+with no `result.json` the same way. An `ACCEPTED` launch with
 `cleanup_confirmed: false` was submitted but may have left a local process
 or temporary files. Reconcile it with the queue before any
 retry. Only the scored receipt can establish study results.
