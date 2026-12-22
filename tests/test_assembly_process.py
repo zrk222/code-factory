@@ -21,13 +21,21 @@ from factoryline.assembly_process import MAX_STREAM_BYTES
 )
 def test_started_observer_matches_native_child_output_once(tmp_path):
     observed = []
+    payload = b"observer:\x00\xff\n"
     result = run_cli_detailed(
         sys.executable,
-        ["-c", "import os,time; print(os.getpid(),flush=True); time.sleep(0.3)"],
+        [
+            "-c",
+            "import os, sys, time; print(os.getpid(), flush=True); "
+            "sys.stderr.buffer.write(sys.stdin.buffer.read()); time.sleep(0.3)",
+        ],
         tmp_path,
         started_observer=observed.append,
+        stdin_bytes=payload,
+        timeout=5,
     )
     assert result["ok"] and result["streams_closed"]
+    assert result["stderr"] == payload
     assert len(observed) == 1
     assert set(observed[0]) == {"pid", "creation"}
     assert observed[0]["pid"] == int(result["stdout"])
