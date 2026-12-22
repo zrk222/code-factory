@@ -109,7 +109,16 @@ consult it before choosing lanes, report unknown applicability as
 The catalog is guidance; it does not run a check or turn missing evidence into
 a pass.
 
-When the current workspace's `origin` points to GitHub and the local GitHub
+For PR triage in a connected IDE, call `factory.github_overview` with
+`{"queue":true}` alone. This mode makes a single read-only GraphQL query for
+the workspace's GitHub.com origin. It returns the base commit, observed PR
+heads, actions and at most one recommendation. It accepts no repository
+override. A missing or stale head cannot authorize a push. The
+[queue guide](GITHUB_PROOF_REVIEW.md#triage-the-queue-before-another-push)
+explains the actions. Reuse a watcher already following the same commit.
+
+For the default inventory mode, when the current workspace's `origin`
+points to GitHub and the local GitHub
 CLI is already connected, any MCP client can request
 `factory.github_overview`. It lists up to the requested number of repositories
 visible to that session, searches open pull requests and issues across GitHub

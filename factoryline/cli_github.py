@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 
 from .cli_foundations import (
@@ -16,6 +18,9 @@ import re
 import subprocess
 
 
+_REPOSITORY = re.compile(
+    r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"
+)
 _BABYSIT_QUERY = """
 query($owner: String!, $repository: String!, $number: Int!) {
   repository(owner: $owner, name: $repository) {
@@ -187,28 +192,22 @@ def _babysit_wait(
     return None
 
 
+def _github_query(gh, repository, query, number=None):
+    owner, repo = repository.split("/")
+    args = [str(gh), "api", "graphql", "--hostname", "github.com"]
+    args.extend(
+        ["-f", f"query={query}", "-f", f"owner={owner}", "-f", f"repository={repo}"]
+    )
+    if number is None:
+        return [*args, "--jq", ".data.repository"]
+    return [*args, "-F", f"number={number}", "--jq", ".data.repository.pullRequest"]
+
+
 def _babysit_readback(
     a, payload: dict, watcher: Path, gh: str, env: dict[str, str]
 ) -> str:
-    owner, repo = payload["repository"].split("/")
-    target = [str(a.number), "--repo", f"github.com/{owner}/{repo}"]
-    view = [
-        gh,
-        "api",
-        "graphql",
-        "--hostname",
-        "github.com",
-        "-f",
-        f"query={_BABYSIT_QUERY}",
-        "-f",
-        f"owner={owner}",
-        "-f",
-        f"repository={repo}",
-        "-F",
-        f"number={a.number}",
-        "--jq",
-        ".data.repository.pullRequest",
-    ]
+    target = [str(a.number), "--repo", "github.com/" + payload["repository"]]
+    view = _github_query(gh, payload["repository"], _BABYSIT_QUERY, a.number)
     _, before = _babysit_gh(view, env)
     status = _babysit_snapshot(payload, before) or _babysit_wait(
         a, payload, watcher, gh, env
@@ -234,7 +233,7 @@ def _babysit_readback(
     return "CHECKS_GREEN" if a.until == "green" else "GITHUB_CLEAN"
 
 
-def _babysit_gh_path() -> Path | None:
+def _babysit_gh_path(workspace=None) -> Path | None:
     """Resolve the authenticated CLI outside the current checkout."""
 
     cwd = Path.cwd().resolve()
@@ -249,6 +248,7 @@ def _babysit_gh_path() -> Path | None:
             candidate.is_file()
             and os.access(candidate, os.X_OK)
             and not candidate.is_relative_to(checkout)
+            and (not workspace or not candidate.is_relative_to(workspace.resolve()))
         ):
             return candidate
     return None
@@ -270,29 +270,26 @@ def _babysit_local(a, payload: dict) -> str:
     gh = _babysit_gh_path()
     if gh is None:
         return "GITHUB_UNAVAILABLE"
-    env = {
+    try:
+        return _babysit_readback(a, payload, watcher, str(gh), _github_env(gh))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return "GITHUB_UNAVAILABLE"
+
+
+def _github_env(gh):
+    return {
         **os.environ,
         "GH_HOST": "github.com",
         "GH_PROMPT_DISABLED": "1",
         "GH_DEBUG": "",
         "PATH": os.pathsep.join((str(gh.parent), *os.get_exec_path())),
     }
-    try:
-        return _babysit_readback(a, payload, watcher, str(gh), env)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return "GITHUB_UNAVAILABLE"
 
 
 def _run_babysit(a) -> int:
-    from datetime import datetime, timezone
-    from hashlib import sha256
-
     valid = (
         1 <= a.number <= 2_147_483_647
-        and re.fullmatch(
-            r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}",
-            a.repository,
-        )
+        and _REPOSITORY.fullmatch(a.repository)
         and _babysit_sha(a.head_sha)
         and 1 <= a.timeout <= 3600
     )
@@ -323,6 +320,144 @@ def _run_babysit(a) -> int:
     if status == "INTERRUPTED":
         return 130
     return 2 if status == "INVALID_INPUT" else 3
+
+
+_QUEUE_QUERY = """
+query($owner: String!, $repository: String!) {
+  repository(owner: $owner, name: $repository) {
+    defaultBranchRef { name target { oid } }
+    pullRequests(first: 50, states: [OPEN], orderBy: {field: CREATED_AT, direction: ASC}) {
+      pageInfo { hasNextPage }
+      nodes {
+        number state isDraft isCrossRepository baseRefName headRefOid
+        baseRef { target { oid } } headRef { target { oid } }
+        reviewDecision mergeStateStatus autoMergeRequest { enabledAt }
+        commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
+      }
+    }
+  }
+}
+"""
+
+
+def _queue_signal(pr):
+    nodes = pr["commits"]["nodes"]
+    ref = pr["headRef"]
+    if not ref or len(nodes) != 1:
+        return "UNVERIFIED"
+    commit = nodes[0]["commit"]
+    if not pr["headRefOid"] == ref["target"]["oid"] == commit["oid"]:
+        return "UNVERIFIED"
+    checks = (commit["statusCheckRollup"] or {}).get("state")
+    if checks in {"ERROR", "FAILURE"}:
+        return "FIX_CHECKS"
+    state = pr["mergeStateStatus"]
+    if state == "DIRTY":
+        return "CONFLICT"
+    if checks in {"PENDING", "EXPECTED"}:
+        return "WATCH"
+    if checks != "SUCCESS":
+        return "UNVERIFIED"
+    if pr["reviewDecision"] not in (None, "APPROVED"):
+        return "REVIEW"
+    if not pr["autoMergeRequest"]:
+        return "MANUAL"
+    return {"BEHIND": "WAIT_BASE", "CLEAN": "VERIFY", "BLOCKED": "REVIEW"}.get(
+        state, "UNVERIFIED"
+    )
+
+
+def _queue_action(pr, branch):
+    if pr["state"] != "OPEN" or not _babysit_sha(pr["headRefOid"]):
+        raise ValueError
+    if pr["baseRefName"] != branch["name"]:
+        return "STACK"
+    if _babysit_base(pr) != branch["target"]["oid"]:
+        raise ValueError
+    if type(pr["isDraft"]) is not bool or type(pr["isCrossRepository"]) is not bool:
+        return "UNVERIFIED"
+    if pr["isCrossRepository"]:
+        return "FORK"
+    if pr["isDraft"]:
+        return "DRAFT"
+    return _queue_signal(pr)
+
+
+def _queue_plan(data):
+    """Select at most one update after active automatic merges settle."""
+    branch, page = data["defaultBranchRef"], data["pullRequests"]
+    base = branch["target"]["oid"]
+    if not _babysit_sha(base) or page["pageInfo"]["hasNextPage"] is not False:
+        raise ValueError
+    items = {}
+    for pr in page["nodes"]:
+        n = pr["number"]
+        if type(n) is not int or n < 1 or n in items:
+            raise ValueError
+        auto = pr["autoMergeRequest"]
+        if auto is not None and not auto.get("enabledAt"):
+            raise ValueError
+        items[n] = dict(
+            number=n,
+            head_sha=pr["headRefOid"],
+            action=_queue_action(pr, branch),
+            auto=auto is not None,
+        )
+    first = {}
+    for n in sorted(items):
+        if items[n]["auto"]:
+            first.setdefault(items[n]["action"], n)
+    selected = first.get("VERIFY") or first.get("WATCH")
+    if not selected and "UNVERIFIED" not in first and "WAIT_BASE" in first:
+        selected = first["WAIT_BASE"]
+        items[selected]["action"] = "UPDATE_ONE"
+    return dict(base_sha=base, items=list(items.values()), next=selected)
+
+
+def github_queue_snapshot(repository, *, workspace=None):
+    """Read one bounded GitHub queue snapshot without watching or writing."""
+    payload = dict(
+        schema="factory.github.queue.v1",
+        merge_authority=False,
+        items=[],
+        next=None,
+        status="UNVERIFIED",
+    )
+    if not _REPOSITORY.fullmatch(repository):
+        payload["status"] = "INVALID_INPUT"
+    elif gh := _babysit_gh_path(workspace):
+        payload["repository"] = repository.lower()
+        command = _github_query(gh, payload["repository"], _QUEUE_QUERY)
+        try:
+            code, data = _babysit_gh(command, _github_env(gh))
+            if code == 0:
+                payload.update(_queue_plan(data), status="OBSERVED")
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            subprocess.TimeoutExpired,
+        ):
+            pass
+    payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+    payload["payload_sha256"] = sha256(canonical_json_compat_bytes(payload)).hexdigest()
+    return payload
+
+
+def _run_queue(a):
+    payload = github_queue_snapshot(a.repository)
+    if a.json:
+        print(json.dumps(payload, sort_keys=True))
+    else:
+        print(
+            payload["status"],
+            "· read only · verify current head, base and required checks",
+        )
+        for item in payload["items"]:
+            print(f"#{item['number']} {item['head_sha'][:12]} {item['action']}")
+    return {"OBSERVED": 0, "INVALID_INPUT": 2}.get(payload["status"], 3)
 
 
 def _compile_policy_snapshot(a) -> dict:
@@ -543,6 +678,8 @@ def run(a) -> int:
         return run_redteam_or_card(a)
     if a.github_cmd == "babysit":
         return _run_babysit(a)
+    if a.github_cmd == "queue":
+        return _run_queue(a)
     if a.github_cmd in {"workflow-sync", "workflow-history"}:
         return _run_workflow_sync(a)
     from .github_assurance_dossier import GitHubAssuranceDossierError

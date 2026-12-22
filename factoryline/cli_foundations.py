@@ -381,29 +381,29 @@ def add_github_parser(sub: Any) -> None:
         "workflow-sync",
         help="read a connected GitHub issue/PR and persist its local workflow state; no dispatch",
     )
-    workflow_sync.add_argument("--root", default=".")
-    workflow_sync.add_argument(
-        "--account", required=True, help="allowed authenticated GitHub login"
+    queue = github_sub.add_parser(
+        "queue", help="triage open PRs in one read-only query"
     )
-    workflow_sync.add_argument(
-        "--repository", required=True, help="allowed owner/repository"
-    )
+    queue.add_argument("--repository", required=True, help="GitHub owner/repository")
+    queue.add_argument("--json", action="store_true")
     workflow_sync.add_argument("--number", type=int, required=True)
     workflow_sync.add_argument(
         "--kind", choices=["issue", "pull_request"], default="issue"
     )
-    workflow_sync.add_argument("--json", action="store_true")
     history = github_sub.add_parser(
         "workflow-history",
         help="inspect persisted local transitions; no network or replay",
     )
-    history.add_argument("--root", default=".")
-    history.add_argument("--account", required=True)
-    history.add_argument("--repository", required=True)
+    for command in workflow_sync, history:
+        command.add_argument("--root", default=".")
+        command.add_argument("--account", required=True, help="allowed GitHub login")
+        command.add_argument(
+            "--repository", required=True, help="allowed owner/repository"
+        )
+        command.add_argument("--json", action="store_true")
     history.add_argument("--source-key", required=True)
     history.add_argument("--after", type=int, default=0)
     history.add_argument("--limit", type=int, default=50)
-    history.add_argument("--json", action="store_true")
     github_overview = github_sub.add_parser(
         "overview",
         help="read a bounded overview for this workspace's connected GitHub repository",

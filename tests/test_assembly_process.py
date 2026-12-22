@@ -1204,6 +1204,14 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     assert "--deselect" not in command and "--ignore" not in command
     assert "Preflight public Node intake" not in steps
     assert "env" not in shard or "PYTEST_ADDOPTS" not in shard.get("env", {})
+    upload = steps["Upload test results and timing evidence"]
+    assert upload["if"] == "always()"
+    assert upload["with"]["name"] == (
+        f"pytest-{os}-latest-${{{{ matrix.python }}}}-shard-"
+        "${{ matrix.shard }}-attempt-${{ github.run_attempt }}"
+    )
+    assert upload["with"]["path"].strip() == "pytest-results.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
     gate = jobs[f"{os}-test"]
     assert gate["name"] == "test (" + os + "-latest, ${{ matrix.python }})"
     assert set(gate["needs"]) == {f"{os}-shards", "registered-recall-scope"}
