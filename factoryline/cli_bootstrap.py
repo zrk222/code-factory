@@ -100,6 +100,56 @@ def live_main(argv=None) -> int:
     return main(["live", *(sys.argv[1:] if argv is None else argv)])
 
 
+def live_child() -> int:
+    """Only the Live wrapper starts here, so a nested command cannot mark its parent."""
+    return _report_rejection(main)
+
+
+# These functions parse a whole command line before any command runs.
+_COMMAND_PARSERS = frozenset({"_parse_command", "janitor_command", "attach_studio"})
+
+
+def _parser_rejected(stopped: SystemExit) -> bool:
+    """True only when argparse refused the command line itself, not a later exit 2."""
+    from itertools import pairwise
+    from traceback import walk_tb
+
+    calls = [frame.f_code.co_name for frame, _ in walk_tb(stopped.__traceback__)]
+    return stopped.code == 2 and any(
+        caller in _COMMAND_PARSERS and called in ("parse_args", "parse_known_args")
+        for caller, called in pairwise(calls)
+    )
+
+
+def _report_rejection(run):
+    """Leave the recorder a fixed note. It never holds the command or its arguments."""
+    try:
+        return run()
+    except SystemExit as stopped:
+        if _parser_rejected(stopped):
+            from . import live_activity as live
+
+            name = os.environ.get("FACTORY_LIVE_OPERATION", "")
+            try:
+                path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
+                if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
+                    note = path.with_suffix(".current")
+                    live.write_live_record(note, {"not_run": "usage"})
+            except (OSError, ValueError):
+                pass  # Without the note, Live keeps the exit as an open issue.
+        raise
+
+
+def _observed_code(values):
+    """Return a numeric SystemExit so Live records the result, not an interruption."""
+    try:
+        return _report_rejection(lambda: _run_command(values))
+    except SystemExit as stopped:
+        if type(stopped.code) is int:
+            return stopped.code
+        raise
+
+
 def main(argv=None) -> int:
     """Show quick help and version probes without loading the command registry."""
     _configure_utf8_streams()
@@ -270,8 +320,9 @@ def _local_client(values, host, panel=None):
             host,
             brick,
             _live_action(values),
-            lambda: _run_command(values),
-            arguments=values,
+            lambda: _observed_code(values),
+            # The wrapper also drops the brick name, so both record one retry scope.
+            arguments=values[1:] if brick == "appforge" else values,
             workspace=_root_from_argv
             if panel and values[:1] in (["scan"], ["check"])
             else None,
