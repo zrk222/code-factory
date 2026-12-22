@@ -2207,7 +2207,8 @@ def test_cli_no_args_returns_agent_home_with_definitive_empty_states(
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert lines[0] == f"Code Factory: {tmp_path.name}"
-    assert "next     : Inspect evidence gaps" in lines
+    assert "next     : See whether one of your tests catches a real break" in lines
+    assert any("factory first-proof --mine --root" in line for line in lines)
     assert (
         "proof    : 0 receipts, 0 traces, 0 challenges, 0 passports, 0 loop passports"
         in lines

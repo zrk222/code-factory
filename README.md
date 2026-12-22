@@ -30,8 +30,8 @@ You can **audit a change**, [**assemble a feature**](https://github.com/zrk222/c
 Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 tokens** versus **2,172,470** for full JSON. That’s [2,146,251 fewer report tokens (98.8%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code). Agents and optional model reviews still use tokens.
 
 **Start with one check.** To try it without installing a tool, run
-`uvx --from factoryline-code-factory factory check --staged`.
-Use Python 3.11+ for current releases. Python 3.10 can silently select 0.54.0.
+`uvx --python 3.11 --from factoryline-code-factory factory check --staged`.
+Current releases need Python 3.11 or newer.
 It checks the staged bytes locally. Keep your tests and language-specific
 linters in CI. [Pick a test to challenge](https://github.com/zrk222/code-factory/blob/main/docs/START_HERE.md) when you want to
 see whether it catches a regression. The private RED-TEAM service is optional.
@@ -70,13 +70,13 @@ on first capture. Compare the screenshots, strict critique and proposed fixes.
 With [uv](https://docs.astral.sh/uv/) installed, run the same built-in demo:
 
 ```sh
-uvx --from factoryline-code-factory factory first-proof
+uvx --python 3.11 --from factoryline-code-factory factory first-proof
 ```
 
 For an existing Python project with pytest, use First Proof on your own tests:
 
 ```sh
-uvx --from factoryline-code-factory factory first-proof --mine
+uvx --python 3.11 --from factoryline-code-factory factory first-proof --mine
 ```
 
 First Proof runs the change in a temporary copy and saves a shareable proof

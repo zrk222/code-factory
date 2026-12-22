@@ -11,6 +11,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from . import SCAN_LEGEND
 import os
@@ -126,13 +127,14 @@ def main(argv=None) -> int:
         from .protocol import _emit_version
 
         return _emit_version("--json" in values)
-    if values[:1] == ["studio"] and "--attach" in values:
-        from .cli_studio import attach_studio
+    if tuple(values) in _TOOL_HOOKS:
+        return _run_tool_hook(values[1])
+    attach = values[:1] == ["studio"] and "--attach" in values
+    if attach or values[:1] == ["live"]:
+        from .cli_studio import attach_studio, run_live
 
-        return attach_studio(values[1:], _auto_panel, _terminal_host())
-    if values[:1] == ["live"]:
-        from .cli_studio import run_live
-
+        if attach:
+            return attach_studio(values[1:], _auto_panel, _terminal_host())
         return run_live(
             values[1:],
             panel_selector=_auto_panel,
@@ -143,6 +145,24 @@ def main(argv=None) -> int:
     if _unobserved(values, os.environ):
         return _run_command(values)
     return _dispatch_local(values, os.environ.get("FACTORY_LIVE_HOST"))
+
+
+_TOOL_HOOKS = {("agent", "claude-pre-tool"), ("agent", "claude-post-tool")}
+
+
+def _run_tool_hook(name: str) -> int:
+    """Answer a hook that runs on every tool call: no full CLI, no receipt per call."""
+    import json
+    from .cli_agent import run
+
+    apply_launch_default_mode()
+    try:
+        result = run(SimpleNamespace(agent_cmd=name))
+    except (OSError, ValueError) as exc:
+        print(f"factory agent {name}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, sort_keys=True))
+    return 0
 
 
 def _unobserved(values, env):
@@ -168,8 +188,6 @@ def _dispatch_local(values, host):
     if panel:
         return _local_client(values, _terminal_host() or "terminal", panel)
     if values[:1] in (["scan"], ["check"]) and (client := _terminal_host()):
-        import os
-
         if (
             _local_display(os.environ)
             and os.getenv("FACTORY_LIVE_AUTO", "auto").lower() == "auto"
@@ -372,7 +390,7 @@ def apply_launch_default_mode() -> str:
 
 def resolve_commercial_subject(*, env: dict[str, str] | None = None) -> str:
     """Keep the original seat lookup available without loading the CLI."""
-    from .enterprise_receipts import resolve_commercial_subject as resolve
+    from .enterprise_enforcement import resolve_commercial_subject as resolve
 
     return resolve(env=env)
 
@@ -381,7 +399,7 @@ def resolve_commercial_subject_info(
     *, env: dict[str, str] | None = None, home: str | Path | None = None
 ) -> dict[str, Any]:
     """Keep the original diagnostic entry point for integrations."""
-    from .enterprise_receipts import resolve_commercial_subject_info as resolve
+    from .enterprise_enforcement import resolve_commercial_subject_info as resolve
 
     return resolve(env=env, home=home)
 
