@@ -8465,6 +8465,46 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
     assert checks == [10]
 
 
+@pytest.mark.parametrize(
+    "path, lifetime",
+    [("/api/live/health", 600), ("/activity", 43200), ("/", 43200)],
+)
+def test_background_viewer_outlives_a_hidden_page(
+    tmp_path, monkeypatch, path, lifetime
+):
+    """A hidden tab stops polling, so an opened page must not lose its server."""
+    from factoryline import live_activity as live, studio
+
+    now = 0
+    waits = []
+    handle = studio._LiveServer.handle_request
+
+    def request(server):
+        nonlocal now
+        if waits:
+            now += 300
+            waits.append(now)
+            return
+        waits.append(now)
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        try:
+            client.request("GET", path)
+            handle(server)
+            response = client.getresponse()
+            assert response.status == 200
+            response.read()
+        finally:
+            client.close()
+
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio._LiveServer, "handle_request", request)
+    monkeypatch.setattr(studio, "_viewer_outdated", lambda: False)
+    studio.serve_activity(
+        tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
+    )
+    assert waits[-1] == lifetime
+
+
 def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypatch):
     from factoryline import live_activity as live, studio
 

@@ -128,9 +128,12 @@ updates for the session. Compaction carries the last observation.
 
 `factory-live --root . --attach` starts or reuses a local, read-only background
 viewer. The viewer can keep running after a wrapped command finishes or the
-browser tab closes. It exits after about 10 minutes without a local GET request.
-An open pane or a health check can reset that timer. If the viewer exits, run
-the attach command again and open the returned URL.
+browser tab closes. If its page was never opened, it exits after about 10
+minutes without a local GET request. Once the page has been opened, it stays
+available for 12 hours after the last request, so a hidden tab can reconnect.
+A visible pane or a health check resets the timer. It still exits after an
+update. If the viewer exits, run the attach command again and open the returned
+URL.
 
 **Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
 

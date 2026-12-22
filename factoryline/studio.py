@@ -3691,6 +3691,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             identity = activity_identity(self.studio_root)
             identity["assisted"] = getattr(self, "assistant", None) is not None
             binding = _guided_digest(_guided_canonical(identity))
+            self.server.page_opened = True
             self._serve_html(lambda token: _activity_html(token, binding))
             return True
         routes = {
@@ -3822,6 +3823,7 @@ class _LiveServer(ThreadingHTTPServer):
     """One process owns a Live port, including on Windows."""
 
     allow_reuse_address = os.name != "nt"
+    page_opened = False
 
     def server_bind(self):
         if os.name == "nt":
@@ -3879,11 +3881,21 @@ def _activity_listener(root, directory, port, handler):
     return _LiveServer((LOOPBACK_HOST, port), handler)
 
 
+# A hidden tab stops polling. Keep its server for a working day, not ten minutes.
+_UNOPENED_IDLE_SECONDS = 600
+_OPENED_IDLE_SECONDS = 12 * 60 * 60
+
+
+def _idle_limit(server) -> int:
+    """Retire a viewer nobody opened quickly, but outlast a hidden page."""
+    return _OPENED_IDLE_SECONDS if server.page_opened else _UNOPENED_IDLE_SECONDS
+
+
 def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
     verify_after = monotonic() + 10
-    while monotonic() - server.last_view < 600:
+    while monotonic() - server.last_view < _idle_limit(server):
         server.handle_request()
         if monotonic() >= verify_after:
             if _viewer_outdated():
