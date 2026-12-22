@@ -59,6 +59,11 @@ _SCAN_STATS = ContextVar("python_scan_stats", default=None)
 _SCAN_PROGRESS = ContextVar("scan_progress", default=None)
 
 
+def scan_identity(root):
+    """Bind a staged capture to its real workspace, not its throwaway copy."""
+    return (_SCAN_STATS.get() or {}).get("workspace") or str(root)
+
+
 def strip_retry_budget(args, action):
     """Match retries across time changes only, keeping every coverage option."""
     if action == "check":

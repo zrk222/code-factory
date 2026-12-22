@@ -2567,6 +2567,7 @@ def _scan_staged(args: Any) -> dict:
         )
     workspace = Path(args.root).resolve()
     commits = getattr(args, "commit_range", None)
+    (_SCAN_STATS.get() or {})["workspace"] = f"{bool(commits)}:{workspace}"
     diff = _commit_diff(*commits) if commits else _INDEX_DIFF
     raw = _janitor_git(workspace, *diff)
     skipped = []
@@ -2827,8 +2828,7 @@ def _scan_clock(args):
         python_files_reused=0,
         phase="reading files",
         reuse=not (
-            getattr(args, "staged", False)
-            or args.worker_config
+            args.worker_config
             or args.require_complete
             or getattr(args, "partition", None)
         ),

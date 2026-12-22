@@ -8187,6 +8187,60 @@ def test_python_scan_repeat_reuses_bound_work_and_records_timing(
     assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
 
 
+def test_staged_scan_reuses_exact_index_bytes_across_captures(
+    tmp_path, capsys, monkeypatch
+):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache))
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    source = repo / "sample.py"
+
+    def staged(text):
+        source.write_text(text, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "sample.py"], check=True)
+        main(["scan", "--staged", "--root", str(repo), "--json", "--no-fast-checks"])
+        return json.loads(capsys.readouterr().out)
+
+    first, again = staged("value = 42\n"), staged("value = 42\n")
+    assert first["timing"]["python_files_reused"] == 0
+    assert again["timing"]["python_files_reused"] == 1
+    assert again["scan_sha256"] == first["scan_sha256"]
+    # Each capture is a new temporary folder; one cache folder serves them all.
+    assert len(list(cache.glob("python-*"))) == 1
+    changed = staged("SECRET_KEY = 'unreviewed-production-key'\n")
+    assert changed["timing"]["python_files_reused"] == 0
+    assert changed["static_security"]["findings"]
+    # A full scan of the same workspace never shares the staged analysis.
+    _gate_scan(repo, capsys)
+    assert len(list(cache.glob("python-*"))) == 2
+
+
+def test_scan_cache_keeps_only_the_newest_workspace_folders(tmp_path):
+    import os
+
+    from factoryline import repo_coordination
+
+    limit = repo_coordination._STATIC_SCAN_DISK_MAX_ENTRIES
+    for index in range(limit + 5):
+        old = tmp_path / f"python-{index:024x}"
+        old.mkdir()
+        os.utime(old, (index, index))
+    keep = tmp_path / "python-notahexname"
+    keep.mkdir()
+    newest = tmp_path / f"python-{'f' * 24}"
+    repo_coordination._make_scan_shard(newest)
+    repo_coordination._make_scan_shard(newest)
+    remaining = sorted(p.name for p in tmp_path.glob("python-*"))
+    assert len(remaining) == limit + 1 and keep.name in remaining
+    assert newest.name in remaining
+    assert f"python-{0:024x}" not in remaining
+
+
 def test_python_scan_reuses_only_unchanged_local_work(tmp_path, capsys, monkeypatch):
     from factoryline import review_audits
 
