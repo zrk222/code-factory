@@ -4364,6 +4364,9 @@ def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> N
     refused = _route_cf_command(f"factory check --since {side}", repo)
     reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
     assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+    first = _route_cf_command(f"factory check --since {side}; factory check", repo)
+    assert first == refused  # the leading command is judged, not the chained one
+    assert _route_cf_command("git status", repo) == {}
 
 
 def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
