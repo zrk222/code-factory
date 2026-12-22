@@ -2868,6 +2868,20 @@ def test_provenance_cache_keeps_other_installs_and_prunes_the_oldest(
     ]
 
 
+def test_provenance_cache_directory_preserves_override_precedence(
+    tmp_path, monkeypatch
+):
+    from factoryline.ops_telemetry import _provenance_cache_dir
+
+    monkeypatch.setenv("FACTORYLINE_CACHE_DIR", str(tmp_path / "explicit"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert _provenance_cache_dir() == tmp_path / "explicit"
+    monkeypatch.delenv("FACTORYLINE_CACHE_DIR")
+    assert _provenance_cache_dir() == tmp_path / "xdg" / "factoryline"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert _provenance_cache_dir() == Path.home() / ".cache" / "factoryline"
+
+
 def test_provenance_cache_denial_attempts_once_and_keeps_lifecycle_receipt(
     tmp_path, monkeypatch
 ):
