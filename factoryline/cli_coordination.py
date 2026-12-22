@@ -980,7 +980,11 @@ def record_probe(workspace, args):
                 raise ValueError("Unsafe path")
         if out.exists() or out.is_symlink() or not out.parent.is_dir():
             raise ValueError("Expected a new output")
-        result = reproduce_counterexample(plan, args.plan_sha256)
+        result = reproduce_counterexample(
+            plan,
+            args.plan_sha256,
+            reported_contract_sha256=args.reported_contract_sha256,
+        )
         with out.open("xb") as stream:
             stream.write(canonical_json_bytes(result) + b"\n")
         return result

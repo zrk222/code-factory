@@ -913,5 +913,9 @@ def add_probe_parser(counterexample_sub):
     )
     probe.add_argument("plan", help="workspace-relative probe plan")
     probe.add_argument("--plan-sha256", required=True, help="reviewed plan digest")
+    probe.add_argument(
+        "--reported-contract-sha256",
+        help="Independent reported failure contract digest",
+    )
     probe.add_argument("--out", required=True, help="new workspace receipt")
     return probe

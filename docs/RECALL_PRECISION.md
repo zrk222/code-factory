@@ -100,6 +100,30 @@ Other outcomes include `NOT_REPRODUCED`, `UNSTABLE`, `INCONCLUSIVE` and
 `INCOMPLETE`. These return exit 2. Execution evidence is local to the probe.
 It cannot award independent credit or change a benchmark score.
 
+For reported-issue admission, prepare `reported-contract.json` independently of
+the reviewed finding and retain its digest separately. Include the schema
+`factory.reported-failure-contract.v1`, `issue_sha256` for `issue.txt`, verbatim
+`trigger_excerpt` and `failure_excerpt` from the issue, a plain-text `predicate`
+describing the original failure, and `probe_sha256`. The contract's typed
+`expected` and `failure` values must be JSON `false` and `true` respectively.
+The approved probe prints the original reported failure predicate as a JSON
+boolean with a final newline; use those digests in the plan. Run the same
+command with `--reported-contract-sha256 CONTRACT_DIGEST`. The digest is a
+separate approval input, and does not establish reviewer independence by itself.
+For admission, `outcome.json` needs two `reported_failure_witnesses`, one per
+reviewer, with the contract digest in `contract_sha256`, the exact agreed `site`
+as `[relative_file, line]`, and the typed boolean `reported_failure`. Both must
+predict the reported failure and bind the same exact site in their location lists.
+
+Only `reported_issue.admission == REPORTED_FAILURE_OBSERVED` on the reviewed
+arm supports the reported failure. Exact shared review sites must execute.
+`REPORTED_BEHAVIOR_SATISFIED` retains the review as `RESIDUAL_LEAD` when the
+approved original predicate fails on the original and passes on the repair.
+Unstable, off-target, or unreproduced baseline failures remain `UNCLEAR`, with
+the review retained as `UNVERIFIED_LEAD`. Ordinary reproduction receipts without
+the contract carry no reported-issue admission. These results do not revise a
+previously frozen benchmark's labels or denominators.
+
 ### Sensitivity to missing context and stricter review
 
 The [second receipt](../evals/results/v1.0.0/witness_receipt.json) keeps the
