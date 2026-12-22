@@ -8,6 +8,7 @@ result safe to invoke from an IDE action or a read-only MCP tool.
 
 from __future__ import annotations
 
+import ast
 from hashlib import sha256
 import json
 import os
@@ -623,3 +624,35 @@ def _workspace_inventory(
         "inventory_sha256": _sha(rows),
         "scope": "relative file names and byte sizes only; source contents were not read",
     }
+
+
+def _local_python_reuse(saved, reused, matches_test):
+    """Reuse only clean, self-contained rows inside a fresh project analysis."""
+    flagged = {row["path"] for row in saved["findings"]}
+    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
+
+    def lookup(relative, data, tree, patterns):
+        binding = clean.get(relative)
+        if (
+            not binding
+            or data is None
+            or sha256(data).hexdigest() != binding["sha256"]
+            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
+            or Path(relative).name == "conftest.py"
+            or matches_test(relative, patterns["python_files"])
+        ):
+            return None
+        # Even import-free classes can inherit a contract from another module's
+        # override. Calls can depend on workspace-wide provider mutations.
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
+            ):
+                return None
+            if getattr(node, "decorator_list", None):
+                return None
+        reused.append(relative)
+        return binding, [], "audited"
+
+    return lookup

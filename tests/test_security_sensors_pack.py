@@ -535,6 +535,42 @@ def test_explicit_file_review_still_reads_tool_caches(tmp_path):
     assert check_file_policy(tmp_path, rows, 10)["counts"] == {"json": 1}
 
 
+@pytest.mark.parametrize("folder", [".pytest_cache", ".forge/qa-cache"])
+@pytest.mark.parametrize("listed", ["folder", "parent"])
+def test_tool_cache_inside_a_submodule_stays_in_scope(
+    tmp_path, monkeypatch, folder, listed
+):
+    from factoryline.security_sensors import fast_checks
+
+    # Git lists a submodule as one name, without the files inside it.
+    link = folder if listed == "folder" else folder.split("/")[0]
+    rows = _policy_repo(tmp_path, {f"{folder}/a.json": b'{"verify_ssl": false}'}, [])
+    monkeypatch.setattr(fast_checks, "git_inventory_names", lambda *a, **k: {link})
+    report = fast_checks.check_file_policy(tmp_path, rows, 10, static={})
+    assert report["counts"] == {"json": 1} and report["leads"]
+
+
+def test_policy_limit_checks_tracked_files_before_untracked_ones(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "big.js": b"let ready = true;\n" * 300,
+        "x.js": b"1",
+        "y.js": b"2",
+        "notes.json": b'{"ok": true}',
+        "draft.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, files, ["big.js", "notes.json"])
+    for limit, left in (
+        (1, {"x.js", "y.js", "notes.json", "draft.json"}),
+        (4, {"draft.json"}),
+    ):
+        report = check_file_policy(tmp_path, rows, limit, static={})
+        assert left == {
+            row["path"] for row in report["files"] if row["handling"] == "budget"
+        }
+
+
 def test_policy_limit_checks_small_text_before_bulky_and_binary_files(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

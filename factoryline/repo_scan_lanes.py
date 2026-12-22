@@ -45,7 +45,7 @@ from .first_lap import (
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import POLYGLOT_SUFFIXES
-from .workspace_advisor import _manifest_paths
+from .workspace_advisor import _local_python_reuse, _manifest_paths
 from . import compat_sha as _sha
 from .runtime_audit_common import RuntimeAuditError
 from .runtime_audit_common import require_digest
@@ -238,7 +238,7 @@ def _state_for_findings(
 
 
 _SCAN_CACHE_BYTES = 4 * 1024 * 1024
-_KEEP_SECONDS = 1  # The most finished work a stopped scan may lose.
+_KEEP_SECONDS = 1  # Finished work a stopped scan may lose. Grows if saving is slow.
 
 
 def _read_python_scan(path, key, scope):
@@ -301,7 +301,7 @@ class _KeptScanRows:
         self.stats, self.reused, self.clean = stats, reused, clean
         self.unchanged = unchanged
         self.rows, self.second, self.bound = {}, {}, set()
-        self.written = -math.inf
+        self.written, self.cost = -math.inf, 0
 
     def _stamp(self):
         """See an edit even when a stopped scan never reaches its final check."""
@@ -322,7 +322,10 @@ class _KeptScanRows:
 
     def _resume(self):
         for torn in self.path.parent.glob("observations-*.tmp"):
-            torn.unlink(missing_ok=True)
+            # A recent file can belong to another scan that is still writing it.
+            with suppress(OSError):
+                if time.time() - torn.stat().st_mtime > 3600:
+                    torn.unlink()
         saved = _read_python_scan(self.path, self.key, self.scope) or {}
         self.rows, self.second = saved.get("rows", {}), saved.get("second", {})
         self.seen, self.first = set(self.rows), len(self.rows)
@@ -347,10 +350,7 @@ class _KeptScanRows:
         self.seen.add(relative)
         if row[2] == "audited" and _exact_json([*row]):
             self.rows[relative] = json.loads(json.dumps(row))
-        waited = time.monotonic() - self.written >= _KEEP_SECONDS
-        if waited or len(self.seen) == len(self.sources):
-            self._write()
-            self.written = time.monotonic()
+        self._save(len(self.seen) == len(self.sources))
 
     def checked(self, captured):
         """Second-pass rows already regenerated from these exact bytes."""
@@ -365,7 +365,20 @@ class _KeptScanRows:
         """A failed regeneration returns no rows, so never keep an empty answer."""
         if rows and path in self.bound and _exact_json(rows):
             self.second[path] = copy.deepcopy(rows)
+            self._save()
+
+    def forget(self):
+        """Drop rows from a batch that was rejected after they were kept."""
+        self.rows, self.second, self.seen = {}, {}, set()
+        self.path.unlink(missing_ok=True)
+
+    def _save(self, now=False):
+        """Spend at most about a twentieth of the scan on saving it."""
+        start = time.monotonic()
+        if now or start - self.written >= _KEEP_SECONDS * max(1, 20 * self.cost):
             self._write()
+            self.written = time.monotonic()
+            self.cost = self.written - start
 
     def _write(self):
         kept = {"first": self.first, "rows": self.rows, "second": self.second}
@@ -399,38 +412,6 @@ def _cached_python_lane(scan, root, **options):
     finally:
         stats["python_ms"] = round((time.perf_counter() - started) * 1000)
         stats["phase"] = "checking coverage"
-
-
-def _local_python_reuse(saved, reused, matches_test):
-    """Reuse only clean, self-contained rows inside a fresh project analysis."""
-    flagged = {row["path"] for row in saved["findings"]}
-    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
-
-    def lookup(relative, data, tree, patterns):
-        binding = clean.get(relative)
-        if (
-            not binding
-            or data is None
-            or sha256(data).hexdigest() != binding["sha256"]
-            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
-            or Path(relative).name == "conftest.py"
-            or matches_test(relative, patterns["python_files"])
-        ):
-            return None
-        # Even import-free classes can inherit a contract from another module's
-        # override. Calls can depend on workspace-wide provider mutations.
-        for node in ast.walk(tree):
-            if isinstance(
-                node,
-                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
-            ):
-                return None
-            if getattr(node, "decorator_list", None):
-                return None
-        reused.append(relative)
-        return binding, [], "audited"
-
-    return lookup
 
 
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):

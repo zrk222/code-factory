@@ -3570,6 +3570,8 @@ def _batch_absorb(source_model_out, states):
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget()
             raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
         if item is not None:
             current.index.validated.update(item[1])

@@ -3302,6 +3302,7 @@
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
+      : reviewedRow(row) ? "Findings reviewed"
       : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
@@ -3320,6 +3321,7 @@
       return item;
     }
     function resultTone(row) {
+      if (reviewedRow(row)) return "review";
       if (row.resolved || row.recovered) return "good";
       if (row.history_only || ["interrupted","stale"].includes(row.status)) return "history";
       if (row.status==="running") return "active";
@@ -3431,7 +3433,7 @@
       paintInspection(button,item);
     }
     function commandLine(name, row) {
-      const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
+      const item=line(name, recoveredRow(row) ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
       const meta=document.createElement("span");
@@ -3445,6 +3447,7 @@
       }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
+      if (reviewedRow(row)) parts.push(countFormat.format(row.accepted)+" accepted by review · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
         ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");
       if (row.worker_coverage?.length) {
@@ -4293,6 +4296,9 @@
       if(status.textContent!==note) status.textContent=note;
     }
     const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS" || row.verdict==="STATIC_CLEAN");
+    // A person accepted every finding. Done, but never shown as clean or passed.
+    const reviewedRow = row => row.verdict==="STATIC_REVIEWED" && row.status==="finished" && row.exit_code===0;
+    const recoveredRow = row => row.recovered && !reviewedRow(row);
     const limitedScan = row => row?.action==="scan" && row.status==="finished" && row.exit_code===0 &&
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
@@ -4302,7 +4308,7 @@
     let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
-      if (activeFilter === "complete" && !completedRow(row)) return false;
+      if (activeFilter === "complete" && !completedRow(row) && !reviewedRow(row)) return false;
       if (activeFilter === "open" && (!needsReview(row) || row.resolved || row.history_only)) return false;
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
@@ -4512,9 +4518,9 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
-          : recent ? (review ? "Scan limited" : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
+          : recent ? (review ? "Scan limited" : reviewedRow(recent) ? outcome(recent) : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
-          : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
+          : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
@@ -5209,7 +5215,7 @@
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
-          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
+          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN","STATIC_REVIEWED"].includes(command.verdict) ? "limited"
           : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;
@@ -5617,7 +5623,7 @@
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
-      const completed = rows.filter(completedRow).length;
+      const completed = rows.filter(row => completedRow(row) || reviewedRow(row)).length;
       const current = currentStage(live);
       const busy = new Set(running.map(row => row.brick));
       const owner = brickOf(current?.module);

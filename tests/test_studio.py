@@ -9322,6 +9322,18 @@ _UNSEALED_PROBLEMS = {
     "no_baseline": lambda result: result["gate"].update(baseline=None),
     "fast_check": lambda result: result.update(fast_checks=_SAMPLE_FAST_CHECKS),
 }
+
+
+def _add_accepted_oracle_gap(result):
+    """An accepted finding must not hide a test that could not be judged."""
+    row = {**result["static_security"]["findings"][0], "finding_id": "f" * 64}
+    result["static_security"]["findings"].append(
+        dict(row, code="QUALITY_UNKNOWN_TEST_ORACLE", severity="MEDIUM")
+    )
+    accepted = result["gate"]["accepted_findings"]
+    accepted.append(dict(accepted[0], finding_id="f" * 64))
+
+
 # These carry a valid receipt, so only the reviewed rule itself can refuse them.
 _SEALED_PROBLEMS = {
     "partial": lambda result: result["static_security"]["audit_coverage"].update(
@@ -9330,6 +9342,10 @@ _SEALED_PROBLEMS = {
     "gap": lambda result: result["file_policy"].update(state="INCOMPLETE", gaps=1),
     "lead": lambda result: result["file_policy"].update(state="REVIEW", leads=[{}]),
     "regression": lambda result: result["static_security"].update(regressions=[{}]),
+    "database": lambda result: result["static_security"].update(
+        database_context={"status": "INCOMPLETE"}
+    ),
+    "oracle": _add_accepted_oracle_gap,
 }
 
 
@@ -9359,6 +9375,43 @@ def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem)
     assert row["observations"] >= 1 and "accepted" not in row
     assert view["resolved_commands"] == 0
     assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_reviewed_scan_page_never_reads_as_finished_or_clean(reviewed_scan):
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    _, view = reviewed_scan()
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+        if not Path(executable).is_file():
+            pytest.skip("Reviewed scan page needs Chromium")
+        with playwright.chromium.launch(executable_path=executable) as browser:
+            page = browser.new_page()
+            html = _activity_html("test-token")
+            page.route("**/*", lambda route: route.fulfill(status=404))
+            page.route(
+                url, lambda route: route.fulfill(content_type="text/html", body=html)
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=view)
+            )
+            page.goto(url)
+            # Read only what the page shows. Its script holds every label as text.
+            run = page.locator("li.run", has_text="Findings reviewed").first
+            api.expect(run).to_have_attribute("data-tone", "review")
+            shown = run.evaluate("node => node.textContent")
+            assert "Findings reviewed" in shown
+            assert "1 accepted by review · deep verification pending" in shown
+            row = view["operations"][0]
+            assert page.evaluate("row => reviewedRow(row)", row) is True
+            assert page.evaluate("row => completedRow(row)", row) is False
+            state = page.locator("#live-progress-state")
+            api.expect(state).to_have_text("Review coverage")
+            # The brick card must not call an accepted finding resolved either.
+            card = page.locator(".brick-state", has_text="Findings reviewed")
+            api.expect(card).to_have_count(1)
 
 
 def test_reviewed_scan_record_needs_a_matching_count_and_no_gaps():

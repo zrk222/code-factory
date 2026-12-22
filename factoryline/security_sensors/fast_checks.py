@@ -1637,23 +1637,31 @@ _OPAQUE_SUFFIXES = (
 )
 
 
-def _exclude_tool_caches(root, inputs):
+def _tracked_names(root):
+    """Names in this repository's own Git index, or None when Git cannot tell."""
+    # A staged snapshot has no index of its own.
+    if not os.path.lexists(root / ".git"):
+        return None
+    try:
+        return {name.casefold() for name in git_inventory_names(root, True)}
+    except (OSError, ValueError):
+        return None
+
+
+def _exclude_tool_caches(inputs, tracked):
     """Leave a root cache out only when Git confirms that it tracks nothing there."""
+    if tracked is None:
+        return
 
     def inside(folder, name):
         return name.startswith(folder + "/")
 
-    found = [f for f in _TOOL_CACHES if any(inside(f, r["path"]) for r in inputs)]
-    # A staged snapshot has no index of its own, so nothing is excluded there.
-    if not found or not os.path.lexists(root / ".git"):
-        return
-    try:
-        specs = tuple(f":(icase){folder}" for folder in found)
-        tracked = git_inventory_names(root, True, pathspecs=specs)
-    except (OSError, ValueError):
-        return
-    names = [name.casefold() for name in tracked]
-    unused = [f for f in found if not any(inside(f, name) for name in names)]
+    # Git lists a submodule as one name, so a listed parent also counts as tracked.
+    unused = [
+        folder
+        for folder in _TOOL_CACHES
+        if not any(inside(folder, n) or inside(n, folder + "/") for n in tracked)
+    ]
     for row in inputs:
         if any(inside(folder, row["path"]) for folder in unused):
             row.setdefault("reason_code", "tool_cache")
@@ -1677,26 +1685,45 @@ def check_file_policy(
     root: Path, inputs: list[dict], limit: int, *, static=None, records_required=False
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
+    tracked = None
     if static is not None:
         inputs = [dict(row) for row in inputs]
         _python_file_reasons(inputs, static)
-        _exclude_tool_caches(root, inputs)
+        tracked = _tracked_names(root)
+        _exclude_tool_caches(inputs, tracked)
     return _policy_rows(
-        root, inputs, limit, _POLICY_TOTAL, [], [], records_required=records_required
+        root,
+        inputs,
+        limit,
+        _POLICY_TOTAL,
+        [],
+        [],
+        records_required=records_required,
+        tracked=tracked,
     )
 
 
 def _policy_rows(
-    root, inputs, remaining, byte_limit, files, leads, *, records_required=False
+    root,
+    inputs,
+    remaining,
+    byte_limit,
+    files,
+    leads,
+    *,
+    records_required=False,
+    tracked=None,
 ):
     # Keep the same file and byte ceilings. Generated reports must not starve
-    # source checks merely because their directory sorts before the code. Bulky
-    # and binary files wait until the small text files have been checked.
+    # source checks merely because their directory sorts before the code. Tracked
+    # files go before untracked ones of the same kind, small before bulky, and
+    # binary files wait until the text has been checked.
     ordered = sorted(
         inputs,
         key=lambda r: (
             not polyglot_language(r["path"]),
             r["path"].lower().endswith(_OPAQUE_SUFFIXES),
+            tracked is not None and r["path"].casefold() not in tracked,
             r.get("bytes", 0),
             r["path"],
         ),

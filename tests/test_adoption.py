@@ -8552,6 +8552,64 @@ def test_kept_scan_rows_stop_when_a_source_changes_during_the_scan(
     unit.write_text(original)
 
 
+def test_kept_rows_are_saved_on_a_schedule_that_grows_with_their_cost(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_scan_lanes as lanes
+
+    clock, writes = [100.0], []
+
+    def slow_write(self):
+        writes.append(clock[0])
+        clock[0] += 0.5
+
+    monkeypatch.setattr(lanes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(lanes._KeptScanRows, "_write", slow_write)
+    names = [f"m{n}.py" for n in range(200)]
+    sources = [{"path": name, "sha256": "0" * 64} for name in names]
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", sources))
+    kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+    kept.root, kept.seen, kept.bound = tmp_path, set(), set(names)
+    row = {"path": "m0.py", "line": 1}
+    for name in names:
+        kept.keep_check(name, [dict(row, path=name)])
+        clock[0] += 0.2
+    # Every finished row is kept, while saving takes a small share of the time.
+    assert len(kept.second) == len(names)
+    assert 2 <= len(writes) <= 6
+
+
+def test_rejected_worker_batch_leaves_no_rows_for_a_retry(resumable_scan):
+    from factoryline import audit_action_refs, repo_scan_lanes
+    from factoryline.runtime_audit_common import RuntimeAuditError
+    from factoryline.worker_budget import _SCAN_STATS
+
+    resumable_scan(3)
+    path = next(resumable_scan.cache.glob("python-*/observations-partial.bin"))
+    assert json.loads(path.read_bytes()[32:])["rows"]
+    kept = object.__new__(repo_scan_lanes._KeptScanRows)
+    kept.rows, kept.second, kept.seen = {"a.py": [None, [], "audited"]}, {}, {"a.py"}
+    kept.path = path
+    token = _SCAN_STATS.set({"second_pass": kept})
+    try:
+        with pytest.raises(RuntimeAuditError, match="Shared batch rejected"):
+            audit_action_refs._batch_absorb({}, [(False, [])])
+    finally:
+        _SCAN_STATS.reset(token)
+    assert not kept.rows and not kept.seen and not path.exists()
+
+
+def test_resume_leaves_the_cache_file_another_scan_is_writing(resumable_scan):
+    resumable_scan(3)
+    shard = next(resumable_scan.cache.glob("python-*"))
+    active, torn = shard / "observations-now.tmp", shard / "observations-old.tmp"
+    active.write_bytes(b"being written")
+    torn.write_bytes(b"torn write")
+    os.utime(torn, (1, 1))
+    resumable_scan(3)
+    assert active.exists() and not torn.exists()
+
+
 def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
     resumable_scan, monkeypatch
 ):
