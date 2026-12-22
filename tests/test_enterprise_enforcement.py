@@ -1012,7 +1012,11 @@ def test_counterexample_source_requires_exact_schema() -> None:
             }
         ],
     }
-    assert validate_counterexample_source(source) == source
+    try:
+        normalized = validate_counterexample_source(source)
+    except CounterexampleError as exc:
+        raise AssertionError("A valid source must be accepted") from exc
+    assert normalized == source
 
     missing_id = {key: value for key, value in source.items() if key != "id"}
     for malformed in (missing_id, {**source, "extra": True}):
