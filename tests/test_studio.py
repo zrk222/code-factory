@@ -8595,6 +8595,41 @@ def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path
     assert studio._viewer_port_hint(tmp_path, directory) == 0
 
 
+def test_live_pulse_reports_when_a_page_last_connected(tmp_path):
+    import http.client
+    from http.server import ThreadingHTTPServer
+
+    from factoryline.studio import _ActivityHandler
+
+    handler = type(
+        "PulseActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "page-secret"},
+    )
+
+    def get(path, **headers):
+        connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+        connection.request("GET", path, headers=headers)
+        body = connection.getresponse().read()
+        connection.close()
+        return json.loads(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert get("/api/live/pulse")["page_seconds"] is None
+            get("/api/live", **{"X-Factory-Studio-Token": "wrong"})
+            assert get("/api/live/pulse")["page_seconds"] is None
+            get("/api/live", **{"X-Factory-Studio-Token": "page-secret"})
+            assert 0 <= get("/api/live/pulse")["page_seconds"] < 60
+            server.last_page -= 600  # polling the pulse is not a page view
+            assert get("/api/live/pulse")["page_seconds"] >= 600
+            assert "page_seconds" not in get("/api/live/health")
+        finally:
+            server.shutdown()
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
     from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record
