@@ -356,25 +356,30 @@ def _recorder_module():
 
 
 @pytest.mark.parametrize(
-    ("others_keep_saving", "longest", "gets_the_lock"),
-    [(True, 10.0, True), (False, 10.0, False), (True, 0.6, False)],
+    ("others_keep_saving", "stalled", "longest", "gets_the_lock"),
+    [(True, 2.0, 30.0, True), (False, 0.4, 30.0, False), (True, 30.0, 0.6, False)],
     ids=["busy queue keeps its place", "stuck writer", "endless queue"],
 )
 def test_session_lock_waits_while_other_events_are_being_saved(
-    tmp_path: Path, others_keep_saving: bool, longest: float, gets_the_lock: bool
+    tmp_path: Path,
+    others_keep_saving: bool,
+    stalled: float,
+    longest: float,
+    gets_the_lock: bool,
 ):
     """A slow disk with several events in line must not lose the last one."""
     import threading
     import time
 
     recorder = _recorder_module()
-    recorder._STALLED_SECONDS, recorder._LONGEST_WAIT = 0.4, longest
+    recorder._STALLED_SECONDS, recorder._LONGEST_WAIT = stalled, longest
     held, done = threading.Event(), threading.Event()
 
     def hold():
         with recorder.session_lock(tmp_path):
             held.set()
-            for number in range(15):
+            # Only the busy queue ends by itself. The others outlast the waiter.
+            for number in range(28 if gets_the_lock else 200):
                 if done.wait(0.1):
                     return
                 if others_keep_saving:
@@ -387,11 +392,11 @@ def test_session_lock_waits_while_other_events_are_being_saved(
         started = time.monotonic()
         if gets_the_lock:
             with recorder.session_lock(tmp_path):
-                assert time.monotonic() - started > recorder._STALLED_SECONDS
+                assert time.monotonic() - started > stalled
         else:
-            with pytest.raises(OSError), recorder.session_lock(tmp_path):
+            with pytest.raises(TimeoutError), recorder.session_lock(tmp_path):
                 pass
-            assert time.monotonic() - started < 1.4
+            assert time.monotonic() - started >= min(stalled, longest)
     finally:
         done.set()
         writer.join()

@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 
 def canonical(value: object) -> bytes:
@@ -91,7 +91,9 @@ def session_lock(target: Path):
         try:
             yield
         finally:
-            _unlock(stream)
+            # Closing still frees the lock, so never hide the writer's own error.
+            with suppress(OSError):
+                _unlock(stream)
 
 
 def _tail(target: Path) -> tuple[int, str | None]:
