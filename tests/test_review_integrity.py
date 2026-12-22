@@ -7716,6 +7716,22 @@ def test_native_helper_catalogs_bind_live_predicate_code_and_catalog_schema(
     assert source_provenance.public_symbolic_binding is original
 
 
+def test_empty_symbolic_findings_do_not_rehash_the_source(monkeypatch):
+    from factoryline import source_provenance
+
+    def unexpected_context(*args):
+        pytest.fail("empty findings cannot consume a source proof")
+
+    monkeypatch.setattr(
+        source_provenance, "_symbolic_finding_context", unexpected_context
+    )
+    findings = []
+    assert (
+        source_provenance.public_symbolic_findings("source.py", None, findings, None)
+        is findings
+    )
+
+
 def test_public_symbolic_boundary_preserves_unproved_primitive_and_rejects_unbound_facts():
     from factoryline import source_provenance
     from factoryline import review_integrity as integrity
