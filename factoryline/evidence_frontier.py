@@ -22,6 +22,33 @@ from . import compat_sha as _digest
 from . import CodedError
 
 
+def advisory_source_locations(judgment, files):
+    """Collect source-bound locations after judgment schema validation."""
+    if judgment["verdict"] != "BLOCK":
+        return set()
+    return {
+        (f["file"], f["line"])
+        for f in judgment["findings"]
+        if 1 <= f["line"] <= len(files.get(f["file"], ()))
+        and files[f["file"]][f["line"] - 1].strip()
+    }
+
+
+def candidate_review_routes(packet, review_digests, candidate_sets, confirmed):
+    """Select at most six unresolved locations without exposing peer judgments."""
+    counts = {}
+    for candidates in candidate_sets:
+        for loc in candidates - confirmed:
+            counts[loc] = counts.get(loc, 0) + 1
+    routes = [
+        dict(file=path, line=line)
+        for path, line in sorted(counts, key=lambda loc: (-counts[loc], loc))[:6]
+    ]
+    return routes, hashlib.sha256(
+        _canonical([packet, review_digests, routes])
+    ).hexdigest()
+
+
 REQUEST_SCHEMA = "factory.evidence-frontier-request.v1"
 EVALUATION_SCHEMA = "factory.proofsearch-evaluation.v1"
 FRONTIER_SCHEMA = "factory.evidence-frontier.v1"

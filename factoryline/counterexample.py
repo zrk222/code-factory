@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from . import canonical_json_compat_bytes as _canonical, read_bounded
+from .evidence_frontier import advisory_source_locations, candidate_review_routes
 
 from hashlib import sha256
 from itertools import combinations
@@ -367,7 +368,14 @@ def _read_vote(root, name, packet, files, *, single=False):
     if not _IDENTIFIER.fullmatch(vote.get("reviewer", "")):
         raise ValueError("Invalid reviewer")
     verdict, locations = _v4_vote(vote.get("judgment"), files, single=single)
-    return vote["reviewer"].casefold(), verdict, locations, sha256(raw).hexdigest()
+    candidates = advisory_source_locations(vote["judgment"], files)
+    return (
+        vote["reviewer"].casefold(),
+        verdict,
+        locations,
+        sha256(raw).hexdigest(),
+        candidates,
+    )
 
 
 def _needs_second(verdict, exact):
@@ -427,9 +435,11 @@ def _review_pair(root, args, packet, files):
     if len({v[0] for v in votes}) != len(votes):
         raise ValueError("Repeated reviewer")
     decision, first = _decision_for_pair(*votes[:2], single=single)
+    exact = set(first[1])
     selected = 1
     if args.second_look:
         alternate, second = _decision_for_pair(*votes[2:], single=single)
+        exact.update(second[1])
         selected = _select_pair(first, second)
         if selected == 2:
             decision = alternate
@@ -437,13 +447,19 @@ def _review_pair(root, args, packet, files):
         {k: f[k] for k in ("file", "line", "peer_line")}
         for f in decision["confirmed_findings"]
     ]
+    review_digests = [v[3] for v in votes]
+    routes, route_digest = candidate_review_routes(
+        packet, review_digests, [v[4] for v in votes], exact
+    )
     return dict(
         state="REVIEWED",
         verdict=decision["verdict"],
         review_status=[v[1] for v in votes],
-        review_sha256=[v[3] for v in votes],
+        review_sha256=review_digests,
         evidence_pair=selected,
         second_look_recommended=not args.second_look and _needs_second(*first),
+        candidate_locations=routes,
+        candidate_locations_sha256=route_digest,
         matches=matches,
         exact_matches=sum(m["line"] == m["peer_line"] for m in matches),
     )
@@ -488,7 +504,16 @@ def review_counterexample(root, args):
         files, bindings = _load_review_sources(root, args.files)
         hints = _review_anchors(args.anchor, files)
         ranked = _rank_spans(files, issue.decode("utf-8"), hints)
-        engine = sha256(Path(__file__).read_bytes()).hexdigest()
+        engine = sha256(
+            _canonical(
+                [
+                    sha256(Path(__file__).read_bytes()).hexdigest(),
+                    sha256(
+                        Path(__file__).with_name("evidence_frontier.py").read_bytes()
+                    ).hexdigest(),
+                ]
+            )
+        ).hexdigest()
         rubric = (
             SINGLE_RUBRIC if getattr(args, "single_witness", False) else LOCAL_RUBRIC
         )
