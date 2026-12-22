@@ -3510,6 +3510,13 @@ def _collect_spawned_parts(pool, chunks):
     return parts
 
 
+def _spawn_fallback(reason):
+    """Scan serially. The serial rows must replace any the failed pool returned."""
+    if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+        kept.forget(resumed=False)
+    return note_scan_dispatch(fallback=reason)
+
+
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .worker_budget import persistent_spawn_pool, retire_spawn_pool
@@ -3535,9 +3542,9 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
         parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
     except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
-        return note_scan_dispatch(fallback=spawn_pool_failure())
+        return _spawn_fallback(spawn_pool_failure())
     if any(part is None for part in parts):
-        return note_scan_dispatch(fallback="worker could not verify the full snapshot")
+        return _spawn_fallback("worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)

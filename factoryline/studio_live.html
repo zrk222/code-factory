@@ -3733,7 +3733,7 @@
       for (const item of recent || []) {
         const card = slots.get(item.brick)?.querySelector(".brick");
         if (!card || card.dataset.running === "true") continue;
-        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : "#ed4967");
+        card.style.setProperty("--result", reviewedRow(item) ? "var(--warm)" : item.exit_code === 0 ? "#15bc80" : "#ed4967");
         flash(card, "result-flash");
       }
     }
@@ -4308,7 +4308,7 @@
     let lastTimeline;
     function matchesFilter(row) {
       if (activeFilter === "running" && row.status !== "running") return false;
-      if (activeFilter === "complete" && !completedRow(row) && !reviewedRow(row)) return false;
+      if (activeFilter === "complete" && !completedRow(row)) return false;
       if (activeFilter === "open" && (!needsReview(row) || row.resolved || row.history_only)) return false;
       if (activeFilter === "resolved" && !row.resolved) return false;
       if (activeFilter === "attention" && !needsReview(row)) return false;
@@ -4497,7 +4497,8 @@
         if (recent && !review) earlierBricks.add(brick);
         if (review) reviews++;
         const currentError = needsAttention && !historyOnly && !recent && !review;
-        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
+        const accepted = !newerStage && !historyOnly && reviewedRow(recent || latest || {});
+        const state = working ? "running" : historyOnly ? "idle" : review || accepted ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
         card.dataset.openError = String(currentError);
         if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
@@ -5623,7 +5624,7 @@
       paintEvidence(rows,data.issue_history);
       lastPaint = [rows, live, data.issue_history || rows, data.latest_by_brick, data.active_by_brick];
       const running = Object.values(data.active_by_brick);
-      const completed = rows.filter(row => completedRow(row) || reviewedRow(row)).length;
+      const completed = rows.filter(completedRow).length;
       const current = currentStage(live);
       const busy = new Set(running.map(row => row.brick));
       const owner = brickOf(current?.module);

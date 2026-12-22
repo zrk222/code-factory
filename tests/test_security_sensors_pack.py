@@ -571,6 +571,18 @@ def test_policy_limit_checks_tracked_files_before_untracked_ones(tmp_path):
         }
 
 
+def test_policy_limit_treats_submodule_files_as_tracked(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks
+
+    files = {"vendor/lib/app.js": b"let ready = true;\n", "x.js": b"1"}
+    rows = _policy_repo(tmp_path, files, None)
+    # Git lists a submodule as one name and never the files inside it.
+    monkeypatch.setattr(fast_checks, "_tracked_names", lambda _: {"vendor/lib"})
+    report = fast_checks.check_file_policy(tmp_path, rows, 1, static={})
+    left = [row["path"] for row in report["files"] if row["handling"] == "budget"]
+    assert left == ["x.js"]
+
+
 def test_policy_limit_checks_small_text_before_bulky_and_binary_files(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 
@@ -1702,3 +1714,33 @@ def test_launch_reports_distinguish_local_variants_from_templates(tmp_path):
         report = run(tmp_path)
         assert [row["where"] for row in report["blockers"]] == [".env.production.local"]
         assert ".env.production.local" in report["blockers"][0]["fix_preview"]
+
+
+@pytest.mark.parametrize(
+    "line,found",
+    [
+        ("const re = /^(a+)+$/;", True),
+        ("new RegExp('(?:[a-z]*)*x')", True),
+        ("if (line.startsWith('+++ ')) next();", False),
+        ("const head = '--- a/x.py\\n+++ b/x.py';", False),
+        ("const n = '5' + (i++)+1 + 'px';", False),
+    ],
+)
+def test_redos_rule_needs_a_repeated_group_not_a_diff_header(line, found):
+    import re
+    from factoryline.security_sensors import core
+
+    rules = [row for group in _all_pattern_rules(core) for row in group]
+    rule = next(row for row in rules if row["rule_id"] == "TSJS-RE-DOS-006")
+    assert bool(re.search(rule["pattern"], line)) is found
+
+
+def _all_pattern_rules(core):
+    tables = [value for value in vars(core).values() if isinstance(value, dict)]
+    return [
+        rows
+        for table in tables
+        for rows in table.values()
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict)
+        if "pattern" in rows[0]
+    ]

@@ -123,7 +123,7 @@ RULES: dict[str, list[dict]] = {
             severity="note",
             cwe="1333",
             message="nested quantifier regex on possibly user input (ReDoS)",
-            pattern=r"['\"][^'\"]{0,40}(\+\+|\*)\+[^'\"]{0,40}['\"]",
+            pattern=r"['\"/][^'\"\n]{0,60}\([^()'\"\n]{0,40}[^()'\"\s+*][+*]\)[+*]",
         ),
     ],
     "ruby": [

@@ -9412,6 +9412,31 @@ def test_reviewed_scan_page_never_reads_as_finished_or_clean(reviewed_scan):
             # The brick card must not call an accepted finding resolved either.
             card = page.locator(".brick-state", has_text="Findings reviewed")
             api.expect(card).to_have_count(1)
+            brick = page.locator(".brick", has=card)
+            api.expect(brick).to_have_attribute("data-state", "review")
+            # Accepted findings need no action, and they are not a finished pass.
+            assert page.evaluate("attentionCount.textContent") == "0"
+            assert page.evaluate("completeCount.textContent") == "0"
+            page.evaluate("activeFilter='complete'")
+            assert page.evaluate("row => matchesFilter(row)", row) is False
+
+
+def test_reviewed_scan_panel_line_reads_reviewed(reviewed_scan):
+    from factoryline import live_activity as live
+
+    _, view = reviewed_scan()
+    assert view["latest_by_brick"]["factory"]["recovered"] is True
+    assert live._brick_line("factory", view) == ("REVIEWED", "scan")
+
+
+def test_scan_of_a_single_file_is_refused_and_never_recorded_as_a_failure(
+    reviewed_scan, capsys
+):
+    # The command checked nothing, so Live must not show a red scan for it.
+    args = ["scan", "app.py", "--static-only"]
+    row, view = reviewed_scan(args=args)
+    assert (row["action"], row["exit_code"]) == ("scan", 2)
+    assert row.get("verdict") is None and row.get("observations") is None
 
 
 def test_reviewed_scan_record_needs_a_matching_count_and_no_gaps():

@@ -3029,6 +3029,8 @@ def _brick_line(brick, activity):
         return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
             "action"
         ]
+    if row.get("verdict") == "STATIC_REVIEWED":
+        return "REVIEWED", row["action"]
     return ("RESOLVED" if row.get("recovered") else "COMPLETE"), row["action"]
 
 

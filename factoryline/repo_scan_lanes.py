@@ -239,6 +239,7 @@ def _state_for_findings(
 
 _SCAN_CACHE_BYTES = 4 * 1024 * 1024
 _KEEP_SECONDS = 1  # Finished work a stopped scan may lose. Grows if saving is slow.
+_KEEP_MOST = 10  # One stalled write must not put off every later save.
 
 
 def _read_python_scan(path, key, scope):
@@ -328,6 +329,7 @@ class _KeptScanRows:
                     torn.unlink()
         saved = _read_python_scan(self.path, self.key, self.scope) or {}
         self.rows, self.second = saved.get("rows", {}), saved.get("second", {})
+        self.resumed = dict(self.rows)
         self.seen, self.first = set(self.rows), len(self.rows)
         self.before = self.first + len(self.second)
         scan_progress(python_files_reused=self.first)
@@ -367,15 +369,20 @@ class _KeptScanRows:
             self.second[path] = copy.deepcopy(rows)
             self._save()
 
-    def forget(self):
-        """Drop rows from a batch that was rejected after they were kept."""
-        self.rows, self.second, self.seen = {}, {}, set()
+    def forget(self, resumed=True):
+        """Drop a rejected batch, and earlier attempts too unless told otherwise."""
+        self.rows = {} if resumed else dict(self.resumed)
+        self.second, self.seen = {} if resumed else self.second, set(self.rows)
         self.path.unlink(missing_ok=True)
+        if self.rows:
+            self._write()
 
     def _save(self, now=False):
-        """Spend at most about a twentieth of the scan on saving it."""
+        """Aim to spend about a twentieth of the scan on saving it."""
         start = time.monotonic()
-        if now or start - self.written >= _KEEP_SECONDS * max(1, 20 * self.cost):
+        if now or start - self.written >= min(
+            _KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost)
+        ):
             self._write()
             self.written = time.monotonic()
             self.cost = self.written - start

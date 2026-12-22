@@ -1648,6 +1648,12 @@ def _tracked_names(root):
         return None
 
 
+def _is_tracked(name, tracked):
+    """Git lists a submodule as one name, so a listed parent also counts."""
+    parts = name.casefold().split("/")
+    return any("/".join(parts[:end]) in tracked for end in range(len(parts), 0, -1))
+
+
 def _exclude_tool_caches(inputs, tracked):
     """Leave a root cache out only when Git confirms that it tracks nothing there."""
     if tracked is None:
@@ -1723,7 +1729,7 @@ def _policy_rows(
         key=lambda r: (
             not polyglot_language(r["path"]),
             r["path"].lower().endswith(_OPAQUE_SUFFIXES),
-            tracked is not None and r["path"].casefold() not in tracked,
+            tracked is not None and not _is_tracked(r["path"], tracked),
             r.get("bytes", 0),
             r["path"],
         ),

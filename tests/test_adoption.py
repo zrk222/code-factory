@@ -8577,6 +8577,59 @@ def test_kept_rows_are_saved_on_a_schedule_that_grows_with_their_cost(
     # Every finished row is kept, while saving takes a small share of the time.
     assert len(kept.second) == len(names)
     assert 2 <= len(writes) <= 6
+    # One stalled write must not stop later work from being saved.
+    kept.written, kept.cost = clock[0], 30
+    clock[0] += 11
+    before = len(writes)
+    kept.keep_check(names[0], [dict(row)])
+    assert len(writes) == before + 1
+
+
+@pytest.mark.parametrize("failure", ["unverified", "raised"])
+def test_failed_worker_pool_keeps_only_rows_from_earlier_attempts(
+    tmp_path, monkeypatch, failure
+):
+    from factoryline import audit_action_refs as refs, repo_scan_lanes as lanes
+    from factoryline import worker_budget
+
+    names = ["early.py", "pool.py", "late.py"]
+    for name in names:
+        (tmp_path / name).write_text("x = 1\n")
+    sources = [{"path": name, "sha256": "0" * 64} for name in names]
+    memo = (tmp_path / "observations.bin", b"key" * 11, (b"shared", sources))
+    kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+    kept.root, kept.stamp = tmp_path, None
+    kept.stamp = kept._stamp()
+    kept._resume()
+    early = [None, [], "audited"]
+    kept.rows, kept.seen, kept.first = {"early.py": early}, {"early.py"}, 1
+    kept.resumed = dict(kept.rows)
+
+    class Pool:
+        def map(self, _run, _chunks):
+            yield [(tmp_path / "pool.py", (None, ["pool"], "audited"))], None
+            if failure == "raised":
+                raise RuntimeError("Shared batch rejected.")
+            yield None
+
+    monkeypatch.setattr(refs, "spawn_scan_workers", lambda *_: 2)
+    monkeypatch.setattr(refs, "_spawn_scan_chunks", lambda *_, **__: [1, 2])
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
+    monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _: None)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    stats = {"keep_row": kept.keep, "second_pass": kept}
+    token = worker_budget._SCAN_STATS.set(stats)
+    try:
+        jobs = [(tmp_path / name,) for name in names[1:]]
+        assert refs.map_scan_jobs_spawned(jobs, tmp_path, {}, None, False, {}) is None
+    finally:
+        worker_budget._SCAN_STATS.reset(token)
+    # The serial scan replaces the failed pool. Its own row must be the one kept.
+    assert set(kept.rows) == {"early.py"}
+    saved = lanes._read_python_scan(kept.path, kept.key, kept.scope)
+    assert set(saved["rows"]) == {"early.py"}
+    kept.keep(tmp_path / "pool.py", (None, ["serial"], "audited"))
+    assert kept.rows["pool.py"][1] == ["serial"]
 
 
 def test_rejected_worker_batch_leaves_no_rows_for_a_retry(resumable_scan):
