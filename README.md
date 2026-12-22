@@ -218,9 +218,13 @@ The allowances below cover Proof Agent workflows and explicitly metered integrat
 
 **Full Suite** includes **100 workflows and 100 scans per named seat each month**. The US$12.95 monthly promotion runs through April 30, 2027. The rate may change afterward. Pay **US$139.95 annually** to lock in 12 months, US$15.45 less than twelve payments at the promotional price. Applicable taxes are extra. [Plan details](https://github.com/zrk222/code-factory/blob/main/docs/commercial-model.md).
 
+**Subscriptions bill immediately and renew automatically.** The Full Suite allowance starts February 2, 2027 at 00:00 UTC. You can wait until then to subscribe. A monthly subscription started in December renews before the allowance begins.
+
+Prices are in US dollars. Stripe may show a local currency total. The Canadian dollar quote included a 4% currency conversion fee. Check the currency, conversion fee and total before confirming.
+
 [Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
 
-Subscriptions bill immediately and renew automatically. You can wait until February 2 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+After payment, use your checkout email to claim your key within 30 minutes. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ### RED-TEAM · 25-tool MCP security suite
 
