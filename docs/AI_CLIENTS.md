@@ -379,7 +379,7 @@ Every configured MCP client can inspect the same bounded surfaces:
 - `factory.search_audit_rules` for context-bounded discovery of relevant
   six-lane rejection conditions and required evidence before a human-run audit;
   it never executes the selected lane; and
-- `factory.graph_ops` for commit-local Proof-Delta halt telemetry: a
+- `factory.graph_ops` with `format=json` for commit-local Proof-Delta halt telemetry: a
   `NO_GAIN_HALT` node explains the exact candidate/evidence digests, proof debt,
   and next fact-derived action without granting retry or execution authority;
 - `factory.release_decision` for a stateless MCP2-style `input_required`

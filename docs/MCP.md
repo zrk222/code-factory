@@ -109,6 +109,14 @@ consult it before choosing lanes, report unknown applicability as
 The catalog is guidance; it does not run a check or turn missing evidence into
 a pass.
 
+Four tools answer with a short form by default so they use less of an
+assistant's context. `factory.graph_ops` returns its summary; request
+`format=json` for the graph. `factory.github_overview` returns each list as
+`columns` and `rows`. `factory.mission_control_status` and
+`factory.appforge_status` leave out nested schema names, claim boundaries and
+permission blocks in which nothing is granted. For these three, request
+`detail=full` for every field. The answer names what was left out.
+
 When the current workspace's `origin` points to GitHub and the local GitHub
 CLI is already connected, any MCP client can request
 `factory.github_overview`. It lists up to the requested number of repositories
@@ -264,7 +272,7 @@ the native plugin runs explicit local CLI checks when installed.
 | `factory.status` | Local MCP boundary, version, and tool inventory | Read only |
 | `factory.first_lap_status` | First Lap mission, journey, holdout, and generated-file integrity status | Read only |
 | `factory.agui_review_events` | Bounded AGUI-style review cards and human-interrupt events derived from local First Lap status | Read only |
-| `factory.graph_ops` | Current deterministic Graph Ops snapshot | Read only |
+| `factory.graph_ops` | Compact Graph Ops summary; `format=json` returns the whole snapshot | Read only |
 | `factory.graph_impact` | Impact of 1–50 explicit root-relative changed paths | Read only |
 | `factory.developer_memory` | Exact-diff next-proof guidance with redacted continuity facts and observed local Git contribution context | Read only |
 | `factory.langgraph_assurance` | Compare two existing local LangGraph transition receipts; returns parity or a hash-only incident capsule | Read only |
@@ -338,7 +346,8 @@ does not claim a full external AGUI transport or open-ended generative UI.
 
 ### Proof-Delta halt telemetry
 
-The `factory.graph_ops` response includes `proof_delta_telemetry` records for
+The `factory.graph_ops` response with `format=json` includes
+`proof_delta_telemetry` records for
 each verified retry packet. A `NO_GAIN_HALT` record is bound to the exact
 candidate and evidence digests and includes the blocker type, candidate/evidence
 change flags, unresolved proof debt, and one fact-derived next action. The same
