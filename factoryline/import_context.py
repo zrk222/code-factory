@@ -3505,7 +3505,11 @@ def _security_call_observable(call, aliases, forwards):
     if id(function) not in forwards:
         # A tainted argument is walked into the callee to bind its primitive calls.
         forwards[id(function)] = any(
-            isinstance(node, ast.Call) and _security_primitive_call(node, aliases)
+            isinstance(node, ast.Call)
+            and (
+                _security_primitive_call(node, aliases)
+                or getattr(node.func, "attr", None) == "execute"
+            )
             for node in ast.walk(function)
         )
     return forwards[id(function)]
@@ -4056,6 +4060,161 @@ def _db_python_return_receiver_use(node, parents):
         and isinstance(fetch, ast.Call)
         and fetch.func is consumer
     )
+
+
+_SQL_HANDLE_TYPES = {
+    "sqlite3.Connection": ("sql-connection", "sqlite3"),
+    "sqlite3.Cursor": ("sql-cursor", "sqlite3"),
+    "psycopg.Connection": ("sql-connection", "psycopg"),
+    "psycopg.Cursor": ("sql-cursor", "psycopg"),
+    "mysql.connector.MySQLConnection": ("sql-connection", "mysql.connector"),
+    "mysql.connector.connection.MySQLConnection": (
+        "sql-connection",
+        "mysql.connector",
+    ),
+    "mysql.connector.cursor.MySQLCursor": ("sql-cursor", "mysql.connector"),
+    "sqlalchemy.engine.Connection": ("sql-connection", "sqlalchemy"),
+}
+
+
+def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
+    """Recognize explicitly imported SQL driver types at a top-level function signature."""
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set(), set()
+    if module is None or scope not in module.body:
+        return set(), set()
+    imports = resolve_imports(module, aliases, scope)
+    connections, cursors = set(), set()
+    arguments = scope.args
+    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+        annotation = arg.annotation
+        if isinstance(annotation, ast.Name):
+            name = imports.get(annotation.id)
+        elif isinstance(annotation, ast.Attribute) and isinstance(
+            annotation.value, ast.Name
+        ):
+            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
+        else:
+            continue
+        if name in _SQL_HANDLE_TYPES:
+            kind, driver = _SQL_HANDLE_TYPES[name]
+            bindings = connections if kind == "sql-connection" else cursors
+            bindings.add((kind, driver, arg.arg))
+    return connections, cursors
+
+
+def record_sql_parameter_call(flow, call, aliases, connections, cursors, helpers):
+    """Retain driver provenance at a proven direct local caller boundary."""
+    if not isinstance(call.func, ast.Name):
+        return
+    operands = [*call.args, *(keyword.value for keyword in call.keywords)]
+    origins = {
+        value: origin
+        for value in operands
+        if (
+            origin := _security_sql_argument_origin(
+                flow, value, aliases, connections, cursors, helpers
+            )
+        )
+    }
+    if not origins:
+        return
+    definition = _security_sql_direct_call_definition(flow, call)
+    if definition is None:
+        return
+    try:
+        arguments = flow.bind_source_call(call, definition, apply_defaults=False)
+    except (TypeError, ValueError):
+        return
+    if arguments:
+        tags = tuple(
+            sorted(
+                (*origins[value], name)
+                for name, value in arguments.items()
+                if isinstance(value, ast.AST) and value in origins
+            )
+        )
+        if tags:
+            helpers.setdefault(definition, set()).add(tags)
+
+
+def _security_sql_direct_call_definition(flow, call):
+    """Exclude uncertain binding and argument evaluation before replaying a callee."""
+    scope = getattr(call, "_security_lexical_scope", None)
+    declared = _security_scope_declared_names(scope, ast.Global) | getattr(
+        scope, "_security_nonlocal_names", set()
+    )
+    if call.func.id in declared:
+        if any(call.func.id in _bound_names(stmt) for stmt in scope.body):
+            return None
+    if any(isinstance(node, ast.NamedExpr) for node in ast.walk(call)):
+        return None
+    definition = flow._security_local_helper_definition(call)
+    if definition is None or definition.decorator_list:
+        return None
+    if isinstance(definition, ast.AsyncFunctionDef) and not isinstance(
+        getattr(call, "_security_parent", None), ast.Await
+    ):
+        return None
+    return (
+        definition
+        if any(
+            isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "execute"
+            for node in flow._lexical_nodes(definition)
+        )
+        else None
+    )
+
+
+def _security_sql_argument_origin(flow, value, aliases, connections, cursors, helpers):
+    if not isinstance(value, (ast.Call, ast.Name)):
+        return None
+    driver = flow._security_sql_connection_driver(value, aliases, connections)
+    driver = driver or flow._security_helper_call(value, "connection", aliases, helpers)
+    if driver:
+        return "sql-connection", driver
+    cursor = flow._security_sql_cursor_driver(
+        value, aliases, connections, cursors, helpers
+    )
+    return ("sql-cursor", cursor) if cursor else None
+
+
+def sql_scope_source_sink_findings(
+    flow, relative, scope, aliases, helpers, injected=()
+):
+    """Evaluate this scope with annotated or demonstrated database handle bindings."""
+    connections, cursors = sqlite_parameter_bindings(
+        scope,
+        flow._security_module_scope(scope),
+        aliases,
+        flow._security_scope_request_aliases,
+    )
+    if injected:
+        flow._mod("intent_quality").clear_sql_provenance(
+            connections, cursors, {tag[2] for tag in injected}
+        )
+        for tag in injected:
+            (connections if tag[0] == "sql-connection" else cursors).add(tag)
+    states = (
+        flow._SecurityFlowState(bound=getattr(scope, "_security_parameter_names", ())),
+        set(),
+        set(getattr(scope, "_security_parameter_names", ())),
+        connections,
+        cursors,
+    )
+    return flow._security_analyze_source_sink_block(
+        relative, scope.body, scope, aliases, *states, helpers
+    )
+
+
+def replay_sql_parameter_calls(relative, aliases, helpers, analyze):
+    """Analyze the initial caller bindings once, excluding transitive inferences."""
+    findings = []
+    for scope, bindings in tuple(helpers.items()):
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for injected in sorted(bindings):
+                findings.extend(analyze(relative, scope, aliases, helpers, injected))
+    return findings
 
 
 def _db_python_return_driver(call, assignment_target=None):

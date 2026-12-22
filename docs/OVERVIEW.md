@@ -24,6 +24,10 @@ A $60 order should ship free. The example breaks that rule. A test that checks o
 
 Install the CLI once with Python 3.11 or newer. Run the next two commands at the root of a trusted Git project after staging a change.
 
+Core 0.55.0 requires Python 3.11+. Python 3.10 cannot install this release.
+An unpinned install on 3.10 can select the older 0.54.0 instead. Use the explicit
+Python version below and check `factory --version`.
+
 ```sh
 uv tool install --python 3.11 factoryline-code-factory
 factory check --staged
@@ -62,7 +66,11 @@ For broader review, run `factory scan --root . --json`. The default workspace sc
 
 ## What the seven bricks do
 
-Live shows seven bricks. The core includes FactoryLine and AppForge. The `[factory]` extra adds four companion packages. RED-TEAM is a separate optional service.
+Live shows seven product bricks. Five Python distributions provide six local bricks.
+The core includes FactoryLine and AppForge. The `[factory]` extra installs four
+companion packages (SpecLine, ForgeLine, HSF and Prestige). RED-TEAM is a separate
+optional hosted service. The public ProofLab fixture exercises five of those
+seven bricks in 0.55.0.
 
 | Brick | Question it answers | What you can inspect |
 | --- | --- | --- |
@@ -141,6 +149,12 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
 
+The published core 0.55.0 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
+0.10.10, HSF 0.6.1 and Prestige 0.9.1. Subsequent companion-source fixes and the
+source changes below are outside those published versions. The published
+ProofLab fixture exercises ForgeLine in Python. Its optional TypeScript lanes
+remain unverified in the shipped build.
+
 | Area | In the 0.55.0 package | Subsequent changes on `main` |
 | --- | --- | --- |
 | Python scans | Prewarm with `factoryd --panel --prewarm`. Policy is evaluated again when you scan. A source edit can invalidate reuse across the workspace. | [#905](https://github.com/zrk222/code-factory/pull/905) can reuse verified clean results for unchanged, self-contained modules after an edit. |
@@ -149,6 +163,11 @@ Run `factory --version` before comparing your installation with the repository. 
 | Paired review | `factory counterexample review` checks supplied judgments against the current Python source. | [#906](https://github.com/zrk222/code-factory/pull/906) recognizes concrete command and Windows path examples. |
 
 See the [changelog](../CHANGELOG.md) and [PyPI package](https://pypi.org/project/factoryline-code-factory/). For detection accuracy, the [published local SWE-bench review](RECALL_PRECISION.md#local-swe-bench-functional-review) used two Codex reviews per case. Both identified the same line removed by the fix in 83 of 100 original cases. They also flagged 2 of 40 repairs (5%), missing the target of less than 5%. Independent held-out recall and false-positive rates remain unverified.
+
+The local SWE-bench review measures the exposed development panel, and advisory
+review results use model labels. The registered human precision audit stands at
+0 of 60 labels. Q16 remains unscored. Workspace scan false-positive rates on
+healthy repositories remain unmeasured. See [recall and precision methods](RECALL_PRECISION.md).
 
 ## Run the demo yourself
 

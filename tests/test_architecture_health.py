@@ -2025,6 +2025,35 @@ def test_read_only_evidence_does_not_import_its_executors():
         assert edges and not edges.intersection(forbidden), (name, edges & forbidden)
 
 
+@pytest.mark.parametrize("limit,description", [(1, "AT LIMIT"), (2, "WITHIN LIMITS")])
+def test_architecture_summary_separates_grade_from_limits(
+    tmp_path, capsys, limit, description
+):
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    (package / "tiny.py").write_text("value = 1\n", encoding="utf-8")
+    _policy(tmp_path / "architecture-policy.json", core=limit)
+    (tmp_path / "architecture-boundaries.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.module-boundaries.v1",
+                "defaultDomain": "core",
+                "domains": {"tools": ["factoryline/tool_*.py"]},
+                "owners": {"tools": "tools-team"},
+                "experimental": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    argv = ["architecture", "health", "--root", str(tmp_path), "--strict"]
+    assert main(argv) == 0
+    headline = capsys.readouterr().out.splitlines()[0]
+    assert f"Budget decision {description}" in headline
+    assert "Package grade" in headline and "HEALTHY" not in headline
+    assert main([*argv, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] == "HEALTHY"
+
+
 def test_architecture_summary_and_d_share_budget(tmp_path, capsys):
     package = tmp_path / "factoryline"
     package.mkdir()
