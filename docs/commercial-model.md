@@ -35,9 +35,13 @@ use its allowances. Older clients must upgrade before purchasing Solo.
 
 ## Full Suite checkout
 
+**Subscriptions bill immediately and renew automatically.** The Full Suite allowance starts February 2, 2027 at 00:00 UTC. You can wait until then to subscribe. A monthly subscription started in December renews before the allowance begins.
+
+Prices are in US dollars. Stripe may show a local currency total. The Canadian dollar quote included a 4% currency conversion fee. Check the currency, conversion fee and total before confirming.
+
 [Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
 
-Subscriptions bill immediately and renew automatically. You can wait until February 2 to subscribe. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+After payment, use your checkout email to claim your key within 30 minutes. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ## Published Python package licenses
 
@@ -364,3 +368,18 @@ webhook signature verification, event-to-entitlement mapping, and the
 license-key activation round-trip against a local test server. Tests are
 not executable in the sandbox used to author this branch; CI on the pull
 request must run them.
+
+## Delivery check on December 22, 2026
+
+The active monthly and annual Stripe links both redirect to
+`https://code-factory-entitlements.vercel.app/delivery.html#session={CHECKOUT_SESSION_ID}`.
+The delivery script matched the repository after line-ending normalization.
+The service health endpoint responded successfully. Stripe listed an enabled
+webhook for checkout completion, invoice payment and subscription changes.
+
+Both terms passed the signed synthetic webhook exercise against a temporary
+PostgreSQL table. It covered a late invoice, rejection of a mismatched email,
+single-use key collection, signed seat activation, renewal and cancellation.
+The browser tests also cover delayed confirmation and interrupted requests.
+These checks used disposable records. No live purchase or live seat redemption
+was verified.
