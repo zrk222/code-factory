@@ -5921,7 +5921,7 @@ def test_documented_witness_format_matches_the_gate_and_its_examples():
     documented = " ".join(guide.read_text(encoding="utf-8").split())
     assert " ".join(panel.WITNESS_FORMAT.split()) in documented
     result = dict(actual="returns 1", expected="returns 2")
-    accepted = ("fn(x=0)", "args={'limit': 0}", "a=1; run(a)", "fn()", "tool --all")
+    accepted = ("fn(x=0)", "args={'limit': 0}", "a=1; run(a)", "fn()")
     for example in accepted:
         assert example in panel.WITNESS_FORMAT
         panel._check_qualification_witness(dict(result, input=example))
@@ -5938,83 +5938,306 @@ def test_documented_witness_format_matches_the_gate_and_its_examples():
     for example in ("fn([])", "./tool --all", "todo.add(1)", *fixtures):
         with pytest.raises(ValueError, match="concrete functional witness"):
             panel._check_qualification_witness(dict(result, input=example))
-    for example in ("fn([])", "./tool --all", "todo", "c.get('a')"):
+    for example in ("fn([])", "todo", "c.get('a')"):
         assert example in panel.WITNESS_FORMAT
 
 
-def test_witness_format_states_the_fixture_rules_reviewers_tripped_on():
+# Every sentence of the prompt, with inputs that follow it and inputs that break it.
+_WITNESS_RULES = (
+    (
+        "Prefer one call or plain assignment with literal values as the input, such as fn(x=0) or args={'limit': 0}.",
+        ["fn(x=0)", "args={'limit': 0}"],
+        ["x: int = 1", "x += 1"],
+    ),
+    (
+        "A call to a name or attribute without arguments, such as fn(), is accepted.",
+        ["fn()", "a.run()"],
+        ["make(1)()"],
+    ),
+    (
+        "Any other single statement needs at least one literal number, string, True, False or None.",
+        ["fn(1)", "fn('x')", "fn(True)", "fn(False)", "fn(None)"],
+        ["fn(Size)"],
+    ),
+    (
+        "Write Field(size=1), not Field(size=Size).",
+        ["Field(size=1)"],
+        ["Field(size=Size)"],
+    ),
+    (
+        "Empty containers do not count, as in fn([]).",
+        ["fn([0])"],
+        ["fn([])", "args={}"],
+    ),
+    ("Never use ... as a value.", [], ["fn(...)", "fn(1, ...)"]),
+    (
+        "Write a command as quoted arguments, such as main(['--all']), not tool all.",
+        [
+            "main(['--all'])",
+            "main(['cut', '-d', '|', '-f', '1'])",
+            "main(['log', '-1', '$5'])",
+        ],
+        ["tool all"],
+    ),
+    (
+        "Write a path as a whole string, such as load('C:/a/b.py'), not /a/b.py.",
+        ["load('C:/a/b.py')", "p='C:/a/b.py'; load(p)", "load('/a/b.py')"],
+        ["/a/b.py"],
+    ),
+    (
+        "Never put a space before a drive letter, as in run('cd C:/a; ls').",
+        ["run('C:/a')", "run(['cd', 'C:/a'])"],
+        ["run('cd C:/a; ls')", "p=' C:/a'; run(p)"],
+    ),
+    (
+        "Only when one statement is not enough, use a fixture such as a=1; run(a).",
+        ["a=1; run(a)"],
+        [],
+    ),
+    (
+        "A fixture has two to six statements, separated by semicolons or new lines, without imports.",
+        ["a=1\nrun(a)", "a=1; b=a; c=b; d=c; e=d; run(e)"],
+        ["a=1; b=a; c=b; d=c; e=d; f=e; run(f)", "import os; run(1)"],
+    ),
+    (
+        "It has at most 20 values, counting every literal, container and variable use.",
+        [
+            "a=Make(k=-1); b=Make(k=a); c=Make(k=b); d=Make(k=c); e=Make(k=d); run(e, "
+            + ", ".join(f"v{i}=-{i}" for i in range(14))
+            + ")",
+            "a=[" + ", ".join(["[-1]"] * 9) + "]; run(a)",
+            "a={" + ", ".join(f"-{i}: -1" for i in range(9)) + "}; run(a)",
+        ],
+        ["a=[" + "1, " * 130 + "]; run(a)"],
+    ),
+    (
+        "Every step before the last assigns one new plain name, without annotations.",
+        ["a=1; b=2; run(a, b)"],
+        [
+            "a: int = 1; run(a)",
+            "a, b = 1, 2; run(a, b)",
+            "a=1; a=2; run(a)",
+            "a=b=1; run(a, b)",
+        ],
+    ),
+    (
+        "Write b=put(a, 'k'), not put(a, 'k') on its own.",
+        ["a=Make(1); b=put(a, 'k'); run(b)"],
+        ["a=Make(1); put(a, 'k'); run(a)"],
+    ),
+    (
+        "Use every variable.",
+        ["a=1; b=2; run(a, b)"],
+        ["a=1; b=2; run(a)", "a=1; run(b)"],
+    ),
+    ("Give each setup call an argument.", ["a=Make(1); run(a)"], ["a=Make(); run(a)"]),
+    (
+        "End with one plain call on its own, without a comparison, assignment or wrapping call.",
+        ["a=1; run(a)"],
+        ["a=1; run(a) == 2", "a=1; r=run(a)", "a=1; print(run(a))"],
+    ),
+    (
+        "Fixture calls use plain names without dots.",
+        ["a=1; run(a)"],
+        ["a=1; mod.sub.run(a)"],
+    ),
+    (
+        "Write norm(q), not Quat.norm(q).",
+        ["q=Quat(1); norm(q)"],
+        ["q=Quat(1); Quat.norm(q)"],
+    ),
+    (
+        "Write array([1]), not np.array([1]).",
+        ["x=array([1]); run(x)"],
+        ["x=np.array([1]); run(x)"],
+    ),
+    (
+        "Write get(c, 'a') instead of c.get('a').",
+        ["c=Cache(1); get(c, 'a')"],
+        ["c=Cache(1); c.get('a')"],
+    ),
+    ("Do not call a variable.", ["f=Make(1); call(f)"], ["f=Make(1); f(f)"]),
+    ("Write call(f, 2), not f(2).", ["f=Make(1); call(f, 2)"], ["f=Make(1); f(2)"]),
+    (
+        "Do not call eval, exec, open, compile, input, system or __import__ in a fixture.",
+        [],
+        [
+            f"a=1; {name}(a)"
+            for name in "eval exec open compile input system __import__".split()
+        ],
+    ),
+    (
+        "Fixture arguments and assigned values are numbers, plain strings, True, False, None, "
+        "your variables, or lists, tuples and dicts of these.",
+        ["a=[1, ('x', None)]; run(a, {'k': a}, True, False)"],
+        ["a=f'x'; run(a)"],
+    ),
+    (
+        "An assigned value may also be one call.",
+        ["a=Make(1); run(a)"],
+        ["a=Make(1) + 1; run(a)"],
+    ),
+    (
+        "Nested calls, sets, operators, indexing, attributes, class names and * or ** unpacking are rejected.",
+        [],
+        [
+            "a=1; run(Make(a))",
+            "a={1}; run(a)",
+            "a=1; b=a+1; run(b)",
+            "a=[1]; run(a[0])",
+            "a=Make(1); run(a.x)",
+            "a=1; run(a, int)",
+            "a=[1]; run(*a)",
+            "a={'x': 1}; run(**a)",
+        ],
+    ),
+    (
+        "Give a nested value its own step.",
+        ["h=Half(2); run(h)"],
+        ["a=1; run(a, Half(2))"],
+    ),
+    (
+        "Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).",
+        ["h=Half(2); e=Eq(1, h); run(e)"],
+        ["e=Eq(1, Half(2)); run(e)"],
+    ),
+    (
+        "A single statement has none of these fixture limits, so np.sum(np.array([1])) is accepted on its own.",
+        ["np.sum(np.array([1]))"],
+        [],
+    ),
+    (
+        "Keep the input within 2,048 characters and put explanations in the reason.",
+        ["fn('" + "x" * 2042 + "')"],
+        ["fn('" + "x" * 2043 + "')", "it fails when the list is empty"],
+    ),
+    (
+        "Use only printable characters and new lines between steps.",
+        ["a=1\nrun(a)"],
+        ["a=1;\trun(a)", "a=1\r\nrun(a)"],
+    ),
+    (
+        r"Inside strings, write escapes such as \t, \n or \xa0, never the character itself.",
+        [r"fn('a\tb\n\xa0')"],
+        ["fn('a\tb')", "fn('a\xa0b')", "fn('a\nb')"],
+    ),
+    (
+        "Outside quotes, never use the words todo, tbd, placeholder, hypothetical or assuming, even as real names.",
+        ["fn('todo')", "fn(todo_list=1)"],
+        [
+            "Todo.create(title='a')",
+            "fn(tbd=1)",
+            "placeholder(1)",
+            "hypothetical(1)",
+            "assuming(1)",
+        ],
+    ),
+    (
+        "Never use a string that is only 'placeholder' or a stand-in such as '<value>', '<name>' or '<string>', "
+        "even as real data.",
+        ["escape('<b>')", "fn('a placeholder here')"],
+        [
+            "Input({'placeholder': 'x'})",
+            "fn('<value>')",
+            "fn('<name>')",
+            "fn('<string>')",
+        ],
+    ),
+)
+# These sentences cover other fields, and their own tests exercise them.
+_OTHER_RULES = (
+    "For every PRESENT verdict, give input, actual and expected.",
+    "Leave all three fields out of ABSENT and UNCLEAR verdicts.",
+    "The actual and expected results must differ.",
+    "Quote both results when they differ only in case or whitespace.",
+    """Use a quote mark that the result does not contain, such as "Symbol('X')".""",
+    "Each location contains only file and line.",
+)
+
+
+def test_every_sentence_of_the_witness_format_has_checked_examples():
+    """Adding, changing or removing a sentence must come with matching examples."""
     from evals import run_detector_outcomes as panel
 
-    stated = " ".join(panel.WITNESS_FORMAT.split())
-    result = dict(actual="returns 1", expected="returns 2")
-
-    def rejects(example):
-        with pytest.raises(ValueError, match="concrete functional witness"):
-            panel._check_qualification_witness(dict(result, input=example))
-
-    # Check each quoted sentence, then the advised and rejected forms in context.
-    advice = {
-        "Write norm(q), not Quat.norm(q).": ("q=Quat(1); ", "norm(q)", "Quat.norm(q)"),
-        "Write get(c, 'a') instead of c.get('a').": (
-            "c=Cache(1); ",
-            "get(c, 'a')",
-            "c.get('a')",
-        ),
-        "Write call(f, 2), not f(2).": ("f=Make(1); ", "call(f, 2)", "f(2)"),
-        "Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).": (
-            "",
-            "h=Half(2); e=Eq(1, h); run(e)",
-            "e=Eq(1, Half(2)); run(e)",
-        ),
-    }
-    for sentence, (setup, advised, rejected) in advice.items():
-        assert sentence in stated
-        panel._check_qualification_witness(dict(result, input=setup + advised))
-        rejects(setup + rejected)
-    for sentence, advised, rejected in (
-        (
-            "Write array([1]), not np.array([1]).",
-            "x=array([1]); run(x)",
-            "x=np.array([1]); run(x)",
-        ),
-        (
-            "Write b=put(a, 'k'), not put(a, 'k') on its own.",
-            "a=Make(1); b=put(a, 'k'); run(b)",
-            "a=Make(1); put(a, 'k'); run(a)",
-        ),
-    ):
-        assert sentence in stated
-        panel._check_qualification_witness(dict(result, input=advised))
-        rejects(rejected)
-    # The limits cover fixtures only, so one statement may still use these forms.
-    assert "so np.sum(np.array([1])) is accepted on its own." in stated
-    panel._check_qualification_witness(dict(result, input="np.sum(np.array([1]))"))
+    stated = re.split(r"(?<=\.)\s+(?=[A-Z])", " ".join(panel.WITNESS_FORMAT.split()))
+    rules = [rule for rule, *_ in _WITNESS_RULES] + list(_OTHER_RULES)
+    assert sorted(stated) == sorted(rules)
 
 
 @pytest.mark.parametrize(
-    "rule, example",
-    [
-        ("sets", "a={1, 2}; run(a)"),
-        ("operators", "a=1; b=a+1; run(b)"),
-        ("indexing", "a=[1]; b=a[0]; run(b)"),
-        ("attributes", "a=Make(1); b=a.x; run(b)"),
-        ("class names", "a=1; run(a, int)"),
-        ("* or ** unpacking", "a=[1]; run(*a)"),
-        ("without annotations", "a: int = 1; run(a)"),
-        ("one new plain name", "a, b = 1, 2; run(a, b)"),
-        ("open", "a=1; open(a)"),
-        ("a name or attribute without arguments", "make(1)()"),
-        ("$ variables", "tool --name $HOME"),
-    ],
+    "rule, accepted, rejected", _WITNESS_RULES, ids=range(len(_WITNESS_RULES))
 )
-def test_witness_format_names_each_form_the_gate_rejects(rule, example):
+def test_gate_follows_each_stated_witness_rule(rule, accepted, rejected):
+    for example in accepted:
+        assert _accepts(example), (rule, example)
+    for example in rejected:
+        assert not _accepts(example), (rule, example)
+
+
+def test_stated_result_rules_match_the_gate():
     from evals import run_detector_outcomes as panel
 
-    assert rule in " ".join(panel.WITNESS_FORMAT.split())
-    with pytest.raises(ValueError, match="concrete functional witness"):
+    def check(actual, expected):
         panel._check_qualification_witness(
-            dict(input=example, actual="returns 1", expected="returns 2")
+            dict(input="fn(1)", actual=actual, expected=expected)
         )
+
+    check("'Foo'", "'foo'")
+    check("'a  b'", "'a b'")
+    check("\"Symbol('X')\"", "\"Symbol('x')\"")
+    check("returns 1", "returns 2")
+    for same in (("Foo", "foo"), ("returns a  b", "returns a b"), ("1", "1")):
+        with pytest.raises(ValueError, match="Identical"):
+            check(*same)
+
+
+_LITERALS = "1 -1 1.5 2j 'x' '' b'x' True False None [1] (1,2) {'k':1} {'k':[(1,None)]}"
+_EMPTY = "[] () {}"
+_NOT_VALUES = (
+    *"{1} f'x' ~1 1+1 1<2 [1][0] 'x'.upper() Size m.Size Make(1) Make()".split(),
+    *"m.make(1) [*[1]] {**{'k':1}} ...".split(),
+    "lambda: 1",
+    "not True",
+    "1 if True else 2",
+    "[i for i in [1]]",
+)
+
+
+def _accepts(example):
+    from evals import run_detector_outcomes as panel
+
+    try:
+        panel._check_qualification_witness(
+            dict(input=example, actual="1", expected="2")
+        )
+    except ValueError:
+        return False
+    return True
+
+
+def test_gate_agrees_with_the_stated_values_in_every_fixture_position():
+    """The prompt lists every permitted value, so the gate must allow only those."""
+    places = ("a=1; run(a, {})", "a=1; run(a, x={})", "a=Make({}); run(a)")
+    setup = "a={}; run(a)"
+    allowed = f"{_LITERALS} {_EMPTY}".split()
+    for value in allowed:
+        for place in (*places, setup):
+            assert _accepts(place.replace("{}", value)), (place, value)
+    for value in _NOT_VALUES:
+        for place in places:
+            assert not _accepts(place.replace("{}", value)), (place, value)
+        # "An assigned value may also be one call", with a plain name and argument.
+        assert _accepts(setup.replace("{}", value)) == (value == "Make(1)"), value
+
+
+def test_gate_agrees_with_the_stated_rule_for_a_single_statement():
+    places = ("args={}", "fn({})", "fn(x={})", "mod.fn({})")
+    for place in places:
+        for value in _LITERALS.split():
+            assert _accepts(place.replace("{}", value)), (place, value)
+        for value in f"{_EMPTY} Size m.Size Make(Size) ...".split():
+            assert not _accepts(place.replace("{}", value)), (place, value)
+    assert _accepts("fn()") and _accepts("mod.fn()")
 
 
 def test_blind_packet_rejects_hints_and_requires_concrete_witness(tmp_path):
