@@ -5896,6 +5896,25 @@ def test_unconfirmed_cleanup_keeps_a_valid_acknowledgement(tmp_path, monkeypatch
     assert json.loads(saved.read_bytes()) == result
 
 
+@pytest.mark.parametrize(
+    "change,status",
+    [
+        ({}, "ACCEPTED"),
+        (dict(cleanup_confirmed=False, ok=False), "ACCEPTED"),
+        (dict(exit_code=3, ok=False), "FAILED"),
+        (dict(exit_code=None, ok=False), "FAILED"),
+        (dict(reason="output limit exceeded", ok=False), "FAILED"),
+        (dict(reason="stage timed out", ok=False), "TIMEOUT"),
+    ],
+)
+def test_acknowledgement_counts_only_after_a_clean_exit(change, status):
+    from evals.run_detector_outcomes import _adapter_status
+
+    ack = json.dumps(dict(status="ACCEPTED", request_sha256="a" * 64)).encode()
+    child = dict(ok=True, reason=None, exit_code=0, cleanup_confirmed=True, stdout=ack)
+    assert _adapter_status(child | change, "a" * 64) == status
+
+
 def test_overlapping_panels_cannot_launch_and_release_unused_claims(
     tmp_path, monkeypatch
 ):

@@ -188,8 +188,22 @@ def _valid_shape(ce):
     )
 
 
+# An apostrophe inside a word is prose, not the start of a string.
+_QUOTED = re.compile(
+    r"""(?<!\w)[rbfu]{0,2}(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""", re.I | re.S
+)
+
+
+def _quoted_value(text):
+    """Compare a quoted part by its value, so the quote style does not matter."""
+    try:
+        return repr(ast.literal_eval(text))
+    except (SyntaxError, ValueError):
+        return text
+
+
 def _result_value(text):
-    """Keep case and spacing inside literal strings, bytes and containers."""
+    """Keep case and spacing inside literals and any quoted part of a sentence."""
     text = text.strip()
     if len(text) <= 2048:
         try:
@@ -198,6 +212,12 @@ def _result_value(text):
                 return ("literal", repr(value))
         except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
             pass
+        parts, end = [], 0
+        for match in _QUOTED.finditer(text):
+            parts.append(re.sub(r"\s+", " ", text[end : match.start()]).casefold())
+            parts.append(_quoted_value(match.group()))
+            end = match.end()
+        return "".join([*parts, re.sub(r"\s+", " ", text[end:]).casefold()])
     return " ".join(text.split()).casefold()
 
 

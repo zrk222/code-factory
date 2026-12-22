@@ -932,10 +932,6 @@ def _response(vote):
     return {name: vote[name] for name in _RESPONSE if name in vote}
 
 
-# An apostrophe inside a word is prose, not the start of a string.
-_QUOTED = re.compile(
-    r"""(?<!\w)[rbfu]{0,2}(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""", re.I | re.S
-)
 _PLACEHOLDER = re.compile(r"\bplaceholder\b(?!\s*=)", re.I)
 _QUOTED_PLACEHOLDER = re.compile(
     r"""[rbfu]{0,2}['"]\s*(?:<?placeholder>?|<(?:(?:your|some|any|insert|enter)\b[^<>]*"""
@@ -946,9 +942,9 @@ _QUOTED_PLACEHOLDER = re.compile(
 
 def _speculative_input(stated):
     """Treat quoted arguments as data, but not an input that is only a quotation."""
-    code = _QUOTED.sub("''", stated)
+    code = review._QUOTED.sub("''", stated)
     prose = stated if code == "''" else code
-    quoted = (match.group() for match in _QUOTED.finditer(stated))
+    quoted = (match.group() for match in review._QUOTED.finditer(stated))
     return bool(
         review.VAGUE.search(prose)
         or _PLACEHOLDER.search(prose)

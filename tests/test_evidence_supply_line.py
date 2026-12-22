@@ -2573,6 +2573,9 @@ def test_proof_reads_bound_oversized_files_and_keep_error_contract(tmp_path):
         ("{'k': 'A'}", "{'k': 'a'}"),
         ("b'A'", "b'a'"),
         ("['a', 1]", "['a', True]"),
+        ("returns 'A'", "returns 'a'"),
+        ("returns 'a  b'", "returns 'a b'"),
+        ('{"ok": true, "v": "A"}', '{"ok": true, "v": "a"}'),
     ],
 )
 def test_review_result_value_preserves_distinct_outcomes(actual, expected):
@@ -2659,6 +2662,8 @@ def test_qualification_rejects_nonconcrete_inputs(stated):
     [
         ("'A'", '"A"'),
         ("u'a'", "'a'"),
+        ("returns 'A'", 'Returns  "A"'),
+        ("It doesn't Work, isn't OK", "it doesn't work, isn't ok"),
         ("['A']", '[ "A" ]'),
         ("True", "TRUE"),
         ("  error  occurred", "Error occurred"),
