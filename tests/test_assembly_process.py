@@ -1470,3 +1470,24 @@ def test_native_matrix_and_core_share_companion_python_floor():
     workflow = Path(".github/workflows/audit-benchmark.yml").read_text(encoding="utf-8")
     assert '["3.11","3.12","3.13"]' in workflow
     assert '"3.10"' not in workflow
+
+
+def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
+    import yaml
+
+    publish = Path(".github/workflows/publish.yml").read_text(encoding="utf-8")
+    trusted_refs = {
+        "main",
+        "${{ github.sha }}",
+        "${{ needs.guard.outputs.candidate_commit }}",
+    }
+    for name, job in yaml.safe_load(publish)["jobs"].items():
+        for step in job.get("steps", []):
+            uses, options = step.get("uses", ""), step.get("with") or {}
+            assert "actions/cache" not in uses, name
+            assert not {"cache", "cache-dependency-path"} & set(options), (name, uses)
+            if "setup-gradle" in uses:
+                assert options.get("cache-disabled") is True, name
+            if "actions/checkout" in uses and "ref" in options:
+                assert options["ref"] in trusted_refs, (name, options["ref"])
+    assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
