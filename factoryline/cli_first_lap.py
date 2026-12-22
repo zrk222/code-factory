@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-
 from .repo_coordination import (
     CheckDeadline,
     _INDEX_DIFF,
@@ -25,6 +24,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
+from .failure_guidance import nothing_staged
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
@@ -1887,7 +1887,7 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
         )
     _recheck_inputs(args, root, deadline, report, snapshot)
     _remaining(deadline)
-    report["actions"].append("Nothing staged. No checks ran.")
+    report["actions"].append(nothing_staged(_check_git, root, deadline))
     return "NO_CHANGES"
 
 

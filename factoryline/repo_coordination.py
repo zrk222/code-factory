@@ -86,6 +86,10 @@ def _check_git(root, deadline, *args):
             check=True,
         )
     except subprocess.SubprocessError as exc:
+        if b"not a git repository" in (getattr(exc, "stderr", None) or b""):
+            raise ValueError(
+                "This folder is not a Git repository. Run this inside your project, or run git init first."
+            ) from exc
         raise ValueError(
             "Check the Git root, base revision and remaining time budget."
         ) from exc

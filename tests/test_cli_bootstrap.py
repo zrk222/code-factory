@@ -6208,3 +6208,89 @@ def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
     assert result["mission_digest"] == args.mission_digest
     assert result["contract_digest"] == args.contract_digest
     assert len(result["attestation_digest"]) == 64
+
+
+def _git_setup(root, *args):
+    import subprocess
+
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    subprocess.run(["git", *identity, *args], cwd=root, check=True, capture_output=True)
+
+
+def test_empty_check_names_the_next_step_for_unstaged_and_committed_work(
+    tmp_path, capsys
+):
+    from factoryline.cli import main as cli_main
+
+    _git_setup(tmp_path, "init", "-q")
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _git_setup(tmp_path, "add", "app.py")
+    _git_setup(tmp_path, "commit", "-qm", "base")
+    assert cli_main(["check", "--root", str(tmp_path)]) == 0
+    clean = capsys.readouterr().out
+    assert "NO_CHANGES" in clean and "factory check --since <base branch>" in clean
+    (tmp_path / "app.py").write_text("x = 2\n", encoding="utf-8")
+    assert cli_main(["check", "--root", str(tmp_path)]) == 0
+    edited = capsys.readouterr().out
+    assert "1 changed file(s) are not staged. Run git add" in edited
+
+
+def test_nothing_staged_hint_survives_an_unreadable_status():
+    from factoryline.failure_guidance import nothing_staged
+
+    def broken(*_args):
+        raise ValueError("slow")
+
+    assert nothing_staged(broken, ".", 0.0) == "Nothing staged. No checks ran."
+
+
+def test_check_outside_git_says_so(tmp_path, monkeypatch):
+    import time
+
+    import pytest
+    from factoryline.repo_coordination import _check_git
+
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(ValueError, match="not a Git repository"):
+        _check_git(tmp_path, time.monotonic() + 20, "status", "--porcelain")
+    _git_setup(tmp_path, "init", "-q")
+    with pytest.raises(ValueError, match="Check the Git root, base revision"):
+        _check_git(tmp_path, time.monotonic() + 20, "rev-parse", "--verify", "nope")
+
+
+def test_tool_hooks_answer_without_the_full_cli_or_a_receipt(
+    tmp_path, capsys, monkeypatch
+):
+    import io
+    import subprocess
+    import sys
+
+    from factoryline import cli_bootstrap
+
+    event = {
+        "hook_event_name": "PostToolUse",
+        "session_id": "s",
+        "cwd": str(tmp_path),
+        "tool_name": "Bash",
+        "tool_input": {"command": "factory check --json"},
+        "tool_response": {"stdout": json.dumps({"verdict": "PASS"}), "stderr": ""},
+    }
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert cli_bootstrap.main(["agent", "claude-post-tool"]) == 0
+    assert "[CF VERIFIED]" in json.loads(capsys.readouterr().out)["systemMessage"]
+    assert not (tmp_path / ".factory").exists()
+    monkeypatch.setattr("sys.stdin", io.StringIO("not json"))
+    assert cli_bootstrap.main(["agent", "claude-pre-tool"]) == 1
+    failed = capsys.readouterr()
+    assert failed.out == "" and "factory agent claude-pre-tool:" in failed.err
+    probe = (
+        "import io,sys;sys.stdin=io.StringIO(sys.argv[1]);"
+        "from factoryline.cli_bootstrap import main;main(['agent','claude-post-tool']);"
+        "sys.exit('factoryline.cli' in sys.modules)"
+    )
+    home = str(Path(cli_bootstrap.__file__).resolve().parents[1])
+    done = subprocess.run(
+        [sys.executable, "-c", probe, json.dumps(event)], cwd=home, capture_output=True
+    )
+    assert done.returncode == 0, done.stderr
