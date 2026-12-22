@@ -1863,7 +1863,6 @@
       grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(clamp(150px,30vh,320px),auto) auto;
       box-shadow:0 12px 30px -18px rgba(4,14,24,.55);
     }
-    [data-cf-mode="factory"] #foundry-floor:has([data-render="flat"]) {grid-template-rows:auto auto 120px auto}
     [data-cf-mode="factory"] #foundry-floor[data-alert="true"] {border-color:var(--danger)}
     [data-cf-mode="factory"] #foundry-floor>* {grid-column:1;min-width:0}
     [data-cf-mode="factory"] .foundry-stage-wrap {grid-row:1/5;max-width:none;border:0;border-radius:11px 11px 0 0}
@@ -1877,7 +1876,7 @@
     [data-cf-mode="factory"] [data-waiting="true"] .foundry-top {border-left-color:var(--warm)}
     [data-cf-mode="factory"] [data-sealed="true"] .foundry-top {border-left-color:var(--accent)}
     [data-cf-mode="factory"] [data-alert="true"] .foundry-top {border-color:var(--danger)}
-    [data-cf-mode="factory"] [data-waiting="true"] .foundry-status-pill {color:var(--warm)}
+    [data-cf-mode="factory"] :is([data-waiting="true"]:not([data-alert="true"]),[data-cooking="true"]) .foundry-status-pill {color:var(--warm)}
     [data-cf-mode="factory"] .game-hud {grid-row:2;z-index:1;display:flex;flex-wrap:wrap;gap:6px;margin:6px 8px 0;pointer-events:none}
     .game-hud>* {
       pointer-events:auto;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:3px 10px;font-size:.82rem;font-weight:650;
@@ -2108,7 +2107,7 @@
       #focus-step[data-attention="true"] {border-color:var(--danger);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--danger) 10%,var(--panel-2))}
 
       /* A human checkpoint is a pause, not a failure. */
-      #foundry-floor[data-waiting="true"] #focus-step[data-attention="true"] {border-color:var(--warm);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--warm) 10%,var(--panel-2))}
+      #foundry-floor[data-waiting="true"]:not([data-alert="true"]) #focus-step[data-attention="true"] {border-color:var(--warm);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--warm) 10%,var(--panel-2))}
 
       /* Counters */
       #foundry-floor #summary .stat-card:not(.stat-tokens) {padding:7px 4px 5px;border:1px solid var(--fx-edge)}
@@ -3594,6 +3593,7 @@
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       paintFoundryFloor();
+      if (latestLive) paintFocus(latestLive);
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
@@ -3753,7 +3753,8 @@
       if (known) return known;
       if (focus.situation === "RETRYING") return ["Rechecking the repair","Open until it passes"];
       if (focus.next_action === "WAIT_FOR_RESULT")
-        return [doing(data.active_by_brick[focus.focus_brick]) + " in progress","Follow the active check"];
+        return [doing(data.active_by_brick[focus.focus_brick]) + (paused ? " was in progress" : " in progress"),
+          paused ? "Resume updates to follow it" : "Follow the active check"];
       if (!row) return ["Operation failed","Inspect it"];
       const task = recoveryHint(row, data.daily_check);
       if (row.action === "scan" && row.exit_code === 5) {
@@ -6578,7 +6579,7 @@
       const sunDir=M.norm([-.5,1.15,.78]);
       const sunView=M.mul(M.flat(9.6,6.2,1,34),M.look(sunDir.map((v,i)=>v*16+[-.6,.6,-.4][i]),[-.6,.6,-.4]));
 
-      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0;
+      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0, stir=0;
       let pointer=[0,0], lean=[0,0], lost=false, lamps=null, ready=false, fence=null;
       // While work runs, every machine turns. drive is 1 at the station doing the work and lower at the others.
       let line=0, drive=[0,0,0,0], phase=[0,0,0,0];
@@ -6627,11 +6628,12 @@
         const pressed=run?dwell*(Math.floor(line)%2?drive[2]:1)*(.45+.55*drive[2]):0;
         add("ram",move(1.6,1.72-pressed*.56,0),lamps[2]);
         add("needle",chain(move(2.22,2.5,1.085),turnZ(2.1-pressed*3.4)),[0,0,0]);
-        const swing=(1-closed)*1.25;
+        // The vault works in plain view: its door takes each part in and its shield sways. It never closes before a pass.
+        const swing=(1-closed)*(1.25-stir*(.35-.35*Math.cos(phase[3]*2.2)));
         const hinge=chain(move(4.8-.82,1.4,.78),turnY(-swing),move(.82,0,0));
         add("door",hinge,[0,0,0]); add("wheel",chain(hinge,move(0,0,.24),turnZ(closed*3.6+phase[3]*1.5)),[0,0,0]);
         const burst=sealClock>=0?clamp(sealClock/SEAL_SECONDS,0,1):1, bounce=burst<1?Math.sin(Math.min(1,burst*2.2)*Math.PI)*.16:0;
-        const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
+        const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+stir*.5*Math.sin(phase[3]*1.6)+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
         add("shield",shield,[0,0,0],state.sealed?(state.dark?[.18,1.15,.72,1]:[.05,.78,.5,1]):[.62,.68,.74,1]);
         if (state.sealed) add("check",shield,state.dark?[1.6,1.9,1.75]:[1.7,1.8,1.75]);
         const tilt=run?Math.sin(clock*1.5):0;
@@ -6742,9 +6744,10 @@
         camera=camera?camera.map((v,i)=>follow(v,aim[i],2.6)):aim;
         lamps=lamps?lamps.map((c,i)=>c.map((v,k)=>follow(v,lights[i][k],6))):lights;
         closed=follow(closed,state.sealed?1:0,3.4); lifted=follow(lifted,state.sealed?1:0,4); barrier=follow(barrier,state.mode==="wait"?1:0,4);
+        stir=follow(stir,!still && state.mode==="run"?1:0,4);
         lean=lean.map((v,i)=>follow(v,still?0:pointer[i],5));
         if (state.mode==="run") {
-          drive=drive.map((v,i)=>follow(v,state.active.has(i)?1:state.active.size?0:.5,3));
+          drive=drive.map((v,i)=>follow(v,state.active.has(i)?1:.6,3));
           if (!still) {
             clock+=step; line+=step/(state.turbo?1.25:2.1);
             phase=phase.map((v,i)=>v+step*(.4+.6*drive[i]));
@@ -6752,7 +6755,7 @@
         }
         if (sealClock>=0) { sealClock+=step; if (still || sealClock>=SEAL_SECONDS) sealClock=-1; }
         return camera.some((v,i)=>v!==aim[i]) || lamps.some((c,i)=>c.some((v,k)=>v!==lights[i][k])) || closed!==Number(state.sealed) ||
-          barrier!==Number(state.mode==="wait") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
+          barrier!==Number(state.mode==="wait") || stir!==Number(!still && state.mode==="run") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
       }
       function tick(now) {
         frame=0;
@@ -6845,7 +6848,7 @@
       flame.setAttribute("aria-label","Build streak "+(run ?? "not reported")+". Distinct changes passed in a row, last 7 days. Open the week.");
       badges.querySelectorAll(".hud-medals i").forEach((medal,i)=>{ medal.dataset.earned=String(earned[i]); });
       pilotNode("hud-badges-text").textContent="Badges "+total+"/"+earned.length;
-      badges.setAttribute("aria-label","Badges "+total+" of "+earned.length+" earned. "+
+      badges.setAttribute("aria-label","Badges "+total+"/"+earned.length+" earned. "+
         awardNodes.map((node,i)=>node.textContent+(earned[i]?" earned":" locked")).join(", ")+". Open the proof trail.");
     }
     pilotNode("hud-streak").onclick=()=>{ weekly.open=true; showEvidence(weekly.querySelector("summary")); };
@@ -6955,6 +6958,8 @@
       if (stopped) { seenWork=undefined; glimpse=null; clearTimeout(glimpseTimer); return; }
       const ended=finishedUnseen(data);
       if (!ended.length) return;
+      // A failed or interrupted command stops the line at once. Only good work is shown running.
+      if (ended.some(needsReview)) { glimpse=null; clearTimeout(glimpseTimer); return; }
       glimpse=[...new Set([...(glimpse||[]),...ended.map(stationFor)])];
       clearTimeout(glimpseTimer);
       glimpseTimer=setTimeout(()=>{ glimpse=null; paintFoundryFloor(); },GLIMPSE_MS);
@@ -7000,8 +7005,8 @@
       const alert=!stopped && issues>0;
       Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
         pace:acting.length>1?"turbo":"normal",station,line:busy||glimpse?"run":"still",sealed:String(!!sealed),waiting:String(!stopped && waiting)});
-      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
-        busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":busy?"Working":alert?"Needs attention":
+        waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):

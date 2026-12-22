@@ -12380,6 +12380,68 @@ def test_live_factory_runs_every_machine_for_any_work(tmp_path, action, station)
         assert page.evaluate("probe.frames") == drawn
 
 
+_CANVAS_CHANGES = """async () => {
+  const canvas=document.querySelector(".foundry-scene canvas"), copy=document.createElement("canvas");
+  copy.width=canvas.width; copy.height=canvas.height;
+  const pen=copy.getContext("2d",{willReadFrequently:true}), changes=[];
+  const next=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  for (let k=0,last=null; k<7; k++) {
+    // Read in the same frame that drew the picture, before the browser clears it.
+    const drawn=probe.frames;
+    while (probe.frames===drawn) await next();
+    pen.drawImage(canvas,0,0);
+    const now=pen.getImageData(0,0,copy.width,copy.height).data;
+    if (last) {
+      const columns=[0,0,0,0];
+      for (let i=0;i<now.length;i+=4)
+        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])>40)
+          columns[Math.floor((i/4%copy.width)*4/copy.width)]++;
+      changes.push(columns);
+    }
+    last=now;
+    await new Promise(done=>setTimeout(done,500));
+  }
+  return changes;
+}"""
+
+
+def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
+    failed = {
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "verdict": "INCOMPLETE",
+        "exit_code": 2,
+        "elapsed_ms": 90000,
+        "resolved": False,
+        "target_sha256": "a" * 64,
+        "started_at": "2026-01-01T00:00:00+00:00",
+    }
+    with _factory_scene(
+        tmp_path,
+        operations=[failed],
+        latest_by_brick={"factory": failed},
+        issue_history=[failed],
+    ) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        page.evaluate("report(command('check','running'))")
+        expect(scene).to_have_attribute("data-motion", "running")
+        # Work in progress leads. The open issue stays in the same line and in red.
+        expect(pill).to_have_text("Working")
+        expect(page.locator("#foundry-now-cooking")).to_contain_text("1 open issue")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-alert", "true")
+        expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+        page.wait_for_timeout(1500)
+        changes = page.evaluate(_CANVAS_CHANGES)
+        # Each quarter of the picture holds one machine, the vault last.
+        for machine in zip(*changes):
+            assert sorted(machine)[2] > 150, changes
+        page.evaluate("paint(base)")
+        expect(pill).to_have_text("Needs attention")
+
+
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
     old = {
         "brick": "factory",
@@ -12426,6 +12488,42 @@ def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
         expect(scene).to_have_attribute("data-motion", "still", timeout=12000)
 
 
+@pytest.mark.parametrize(
+    "status,exit_code", [("finished", 2), ("interrupted", None)], ids=["fail", "stop"]
+)
+def test_live_factory_never_runs_the_line_for_a_command_that_failed(
+    tmp_path, status, exit_code
+):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        floor = page.locator("#foundry-floor")
+        # A quick pass may still be on show when the failure arrives.
+        page.evaluate("report(command('verify','finished'))")
+        expect(floor).to_have_attribute("data-line", "run")
+        page.evaluate(
+            """([status,code]) => {
+              const op={...command("check",status),exit_code:code,verdict:code===2?"BLOCK":null,
+                started_at:new Date(Date.now()+1000).toISOString()};
+              report(op,{latest_by_brick:{factory:op},issue_history:[op],daily_check:{verdict:"BLOCK",
+                scope:"staged",milestone:"checkpoint",lanes:1,elapsed_ms:5}});
+            }""",
+            [status, exit_code],
+        )
+        expect(floor).to_have_attribute("data-alert", "true")
+        assert floor.get_attribute("data-line") == "still"
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        # A waiting checkpoint must not repaint the failure as a pause.
+        expect(floor).to_have_attribute("data-waiting", "true")
+        assert pill.evaluate("""node => {
+          const probe=document.createElement("i");
+          probe.style.color="var(--danger)";
+          node.append(probe);
+          return getComputedStyle(probe).color===getComputedStyle(node).color;
+        }""")
+
+
 def test_live_factory_other_settings_keep_the_line_still(tmp_path):
     with _factory_scene(tmp_path) as (page, expect):
         scene = _needs_webgl(page, expect)
@@ -12438,9 +12536,14 @@ def test_live_factory_other_settings_keep_the_line_still(tmp_path):
         assert max(page.evaluate("probe.stationLamps()")[2]) > 1
         page.locator("#foundry-style-solo").click()
         expect(scene).to_have_attribute("data-motion", "running")
+        page.evaluate("""report(command('build','running'),{focus:{situation:"RUNNING",
+          focus_brick:"factory",next_action:"WAIT_FOR_RESULT"}})""")
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
         page.locator("#pause").click()
         expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        expect(page.locator("#focus-step")).to_contain_text("Build was in progress")
         page.locator("#pause").click()
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
         for mode in ("balanced", "senior"):
             page.locator(f'[data-cf-set-mode="{mode}"]').click()
             page.wait_for_timeout(400)
