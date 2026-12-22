@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -509,6 +510,8 @@ _LIVE_ATTACH = (
     "from factoryline.cli_bootstrap import live_main; sys.exit(live_main())"
 )
 _ATTACH_SECONDS = 20
+_PAGE_LOST_SECONDS = 90  # a connected page renews its stream within 55 seconds
+_PANE_REMIND_SECONDS = 300
 
 
 def _attach_live(root: Path) -> str | None:
@@ -539,8 +542,27 @@ def _attach_live(root: Path) -> str | None:
     return _live_url(root)
 
 
+def _page_lost(url: str, state: Path) -> bool:
+    """Whether the viewer runs with no page showing it, at most once per interval."""
+    try:
+        if time.time() - state.stat().st_mtime < _PANE_REMIND_SECONDS:
+            return False
+        address = url.removeprefix("http://").partition("/")[0]
+        host, _, port = address.partition(":")
+        # A raw request: importing http.client would slow every hook call.
+        with socket.create_connection((host, int(port)), timeout=1) as link:
+            link.sendall(
+                f"GET /api/live/pulse HTTP/1.0\r\nHost: {address}\r\n\r\n".encode()
+            )
+            reply = link.makefile("rb").read(65536)
+        seconds = json.loads(reply.partition(b"\r\n\r\n")[2])["page_seconds"]
+        return seconds is None or seconds > _PAGE_LOST_SECONDS
+    except (OSError, ValueError, KeyError, TypeError):
+        return False  # an older or busy viewer cannot say, so do not guess
+
+
 def _claude_prompt(event) -> dict[str, Any]:
-    """Keep the Live pane attached; speak only when its URL is new or gone."""
+    """Keep the Live pane attached; speak only when its URL is new, gone or unseen."""
     if (
         not isinstance(event, dict)
         or event.get("hook_event_name") != "UserPromptSubmit"
@@ -557,7 +579,8 @@ def _claude_prompt(event) -> dict[str, Any]:
         previous = state.read_text(encoding="utf-8")
     except OSError:
         previous = None
-    if url == previous:
+    lost = bool(url) and url == previous and _page_lost(url, state)
+    if url == previous and not lost:
         return {}
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(url, encoding="utf-8")
@@ -565,6 +588,12 @@ def _claude_prompt(event) -> dict[str, Any]:
         note = (
             f"The Code Factory Live pane for this folder could not start. Run "
             f"`{_PANE_START}`, report what it prints, and do not say the pane is open."
+        )
+    elif lost:
+        note = (
+            f"The Code Factory Live pane is running at {url}, but no page is showing it. "
+            "Before anything else, open that URL in the Browser pane's Code Factory tab "
+            "and keep it on the right, unless the user closed it."
         )
     else:
         change = "moved to" if previous else "is running at"

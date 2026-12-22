@@ -4484,6 +4484,61 @@ def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
         ide_playbook._claude_prompt(dict(event, hook_event_name="Stop"))
 
 
+def test_claude_prompt_restores_a_pane_no_page_is_showing(
+    tmp_path, monkeypatch
+) -> None:
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from factoryline import ide_playbook
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    pulse: dict = {"page_seconds": None}
+
+    class Viewer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps(pulse).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Viewer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/activity"
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ide_playbook, "_attach_live", lambda root: url)
+    event = dict(hook_event_name="UserPromptSubmit", session_id="s", cwd=str(repo))
+
+    def prompt(minutes_later: int = 0) -> str:
+        for state in (tmp_path / "tmp" / "factoryline-live").glob("*.txt"):
+            then = state.stat().st_mtime - minutes_later * 60
+            os.utime(state, (then, then))
+        reply = ide_playbook._claude_prompt(event)
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    try:
+        assert f"is running at {url}" in prompt()
+        assert prompt() == ""  # just announced: give the pane time to open
+        lost = prompt(minutes_later=6)
+        assert url in lost and "no page is showing it" in lost
+        assert prompt() == ""  # reminded once, not on every prompt
+        pulse["page_seconds"] = 3
+        assert prompt(minutes_later=6) == ""  # a connected page needs nothing
+        pulse["page_seconds"] = 600
+        assert "no page is showing it" in prompt(minutes_later=6)
+        pulse.clear()  # an older viewer cannot say, so do not guess
+        assert prompt(minutes_later=6) == ""
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:
     reply = _hook(capsys, monkeypatch, "claude-prompt", event)
     return reply["hookSpecificOutput"]["additionalContext"]

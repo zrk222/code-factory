@@ -3683,6 +3683,9 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         if self.path in ("/api/live/health", "/api/live/pulse"):
             fn = activity_identity if self.path.endswith("health") else live_pulse
             data = fn(self.studio_root)
+            if fn is live_pulse:
+                seen = getattr(self.server, "last_page", None)
+                data["page_seconds"] = seen and round(monotonic() - seen)
             if getattr(self, "assistant", None) is not None:
                 data["schema"] = "factory.live-assisted.v1"
             self._json(200, data)
@@ -3733,6 +3736,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self._error(403, "ORIGIN_REJECTED", "Use the local activity URL")
             return
         self.server.last_view = monotonic()
+        if self._has_valid_token():  # only a loaded page holds the token
+            self.server.last_page = self.server.last_view
         if self._serve_live_get():
             return
         if self.path in ("/api/live", "/api/live/context"):
