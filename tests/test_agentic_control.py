@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+from functools import partial
 import json
 import os
 import hashlib
@@ -4054,6 +4055,92 @@ def test_strict_stop_gate_requires_a_cf_check_after_the_last_code_edit(
         _said("Here is a summary of the change."),
     )
     assert _strict_stop(tmp_path, capsys, monkeypatch, docs) == {}
+
+
+def _pushed_repo(root: Path) -> Path:
+    """A clean git repository whose only commit is already on a remote branch."""
+    root.mkdir()
+    run = partial(subprocess.run, cwd=root, check=True, capture_output=True)
+    run(["git", "init", "-q"])
+    (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+    run(["git", "add", "app.py"])
+    run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"])
+    run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"])
+    return root
+
+
+def test_strict_stop_gate_accepts_no_changes_only_for_edits_outside_the_repo(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    repo = _pushed_repo(tmp_path / "repo")
+    check = "factory-live --root . --host claude -- factory check --json"
+    clean = '{"verdict": "NO_CHANGES", "actions": ["Nothing staged. No checks ran."]}'
+    cleanup = _tool("t1", "Bash", "", command="rm -rf ../old-worktree")
+    outside = _session(
+        tmp_path / "a.jsonl",
+        _prompt("tidy up"),
+        *cleanup,
+        *_tool("t2", "Bash", clean, command=check),
+        _said("Removed the old worktree."),
+    )
+    assert _strict_stop(repo, capsys, monkeypatch, outside) == {}
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    dirty = _strict_stop(repo, capsys, monkeypatch, outside)
+    assert dirty["decision"] == "block" and "found nothing to check" in dirty["reason"]
+
+
+def test_strict_stop_gate_still_needs_a_pass_after_a_real_edit(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    repo = _pushed_repo(tmp_path / "repo")
+    check = "factory-live --root . --host claude -- factory check --json"
+    clean = '{"verdict": "NO_CHANGES"}'
+    edited = _session(
+        tmp_path / "a.jsonl",
+        _prompt("speed it up"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *_tool("t2", "Bash", clean, command=check),
+        _said("Here is the change."),
+    )
+    blocked = _strict_stop(repo, capsys, monkeypatch, edited)
+    assert blocked["decision"] == "block" and "app.py" in blocked["reason"]
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    run = partial(subprocess.run, cwd=repo, check=True, capture_output=True)
+    run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "edit"])
+    committed = _session(
+        tmp_path / "b.jsonl",
+        _prompt("speed it up"),
+        *_tool("t1", "Bash", "", command="sed -i s/1/2/ app.py"),
+        *_tool("t2", "Bash", clean, command=check),
+        _said("Here is the change."),
+    )
+    assert _strict_stop(repo, capsys, monkeypatch, committed)["decision"] == "block"
+
+
+def test_stop_gate_counts_factory_live_called_by_its_full_path(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    for launcher in (
+        "C:/cf/0.55.0/Scripts/factory-live.cmd",
+        '"C:/Program Files/cf/Scripts/factory-live.exe"',
+        "/home/me/.local/bin/factory-live",
+    ):
+        command = (
+            f"timeout 115 {launcher} --root . --host claude -- factory check --json"
+        )
+        assert _verification_name(command) == "factory check"
+    verified = _session(
+        tmp_path / "a.jsonl",
+        _prompt("speed it up"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *_tool("t2", "Bash", '{"verdict": "PASS"}', command=command),
+        _said("Here is the change."),
+    )
+    assert (
+        "CF VERIFIED"
+        in _strict_stop(tmp_path, capsys, monkeypatch, verified)["systemMessage"]
+    )
+    assert _verification_name("C:/cf/factory-live-old.cmd -- factory check") is None
 
 
 _ROUTE_REASON = (
