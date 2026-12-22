@@ -2484,7 +2484,9 @@ def test_full_suite_checkout_terms_are_distinct_from_tips_and_pro():
         )
         assert "Subscriptions bill immediately and renew automatically" in text
         assert (
-            "February 2" in text
+            "allowance starts February 2, 2027 at 00:00 UTC" in text
+            and "4% currency conversion fee" in text
+            and "within 30 minutes" in text
             and "Live licence redemption has not yet been verified" in text
         )
     assert (
