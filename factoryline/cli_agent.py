@@ -46,15 +46,14 @@ def add_parser(sub: Any) -> None:
         "agent",
         help="validate secret-free Core-5 agent contracts and verifier receipts",
     )
-    command = agent.add_subparsers(dest="agent_cmd", required=True).add_parser
+    commands = agent.add_subparsers(dest="agent_cmd", required=True)
+    command = commands.add_parser
     contract = command("contract", help="validate a hash-bound Core-5 contract")
     contract.add_argument("manifest")
-    contract.add_argument("--json", action="store_true")
     attestation = command("attestation", help="verify a creator/verifier attestation")
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
-    attestation.add_argument("--json", action="store_true")
     control = command("control", help="show the agent access policy as JSON")
     control.add_argument("--root", default=".")
     control.add_argument(
@@ -67,7 +66,6 @@ def add_parser(sub: Any) -> None:
         "request", help="JSON request with intent, workflows, recipes, and task ids"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
-    plan.add_argument("--json", action="store_true")
     route = command("route", help="seal a read-only model routing decision")
     route.add_argument("task_class", choices=("routine", "standard", "critical"))
     route.add_argument(
@@ -75,13 +73,10 @@ def add_parser(sub: Any) -> None:
     )
     route.add_argument("--latency-budget-ms", type=int)
     route.add_argument("--token-budget", type=int)
-    route.add_argument("--json", action="store_true")
     route_audit = command("route-audit", help="check a route against current policy")
     route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
-    route_audit.add_argument("--json", action="store_true")
     card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
     card_audit.add_argument("card", help="local JSON Agent Card file")
-    card_audit.add_argument("--json", action="store_true")
     drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
     drift.add_argument(
@@ -90,7 +85,6 @@ def add_parser(sub: Any) -> None:
     drift.add_argument("--root", default=".")
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
-    drift.add_argument("--json", action="store_true")
     extended = command(
         "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
     )
@@ -107,14 +101,15 @@ def add_parser(sub: Any) -> None:
     extended.add_argument(
         "--verify", help="verify an existing Receipt v2 payload instead of building one"
     )
-    extended.add_argument("--json", action="store_true")
     prove = command("prove", help="run an approved, signed six-lane proof plan")
     required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
     for name in (*required.split(), "mission-root", "owner", "confirmation"):
         prove.add_argument("--" + name, required=True)
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
-    prove.add_argument("--json", action="store_true")
+    for parser in commands.choices.values():
+        if parser is not control:
+            parser.add_argument("--json", action="store_true")
     command("claude-start", help="link Claude Code to local checks")
     command("claude-prompt", help="keep the Live pane attached before each prompt")
     command(
@@ -713,6 +708,19 @@ def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
+def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
+    marker = _doctor_marker(root)
+    try:
+        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
+    except OSError:
+        fresh = False
+    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, *hosts)
+    if not fresh and result["ok"]:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    return fresh, result
+
+
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     """Run strict doctor before code edits until a pass is recorded for this setup."""
     raw = str(
@@ -722,13 +730,9 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     root = _repo_root(path.parent) if raw else None
     if root is None or path.suffix.lower() in _DOC_SUFFIXES:
         return {}
-    marker = _doctor_marker(root)
-    try:
-        if time.time() - marker.stat().st_mtime < _DOCTOR_TTL:
-            return {}
-    except OSError:
-        pass  # no passing doctor yet
-    result = _run_cf_doctor(root)
+    fresh, result = _ensure_doctor(root)
+    if fresh:
+        return {}
     if not result["ok"]:
         return _deny(
             f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
@@ -737,8 +741,6 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
             "failing brick's fix, then retry this edit. To pause the Code Factory "
             "tool hooks, the user can start Claude Code with `FACTORY_CLAUDE_HOOKS=off`."
         )
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.touch()
     pane = f" Live pane: {result['url']}." if result["url"] else ""
     return {
         "hookSpecificOutput": {
@@ -844,32 +846,15 @@ def _host_events(raw: dict[str, Any]) -> list[tuple]:
             if command and known
             else []
         )
-    response = next(
-        (
-            raw[k]
-            for k in (
-                "tool_response",
-                "tool_result",
-                "toolResult",
-                "tool_output",
-                "output",
-            )
-            if k in raw
-        ),
-        None,
-    )
+    keys = "tool_response tool_result toolResult tool_output output".split()
+    response = next((raw[k] for k in keys if k in raw), None)
     results = {None: _host_output(response)}
     return [event for event in (_tool_event(use, results) for use in uses) if event]
 
 
 def _host_engage(host: str, root: Path) -> str:
     """Strict doctor unless a recent pass is cached; name the Live pane."""
-    marker = _doctor_marker(root)
-    try:
-        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
-    except OSError:
-        fresh = False
-    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, host)
+    _, result = _ensure_doctor(root, host)
     live = f"factory-live --root . --host {host}"
     if not result["ok"]:
         return (
@@ -877,9 +862,6 @@ def _host_engage(host: str, root: Path) -> str:
             f"({result['detail']}). Run `{live} -- factory doctor --strict`, apply "
             "its fixes, then continue."
         )
-    if not fresh:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
     pane = result["url"] or f"run `{live} --attach` to open it"
     return (
         f"Code Factory is auditing this session in {root.name} (Live pane: {pane}). "

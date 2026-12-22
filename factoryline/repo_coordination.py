@@ -9,14 +9,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
 from . import CodedError
-from . import compat_sha
+from . import ascii_compat_sha, canonical_ascii_json_compat_bytes, compat_sha
 from functools import partial
 from threading import Timer
 import time
@@ -901,21 +900,21 @@ def _make_scan_shard(shard: Path) -> None:
         return
     shard.mkdir(mode=0o700, parents=True, exist_ok=True)
     shards = [p for p in shard.parent.iterdir() if _SCAN_SHARD_NAME.fullmatch(p.name)]
+    if len(shards) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
+        return
     shards.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     for old in shards[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
-        if old.is_dir() and not old.is_symlink():
-            shutil.rmtree(old, ignore_errors=True)
+        with suppress(OSError):
+            if old != shard and not is_workspace_link(old):
+                (old / "observations.bin").unlink(missing_ok=True)
+                old.rmdir()
 
 
 def _static_scan_cache_dir() -> Path | None:
-    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR")
-    if raw is not None and raw.strip() in {"0", "false", "off", "none"}:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
         return None
-    base = (
-        Path(raw.strip())
-        if raw and raw.strip()
-        else Path.home() / ".cache" / "factoryline" / "scan-v2"
-    )
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
     return None if not base.is_absolute() or base.is_symlink() else base
 
 
@@ -943,14 +942,10 @@ def _read_scan_cache(disk_cache_key):
             or not isinstance(doc.get("payload"), dict)
         ):
             return None
-        expected_sha = hashlib.sha256(
-            json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode(
-                "utf-8"
-            )
-        ).hexdigest()
-        if doc.get("payload_sha256") != expected_sha:
-            return None
-        return doc["payload"]
+        payload = doc["payload"]
+        return (
+            payload if doc.get("payload_sha256") == ascii_compat_sha(payload) else None
+        )
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return None
 
@@ -986,7 +981,7 @@ def _write_scan_cache(disk_cache_key, encoded_payload, payload_copy):
             "payload_sha256": hashlib.sha256(encoded_payload).hexdigest(),
             "payload": payload_copy,
         }
-        raw = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        raw = canonical_ascii_json_compat_bytes(entry)
         if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
             return
         dest = cache_dir / f"cf-scan-{disk_cache_key}.json"

@@ -37,8 +37,7 @@ def _relevance(text, names):
     return min(35, score)
 
 
-def rank_source_spans(files, issue, anchors):
-    """Rank up to six distinct source sites by issue terms and explicit anchors."""
+def _span_scores(files, issue, anchors):
     names = Counter(re.findall(r"[A-Za-z_]\w{3,}", issue))
     rank = Counter()
     for name, body in files.items():
@@ -48,8 +47,13 @@ def rank_source_spans(files, issue, anchors):
         for path, line in anchors:
             if path == name and 1 <= line <= len(body):
                 rank[name, line] += 100
+    return rank.most_common()
+
+
+def rank_source_spans(files, issue, anchors):
+    """Rank up to six distinct source sites by issue terms and explicit anchors."""
     chosen = []
-    for loc, weight in rank.most_common():
+    for loc, weight in _span_scores(files, issue, anchors):
         if weight < 100 and any(f == loc[0] and abs(n - loc[1]) < 8 for f, n in chosen):
             continue
         chosen.append(loc)

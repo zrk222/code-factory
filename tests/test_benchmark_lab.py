@@ -6937,8 +6937,69 @@ def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement(
         decide(a, split, c, row("A", 2))
 
 
-def test_issue_causal_sites_rank_behavior_inside_named_scope():
-    from factoryline.counterexample import _causal_sites
+def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
+    from factoryline.evidence_frontier import rank_source_spans
+
+    files = {"a.py": ["find_status()"] * 12, "b.py": ["find_status()"]}
+    anchors = [("a.py", n) for n in (0, 1, 2, 13)]
+    assert rank_source_spans(files, "find_status", anchors) == [
+        ("a.py", 1),
+        ("a.py", 2),
+        ("a.py", 10),
+        ("b.py", 1),
+    ]
+
+
+def test_advisory_source_locations_ignores_non_block_and_blank_source():
+    from factoryline.evidence_frontier import advisory_source_locations
+
+    files = {"a.py": ["pass", " "]}
+    vote = {
+        "verdict": "WARN",
+        "findings": [{"file": "a.py", "line": n} for n in range(4)],
+    }
+    assert advisory_source_locations(vote, files) == set()
+    vote["verdict"] = "BLOCK"
+    assert advisory_source_locations(vote, files) == {("a.py", 1)}
+
+
+def test_add_probe_parser_and_record_probe_retain_independent_pin(
+    tmp_path, monkeypatch
+):
+    import argparse
+    from factoryline import cli_coordination, counterexample, repair_sandbox
+
+    parser = argparse.ArgumentParser()
+    counterexample.add_probe_parser(parser.add_subparsers())
+    args = parser.parse_args(
+        [
+            "reproduce",
+            "plan.json",
+            "--plan-sha256",
+            "a" * 64,
+            "--reported-contract-sha256",
+            "b" * 64,
+            "--out",
+            "probe.json",
+        ]
+    )
+    calls = []
+
+    def reproduce(plan, pin, *, reported_contract_sha256):
+        calls.append((plan, pin, reported_contract_sha256))
+        return {"decision": "INCOMPLETE"}
+
+    monkeypatch.setattr(repair_sandbox, "reproduce_counterexample", reproduce)
+    result = cli_coordination.record_probe(tmp_path, args)
+    assert calls == [(tmp_path / "plan.json", "a" * 64, "b" * 64)]
+    assert json.loads((tmp_path / "probe.json").read_bytes()) == result
+    with pytest.raises(counterexample.CounterexampleError):
+        cli_coordination.record_probe(tmp_path, args)
+    assert len(calls) == 1
+
+
+def test_rank_causal_source_sites_inside_named_scope():
+    from factoryline.evidence_frontier import rank_causal_source_sites as _causal_sites
 
     files = {
         "billing.py": [

@@ -1120,6 +1120,37 @@ def test_ci_requires_same_run_scope_and_shard_verdicts(tmp_path, job_name):
         assert output == expected_output
 
 
+def test_ci_checks_reviewed_sources_before_secondary_runners(tmp_path):
+    import subprocess
+    import sys
+
+    import yaml
+
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    scope = jobs["registered-recall-scope"]
+    step = next(
+        s for s in scope["steps"] if s.get("name") == "Check reviewed isolation sources"
+    )
+    assert not step.get("continue-on-error") and "if" not in step
+    for platform in ("macos", "ubuntu", "windows"):
+        guard = jobs[f"{platform}-shards"]["if"]
+        assert "scope.result == 'success' &&" in guard
+        assert "scope.outputs.test_scope == 'full'" in guard
+    script = step["run"].split("\n", 1)[1].rsplit("\nPY", 1)[0]
+    (tmp_path / "factoryline").mkdir()
+    (tmp_path / "tests").mkdir()
+    from factoryline.hosted_control import _ISOLATION_PINS
+
+    for name in ["factoryline/hosted_control.py", *_ISOLATION_PINS]:
+        (tmp_path / name).write_bytes(Path(name).read_bytes())
+    command = [sys.executable, "-I", "-c", script]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    changed = "tests/test_meta_connector_api.py"
+    (tmp_path / changed).write_bytes(b"changed")
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode and changed in result.stderr
+
+
 def test_ci_parallel_quality_retains_signed_janitor_and_recall_verdict(tmp_path):
     import yaml
 

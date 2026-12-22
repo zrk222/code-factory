@@ -8250,6 +8250,22 @@ def test_scan_cache_keeps_only_the_newest_workspace_folders(tmp_path):
     assert f"python-{0:024x}" not in remaining
 
 
+def test_scan_shard_eviction_preserves_unrelated_files(tmp_path, monkeypatch):
+    import os
+
+    from factoryline import repo_coordination as cache
+
+    monkeypatch.setattr(cache, "_STATIC_SCAN_DISK_MAX_ENTRIES", 1)
+    old = tmp_path / ("python-" + "0" * 24)
+    old.mkdir()
+    (old / "observations.bin").write_bytes(b"cached")
+    (old / "notes.txt").write_bytes(b"keep")
+    os.utime(old, (1, 1))
+    cache._make_scan_shard(tmp_path / ("python-" + "a" * 24))
+    assert (old / "notes.txt").read_bytes() == b"keep"
+    assert not (old / "observations.bin").exists()
+
+
 def test_python_scan_reuses_only_unchanged_local_work(tmp_path, capsys, monkeypatch):
     from factoryline import review_audits
 
