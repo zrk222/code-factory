@@ -29,6 +29,7 @@ import io
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
+MEMBER_LIST_READS = 100
 READ_CHUNK_BYTES = 65_536
 PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 PROCESS_SNAPSHOT_INTERVAL_SECONDS = 0.25
@@ -541,13 +542,26 @@ def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
     return None
 
 
+def _windows_member_list(job_handle: int) -> _JobMembers:
+    """Read the member list again while an exiting member is counted but not listed.
+
+    A member that exits by itself has finished once it is no longer counted. A
+    terminated one has not, so call this before termination.
+    """
+    value = _JobMembers()
+    for _ in range(MEMBER_LIST_READS):
+        _windows_job_query(job_handle, 3, value)
+        if value.assigned == value.listed:
+            return value
+        time.sleep(0.01)
+    raise OSError("incomplete job member list")
+
+
 def _windows_job_members(job_handle: int) -> list[int] | None:
     """Retain handles because active counts can fall before processes signal."""
     members: list[int] = []
     try:
-        _windows_job_query(job_handle, 3, value := _JobMembers())
-        if value.assigned != value.listed or value.listed > len(value.pids):
-            return None
+        value = _windows_member_list(job_handle)
         kernel32 = _windows_identity_api()
         for pid in value.pids[: value.listed]:
             if handle := _windows_open_member(kernel32, job_handle, pid):

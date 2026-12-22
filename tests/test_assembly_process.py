@@ -516,8 +516,44 @@ def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, li
     monkeypatch.setattr(assembly_process, "_windows_job_query", query)
     monkeypatch.setattr(assembly_process, "_windows_open_member", lambda k, j, pid: pid)
     monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    monkeypatch.setattr(assembly_process.time, "sleep", lambda _: None)
     assert assembly_process._terminate_unit(child, unit)
     assert assembly_process._unit_status(child, unit) is None
+
+
+def test_windows_cleanup_rereads_a_short_member_list_before_terminating(monkeypatch):
+    """An exiting member can be counted but not listed for a few milliseconds."""
+    events = []
+    listed = iter([1, 1, 2])
+    api = SimpleNamespace(
+        TerminateJobObject=lambda *_: events.append("terminate") or True,
+        WaitForSingleObject=lambda *_: 0,
+    )
+    child = SimpleNamespace(pid=10, poll=lambda: 0)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+
+    def query(job, kind, value):
+        if kind == 1:
+            value.counts[1] = 2
+            return
+        value.assigned, value.listed = 2, next(listed)
+        value.pids[:2] = [10, 11]
+        events.append(value.listed)
+
+    monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        assembly_process.ctypes, "WinDLL", lambda *_: api, raising=False
+    )
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_open_member", lambda k, j, pid: pid)
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    monkeypatch.setattr(assembly_process.time, "sleep", lambda _: None)
+
+    assert assembly_process._terminate_unit(child, unit)
+
+    assert events == [1, 1, 2, "terminate"]
+    assert unit.members == [10, 11]
+    assert assembly_process._unit_status(child, unit) is True
 
 
 def test_windows_exited_root_observes_remaining_member(monkeypatch):
