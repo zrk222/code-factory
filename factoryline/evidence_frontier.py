@@ -38,6 +38,7 @@ def _relevance(text, names):
 
 
 def rank_source_spans(files, issue, anchors):
+    """Rank up to six distinct source sites by issue terms and explicit anchors."""
     names = Counter(re.findall(r"[A-Za-z_]\w{3,}", issue))
     rank = Counter()
     for name, body in files.items():
@@ -69,23 +70,30 @@ def advisory_source_locations(judgment, files):
     }
 
 
-def _trace_sites(validated):
+def _trace_sites(validated, primary_paths):
     """Each reviewer contributes at most one suggestion per source-bound line."""
     sites = set()
     for finding in validated.values():
         evidence = finding.get("counterexample")
         trace = evidence and evidence.get("trace")
         if isinstance(trace, list):
-            sites.update((site["file"], site["line"]) for site in trace)
+            sites.update(
+                (site["file"], site["line"])
+                for site in trace
+                if primary_paths is None or site["file"] in primary_paths
+            )
     return sites
 
 
 def candidate_review_routes(
-    packet, review_digests, candidate_sets, confirmed, validated
+    packet, review_digests, candidate_sets, confirmed, validated, *, primary_paths=None
 ):
     """Select at most six unresolved locations without exposing peer judgments."""
     primary = Counter(loc for group in candidate_sets for loc in group - confirmed)
-    traces = [_trace_sites(group) - confirmed - primary.keys() for group in validated]
+    traces = [
+        _trace_sites(group, primary_paths) - confirmed - primary.keys()
+        for group in validated
+    ]
     shared = Counter()
     for left, right in zip(traces[::2], traces[1::2], strict=True):
         shared.update(left & right)
@@ -680,7 +688,7 @@ def _local_helpers(tree, words):
     }
 
 
-def _causal_file(body, issue_words, reported):
+def _causal_file(body, issue_words, reported, path, imports):
     terms = [_issue_words(line) & issue_words for line in body]
     common = Counter(word for line in terms for word in line)
     weights = {
@@ -691,6 +699,8 @@ def _causal_file(body, issue_words, reported):
         tree = ast.parse("\n".join(body))
     except (SyntaxError, ValueError, RecursionError):
         return {}
+    if imports is not None:
+        _rank_imports(path, tree, imports)
     helpers = _local_helpers(tree, issue_words)
     scores = {}
     pending = [(tree, 0)]
@@ -729,14 +739,16 @@ def _reported_locations(files, issue):
     return locations
 
 
-def rank_causal_source_sites(files, issue):
+def rank_causal_source_sites(files, issue, *, imports=None):
     """Rank source-only executable locations. Sites guide review, never confirm it."""
     words = _issue_words(issue)
     reported = _reported_locations(files, issue)
     ranked = (
         (score, name, line)
         for name, body in files.items()
-        for line, score in _causal_file(body, words, reported.get(name, ())).items()
+        for line, score in _causal_file(
+            body, words, reported.get(name, ()), name, imports
+        ).items()
     )
     candidates = [
         (name, line)
@@ -752,3 +764,121 @@ def rank_causal_source_sites(files, issue):
             break
     diverse.extend(site for site in candidates if site not in diverse)
     return diverse[:6]
+
+
+def read_review_file(root, name, limit):
+    """Read a bounded, nonempty workspace file without accepting path aliases."""
+    if Path(name).anchor or ".." in Path(name).parts:
+        raise ValueError("Expected a relative workspace path")
+    path = root / name
+    if not path.is_relative_to(root) or path.resolve() != path or not path.is_file():
+        raise ValueError("Expected a regular workspace file")
+    with path.open("rb") as stream:
+        raw = read_bounded(stream, limit)
+    if not raw.strip() or len(raw) > limit or b"\0" in raw:
+        raise ValueError("Missing or oversized review input")
+    return raw
+
+
+def load_review_sources(root, names):
+    """Bind the explicit primary files to their exact bytes and source lines."""
+    if not 1 <= len(names) <= 12:
+        raise ValueError("Specify one to twelve source files")
+    files, bindings = {}, {}
+    remaining = 4 * 1024 * 1024
+    for name in names:
+        path = Path(name)
+        if path.is_absolute() or path.suffix != ".py" or ".." in path.parts:
+            raise ValueError("Expected relative Python source")
+        key = path.as_posix()
+        if key in files:
+            raise ValueError("Duplicate source")
+        raw = read_review_file(root, key, remaining)
+        remaining -= len(raw)
+        files[key] = raw.decode("utf-8").splitlines()
+        bindings[key] = hashlib.sha256(raw).hexdigest()
+    return files, bindings
+
+
+def _local_imports(node, package):
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".")[0], alias.name
+        return
+    if not isinstance(node, ast.ImportFrom) or node.level > len(package):
+        return
+    parts = package[: len(package) + 1 - node.level] if node.level else []
+    module = ".".join(parts + ([node.module] if node.module else []))
+    for alias in node.names:
+        name = alias.asname or alias.name
+        yield name, module
+        yield name, f"{module}.{alias.name}"
+
+
+def _production_module(parts):
+    return all(
+        p.isidentifier()
+        and p not in {"test", "tests", "fixtures", "conftest"}
+        and not p.startswith("test_")
+        and not p.endswith("_test")
+        for p in parts
+    )
+
+
+def _import_uses(tree, package):
+    uses, bases, bindings = Counter(), set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            uses[node.id] += 1
+        elif isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                bases.update(n.id for n in ast.walk(base) if isinstance(n, ast.Name))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bindings.extend(_local_imports(node, package))
+    for name, module in bindings:
+        if name in uses:
+            yield module.split("."), (name in bases, uses[name])
+
+
+def _rank_imports(path, tree, ranks):
+    """Reuse the primary AST. Prefer contracts inherited by local classes."""
+    parts = path.removesuffix(".py").split("/")
+    prefix = parts.pop(0) + "/" if parts[0] in {"src", "lib"} else ""
+    if len(parts) < 2 or not _production_module(parts):
+        return
+    for segments, rank in _import_uses(tree, parts[:-1]):
+        if segments[0] == parts[0] and _production_module(segments):
+            stem = prefix + "/".join(segments)
+            ranks[stem] = max(rank, ranks.get(stem, (False, 0)))
+
+
+def _import_file(root, stem, files, remaining):
+    for key in (stem + "/__init__.py", stem + ".py"):
+        path = root / key
+        if key in files:
+            break
+        # resolve() walks the entire path on Windows. Only do it once,
+        # inside read_review_file, after filtering out absent candidates.
+        if path.is_file():
+            if 0 < path.stat().st_size <= remaining:
+                return key, read_review_file(root, key, remaining)
+            break
+    return None
+
+
+def load_review_context(root, files, imports):
+    """At most 32 direct module candidates, five whole files and 160 kB."""
+    context, digests = {}, {}
+    remaining = 160_000
+    for stem in nsmallest(
+        32, imports or (), key=lambda k: (-int(imports[k][0]), -imports[k][1], k)
+    ):
+        if len(context) == 5 or not remaining:
+            break
+        item = _import_file(root, stem, files, remaining)
+        if item:
+            name, raw = item
+            context[name] = raw.decode("utf-8").splitlines()
+            digests[name] = hashlib.sha256(raw).hexdigest()
+            remaining -= len(raw)
+    return context, digests

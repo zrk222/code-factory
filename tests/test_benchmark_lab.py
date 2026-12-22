@@ -1,4 +1,5 @@
 import argparse
+import ast
 import copy
 import hashlib
 import json
@@ -5845,6 +5846,156 @@ def test_paired_structured_trace_packet_binds_source_before_review(tmp_path):
     args.reviews = ["first.json", "peer.json"]
     assert review_counterexample(tmp_path, args)["exact_matches"] == 1
     source.write_text("def full(n):\n    return n >= 5\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_binds_auxiliary_proof_without_location_credit(tmp_path):
+    from factoryline.cli_review_surfaces import add_parser
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    parser = argparse.ArgumentParser()
+    add_parser(parser.add_subparsers(dest="cmd"))
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("full(5) must be inclusive.")
+    (pkg / "price.py").write_text(
+        "from .limits import limit\ndef full(n):\n    return n > limit()\n"
+    )
+    helper = pkg / "limits.py"
+    helper.write_text("def limit(): return 5\nraise RuntimeError('no imports')\n")
+    args = parser.parse_args(["counterexample", "review", "issue.txt", "shop/price.py"])
+    ordinary = review_counterexample(tmp_path, args)
+    assert "context_sha256" not in ordinary
+    args = parser.parse_args(
+        ["counterexample", "review", "issue.txt", "shop/price.py", "--import-context"]
+    )
+    packet = review_counterexample(tmp_path, args)
+    assert packet["context_sha256"] == {
+        "shop/limits.py": hashlib.sha256(helper.read_bytes()).hexdigest()
+    }
+    assert "no imports" not in json.dumps(packet)
+    assert ordinary["packet_sha256"] != packet["packet_sha256"]
+    assert (
+        ordinary["sites"] == packet["sites"]
+        and ordinary["causal_sites"] == packet["causal_sites"]
+    )
+    finding = dict(_v4_finding(3), file="shop/price.py")
+    finding["counterexample"].update(
+        input="full(n=int(5))",
+        trace=[
+            dict(
+                file="shop/limits.py",
+                line=1,
+                source_line="def limit(): return 5",
+                reason="The helper fixes the inclusive limit at five.",
+            ),
+            dict(
+                file="shop/price.py",
+                line=3,
+                source_line="    return n > limit()",
+                reason="At equality the strict comparison returns false.",
+            ),
+        ],
+    )
+    args.reviews = ["left", "right"]
+
+    def bind():
+        for name in args.reviews:
+            (tmp_path / name).write_text(
+                json.dumps(
+                    dict(
+                        reviewer=name,
+                        packet_sha256=packet["packet_sha256"],
+                        judgment=dict(verdict="BLOCK", findings=[finding]),
+                    )
+                )
+            )
+
+    bind()
+    result = review_counterexample(tmp_path, args)
+    assert result["exact_matches"] == 1 and result["candidate_locations"] == []
+    assert not result["execution_verified"] and not result["blocking_authority"]
+    finding.update(file="shop/limits.py", line=1)
+    bind()
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+    finding.update(file="shop/price.py", line=3)
+    bind()
+    helper.write_text("def limit(): return 4\n")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+
+
+def test_review_import_context_has_strict_scope_size_and_parse_bounds(
+    tmp_path, monkeypatch
+):
+    from factoryline.counterexample import review_counterexample
+
+    pkg = tmp_path / "src" / "shop"
+    pkg.mkdir(parents=True)
+    (tmp_path / "issue.txt").write_text("Does price include tax?")
+    source = pkg / "price.py"
+    source.write_text(
+        "from .core import Policy\nfrom .unused import ignored\nfrom foreign.core import external\n"
+        "from .test_prices import test_rule\nfrom .oversize import extra\n"
+        + "".join(f"from .fee{i} import charge{i}\n" for i in range(8))
+        + "class Price(Policy): pass\nexternal(test_rule(extra()))\n"
+        + "".join(f"charge{i}()\n" for i in range(8))
+    )
+    for name in ["core", "unused", "test_prices", *(f"fee{i}" for i in range(8))]:
+        (pkg / (name + ".py")).write_text("from .second import hidden\nhidden()\n")
+    (pkg / "second.py").write_text("raise AssertionError\n")
+    (pkg / "oversize.py").write_bytes(b"x" * 160001)
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["src/shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
+    original, calls = ast.parse, []
+
+    def observe(text, *a, **kw):
+        calls.append(text)
+        return original(text, *a, **kw)
+
+    monkeypatch.setattr(ast, "parse", observe)
+    packet = review_counterexample(tmp_path, args)
+    assert len(calls) == 1
+    assert list(packet["context_sha256"]) == [
+        "src/shop/core.py",
+        *(f"src/shop/fee{i}.py" for i in range(4)),
+    ]
+    (pkg / "core.py").write_bytes(b"x" * 160000)
+    assert list(review_counterexample(tmp_path, args)["context_sha256"]) == [
+        "src/shop/core.py"
+    ]
+    source.write_text("from .core import invalid syntax!!")
+    assert not review_counterexample(tmp_path, args)["context_sha256"]
+
+
+def test_review_import_context_rejects_external_symlink(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    pkg = tmp_path / "shop"
+    pkg.mkdir()
+    (tmp_path / "issue.txt").write_text("Verify price.")
+    (pkg / "price.py").write_text("from .limits import limit\nlimit()")
+    (tmp_path / "other.py").write_text("raise AssertionError")
+    try:
+        (pkg / "limits.py").symlink_to(tmp_path / "other.py")
+    except OSError:
+        pytest.skip("File symlinks unavailable")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["shop/price.py"],
+        import_context=True,
+        anchor=[],
+        reviews=None,
+        second_look=None,
+    )
     with pytest.raises(CounterexampleError):
         review_counterexample(tmp_path, args)
 

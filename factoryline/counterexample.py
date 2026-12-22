@@ -8,10 +8,13 @@ tamper-evident, then leaves actual test execution to the approved E2E gate.
 from __future__ import annotations
 
 import ast
-from . import canonical_json_compat_bytes as _canonical, read_bounded
+from . import canonical_json_compat_bytes as _canonical
 from .evidence_frontier import (
     advisory_source_locations,
     candidate_review_routes,
+    load_review_context,
+    load_review_sources as _load_review_sources,
+    read_review_file as _review_file,
     rank_causal_source_sites as _causal_sites,
     rank_source_spans as _rank_spans,
 )
@@ -369,19 +372,6 @@ def _combine_v4(av, a, bv, b):
     return dict(verdict=verdict, confirmed_findings=matches)
 
 
-def _review_file(root, name, limit):
-    if Path(name).anchor or ".." in Path(name).parts:
-        raise ValueError("Expected a relative workspace path")
-    path = root / name
-    if not path.is_relative_to(root) or path.resolve() != path or not path.is_file():
-        raise ValueError("Expected a regular workspace file")
-    with path.open("rb") as stream:
-        raw = read_bounded(stream, limit)
-    if not raw.strip() or len(raw) > limit or b"\0" in raw:
-        raise ValueError("Missing or oversized review input")
-    return raw
-
-
 def _review_fields(pairs):
     values = dict(pairs)
     if len(values) != len(pairs):
@@ -389,7 +379,7 @@ def _review_fields(pairs):
     return values
 
 
-def _read_vote(root, name, packet, files, *, single=False):
+def _read_vote(root, name, packet, files, trace_files, *, single=False):
     raw = _review_file(root, name, 128 * 1024)
     vote = json.loads(raw.decode("utf-8"), object_pairs_hook=_review_fields)
     if not isinstance(vote, dict) or set(vote) != {
@@ -402,7 +392,9 @@ def _read_vote(root, name, packet, files, *, single=False):
         raise ValueError("Stale packet")
     if not _IDENTIFIER.fullmatch(vote.get("reviewer", "")):
         raise ValueError("Invalid reviewer")
-    verdict, locations = _v4_vote(vote.get("judgment"), files, single=single)
+    verdict, locations = _v4_vote(vote.get("judgment"), trace_files, single=single)
+    if any(f["file"] not in files for f in vote["judgment"]["findings"]):
+        raise ValueError("Only primary files can receive findings")
     candidates = advisory_source_locations(vote["judgment"], files)
     return (
         vote["reviewer"].casefold(),
@@ -463,10 +455,13 @@ def _decision_for_pair(a, b, *, single=False):
     return decision, (decision["verdict"], a[2].keys() & b[2].keys())
 
 
-def _review_pair(root, args, packet, files):
+def _review_pair(root, args, packet, files, context):
     names = args.reviews + (args.second_look or [])
     single = getattr(args, "single_witness", False)
-    votes = [_read_vote(root, n, packet, files, single=single) for n in names]
+    trace_files = files | context
+    votes = [
+        _read_vote(root, n, packet, files, trace_files, single=single) for n in names
+    ]
     if len({v[0] for v in votes}) != len(votes):
         raise ValueError("Repeated reviewer")
     decision, first = _decision_for_pair(*votes[:2], single=single)
@@ -484,7 +479,12 @@ def _review_pair(root, args, packet, files):
     ]
     review_digests = [v[3] for v in votes]
     routes, route_digest = candidate_review_routes(
-        packet, review_digests, [v[4] for v in votes], exact, [v[2] for v in votes]
+        packet,
+        review_digests,
+        [v[4] for v in votes],
+        exact,
+        [v[2] for v in votes],
+        primary_paths=files,
     )
     return dict(
         state="REVIEWED",
@@ -514,25 +514,6 @@ def _review_anchors(values, files):
     return result
 
 
-def _load_review_sources(root, names):
-    if not 1 <= len(names) <= 12:
-        raise ValueError("Specify one to twelve source files")
-    files, bindings = {}, {}
-    remaining = 4 * 1024 * 1024
-    for name in names:
-        path = Path(name)
-        if path.is_absolute() or path.suffix != ".py" or ".." in path.parts:
-            raise ValueError("Expected relative Python source")
-        key = path.as_posix()
-        if key in files:
-            raise ValueError("Duplicate source")
-        raw = _review_file(root, key, remaining)
-        remaining -= len(raw)
-        files[key] = raw.decode("utf-8").splitlines()
-        bindings[key] = sha256(raw).hexdigest()
-    return files, bindings
-
-
 def review_counterexample(root, args):
     """Rank explicit local source or validate two predictions against the same bytes."""
     try:
@@ -541,7 +522,9 @@ def review_counterexample(root, args):
         hints = _review_anchors(args.anchor, files)
         issue_text = issue.decode("utf-8")
         ranked = _rank_spans(files, issue_text, hints)
-        causal = _causal_sites(files, issue_text)
+        imports = {} if getattr(args, "import_context", False) else None
+        causal = _causal_sites(files, issue_text, imports=imports)
+        context, pins = load_review_context(root, files, imports)
         engine = sha256(
             _canonical(
                 [
@@ -555,8 +538,19 @@ def review_counterexample(root, args):
         rubric = (
             SINGLE_RUBRIC if getattr(args, "single_witness", False) else LOCAL_RUBRIC
         )
+        if imports is not None:
+            rubric += " Files listed in context_sha256 are supporting evidence only. Cite them in trace steps, never as primary findings."
         packet = _sha(
-            [engine, rubric, sha256(issue).hexdigest(), bindings, hints, ranked, causal]
+            [
+                engine,
+                rubric,
+                sha256(issue).hexdigest(),
+                bindings,
+                hints,
+                ranked,
+                causal,
+                pins,
+            ]
         )
         item = dict(
             schema="factory.counterexample-review.v1",
@@ -572,8 +566,10 @@ def review_counterexample(root, args):
             blocking_authority=False,
             independent=False,
         )
+        if imports is not None:
+            item["context_sha256"] = pins
         if args.reviews:
-            item.update(_review_pair(root, args, packet, files))
+            item.update(_review_pair(root, args, packet, files, context))
         elif args.second_look:
             raise ValueError("Missing first pair")
         else:

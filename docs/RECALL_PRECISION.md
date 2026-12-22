@@ -153,6 +153,21 @@ against the actual behavior before acting. Exit 0 means packet prepared
 or both reviewers passed. Exit 1 means review needed. Exit 2 means invalid
 input. The command uses no benchmark history.
 
+When a helper or base class defines the behavior, add `--import-context` to
+both commands. For example, start with
+`factory counterexample review issue.txt shop/price.py --import-context --json`.
+Give each reviewer the same primary sources and the files listed in
+`context_sha256`. Check those file hashes before review. Changing a selected
+dependency invalidates the votes. A reviewer may quote a helper in a trace.
+Only primary files can receive findings, anchors or follow-up locations.
+
+This option checks up to 32 directly referenced module names inside the
+same Python package, preferring base classes. It reads up to five complete
+source files totaling 160,000 bytes and never imports them. Nested
+dependencies, external packages and tests are outside this search. An
+empty list of hashes means no supporting file was selected. Use
+`UNCLEAR` if the missing contract prevents a judgment.
+
 For an experimental local review, add `--single-witness` to both commands.
 Two reviewers must still identify a failure in the same file within eight
 lines. One of those two locations must have a concrete example. A nearby
