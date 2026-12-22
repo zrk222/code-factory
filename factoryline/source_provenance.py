@@ -15,6 +15,7 @@ from .finite_capture import (
     finite_blocked_provider_prefixes,
     finite_provider_attribute_write_index,
     finite_scope_binding_candidate,
+    finite_template_capture_shape,
 )
 from . import captured_security_audit as capture
 from .captured_security_audit import _captured_call_provider
@@ -3370,6 +3371,32 @@ def _symbolic_binding_digests(consumers, profiles, sources, facts, hashlib, json
     return digest, workspace, proof
 
 
+def _symbolic_consumers_possible(snapshots, audit, integrity):
+    """Check the two source shapes that can yield evidence before indexing a workspace.
+
+    A consumer witness needs a class member with a secret-like name. A template
+    witness needs a function with the finite capture shape.
+    """
+    for tree in snapshots.values():
+        aliases = audit._module_security_aliases(tree)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                if _secret_named_member(node, audit):
+                    return True
+            elif finite_template_capture_shape(node, aliases, audit, integrity):
+                return True
+    return False
+
+
+def _secret_named_member(owner, audit):
+    return any(
+        isinstance(target, ast.Name) and audit._SECRET_ASSIGNMENT.search(target.id)
+        for item in owner.body
+        if isinstance(item, (ast.Assign, ast.AnnAssign))
+        for target in (item.targets if isinstance(item, ast.Assign) else [item.target])
+    )
+
+
 def bind_public_symbolic_consumers(
     root, snapshots, imports, contexts, source_bytes, inventory, integrity
 ):
@@ -3381,6 +3408,8 @@ def bind_public_symbolic_consumers(
         context["finite_template_inputs"] = {}
     try:
         if not _symbolic_inventory_complete(inventory, contexts):
+            return
+        if not _symbolic_consumers_possible(snapshots, audit, integrity):
             return
         graph = _LiteralConsumers(
             root,
@@ -3795,6 +3824,8 @@ def credential_consumer_helpers(audit):
         audit.bind_credential_consumers,
         bind_credential_consumers,
         bind_public_symbolic_consumers,
+        _symbolic_consumers_possible,
+        _secret_named_member,
         _symbolic_inventory_complete,
         _bind_public_symbolic_evidence,
         public_symbolic_binding,

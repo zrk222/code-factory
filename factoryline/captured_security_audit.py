@@ -4996,6 +4996,7 @@ _NATIVE_INPUT_EPOCH_BINDINGS = tuple(
         """,
         "factoryline.import_context": """
         finite_key_reflection_reads _finite_loop_reflection_reads _finite_dictionary_key_domain _finite_dictionary_key_use_closed _finite_key_reflection_call _finite_table_peers_closed import_resolution_helpers close_selected_import_sources eager_import_closure _eager_import_model_roots _eager_import_edges _eager_import_target
+        _security_observable_scopes _security_call_observable _security_primitive_call
         """,
         "factoryline.credential_endpoint_admission": """
         _django_setting_import_closure _django_setting_import_aliases _django_setting_import_sites _django_setting_import_operand _django_import_namespace_unknown _django_importer_external
