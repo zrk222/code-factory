@@ -12,6 +12,7 @@ from . import canonical_json_compat_bytes as _canonical
 from .evidence_frontier import (
     advisory_source_locations,
     candidate_review_routes,
+    concrete_fixture,
     load_review_context,
     load_review_sources as _load_review_sources,
     read_review_file as _review_file,
@@ -107,24 +108,30 @@ def _command_input(text):
 
 def _concrete_input(text):
     """Recognize examples as data only. No evaluation, process or filesystem access."""
-    if not text.isprintable() or not text.strip() or len(text) > 2048:
+    if len(text) > 2048 or not text.strip() or not text.replace("\n", "").isprintable():
         return False
-    if re.match(r"[\w.-]+ +[^ =]", text) and re.search(r" --?[a-zA-Z]", text):
+    if (
+        "\n" not in text
+        and re.match(r"[\w.-]+ +[^ =]", text)
+        and re.search(r" --?[a-zA-Z]", text)
+    ):
         return _command_input(text)
-    if _DRIVE_PATH.search(text):
+    if "\n" not in text and _DRIVE_PATH.search(text):
         return not re.search(r"[;&|<>$`]", text)
     try:
-        (stmt,) = ast.parse(text).body
+        statements = ast.parse(text).body
     except (SyntaxError, ValueError, RecursionError):
         return False
+    if len(statements) != 1:
+        return concrete_fixture(statements)
+    stmt = statements[0]
     if not isinstance(stmt, (ast.Assign, ast.Expr)):
         return False
     value = stmt.value
     if isinstance(value, ast.Call) and not value.args and not value.keywords:
         return isinstance(value.func, (ast.Name, ast.Attribute))
-    return any(
-        isinstance(n, ast.Constant) and n.value is not Ellipsis for n in ast.walk(value)
-    )
+    literals = [n.value for n in ast.walk(value) if isinstance(n, ast.Constant)]
+    return bool(literals) and Ellipsis not in literals
 
 
 def _contrast_parts(clean):

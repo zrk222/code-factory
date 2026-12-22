@@ -5572,6 +5572,95 @@ def test_single_witness_inputs_are_data(value, valid):
     )
 
 
+@pytest.mark.parametrize(
+    "example",
+    [
+        "left = [1]; right = [2]; combine(left, right)",
+        "value = -5; compute(n=value)",
+        "left = {'n': 1}; right = {'n': 2}; out = merge([left, right]); out['n'] = 3",
+        "a = lib.Box(data=[1]); b = lib.Box(data=[2]); c = lib.merge([a, b]); c.data[0] = 9",
+        "config = {'retry': False}\nconfigure(config)",
+        "items = [2, 3]; items[1] = -4",
+        "a=1; b=2; c=3; d=4; e=5; collect(a,b,c,d,e)",
+    ],
+)
+def test_paired_fixture_binds_local_inputs_in_order(example):
+    from factoryline.counterexample import _single_witness, confirm_paired_verdict
+
+    finding = _v4_finding(1)
+    ce = finding["counterexample"]
+    ce.update(
+        input=example,
+        actual_vs_expected="actual: data changed; expected: data is unchanged",
+        trace=[
+            dict(
+                file="price.py",
+                line=1,
+                source_line="return output",
+                reason="The function returned the original object.",
+            )
+        ],
+    )
+    assert _single_witness({k: ce[k] for k in ("input", "actual_vs_expected")})
+    vote = dict(verdict="BLOCK", findings=[finding])
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return output"]})["verdict"]
+        == "BLOCK"
+    )
+    assert (
+        confirm_paired_verdict(vote, vote, {"price.py": ["return other"]})["verdict"]
+        == "UNCLEAR"
+    )
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        "a = 1; combine([a, missing])",
+        "a = [later]; later = 2; combine(a, later)",
+        "a = 1; b = 2; combine(a)",
+        "a = 1; a = 2; combine(a)",
+        "a = 1; combine(a, ...)",
+        "a = [1, ...]; combine(a)",
+        "a = 1; combine(a, **unknown)",
+        "a = 1; combine(x=a, x=2)",
+        "callback = 1; callback(callback)",
+        "a = 1; a['field'] = 0",
+        "a = 1; b = a; b.attrs['field'] = 0",
+        "a = (1,); a[0] = 2",
+        "a = {}; a.attrs['name'] = 2",
+        "a = []; a['val'] = 1",
+        "a = []; a[0] = 1",
+        "a = [1]; alias = a; alias[1] = 3",
+        "a = -[1]; compute(a)",
+        "a = [1]; b = -a; compute(b)",
+        "a = 1; b = lib.Box(a); lib.open(b)",
+        "a = 1; b = os.System(a); os.system(b)",
+        "a = 1; b = lib.Box(a); lib = 3; merge(b,lib)",
+        "a = 1; exec(a)",
+        "a = 'bar'; open(a)",
+        "a = 'input'; os.system(a)",
+        "a = 1; x = unknown.method(a); call(x)",
+        "a = 1; print(a); call(a)",
+        "a = 1; b = call(a); alien['k'] = b",
+        "a = {}; a['x'] = unknown",
+        "a = 1; external.key = a",
+        "a = [1]; a.__dict__['key'] = 0",
+        "a = 1; b = lambda: a; call(b)",
+        "a = 1; b = call(a); b.update({'x': 2})",
+        "x = 1; import sys; fn(x)",
+        "a=1; b=2; c=3; d=4; e=5; f=6; collect(a,b,c,d,e,f)",
+        "a = [" + "1," * 160 + "]; call(a)",
+        "a = 1; b = 2",
+        "fn(1, ...)",
+    ],
+)
+def test_paired_fixture_rejects_unbound_or_non_data_statements(example):
+    from factoryline.counterexample import _concrete_input
+
+    assert not _concrete_input(example)
+
+
 def test_single_witness_cli_and_path_contrasts_are_preserved():
     from factoryline.counterexample import _single_witness
 

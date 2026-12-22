@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from heapq import nsmallest
-from itertools import combinations
+from itertools import chain, combinations
 from keyword import iskeyword
 from pathlib import Path
 from typing import Any
@@ -764,6 +764,117 @@ def rank_causal_source_sites(files, issue, *, imports=None):
             break
     diverse.extend(site for site in candidates if site not in diverse)
     return diverse[:6]
+
+
+_DYNAMIC_CALLS = {"eval", "exec", "open", "compile", "input", "__import__", "system"}
+
+
+def _fixture_args(call, namespaces, bound):
+    """Recognize a symbolic invocation, without resolving or executing its target."""
+    target = call.func
+    if isinstance(target, ast.Name):
+        if target.id in bound or target.id in _DYNAMIC_CALLS:
+            raise ValueError
+    elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        qualifier = target.value.id
+        if target.attr.startswith("_") or target.attr in _DYNAMIC_CALLS:
+            raise ValueError
+        if target.attr[0].isupper():
+            namespaces.add(qualifier)
+        elif qualifier not in namespaces:
+            raise ValueError
+    else:
+        raise ValueError
+    keys = {k.arg for k in call.keywords}
+    if None in keys or len(keys) != len(call.keywords):
+        raise ValueError
+    return call.args + [k.value for k in call.keywords]
+
+
+def _data_references(values):
+    names = set()
+    for n in chain.from_iterable(map(ast.walk, values)):
+        if isinstance(n, ast.Name):
+            names.add(n.id)
+        elif isinstance(n, ast.Constant):
+            if n.value is Ellipsis:
+                raise ValueError
+        elif isinstance(n, ast.Dict):
+            if None in n.keys:
+                raise ValueError
+        elif isinstance(n, ast.UnaryOp):
+            if type(getattr(n.operand, "value", None)) not in (int, float, complex):
+                raise ValueError
+        elif not isinstance(n, (ast.List, ast.Tuple, ast.Load, ast.USub, ast.UAdd)):
+            raise ValueError
+    return names
+
+
+def _item_owner(target, bound):
+    """Check the assignment against the declared local container, without executing it."""
+    if not isinstance(target, ast.Subscript) or not isinstance(
+        target.slice, ast.Constant
+    ):
+        raise ValueError
+    match target.value:
+        case ast.Attribute(value=ast.Name(id=name), attr=key) if not key.startswith(
+            "_"
+        ):
+            if isinstance(bound.get(name), ast.Call):
+                return name
+        case ast.Name(id=name):
+            value = bound.get(name)
+            if isinstance(value, (ast.Call, ast.Dict)):
+                return name
+            index = target.slice.value
+            if (
+                isinstance(value, ast.List)
+                and type(index) is int
+                and index < len(value.elts)
+            ):
+                return name
+    raise ValueError
+
+
+def _fixture_step(stmt, namespaces, bound, last):
+    """Allow a fresh local, a final call, or a final item change on local state."""
+    if isinstance(stmt, ast.Expr) and last and isinstance(stmt.value, ast.Call):
+        return None, _data_references(_fixture_args(stmt.value, namespaces, bound))
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+        raise ValueError
+    target = stmt.targets[0]
+    if last:
+        owner = _item_owner(target, bound)
+        return None, {owner} | _data_references([stmt.value, target.slice])
+    if not isinstance(target, ast.Name):
+        raise ValueError
+    value = stmt.value
+    if not isinstance(value, ast.Call):
+        return target.id, _data_references([value])
+    if not value.args and not value.keywords:
+        raise ValueError
+    return target.id, _data_references(_fixture_args(value, namespaces, bound))
+
+
+def concrete_fixture(statements):
+    """Require every symbolic setup binding to feed a single final observation."""
+    if not 2 <= len(statements) <= 6:
+        return False
+    if sum(1 for stmt in statements for _ in ast.walk(stmt)) > 128:
+        return False
+    bound, used, namespaces = {}, set(), set()
+    try:
+        for stmt in statements:
+            name, refs = _fixture_step(stmt, namespaces, bound, stmt is statements[-1])
+            if not refs <= bound.keys() or name in bound:
+                return False
+            used.update(refs)
+            if name:
+                value = stmt.value
+                bound[name] = bound[value.id] if isinstance(value, ast.Name) else value
+    except ValueError:
+        return False
+    return used == bound.keys() and not namespaces.intersection(bound)
 
 
 def read_review_file(root, name, limit):
