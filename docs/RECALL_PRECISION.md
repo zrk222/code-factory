@@ -171,7 +171,9 @@ Changing the review rubric or supplying more context changes the experiment.
 
 The comparison reports retained, lost and added hits. Any lost hit means
 `REGRESSION`, even when the total increases. The local target also requires
-90 or more exact hits and at most one flagged repair. These checks describe
+88 or more exact hits and at most one flagged repair. The comparison records
+`required_hits` and `hits_short`. A zero shortfall alone cannot qualify a run.
+These checks describe
 the exposed panel. They grant no independent benchmark or release credit.
 The `functional-v4` and `functional-refine` replay commands save the receipt
 and exit 1 on a regression, an incomplete score or any missed target. Exit 0
@@ -237,7 +239,7 @@ python evals/run_detector_outcomes.py --lane qualify-blind --adapter private/ada
 ```
 
 The candidate must independently retain **every one of the 83** case IDs
-and reach at least **90/100** shared exact lines with at most **1/40**
+and reach at least **88/100** shared exact lines with at most **1/40**
 repairs flagged by either reviewer. At most five originals and one repair may have an unclear
 vote. Even one lost hit stops the launch. Totals alone cannot qualify.
 

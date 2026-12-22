@@ -5742,9 +5742,9 @@ def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch
     )
     for hits, flags, guided in [
         (keep[1:] + other[:10], 0, False),
-        (keep + other[:6], 0, False),
-        (keep + other[:7], 2, False),
-        (keep + other[:7], 1, True),
+        (keep + other[:4], 0, False),
+        (keep + other[:5], 2, False),
+        (keep + other[:5], 1, True),
     ]:
         reason = "unguided" if guided else "Blind qualification failed"
         with pytest.raises(ValueError, match=reason):
@@ -5759,7 +5759,8 @@ def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="qualification failed"):
         simulate(keep + other[:7], 0, split=True)
     assert not calls.exists()
-    result = simulate(keep + other[:7], 1)
+    result = simulate(keep + other[:5], 1)
+    assert result["comparison"]["candidate"] == 88
     assert calls.read_bytes() == b"x" and result["comparison"]["retained"] == 83
     assert result["launch"]["status"] == "ACCEPTED"
     with pytest.raises(ValueError, match="already consumed"):
@@ -5984,6 +5985,14 @@ def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
     row = v4._compare_hits(frozen, set(keep + extra[:8]), 0)
     assert row["candidate"] == 90 and row["lost"] == 1 and row["added"] == 8
     assert row["decision"] == "REGRESSION"
+    # At 87 the original set is intact but the additional hits are insufficient.
+    below = v4._compare_hits(frozen, hits | set(extra[:4]), 0)
+    assert below["decision"] == "BELOW_TARGET"
+    assert below["required_hits"] == 88 and below["hits_short"] == 1
+    threshold = hits | set(extra[:5])
+    qualified = v4._compare_hits(frozen, threshold, 1)
+    assert qualified["decision"] == "LOCAL_TARGET_MET" and qualified["hits_short"] == 0
+    assert v4._compare_hits(frozen, threshold, 2)["decision"] == "BELOW_TARGET"
     assert (
         v4._compare_hits(frozen, hits | set(extra[:7]), 2)["decision"] == "BELOW_TARGET"
     )

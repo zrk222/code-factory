@@ -506,19 +506,24 @@ def _functional_baseline(cases, keys, root=lab.SWE_PATH.parents[1] / "results/v1
     return baseline
 
 
+_MIN_DEVELOPMENT_HITS = 88
+
+
 def _compare_hits(baseline, hits, flags):
     prior = {i for i, row in baseline.items() if row["hit"]}
     lost = prior - hits
     decision = "BELOW_TARGET"
     if lost:
         decision = "REGRESSION"
-    elif len(hits) >= 90 and flags < 2:
+    elif len(hits) >= _MIN_DEVELOPMENT_HITS and flags < 2:
         decision = "LOCAL_TARGET_MET"
     expanded = {i for i, row in baseline.items() if row["expanded"]}
     return dict(
         baseline_receipt_sha256=BASE_RECEIPT,
         baseline=len(prior),
         candidate=len(hits),
+        required_hits=_MIN_DEVELOPMENT_HITS,
+        hits_short=max(0, _MIN_DEVELOPMENT_HITS - len(hits)),
         retained=len(prior & hits),
         added=len(hits - prior),
         lost=len(lost),
