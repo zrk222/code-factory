@@ -6079,8 +6079,46 @@ def test_counterexample_review_uses_exact_current_source_without_disclosing_code
         pair["exact_matches"] == 1
         and "counterexample" not in pair.get("matches", [{}])[0]
     )
+    assert pair["candidate_locations"] == []
     write("second", "UNCLEAR")
-    assert invoke("--reviews", "first", "second")[1]["verdict"] == "UNCLEAR"
+    _, unconfirmed = invoke("--reviews", "first", "second")
+    assert unconfirmed["verdict"] == "UNCLEAR"
+    assert unconfirmed["candidate_locations"] == [dict(file="price.py", line=2)]
+    from factoryline import canonical_json_compat_bytes
+
+    assert (
+        unconfirmed["candidate_locations_sha256"]
+        == hashlib.sha256(
+            canonical_json_compat_bytes(
+                [
+                    packet["packet_sha256"],
+                    unconfirmed["review_sha256"],
+                    unconfirmed["candidate_locations"],
+                ]
+            )
+        ).hexdigest()
+    )
+    assert unconfirmed["packet_sha256"] == packet["packet_sha256"]
+    assert unconfirmed["review_sha256"] == [
+        hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
+        for name in ("first", "second")
+    ]
+    _, fresh = invoke("--anchor", "price.py:2")
+    assert fresh["packet_sha256"] != packet["packet_sha256"]
+    assert invoke("--anchor", "price.py:2", "--reviews", "first", "second")[0] == 2
+    unsupported = json.loads((tmp_path / "first").read_text())
+    unsupported["judgment"]["findings"][0]["counterexample"]["trace"] = (
+        "other.py:1 compares and returns False"
+    )
+    (tmp_path / "first").write_text(json.dumps(unsupported))
+    assert (
+        invoke("--reviews", "first", "second")[1]["candidate_locations"]
+        == unconfirmed["candidate_locations"]
+    )
+    unsupported["judgment"]["findings"][0]["line"] = 999
+    (tmp_path / "first").write_text(json.dumps(unsupported))
+    assert invoke("--reviews", "first", "second")[1]["candidate_locations"] == []
+    write("first", "BLOCK")
     opts = ("--reviews", "first", "second", "--second-look", "third", "fourth")
     write("third", "BLOCK")
     write("fourth", "UNCLEAR")
@@ -6089,6 +6127,7 @@ def test_counterexample_review_uses_exact_current_source_without_disclosing_code
     code, extra = invoke(*opts)
     assert code == 1 and extra["verdict"] == "BLOCK"
     assert len(extra["review_sha256"]) == 4 and extra["evidence_pair"] == 2
+    assert extra["candidate_locations"] == []
     assert invoke(*opts[:-1], "first")[0] == 2
     assert invoke("--second-look", "third", "fourth")[0] == 2
     write("second", "PASS")
