@@ -3238,9 +3238,12 @@ def _billing_event(kind, values, ts=1):
     }
 
 
-def _billing_exercise(db):
+def _billing_exercise(db, term="month"):
     from factoryline.enterprise_receipts import verify_entitlement_envelope
 
+    annual = term == "year"
+    amount = 13995 if annual else 1295
+    seconds = (365 if annual else 30) * 86400
     now = int(time.time())
     obj = {
         "id": "sub_test",
@@ -3250,14 +3253,14 @@ def _billing_exercise(db):
             "data": [
                 {
                     "price": {
-                        "id": "price_test",
+                        "id": "price_year" if annual else "price_test",
                         "currency": "usd",
-                        "unit_amount": 1295,
-                        "recurring": {"interval": "month", "interval_count": 1},
+                        "unit_amount": amount,
+                        "recurring": {"interval": term, "interval_count": 1},
                     },
                     "quantity": 1,
                     "current_period_start": now - 30,
-                    "current_period_end": now + 86400,
+                    "current_period_end": now + seconds,
                 }
             ]
         },
@@ -3266,7 +3269,7 @@ def _billing_exercise(db):
         "checkout.session.completed",
         {
             "id": "cs_live_" + "fixture" * 7,
-            "payment_link": "plink_test",
+            "payment_link": "plink_year" if annual else "plink_test",
             "subscription": "sub_test",
             "customer_email": "buyer@example.invalid",
             "payment_status": "paid",
@@ -3293,7 +3296,7 @@ def _billing_exercise(db):
             "invoice.paid",
             {
                 "status": "paid",
-                "amount_paid": 1295,
+                "amount_paid": amount,
                 "currency": "usd",
                 "id": name,
                 "parent": {"subscription_details": {"subscription": sub}},
@@ -3336,9 +3339,10 @@ def _billing_exercise(db):
     verified = verify_entitlement_envelope(
         body["envelope"], trust_root=body["trust_root"]
     )
-    assert verified.subject == "buyer@example.invalid"
+    assert verified.subject == "buyer@example.invalid" and verified.seats == 1
+    assert verified.not_after == datetime.fromtimestamp(now + seconds, timezone.utc)
     obj["items"]["data"][0].update(
-        current_period_start=now, current_period_end=now + 172800
+        current_period_start=now, current_period_end=now + 2 * seconds
     )
     obj["latest_invoice"] = "in_2"
     assert _billing_request(
@@ -3555,9 +3559,13 @@ def verify_postgres_billing():
             ISSUER_PEM_B64=base64.b64encode(private).decode(),
             FULL_SUITE_LINK_ID="plink_test",
             FULL_SUITE_PRICE_ID="price_test",
+            FULL_SUITE_ANNUAL_LINK_ID="plink_year",
+            FULL_SUITE_ANNUAL_PRICE_ID="price_year",
             STRIPE_WEBHOOK_SECRET="whsec_smoke",
         ):
             _billing_exercise(db)
+            db.execute("TRUNCATE pg_temp.cf_billing_v1")
+            _billing_exercise(db, "year")
     print(
         "PASS: PostgreSQL transaction, isolated synthetic signed checkout, tip isolation, out-of-order invoice, replay, single-use delivery, activation, renewal, cancellation. Temporary table dropped."
     )
