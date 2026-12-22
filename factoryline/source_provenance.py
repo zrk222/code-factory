@@ -3201,8 +3201,8 @@ class NativeOraclePayload(str):
 
 def public_symbolic_findings(relative, node, findings, integrity):
     """Attach native source proofs; preserve the original primitive observation."""
-    context = _symbolic_finding_context(relative, node, integrity)
-    if context is None:
+    context = findings and _symbolic_finding_context(relative, node, integrity)
+    if not context:
         return findings
     raw, profile = context
     for finding in findings:
