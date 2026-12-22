@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import ctypes
 import io
 import sys
 import copy
@@ -32,6 +33,11 @@ from datetime import date
 from datetime import timedelta
 from itertools import islice
 from urllib.parse import quote
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module.
+    resource = None
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1894,19 +1900,15 @@ def staged_language_gaps(other, paths, row, scan, compiler):
 def _worker_peak_bytes() -> int | None:
     try:
         if sys.platform == "win32":
-            import ctypes as c
-
-            counters = (c.c_uint32 * 20)()
-            if c.windll.psapi.GetProcessMemoryInfo(
-                c.c_void_p(-1), c.byref(counters), c.sizeof(counters)
+            counters = (ctypes.c_uint32 * 20)()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
             ):
-                return c.c_size_t.from_buffer(counters, 8).value
-        else:
-            import resource
-
+                return ctypes.c_size_t.from_buffer(counters, 8).value
+        elif resource is not None:
             size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             return size if sys.platform == "darwin" else size * 1024
-    except (ImportError, OSError, AttributeError):
+    except (OSError, AttributeError):
         pass
     return None
 
