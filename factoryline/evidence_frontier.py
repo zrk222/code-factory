@@ -8,7 +8,11 @@ separate. It never generates code, executes commands, or changes a workspace.
 from __future__ import annotations
 
 
+import ast
+from collections import Counter
+from heapq import nsmallest
 from itertools import combinations
+from keyword import iskeyword
 from pathlib import Path
 from typing import Any
 import hashlib
@@ -553,3 +557,150 @@ def verify_evidence_frontier(root: Path, frontier_path: Path) -> dict[str, Any]:
         "marker": marker,
         "markers": [marker, "EVIDENCE_FRONTIER_AUTHORITY_RETAINED"],
     }
+
+
+_ISSUE_STOP = frozenset(
+    "the and for with from this that there when then does have has should "
+    "would could result results expected actual error problem issue using use "
+    "code test tests example return value values function method class file "
+    "line version python true false none".split()
+)
+_BEHAVIOR_NODES = (
+    ast.If,
+    ast.Compare,
+    ast.Return,
+    ast.Raise,
+    ast.Call,
+    ast.Assign,
+    ast.AugAssign,
+    ast.AnnAssign,
+    ast.BoolOp,
+    ast.BinOp,
+    ast.Subscript,
+)
+_NAMED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _issue_words(text):
+    """Keep complete identifiers and their component words for issue relevance."""
+    words = set()
+    for token in re.findall(r"[A-Za-z_]\w*|\d+", text):
+        split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", token).split()
+        words.add(token.casefold())
+        words.update(x.casefold() for part in split for x in part.split("_"))
+    return {
+        w for w in words if len(w) > 2 and w not in _ISSUE_STOP and not iskeyword(w)
+    }
+
+
+def _scope_relevance(node, issue_words):
+    if not isinstance(node, _NAMED_SCOPES):
+        return 0
+    if node.name.casefold() in issue_words:
+        return 18
+    return 8 if len(_issue_words(node.name) & issue_words) >= 2 else 0
+
+
+def _direct_calls(scope):
+    pending = list(ast.iter_child_nodes(scope))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NAMED_SCOPES):
+            continue
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                yield node.func.id
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in {"self", "cls"}
+            ):
+                yield node.func.attr
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _local_helpers(tree, words):
+    """Prefer unique local definitions reached from a named relevant scope."""
+    definitions = [node for node in ast.walk(tree) if isinstance(node, _NAMED_SCOPES)]
+    counts = Counter(node.name for node in definitions)
+    return {
+        name
+        for node in definitions
+        if _scope_relevance(node, words)
+        for name in _direct_calls(node)
+        if counts[name] == 1
+    }
+
+
+def _causal_file(body, issue_words, reported):
+    terms = [_issue_words(line) & issue_words for line in body]
+    common = Counter(word for line in terms for word in line)
+    weights = {
+        word: min(8, max(1, len(body) // (1 + count))) for word, count in common.items()
+    }
+    lexical = [sum(weights[w] for w in hits) for hits in terms]
+    try:
+        tree = ast.parse("\n".join(body))
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    helpers = _local_helpers(tree, issue_words)
+    scores = {}
+    pending = [(tree, 0)]
+    while pending:
+        node, inherited = pending.pop()
+        scope = inherited
+        if isinstance(node, _NAMED_SCOPES):
+            scope = max(
+                _scope_relevance(node, issue_words), 9 if node.name in helpers else 0
+            )
+        pending.extend((child, scope) for child in ast.iter_child_nodes(node))
+        if isinstance(node, _BEHAVIOR_NODES):
+            line = node.lineno
+            relevance = lexical[line - 1] + scope + (40 if line in reported else 0)
+            if relevance:
+                bonus = (
+                    4 if isinstance(node, (ast.Compare, ast.Return, ast.Raise)) else 2
+                )
+                scores[line] = max(scores.get(line, 0), relevance + bonus)
+    return scores
+
+
+_REPORTED_LINE = re.compile(
+    r"""(?:File ["']([^"']+\.py)["'], line (\d{1,7})(?!\d)|([\w./\\-]+\.py):(\d{1,7})(?!\d))"""
+)
+
+
+def _reported_locations(files, issue):
+    """Use explicit issue traceback lines only when the source path resolves uniquely."""
+    locations = {}
+    for traceback, line, citation, number in _REPORTED_LINE.findall(issue):
+        path = (traceback or citation).replace("\\", "/")
+        hits = [name for name in files if name == path or path.endswith("/" + name)]
+        if len(hits) == 1:
+            locations.setdefault(hits[0], set()).add(int(line or number))
+    return locations
+
+
+def rank_causal_source_sites(files, issue):
+    """Rank source-only executable locations. Sites guide review, never confirm it."""
+    words = _issue_words(issue)
+    reported = _reported_locations(files, issue)
+    ranked = (
+        (score, name, line)
+        for name, body in files.items()
+        for line, score in _causal_file(body, words, reported.get(name, ())).items()
+    )
+    candidates = [
+        (name, line)
+        for _, name, line in nsmallest(
+            48, ranked, key=lambda row: (-row[0], row[1], row[2])
+        )
+    ]
+    diverse = []
+    for name, line in candidates:
+        if not any(f == name and abs(n - line) < 5 for f, n in diverse):
+            diverse.append((name, line))
+        if len(diverse) == 4:
+            break
+    diverse.extend(site for site in candidates if site not in diverse)
+    return diverse[:6]

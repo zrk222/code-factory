@@ -6121,6 +6121,47 @@ def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement(
         decide(a, split, c, row("A", 2))
 
 
+def test_issue_causal_sites_rank_behavior_inside_named_scope():
+    from factoryline.counterexample import _causal_sites
+
+    files = {
+        "billing.py": [
+            "def find_status(count):",
+            "    if count >= 0:",
+            "        return 'active'",
+            "    return 'inactive'",
+            "",
+            "def unrelated(status):",
+            "    return status",
+        ],
+        "broken.py": ["def find_status(", "return 'active'"],
+    }
+    issue = "find_status(0) incorrectly returns active instead of inactive."
+    sites = _causal_sites(files, issue)
+    assert ("billing.py", 2) in sites
+    assert ("billing.py", 3) in sites or ("billing.py", 4) in sites
+    assert len(sites) <= 6
+    assert sites == _causal_sites(dict(reversed(list(files.items()))), issue)
+    assert all(name != "broken.py" for name, _ in sites)
+    assert ("billing.py", 5) not in sites
+
+
+def test_reported_traceback_must_resolve_to_one_executable_source():
+    from factoryline.counterexample import _causal_sites
+
+    files = {
+        "pkg/a/status.py": ["def run():", "    return 1", "    # return 2"],
+        "pkg/b/status.py": ["def run():", "    return 1", "    # return 2"],
+    }
+    assert _causal_sites(files, 'File "/old/pkg/a/status.py", line 2')[0] == (
+        "pkg/a/status.py",
+        2,
+    )
+    assert not _causal_sites(files, "status.py:2")
+    assert not _causal_sites(files, 'File "/old/pkg/a/status.py", line 3')
+    assert not _causal_sites(files, "pkg/a/status.py:" + "9" * 5000)
+
+
 def test_counterexample_review_uses_exact_current_source_without_disclosing_code(
     tmp_path, capsys
 ):
@@ -6159,6 +6200,7 @@ def test_counterexample_review_uses_exact_current_source_without_disclosing_code
         and not packet["execution_verified"]
     )
     assert packet["sites"] == [dict(file="price.py", line=1)]
+    assert {"file": "price.py", "line": 2} in packet["causal_sites"]
     assert "*.py.txt" not in packet["rubric"] and "packet_sha256" in packet["rubric"]
     assert len(packet["review_engine_sha256"]) == 64
     command[2] = str(tmp_path / "issue.txt")
