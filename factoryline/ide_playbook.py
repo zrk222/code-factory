@@ -326,6 +326,40 @@ def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
 
 
+_REDIRECT = re.compile(
+    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
+    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
+)
+_HEREDOC = re.compile(
+    r"^(?P<lead>[^\n]*<<-?[ \t]*(['\"])(?P<tag>\w+)\2[^\n]*\n)"
+    r"(?:.*\n)*?[ \t]*(?P=tag)[ \t]*$",
+    re.MULTILINE,
+)
+_RUNS_INPUT = re.compile(
+    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k)?sh|py|python[\d.]*|node|bun|deno|ruby|perl"
+    r"|php|pwsh|powershell|ed|ex|xargs|eval|source)(?:\.exe)?(?=[\s;&|)]|$)"
+)
+_ASSIGNED = re.compile(
+    r"(?:^|[\n;]|&&)\s*([A-Za-z_]\w*)=([^\s;&|$`\"'()<>]+)(?=\s*(?:;|&&|\n))"
+)
+
+
+def _without_heredocs(command: str) -> str:
+    """Drop quoted heredoc text, which is data unless an interpreter reads it."""
+    return _HEREDOC.sub(
+        lambda m: m[0] if _RUNS_INPUT.search(m["lead"]) else m["lead"], command
+    )
+
+
+def _shell_text(command: str) -> str:
+    """The command without heredoc data, with names it sets exactly once filled in."""
+    text = _without_heredocs(command)
+    for name, value in _ASSIGNED.findall(text):
+        if len(re.findall(rf"(?<![$\w{{/.-]){name}\b", text)) == 1:
+            text = re.sub(rf"\$(?:\{{{name}\}}|{name}\b)", lambda _, v=value: v, text)
+    return text
+
+
 def _verified_detail(output: str) -> str:
     """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
     text = output.strip()
