@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import concurrent.futures
 import hashlib
 import json
@@ -254,7 +255,7 @@ def run_one(case, sources, originals, args):
     return result
 
 
-def _packet_bytes(directory, key):
+def _packet_bytes(directory, key, *, plain=False):
     token = key["packet"]
     if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{24}", token):
         raise ValueError("Invalid packet identifier")
@@ -268,7 +269,18 @@ def _packet_bytes(directory, key):
             raise ValueError("Invalid packet file")
         return path.read_bytes()
 
-    if not (base / "rubric.txt").is_file() or read("rubric.txt") != V4_RUBRIC.encode():
+    if plain:
+        expected = {"issue.txt", *(name + ".txt" for name in key["lines"])}
+        actual = {
+            p.relative_to(base).as_posix()
+            for p in base.rglob("*")
+            if not p.is_dir() or p.is_symlink()
+        }
+        if actual != expected:
+            raise ValueError("Unexpected file in unguided packet")
+    elif (
+        not (base / "rubric.txt").is_file() or read("rubric.txt") != V4_RUBRIC.encode()
+    ):
         raise ValueError("Missing or changed rubric")
     issue = read("issue.txt")
     if sha(issue) != key["issue_sha256"]:
@@ -353,7 +365,7 @@ def _context_maps(packets, keys, prepare):
         issue, sources = _packet_bytes(packets, key)
         base = packets / token
         files = {
-            name: data.decode("utf-8", errors="replace").splitlines()
+            name: [line.decode("utf-8", errors="replace") for line in data.splitlines()]
             for name, data in sources.items()
         }
         hints = anchors[key["issue_sha256"], key["source_sha256"]]
@@ -537,7 +549,7 @@ def _refine_sites(first, second):
     return "UNCLEAR", set()
 
 
-def _refinement_votes(paths, keys):
+def _refinement_votes(paths, keys, *, rubric=REFINEMENT_RUBRIC):
     from evals import score_benchmark as score
 
     series = [score.read_rows(path) for path in paths]
@@ -549,7 +561,7 @@ def _refinement_votes(paths, keys):
             for field in ("issue_sha256", "source_sha256"):
                 if vote.get(field) != keys[t][field]:
                     raise ValueError("Unbound functional review")
-            if vote.get("rubric_sha256") != REFINEMENT_RUBRIC:
+            if vote.get("rubric_sha256") != rubric:
                 raise ValueError("Changed causal review instructions")
             if not _review_text(vote.get("reviewer"), 1):
                 raise ValueError("Missing reviewer")
@@ -784,6 +796,533 @@ def _run_v4(parser, args, cases):
     return replay_v4(args, cases)
 
 
+def baseline_first(join=None, join_pin=None, reviews=None):
+    """Exercise the original pair first. This replay can never authorize a draw."""
+    from evals import paired_review as panel, score_benchmark as score
+
+    cases = manifest(lab.SWE_PATH)
+    root = lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    witness = json.loads((root / "witness_receipt.json").read_bytes())
+    pin = "20500222de03770ce9d12213a36e2cf42f7ee2821a0a8eed9ef7e60da30070b3"
+    if witness.pop("receipt_sha256") != pin or sha(lab.canonical_bytes(witness)) != pin:
+        raise ValueError("Changed witness reference")
+    keys = panel._expanded_keys(
+        cases, root / "witness-join.jsonl", witness["join_sha256"]
+    )
+    prior = _functional_baseline(cases, keys)
+    tables = [score.read_rows(root / f"witness-{a}.jsonl") for a in "AB"]
+    if [digest for _, digest in tables] != witness["review_sha256"]:
+        raise ValueError("Changed witness votes")
+    for rows, _ in tables:
+        score.predictions(rows, keys)
+    votes = _ranked_votes(*(rows for rows, _ in tables))
+    result = dict(
+        lane="baseline-first-replay",
+        positives=100,
+        controls=40,
+        manifest_sha256=lab.SWE_PIN,
+        packet_pin=panel.FULL_PACKET_PIN,
+        baseline_metrics=json.loads((root / "functional_receipt.json").read_bytes())[
+            "metrics"
+        ],
+        baseline_receipt_sha256=BASE_RECEIPT,
+        witness_receipt_sha256=pin,
+        guided=False,
+        metrics=_refinement_metrics(cases, keys, votes, prior),
+        isolation=witness["isolation"],
+        provider_calls=0,
+        exposed_panel=True,
+        independent=False,
+        execution_verified=False,
+        eligible_for_dispatch=False,
+        scorer_sha256=sha(Path(__file__).read_bytes()),
+        adapter_sha256=sha(Path(panel.__file__).read_bytes()),
+    )
+    inputs = (join, join_pin, reviews)
+    if any(inputs):
+        if not all(inputs):
+            raise ValueError("Supply the pinned refinement key and both review files")
+        extra = panel._expanded_keys(cases, join, join_pin)
+        pair, pins, _ = _refinement_votes(reviews, extra)
+        result.update(
+            guided=True,
+            join_sha256=join_pin,
+            review_sha256=pins,
+            original_plus_witness=result["metrics"],
+            metrics=_refinement_metrics(cases, extra, pair, prior),
+        )
+    return result
+
+
+def qualification_profile(adapter):
+    """Bind the adapter (including model settings and prompt) and local scorer."""
+    from evals import paired_review as panel, score_benchmark as score
+    from factoryline import evidence_frontier
+
+    files = (
+        adapter,
+        __file__,
+        panel.__file__,
+        score.__file__,
+        review.__file__,
+        evidence_frontier.__file__,
+        lab.__file__,
+    )
+    return sha(
+        lab.canonical_bytes(
+            [sha(Path(p).read_bytes().replace(b"\r\n", b"\n")) for p in files]
+        )
+    )
+
+
+LAUNCHES = Path.home() / ".factory" / "blind-launches"
+_RESPONSE = {"verdict", "locations", "reason", "input", "actual", "expected"}
+_BINDINGS = {
+    "packet",
+    "reviewer",
+    "model",
+    "prompt_sha256",
+    "issue_sha256",
+    "source_sha256",
+    "rubric_sha256",
+    "guided",
+}
+
+
+def _source_inventory(directory, keys):
+    """Only the issue and pinned source files may enter an unguided packet."""
+    if directory.is_symlink() or {p.name for p in directory.iterdir()} != keys.keys():
+        raise ValueError("Unexpected entry in packets inventory")
+    result = {}
+    for token, key in keys.items():
+        _check_packet_directories(directory / token, key)
+        issue, files = _packet_bytes(directory, key, plain=True)
+        result[token] = {
+            "issue.txt": sha(issue),
+            **{name + ".txt": sha(raw) for name, raw in files.items()},
+        }
+    return sha(lab.canonical_bytes(result))
+
+
+def _check_packet_directories(base, key):
+    if base.is_symlink() or not base.is_dir():
+        raise ValueError("Invalid packet directory")
+    expected = {
+        parent.as_posix()
+        for name in key["lines"]
+        for parent in Path(name + ".txt").parents
+        if parent != Path(".")
+    }
+    actual = set()
+    for entry in base.rglob("*"):
+        if entry.is_symlink():
+            raise ValueError("Unexpected symbolic link in packet")
+        if entry.is_dir():
+            actual.add(entry.relative_to(base).as_posix())
+    if actual != expected:
+        raise ValueError("Unexpected directory in packet")
+
+
+def _response(vote):
+    return {name: vote[name] for name in _RESPONSE if name in vote}
+
+
+# An apostrophe inside a word is prose, not the start of a string.
+_QUOTED = re.compile(
+    r"""(?<!\w)[rbfu]{0,2}(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""", re.I | re.S
+)
+_PLACEHOLDER = re.compile(r"\bplaceholder\b(?!\s*=)", re.I)
+_QUOTED_PLACEHOLDER = re.compile(
+    r"""[rbfu]{0,2}['"]\s*(?:<?placeholder>?|<(?:(?:your|some|any|insert|enter)\b[^<>]*"""
+    r"""|value|path|name|file|filename|url|string|id|arg)>)\s*['"]""",
+    re.I,
+)
+
+
+def _speculative_input(stated):
+    """Treat quoted arguments as data, but not an input that is only a quotation."""
+    code = _QUOTED.sub("''", stated)
+    prose = stated if code == "''" else code
+    quoted = (match.group() for match in _QUOTED.finditer(stated))
+    return bool(
+        review.VAGUE.search(prose)
+        or _PLACEHOLDER.search(prose)
+        or any(_QUOTED_PLACEHOLDER.fullmatch(text) for text in quoted)
+    )
+
+
+def _check_qualification_witness(vote):
+    if any(
+        not _review_text(vote.get(field), 1)
+        for field in ("input", "actual", "expected")
+    ):
+        raise ValueError("Missing functional witness")
+    stated = vote["input"].strip()
+    # The concrete check bounds the length before any pattern scans the text.
+    if not review._concrete_input(stated) or _speculative_input(stated):
+        raise ValueError("A concrete functional witness is required")
+    if review._result_value(vote["actual"]) == review._result_value(vote["expected"]):
+        raise ValueError("Identical expected and predicted behavior")
+
+
+def _check_qualification_vote(vote):
+    if vote["verdict"] == "PRESENT":
+        _check_qualification_witness(vote)
+    expected = _BINDINGS | _RESPONSE
+    if vote["verdict"] != "PRESENT":
+        expected -= {"input", "actual", "expected"}
+    if set(vote) != expected or vote["guided"] is not False:
+        raise ValueError("Expected unguided qualification votes")
+    if any(set(site) != {"file", "line"} for site in vote["locations"]):
+        raise ValueError("Unexpected review location fields")
+    if not _review_text(vote["model"], 1):
+        raise ValueError("Missing model identity")
+
+
+def _check_fresh_assignment(keys, tables):
+    from evals import score_benchmark as score
+
+    root = lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    for name in ("functional", "witness"):
+        old, _ = score.read_rows(root / f"{name}-join.jsonl")
+        if any(row["packet"] in keys for row in old):
+            raise ValueError("Reused development packet assignment")
+    for rows in tables:
+        if len({(v["reviewer"].strip().casefold(), v["model"]) for v in rows}) != 1:
+            raise ValueError("Each table requires a stable reviewer and model identity")
+        for vote in rows:
+            _check_qualification_vote(vote)
+    reasons = {}
+    for table in tables:
+        for vote in table:
+            key = (vote["packet"], vote["verdict"])
+            reason = _canonical_reason(vote["reason"])
+            if reasons.get(key) == reason:
+                raise ValueError("Copied reviewer reasoning")
+            reasons[key] = reason
+
+
+def _canonical_reason(reason):
+    import unicodedata
+
+    normalized = unicodedata.normalize("NFKC", reason).casefold()
+    return "".join(character for character in normalized if character.isalnum())
+
+
+def _capture_pin(pin, profile, inventory, prompt, votes, raw):
+    """Bind the same bytes that were parsed, including both original replies."""
+    return sha(
+        lab.canonical_bytes(
+            dict(
+                join=pin,
+                profile=profile,
+                inventory=inventory,
+                prompt=prompt,
+                votes=votes,
+                raw=raw,
+            )
+        )
+    )
+
+
+def _verify_capture(join, pin, profile, keys, digests, tables, capture):
+    from evals import score_benchmark as score
+
+    inventory = _source_inventory(join.parent / "packets", keys)
+    prompt = (join.parent / "prompt.txt").read_bytes()
+    if not prompt.strip():
+        raise ValueError("Empty prompt")
+    prompt_pin = sha(prompt)
+    raw_tables = [score.read_rows(join.parent / f"raw-{arm}.jsonl") for arm in "AB"]
+    pins = [digest for _, digest in raw_tables]
+    if _capture_pin(pin, profile, inventory, prompt_pin, digests, pins) != capture:
+        raise ValueError("Invalid capture commitment")
+    seen = set()
+    for (raw, _), rows in zip(raw_tables, tables, strict=True):
+        responses = {r["packet"]: r for r in raw}
+        if len(responses) != len(raw) or responses.keys() != keys.keys():
+            raise ValueError("Duplicate or missing raw review")
+        for vote in rows:
+            _check_response(vote, responses[vote["packet"]], prompt_pin, seen)
+    return inventory
+
+
+def _check_response(vote, raw, prompt, seen):
+    if set(raw) != {"packet", "request_id", "model", "prompt_sha256", "response"}:
+        raise ValueError("Unexpected raw review fields")
+    request = raw["request_id"]
+    if not _review_text(request, 1) or request in seen:
+        raise ValueError("Repeated or missing provider response ID")
+    seen.add(request)
+    if (
+        vote["prompt_sha256"] != prompt
+        or raw["prompt_sha256"] != prompt
+        or raw["model"] != vote["model"]
+    ):
+        raise ValueError("Changed reviewer model or prompt")
+    if lab.canonical_bytes(raw["response"]) != lab.canonical_bytes(_response(vote)):
+        raise ValueError("Changed raw reviewer response")
+
+
+def _qualification(join, pin, files, adapter, capture):
+    """Recompute from two complete current vote tables, never a summary or past hints."""
+    if not join or not pin or not files or len(files) != 2:
+        raise ValueError(
+            "Blind qualification requires a pinned key and two complete vote tables"
+        )
+    from evals import paired_review as panel, score_benchmark as score
+
+    cases = manifest(lab.SWE_PATH)
+    keys = panel._expanded_keys(cases, join, pin)
+    prior = _functional_baseline(cases, keys)
+    profile = qualification_profile(adapter)
+    ranked, digests, tables = _refinement_votes(files, keys, rubric=profile)
+    _check_fresh_assignment(keys, tables)
+    inventory = _verify_capture(join, pin, profile, keys, digests, tables, capture)
+    fresh = score.functional(cases, keys, *tables)["metrics"]
+    hits = set()
+    split_controls = 0
+    lookup = {c["case_id"]: c for c in cases}
+    for token, row in keys.items():
+        case = lookup[row["case_id"]]
+        a, b = (table[token] for table in ranked)
+        if case["kind"] == "gold_repair":
+            split_controls += (a[0] == "PRESENT") != (b[0] == "PRESENT")
+        shared = _agreed_sites((a, b))
+        if case["kind"] == "original" and any(
+            line in case["deleted_lines"].get(path, ()) for path, line in shared
+        ):
+            hits.add(case["case_id"])
+    fresh["one_sided_controls"] = split_controls
+    comparison = _compare_hits(prior, hits, fresh["controls_both_present"])
+    if (
+        comparison["baseline"] != 83
+        or comparison["candidate"] != fresh["exact_line_hits"]
+    ):
+        raise ValueError("Baseline or exact-line accounting mismatch")
+    return dict(
+        lane="development-qualification",
+        capture_sha256=capture,
+        inventory_sha256=inventory,
+        reviewers=[
+            dict(reviewer=t[0]["reviewer"], model=t[0]["model"]) for t in tables
+        ],
+        prompt_sha256=tables[0][0]["prompt_sha256"],
+        positives=100,
+        controls=40,
+        baseline_receipt_sha256=BASE_RECEIPT,
+        adapter_sha256=sha(adapter.read_bytes()),
+        profile_sha256=profile,
+        manifest_sha256=lab.SWE_PIN,
+        join_sha256=pin,
+        review_sha256=digests,
+        metrics=fresh,
+        comparison=comparison,
+        eligible_for_dispatch=comparison["decision"] == "LOCAL_TARGET_MET"
+        and split_controls + fresh["controls_both_present"] <= 1
+        and fresh["unclear"]["original"] <= 5
+        and fresh["unclear"]["gold_repair"] <= 1,
+        independent=False,
+        exposed_panel=True,
+        execution_verified=False,
+        provider_calls=0,
+    )
+
+
+def _adapter_status(child, digest):
+    if child["reason"] == "stage timed out":
+        return "TIMEOUT"
+    # An unconfirmed cleanup is reported separately. It cannot undo a submission.
+    if child["reason"] or child["exit_code"] != 0:
+        return "FAILED"
+    try:
+        ack = json.loads(child["stdout"], object_pairs_hook=lab._swe_fields)
+    except (ValueError, UnicodeError):
+        return "INVALID_ACK"
+    if ack != dict(status="ACCEPTED", request_sha256=digest):
+        return "INVALID_ACK"
+    return "ACCEPTED"
+
+
+def _run_handoff(code, request, digest, budget):
+    from factoryline.assembly_process import run_cli_detailed
+
+    status, cleaned = "FAILED", False
+    try:
+        with tempfile.TemporaryDirectory(prefix="cf-request-") as temporary:
+            work = Path(temporary)
+            executable = work / "adapter.py"
+            executable.write_bytes(code)
+            (work / "request.json").write_bytes(request)
+            child = run_cli_detailed(
+                sys.executable,
+                ["-I", "-B", str(executable), "--run-frozen", digest],
+                cwd=work,
+                timeout=budget,
+                max_stream_bytes=65536,
+            )
+            status = _adapter_status(child, digest)
+        cleaned = child["cleanup_confirmed"]
+    except OSError:
+        # Keep any known status even if Windows still has handles on the working tree.
+        pass
+    return dict(request_sha256=digest, status=status, cleanup_confirmed=cleaned)
+
+
+def _reserve(directory, request, sources):
+    """Claim every original file. A refused attempt releases only its own claims."""
+    ledger = LAUNCHES / "sources"
+    ledger.mkdir(mode=0o700, parents=True, exist_ok=True)
+    held, created = [], False
+    try:
+        if directory.exists():
+            raise FileExistsError
+        for source in sorted(sources):
+            with (ledger / source).open("xb") as claim:
+                held.append(ledger / source)
+                claim.write(directory.name.encode("ascii"))
+        directory.mkdir(mode=0o700)
+        created = True
+        (directory / "request.json").write_bytes(request)
+    except OSError as exc:
+        for path in held:
+            path.unlink(missing_ok=True)
+        if created:
+            (directory / "request.json").unlink(missing_ok=True)
+            directory.rmdir()
+        if isinstance(exc, FileExistsError):
+            raise ValueError("Review capture or blind panel already consumed") from exc
+        raise
+
+
+def _launch_once(report, code, alignment, budget, sources):
+    """Reserve both evidence and the panel across an operator's worktrees."""
+    if not re.fullmatch("[0-9a-f]{64}", alignment or "") or not 1 <= budget <= 60:
+        raise ValueError(
+            "Expected a pinned custodian alignment commitment and a bounded deadline"
+        )
+    if not sources:
+        raise ValueError("Expected original source claims for the blind panel")
+    directory = LAUNCHES / report["capture_sha256"]
+    request = lab.canonical_bytes(
+        dict(
+            qualification=report,
+            alignment_sha256=alignment,
+            nonce=secrets.token_hex(16),
+        )
+    )
+    digest = sha(request)
+    _reserve(directory, request, sources)
+    result = _run_handoff(code, request, digest, budget)
+    (directory / "result.json").write_bytes(lab.canonical_bytes(result))
+    return result
+
+
+def _trusted_code(adapter, report, trusted_sha256):
+    code = adapter.read_bytes()
+    if (
+        adapter.suffix != ".py"
+        or report["adapter_sha256"] != trusted_sha256
+        or sha(code) != trusted_sha256
+        or report["profile_sha256"] != qualification_profile(adapter)
+    ):
+        raise ValueError("Changed or untrusted adapter")
+    return code
+
+
+def run_qualified_blind(
+    join,
+    pin,
+    files,
+    adapter,
+    trusted_sha256,
+    *,
+    capture=None,
+    alignment=None,
+    alignment_receipt=None,
+    budget=30,
+    out=None,
+):
+    """A claim covers submission only. The study requires its own outcomes."""
+    adapter = adapter.resolve(strict=True)
+    try:
+        report = _qualification(join, pin, files, adapter, capture)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError(f"Invalid blind qualification evidence: {exc}") from exc
+    if not report["eligible_for_dispatch"]:
+        raise ValueError(f"Blind qualification failed: {report['comparison']}")
+    code = _trusted_code(adapter, report, trusted_sha256)
+    if alignment_receipt is None:
+        raise ValueError("Missing custodian alignment receipt")
+    report["panel_sha256"], sources = lab.verify_blind_alignment(
+        alignment_receipt, alignment
+    )
+    report["alignment_sha256"] = alignment
+    with out.open("xb") if out is not None else nullcontext() as stream:
+        report["provider_calls"] = None
+        report["launch"] = _launch_once(report, code, alignment, budget, sources)
+        if stream is not None:
+            _emit_report(report, stream)
+    if report["launch"]["status"] != "ACCEPTED":
+        raise ValueError(
+            f"Launch {report['launch']['status']}. Check the durable attempt before retrying"
+        )
+    return report
+
+
+def _write_report(report, out):
+    with out.open("xb") as stream:
+        _emit_report(report, stream)
+
+
+def _emit_report(report, stream):
+    report["receipt_sha256"] = sha(lab.canonical_bytes(report))
+    stream.write(lab.canonical_bytes(report) + b"\n")
+    print(json.dumps(report, indent=2))
+
+
+def _preflight(parser, args):
+    if any(
+        (
+            args.dataset,
+            args.packets,
+            args.context_map,
+            args.second_look,
+            args.limit != 140,
+            args.manifest != lab.SWE_PATH,
+        )
+    ):
+        parser.error(
+            "Preflight requires the full development panel without hints or downloads"
+        )
+    inputs = args.key, args.key_sha256, args.reviews
+    try:
+        if args.lane == "baseline-first":
+            if args.adapter or args.launch_sha256 is not None:
+                parser.error("Historical replay cannot start an adapter")
+            result = baseline_first(*inputs)
+        elif not args.adapter:
+            parser.error("Supply the trusted review adapter")
+        elif args.launch_sha256 is not None:
+            run_qualified_blind(
+                *inputs,
+                args.adapter,
+                args.launch_sha256,
+                capture=args.capture_sha256,
+                alignment=args.alignment_sha256,
+                alignment_receipt=args.alignment_receipt,
+                budget=args.budget,
+                out=args.out,
+            )
+            return 0
+        else:
+            result = _qualification(*inputs, args.adapter, args.capture_sha256)
+        _write_report(result, args.out)
+        return int(args.lane == "qualify-blind" and not result["eligible_for_dispatch"])
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
+        parser.error(str(exc))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=lab.SWE_PATH)
@@ -792,7 +1331,14 @@ def main():
     parser.add_argument("--dataset", type=Path)
     parser.add_argument(
         "--lane",
-        choices=("lint", "functional", "functional-v4", "functional-refine"),
+        choices=(
+            "lint",
+            "functional",
+            "functional-v4",
+            "functional-refine",
+            "baseline-first",
+            "qualify-blind",
+        ),
         required=True,
     )
     parser.add_argument("--key", type=Path)
@@ -810,7 +1356,33 @@ def main():
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--limit", type=int, choices=(10, 140), default=140)
     parser.add_argument("--budget", type=int, choices=range(1, 61), default=30)
+    parser.add_argument(
+        "--adapter", type=Path, help="Trusted Python review adapter for qualification"
+    )
+    parser.add_argument(
+        "--launch-sha256",
+        help="Run the adapter only after checking this operator pin and all qualifying votes",
+    )
+    parser.add_argument(
+        "--capture-sha256", help="Externally pinned development capture"
+    )
+    parser.add_argument(
+        "--alignment-receipt",
+        type=Path,
+        help="Custodian-only source coordinates receipt",
+    )
+    parser.add_argument(
+        "--alignment-sha256", help="Custodian commitment to the aligned blind panel"
+    )
     args = parser.parse_args()
+    if args.lane in ("baseline-first", "qualify-blind"):
+        return _preflight(parser, args)
+    if args.adapter or args.launch_sha256 is not None:
+        parser.error("Adapter options require the qualify-blind lane")
+    return _run_panel(parser, args)
+
+
+def _run_panel(parser, args):
     cases = manifest(args.manifest)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     if args.lane == "functional-v4":

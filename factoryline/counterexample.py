@@ -21,7 +21,6 @@ from .evidence_frontier import (
     rank_source_spans as _rank_spans,
 )
 
-from hashlib import sha256
 from itertools import combinations
 import json
 from keyword import iskeyword
@@ -38,9 +37,6 @@ from . import CodedError
 COUNTEREXAMPLE_SOURCE_SCHEMA = "factory.counterexample-source.v1"
 COUNTEREXAMPLE_PLAN_SCHEMA = "factory.counterexample-plan.v1"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
-_TAGS = frozenset(
-    {"boundary", "authorization", "idempotency", "temporal", "state", "validation"}
-)
 _MUTATIONS = {
     "boundary": "outside_declared_boundary",
     "authorization": "missing_or_wrong_authority",
@@ -192,6 +188,19 @@ def _valid_shape(ce):
     )
 
 
+def _result_value(text):
+    """Keep case and spacing inside literal strings, bytes and containers."""
+    text = text.strip()
+    if len(text) <= 2048:
+        try:
+            value = ast.literal_eval(text)
+            if isinstance(value, (str, bytes, list, tuple, dict, set)):
+                return ("literal", repr(value))
+        except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+            pass
+    return " ".join(text.split()).casefold()
+
+
 def has_concrete_counterexample(finding):
     """Check the supplied prediction format. This does not execute the example."""
     ce = finding.get("counterexample") if isinstance(finding, dict) else None
@@ -210,7 +219,7 @@ def has_concrete_counterexample(finding):
     match = CONTRAST.fullmatch(ce["actual_vs_expected"].strip())
     if match is None:
         return False
-    actual, expected = (" ".join(part.split()).casefold() for part in match.groups())
+    actual, expected = map(_result_value, match.groups())
     return bool(actual and expected and actual != expected)
 
 
@@ -408,7 +417,7 @@ def _read_vote(root, name, packet, files, trace_files, *, single=False):
         vote["reviewer"].casefold(),
         verdict,
         locations,
-        sha256(raw).hexdigest(),
+        sha256_hex(raw),
         candidates,
     )
 
@@ -533,16 +542,13 @@ def review_counterexample(root, args):
         imports = {} if getattr(args, "import_context", False) else None
         causal = _causal_sites(files, issue_text, imports=imports)
         context, pins = load_review_context(root, files, imports)
-        engine = sha256(
-            _canonical(
-                [
-                    sha256(Path(__file__).read_bytes()).hexdigest(),
-                    sha256(
-                        Path(__file__).with_name("evidence_frontier.py").read_bytes()
-                    ).hexdigest(),
-                ]
-            )
-        ).hexdigest()
+        module = Path(__file__)
+        engine = _sha(
+            [
+                sha256_hex(module.read_bytes()),
+                sha256_hex(module.with_name("evidence_frontier.py").read_bytes()),
+            ]
+        )
         rubric = (
             SINGLE_RUBRIC if getattr(args, "single_witness", False) else LOCAL_RUBRIC
         )
@@ -552,7 +558,7 @@ def review_counterexample(root, args):
             [
                 engine,
                 rubric,
-                sha256(issue).hexdigest(),
+                sha256_hex(issue),
                 bindings,
                 hints,
                 ranked,
@@ -619,7 +625,7 @@ def _load(root: Path, path: Path) -> tuple[dict[str, Any], str, str]:
         raise CounterexampleError(
             "COUNTEREXAMPLE_SOURCE_INVALID", "source must contain one JSON object"
         )
-    return source, relative, sha256(raw).hexdigest()
+    return source, relative, sha256_hex(raw)
 
 
 def _text(
@@ -669,7 +675,7 @@ def _validated_requirement(item: object, index: int, seen: set[str]) -> dict[str
             "COUNTEREXAMPLE_SOURCE_INVALID",
             f"requirements[{index}].risk_tags must contain 1 through 6 supported tags",
         )
-    if any(not isinstance(tag, str) or tag not in _TAGS for tag in tags) or len(
+    if any(not isinstance(tag, str) or tag not in _MUTATIONS for tag in tags) or len(
         set(tags)
     ) != len(tags):
         raise CounterexampleError(

@@ -4966,11 +4966,37 @@ def test_local_detector_requires_complete_receipts_and_preserves_scope():
         summarize(cases, [*rows, rows[0]])
 
 
-def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path):
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_history_probe_timeout_records_phase_and_cleanup(
+    tmp_path, monkeypatch, cleanup
+):
+    from types import SimpleNamespace
+    from scripts import dogfood_batch_scan as batch
+
+    (tmp_path / "test_a.py").write_text("def test_a(): pass", encoding="utf-8")
+    window = SimpleNamespace(git=lambda *args: b"", snapshot=lambda head: tmp_path)
+    args = SimpleNamespace(
+        trust_tests=True,
+        test="test_a.py::test_a",
+        python=Path(sys.executable),
+        budget=30,
+    )
+    child = dict(reason="stage timed out", cleanup_confirmed=cleanup)
+    monkeypatch.setattr(batch, "_spawn_check_child", lambda *args: child)
+    row = batch._attempt(tmp_path, ("parent", "head"), "test_a.py", args, window)
+    assert row["state"] == "TIMEOUT"
+    assert row["phase"] == "first-proof" and row["cleanup_confirmed"] is cleanup
+    assert "survivors" not in row
+
+
+def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path, monkeypatch):
     import subprocess
     import sys
     from scripts import dogfood_batch_scan as batch
 
+    # The disposable pricing project uses only pytest builtins. Unrelated
+    # installed plugins otherwise consume the per-commit proof budget.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     root = tmp_path / "toy"
     root.mkdir()
 
@@ -5459,6 +5485,484 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
         panel.replay_review(
             rows, ticket, expected["join_sha256"], [reviews[0], altered]
         )
+
+
+def test_blind_dispatch_rejects_missing_and_reused_baseline_votes(tmp_path):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    key = root / "witness-join.jsonl"
+    pin = score.read_rows(key)[1]
+    adapter = tmp_path / "must-not-start.py"
+    adapter.write_text("raise SystemExit(87)", encoding="utf-8")
+    for files in ([], [root / f"witness-{arm}.jsonl" for arm in "AB"]):
+        with pytest.raises(ValueError, match="qualification"):
+            panel.run_qualified_blind(
+                key, pin, files, adapter, panel.sha(adapter.read_bytes())
+            )
+
+
+def test_baseline_first_replays_the_original_before_adding_witnesses():
+    from evals import run_detector_outcomes as panel
+
+    result = panel.baseline_first()
+    comparison = result["metrics"]["comparison"]
+    assert comparison["baseline"] == 83 and comparison["baseline_controls"] == 2
+    assert (comparison["retained"], comparison["added"], comparison["lost"]) == (
+        83,
+        2,
+        0,
+    )
+    assert comparison["candidate_controls"] == 1
+    assert result["positives"] == 100 and result["controls"] == 40
+    assert not result["eligible_for_dispatch"] and not result["independent"]
+    assert result["provider_calls"] == 0
+
+
+def _synthetic_qualification(tmp_path, monkeypatch):
+    """Synthetic gate boundaries. No provider, hidden tasks or accuracy credit."""
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    rows, _ = score.read_rows(root / "witness-join.jsonl")
+    join = tmp_path / "join.jsonl"
+    for i, row in enumerate(rows):
+        row["packet"] = f"{i + 100:024x}"
+    join.write_bytes(b"".join(panel.lab.canonical_bytes(row) + b"\n" for row in rows))
+    pin = panel.sha(join.read_bytes())
+    cases = panel.manifest(panel.lab.SWE_PATH)
+    lookup = {c["case_id"]: c for c in cases}
+    prior = panel._functional_baseline(cases, {r["packet"]: r for r in rows})
+    keep = [k for k in prior if prior[k]["hit"]]
+    other = [k for k in prior if not prior[k]["hit"] and not prior[k]["control"]]
+    repairs = [k for k in prior if prior[k]["control"]]
+    adapter = tmp_path / "local_fixture.py"
+    calls = tmp_path / "calls"
+    ledger = tmp_path / "ledger"
+    monkeypatch.setattr(panel, "LAUNCHES", ledger)
+    monkeypatch.setattr(panel, "_source_inventory", lambda directory, keys: "f" * 64)
+    adapter.write_text(
+        "import hashlib, pathlib, sys, json\n"
+        "request = pathlib.Path('request.json').read_bytes()\n"
+        "assert sys.argv[1:] == ['--run-frozen', hashlib.sha256(request).hexdigest()]\n"
+        "q = json.loads(request)['qualification']\n"
+        "assert len(q['panel_sha256']) == 64 and len(q['prompt_sha256']) == 64\n"
+        "assert [r['model'] for r in q['reviewers']] == ['fixture-A', 'fixture-B']\n"
+        f"with pathlib.Path({str(calls)!r}).open('a') as f: f.write('x')\n"
+        "print(json.dumps(dict(request_sha256=sys.argv[2], status='ACCEPTED')))\n",
+        encoding="utf-8",
+    )
+    trusted = panel.sha(adapter.read_bytes())
+    profile = panel.qualification_profile(adapter)
+    files = [tmp_path / arm for arm in "AB"]
+    (tmp_path / "prompt.txt").write_bytes(b"synthetic issue only")
+    prompt = panel.sha((tmp_path / "prompt.txt").read_bytes())
+    receipt = tmp_path / "coordinates.json"
+    raw = b"before\n"
+    blob = panel.sha(raw)
+    (tmp_path / blob).write_bytes(raw)
+    source = tmp_path / "inputs.jsonl"
+    source.write_bytes(
+        panel.lab.canonical_bytes(
+            dict(
+                case_id="task",
+                sources={"x.py": blob},
+                patch="--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-before\n+after\n",
+            )
+        )
+        + b"\n"
+    )
+    aligned = panel.lab.preflight_coordinates(source, panel.sha(source.read_bytes()))
+    receipt.write_bytes(panel.lab.canonical_bytes(aligned) + b"\n")
+    options = dict(alignment=panel.sha(receipt.read_bytes()), alignment_receipt=receipt)
+
+    def dispatch(pin_code=trusted, **overrides):
+        return panel.run_qualified_blind(
+            join, pin, files, adapter, pin_code, **(options | overrides)
+        )
+
+    def simulate(
+        hits, flags, guided=False, unclear=(), *, copy=False, split=False, **overrides
+    ):
+        selected = set(hits + repairs[:flags])
+        for f in files:
+            with f.open("wb") as stream:
+                for k in rows:
+                    ident = k["case_id"]
+                    locations = []
+                    # A one-sided lead keeps the two tables distinct without
+                    # adding a shared hit or a control flag.
+                    if (
+                        ident in selected
+                        or (f.name == "B" and ident == other[-1])
+                        or (split and f.name == "A" and ident in repairs)
+                    ):
+                        targets = lookup[ident]["deleted_lines"]
+                        name = next(iter(targets or k["lines"]))
+                        locations.append(
+                            dict(file=name, line=targets[name][0] if targets else 1)
+                        )
+                    vote = dict(
+                        packet=k["packet"],
+                        reviewer=f.name,
+                        guided=guided,
+                        verdict="PRESENT" if locations else "ABSENT",
+                        locations=locations,
+                        issue_sha256=k["issue_sha256"],
+                        source_sha256=k["source_sha256"],
+                        rubric_sha256=profile,
+                        reason=f"Unit fixture reviewer {f.name if not copy else 'same'} for {k['packet']}",
+                        model=f"fixture-{f.name}",
+                        prompt_sha256=prompt,
+                    )
+                    if ident in unclear:
+                        vote.update(verdict="UNCLEAR", locations=[])
+                    if vote["verdict"] == "PRESENT":
+                        vote.update(
+                            input="total(amount=50)",
+                            expected="returns 50",
+                            actual="returns 49",
+                        )
+                    stream.write(panel.lab.canonical_bytes(vote) + b"\n")
+            records = [
+                dict(
+                    request_id=f"{f.name}-{v['packet']}",
+                    model=v["model"],
+                    packet=v["packet"],
+                    prompt_sha256=prompt,
+                    response=panel._response(v),
+                )
+                for v in score.read_rows(f)[0]
+            ]
+            (tmp_path / f"raw-{f.name}.jsonl").write_bytes(
+                b"".join(panel.lab.canonical_bytes(r) + b"\n" for r in records)
+            )
+        options["capture"] = panel._capture_pin(
+            pin,
+            profile,
+            "f" * 64,
+            prompt,
+            [panel.sha(f.read_bytes()) for f in files],
+            [panel.sha((tmp_path / f"raw-{arm}.jsonl").read_bytes()) for arm in "AB"],
+        )
+
+        return dispatch(**overrides)
+
+    return simulate, dispatch, keep, other, repairs, calls, adapter, files
+
+
+@pytest.mark.parametrize("extra", ["map.txt", "other", "nested/empty"])
+def test_blind_packet_inventory_rejects_stray_entries(tmp_path, extra):
+    from evals import run_detector_outcomes as panel
+
+    token = "1" * 24
+    base = tmp_path / token
+    base.mkdir()
+    (base / "issue.txt").write_bytes(b"issue")
+    (base / "a.py.txt").write_bytes(b"source")
+    key = dict(
+        packet=token,
+        lines={"a.py": 1},
+        issue_sha256=panel.sha(b"issue"),
+        source_sha256=panel.sha(
+            panel.lab.canonical_bytes({"a.py": panel.sha(b"source")})
+        ),
+    )
+    keys = {token: key}
+    assert len(panel._source_inventory(tmp_path, keys)) == 64
+    if extra == "map.txt":
+        (tmp_path / extra).write_text("answer", encoding="utf-8")
+    elif extra == "other":
+        (tmp_path / extra).mkdir()
+    else:
+        (base / extra).mkdir(parents=True)
+    with pytest.raises(ValueError, match="packet"):
+        panel._source_inventory(tmp_path, keys)
+
+
+def test_blind_response_rejects_undeclared_raw_fields():
+    from evals import run_detector_outcomes as panel
+
+    vote = dict(
+        model="fixture",
+        prompt_sha256="p",
+        verdict="ABSENT",
+        locations=[],
+        reason="no issue",
+    )
+    raw = dict(
+        packet="1" * 24,
+        request_id="request",
+        model="fixture",
+        prompt_sha256="p",
+        response=panel._response(vote),
+    )
+    panel._check_response(vote, raw, "p", set())
+    for field, value in (("guided", True), ("hints", ["answer"])):
+        with pytest.raises(ValueError, match="Unexpected raw review fields"):
+            panel._check_response(vote, {**raw, field: value}, "p", set())
+
+
+def test_qualification_rejects_hints_inside_locations():
+    from evals import run_detector_outcomes as panel
+
+    vote = dict.fromkeys(panel._BINDINGS | panel._RESPONSE, "bound")
+    vote.update(verdict="PRESENT", guided=False, input="f(1)", expected="2")
+    site = dict(file="a.py", line=1)
+    panel._check_qualification_vote(dict(vote, locations=[site]))
+    for extra in (dict(hint="line from map"), dict(guided=True)):
+        with pytest.raises(ValueError, match="location"):
+            panel._check_qualification_vote(dict(vote, locations=[site | extra]))
+
+
+def test_blind_fresh_assignment_rejects_normalized_copies(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    vote = dict(
+        packet="1" * 24,
+        reviewer="A",
+        model="a",
+        verdict="ABSENT",
+        reason="No defect found",
+    )
+    second = dict(vote, reviewer="B", model="b", reason="ＮＯ  defect, found.")
+    with pytest.raises(ValueError, match="Copied reviewer reasoning"):
+        panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
+    second["reason"] = "The input is handled correctly"
+    panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
+
+
+def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch):
+    from evals import score_benchmark as score, run_detector_outcomes as panel
+
+    simulate, dispatch, keep, other, repairs, calls, adapter, files = (
+        _synthetic_qualification(tmp_path, monkeypatch)
+    )
+    for hits, flags, guided in [
+        (keep[1:] + other[:10], 0, False),
+        (keep + other[:6], 0, False),
+        (keep + other[:7], 2, False),
+        (keep + other[:7], 1, True),
+    ]:
+        reason = "unguided" if guided else "Blind qualification failed"
+        with pytest.raises(ValueError, match=reason):
+            simulate(hits, flags, guided)
+        assert not calls.exists()
+    for unclear in (other[8:14], repairs[2:4]):
+        with pytest.raises(ValueError, match="Blind qualification failed"):
+            simulate(keep + other[:7], 1, unclear=unclear)
+        assert not calls.exists()
+    with pytest.raises(ValueError, match="Copied"):
+        simulate(keep + other[:7], 1, copy=True)
+    with pytest.raises(ValueError, match="qualification failed"):
+        simulate(keep + other[:7], 0, split=True)
+    assert not calls.exists()
+    result = simulate(keep + other[:7], 1)
+    assert calls.read_bytes() == b"x" and result["comparison"]["retained"] == 83
+    assert result["launch"]["status"] == "ACCEPTED"
+    with pytest.raises(ValueError, match="already consumed"):
+        dispatch()
+    with pytest.raises(ValueError, match="adapter"):
+        dispatch("0" * 64)
+    raw = tmp_path / "raw-B.jsonl"
+    data = raw.read_bytes()
+    raw.write_bytes(data[:-1])
+    with pytest.raises(ValueError, match="capture"):
+        dispatch()
+    raw.write_bytes(data)
+    for path in files:
+        votes, _ = score.read_rows(path)
+        votes[-1]["reviewer"] = "switched" + path.name
+        path.write_bytes(
+            b"".join(panel.lab.canonical_bytes(row) + b"\n" for row in votes)
+        )
+    with pytest.raises(ValueError, match="reviewer"):
+        dispatch()
+    adapter.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="qualification"):
+        dispatch()
+    assert calls.read_bytes() == b"x"
+
+
+def test_blind_packet_rejects_hints_and_requires_concrete_witness(tmp_path):
+    from evals import run_detector_outcomes as r
+
+    token = "1" * 24
+    base = tmp_path / token
+    base.mkdir()
+    (base / "issue.txt").write_bytes(b"issue")
+    (base / "a.py.txt").write_bytes(b"y = 1")
+    key = dict(
+        packet=token,
+        lines={"a.py": 1},
+        issue_sha256=r.sha(b"issue"),
+        source_sha256=r.sha(r.lab.canonical_bytes({"a.py": r.sha(b"y = 1")})),
+    )
+    assert len(r._source_inventory(tmp_path, {token: key})) == 64
+    (base / "map.txt").write_bytes(b"answer coordinates")
+    with pytest.raises(ValueError, match="packet"):
+        r._source_inventory(tmp_path, {token: key})
+    with pytest.raises(ValueError, match="witness"):
+        r._check_qualification_vote(dict(verdict="PRESENT", guided=False))
+    a, b = tmp_path / "a.py", tmp_path / "b.py"
+    a.write_bytes(b"print(1)\r\n")
+    b.write_bytes(b"print(1)\n")
+    assert r.qualification_profile(a) == r.qualification_profile(b)
+
+
+def test_dispatch_checks_output_and_alignment_before_consuming_panel(
+    tmp_path, monkeypatch
+):
+    simulate, dispatch, keep, other, _, calls, *_ = _synthetic_qualification(
+        tmp_path, monkeypatch
+    )
+    with pytest.raises(OSError):
+        simulate(keep + other[:7], 1, out=tmp_path / "absent" / "receipt.json")
+    with pytest.raises(ValueError):
+        dispatch(alignment="0" * 64)
+    assert not calls.exists()
+    out = tmp_path / "receipt.json"
+    result = dispatch(out=out)
+    assert json.loads(out.read_bytes()) == result and calls.read_bytes() == b"x"
+
+
+def test_busy_cleanup_keeps_timeout_and_blocks_rewrapped_panel(tmp_path, monkeypatch):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+
+    @contextmanager
+    def busy(**kwargs):
+        yield str(tmp_path)
+        raise PermissionError("file still in use")
+
+    monkeypatch.setattr(runner.tempfile, "TemporaryDirectory", busy)
+    monkeypatch.setattr(
+        assembly_process,
+        "run_cli_detailed",
+        lambda *a, **kw: dict(
+            reason="stage timed out", cleanup_confirmed=False, ok=False
+        ),
+    )
+    result = runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    assert result["status"] == "TIMEOUT" and result["cleanup_confirmed"] is False
+    assert json.loads((tmp_path / ("e" * 64) / "result.json").read_bytes()) == result
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(
+            dict(report, capture_sha256="f" * 64),
+            b"fixture",
+            "b" * 64,
+            1,
+            {"1" * 64},
+        )
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_unconfirmed_cleanup_keeps_a_valid_acknowledgement(tmp_path, monkeypatch, busy):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path / "ledger")
+
+    @contextmanager
+    def workspace(**kwargs):
+        yield str(tmp_path)
+        if busy:
+            raise PermissionError("file still in use")
+
+    def accept(executable, args, **kwargs):
+        ack = dict(status="ACCEPTED", request_sha256=args[-1])
+        return dict(
+            reason="",
+            exit_code=0,
+            ok=busy,
+            cleanup_confirmed=busy,
+            stdout=json.dumps(ack).encode(),
+        )
+
+    monkeypatch.setattr(runner.tempfile, "TemporaryDirectory", workspace)
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", accept)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+    result = runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    assert result["status"] == "ACCEPTED" and result["cleanup_confirmed"] is False
+    saved = tmp_path / "ledger" / ("e" * 64) / "result.json"
+    assert json.loads(saved.read_bytes()) == result
+
+
+def test_overlapping_panels_cannot_launch_and_release_unused_claims(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as runner
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+    sent = []
+
+    def handoff(code, request, digest, budget):
+        sent.append(json.loads(request))
+        return dict(request_sha256=digest, status="ACCEPTED", cleanup_confirmed=True)
+
+    monkeypatch.setattr(runner, "_run_handoff", handoff)
+
+    def launch(capture, claims):
+        report = dict(capture_sha256=capture * 64, panel_sha256=capture * 64)
+        return runner._launch_once(report, b"x", "a" * 64, 1, claims)
+
+    one, two, three = ("1" * 64, "2" * 64, "3" * 64)
+    launch("a", {two, three})
+    for capture, claims in (("b", {one, two}), ("c", {two}), ("a", {one})):
+        with pytest.raises(ValueError, match="already consumed"):
+            launch(capture, claims)
+    with pytest.raises(ValueError):
+        launch("d", set())
+    assert len(sent) == 1 and two not in json.dumps(sent)
+    launch("b", {one})
+    assert len(sent) == 2
+
+    write = Path.write_bytes
+
+    def full(path, data):
+        if path.name == "request.json":
+            raise OSError("disk full")
+        return write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", full)
+        with pytest.raises(OSError, match="disk full"):
+            launch("e", {"5" * 64})
+    assert len(sent) == 2
+    launch("e", {"5" * 64})
+    assert len(sent) == 3
+
+
+def test_adapter_timeout_consumes_the_attempt_without_claiming_success(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+
+    def interrupt(executable, args, *, cwd, timeout, **kwargs):
+        assert timeout <= 60 and Path(args[2]).read_bytes() == b"pinned"
+        return dict(reason="stage timed out", cleanup_confirmed=False, ok=False)
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", interrupt)
+    report = dict(
+        capture_sha256="e" * 64,
+        profile_sha256="d" * 64,
+        adapter_sha256=runner.sha(b"pinned"),
+        panel_sha256="c" * 64,
+    )
+    status = runner._launch_once(report, b"pinned", "a" * 64, 30, {"1" * 64})
+    assert status["status"] == "TIMEOUT" and status["cleanup_confirmed"] is False
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(report, b"pinned", "a" * 64, 30, {"1" * 64})
 
 
 def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
@@ -6264,6 +6768,21 @@ def test_reported_failure_contract_keeps_unverified_lead():
         )["admission"]
         == "UNCLEAR"
     )
+
+
+def test_counterexample_distinguishes_quoted_case_sensitive_results():
+    from factoryline.counterexample import has_concrete_counterexample
+
+    finding = _v4_finding()
+    for result, accepted in (
+        ("actual: 'ab'; expected: 'AB'", True),
+        ("actual: 'ab'; expected: 'ab'", False),
+        ("actual: 'a  b'; expected: 'a b'", True),
+        ("actual: 'ab'; expected: \"ab\"", False),
+        ("actual: True; expected: TRUE", False),
+    ):
+        finding["counterexample"]["actual_vs_expected"] = result
+        assert has_concrete_counterexample(finding) is accepted
 
 
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
@@ -7303,3 +7822,66 @@ def test_review_counterexample_rejects_duplicate_source_and_recovers(tmp_path):
         review_counterexample(tmp_path, args)["packet_sha256"]
         != packet["packet_sha256"]
     )
+
+
+def test_blind_alignment_recomputes_private_receipt_and_stable_panel(tmp_path):
+    from evals.build_dataset import (
+        canonical_bytes,
+        preflight_coordinates,
+        verify_blind_alignment,
+    )
+
+    source = b"before\n"
+    digest = hashlib.sha256(source).hexdigest()
+    blob = tmp_path / digest
+    blob.write_bytes(source)
+    manifest = tmp_path / "inputs.jsonl"
+    receipt = tmp_path / "targets.json"
+    task = dict(
+        case_id="opaque-1",
+        patch="--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-before\n+after\n",
+        sources={"a.py": digest},
+    )
+
+    def prepare(raw):
+        manifest.write_bytes(raw)
+        report = preflight_coordinates(manifest, hashlib.sha256(raw).hexdigest())
+        receipt.write_bytes(canonical_bytes(report) + b"\n")
+        return hashlib.sha256(receipt.read_bytes()).hexdigest()
+
+    pin = prepare(json.dumps(task).encode() + b"\n")
+    panel = verify_blind_alignment(receipt, pin)
+    assert panel[1] == {digest}
+    unused = hashlib.sha256(b"unused\n").hexdigest()
+    (tmp_path / unused).write_bytes(b"unused\n")
+    for change in (
+        dict(patch="index 1234\n" + task["patch"]),
+        dict(patch=task["patch"].replace("+1 @@", "+1 @@ def f")),
+        dict(patch=task["patch"].replace("+after", "+other")),
+        dict(sources=task["sources"] | {"unused.py": unused}),
+    ):
+        edited = prepare(json.dumps(task | change).encode() + b"\n")
+        assert edited != pin and verify_blind_alignment(receipt, edited) == panel
+        both = [task, task | change | dict(case_id="again")]
+        repeated = prepare(b"".join(json.dumps(t).encode() + b"\n" for t in both))
+        with pytest.raises(ValueError, match="Duplicate"):
+            verify_blind_alignment(receipt, repeated)
+    task["case_id"] = "fresh-opaque-id"
+    new_pin = prepare(json.dumps(task, separators=(",", ":")).encode() + b"\n")
+    assert pin != new_pin
+    assert verify_blind_alignment(receipt, new_pin) == panel
+    with pytest.raises(ValueError):
+        verify_blind_alignment(receipt, pin)
+
+    report = json.loads(receipt.read_bytes())
+    report["targets"] = {}
+    receipt.write_bytes(canonical_bytes(report) + b"\n")
+    with pytest.raises(ValueError):
+        verify_blind_alignment(
+            receipt, hashlib.sha256(receipt.read_bytes()).hexdigest()
+        )
+
+    new_pin = prepare(json.dumps(task).encode() + b"\n")
+    blob.write_bytes(b"altered\n")
+    with pytest.raises(ValueError):
+        verify_blind_alignment(receipt, new_pin)
