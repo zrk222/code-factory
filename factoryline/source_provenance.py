@@ -3371,12 +3371,14 @@ def _symbolic_binding_digests(consumers, profiles, sources, facts, hashlib, json
     return digest, workspace, proof
 
 
-def _symbolic_consumers_possible(snapshots, audit, integrity):
+def _symbolic_consumers_possible(snapshots, inventory, contexts, audit, integrity):
     """Check the two source shapes that can yield evidence before indexing a workspace.
 
     A consumer witness needs a class member with a secret-like name. A template
     witness needs a function with the finite capture shape.
     """
+    if not _symbolic_inventory_complete(inventory, contexts):
+        return False
     for tree in snapshots.values():
         aliases = audit._module_security_aliases(tree)
         for node in tree.body:
@@ -3411,9 +3413,9 @@ def bind_public_symbolic_consumers(
 
     _clear_symbolic_evidence(contexts)
     try:
-        if not _symbolic_inventory_complete(inventory, contexts):
-            return
-        if not _symbolic_consumers_possible(snapshots, audit, integrity):
+        if not _symbolic_consumers_possible(
+            snapshots, inventory, contexts, audit, integrity
+        ):
             return
         graph = _LiteralConsumers(
             root,
