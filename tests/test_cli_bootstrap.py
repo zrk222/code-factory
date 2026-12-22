@@ -6294,3 +6294,191 @@ def test_tool_hooks_answer_without_the_full_cli_or_a_receipt(
         [sys.executable, "-c", probe, json.dumps(event)], cwd=home, capture_output=True
     )
     assert done.returncode == 0, done.stderr
+
+
+_QUEUE_BASE = "b" * 40
+
+
+def _bundled_pr(number, *, holds=(), files=("a.py",), checks="SUCCESS", **changes):
+    head = f"{number:040x}"
+    commits = [{"commit": {"oid": oid}} for oid in (*holds, head)]
+    rollup = {"oid": head, "statusCheckRollup": {"state": checks}}
+    row = {
+        "number": number,
+        "state": "OPEN",
+        "isDraft": False,
+        "isCrossRepository": False,
+        "baseRefName": "main",
+        "headRefOid": head,
+        "baseRef": {"target": {"oid": _QUEUE_BASE}},
+        "headRef": {"target": {"oid": head}},
+        "reviewDecision": None,
+        "mergeStateStatus": "BEHIND",
+        "autoMergeRequest": {"enabledAt": "2026-01-01", "mergeMethod": "MERGE"},
+        "commits": {"nodes": [{"commit": rollup}]},
+        "contents": {"nodes": commits},
+        "files": {"totalCount": len(files), "nodes": [{"path": p} for p in files]},
+    }
+    return {**row, **changes}
+
+
+def _bundled_plan(*prs):
+    from factoryline.cli_github import _queue_plan
+
+    plan = _queue_plan(
+        {
+            "defaultBranchRef": {"name": "main", "target": {"oid": _QUEUE_BASE}},
+            "pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": list(prs)},
+        }
+    )
+    return plan, {item["number"]: item for item in plan["items"]}
+
+
+def test_queue_holds_prs_that_a_landing_bundle_already_contains():
+    one, two, three = (f"{n:040x}" for n in (1, 2, 3))
+    plan, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(2, holds=[one]),
+        _bundled_pr(3, mergeStateStatus="DIRTY", autoMergeRequest=None),
+        _bundled_pr(4, checks="PENDING", files=["z.py"]),
+        _bundled_pr(9, holds=[one, two, three], checks="PENDING"),
+    )
+    assert {n: items[n].get("carried_by") for n in items} == {
+        1: 9,
+        2: 9,
+        3: 9,
+        4: None,
+        9: None,
+    }
+    assert [items[n]["action"] for n in (1, 2, 3)] == ["CARRIED"] * 3
+    assert plan["next"] == 9 and "batch" not in plan and "warning" not in items[9]
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        {"checks": "FAILURE"},
+        {"mergeStateStatus": "DIRTY"},
+        {"isDraft": True},
+        {"isCrossRepository": True},
+        {"autoMergeRequest": None},
+        {"baseRefName": "other"},
+        {"contents": {"nodes": []}},
+        {"contents": {"nodes": [{"commit": {"oid": f"{1:040x}"}}]}},
+        {"checks": "PENDING", "reviewDecision": "CHANGES_REQUESTED"},
+        {"checks": "PENDING", "reviewDecision": "REVIEW_REQUIRED"},
+    ],
+)
+def test_queue_releases_prs_when_the_bundle_cannot_land(bundle):
+    plan, items = _bundled_plan(
+        _bundled_pr(1), _bundled_pr(9, holds=[f"{1:040x}"], **bundle)
+    )
+    assert "carried_by" not in items[1]
+    assert items[1]["action"] in {"UPDATE_ONE", "WAIT_BASE"}
+
+
+def test_queue_releases_a_pr_pushed_after_it_was_bundled():
+    _, items = _bundled_plan(
+        _bundled_pr(1), _bundled_pr(9, holds=["c" * 40], checks="PENDING")
+    )
+    assert items[1]["action"] == "WAIT_BASE" and "carried_by" not in items[1]
+
+
+def test_queue_keeps_one_of_two_prs_with_the_same_head():
+    head = f"{1:040x}"
+    twin = {**_bundled_pr(1), "number": 2}
+    plan, items = _bundled_plan(_bundled_pr(1), twin)
+    assert twin["headRefOid"] == head
+    assert items[2]["carried_by"] == 1 and "carried_by" not in items[1]
+    assert plan["next"] == 1
+
+
+def test_queue_warns_when_a_bundle_would_be_squashed():
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    _, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(9, holds=[f"{1:040x}"], checks="PENDING", autoMergeRequest=squash),
+    )
+    assert items[9]["warning"] == "BUNDLE_NEEDS_MERGE_COMMIT"
+
+
+def test_queue_batches_only_green_prs_that_share_no_file():
+    truncated = {"totalCount": 101, "nodes": [{"path": "f.py"}]}
+    prs = [
+        _bundled_pr(1, files=["a.py"]),
+        _bundled_pr(2, files=["a.py", "b.py"]),
+        _bundled_pr(3, files=["c.py"]),
+        _bundled_pr(4, files=["d.py"], checks="FAILURE"),
+        _bundled_pr(5, files=["e.py"], autoMergeRequest=None),
+        _bundled_pr(6, files=["f.py"]),
+        _bundled_pr(7, files=["g.py"]),
+    ]
+    prs[5]["files"] = truncated
+    assert _bundled_plan(*prs)[0]["batch"] == [1, 3, 7]
+    active = _bundled_pr(8, files=["c.py"], checks="PENDING")
+    assert _bundled_plan(*prs, active)[0]["batch"] == [1, 7]
+    unknown = {**active, "files": truncated}
+    assert "batch" not in _bundled_plan(*prs, unknown)[0]
+
+
+@pytest.mark.parametrize(
+    ("first", "batch"),
+    [
+        ({"mergeStateStatus": "UNKNOWN"}, None),
+        ({"mergeStateStatus": "UNSTABLE"}, None),
+        ({"headRef": None}, None),
+        ({"isCrossRepository": True, "checks": "PENDING"}, [3, 4]),
+        ({"mergeStateStatus": "BLOCKED"}, [3, 4]),
+        ({"checks": "PENDING", "files": [None]}, None),
+        ({"checks": "FAILURE"}, [2, 3, 4]),
+    ],
+)
+def test_queue_batch_avoids_files_of_any_pr_that_may_merge_first(first, batch):
+    prs = [
+        _bundled_pr(1, **{"files": ["x.py"], **first}),
+        _bundled_pr(2, files=["x.py"]),
+        _bundled_pr(3, files=["y.py"]),
+        _bundled_pr(4, files=["z.py"]),
+    ]
+    assert _bundled_plan(*prs)[0].get("batch") == batch
+
+
+def test_queue_batch_skips_a_rename_because_its_old_path_is_unknown():
+    renamed = _bundled_pr(1, files=["new.py"])
+    renamed["files"]["nodes"][0]["changeType"] = "RENAMED"
+    prs = [_bundled_pr(n, files=[f"{n}.py"]) for n in (2, 3)]
+    assert _bundled_plan(renamed, *prs)[0]["batch"] == [2, 3]
+
+
+def test_queue_warns_every_squash_holder_that_could_merge_first():
+    head = f"{1:040x}"
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    plan, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(8, holds=[head], mergeStateStatus="CLEAN", autoMergeRequest=squash),
+        _bundled_pr(9, holds=[head, "c" * 40], checks="PENDING"),
+    )
+    assert items[1]["carried_by"] == 9 and plan["next"] == 8
+    assert items[8]["warning"] == "BUNDLE_NEEDS_MERGE_COMMIT"
+    assert "warning" not in items[9]
+
+
+def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, capsys):
+    from factoryline import cli_github
+
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    plan, _ = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(2, files=["b.py"]),
+        _bundled_pr(3, files=["c.py"]),
+        _bundled_pr(9, holds=[f"{1:040x}"], checks="PENDING", autoMergeRequest=squash),
+    )
+    monkeypatch.setattr(
+        cli_github,
+        "github_queue_snapshot",
+        lambda repository: {"status": "OBSERVED", **plan},
+    )
+    assert cli_github._run_queue(SimpleNamespace(repository="o/r", json=False)) == 0
+    out = capsys.readouterr().out
+    assert "CARRIED by #9" in out and "BUNDLE_NEEDS_MERGE_COMMIT" in out
+    assert "next: #9" in out and "one CI run can cover: #2 #3" in out

@@ -12,6 +12,7 @@ from .cli_foundations import (
     add_github_parser as add_parser,  # noqa: F401 - compatibility
 )
 from . import canonical_json_compat_bytes
+from .failure_guidance import _queue_batch, _queue_carry, _queue_signal
 from collections import Counter
 import os
 import re
@@ -331,40 +332,15 @@ query($owner: String!, $repository: String!) {
       nodes {
         number state isDraft isCrossRepository baseRefName headRefOid
         baseRef { target { oid } } headRef { target { oid } }
-        reviewDecision mergeStateStatus autoMergeRequest { enabledAt }
+        reviewDecision mergeStateStatus autoMergeRequest { enabledAt mergeMethod }
+        contents: commits(last: 100) { nodes { commit { oid } } }
+        files(first: 100) { totalCount nodes { path changeType } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
       }
     }
   }
 }
 """
-
-
-def _queue_signal(pr):
-    nodes = pr["commits"]["nodes"]
-    ref = pr["headRef"]
-    if not ref or len(nodes) != 1:
-        return "UNVERIFIED"
-    commit = nodes[0]["commit"]
-    if not pr["headRefOid"] == ref["target"]["oid"] == commit["oid"]:
-        return "UNVERIFIED"
-    checks = (commit["statusCheckRollup"] or {}).get("state")
-    if checks in {"ERROR", "FAILURE"}:
-        return "FIX_CHECKS"
-    state = pr["mergeStateStatus"]
-    if state == "DIRTY":
-        return "CONFLICT"
-    if checks in {"PENDING", "EXPECTED"}:
-        return "WATCH"
-    if checks != "SUCCESS":
-        return "UNVERIFIED"
-    if pr["reviewDecision"] not in (None, "APPROVED"):
-        return "REVIEW"
-    if not pr["autoMergeRequest"]:
-        return "MANUAL"
-    return {"BEHIND": "WAIT_BASE", "CLEAN": "VERIFY", "BLOCKED": "REVIEW"}.get(
-        state, "UNVERIFIED"
-    )
 
 
 def _queue_action(pr, branch):
@@ -389,7 +365,7 @@ def _queue_plan(data):
     base = branch["target"]["oid"]
     if not _babysit_sha(base) or page["pageInfo"]["hasNextPage"] is not False:
         raise ValueError
-    items = {}
+    items, prs = {}, {}
     for pr in page["nodes"]:
         n = pr["number"]
         if type(n) is not int or n < 1 or n in items:
@@ -397,21 +373,25 @@ def _queue_plan(data):
         auto = pr["autoMergeRequest"]
         if auto is not None and not auto.get("enabledAt"):
             raise ValueError
+        prs[n] = pr
         items[n] = dict(
             number=n,
             head_sha=pr["headRefOid"],
             action=_queue_action(pr, branch),
             auto=auto is not None,
         )
+    carries = _queue_carry(items, prs)
+    batch = _queue_batch(items, prs)
     first = {}
-    for n in sorted(items):
+    for n in sorted(items, key=lambda n: (-carries[n], n)):
         if items[n]["auto"]:
             first.setdefault(items[n]["action"], n)
     selected = first.get("VERIFY") or first.get("WATCH")
     if not selected and "UNVERIFIED" not in first and "WAIT_BASE" in first:
         selected = first["WAIT_BASE"]
         items[selected]["action"] = "UPDATE_ONE"
-    return dict(base_sha=base, items=list(items.values()), next=selected)
+    plan = dict(base_sha=base, items=list(items.values()), next=selected)
+    return {**plan, "batch": batch} if batch else plan
 
 
 def github_queue_snapshot(repository, *, workspace=None):
@@ -456,7 +436,15 @@ def _run_queue(a):
             "· read only · verify current head, base and required checks",
         )
         for item in payload["items"]:
-            print(f"#{item['number']} {item['head_sha'][:12]} {item['action']}")
+            holder = f" by #{item['carried_by']}" if "carried_by" in item else ""
+            note = f" · {item['warning']}" if "warning" in item else ""
+            print(
+                f"#{item['number']} {item['head_sha'][:12]} {item['action']}{holder}{note}"
+            )
+        if payload["next"]:
+            print(f"next: #{payload['next']}")
+        if payload.get("batch"):
+            print("one CI run can cover:", *(f"#{n}" for n in payload["batch"]))
     return {"OBSERVED": 0, "INVALID_INPUT": 2}.get(payload["status"], 3)
 
 
