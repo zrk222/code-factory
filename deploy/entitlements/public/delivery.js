@@ -16,11 +16,21 @@ el("claim").onsubmit = async event => {
   el("get").disabled = true;
   message("Checking your payment…");
   try {
-    const response = await fetch("/claim", {
+    // Stripe can redirect before the subscription and invoice webhooks arrive.
+    // Retry only an explicit rejection, never an ambiguous network failure.
+    const email = el("email").value.trim();
+    const claim = () => fetch("/claim", {
       method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
       headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({session, email: el("email").value.trim()})
+      body: JSON.stringify({session, email})
     });
+    let response = await claim();
+    for (const delay of [1500, 3000, 6000]) {
+      if (response.status !== 409) break;
+      message("Waiting for payment confirmation. Keep this page open.");
+      await new Promise(resolve => setTimeout(resolve, delay));
+      response = await claim();
+    }
     if (response.status === 409) {
       message("Check your email address and retry in a moment. Keys can be collected once, within 30 minutes of payment. If you’re still stuck, contact support with your receipt. Don’t pay again.");
       return;
