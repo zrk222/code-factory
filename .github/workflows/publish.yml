@@ -512,8 +512,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: editors/vscode/package-lock.json
+          # Release jobs never read or write the shared Actions cache.
 
       - name: Pin the audited npm client
         run: npm install --global npm@10.9.4
@@ -553,6 +552,8 @@ jobs:
           java-version: "21"
 
       - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92
+        with:
+          cache-disabled: true
 
       - name: Test and package JetBrains plugin
         run: |
