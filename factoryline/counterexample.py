@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from . import canonical_json_compat_bytes as _canonical, read_bounded
+from .evidence_frontier import rank_causal_source_sites as _causal_sites
 
 from hashlib import sha256
 from itertools import combinations
@@ -488,12 +489,22 @@ def review_counterexample(root, args):
         files, bindings = _load_review_sources(root, args.files)
         hints = _review_anchors(args.anchor, files)
         ranked = _rank_spans(files, issue.decode("utf-8"), hints)
-        engine = sha256(Path(__file__).read_bytes()).hexdigest()
+        causal = _causal_sites(files, issue.decode("utf-8"))
+        engine = sha256(
+            _canonical(
+                [
+                    sha256(Path(__file__).read_bytes()).hexdigest(),
+                    sha256(
+                        Path(__file__).with_name("evidence_frontier.py").read_bytes()
+                    ).hexdigest(),
+                ]
+            )
+        ).hexdigest()
         rubric = (
             SINGLE_RUBRIC if getattr(args, "single_witness", False) else LOCAL_RUBRIC
         )
         packet = _sha(
-            [engine, rubric, sha256(issue).hexdigest(), bindings, hints, ranked]
+            [engine, rubric, sha256(issue).hexdigest(), bindings, hints, ranked, causal]
         )
         item = dict(
             schema="factory.counterexample-review.v1",
@@ -504,6 +515,7 @@ def review_counterexample(root, args):
             packet_sha256=packet,
             review_engine_sha256=engine,
             sites=[dict(file=f, line=n) for f, n in ranked],
+            causal_sites=[dict(file=f, line=n) for f, n in causal],
             execution_verified=False,
             blocking_authority=False,
             independent=False,
