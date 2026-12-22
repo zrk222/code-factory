@@ -4492,8 +4492,11 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
                 "30 in · 4 out · US$0.012"
             )
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
-            page.evaluate("clearTimeout(timer); sessionUsage = {}; showRecentModels()")
-            expect(models).to_contain_text("Model family unavailable")
+            # Read in the same step: a live frame can repaint the line right after.
+            assert "Model family unavailable" in page.evaluate(
+                "() => { clearTimeout(timer); sessionUsage = {}; showRecentModels();"
+                " return document.getElementById('meter-models').textContent; }"
+            )
             usd.fill("0.10")
             for source, scope in (
                 ("codex", "Thread total"),
