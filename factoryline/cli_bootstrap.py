@@ -8,6 +8,7 @@ nothing. Quick paths (--help / --version / live) return before dispatch.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -55,7 +56,6 @@ Handled before the command list above (run `factory <command> --help`):
 def _scan_worker():
     """Keep the scanner isolated. Interactive review and baseline writes stay in the parent."""
     from argparse import Namespace
-    import json
     from .cli_first_lap import _local_analysis
     from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS, run_scan_child
 
@@ -112,13 +112,13 @@ _COMMAND_PARSERS = frozenset({"_parse_command", "janitor_command", "attach_studi
 
 def _parser_rejected(stopped: SystemExit) -> bool:
     """True only when argparse refused the command line itself, not a later exit 2."""
-    from itertools import pairwise
-    from traceback import walk_tb
-
-    calls = [frame.f_code.co_name for frame, _ in walk_tb(stopped.__traceback__)]
+    calls, trace = [], stopped.__traceback__
+    while trace:
+        calls.append(trace.tb_frame.f_code.co_name)
+        trace = trace.tb_next
     return stopped.code == 2 and any(
         caller in _COMMAND_PARSERS and called in ("parse_args", "parse_known_args")
-        for caller, called in pairwise(calls)
+        for caller, called in zip(calls, calls[1:])
     )
 
 
@@ -211,7 +211,6 @@ _TOOL_HOOKS = {("agent", "claude-pre-tool"), ("agent", "claude-post-tool")}
 
 def _run_tool_hook(name: str) -> int:
     """Answer a hook that runs on every tool call: no full CLI, no receipt per call."""
-    import json
     from .cli_agent import run
 
     apply_launch_default_mode()
