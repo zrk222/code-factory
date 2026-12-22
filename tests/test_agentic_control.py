@@ -4205,6 +4205,13 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
     assert _route_cf_command("python -m factoryline.cli check") == {}
     assert _route_cf_command('echo "$(factory check)"')["hookSpecificOutput"]
     assert _route_cf_command('echo "text; factory check --bogus"') == {}
+    # Quoted heredoc text is data, unless the command it feeds would run it.
+    note = "cat > note.md <<'EOF'\nFactory mode is new.\nEOF\n"
+    assert _route_cf_command(note + "ls") == {}
+    assert _route_cf_command(note + "factory check")["hookSpecificOutput"]
+    for runs in ("bash <<'EOF'", "cat <<'EOF' | sh", "cat <<EOF"):
+        script = runs + "\n$(factory check)\nfactory check\nEOF"
+        assert _route_cf_command(script)["hookSpecificOutput"]
 
 
 def test_cf_check_problem_needs_a_passing_cf_check_after_the_last_edit(
@@ -4307,7 +4314,8 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
 
     def edit(command: str) -> bool:
         use = {"name": "Bash", "input": {"command": command}}
-        return _code_edit(_tool_event(use, {}), root)
+        event = _tool_event(use, {})
+        return event is not None and _code_edit(event, root)
 
     assert not edit(f"echo hi > {scratch}")
     assert not edit(f'git log --oneline >> "{scratch}"')
@@ -4316,6 +4324,23 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
     assert edit("echo hi > $S/out.json")
     assert edit(f"cp a b > {scratch}")
     assert edit(f"echo a > {scratch}; echo b > {(root / 'x.py').as_posix()}")
+
+    folder = (tmp_path / "scratch").as_posix()
+    log = "pytest -q > $S/run.log"
+    assert not edit(f"S={folder}; {log}")
+    assert not edit(f"cd app && S={folder} && pytest > ${{S}}/run.log 2>&1")
+    assert edit(f"S={root.as_posix()}; {log}")
+    assert edit(f"S=src; {log}")
+    assert edit(f"S={folder}; S=src; {log}")  # reassigned: which one is unknown
+    assert edit(f"S={folder}; for S in src; do {log}; done")
+    assert edit(f"S={folder} {log}")  # the shell expands $S before this applies
+    body = "<<'EOF'\nx > app.py\nrm app.py\nEOF"
+    assert not edit(f"S={folder}; cat > $S/notes.txt {body}")
+    assert not edit(f"gh pr create --body-file - {body}")
+    assert edit(f"cat > app.py {body}")
+    assert edit(f"bash {body}")
+    assert edit("py - <<'EOF'\nPath('app.py').write_text('x')\nEOF")
+    assert edit(f"cat > {folder}/notes.txt {body}\nrm app.py")
 
 
 def _git_repo(repo: Path):
