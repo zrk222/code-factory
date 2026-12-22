@@ -331,7 +331,9 @@ query($owner: String!, $repository: String!) {
       nodes {
         number state isDraft isCrossRepository baseRefName headRefOid
         baseRef { target { oid } } headRef { target { oid } }
-        reviewDecision mergeStateStatus autoMergeRequest { enabledAt }
+        reviewDecision mergeStateStatus autoMergeRequest { enabledAt mergeMethod }
+        contents: commits(last: 100) { nodes { commit { oid } } }
+        files(first: 100) { totalCount nodes { path } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
       }
     }
@@ -383,13 +385,77 @@ def _queue_action(pr, branch):
     return _queue_signal(pr)
 
 
+_QUEUE_LANDING = {"VERIFY", "WATCH", "WAIT_BASE"}
+_QUEUE_CARRIED = _QUEUE_LANDING | {"FIX_CHECKS", "CONFLICT", "REVIEW", "MANUAL"}
+
+
+def _queue_carry(items, prs):
+    """Mark PRs whose exact head a landing PR already contains.
+
+    An unlisted commit only hides a match, so truncated history never invents one.
+    """
+    contents = {
+        n: {row["commit"]["oid"] for row in pr["contents"]["nodes"]}
+        for n, pr in prs.items()
+        if pr.get("contents")
+    }
+    landing = [n for n in contents if items[n]["auto"]]
+    landing = [n for n in landing if items[n]["action"] in _QUEUE_LANDING]
+    carried = {}
+    for n, item in items.items():
+        head = item["head_sha"]
+        holders = [
+            m
+            for m in landing
+            if m != n
+            and head in contents[m]
+            and (items[m]["head_sha"] != head or m < n)
+        ]
+        if holders and item["action"] in _QUEUE_CARRIED:
+            # The widest holder is the bundle; a holder inside it lands with it.
+            carried[n] = max(holders, key=lambda m: (len(contents[m]), -m))
+    for n, holder in carried.items():
+        items[n].update(action="CARRIED", carried_by=holder)
+        if prs[holder]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
+            items[holder]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
+    return Counter(carried.values())
+
+
+def _queue_files(pr):
+    """Return every changed path, or None when the list is missing or cut short."""
+    files = pr.get("files")
+    if not files or files["totalCount"] != len(files["nodes"]):
+        return None
+    return {row["path"] for row in files["nodes"]}
+
+
+def _queue_batch(items, prs):
+    """Pick green, behind PRs that share no file, so one CI run can test them all."""
+    waiting, claimed = [], set()
+    for n in sorted(items):
+        if items[n]["auto"] and items[n]["action"] == "WAIT_BASE":
+            waiting.append(n)
+        elif items[n]["auto"] and items[n]["action"] in _QUEUE_LANDING:
+            paths = _queue_files(prs[n])
+            if paths is None:
+                return []
+            claimed |= paths
+    batch = []
+    for n in waiting:
+        paths = _queue_files(prs[n])
+        if paths and claimed.isdisjoint(paths):
+            batch.append(n)
+            claimed |= paths
+    return batch if len(batch) > 1 else []
+
+
 def _queue_plan(data):
     """Select at most one update after active automatic merges settle."""
     branch, page = data["defaultBranchRef"], data["pullRequests"]
     base = branch["target"]["oid"]
     if not _babysit_sha(base) or page["pageInfo"]["hasNextPage"] is not False:
         raise ValueError
-    items = {}
+    items, prs = {}, {}
     for pr in page["nodes"]:
         n = pr["number"]
         if type(n) is not int or n < 1 or n in items:
@@ -397,21 +463,25 @@ def _queue_plan(data):
         auto = pr["autoMergeRequest"]
         if auto is not None and not auto.get("enabledAt"):
             raise ValueError
+        prs[n] = pr
         items[n] = dict(
             number=n,
             head_sha=pr["headRefOid"],
             action=_queue_action(pr, branch),
             auto=auto is not None,
         )
+    carries = _queue_carry(items, prs)
+    batch = _queue_batch(items, prs)
     first = {}
-    for n in sorted(items):
+    for n in sorted(items, key=lambda n: (-carries[n], n)):
         if items[n]["auto"]:
             first.setdefault(items[n]["action"], n)
     selected = first.get("VERIFY") or first.get("WATCH")
     if not selected and "UNVERIFIED" not in first and "WAIT_BASE" in first:
         selected = first["WAIT_BASE"]
         items[selected]["action"] = "UPDATE_ONE"
-    return dict(base_sha=base, items=list(items.values()), next=selected)
+    plan = dict(base_sha=base, items=list(items.values()), next=selected)
+    return {**plan, "batch": batch} if batch else plan
 
 
 def github_queue_snapshot(repository, *, workspace=None):
@@ -456,7 +526,15 @@ def _run_queue(a):
             "· read only · verify current head, base and required checks",
         )
         for item in payload["items"]:
-            print(f"#{item['number']} {item['head_sha'][:12]} {item['action']}")
+            holder = f" by #{item['carried_by']}" if "carried_by" in item else ""
+            note = f" · {item['warning']}" if "warning" in item else ""
+            print(
+                f"#{item['number']} {item['head_sha'][:12]} {item['action']}{holder}{note}"
+            )
+        if payload["next"]:
+            print(f"next: #{payload['next']}")
+        if payload.get("batch"):
+            print("one CI run can cover:", *(f"#{n}" for n in payload["batch"]))
     return {"OBSERVED": 0, "INVALID_INPUT": 2}.get(payload["status"], 3)
 
 

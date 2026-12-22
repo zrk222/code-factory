@@ -78,13 +78,26 @@ An unavailable, inconsistent or truncated response exits 3 with no selection.
 | `FIX_CHECKS` | Inspect failed jobs. For a confirmed infrastructure interruption on the unchanged head, retry only the failed jobs once with `gh run rerun RUN_ID --failed`. Fix reproducible test failures first. |
 | `UPDATE_ONE` | Verify the PR is open, the remote branch exists, and both commit IDs still match. Merge the current base into this one branch with authorization, then refresh the queue. |
 | `WAIT_BASE` | Wait for the selected branch to settle before refreshing another behind branch. |
+| `CARRIED` | Leave it alone. The bundle in `carried_by` contains this exact head. A new push here is not in the bundle and needs its own run. |
 | `STACK`, `FORK`, `DRAFT`, `MANUAL`, `CONFLICT`, `REVIEW` | Resolve the prerequisite, permission, conflict or review separately. |
 | `UNVERIFIED` | Refresh missing or stale GitHub data. No readiness claim applies. |
 
 `next` prioritizes an auto-merge PR to verify, then one to watch, then
-one behind branch to update. Ties favor the lowest PR number. A different
+one behind branch to update. Ties favor the PR that carries the most others,
+then the lowest number. A different
 target branch is treated as a separate stack. The aggregate check signal is
 advisory. Only GitHub knows current branch protection and required reviews.
+
+A bundle holds its PRs only while it can land by itself: automatic merge on,
+no conflict and no failed check. Otherwise each PR shows its own action again.
+`BUNDLE_NEEDS_MERGE_COMMIT` means the bundle would squash or rebase, so GitHub
+would not close its PRs as merged. Choose a merge commit for a bundle.
+
+`batch` lists two or more green, behind PRs with automatic merge that share no
+changed file with each other or with a PR about to land. Merge those heads into
+one branch cut from the default branch and open one PR for them. They then need
+one CI run, not one each. Separate files can still conflict in behavior, so the
+combined checks decide.
 
 Before a push, compare local HEAD to the open PR's remote head. If they
 differ, fetch and merge any new remote work, verify the combined change,
