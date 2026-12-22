@@ -8387,6 +8387,219 @@ def test_python_scan_discards_partial_reuse_on_incomplete_or_shifted_input(
     assert _gate_scan(repo, capsys)[2]["scan_sha256"] == retry["scan_sha256"]
 
 
+class _ScanKilled(BaseException):
+    """Stand in for the supervisor ending the worker process."""
+
+
+_RESUME_SOURCES = {
+    "base.py": "class Adapter:\n    def run(self):\n        raise NotImplementedError\n",
+    "impl.py": "from base import Adapter\nclass Concrete(Adapter):\n    def run(self): return 1\n",
+    "settings.py": "SECRET_KEY = 'some-unreviewed-secret'\n",
+    "shell.py": "import subprocess\ndef go(x): subprocess.run(x, shell=True)\n",
+    "load.py": "import pickle\ndef read(x): return pickle.loads(x)\n",
+    "query.py": "def find(cur, x): cur.execute('select ' + x)\n",
+    "conftest.py": "import pytest\n@pytest.fixture\ndef one(): return 1\n",
+    "test_empty.py": "def test_nothing(): pass\n",
+    "test_value.py": "from impl import Concrete\ndef test_run(): assert Concrete().run() == 1\n",
+    "unit.py": "def value(x): return x + 1\n",
+}
+
+
+@pytest.fixture
+def resumable_scan(tmp_path, capsys, monkeypatch):
+    """End every scan after a set number of newly analyzed files."""
+    from factoryline import primitive_observation_binding, repo_scan_lanes
+    from factoryline import review_audits
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name, text in _RESUME_SOURCES.items():
+        (repo / name).write_text(text)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("FACTORY_SCAN_WORKERS", "1")
+    monkeypatch.setattr(repo_scan_lanes, "_KEEP_SECONDS", 0, raising=False)
+    scan = review_audits._security_scan_tree
+    recheck = primitive_observation_binding._regenerate_native_findings
+    checked, rechecking = [], []
+
+    def second_pass(path, *args, **kwargs):
+        if len(checked) == run.limit:
+            raise _ScanKilled
+        checked.append("second:" + path)
+        rechecking.append(path)
+        try:
+            return recheck(path, *args, **kwargs)
+        finally:
+            rechecking.pop()
+
+    monkeypatch.setattr(
+        primitive_observation_binding, "_regenerate_native_findings", second_pass
+    )
+
+    def attempt(limit=None):
+        checked.clear()
+        run.limit = limit
+
+        def observed(root, path, *args, **kwargs):
+            if rechecking:
+                return scan(root, path, *args, **kwargs)
+            if len(checked) == limit:
+                raise _ScanKilled
+            checked.append(path.name)
+            return scan(root, path, *args, **kwargs)
+
+        monkeypatch.setattr(review_audits, "_security_scan_tree", observed)
+        try:
+            return list(checked), _gate_scan(repo, capsys)[2]
+        except _ScanKilled:
+            capsys.readouterr()
+            return list(checked), None
+
+    def run(limit=None):
+        _, result = attempt(limit)
+        return list(checked), result
+
+    run.repo, run.cache = repo, tmp_path / "cache"
+    return run
+
+
+def test_interrupted_scan_resumes_to_the_uninterrupted_result(
+    resumable_scan, monkeypatch
+):
+    attempts, result = [], None
+    while result is None:
+        assert len(attempts) < 6, "retries make no progress"
+        files, result = resumable_scan(3)
+        attempts.append(files)
+    # Each file is analyzed once. Files with security findings get one more pass.
+    again = {row["path"] for row in result["static_security"]["findings"]}
+    again &= {"load.py", "query.py", "settings.py", "shell.py"}
+    work = [*_RESUME_SOURCES, *("second:" + name for name in again)]
+    assert again and sorted(sum(attempts, [])) == sorted(work)
+    assert result["timing"]["python_files_reused"] == len(_RESUME_SOURCES)
+    assert result["timing"]["python_files_scanned"] == len(_RESUME_SOURCES)
+    # A finished scan replaces the kept rows with one complete observation.
+    assert [p.name for p in resumable_scan.cache.glob("python-*/*")] == [
+        "observations.bin"
+    ]
+    assert resumable_scan()[0] == []
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    files, whole = resumable_scan()
+    assert sorted(files) == sorted(work) and whole["static_security"]["findings"]
+    assert result["static_security"] == whole["static_security"]
+    assert json.dumps(result["static_security"]) == json.dumps(whole["static_security"])
+    assert result["scan_sha256"] == whole["scan_sha256"]
+    assert result["gate"] == whole["gate"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["source", "config", "added", "tampered", "truncated", "empty", "engine"],
+)
+def test_kept_scan_rows_are_dropped_after_any_change(
+    resumable_scan, monkeypatch, change
+):
+    from factoryline import audit_action_refs
+
+    first, _ = resumable_scan(4)
+    kept = next(resumable_scan.cache.glob("python-*/observations-partial.bin"))
+    raw = kept.read_bytes()
+    if change == "source":
+        (resumable_scan.repo / "unit.py").write_text("def value(x): return x + 2\n")
+    elif change == "config":
+        (resumable_scan.repo / "pytest.ini").write_text("[pytest]\n")
+    elif change == "added":
+        (resumable_scan.repo / "zeta.py").write_text("value = 1\n")
+    elif change == "engine":
+        monkeypatch.setattr(audit_action_refs, "_STATIC_SCAN_ENGINE_DIGEST", "0" * 64)
+    else:
+        kept.write_bytes(
+            {
+                "tampered": raw[:-9] + b"X" + raw[-8:],
+                "truncated": raw[:-9],
+                "empty": b"",
+            }[change]
+        )
+    files, result = resumable_scan()
+    assert set(first) <= set(files)
+    assert result["timing"]["python_files_reused"] == 0
+
+
+def test_kept_scan_rows_stop_when_a_source_changes_during_the_scan(
+    resumable_scan, monkeypatch
+):
+    from factoryline import review_audits
+
+    resumable_scan(2)
+    kept = next(resumable_scan.cache.glob("python-*/observations-partial.bin"))
+    before = json.loads(kept.read_bytes()[32:])["rows"]
+    unit = resumable_scan.repo / "unit.py"
+    original = unit.read_text()
+    contracts = review_audits.contracts.implementation_findings
+    seen = []
+
+    def edit(relative, *args, **kwargs):
+        seen.append(relative)
+        if len(seen) == 1:
+            unit.write_text("def value(x): return x + 20\n")
+        return contracts(relative, *args, **kwargs)
+
+    monkeypatch.setattr(review_audits.contracts, "implementation_findings", edit)
+    resumable_scan(3)
+    assert len(seen) > 1
+    assert json.loads(kept.read_bytes()[32:])["rows"] == before
+    unit.write_text(original)
+
+
+def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
+    resumable_scan, monkeypatch
+):
+    from factoryline import audit_action_refs
+
+    pooled = []
+
+    def killed_pool(*args):
+        pooled.append(1)
+        raise _ScanKilled
+
+    monkeypatch.setattr(audit_action_refs, "map_scan_jobs_spawned", killed_pool)
+    from factoryline import context_efficiency
+
+    dispatch = context_efficiency._dispatch_security_scan_jobs
+
+    def eligible(audit, *args):
+        # The pool only takes an unpatched analyzer.
+        audit._security_scan_tree.__module__ = "factoryline.review_audits"
+        return dispatch(audit, *args)
+
+    monkeypatch.setattr(context_efficiency, "_dispatch_security_scan_jobs", eligible)
+    assert resumable_scan(3) == ([], None) and len(pooled) == 1
+    files, _ = resumable_scan(3)
+    assert len(files) == 3 and len(pooled) == 1
+    # Serial progress makes the pool eligible again for the files that remain.
+    assert resumable_scan(3) == ([], None) and len(pooled) == 2
+
+
+def test_kept_scan_rows_are_bounded_and_evicted_with_their_folder(
+    resumable_scan, monkeypatch
+):
+    from factoryline import repo_coordination, repo_scan_lanes
+
+    resumable_scan(3)
+    (shard,) = resumable_scan.cache.glob("python-*")
+    assert [p.name for p in shard.iterdir()] == ["observations-partial.bin"]
+    (shard / "observations-left.tmp").write_bytes(b"torn write")
+    monkeypatch.setattr(repo_coordination, "_STATIC_SCAN_DISK_MAX_ENTRIES", 1)
+    os.utime(shard, (1, 1))
+    repo_coordination._make_scan_shard(shard.with_name("python-" + "a" * 24))
+    assert not shard.exists()
+
+    monkeypatch.setattr(repo_scan_lanes, "_SCAN_CACHE_BYTES", 32)
+    resumable_scan(3)
+    assert not list(shard.glob("*"))
+
+
 def test_scan_cache_key_binds_pytest_sources_without_collecting_twice(
     tmp_path, monkeypatch
 ):

@@ -108,10 +108,11 @@ def scan_progress(**event):
 
 
 def scan_file_progress(path, row):
-    """Relay a completed file to the supervisor without changing its analysis result."""
+    """Keep and relay a completed file without changing its analysis result."""
+    if keep := (_SCAN_STATS.get() or {}).get("keep_row"):
+        keep(path, row)
     if _SCAN_PROGRESS.get() is not None:
-        _, findings, outcome = row
-        scan_progress(file=str(path), findings=findings, audited=outcome == "audited")
+        scan_progress(file=str(path), findings=row[1], audited=row[2] == "audited")
     return row
 
 
@@ -128,8 +129,8 @@ class _ScanProgress:
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
-        if "phase" in event:
-            self.stats["phase"] = event["phase"]
+        known = ("phase", "kept", "python_files_reused")
+        self.stats.update((k, event[k]) for k in known if k in event)
         if self.finished is not None:
             return True
         if "total" in event:
@@ -260,9 +261,12 @@ def seal_deadline(result, stats, digest):
         if total is None
         else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
     )
+    again = "on a subfolder"
+    if kept := stats.get("kept"):
+        again = f"unchanged to continue after {kept} finished file(s),"
     result["message"] = (
         f"BUDGET · stopped at {deadline['seconds']:g}s during {deadline['phase']}. "
-        f"{remainder}. Rerun on a subfolder or increase --time-budget SECONDS."
+        f"{remainder}. Rerun {again} or increase --time-budget SECONDS."
     )
     if not deadline["cleanup_confirmed"]:
         result["message"] += " Worker cleanup could not be confirmed."

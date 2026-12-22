@@ -7,7 +7,7 @@ import hashlib
 import ast
 import re
 import json
-from .worker_budget import scan_file_progress
+from .worker_budget import _SCAN_STATS, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -760,8 +760,10 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
         )
         if bound:
             captured[path] = raw
-    if not captured:
-        return {}, False
+    kept = (_SCAN_STATS.get() or {}).get("second_pass")
+    native = kept.checked(captured) if kept else {}
+    if native.keys() == captured.keys():
+        return native, False
 
     from . import review_audits as audit
 
@@ -771,12 +773,15 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
     mutations = {}
     try:
         with audit._security_snapshot_analysis_batch({"source": model}):
-            native = {
-                path: _regenerate_native_findings(
-                    path, raw, source_model=model, provider_mutation_cache=mutations
+            for path in [name for name in captured if name not in native]:
+                native[path] = _regenerate_native_findings(
+                    path,
+                    captured[path],
+                    source_model=model,
+                    provider_mutation_cache=mutations,
                 )
-                for path, raw in captured.items()
-            }
+                if kept:
+                    kept.keep_check(path, native[path])
     except Exception:
         return {}, True
     return native, False

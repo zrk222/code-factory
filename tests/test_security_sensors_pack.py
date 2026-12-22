@@ -453,6 +453,112 @@ def test_builtin_security_bounded_and_no_false_credit(tmp_path):
     assert not report["leads"]
 
 
+def _policy_repo(root, files, tracked=()):
+    import subprocess
+
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    if tracked is not None:
+        for argv in (["init", "-q"], ["add", "-f", "--", *tracked]):
+            subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True)
+    return [{"path": name, "bytes": len(data)} for name, data in files.items()]
+
+
+def test_untracked_tool_caches_do_not_use_the_file_limit(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    caches = {
+        ".forge/qa-cache/a.json": b"{}",
+        ".mypy_cache/b.json": b"{}",
+        ".ruff_cache/CACHEDIR.TAG": b"Signature",
+        ".pytest_cache/v/lastfailed": b"{}",
+    }
+    # Only these exact root folders qualify. Look-alikes stay in scope.
+    kept = {
+        "a.json": b'{"ok": true}',
+        ".forge/state.json": b"{}",
+        "pkg/.mypy_cache/c.json": b"{}",
+        ".mypy_cache_notes/d.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, {**caches, **kept}, ["a.json"])
+    report = check_file_policy(tmp_path, rows, len(kept), static={})
+    found = {row["path"]: row for row in report["files"]}
+    assert {found[name]["handling"] for name in kept} == {"json"}
+    assert {found[name]["handling"] for name in caches} == {"excluded"}
+    assert {found[name]["reason_code"] for name in caches} == {"tool_cache"}
+    assert report["total"] == len(rows) and report["gaps"] == 0
+    assert report["state"] == "OBSERVED"
+    listed = set(report["scope_exclusions"]) - {".factory", ".git"}
+    assert listed == {
+        ".forge/qa-cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+    }
+
+
+@pytest.mark.parametrize("git", ["tracked", "case", "absent", "nested", "failed"])
+def test_tool_cache_exclusion_never_drops_a_tracked_file(tmp_path, monkeypatch, git):
+    from factoryline.security_sensors import fast_checks
+
+    files = {
+        ".mypy_cache/kept.json": b'{"verify_ssl": false}',
+        ".mypy_cache/other.json": b"{}",
+    }
+    # A snapshot below another repository must not trust that repository's index.
+    root = tmp_path / "snapshot" if git == "nested" else tmp_path
+    if git == "nested":
+        _policy_repo(tmp_path, {"outer.json": b"{}"}, ["outer.json"])
+    tracked = None if git in {"absent", "nested"} else [".mypy_cache/kept.json"]
+    rows = _policy_repo(root, files, tracked)
+    if git == "case":
+        listed = {".MyPy_Cache/kept.json"}
+        monkeypatch.setattr(fast_checks, "git_inventory_names", lambda *a, **k: listed)
+    if git == "failed":
+
+        def broken(*args, **kwargs):
+            raise OSError("Git inventory failed")
+
+        monkeypatch.setattr(fast_checks, "git_inventory_names", broken)
+    report = fast_checks.check_file_policy(root, rows, 10, static={})
+    assert report["counts"] == {"json": 2}
+    assert [lead["path"] for lead in report["leads"]] == [".mypy_cache/kept.json"]
+    assert ".mypy_cache" not in report["scope_exclusions"]
+
+
+def test_explicit_file_review_still_reads_tool_caches(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    rows = _policy_repo(tmp_path, {".mypy_cache/a.json": b"{}"})
+    assert check_file_policy(tmp_path, rows, 10)["counts"] == {"json": 1}
+
+
+def test_policy_limit_checks_small_text_before_bulky_and_binary_files(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "a.png": b"\x89PNG",
+        "archive.zip": b"PK\x03\x04",
+        "bulky.json": b"[" + b"1," * 400 + b"1]",
+        "large.go": b"package main\n" + b"// note\n" * 200,
+        "small.yaml": b"verify_ssl: false\n",
+        "tiny.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, files, None)
+    for limit, left in (
+        (3, {"a.png", "archive.zip", "bulky.json"}),
+        (4, {"a.png", "archive.zip"}),
+    ):
+        report = check_file_policy(tmp_path, rows, limit)
+        assert report == check_file_policy(tmp_path, rows[::-1], limit)
+        assert left == {
+            row["path"] for row in report["files"] if row["handling"] == "budget"
+        }
+        assert [lead["path"] for lead in report["leads"]] == ["small.yaml"]
+
+
 def test_document_policy_is_structural_bounded_and_value_free(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

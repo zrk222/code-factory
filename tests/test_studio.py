@@ -9236,6 +9236,161 @@ def test_static_repair_only_retires_matching_complete_source_checks(
     assert clean["verdict"] == "INCOMPLETE"
 
 
+@pytest.fixture
+def reviewed_scan(tmp_path, monkeypatch, capsys):
+    """Run the real scan command as one Live operation with one accepted finding."""
+    from factoryline import live_activity as live
+    from factoryline.cli import main
+    from factoryline.cli_studio import _static_scan_scope
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_HOST", raising=False)
+    directory = live.live_directory(tmp_path, create=True)
+    app = tmp_path / "app.py"
+    app.write_text("import subprocess\ndef go(x): subprocess.run(x, shell=True)\n")
+    argv = ["scan", ".", "--static-only", "--json", "--no-fast-checks"]
+
+    def run(*extra, change=None, args=argv):
+        target = live.retry_target(tmp_path, "factory", "scan", args)
+        op = live.LiveOperation(
+            directory,
+            "factory",
+            "scan",
+            "claude",
+            target=target,
+            scan_scope=_static_scan_scope,
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        record = live.record_scan_result
+
+        def recorded(result, **options):
+            if change:
+                change(result)
+            record(result, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(live, "record_scan_result", recorded)
+            code = main([*args, *extra])
+        capsys.readouterr()
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)
+        return view["operations"][0], view
+
+    run.app = app
+    row, view = run()
+    assert row["verdict"] == "BLOCK" and view["focus"]["situation"] == "ATTENTION"
+    accept = ("--update-baseline", "--owner", "ops", "--reason", "fixed command")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION")
+    assert main([*argv, *accept]) == 0
+    capsys.readouterr()
+    return run
+
+
+def test_reviewed_findings_resolve_the_failed_scan_without_hiding_the_count(
+    reviewed_scan,
+):
+    row, view = reviewed_scan()
+    assert row["verdict"] == "STATIC_REVIEWED"
+    assert row["full_scan_verdict"] == "INCOMPLETE"
+    assert row["observations"] == row["accepted"] == 1
+    assert row["exit_code"] == 0
+    assert view["resolved_commands"] == 1
+    assert view["focus"]["situation"] == "IDLE"
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "new",
+        "new_medium",
+        "expired",
+        "unaccepted",
+        "swapped",
+        "tampered",
+        "partial",
+        "gap",
+        "lead",
+        "fast_check",
+        "regression",
+        "no_baseline",
+    ],
+)
+def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem):
+    from factoryline import compat_sha
+
+    def change(result):
+        gate, static = result["gate"], result["static_security"]
+        if problem == "expired":
+            gate["accepted_findings"][0]["expires"] = "2020-01-01"
+        elif problem == "unaccepted":
+            gate["new_counts"] = {"LOW": 1}
+        elif problem == "swapped":
+            gate["accepted_findings"][0]["finding_id"] = "0" * 64
+        elif problem == "tampered":
+            static["findings"][0]["line"] += 1
+        elif problem == "no_baseline":
+            gate["baseline"] = None
+        elif problem == "fast_check":
+            result["fast_checks"] = {
+                "findings": [{"rule_id": "sample"}],
+                "patterns": {"state": "OK"},
+                "dependencies": {"state": "SKIPPED"},
+            }
+        else:
+            if problem == "partial":
+                static["audit_coverage"]["complete"] = False
+            elif problem == "gap":
+                result["file_policy"].update(state="INCOMPLETE", gaps=1)
+            elif problem == "lead":
+                result["file_policy"].update(state="REVIEW", leads=[{}])
+            elif problem == "regression":
+                static["regressions"] = [{}]
+            else:
+                return
+            result.pop("run_receipt_sha256")
+            pinned = {k: v for k, v in result.items() if k != "gate"}
+            result["run_receipt_sha256"] = compat_sha(pinned)
+
+    if problem.startswith("new"):
+        extra = (
+            "\nclass Later:\n    def run(self):\n        raise NotImplementedError\n"
+        )
+        if problem == "new":
+            extra = "\ndef again(y): subprocess.run(y, shell=True)\n"
+        reviewed_scan.app.write_text(reviewed_scan.app.read_text() + extra)
+    row, view = reviewed_scan(change=change)
+    assert row["verdict"] in ("BLOCK", "INCOMPLETE")
+    assert row["observations"] >= 1 and "accepted" not in row
+    assert view["resolved_commands"] == 0
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_reviewed_scan_record_needs_a_matching_count_and_no_gaps():
+    from factoryline import live_activity as live
+
+    row = dict(
+        verdict="STATIC_REVIEWED", receipt_sha256="a" * 64, observations=2, accepted=2
+    )
+    assert live._scan_summary(row)["verdict"] == "STATIC_REVIEWED"
+    skipped = {"tool_cache": 4}
+    summary = live._scan_summary(dict(row, policy_gaps=skipped))
+    assert summary["verdict"] == "STATIC_REVIEWED"
+    assert summary["policy_gaps"] == skipped
+    clean = dict(row, verdict="STATIC_CLEAN", observations=0, policy_gaps=skipped)
+    assert live._scan_summary(clean)["verdict"] == "STATIC_CLEAN"
+    for bad in (
+        dict(accepted=1),
+        dict(accepted=None),
+        dict(accepted=True, observations=True),
+        dict(accepted=0, observations=0),
+        dict(policy_gaps={"budget": 1}),
+        dict(policy_gaps={"excluded": 1, "tool_cache": 1}),
+    ):
+        summary = live._scan_summary({**row, **bad})
+        assert summary["verdict"] == "BLOCK" and "accepted" not in summary
+
+
 def test_static_clean_requires_launch_check_coverage():
     from factoryline import compat_sha, live_activity as live
 
