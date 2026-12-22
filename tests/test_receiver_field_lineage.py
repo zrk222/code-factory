@@ -47,8 +47,12 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
                 self.label = label
 
             def display(self):
+                import logging
+
                 left = self.label
                 right = self.label
+                # A log call makes both reads observable to the flow analysis.
+                logging.info("%s %s", left, right)
                 return left, right
 
         def ready():

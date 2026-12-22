@@ -8,6 +8,7 @@ from .import_context import (
 )
 from . import _fresh_tree_index, import_context
 from .import_context import _SecurityFlowState as _SecurityFlowState
+from .import_context import _security_structural_bounded
 import copy
 import hashlib
 import re
@@ -339,7 +340,7 @@ def _security_store_structural_targets(statement, environment, value):
     ]
     for target in targets:
         if isinstance(target, ast.Name):
-            environment[target.id] = value
+            environment[target.id] = _security_structural_bounded(value)
 
 
 def _effects_mod():
@@ -4307,8 +4308,13 @@ def finite_provider_mutation_index(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    foreign_root=None,
 ):
-    """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases."""
+    """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases.
+
+    A caller that reads only paths under one root name can pass it as
+    `foreign_root`, which skips other files that cannot name it.
+    """
     nodes = tuple(nodes)
     events, bindings = _local_provider_events(
         nodes, parents, aliases, audit, capture_predicate, argument_predicate
@@ -4333,6 +4339,7 @@ def finite_provider_mutation_index(
             argument_predicate,
             inventory_projector,
             inventory_dependencies,
+            foreign_root,
         )
     )
     return facts
@@ -4408,6 +4415,7 @@ def _foreign_provider_mutation_facts(
     argument_predicate,
     inventory_projector,
     inventory_dependencies,
+    foreign_root=None,
 ):
     facts = set()
     module = next((node for node in nodes if isinstance(node, ast.Module)), None)
@@ -4451,7 +4459,9 @@ def _foreign_provider_mutation_facts(
                     )
                     break
                 source_hash = import_context._provider_source_digest(module, data)
-                if source_hash == current_hash:
+                if source_hash == current_hash or import_context._foreign_source_silent(
+                    module, source_path, data, source_hash, foreign_root
+                ):
                     continue
                 facts.update(
                     _foreign_provider_source_mutations(

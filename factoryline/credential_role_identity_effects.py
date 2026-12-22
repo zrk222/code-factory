@@ -5822,6 +5822,18 @@ def _source_index_request_leaf_values(function, path, index):
     if not index.validate(path) or id(function) not in index.parents[path]:
         return {}
 
+    memo = flow._mod("intent_quality")._SECURITY_REQUEST_ALIAS_MEMO.get()
+    if memo is None:
+        return _request_leaf_values(function, path, index)
+    # The memo lives for one file scan and keeps its key objects alive.
+    key = (function, path, id(index))
+    leaves = memo.setdefault("request_leaves", {})
+    if key not in leaves:
+        leaves[key] = index, _request_leaf_values(function, path, index)
+    return dict(leaves[key][1])
+
+
+def _request_leaf_values(function, path, index):
     tree = index.snapshots[path]
     aliases = audit._security_aliases(tree.body)
     parents = index.parents[path]

@@ -49,6 +49,7 @@ from .import_context import binding_walker_epoch
 from .import_context import prepared_security_snapshot_batch
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
+from contextlib import ExitStack
 from types import MappingProxyType
 import os
 
@@ -3388,7 +3389,7 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
 def _run_spawned_scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
-    from .credential_role_constructor_provider import security_snapshot_model
+    from .credential_role_constructor_provider import _own_security_snapshot
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
         :7
@@ -3400,7 +3401,9 @@ def _run_spawned_scan_chunk(payload):
     if model_paths is not None:
         if len(snapshots) != len(model_paths):
             return None
-        model = security_snapshot_model(workspace, snapshots, retained, fingerprints)
+        # The batch below checks every tree against these digests before any use.
+        selected = {path: retained.get(path) for path in snapshots}
+        model = _own_security_snapshot(workspace, snapshots, selected, fingerprints)
         if model is None:
             return None
     model_out = {"source": model, "configuration_bytes": configs}
@@ -3414,7 +3417,14 @@ def _run_spawned_scan_chunk(payload):
     token = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
     try:
         inputs = snapshots, fingerprints, retained
-        with prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
+        with ExitStack() as stack:
+            batch = prepared_security_snapshot_batch
+            try:
+                stack.enter_context(batch(audit, workspace, model_out, inputs))
+            except (audit.RuntimeAuditError, audit.ReviewAuditError):
+                return None  # The parent scans serially from its own trees.
+            if model_out["source"] is not model:
+                return None  # A digest did not match, so the batch rebuilt its trees.
             rows = []
             for path, calls, bindings, context in items:
                 if (tree := snapshots.get(path)) is None:
