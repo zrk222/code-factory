@@ -3112,6 +3112,9 @@ def _last_gates(operations):
         "gate",
     }
     for row in operations:
+        # A check with nothing staged is no gate, so it cannot replace one.
+        if row.get("verdict") == "NO_CHANGES":
+            continue
         if row["action"] in actions and row["status"] == "finished":
             prior = gates.get(row["brick"])
             if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:

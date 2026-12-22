@@ -4923,6 +4923,17 @@ def _assert_live_pending_checks(page, expect):
         )
         expect(card).to_have_attribute("data-state", "error")
         expect(page.locator("#attention-count")).to_have_text("1")
+    # A check with nothing staged checked nothing, so the last real gate still counts.
+    page.evaluate("""() => {
+      const empty={...pendingRun.operations[0],action:"check",verdict:"NO_CHANGES",
+        started_at:"2026-01-01T00:00:07Z",heartbeat_at:"2026-01-01T00:00:08Z"};
+      paint({...pendingRun,operations:[empty,...pendingRun.operations]});
+    }""")
+    expect(card).to_contain_text("architecture complete")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
     page.evaluate("""() => {
       const old={...pendingRun.issue_history[0],action:"scan",target_sha256:"a".repeat(64),verdict:"BLOCK"};
       const repaired={...old,target_sha256:"b".repeat(64),resolved:true};
@@ -9427,6 +9438,17 @@ def test_reviewed_scan_panel_line_reads_reviewed(reviewed_scan):
     _, view = reviewed_scan()
     assert view["latest_by_brick"]["factory"]["recovered"] is True
     assert live._brick_line("factory", view) == ("REVIEWED", "scan")
+
+
+def test_an_empty_check_never_replaces_the_last_real_gate():
+    from factoryline import live_activity as live
+
+    gate = dict(
+        brick="factory", action="architecture", status="finished", heartbeat_at="1"
+    )
+    empty = dict(gate, action="check", verdict="NO_CHANGES", heartbeat_at="2")
+    assert live._last_gates([empty, gate]) == {"factory": gate}
+    assert live._last_gates([empty]) == {}
 
 
 def test_scan_of_a_single_file_is_refused_and_never_recorded_as_a_failure(
