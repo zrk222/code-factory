@@ -26,6 +26,37 @@ from . import compat_sha as _digest
 from . import CodedError
 
 
+def _relevance(text, names):
+    if not text.strip() or text.lstrip().startswith("#"):
+        return 0
+    words = set(re.findall(r"[A-Za-z_]\w{3,}", text))
+    score = sum(min(4, names[w]) for w in words if "_" in w or w.lower() != w)
+    definition = re.match(r"(?:def|class) (\w+)", text.strip())
+    if definition and names[definition[1]]:
+        score += 20
+    return min(35, score)
+
+
+def rank_source_spans(files, issue, anchors):
+    names = Counter(re.findall(r"[A-Za-z_]\w{3,}", issue))
+    rank = Counter()
+    for name, body in files.items():
+        for n, text in enumerate(body, 1):
+            if value := _relevance(text, names):
+                rank[name, n] = value
+        for path, line in anchors:
+            if path == name and 1 <= line <= len(body):
+                rank[name, line] += 100
+    chosen = []
+    for loc, weight in rank.most_common():
+        if weight < 100 and any(f == loc[0] and abs(n - loc[1]) < 8 for f, n in chosen):
+            continue
+        chosen.append(loc)
+        if len(chosen) == 6:
+            break
+    return chosen
+
+
 def advisory_source_locations(judgment, files):
     """Collect source-bound locations after judgment schema validation."""
     if judgment["verdict"] != "BLOCK":
@@ -38,16 +69,33 @@ def advisory_source_locations(judgment, files):
     }
 
 
-def candidate_review_routes(packet, review_digests, candidate_sets, confirmed):
+def _trace_sites(validated):
+    """Each reviewer contributes at most one suggestion per source-bound line."""
+    sites = set()
+    for finding in validated.values():
+        evidence = finding.get("counterexample")
+        trace = evidence and evidence.get("trace")
+        if isinstance(trace, list):
+            sites.update((site["file"], site["line"]) for site in trace)
+    return sites
+
+
+def candidate_review_routes(
+    packet, review_digests, candidate_sets, confirmed, validated
+):
     """Select at most six unresolved locations without exposing peer judgments."""
-    counts = {}
-    for candidates in candidate_sets:
-        for loc in candidates - confirmed:
-            counts[loc] = counts.get(loc, 0) + 1
-    routes = [
-        dict(file=path, line=line)
-        for path, line in sorted(counts, key=lambda loc: (-counts[loc], loc))[:6]
-    ]
+    primary = Counter(loc for group in candidate_sets for loc in group - confirmed)
+    traces = [_trace_sites(group) - confirmed - primary.keys() for group in validated]
+    shared = Counter()
+    for left, right in zip(traces[::2], traces[1::2], strict=True):
+        shared.update(left & right)
+    # Reserve up to two slots for corroborated traces, even at maximum primary fan-out.
+    reserve = sorted(shared, key=lambda loc: (-shared[loc], loc))[:2]
+    ranked = sorted(primary, key=lambda loc: (-primary[loc], loc))
+    selected = ranked[: 6 - len(reserve)] + reserve
+    remaining = set().union(*traces) - set(reserve)
+    selected.extend(sorted(remaining)[: 6 - len(selected)])
+    routes = [dict(file=path, line=line) for path, line in selected]
     return routes, hashlib.sha256(
         _canonical([packet, review_digests, routes])
     ).hexdigest()

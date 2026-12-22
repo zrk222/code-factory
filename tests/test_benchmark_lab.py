@@ -5524,11 +5524,26 @@ def _v4_finding(line=1):
         ("pylint mytest.py -v", True),
         ("git status --short --branch", True),
         ("tool --format json --verbose", True),
+        ('python -c "count = 1; print(count)"', True),
+        ("tool --select 'one; two'", True),
+        ('tool --select="one;two"', True),
+        ("tool --select 'one;two';echo test", False),
+        ('python -c "print(1); print(2)" | more', False),
+        ("tool --select x;next", False),
+        ("tool --select 'unterminated", False),
+        ('tool "text --flag inside a string"', False),
+        ('tool --select "a;b" > out', False),
+        ('tool --select "$(other);two"', False),
+        ('tool --select "${UNKNOWN};two"', False),
+        (r"tool --select $(other) C:\pkg\file.py", False),
+        ("tool --select a && other", False),
         ("tool --verbose report.txt", True),
         ("Windows package C:/Azure/Python/PIsys/conftest.py", True),
         (r"C:\pkg\My Project\test_file.py", True),
         ("fn(x=0, flag=True)", True),
         ("value = 42", True),
+        ('value = "text --flag inside a string"', True),
+        ("value = -int(42)", True),
         ("with a path", False),
         ("placeholder =", False),
         ("unfinished(", False),
@@ -5832,6 +5847,89 @@ def test_paired_structured_trace_packet_binds_source_before_review(tmp_path):
     source.write_text("def full(n):\n    return n >= 5\n")
     with pytest.raises(CounterexampleError):
         review_counterexample(tmp_path, args)
+
+
+def test_review_routes_trace_sites_only_as_fresh_candidates(tmp_path):
+    from factoryline.counterexample import review_counterexample
+
+    lines = ["x = n + 1", "y = x * 2", "return y"]
+    (tmp_path / "price.py").write_text("\n".join(lines))
+    (tmp_path / "issue.txt").write_text("Expected a total of 10 for n=5.")
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        anchor=[],
+        reviews=None,
+        second_look=None,
+        single_witness=False,
+    )
+    packet = review_counterexample(tmp_path, args)
+
+    def write(name, steps, *, stale=False):
+        finding = _v4_finding(3)
+        trace = [
+            dict(
+                file="price.py",
+                line=n,
+                source_line=lines[n - 1],
+                reason="The extra unit propagates into the total.",
+            )
+            for n in steps
+        ]
+        if stale:
+            trace[0]["source_line"] = "stale source"
+        finding["counterexample"].update(input="total(n=int(5))", trace=trace)
+        (tmp_path / name).write_text(
+            json.dumps(
+                dict(
+                    reviewer=name,
+                    packet_sha256=packet["packet_sha256"],
+                    judgment=dict(verdict="BLOCK", findings=[finding]),
+                )
+            )
+        )
+
+    write("left", [1, 2, 3])
+    write("right", [2, 3])
+    args.reviews = ["left", "right"]
+    reviewed = review_counterexample(tmp_path, args)
+    assert reviewed["matches"] == [dict(file="price.py", line=3, peer_line=3)]
+    assert reviewed["fresh_review_recommended"]
+    assert not reviewed["second_look_recommended"]
+    assert reviewed["candidate_locations"] == [
+        dict(file="price.py", line=2),
+        dict(file="price.py", line=1),
+    ]
+    assert "propagates" not in json.dumps(reviewed)
+    assert not reviewed["execution_verified"]
+    args.reviews = None
+    args.anchor = ["price.py:2"]
+    anchored = review_counterexample(tmp_path, args)
+    assert anchored["packet_sha256"] != packet["packet_sha256"]
+    assert anchored["sites"][0] == dict(file="price.py", line=2)
+    args.reviews = ["left", "right"]
+    args.anchor = []
+    write("left", [1, 2, 3], stale=True)
+    retry = review_counterexample(tmp_path, args)
+    assert retry["exact_matches"] == 0
+    assert retry["candidate_locations"] == [
+        dict(file="price.py", line=3),
+        dict(file="price.py", line=2),
+    ]
+
+
+def test_review_route_reserves_space_for_shared_traces_and_keeps_legacy_ranges():
+    from factoryline.counterexample import _trace_steps
+    from factoryline.evidence_frontier import candidate_review_routes
+
+    source = "price.py"
+    assert _trace_steps("price.py:5\u20136", None) == {(source, 5), (source, 6)}
+    primary = [{(source, n) for n in lines} for lines in ((1, 2, 3), (4, 5, 6))]
+    finding = dict(counterexample=dict(trace=[dict(file=source, line=9)]))
+    valid = [{(source, 1): finding}, {(source, 4): finding}]
+    routes, _ = candidate_review_routes("packet", ["a", "b"], primary, set(), valid)
+    assert len(routes) == 6
+    assert {row["line"] for row in routes} == {1, 2, 3, 4, 5, 9}
 
 
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
