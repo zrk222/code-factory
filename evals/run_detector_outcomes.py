@@ -901,19 +901,31 @@ WITNESS_FORMAT = """\
 For every PRESENT verdict, give input, actual and expected.
 Leave all three fields out of ABSENT and UNCLEAR verdicts.
 The input is a single literal, call or assignment with explicit values,
-such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
-is accepted. Empty containers alone, such as fn([]), are not.
+such as fn(x=0) or args={'limit': 0}. A call to a name or attribute without
+arguments, such as fn(), is accepted. Empty containers alone, such as fn([]), are not.
 A small fixture can set up variables and use them in its final observation,
-as in a=1; run(a). Use two to six statements without imports. Assign each
-variable once, use every variable and give each setup call an argument.
-End with one plain call on its own, without a comparison, assignment or
-wrapping call. Pass only simple values or your variables to it. Do not call
-methods on your variables. Write get(c, 'a') instead of c.get('a').
+as in a=1; run(a). Use two to six short statements without imports.
+Every step before the last assigns one new plain name, without annotations.
+Write b=put(a, 'k'), not put(a, 'k') on its own. Use every variable and give
+each setup call an argument. End with one plain call on its own, without a
+comparison, assignment or wrapping call.
+Fixture calls use plain names without dots. Write norm(q), not Quat.norm(q).
+Write array([1]), not np.array([1]). Write get(c, 'a') instead of c.get('a').
+Do not call a variable. Write call(f, 2), not f(2). Do not call eval, exec,
+open, compile, input, system or __import__ in a fixture.
+Fixture arguments and assigned values are numbers, plain strings, True, False,
+None, your variables, or lists, tuples and dicts of these. An assigned value
+may also be one call. Nested calls, sets, operators, indexing, attributes,
+class names and * or ** unpacking are rejected. Give a nested value its own
+step. Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).
+A single statement has none of these fixture limits, so np.sum(np.array([1]))
+is accepted on its own.
 A command such as tool --all needs a plain program name, not a path like
 ./tool --all, and at least one option.
 A concrete Windows drive path is also accepted.
 Keep the input within 2,048 characters and put explanations in the reason.
-Do not use shell chaining, hypothetical inputs or placeholders such as todo.
+Do not use shell chaining, $ variables or backticks in a command.
+Do not use hypothetical inputs or placeholders such as todo.
 The actual and expected results must differ.
 Quote string results when case or internal whitespace matters.
 Each location contains only file and line.

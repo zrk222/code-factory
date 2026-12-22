@@ -5942,6 +5942,81 @@ def test_documented_witness_format_matches_the_gate_and_its_examples():
         assert example in panel.WITNESS_FORMAT
 
 
+def test_witness_format_states_the_fixture_rules_reviewers_tripped_on():
+    from evals import run_detector_outcomes as panel
+
+    stated = " ".join(panel.WITNESS_FORMAT.split())
+    result = dict(actual="returns 1", expected="returns 2")
+
+    def rejects(example):
+        with pytest.raises(ValueError, match="concrete functional witness"):
+            panel._check_qualification_witness(dict(result, input=example))
+
+    # Check each quoted sentence, then the advised and rejected forms in context.
+    advice = {
+        "Write norm(q), not Quat.norm(q).": ("q=Quat(1); ", "norm(q)", "Quat.norm(q)"),
+        "Write get(c, 'a') instead of c.get('a').": (
+            "c=Cache(1); ",
+            "get(c, 'a')",
+            "c.get('a')",
+        ),
+        "Write call(f, 2), not f(2).": ("f=Make(1); ", "call(f, 2)", "f(2)"),
+        "Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).": (
+            "",
+            "h=Half(2); e=Eq(1, h); run(e)",
+            "e=Eq(1, Half(2)); run(e)",
+        ),
+    }
+    for sentence, (setup, advised, rejected) in advice.items():
+        assert sentence in stated
+        panel._check_qualification_witness(dict(result, input=setup + advised))
+        rejects(setup + rejected)
+    for sentence, advised, rejected in (
+        (
+            "Write array([1]), not np.array([1]).",
+            "x=array([1]); run(x)",
+            "x=np.array([1]); run(x)",
+        ),
+        (
+            "Write b=put(a, 'k'), not put(a, 'k') on its own.",
+            "a=Make(1); b=put(a, 'k'); run(b)",
+            "a=Make(1); put(a, 'k'); run(a)",
+        ),
+    ):
+        assert sentence in stated
+        panel._check_qualification_witness(dict(result, input=advised))
+        rejects(rejected)
+    # The limits cover fixtures only, so one statement may still use these forms.
+    assert "so np.sum(np.array([1])) is accepted on its own." in stated
+    panel._check_qualification_witness(dict(result, input="np.sum(np.array([1]))"))
+
+
+@pytest.mark.parametrize(
+    "rule, example",
+    [
+        ("sets", "a={1, 2}; run(a)"),
+        ("operators", "a=1; b=a+1; run(b)"),
+        ("indexing", "a=[1]; b=a[0]; run(b)"),
+        ("attributes", "a=Make(1); b=a.x; run(b)"),
+        ("class names", "a=1; run(a, int)"),
+        ("* or ** unpacking", "a=[1]; run(*a)"),
+        ("without annotations", "a: int = 1; run(a)"),
+        ("one new plain name", "a, b = 1, 2; run(a, b)"),
+        ("open", "a=1; open(a)"),
+        ("a name or attribute without arguments", "make(1)()"),
+        ("$ variables", "tool --name $HOME"),
+    ],
+)
+def test_witness_format_names_each_form_the_gate_rejects(rule, example):
+    from evals import run_detector_outcomes as panel
+
+    assert rule in " ".join(panel.WITNESS_FORMAT.split())
+    with pytest.raises(ValueError, match="concrete functional witness"):
+        panel._check_qualification_witness(
+            dict(input=example, actual="returns 1", expected="returns 2")
+        )
+
+
 def test_blind_packet_rejects_hints_and_requires_concrete_witness(tmp_path):
     from evals import run_detector_outcomes as r
 
