@@ -8250,6 +8250,19 @@ def test_scan_cache_keeps_only_the_newest_workspace_folders(tmp_path):
     assert f"python-{0:024x}" not in remaining
 
 
+def test_scan_identity_restores_workspace_after_staged_capture(tmp_path):
+    from factoryline.worker_budget import _SCAN_STATS, scan_identity
+
+    capture = tmp_path / "staged"
+    assert scan_identity(capture) == str(capture)
+    token = _SCAN_STATS.set({"workspace": str(tmp_path)})
+    try:
+        assert scan_identity(capture) == str(tmp_path)
+    finally:
+        _SCAN_STATS.reset(token)
+    assert scan_identity(capture) == str(capture)
+
+
 def test_scan_shard_eviction_preserves_unrelated_files(tmp_path, monkeypatch):
     import os
 

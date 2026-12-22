@@ -6937,6 +6937,49 @@ def test_second_look_preserves_settled_pairs_and_requires_fresh_exact_agreement(
         decide(a, split, c, row("A", 2))
 
 
+def test_concrete_fixture_accepts_six_steps_and_rejects_unused_or_extra_bindings():
+    import ast
+
+    from factoryline.evidence_frontier import concrete_fixture
+
+    setup = "a=1; b=2; c=3; d=4; e=5; "
+    assert concrete_fixture(ast.parse(setup + "collect(a,b,c,d,e)").body)
+    assert not concrete_fixture(ast.parse(setup + "collect(a,b,c,d)").body)
+    assert not concrete_fixture(ast.parse(setup + "f=6; collect(a,b,c,d,e,f)").body)
+
+
+def test_read_review_file_enforces_exact_byte_limit(tmp_path):
+    from factoryline.evidence_frontier import read_review_file
+
+    raw = "π=1".encode()
+    (tmp_path / "formula.py").write_bytes(raw)
+    assert read_review_file(tmp_path, "formula.py", len(raw)) == raw
+    with pytest.raises(ValueError, match="oversized"):
+        read_review_file(tmp_path, "formula.py", len(raw) - 1)
+
+
+def test_load_review_sources_rejects_normalized_duplicate_names(tmp_path):
+    from factoryline.evidence_frontier import load_review_sources
+
+    (tmp_path / "rule.py").write_bytes(b"rule = 1\r\n")
+    files, pins = load_review_sources(tmp_path, ["./rule.py"])
+    assert files == {"rule.py": ["rule = 1"]}
+    assert pins == {"rule.py": hashlib.sha256(b"rule = 1\r\n").hexdigest()}
+    with pytest.raises(ValueError, match="Duplicate"):
+        load_review_sources(tmp_path, ["rule.py", "./rule.py"])
+
+
+def test_load_review_context_prioritizes_base_and_keeps_five_files(tmp_path):
+    from factoryline.evidence_frontier import load_review_context
+
+    imports = {f"dep{i}": (i == 0, i) for i in range(7)}
+    for name in imports:
+        (tmp_path / f"{name}.py").write_text(f"value = {name[-1]}", encoding="utf-8")
+    files, pins = load_review_context(tmp_path, {}, imports)
+    assert list(files) == [f"dep{i}.py" for i in (0, 6, 5, 4, 3)]
+    assert set(pins) == set(files)
+
+
 def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
     from factoryline.evidence_frontier import rank_source_spans
 
