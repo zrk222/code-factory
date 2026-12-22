@@ -1152,12 +1152,11 @@ def _run_handoff(code, request, digest, budget):
     try:
         with tempfile.TemporaryDirectory(prefix="cf-request-") as temporary:
             work = Path(temporary)
-            executable = work / "adapter.py"
-            executable.write_bytes(code)
             (work / "request.json").write_bytes(request)
             child = run_cli_detailed(
                 sys.executable,
-                ["-I", "-B", str(executable), "--run-frozen", digest],
+                ["-I", "-B", "-", "--run-frozen", digest],
+                stdin_bytes=code,
                 cwd=work,
                 timeout=budget,
                 max_stream_bytes=65536,

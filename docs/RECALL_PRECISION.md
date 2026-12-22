@@ -258,7 +258,10 @@ do not authorize a second attempt. Any panel that shares one of those file
 versions is refused, even for a different task. The ledger keeps source
 digests without deleted lines.
 The request records the reviewers, models, prompt digest, panel identity
-and alignment digest. Only a private copy of the verified adapter runs.
+and alignment digest. The supervisor streams the verified adapter bytes
+through standard input to an isolated Python process. It writes only
+`request.json` to the temporary directory. The adapter must be self-contained
+and read the request from that directory.
 The adapter receives `--run-frozen <request_sha256>`. It must check the
 digest of `request.json`, the authorized panel binding and prior submission
 state across hosts before enqueueing work. It must verify that its model

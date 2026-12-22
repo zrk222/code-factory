@@ -8,7 +8,11 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
+import argparse
 import ast
+import contextlib
+import io
+import sys
 import copy
 from collections import Counter
 from datetime import datetime, timezone
@@ -1883,3 +1887,53 @@ def staged_language_gaps(other, paths, row, scan, compiler):
             + ". Run the matching language checks."
         ]
     return []
+
+
+# The daily worker runs in an isolated interpreter. The parent supplies only the
+# pinned package path. Per-request state must never spill into the next reply.
+def _worker_peak_bytes() -> int | None:
+    try:
+        if sys.platform == "win32":
+            import ctypes as c
+
+            counters = (c.c_uint32 * 20)()
+            if c.windll.psapi.GetProcessMemoryInfo(
+                c.c_void_p(-1), c.byref(counters), c.sizeof(counters)
+            ):
+                return c.c_size_t.from_buffer(counters, 8).value
+        else:
+            import resource
+
+            size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return size if sys.platform == "darwin" else size * 1024
+    except (ImportError, OSError, AttributeError):
+        pass
+    return None
+
+
+def _staged_reply(parser, run_scan, root: str) -> dict:
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = parser.parse_args(["scan", "--root", root, "--json", "--staged"])
+            rc = int(run_scan(args) or 0)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err.write(f"{type(exc).__name__}: {exc}\n")
+    return {
+        "exit_code": rc,
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "peak": _worker_peak_bytes(),
+    }
+
+
+def _serve_staged_scan(add_scan_parser, run_scan) -> None:
+    parser = argparse.ArgumentParser()
+    add_scan_parser(parser.add_subparsers(dest="cmd"))
+    output = sys.stdout
+    for line in sys.stdin:
+        reply = _staged_reply(parser, run_scan, json.loads(line)["root"])
+        print(json.dumps(reply), file=output, flush=True)

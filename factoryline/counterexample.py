@@ -626,6 +626,10 @@ def _relative(root: Path, path: Path) -> str:
         ) from exc
 
 
+def _invalid_source(message: str) -> CounterexampleError:
+    return CounterexampleError("COUNTEREXAMPLE_SOURCE_INVALID", message)
+
+
 def _load(root: Path, path: Path) -> tuple[dict[str, Any], str, str]:
     candidate = Path(path).resolve()
     relative = _relative(root, candidate)
@@ -638,13 +642,9 @@ def _load(root: Path, path: Path) -> tuple[dict[str, Any], str, str]:
     try:
         source = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", f"source is not UTF-8 JSON: {exc}"
-        ) from exc
+        raise _invalid_source(f"source is not UTF-8 JSON: {exc}") from exc
     if not isinstance(source, dict):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", "source must contain one JSON object"
-        )
+        raise _invalid_source("source must contain one JSON object")
     return source, relative, sha256_hex(raw)
 
 
@@ -652,15 +652,12 @@ def _text(
     value: object, field: str, *, limit: int = 480, identifier: bool = False
 ) -> str:
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"{field} must be a non-empty string of at most {limit} characters",
+        raise _invalid_source(
+            f"{field} must be a non-empty string of at most {limit} characters"
         )
     result = value.strip()
     if identifier and not _IDENTIFIER.fullmatch(result):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", f"{field} has an unsupported identifier"
-        )
+        raise _invalid_source(f"{field} has an unsupported identifier")
     return result
 
 
@@ -677,30 +674,25 @@ def _clear_requirement(value: str, field: str) -> str:
 
 def _validated_requirement(item: object, index: int, seen: set[str]) -> dict[str, Any]:
     if not isinstance(item, dict) or set(item) != {"id", "statement", "risk_tags"}:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}] must contain exactly id, statement, and risk_tags",
+        raise _invalid_source(
+            f"requirements[{index}] must contain exactly id, statement, and risk_tags"
         )
     requirement_id = _text(
         item.get("id"), f"requirements[{index}].id", limit=96, identifier=True
     )
     if requirement_id in seen:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", "requirement ids must be unique"
-        )
+        raise _invalid_source("requirement ids must be unique")
     seen.add(requirement_id)
     tags = item.get("risk_tags")
     if not isinstance(tags, list) or not 1 <= len(tags) <= 6:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}].risk_tags must contain 1 through 6 supported tags",
+        raise _invalid_source(
+            f"requirements[{index}].risk_tags must contain 1 through 6 supported tags"
         )
     if any(not isinstance(tag, str) or tag not in _MUTATIONS for tag in tags) or len(
         set(tags)
     ) != len(tags):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}].risk_tags must be unique supported tags",
+        raise _invalid_source(
+            f"requirements[{index}].risk_tags must be unique supported tags"
         )
     statement = _text(item.get("statement"), f"requirements[{index}].statement")
     return {
@@ -713,21 +705,14 @@ def _validated_requirement(item: object, index: int, seen: set[str]) -> dict[str
 def validate_counterexample_source(value: object) -> dict[str, Any]:
     """Validate and normalize bounded requirement input for counterexample planning."""
     if not isinstance(value, dict) or set(value) != {"schema", "id", "requirements"}:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            "source must contain exactly schema, id, and requirements",
+        raise _invalid_source(
+            "source must contain exactly schema, id, and requirements"
         )
     if value.get("schema") != COUNTEREXAMPLE_SOURCE_SCHEMA:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"schema must be {COUNTEREXAMPLE_SOURCE_SCHEMA}",
-        )
+        raise _invalid_source(f"schema must be {COUNTEREXAMPLE_SOURCE_SCHEMA}")
     requirements = value.get("requirements")
     if not isinstance(requirements, list) or not 1 <= len(requirements) <= 128:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            "requirements must contain 1 through 128 entries",
-        )
+        raise _invalid_source("requirements must contain 1 through 128 entries")
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, item in enumerate(requirements):

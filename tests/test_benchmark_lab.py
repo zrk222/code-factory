@@ -5969,7 +5969,9 @@ def test_adapter_timeout_consumes_the_attempt_without_claiming_success(
     monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
 
     def interrupt(executable, args, *, cwd, timeout, **kwargs):
-        assert timeout <= 60 and Path(args[2]).read_bytes() == b"pinned"
+        assert timeout <= 60 and args[:3] == ["-I", "-B", "-"]
+        assert kwargs["stdin_bytes"] == b"pinned"
+        assert [path.name for path in cwd.iterdir()] == ["request.json"]
         return dict(reason="stage timed out", cleanup_confirmed=False, ok=False)
 
     monkeypatch.setattr(assembly_process, "run_cli_detailed", interrupt)
@@ -5983,6 +5985,23 @@ def test_adapter_timeout_consumes_the_attempt_without_claiming_success(
     assert status["status"] == "TIMEOUT" and status["cleanup_confirmed"] is False
     with pytest.raises(ValueError, match="already consumed"):
         runner._launch_once(report, b"pinned", "a" * 64, 30, {"1" * 64})
+
+
+def test_handoff_streams_the_reviewed_snapshot_without_a_source_file():
+    from evals import run_detector_outcomes as runner
+
+    request = b"{}"
+    source = (
+        b"import json, pathlib, sys\n"
+        b"assert sys.argv[0] == '-' and sys.flags.isolated\n"
+        b"assert list(pathlib.Path.cwd().iterdir()) == [pathlib.Path.cwd()/'request.json']\n"
+        b"print(json.dumps(dict(status='ACCEPTED', request_sha256=sys.argv[-1])))\n"
+    )
+    # Use more than a pipe buffer to exercise concurrent writing and draining.
+    result = runner._run_handoff(
+        b"# padding\n" * 16000 + source, request, runner.sha(request), 5
+    )
+    assert result["status"] == "ACCEPTED" and result["cleanup_confirmed"]
 
 
 def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
