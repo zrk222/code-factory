@@ -49,6 +49,7 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
             def display(self):
                 left = self.label
                 right = self.label
+                open(left)
                 return left, right
 
         def ready():
