@@ -1001,10 +1001,32 @@ def test_lane_policy_rejects_unknown_kind_before_execution() -> None:
 
 
 def test_counterexample_source_requires_exact_schema() -> None:
-    with pytest.raises(CounterexampleError) as error:
-        validate_counterexample_source({"schema": "wrong", "requirements": []})
+    from factoryline.counterexample import _MUTATIONS, COUNTEREXAMPLE_SOURCE_SCHEMA
 
-    assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
+    requirement = {
+        "id": "REQ-1",
+        "statement": "Return the stored total for a paid order.",
+        "risk_tags": [next(iter(_MUTATIONS))],
+    }
+    source = {
+        "schema": COUNTEREXAMPLE_SOURCE_SCHEMA,
+        "id": "source-1",
+        "requirements": [requirement],
+    }
+    assert validate_counterexample_source(source)["requirements"][0]["id"] == "REQ-1"
+
+    # Break one rule at a time, so that no other check can hide a missing one.
+    without_id = {key: value for key, value in source.items() if key != "id"}
+    exact_fields = "must contain exactly schema, id, and requirements"
+    for changed, message in (
+        (without_id, exact_fields),
+        ({**source, "extra": 1}, exact_fields),
+        ({**source, "schema": "wrong"}, "schema must be"),
+        ({**source, "requirements": []}, "1 through 128 entries"),
+    ):
+        with pytest.raises(CounterexampleError, match=message) as error:
+            validate_counterexample_source(changed)
+        assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
 
 
 def test_guardrail_manifest_rejects_missing_scope_and_identity() -> None:
