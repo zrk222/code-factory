@@ -53,6 +53,77 @@ these examples before. This gives no independent, Hunter v4, Q16, CVE,
 mutation survival or release credit. The [independent receipt](../evals/results/v1.0.0/benchmark_receipt.json)
 remains unscored.
 
+### Check coordinates before a new blind review
+
+The custodian runs `python evals/build_dataset.py --align private/inputs.jsonl
+--input-sha256 DIGEST --out private/targets.json` **before** dispatch. Each row
+contains only `case_id`, the unified diff in `patch`, and `sources` mapping paths
+to SHA-256 digests. Store original files beside the manifest under their digest.
+Keep all inputs and targets outside reviewer mounts. Record the output digest
+in the protocol. This command prints counts only and refuses overwrites.
+
+Check the complete original hunk at its declared position. If it differs, accept
+only a unique full match elsewhere. Missing, ambiguous, overlapping or reordered
+matches stop preparation. Report additions separately when no deleted Python
+line can represent the fix. Keep the frozen score and report any retrospective
+coordinate correction as a separate sensitivity check.
+
+### Reproduce one functional claim locally
+
+After review, use `factory counterexample reproduce private/plan.json
+--plan-sha256 DIGEST --out private/result.json --json` in a trusted workspace.
+Inspect the probe and both snapshots before approving the digest. Only use
+reviewed, non-adversarial functional examples. A digest binds bytes, it cannot
+identify who approved them. The default review command never runs a probe.
+
+Store the following beside the plan.
+
+- `original.py` and `repair.py` contain one source file before and after the fix.
+- `probe.py` loads `subject.py` and prints the observation. Keep stdout under
+  4 KiB. Both snapshots run twice in reverse order in fresh, network-disabled
+  containers with a read-only source mount and a ten-second limit per run.
+- `outcome.json` holds the paired BLOCK record including both location lists.
+  `binding.json` binds the same packet to the original source digest and the
+  reviewed snapshot's canonical path-to-digest map.
+
+The plan names `case_id`, `scope` (`non-security-functional`), `reviewed_arm`
+(`original` or `repair`) and `image` (a local Python image ID with the
+`sha256:` prefix). Supply `original_sha256`, `repair_sha256`, `probe_sha256`,
+`outcome_sha256`, `binding_sha256`, and the two distinct stdout digests
+`failure_sha256` and `expected_sha256`, including the final newline.
+
+Read `reviewed_claim` alongside `decision`. A repeatable failure followed by
+the expected repair output earns `REPRODUCED` and exit 0. On a reviewed
+repair this is evidence **against** the predicted failure. `PERSISTS` means
+both versions failed. `OFF_TARGET` means the probe missed the agreed sites.
+Other outcomes include `NOT_REPRODUCED`, `UNSTABLE`, `INCONCLUSIVE` and
+`INCOMPLETE`. These return exit 2. Execution evidence is local to the probe.
+It cannot award independent credit or change a benchmark score.
+
+For reported-issue admission, prepare `reported-contract.json` independently of
+the reviewed finding and retain its digest separately. Include the schema
+`factory.reported-failure-contract.v1`, `issue_sha256` for `issue.txt`, verbatim
+`trigger_excerpt` and `failure_excerpt` from the issue, a plain-text `predicate`
+describing the original failure, and `probe_sha256`. The contract's typed
+`expected` and `failure` values must be JSON `false` and `true` respectively.
+The approved probe prints the original reported failure predicate as a JSON
+boolean with a final newline; use those digests in the plan. Run the same
+command with `--reported-contract-sha256 CONTRACT_DIGEST`. The digest is a
+separate approval input, and does not establish reviewer independence by itself.
+For admission, `outcome.json` needs two `reported_failure_witnesses`, one per
+reviewer, with the contract digest in `contract_sha256`, the exact agreed `site`
+as `[relative_file, line]`, and the typed boolean `reported_failure`. Both must
+predict the reported failure and bind the same exact site in their location lists.
+
+Only `reported_issue.admission == REPORTED_FAILURE_OBSERVED` on the reviewed
+arm supports the reported failure. Exact shared review sites must execute.
+`REPORTED_BEHAVIOR_SATISFIED` retains the review as `RESIDUAL_LEAD` when the
+approved original predicate fails on the original and passes on the repair.
+Unstable, off-target, or unreproduced baseline failures remain `UNCLEAR`, with
+the review retained as `UNVERIFIED_LEAD`. Ordinary reproduction receipts without
+the contract carry no reported-issue admission. These results do not revise a
+previously frozen benchmark's labels or denominators.
+
 ### Sensitivity to missing context and stricter review
 
 The [second receipt](../evals/results/v1.0.0/witness_receipt.json) keeps the
@@ -152,6 +223,21 @@ supported traces can produce an advisory `BLOCK`. Check the predictions
 against the actual behavior before acting. Exit 0 means packet prepared
 or both reviewers passed. Exit 1 means review needed. Exit 2 means invalid
 input. The command uses no benchmark history.
+
+When a helper or base class defines the behavior, add `--import-context` to
+both commands. For example, start with
+`factory counterexample review issue.txt shop/price.py --import-context --json`.
+Give each reviewer the same primary sources and the files listed in
+`context_sha256`. Check those file hashes before review. Changing a selected
+dependency invalidates the votes. A reviewer may quote a helper in a trace.
+Only primary files can receive findings, anchors or follow-up locations.
+
+This option checks up to 32 directly referenced module names inside the
+same Python package, preferring base classes. It reads up to five complete
+source files totaling 160,000 bytes and never imports them. Nested
+dependencies, external packages and tests are outside this search. An
+empty list of hashes means no supporting file was selected. Use
+`UNCLEAR` if the missing contract prevents a judgment.
 
 For an experimental local review, add `--single-witness` to both commands.
 Two reviewers must still identify a failure in the same file within eight

@@ -62,6 +62,41 @@ or updates one comment after a caught or missed result for the current head.
 Forks and drafts are excluded.
 
 
+## Triage the queue before another push
+
+Run `factory github queue --repository OWNER/REPO --json` from the CLI or
+an IDE terminal with GitHub CLI connected. One read-only query covers up
+to 50 open PRs. It returns the default branch tip, PR numbers, exact heads,
+actions and a digest. No watcher starts. The command never pushes, approves
+or merges. Exit 0 means the queue was observed. Invalid input exits 2.
+An unavailable, inconsistent or truncated response exits 3 with no selection.
+
+| Action | Next step |
+| --- | --- |
+| `VERIFY` | Confirm the required checks, reviews, current head and base on GitHub. |
+| `WATCH` | Keep one watcher for this head. A second push restarts work. |
+| `FIX_CHECKS` | Inspect failed jobs. For a confirmed infrastructure interruption on the unchanged head, retry only the failed jobs once with `gh run rerun RUN_ID --failed`. Fix reproducible test failures first. |
+| `UPDATE_ONE` | Verify the PR is open, the remote branch exists, and both commit IDs still match. Merge the current base into this one branch with authorization, then refresh the queue. |
+| `WAIT_BASE` | Wait for the selected branch to settle before refreshing another behind branch. |
+| `STACK`, `FORK`, `DRAFT`, `MANUAL`, `CONFLICT`, `REVIEW` | Resolve the prerequisite, permission, conflict or review separately. |
+| `UNVERIFIED` | Refresh missing or stale GitHub data. No readiness claim applies. |
+
+`next` prioritizes an auto-merge PR to verify, then one to watch, then
+one behind branch to update. Ties favor the lowest PR number. A different
+target branch is treated as a separate stack. The aggregate check signal is
+advisory. Only GitHub knows current branch protection and required reviews.
+
+Before a push, compare local HEAD to the open PR's remote head. If they
+differ, fetch and merge any new remote work, verify the combined change,
+then push normally. If they match, reuse the existing run. Never recreate
+a closed PR's branch. After a merge, verify the commit on the intended
+branch before refreshing the next candidate.
+
+For a speed claim, compare the same scope and runner and separate cold,
+warm and one-edit timings. For a recall claim, attach the protocol and
+prediction digests, exact hits, control flags and abstentions. Show the
+full denominators. A development replay cannot establish held-out accuracy.
+
 ## Watch a pull request through required checks
 
 Run `factory github babysit <number> --repository owner/repo --head-sha <sha>

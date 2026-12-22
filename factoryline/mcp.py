@@ -1898,9 +1898,32 @@ def _audit_taxonomy(arguments: object) -> dict[str, object]:
     }
 
 
+def _github_queue(root: Path) -> dict[str, object]:
+    from .cli_github import github_queue_snapshot
+    from .github_account_overview import _default_runner, _parse_remote, _run_git
+
+    remote = _run_git(root, ["remote", "get-url", "origin"], _default_runner)
+    try:
+        origin = _parse_remote(remote)
+    except ValueError:
+        origin = None
+    if not origin or origin[0] != "github.com":
+        raise McpError(
+            "PR queue requires a GitHub.com origin for the current workspace"
+        )
+    result = github_queue_snapshot("/".join(origin[1:]), workspace=root)
+    return {"marker": "MCP_GITHUB_QUEUE_READ_ONLY", "queue": result}
+
+
 def _github_overview(root: Path, arguments: object) -> dict[str, object]:
+    if (
+        isinstance(arguments, dict)
+        and set(arguments) == {"queue"}
+        and arguments["queue"] is True
+    ):
+        return _github_queue(root)
     if not isinstance(arguments, dict) or set(arguments) - {"limit"}:
-        raise McpError("factory.github_overview accepts only limit")
+        raise McpError("factory.github_overview accepts limit or queue=true alone")
     limit = arguments.get("limit", 30)
     if type(limit) is not int or not 1 <= limit <= 100:
         raise McpError("limit must be an integer between 1 and 100")

@@ -29,6 +29,7 @@ import io
 
 MAX_STREAM_BYTES = 4_194_304
 CLEANUP_TIMEOUT_SECONDS = 10.0
+MEMBER_LIST_SETTLE_SECONDS = 1.0
 READ_CHUNK_BYTES = 65_536
 PROCESS_SNAPSHOT_TIMEOUT_SECONDS = 1.0
 PROCESS_SNAPSHOT_INTERVAL_SECONDS = 0.25
@@ -97,9 +98,16 @@ def _windows_last_error() -> int:
     return ctypes.get_last_error()
 
 
-def _windows_identity_absent(pid: int, parts: list[str]) -> bool:
+def _windows_creation_ticks(kernel32, handle) -> int | None:
     from ctypes import wintypes
 
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
+        return None
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+
+def _windows_identity_absent(pid: int, parts: list[str]) -> bool:
     if len(parts) != 3 or parts[1] != str(pid) or len(parts[2]) != 16:
         return False
     kernel32 = _windows_identity_api()
@@ -107,12 +115,9 @@ def _windows_identity_absent(pid: int, parts: list[str]) -> bool:
     if not handle:
         return _windows_last_error() == 87  # ERROR_INVALID_PARAMETER: no such PID.
     try:
-        times = [wintypes.FILETIME() for _ in range(4)]
-        if not kernel32.GetProcessTimes(
-            handle, *(ctypes.byref(item) for item in times)
-        ):
+        ticks = _windows_creation_ticks(kernel32, handle)
+        if ticks is None:
             return False
-        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
         if f"{ticks:016x}" != parts[2]:
             return True
         return kernel32.WaitForSingleObject(handle, 0) == 0  # Signalled: exited.
@@ -189,16 +194,11 @@ def _windows_process_creation_identity(pid) -> str | None:
 
 
 def _windows_opened_creation_identity(kernel32, handle, pid: int) -> str | None:
-    from ctypes import wintypes
-
     if kernel32.WaitForSingleObject(handle, 0) != 258:
         return None
-    times = [wintypes.FILETIME() for _ in range(4)]
-    if not kernel32.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
+    ticks = _windows_creation_ticks(kernel32, handle)
+    if ticks is None or kernel32.WaitForSingleObject(handle, 0) != 258:
         return None
-    if kernel32.WaitForSingleObject(handle, 0) != 258:
-        return None
-    ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     return f"windows:{pid}:{ticks:016x}" if ticks else None
 
 
@@ -237,18 +237,18 @@ class _CleanupUnit:
         self.setup_error = setup_error
         self.observed_descendants: dict[int, str] = {}
         self.last_descendant_observation = 0.0
+        self.members: list[int] | None = []
+        self.snapshot_total: int | None = None
 
     def close(self) -> None:
-        """Close the native cleanup handle after process exit is observed."""
+        """Close the native cleanup handles after process exit is observed."""
         if os.name != "nt" or self.job_handle is None:
             return
+        members, self.members = self.members or [], []
         try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CloseHandle(ctypes.c_void_p(self.job_handle))
+            _close_windows_handles([*members, self.job_handle])
         except (AttributeError, OSError):
-            # The caller already has a fail-closed cleanup result; handle
-            # closure is best effort and must not mask it.
-            pass
+            pass  # Best effort. The caller already has a fail-closed result.
         finally:
             self.job_handle = None
 
@@ -260,7 +260,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _windows_identity_api()
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.SetInformationJobObject.argtypes = [
@@ -286,64 +286,36 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
                 ("SchedulingClass", wintypes.DWORD),
             ]
 
-        class IoCounters(ctypes.Structure):
-            _fields_ = [
-                (name, ctypes.c_ulonglong)
-                for name in (
-                    "ReadOperationCount",
-                    "WriteOperationCount",
-                    "OtherOperationCount",
-                    "ReadTransferCount",
-                    "WriteTransferCount",
-                    "OtherTransferCount",
-                )
-            ]
-
         class ExtendedLimitInformation(ctypes.Structure):
             _fields_ = [
                 ("BasicLimitInformation", BasicLimitInformation),
-                ("IoInfo", IoCounters),
-                ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t),
-                ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ("IoInfo", ctypes.c_ulonglong * 6),
+                ("MemoryLimitsAndPeaks", ctypes.c_size_t * 4),
             ]
 
         handle = kernel32.CreateJobObjectW(None, None)
         if not handle:
             return None, f"CreateJobObjectW failed: {ctypes.get_last_error()}"
-        handle_value = getattr(handle, "value", handle)
-        if not handle_value:
-            kernel32.CloseHandle(handle)
-            return None, "CreateJobObjectW returned an invalid handle"
         value = ExtendedLimitInformation()
-        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE. Closing this handle is a bounded
-        # final backstop if the explicit termination path races process exit.
+        # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE backs up explicit termination.
         value.BasicLimitInformation.LimitFlags = 0x00002000
         if not kernel32.SetInformationJobObject(
             handle, 9, ctypes.byref(value), ctypes.sizeof(value)
         ):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"SetInformationJobObject failed: {error}"
-        if not kernel32.AssignProcessToJobObject(handle, child._handle):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"AssignProcessToJobObject failed: {error}"
-        return int(handle_value), None
+            step = "SetInformationJobObject"
+        elif not kernel32.AssignProcessToJobObject(handle, child._handle):
+            step = "AssignProcessToJobObject"
+        else:
+            return handle, None
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(handle)
+        return None, f"{step} failed: {error}"
     except (AttributeError, OSError, TypeError, ValueError) as error:
         return None, f"Windows Job Object setup failed: {error}"
 
 
 def _resume_windows_process(child: subprocess.Popen) -> tuple[bool, str | None]:
-    """Resume a suspended child only after its Job Object has been assigned.
-
-    ``subprocess.Popen`` closes the primary thread handle on Windows, so the
-    documented ``ResumeThread`` API cannot be called through Popen directly.
-    ``NtResumeProcess`` resumes the process using the retained process handle;
-    unlike a post-launch assignment, it preserves the required bind-before-run
-    ordering.  A missing API or non-zero NTSTATUS is a fail-closed launch error.
-    """
+    """Resume only after job binding. Popen retains the process handle, not the thread."""
     if os.name != "nt":
         return True, None
     try:
@@ -421,10 +393,7 @@ def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
             if len(fields) != 4:
                 return None
             pid, ppid, pgid = (int(value) for value in fields[:3])
-            # Linux can report pgid=0 for host-owned processes (for example
-            # PID 1 in a container).  Those rows are still valid lineage
-            # observations; rejecting the entire snapshot would disable
-            # escaped-descendant detection for the invocation we care about.
+            # Keep Linux pgid=0 rows (e.g. container PID 1) for lineage tracing.
             if pid <= 0 or ppid < 0 or pgid < 0 or not fields[3]:
                 return None
             observed[pid] = _PosixProcess(pid, ppid, pgid, fields[3])
@@ -519,47 +488,107 @@ def _escaped_descendant_status(unit: _CleanupUnit) -> bool | None:
     return True
 
 
-def _windows_job_active(job_handle: int) -> int | None:
-    """Return active process count, or ``None`` if Job Object state is unreadable."""
+class _JobAccounting(ctypes.Structure):
+    # counts: page faults, total, active and terminated processes.
+    _fields_ = [("times", ctypes.c_longlong * 4), ("counts", ctypes.c_uint32 * 4)]
+
+
+class _JobMembers(ctypes.Structure):
+    _fields_ = [
+        ("assigned", ctypes.c_uint32),
+        ("listed", ctypes.c_uint32),
+        ("pids", ctypes.c_size_t * 1024),
+    ]
+
+
+def _windows_job_query(job_handle: int | None, kind: int, value) -> None:
+    """Fill *value* with Job Object state or raise ``OSError``."""
     if os.name != "nt" or job_handle is None:
-        return None
+        raise OSError("no Job Object")
+    query = ctypes.WinDLL("kernel32").QueryInformationJobObject
+    job, size = ctypes.c_void_p(job_handle), ctypes.sizeof(value)
+    if not query(job, kind, ctypes.byref(value), size, None):
+        raise OSError("unreadable Job Object")
+
+
+def _windows_job_counts(job_handle: int | None) -> tuple[int, int] | None:
+    """Read lifetime membership and active count from one accounting snapshot."""
     try:
-        from ctypes import wintypes
-
-        class AccountingInformation(ctypes.Structure):
-            _fields_ = [
-                ("TotalUserTime", ctypes.c_longlong),
-                ("TotalKernelTime", ctypes.c_longlong),
-                ("ThisPeriodTotalUserTime", ctypes.c_longlong),
-                ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
-                ("TotalPageFaultCount", wintypes.DWORD),
-                ("TotalProcesses", wintypes.DWORD),
-                ("ActiveProcesses", wintypes.DWORD),
-                ("TotalTerminatedProcesses", wintypes.DWORD),
-            ]
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.QueryInformationJobObject.argtypes = [
-            wintypes.HANDLE,
-            wintypes.INT,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
-        value = AccountingInformation()
-        size = wintypes.DWORD()
-        if not kernel32.QueryInformationJobObject(
-            ctypes.c_void_p(job_handle),
-            1,
-            ctypes.byref(value),
-            ctypes.sizeof(value),
-            ctypes.byref(size),
-        ):
-            return None
-        return int(value.ActiveProcesses)
+        _windows_job_query(job_handle, 1, value := _JobAccounting())
+        return value.counts[1], value.counts[2]
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
+    """Open one job member; ``None`` means it already exited or left the PID."""
+    handle = kernel32.OpenProcess(0x00101000, False, pid)
+    if not handle and ctypes.get_last_error() == 87:  # no such process
+        return None
+    inside, job = ctypes.c_int(), ctypes.c_void_p(job_handle)
+    known = handle and kernel32.IsProcessInJob(
+        ctypes.c_void_p(handle), job, ctypes.byref(inside)
+    )
+    if known and inside.value:
+        return handle
+    if handle:
+        kernel32.CloseHandle(handle)
+    if not known:
+        raise OSError("job member cannot be observed")
+    return None
+
+
+def _close_windows_handles(handles: list[int] | None) -> None:
+    for handle in handles or ():
+        _windows_identity_api().CloseHandle(handle)
+
+
+def _windows_job_members(job_handle: int) -> list[int] | None:
+    """Retain handles because active counts can fall before processes signal."""
+    members: list[int] = []
+    try:
+        _windows_job_query(job_handle, 3, value := _JobMembers())
+        if value.assigned != value.listed or value.listed > len(value.pids):
+            return None
+        kernel32 = _windows_identity_api()
+        for pid in value.pids[: value.listed]:
+            if handle := _windows_open_member(kernel32, job_handle, pid):
+                members.append(handle)
+        return members
+    except (AttributeError, OSError, TypeError, ValueError):
+        _close_windows_handles(members)
+        return None
+
+
+def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> None:
+    """Bind handles once, when no member is joining or leaving.
+
+    Rereading is safe only before termination: a member that leaves by itself
+    signals before Windows unlists it, but a terminated one can still be running.
+    """
+    if unit.snapshot_total is not None or unit.members is None:
+        return
+    deadline = time.monotonic() + MEMBER_LIST_SETTLE_SECONDS
+    while counts is not None and unit.job_handle is not None:
+        unit.snapshot_total = counts[0]
+        unit.members = _windows_job_members(unit.job_handle)
+        counts = _windows_job_counts(unit.job_handle)
+        if unit.members is not None and counts and counts[0] == unit.snapshot_total:
+            return
+        members, unit.members = unit.members, None
+        _close_windows_handles(members)
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.001)
+    unit.members = None
+
+
+def _windows_members_exited(members: list[int] | None) -> bool | None:
+    """Return whether every opened job member has finished exiting."""
+    if not members:
+        return None if members is None else True
+    wait = _windows_identity_api().WaitForSingleObject
+    return all(wait(handle, 0) == 0 for handle in members)
 
 
 def _drain(
@@ -587,18 +616,23 @@ def _drain(
         stream.close()
 
 
+def _taskkill_tree(pid: int) -> None:
+    """Fallback for an unbound Windows child. Exit remains unconfirmed."""
+    subprocess.run(
+        ["taskkill", "/PID", str(pid), "/T", "/F"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=CLEANUP_TIMEOUT_SECONDS,
+        creationflags=WINDOWS_CREATE_NO_WINDOW,
+        check=False,
+    )
+
+
 def _emergency_terminate(child: subprocess.Popen) -> None:
     """Best-effort fallback used when the cleanup unit cannot be created."""
     try:
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=CLEANUP_TIMEOUT_SECONDS,
-                creationflags=WINDOWS_CREATE_NO_WINDOW,
-                check=False,
-            )
+            _taskkill_tree(child.pid)
         else:
             os.killpg(child.pid, signal.SIGKILL)
     except (OSError, subprocess.TimeoutExpired):
@@ -662,8 +696,17 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
     if child.poll() is None:
         return False
     if os.name == "nt":
-        active = _windows_job_active(unit.job_handle)
-        return None if active is None else active == 0
+        counts = _windows_job_counts(unit.job_handle)
+        if counts is None:
+            return None
+        if counts[1]:
+            return False
+        if counts[0] > 1:
+            _windows_snapshot(unit, counts)
+        if unit.snapshot_total is not None and counts[0] != unit.snapshot_total:
+            # A child joined after enumeration. Its exit was never observed.
+            return None
+        return _windows_members_exited(unit.members)
     return _posix_group_status(unit.pgid)
 
 
@@ -675,22 +718,12 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     try:
         if os.name == "nt":
             if unit.job_handle is not None:
-                from ctypes import wintypes
-
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-                kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-                kernel32.TerminateJobObject.restype = wintypes.BOOL
+                kernel32 = ctypes.WinDLL("kernel32")  # load before the snapshot
+                _windows_snapshot(unit, _windows_job_counts(unit.job_handle))
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(unit.job_handle), 1):
                     clean = False
             else:
-                subprocess.run(
-                    ["taskkill", "/PID", str(child.pid), "/T", "/F"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=CLEANUP_TIMEOUT_SECONDS,
-                    creationflags=WINDOWS_CREATE_NO_WINDOW,
-                    check=False,
-                )
+                _taskkill_tree(child.pid)
                 clean = False
         else:
             status = _posix_group_status(unit.pgid)
@@ -724,7 +757,7 @@ def _await_cleanup(
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.05)
+        time.sleep(0.01)
 
 
 def _stop(child: subprocess.Popen, unit: _CleanupUnit | None = None) -> bool:
@@ -901,11 +934,7 @@ def run_cli_detailed(
     started_observer: Callable[[dict[str, object]], None] | None = None,
     stderr_line: Callable[[bytes], bool] | None = None,
 ) -> dict[str, object]:
-    """Confirm cleanup only after the root, streams and observable unit members exit.
-
-    The start observer gets PID and creation identity. Missing identity or observer
-    failure triggers cleanup and propagates. Use run_cli for the two-value API.
-    """
+    """Verify root, streams and observed members. Identity or observer errors trigger cleanup."""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("positive finite execution deadline required")
     if type(max_stream_bytes) is not int or max_stream_bytes <= 0:
@@ -1174,12 +1203,7 @@ def _worker_result(reason: str, cleanup: bool, reply: dict | None = None) -> dic
 
 
 class _StagedScanWorker:
-    """Persistent isolated -I child for fixed offline `scan --staged` calls.
-
-    The worker runs inside the same Job Object or process group as other checks,
-    restarts when scanner code changes, and reports cleanup only when `_stop`
-    observes that its whole process tree has exited.
-    """
+    """Isolated offline staged scanner. Restart on code changes and verify tree exit."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

@@ -151,19 +151,20 @@ def _daily_primary_action(state, blockers, audit_state, counts, schedule):
     return "select_task_checks", "Select task checks"
 
 
+def _quoted(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _daily_read_command(root, schedule_path):
     if root is None:
         return None
 
-    def quote(value):
-        return "'" + str(value).replace("'", "''") + "'"
-
     route = (
         "mission-control status"
         if schedule_path is None
-        else f"home --schedule {quote(schedule_path)}"
+        else f"home --schedule {_quoted(schedule_path)}"
     )
-    return f"factory {route} --root {quote(Path(root).resolve())} --json"
+    return f"factory {route} --root {_quoted(Path(root).resolve())} --json"
 
 
 def _daily_schedule_projection(schedule):
@@ -253,6 +254,12 @@ def _daily_action_lines(
         return str(value or "unknown").replace("_", " ").lower()
 
     primary = action.get("primary_action") or {}
+    if primary.get("id") == "inspect_evidence_gaps" and not any(proof.values()):
+        # A new workspace has no evidence to inspect: offer the first useful command.
+        primary = {
+            "label": "See whether one of your tests catches a real break",
+            "command": f"factory first-proof --mine --root {_quoted(Path(root).resolve())}",
+        }
     lines = [
         f"Code Factory: {Path(root).resolve().name}",
         f"next     : {primary.get('label') or 'Review the latest evidence'}",

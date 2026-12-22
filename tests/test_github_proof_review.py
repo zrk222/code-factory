@@ -2118,6 +2118,208 @@ def test_hsf_shaped_healing_input_is_accepted(tmp_path: Path) -> None:
     assert receipt["decision"] in {"passed", "admissible_for_human_review"}
 
 
+def _pr_babysit_view(**extra) -> dict:
+    return {
+        "headRefOid": HEAD_SHA,
+        "baseRefOid": "c" * 40,
+        "baseRef": {"target": {"oid": "b" * 40}},
+        "baseRefName": "main",
+        "state": "OPEN",
+        "mergeStateStatus": "CLEAN",
+        "isDraft": False,
+        **extra,
+    }
+
+
+def _queue_pr(number, merge_state="BEHIND", checks="SUCCESS", **changes):
+    commit = dict(oid=HEAD_SHA, statusCheckRollup=dict(state=checks))
+    return (
+        _pr_babysit_view(
+            number=number,
+            mergeStateStatus=merge_state,
+            isCrossRepository=False,
+            reviewDecision=None,
+            autoMergeRequest={"enabledAt": "2026-12-22"},
+            headRef={"target": {"oid": HEAD_SHA}},
+            commits={"nodes": [{"commit": commit}]},
+        )
+        | changes
+    )
+
+
+def _queue_snapshot(*rows, truncated=False):
+    return {
+        "defaultBranchRef": {"name": "main", "target": {"oid": "b" * 40}},
+        "pullRequests": {"nodes": list(rows), "pageInfo": {"hasNextPage": truncated}},
+    }
+
+
+def test_pr_queue_one_query_no_redundant_updates(
+    babysit_processes, capsys, monkeypatch
+):
+    from factoryline import cli_github, canonical_json_compat_bytes
+
+    calls = []
+
+    def read(command, env):
+        calls.append(command)
+        assert command[1:5] == ["api", "graphql", "--hostname", "github.com"]
+        assert "mutation" not in command[6] and "first: 50" in command[6]
+        assert env["GH_PROMPT_DISABLED"] == "1"
+        return 0, _queue_snapshot(
+            _queue_pr(24), _queue_pr(12), _queue_pr(31, checks="FAILURE")
+        )
+
+    monkeypatch.setattr(cli_github, "_babysit_gh", read)
+    args = ["github", "queue", "--repository", "Owner/Repo", "--json"]
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(calls) == 1 and result["merge_authority"] is False
+    assert result["repository"] == "owner/repo" and result["base_sha"] == "b" * 40
+    assert result["next"] == 12
+    assert {r["number"]: r["action"] for r in result["items"]} == {
+        12: "UPDATE_ONE",
+        24: "WAIT_BASE",
+        31: "FIX_CHECKS",
+    }
+    assert (
+        result.pop("payload_sha256")
+        == sha256(canonical_json_compat_bytes(result)).hexdigest()
+    )
+    assert main(args[:-2] + ["../bad", "--json"]) != 0
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("active", "action"),
+    [
+        (_queue_pr(1, "CLEAN"), "VERIFY"),
+        (_queue_pr(1, "BLOCKED", "PENDING"), "WATCH"),
+        (_queue_pr(1, "BLOCKED", "PENDING", reviewDecision="REVIEW_REQUIRED"), "WATCH"),
+        (_queue_pr(1, isCrossRepository=None), "UNVERIFIED"),
+        (_queue_pr(1, isDraft=None), "UNVERIFIED"),
+        (_queue_pr(1, "UNKNOWN"), "UNVERIFIED"),
+        (_queue_pr(1, "CLEAN", headRef=None), "UNVERIFIED"),
+        (_queue_pr(1, "CLEAN", commits={"nodes": []}), "UNVERIFIED"),
+        (
+            _queue_pr(
+                1,
+                "CLEAN",
+                commits={
+                    "nodes": [
+                        {
+                            "commit": {
+                                "oid": "f" * 40,
+                                "statusCheckRollup": {"state": "SUCCESS"},
+                            }
+                        }
+                    ]
+                },
+            ),
+            "UNVERIFIED",
+        ),
+    ],
+)
+def test_pr_queue_in_flight_or_inconclusive_heads_prevent_churn(active, action):
+    from factoryline.cli_github import _queue_plan
+
+    plan = _queue_plan(_queue_snapshot(active, _queue_pr(2)))
+    assert [i["action"] for i in plan["items"]] == [action, "WAIT_BASE"]
+    assert plan["next"] == (1 if action in {"VERIFY", "WATCH"} else None)
+
+
+def test_pr_queue_separates_stacks_reviews_and_forks():
+    from factoryline.cli_github import _queue_plan
+
+    plan = _queue_plan(
+        _queue_snapshot(
+            _queue_pr(1, baseRefName="other"),
+            _queue_pr(2, isCrossRepository=True),
+            _queue_pr(3, isDraft=True),
+            _queue_pr(4, reviewDecision="CHANGES_REQUESTED"),
+            _queue_pr(5, "DIRTY"),
+            _queue_pr(6, autoMergeRequest=None),
+            _queue_pr(7),
+        )
+    )
+    assert plan["next"] == 7
+    assert [x["action"] for x in plan["items"]] == [
+        "STACK",
+        "FORK",
+        "DRAFT",
+        "REVIEW",
+        "CONFLICT",
+        "MANUAL",
+        "UPDATE_ONE",
+    ]
+
+
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        _queue_snapshot(_queue_pr(5), truncated=True),
+        _queue_snapshot(_queue_pr(5), _queue_pr(5)),
+        _queue_snapshot(_queue_pr(5, baseRef={"target": {"oid": "d" * 40}})),
+        _queue_snapshot(_queue_pr(5, state="CLOSED")),
+        _queue_snapshot(_queue_pr(5, autoMergeRequest="yes")),
+        _queue_snapshot(_queue_pr(5, autoMergeRequest={})),
+        {"pullRequests": {}},
+    ],
+)
+def test_pr_queue_fails_closed_on_partial_or_stale_data(
+    snapshot, monkeypatch, capsys, babysit_processes
+):
+    from factoryline import cli_github
+
+    monkeypatch.setattr(cli_github, "_babysit_gh", lambda *_: (0, snapshot))
+    assert main(["github", "queue", "--repository", "owner/repo", "--json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["next"] is None and not result["items"]
+    assert result["status"] == "UNVERIFIED"
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("git@github.com:owner/repo.git", True),
+        ("https://github.com/owner/repo.git", True),
+        ("https://other.example/owner/repo", False),
+        ("https://user@github.com/owner/repo", False),
+        ("", False),
+    ],
+)
+def test_ide_queue_reads_only_the_current_origin(
+    tmp_path, monkeypatch, origin, expected
+):
+    from factoryline import cli_github, github_account_overview, mcp
+
+    calls = []
+
+    def read(repository, *, workspace):
+        calls.append((repository, workspace))
+        return {"status": "OBSERVED", "merge_authority": False, "items": []}
+
+    monkeypatch.setattr(github_account_overview, "_run_git", lambda *_: origin)
+    monkeypatch.setattr(cli_github, "github_queue_snapshot", read)
+    for args in (
+        {"queue": "true"},
+        {"queue": 1},
+        {"queue": True, "repository": "elsewhere/other"},
+        {"queue": True, "limit": 1},
+    ):
+        with pytest.raises(mcp.McpError):
+            mcp._github_overview(tmp_path, args)
+    if expected:
+        row = mcp._github_overview(tmp_path, {"queue": True})
+        assert row["marker"] == "MCP_GITHUB_QUEUE_READ_ONLY"
+        assert row["queue"]["merge_authority"] is False
+        assert calls == [("owner/repo", tmp_path)]
+    else:
+        with pytest.raises(mcp.McpError):
+            mcp._github_overview(tmp_path, {"queue": True})
+        assert calls == []
+
+
 def _babysit_args(*extra: str) -> list[str]:
     return [
         "github",
@@ -2130,19 +2332,6 @@ def _babysit_args(*extra: str) -> list[str]:
         "--json",
         *extra,
     ]
-
-
-def _pr_babysit_view(**extra) -> dict:
-    return {
-        "headRefOid": HEAD_SHA,
-        "baseRefOid": "c" * 40,
-        "baseRef": {"target": {"oid": "b" * 40}},
-        "baseRefName": "main",
-        "state": "OPEN",
-        "mergeStateStatus": "CLEAN",
-        "isDraft": False,
-        **extra,
-    }
 
 
 @pytest.fixture

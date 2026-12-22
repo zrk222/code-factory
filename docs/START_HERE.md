@@ -28,7 +28,8 @@ Saving, staging, pausing or quitting takes priority. Preparation is local,
 bounded to 90 seconds and never counts as a check. A later `factory scan`
 verifies the cache against the workspace, scanner, settings and file contents,
 then applies the current gate. See `timing.python_files_reused` in JSON.
-Strict, staged, partitioned and configured worker runs skip this reuse.
+Strict, partitioned and configured worker runs skip this reuse. A staged check
+reuses it only when every captured byte, setting and the scanner match.
 Set `FACTORY_SCAN_CACHE_DIR=off` to disable the cache.
 Queued checks and active builds keep it awake. A warm worker that reaches 300 MiB
 peak memory retires after replying. If a language shows incomplete native coverage,
@@ -603,7 +604,7 @@ the 20 s target.
 - With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
 - For a permanent install, use Python 3.11+ and run `python -m pip install -U "factoryline-code-factory>=0.55.0"`. An unpinned install on Python 3.10 can silently select 0.54.0. Confirm with `factory --version`.
 - On long scans, progress goes to stderr every five seconds. In JSON, `timing` records elapsed time, Python analysis time, other work and the number of audited and reused Python files. Other work includes inventory and checks outside Python. CLI startup and output rendering are outside this interval.
-- Repeat workspace scans can reuse the Python analysis after checking its local authentication tag, scanner, options, configuration and every source digest. Gate decisions and baselines are evaluated again. The cache holds local diagnostics under `~/.cache/factoryline/scan-v2` with a separate key in `~/.factoryline`. Set `FACTORY_SCAN_CACHE_DIR=off` to disable reuse. Staged, strict, partitioned, custom worker and external oracle scans bypass this cache.
+- Repeat workspace scans can reuse the Python analysis after checking its local authentication tag, scanner, options, configuration and every source digest. Gate decisions and baselines are evaluated again. The cache holds local diagnostics under `~/.cache/factoryline/scan-v2` with a separate key in `~/.factoryline`. Set `FACTORY_SCAN_CACHE_DIR=off` to disable reuse. Staged checks reuse the analysis of identical index bytes from an earlier capture of the same workspace. Strict, partitioned, custom worker and external oracle scans bypass this cache. The cache keeps the 64 most recently created workspace folders.
 - **After an edit on the development branch**, the scanner rebuilds project context. It can reuse clean results for unchanged, self-contained Python files. Files with imports, calls, attributes, classes or decorators are checked again. Changes to test inputs, configuration or the file list can invalidate all reuse. If the workspace moves during partial reuse, finish the edit and rerun the scan.
 
 ## Use in CI

@@ -10,8 +10,6 @@ import json
 import os
 import re
 import shlex
-import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -23,6 +21,20 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .ide_playbook import (
+    _HOSTS,
+    _claude_prompt,
+    _claude_start,
+    _host_inputs,
+    _host_reply,
+    _host_hooks_plan,
+    _ledger,
+    _ledger_add,
+    _ledger_events,
+    _repo_root,
+    _stop_gate_plan,
+    _verified_detail,
+)
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
@@ -34,15 +46,14 @@ def add_parser(sub: Any) -> None:
         "agent",
         help="validate secret-free Core-5 agent contracts and verifier receipts",
     )
-    command = agent.add_subparsers(dest="agent_cmd", required=True).add_parser
+    commands = agent.add_subparsers(dest="agent_cmd", required=True)
+    command = commands.add_parser
     contract = command("contract", help="validate a hash-bound Core-5 contract")
     contract.add_argument("manifest")
-    contract.add_argument("--json", action="store_true")
     attestation = command("attestation", help="verify a creator/verifier attestation")
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
-    attestation.add_argument("--json", action="store_true")
     control = command("control", help="show the agent access policy as JSON")
     control.add_argument("--root", default=".")
     control.add_argument(
@@ -55,7 +66,6 @@ def add_parser(sub: Any) -> None:
         "request", help="JSON request with intent, workflows, recipes, and task ids"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
-    plan.add_argument("--json", action="store_true")
     route = command("route", help="seal a read-only model routing decision")
     route.add_argument("task_class", choices=("routine", "standard", "critical"))
     route.add_argument(
@@ -63,13 +73,10 @@ def add_parser(sub: Any) -> None:
     )
     route.add_argument("--latency-budget-ms", type=int)
     route.add_argument("--token-budget", type=int)
-    route.add_argument("--json", action="store_true")
     route_audit = command("route-audit", help="check a route against current policy")
     route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
-    route_audit.add_argument("--json", action="store_true")
     card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
     card_audit.add_argument("card", help="local JSON Agent Card file")
-    card_audit.add_argument("--json", action="store_true")
     drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
     drift.add_argument(
@@ -78,7 +85,6 @@ def add_parser(sub: Any) -> None:
     drift.add_argument("--root", default=".")
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
-    drift.add_argument("--json", action="store_true")
     extended = command(
         "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
     )
@@ -95,20 +101,35 @@ def add_parser(sub: Any) -> None:
     extended.add_argument(
         "--verify", help="verify an existing Receipt v2 payload instead of building one"
     )
-    extended.add_argument("--json", action="store_true")
     prove = command("prove", help="run an approved, signed six-lane proof plan")
     required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
     for name in (*required.split(), "mission-root", "owner", "confirmation"):
         prove.add_argument("--" + name, required=True)
     prove.add_argument("--root", default=".")
     prove.add_argument("--out", default=".factory/runtime-audits")
-    prove.add_argument("--json", action="store_true")
+    for parser in commands.choices.values():
+        if parser is not control:
+            parser.add_argument("--json", action="store_true")
     command("claude-start", help="link Claude Code to local checks")
+    command("claude-prompt", help="keep the Live pane attached before each prompt")
     command(
         "claude-pre-tool",
         help="route commands through Live and check setup before editing",
     )
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
+    host_hook = command(
+        "host-hook",
+        help="run the Code Factory hooks for Codex, Cursor, Copilot or Junie",
+    )
+    host_hook.add_argument("--host", choices=_HOSTS, required=True)
+    host_hook.add_argument("--event", choices=("post-tool", "stop"))
+    host_hook.add_argument(
+        "--install", action="store_true", help="add both hooks to the host's settings"
+    )
+    host_hook.add_argument("--root", default=".")
+    host_hook.add_argument(
+        "--user", action="store_true", help="install for every project of this user"
+    )
     stop_gate = command(
         "stop-gate", help="require evidence for completion claims after edits"
     )
@@ -276,7 +297,8 @@ def _verification_name(command: str) -> str | None:
         return None
     head = re.sub(
         r"^(?:timeout\s+\d+\s+)?(?:rtk\s+(?:proxy\s+)?)?"
-        r"(?:factory-live\b[^|]*?\s--\s+)?",
+        r'(?:(?:"[^"]*[\\/]|[^\s"]*[\\/])?factory-live(?:\.cmd|\.exe)?"?(?=\s)'
+        r"[^|]*?\s--\s+)?",
         "",
         command.strip(),
     )
@@ -300,12 +322,33 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
         passed = _check_passed(check_name, output) and not error
-        return ("verify", check_name, passed and "|" not in command)
+        clean = not (passed or error) and _found_nothing(check_name, output)
+        kind = "clean" if clean and "|" not in command else "verify"
+        return (kind, check_name, passed and "|" not in command)
     if _MUTATE.search(command):
         targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(command))
         only = targets and not _MUTATE.search(_REDIRECT.sub(" ", command))
         return ("edit", f"{name} {short}", targets if only else "")
     return None
+
+
+def _found_nothing(name: str, output: str) -> bool:
+    """A `factory check` that reported NO_CHANGES, which verifies no code."""
+    with contextlib.suppress(ValueError, AttributeError, RecursionError):
+        report = json.loads(output[output.find("{") :])
+        return name == "factory check" and report.get("verdict") == "NO_CHANGES"
+    return False
+
+
+def _repo_untouched(edit: tuple, root: Path) -> bool:
+    """A shell edit that left no tracked, untracked or unpushed change behind."""
+    if edit[2] or edit[1].split()[0] not in _SHELL_TOOLS:
+        return False  # an editor tool, or a redirect into a project file
+    git = partial(_git_out, root)
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        ahead = git("rev-list", "-n1", "HEAD", "--not", "--remotes")
+        return not (ahead or _check_dirty(git, "HEAD"))
+    return False
 
 
 def _check_passed(name, output, response=None):
@@ -395,13 +438,13 @@ def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
     edits = [index for index, event in enumerate(events) if _code_edit(event, root)]
     if not edits:
         return None
-    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e)]
+    last = events[edits[-1]]
+    checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e) or e[0] == "clean"]
     if not checks:
-        return (
-            "no Code Factory check ran after your last code edit "
-            f"({events[edits[-1]][1]})"
-        )
-    if not checks[-1][2]:
+        return f"no Code Factory check ran after your last code edit ({last[1]})"
+    if checks[-1][0] == "clean" and not _repo_untouched(last, root):
+        return f"the last Code Factory check found nothing to check, not your edit ({last[1]})"
+    if checks[-1][0] != "clean" and not checks[-1][2]:
         return f"the last Code Factory check after your edit did not pass ({checks[-1][1]})"
     return None
 
@@ -497,7 +540,6 @@ _CHECK_ARGS = re.compile(
 )
 _SINCE = re.compile(r"--since(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
 _ROOT_ARG = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|[^\s\"']+)")
-_PANE_START = "factory-live --root . --host claude --attach"
 _CF_ARGS = re.compile(
     _CF_PREFIX
     + r"factory(?:\.exe|\.cmd)?\s+(?P<sub>scan|check|first-proof|first-lap|adopt)\b"
@@ -619,10 +661,6 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     return {}
 
 
-def _repo_root(folder: Path) -> Path | None:
-    return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
-
-
 def _doctor_marker(root: Path) -> Path:
     """A passing doctor holds across sessions until CF, Python or config change."""
     try:
@@ -634,10 +672,10 @@ def _doctor_marker(root: Path) -> Path:
     return Path(tempfile.gettempdir()) / "factoryline-claude" / name
 
 
-def _run_cf_doctor(root: Path) -> dict[str, Any]:
+def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     """Run `factory doctor --strict --json` through factory-live in ``root``."""
     command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
-    command += ["--host", "claude", "--", "factory", "doctor", "--strict", "--json"]
+    command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
     try:
         done = subprocess.run(
             command,
@@ -670,6 +708,19 @@ def _run_cf_doctor(root: Path) -> dict[str, Any]:
     return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
+def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
+    marker = _doctor_marker(root)
+    try:
+        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
+    except OSError:
+        fresh = False
+    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, *hosts)
+    if not fresh and result["ok"]:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    return fresh, result
+
+
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     """Run strict doctor before code edits until a pass is recorded for this setup."""
     raw = str(
@@ -679,13 +730,9 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     root = _repo_root(path.parent) if raw else None
     if root is None or path.suffix.lower() in _DOC_SUFFIXES:
         return {}
-    marker = _doctor_marker(root)
-    try:
-        if time.time() - marker.stat().st_mtime < _DOCTOR_TTL:
-            return {}
-    except OSError:
-        pass  # no passing doctor yet
-    result = _run_cf_doctor(root)
+    fresh, result = _ensure_doctor(root)
+    if fresh:
+        return {}
     if not result["ok"]:
         return _deny(
             f"Code Factory: `factory doctor --strict` must pass in {root.name} before "
@@ -694,8 +741,6 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
             "failing brick's fix, then retry this edit. To pause the Code Factory "
             "tool hooks, the user can start Claude Code with `FACTORY_CLAUDE_HOOKS=off`."
         )
-    marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.touch()
     pane = f" Live pane: {result['url']}." if result["url"] else ""
     return {
         "hookSpecificOutput": {
@@ -745,198 +790,177 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}{detail}."}
 
 
-def _verified_detail(output: str) -> str:
-    """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
-    text = output.strip()
-    try:
-        report = json.JSONDecoder().raw_decode(text, text.index("{"))[0]
-    except ValueError:
-        report = None
-    if not isinstance(report, dict):
-        line = text.splitlines()[0].strip() if text else ""
-        return f": {line[:160]}" if line.startswith("PASS") else ""
-    scope, ms = report.get("scope"), report.get("elapsed_ms")
-    lanes = [
-        lane["lane"][:40]
-        for lane in report.get("lanes") or ()
-        if isinstance(lane, dict) and isinstance(lane.get("lane"), str)
-    ][:8]
-    parts = [f"scope {scope[:40]}"] if isinstance(scope, str) else []
-    parts += [f"lanes {', '.join(lanes)}"] if lanes else []
-    if isinstance(ms, (int, float)) and not isinstance(ms, bool):
-        parts.append(f"{round(ms / 1000)} s")
-    return f" ({'; '.join(parts)})" if parts else ""
+# --- Codex, Cursor, Copilot and Junie hooks -------------------------------
+# Each host sends its own payload. After every tool call a per-session ledger
+# records code edits and CF checks, so the stop hook needs no host transcript.
+# The rules match Claude's: the first code edit of a session engages CF (strict
+# doctor, cached as for Claude), a passing CF check shows CF VERIFIED, and a
+# turn that edited code ends only after a CF check passed after the last edit.
+_PATCH_FILES = re.compile(
+    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
+)
+_HOST_EDITS = frozenset(
+    {"apply_patch", "edit", "write", "multiedit", "create", "delete", "notebookedit"}
+)
+_HOST_SHELLS = frozenset({"bash", "shell", "powershell", "exec_command", "terminal"})
 
 
-_STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
+def _host_output(response: object) -> tuple[bool, str]:
+    """Whether a tool failed, and its text, from any host's tool result shape."""
+    if not isinstance(response, dict):
+        return False, "" if response is None else str(response)[-200_000:]
+    code = next(
+        (response[k] for k in ("exit_code", "exitCode", "returncode") if k in response),
+        0,
+    )
+    failed = (
+        response.get("resultType") in {"failure", "error", "denied"}
+        or response.get("is_error") is True
+        or (isinstance(code, int) and code != 0)
+        or bool(_FAILED.search(str(response.get("stderr") or "")))
+    )
+    keys = ("stdout", "output", "textResultForLlm", "content", "result")
+    text = " ".join(str(response.get(key) or "") for key in keys).strip()
+    return failed, text[-200_000:]
 
 
-def _stop_gate_command() -> str:
-    if factory := shutil.which("factory"):
-        return f'"{Path(factory).resolve()}" agent stop-gate'
-    return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
-
-
-def _managed_stop_hook(hook: object) -> bool:
-    if not isinstance(hook, dict) or hook.get("type") != "command":
-        return False
-    cmd = str(hook.get("command", "")).strip()
-    return bool(
-        re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
-        or re.fullmatch(
-            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate',
-            cmd,
-            re.I,
+def _host_events(raw: dict[str, Any]) -> list[tuple]:
+    """Classify one host tool call with the rules the Claude stop gate uses."""
+    inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
+    tool = tool.lower()
+    if tool == "apply_patch":
+        patch = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
+        paths = _PATCH_FILES.findall(patch) or [""]
+        uses = [{"name": "Edit", "input": {"file_path": path}} for path in paths]
+    elif raw.get("file_path") or tool in _HOST_EDITS:
+        keys = ("file_path", "path", "filePath", "notebook_path")
+        path = raw.get("file_path") or next(
+            (inputs[k] for k in keys if k in inputs), ""
         )
+        uses = [{"name": "Edit", "input": {"file_path": str(path or "")}}]
+    else:
+        command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
+        known = tool in _HOST_SHELLS or "command" in raw
+        uses = (
+            [{"name": "Bash", "input": {"command": str(command)}}]
+            if command and known
+            else []
+        )
+    keys = "tool_response tool_result toolResult tool_output output".split()
+    response = next((raw[k] for k in keys if k in raw), None)
+    results = {None: _host_output(response)}
+    return [event for event in (_tool_event(use, results) for use in uses) if event]
+
+
+def _host_engage(host: str, root: Path) -> str:
+    """Strict doctor unless a recent pass is cached; name the Live pane."""
+    _, result = _ensure_doctor(root, host)
+    live = f"factory-live --root . --host {host}"
+    if not result["ok"]:
+        return (
+            f"Code Factory: `factory doctor --strict` must pass in {root.name} "
+            f"({result['detail']}). Run `{live} -- factory doctor --strict`, apply "
+            "its fixes, then continue."
+        )
+    pane = result["url"] or f"run `{live} --attach` to open it"
+    return (
+        f"Code Factory is auditing this session in {root.name} (Live pane: {pane}). "
+        f"After the last edit run `{live} -- factory check --json` in the foreground."
     )
 
 
-def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
-    """Repair generated entries once; keep other commands and scoped groups intact."""
-    current = []
-    present = False
-    for group in stop:
-        if (
-            not isinstance(group, dict)
-            or not isinstance(group.get("hooks"), list)
-            or group.get("matcher")
-        ):
-            current.append(group)
-            continue
-        hooks = []
-        for hook in group["hooks"]:
-            if not _managed_stop_hook(hook) and not (
-                isinstance(hook, dict)
-                and hook.get("type") == "command"
-                and hook.get("command") == command
-            ):
-                hooks.append(hook)
-            elif not present:
-                hooks.append({**hook, "command": command})
-                present = True
-        if hooks or not group["hooks"] or len(group) > 1:
-            current.append({**group, "hooks": hooks})
-    if not present:
-        current.append(
-            {"hooks": [{"type": "command", "command": command, "timeout": 30}]}
+def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Path):
+    problem = _cf_check_problem(events, root)
+    if not problem:
+        edited = any(_code_edit(event, root) for event in events)
+        checks = [event[1] for event in events if _cf_check(event)]
+        stamp = edited and checks and f"\u2705 [CF VERIFIED] {checks[-1]} passed"
+        return _host_reply(
+            host, "stop", f"{stamp} after the last code edit." if stamp else ""
         )
-    return current, present
+    if raw.get("stop_hook_active") is True or (events and events[-1][0] == "stop"):
+        warning = f"Code Factory stop gate: the agent stopped with unverified code: {problem}."
+        return _host_reply(host, "stop", warning)
+    _ledger_add(ledger, [("stop", "gate", False)])  # let the next stop through
+    return _host_reply(
+        host,
+        "stop",
+        "",
+        f"Code Factory stop gate: {problem}. Run `factory-live --root . --host {host} "
+        "-- factory check --json` in the foreground against the current files, then "
+        "report the result. If it cannot pass, say exactly what is unverified.",
+    )
+
+
+def _host_hook(args: Any, raw: object) -> dict[str, Any]:
+    """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"expected one {args.host} hook event as a JSON object")
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
+    roots = raw.get("workspace_roots")
+    folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
+    root = _repo_root(Path(str(folder)).resolve())
+    if root is None:
+        return {}
+    session = (
+        raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
+    )
+    ledger = _ledger(args.host, str(session or root))
+    events = _ledger_events(ledger)
+    if args.event == "stop":
+        return _host_stop(args.host, raw, events, root, ledger)
+    new = _host_events(raw)
+    _ledger_add(ledger, new)
+    notes = []
+    if any(_code_edit(e, root) for e in new) and not any(
+        _code_edit(e, root) for e in events
+    ):
+        notes.append(_host_engage(args.host, root))
+    notes += [
+        f"\u2705 [CF VERIFIED] {event[1]} passed in {root.name}."
+        for event in new
+        if _cf_check(event) and event[2]
+    ]
+    return _host_reply(args.host, args.event, " ".join(notes))
+
+
+def _install_settings(plan: tuple) -> dict[str, Any]:
+    """Write one planned hook settings file; mcp_setup loads only to install."""
+    from .mcp_setup import write_editor_settings
+
+    target, original, config, editor, report = plan
+    if config is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        write_editor_settings(target, original, config, editor)
+    return report
 
 
 def _install_stop_gate(root: str) -> dict[str, Any]:
-    """Add the stop gate to .claude/settings.json once; repair a stale command."""
-    from .mcp_setup import write_editor_settings
-
-    settings = Path(root).resolve() / ".claude" / "settings.json"
-    if (
-        settings.parent.resolve() != settings.parent
-        or settings.is_symlink()
-        or (settings.exists() and not settings.is_file())
-    ):
-        raise ValueError(".claude/settings.json must be a regular file")
-    original = settings.read_bytes() if settings.exists() else None
-    data = json.loads(original.decode("utf-8-sig")) if original is not None else {}
-    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
-    stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
-    if not isinstance(stop, list):
-        raise ValueError(".claude/settings.json hooks.Stop must be a list")
-    command = _stop_gate_command()
-    current, present = _merge_stop_hooks(stop, command)
-    if current != stop:
-        merged = {**data, "hooks": {**hooks, "Stop": current}}
-        settings.parent.mkdir(parents=True, exist_ok=True)
-        write_editor_settings(settings, original, merged, "Claude")
-    return {
-        "schema": "factory.stop-gate-install.v1",
-        "path": ".claude/settings.json",
-        "installed": not present,
-        "updated": present and current != stop,
-        "command": command,
-        "release_approval": False,
-    }
-
-
-def _claude_start(event):
-    """Install a validated ID for this session only, with no global environment edit."""
-    if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
-        raise ValueError("expected a Claude Code SessionStart event")
-    session = event.get("session_id")
-    folder = Path(str(event.get("cwd") or ".")).resolve()
-    root = _repo_root(folder) or folder
-    target = os.getenv("CLAUDE_ENV_FILE")
-    if (
-        target
-        and isinstance(session, str)
-        and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session)
-    ):
-        path = Path(target)
-        if (
-            path.is_absolute()
-            and path.is_file()
-            and not path.is_symlink()
-            and path.stat().st_nlink == 1
-        ):
-            with path.open("a", encoding="utf-8", newline="\n") as stream:
-                stream.write(f"export CLAUDE_CODE_SESSION_ID={session}\n")
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "SessionStart",
-            "additionalContext": (
-                "Use Code Factory by default for coding. Attach with factory-live --root . --host claude --attach "
-                "and reuse the local Claude Browser pane. Run local CF checks through factory-live --root . "
-                "--host claude -- factory check with the actual edited scope. After the final edit, run a "
-                "foreground check covering that change. In the main reply show ✅ **[CF VERIFIED]** and "
-                "the exact scope only for a demonstrated pass. Report missing, stale, timed out or incomplete "
-                "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
-                "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
-                "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
-                "ends only after a passing CF check. " + _live_pane_hint(root)
-            ),
-        }
-    }
-
-
-def _live_pane_hint(root: Path) -> str:
-    """Point the agent at this folder's running Live pane, or say how to start one."""
-    for record in root.glob(".factory/live*/viewer.json"):
-        try:
-            port = int(json.loads(record.read_bytes()[:4096])["port"])
-            if not 0 < port < 65536:
-                continue
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                pass
-        except (OSError, ValueError, KeyError, TypeError):
-            continue  # a stale or unreadable record
-        return (
-            "The Code Factory Live pane for this folder is running at "
-            f"http://127.0.0.1:{port}/activity. Open it in the Browser pane now, "
-            "reuse that tab and keep it open on the right."
-        )
-    return (
-        f"No Live pane is running for this folder. Run `{_PANE_START}` and open "
-        "the URL it prints in the Browser pane on the right."
-    )
+    return _install_settings(_stop_gate_plan(root))
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
+    if args.agent_cmd == "host-hook" and args.install:
+        return _install_settings(_host_hooks_plan(args))
     if getattr(args, "install", False):
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
-    if args.agent_cmd == "claude-start":
-        return _claude_start(event)
-    if args.agent_cmd == "claude-pre-tool":
-        return _claude_pre_tool(event)
-    if args.agent_cmd == "claude-post-tool":
-        return _claude_post_tool(event)
+    if args.agent_cmd == "host-hook":
+        if not args.event:
+            raise ValueError("host-hook needs --event post-tool or stop, or --install")
+        return _host_hook(args, event)
+    claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
+    if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
+        return hook(event)
     if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
         raise ValueError("expected one Claude Code Stop event on standard input")
     return _stop_gate_decision(event, strict=bool(getattr(args, "strict", False)))
 
 
-_HOOK_COMMANDS = frozenset(
-    {"stop-gate", "claude-start", "claude-pre-tool", "claude-post-tool"}
-)
+_CLAUDE_COMMANDS = "claude-start claude-prompt claude-pre-tool claude-post-tool".split()
+_HOOK_COMMANDS = frozenset({"stop-gate", "host-hook", *_CLAUDE_COMMANDS})
 
 
 def run(args: Any) -> dict[str, Any]:

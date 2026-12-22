@@ -64,6 +64,8 @@ from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
 from .continuous_proof import _decision_in_force
 from .app_builder import (
+    _prestige_browser_binding_matches,
+    _prestige_misses as _prestige_misses,
     _studio_evidence_dir as _studio_evidence_dir,
     _studio_retained_attempts as _studio_retained_attempts,
     serve_studio_preview_asset as serve_studio_preview_asset,
@@ -2005,38 +2007,6 @@ def _prestige_brick_summary(root: Path) -> dict[str, Any]:
     }
 
 
-def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
-    return observed.get("css") == expected["css"] and all(
-        (observed.get(label) or {}).get(field) == expected[label][field]
-        for label in ("html", "contract")
-        for field in ("path", "sha256")
-    )
-
-
-def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
-    misses = [
-        {
-            "priority": 1,
-            "check": mutant["unit"],
-            "evidence": mutant["evidence"],
-            "remediation": f"Strengthen source rule check for '{mutant['unit']}' ({mutant['evidence']}).",
-        }
-        for mutant in challenge["mutations"]
-        if not mutant["killed"]
-    ]
-    misses.extend(
-        {
-            "priority": 2,
-            "check": f"{mutant['group']}:{mutant['token']}",
-            "evidence": mutant["failure_class"],
-            "remediation": f"Exercise design token {mutant['group']}:{mutant['token']} in HTML/CSS ({mutant['failure_class']}).",
-        }
-        for mutant in design["mutations"]["mutations"]
-        if not mutant["killed"]
-    )
-    return sorted(misses, key=lambda row: (row["priority"], row["check"]))
-
-
 def _guided_prestige_scaffold(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     feature = payload.get("feature")
     if set(payload) != {"action", "feature"} or not isinstance(feature, str):
@@ -3874,14 +3844,38 @@ def _viewer_port_hint(root, directory):
     return port if registry.get(identity["viewer_sha256"]) == port else 0
 
 
-def _activity_listener(root, directory, port, handler, background):
+# Below the Windows and macOS ephemeral range, so random binds rarely take it.
+_WORKSPACE_PORT_BASE = 42000
+_WORKSPACE_PORT_SPAN = 6000
+_WORKSPACE_PORT_PROBES = 16
+_PORT_BUSY = (errno.EADDRINUSE, errno.EACCES, 10048, 10013)
+
+
+def _workspace_port(root) -> int:
+    """Derive a stable default port, so an open tab survives build changes."""
+    digest = int(live._workspace_hash(root)[:8], 16)
+    return _WORKSPACE_PORT_BASE + digest % _WORKSPACE_PORT_SPAN
+
+
+def _viewer_ports(root, directory):
+    """Last same-build port, then the workspace port and the ports after it."""
+    if hint := _viewer_port_hint(root, directory):
+        yield hint
+    offset = _workspace_port(root) - _WORKSPACE_PORT_BASE
+    for step in range(_WORKSPACE_PORT_PROBES):
+        yield _WORKSPACE_PORT_BASE + (offset + step) % _WORKSPACE_PORT_SPAN
+
+
+def _activity_listener(root, directory, port, handler):
     # Reuse only the address. Every restart gets a fresh session and health check.
-    if background and not port and (hint := _viewer_port_hint(root, directory)):
-        try:
-            return _LiveServer((LOOPBACK_HOST, hint), handler)
-        except OSError as error:
-            if error.errno not in (errno.EADDRINUSE, errno.EACCES, 10048, 10013):
-                raise
+    # An explicit --port is never replaced. A busy default moves to the next port.
+    if not port:
+        for candidate in _viewer_ports(root, directory):
+            try:
+                return _LiveServer((LOOPBACK_HOST, candidate), handler)
+            except OSError as error:
+                if error.errno not in _PORT_BUSY:
+                    raise
     return _LiveServer((LOOPBACK_HOST, port), handler)
 
 
@@ -3919,7 +3913,7 @@ def serve_activity(
             "assistant": assistant,
         },
     )
-    with _activity_listener(root, directory, port, handler, background) as server:
+    with _activity_listener(root, directory, port, handler) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()

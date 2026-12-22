@@ -8,7 +8,11 @@ separate. It never generates code, executes commands, or changes a workspace.
 from __future__ import annotations
 
 
-from itertools import combinations
+import ast
+from collections import Counter
+from heapq import nsmallest
+from itertools import chain, combinations
+from keyword import iskeyword
 from pathlib import Path
 from typing import Any
 import hashlib
@@ -20,6 +24,42 @@ from . import read_bounded
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
 from . import CodedError
+
+
+def _relevance(text, names):
+    if not text.strip() or text.lstrip().startswith("#"):
+        return 0
+    words = set(re.findall(r"[A-Za-z_]\w{3,}", text))
+    score = sum(min(4, names[w]) for w in words if "_" in w or w.lower() != w)
+    definition = re.match(r"(?:def|class) (\w+)", text.strip())
+    if definition and names[definition[1]]:
+        score += 20
+    return min(35, score)
+
+
+def _span_scores(files, issue, anchors):
+    names = Counter(re.findall(r"[A-Za-z_]\w{3,}", issue))
+    rank = Counter()
+    for name, body in files.items():
+        for n, text in enumerate(body, 1):
+            if value := _relevance(text, names):
+                rank[name, n] = value
+        for path, line in anchors:
+            if path == name and 1 <= line <= len(body):
+                rank[name, line] += 100
+    return rank.most_common()
+
+
+def rank_source_spans(files, issue, anchors):
+    """Rank up to six distinct source sites by issue terms and explicit anchors."""
+    chosen = []
+    for loc, weight in _span_scores(files, issue, anchors):
+        if weight < 100 and any(f == loc[0] and abs(n - loc[1]) < 8 for f, n in chosen):
+            continue
+        chosen.append(loc)
+        if len(chosen) == 6:
+            break
+    return chosen
 
 
 def advisory_source_locations(judgment, files):
@@ -34,16 +74,40 @@ def advisory_source_locations(judgment, files):
     }
 
 
-def candidate_review_routes(packet, review_digests, candidate_sets, confirmed):
+def _trace_sites(validated, primary_paths):
+    """Each reviewer contributes at most one suggestion per source-bound line."""
+    sites = set()
+    for finding in validated.values():
+        evidence = finding.get("counterexample")
+        trace = evidence and evidence.get("trace")
+        if isinstance(trace, list):
+            sites.update(
+                (site["file"], site["line"])
+                for site in trace
+                if primary_paths is None or site["file"] in primary_paths
+            )
+    return sites
+
+
+def candidate_review_routes(
+    packet, review_digests, candidate_sets, confirmed, validated, *, primary_paths=None
+):
     """Select at most six unresolved locations without exposing peer judgments."""
-    counts = {}
-    for candidates in candidate_sets:
-        for loc in candidates - confirmed:
-            counts[loc] = counts.get(loc, 0) + 1
-    routes = [
-        dict(file=path, line=line)
-        for path, line in sorted(counts, key=lambda loc: (-counts[loc], loc))[:6]
+    primary = Counter(loc for group in candidate_sets for loc in group - confirmed)
+    traces = [
+        _trace_sites(group, primary_paths) - confirmed - primary.keys()
+        for group in validated
     ]
+    shared = Counter()
+    for left, right in zip(traces[::2], traces[1::2], strict=True):
+        shared.update(left & right)
+    # Reserve up to two slots for corroborated traces, even at maximum primary fan-out.
+    reserve = sorted(shared, key=lambda loc: (-shared[loc], loc))[:2]
+    ranked = sorted(primary, key=lambda loc: (-primary[loc], loc))
+    selected = ranked[: 6 - len(reserve)] + reserve
+    remaining = set().union(*traces) - set(reserve)
+    selected.extend(sorted(remaining)[: 6 - len(selected)])
+    routes = [dict(file=path, line=line) for path, line in selected]
     return routes, hashlib.sha256(
         _canonical([packet, review_digests, routes])
     ).hexdigest()
@@ -553,3 +617,383 @@ def verify_evidence_frontier(root: Path, frontier_path: Path) -> dict[str, Any]:
         "marker": marker,
         "markers": [marker, "EVIDENCE_FRONTIER_AUTHORITY_RETAINED"],
     }
+
+
+_ISSUE_STOP = frozenset(
+    "the and for with from this that there when then does have has should "
+    "would could result results expected actual error problem issue using use "
+    "code test tests example return value values function method class file "
+    "line version python true false none".split()
+)
+_BEHAVIOR_NODES = (
+    ast.If,
+    ast.Compare,
+    ast.Return,
+    ast.Raise,
+    ast.Call,
+    ast.Assign,
+    ast.AugAssign,
+    ast.AnnAssign,
+    ast.BoolOp,
+    ast.BinOp,
+    ast.Subscript,
+)
+_NAMED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _issue_words(text):
+    """Keep complete identifiers and their component words for issue relevance."""
+    words = set()
+    for token in re.findall(r"[A-Za-z_]\w*|\d+", text):
+        split = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", token).split()
+        words.add(token.casefold())
+        words.update(x.casefold() for part in split for x in part.split("_"))
+    return {
+        w for w in words if len(w) > 2 and w not in _ISSUE_STOP and not iskeyword(w)
+    }
+
+
+def _scope_relevance(node, issue_words):
+    if not isinstance(node, _NAMED_SCOPES):
+        return 0
+    if node.name.casefold() in issue_words:
+        return 18
+    return 8 if len(_issue_words(node.name) & issue_words) >= 2 else 0
+
+
+def _direct_calls(scope):
+    pending = list(ast.iter_child_nodes(scope))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NAMED_SCOPES):
+            continue
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                yield node.func.id
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in {"self", "cls"}
+            ):
+                yield node.func.attr
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _local_helpers(tree, words):
+    """Prefer unique local definitions reached from a named relevant scope."""
+    definitions = [node for node in ast.walk(tree) if isinstance(node, _NAMED_SCOPES)]
+    counts = Counter(node.name for node in definitions)
+    return {
+        name
+        for node in definitions
+        if _scope_relevance(node, words)
+        for name in _direct_calls(node)
+        if counts[name] == 1
+    }
+
+
+def _causal_file(body, issue_words, reported, path, imports):
+    terms = [_issue_words(line) & issue_words for line in body]
+    common = Counter(word for line in terms for word in line)
+    weights = {
+        word: min(8, max(1, len(body) // (1 + count))) for word, count in common.items()
+    }
+    lexical = [sum(weights[w] for w in hits) for hits in terms]
+    try:
+        tree = ast.parse("\n".join(body))
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    if imports is not None:
+        _rank_imports(path, tree, imports)
+    helpers = _local_helpers(tree, issue_words)
+    scores = {}
+    pending = [(tree, 0)]
+    while pending:
+        node, inherited = pending.pop()
+        scope = inherited
+        if isinstance(node, _NAMED_SCOPES):
+            scope = max(
+                _scope_relevance(node, issue_words), 9 if node.name in helpers else 0
+            )
+        pending.extend((child, scope) for child in ast.iter_child_nodes(node))
+        if isinstance(node, _BEHAVIOR_NODES):
+            line = node.lineno
+            relevance = lexical[line - 1] + scope + (40 if line in reported else 0)
+            if relevance:
+                bonus = (
+                    4 if isinstance(node, (ast.Compare, ast.Return, ast.Raise)) else 2
+                )
+                scores[line] = max(scores.get(line, 0), relevance + bonus)
+    return scores
+
+
+_REPORTED_LINE = re.compile(
+    r"""(?:File ["']([^"']+\.py)["'], line (\d{1,7})(?!\d)|([\w./\\-]+\.py):(\d{1,7})(?!\d))"""
+)
+
+
+def _reported_locations(files, issue):
+    """Use explicit issue traceback lines only when the source path resolves uniquely."""
+    locations = {}
+    for traceback, line, citation, number in _REPORTED_LINE.findall(issue):
+        path = (traceback or citation).replace("\\", "/")
+        hits = [name for name in files if name == path or path.endswith("/" + name)]
+        if len(hits) == 1:
+            locations.setdefault(hits[0], set()).add(int(line or number))
+    return locations
+
+
+def rank_causal_source_sites(files, issue, *, imports=None):
+    """Rank source-only executable locations. Sites guide review, never confirm it."""
+    words = _issue_words(issue)
+    reported = _reported_locations(files, issue)
+    ranked = (
+        (score, name, line)
+        for name, body in files.items()
+        for line, score in _causal_file(
+            body, words, reported.get(name, ()), name, imports
+        ).items()
+    )
+    candidates = [
+        (name, line)
+        for _, name, line in nsmallest(
+            48, ranked, key=lambda row: (-row[0], row[1], row[2])
+        )
+    ]
+    diverse = []
+    for name, line in candidates:
+        if not any(f == name and abs(n - line) < 5 for f, n in diverse):
+            diverse.append((name, line))
+        if len(diverse) == 4:
+            break
+    diverse.extend(site for site in candidates if site not in diverse)
+    return diverse[:6]
+
+
+_DYNAMIC_CALLS = {"eval", "exec", "open", "compile", "input", "__import__", "system"}
+
+
+def _fixture_args(call, namespaces, bound):
+    """Recognize a symbolic invocation, without resolving or executing its target."""
+    target = call.func
+    if isinstance(target, ast.Name):
+        if target.id in bound or target.id in _DYNAMIC_CALLS:
+            raise ValueError
+    elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+        qualifier = target.value.id
+        if target.attr.startswith("_") or target.attr in _DYNAMIC_CALLS:
+            raise ValueError
+        if target.attr[0].isupper():
+            namespaces.add(qualifier)
+        elif qualifier not in namespaces:
+            raise ValueError
+    else:
+        raise ValueError
+    keys = {k.arg for k in call.keywords}
+    if None in keys or len(keys) != len(call.keywords):
+        raise ValueError
+    return call.args + [k.value for k in call.keywords]
+
+
+def _data_references(values):
+    names = set()
+    for n in chain.from_iterable(map(ast.walk, values)):
+        if isinstance(n, ast.Name):
+            names.add(n.id)
+        elif isinstance(n, ast.Constant):
+            if n.value is Ellipsis:
+                raise ValueError
+        elif isinstance(n, ast.Dict):
+            if None in n.keys:
+                raise ValueError
+        elif isinstance(n, ast.UnaryOp):
+            if type(getattr(n.operand, "value", None)) not in (int, float, complex):
+                raise ValueError
+        elif not isinstance(n, (ast.List, ast.Tuple, ast.Load, ast.USub, ast.UAdd)):
+            raise ValueError
+    return names
+
+
+def _item_owner(target, bound):
+    """Check the assignment against the declared local container, without executing it."""
+    if not isinstance(target, ast.Subscript) or not isinstance(
+        target.slice, ast.Constant
+    ):
+        raise ValueError
+    match target.value:
+        case ast.Attribute(value=ast.Name(id=name), attr=key) if not key.startswith(
+            "_"
+        ):
+            if isinstance(bound.get(name), ast.Call):
+                return name
+        case ast.Name(id=name):
+            value = bound.get(name)
+            if isinstance(value, (ast.Call, ast.Dict)):
+                return name
+            index = target.slice.value
+            if (
+                isinstance(value, ast.List)
+                and type(index) is int
+                and index < len(value.elts)
+            ):
+                return name
+    raise ValueError
+
+
+def _fixture_step(stmt, namespaces, bound, last):
+    """Allow a fresh local, a final call, or a final item change on local state."""
+    if isinstance(stmt, ast.Expr) and last and isinstance(stmt.value, ast.Call):
+        return None, _data_references(_fixture_args(stmt.value, namespaces, bound))
+    if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+        raise ValueError
+    target = stmt.targets[0]
+    if last:
+        owner = _item_owner(target, bound)
+        return None, {owner} | _data_references([stmt.value, target.slice])
+    if not isinstance(target, ast.Name):
+        raise ValueError
+    value = stmt.value
+    if not isinstance(value, ast.Call):
+        return target.id, _data_references([value])
+    if not value.args and not value.keywords:
+        raise ValueError
+    return target.id, _data_references(_fixture_args(value, namespaces, bound))
+
+
+def concrete_fixture(statements):
+    """Require every symbolic setup binding to feed a single final observation."""
+    if not 2 <= len(statements) <= 6:
+        return False
+    if sum(1 for stmt in statements for _ in ast.walk(stmt)) > 128:
+        return False
+    bound, used, namespaces = {}, set(), set()
+    try:
+        for stmt in statements:
+            name, refs = _fixture_step(stmt, namespaces, bound, stmt is statements[-1])
+            if not refs <= bound.keys() or name in bound:
+                return False
+            used.update(refs)
+            if name:
+                value = stmt.value
+                bound[name] = bound[value.id] if isinstance(value, ast.Name) else value
+    except ValueError:
+        return False
+    return used == bound.keys() and not namespaces.intersection(bound)
+
+
+def read_review_file(root, name, limit):
+    """Read a bounded, nonempty workspace file without accepting path aliases."""
+    if Path(name).anchor or ".." in Path(name).parts:
+        raise ValueError("Expected a relative workspace path")
+    path = root / name
+    if not path.is_relative_to(root) or path.resolve() != path or not path.is_file():
+        raise ValueError("Expected a regular workspace file")
+    with path.open("rb") as stream:
+        raw = read_bounded(stream, limit)
+    if not raw.strip() or len(raw) > limit or b"\0" in raw:
+        raise ValueError("Missing or oversized review input")
+    return raw
+
+
+def load_review_sources(root, names):
+    """Bind the explicit primary files to their exact bytes and source lines."""
+    if not 1 <= len(names) <= 12:
+        raise ValueError("Specify one to twelve source files")
+    files, bindings = {}, {}
+    remaining = 4 * 1024 * 1024
+    for name in names:
+        path = Path(name)
+        if path.is_absolute() or path.suffix != ".py" or ".." in path.parts:
+            raise ValueError("Expected relative Python source")
+        key = path.as_posix()
+        if key in files:
+            raise ValueError("Duplicate source")
+        raw = read_review_file(root, key, remaining)
+        remaining -= len(raw)
+        files[key] = raw.decode("utf-8").splitlines()
+        bindings[key] = hashlib.sha256(raw).hexdigest()
+    return files, bindings
+
+
+def _local_imports(node, package):
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".")[0], alias.name
+        return
+    if not isinstance(node, ast.ImportFrom) or node.level > len(package):
+        return
+    parts = package[: len(package) + 1 - node.level] if node.level else []
+    module = ".".join(parts + ([node.module] if node.module else []))
+    for alias in node.names:
+        name = alias.asname or alias.name
+        yield name, module
+        yield name, f"{module}.{alias.name}"
+
+
+def _production_module(parts):
+    return all(
+        p.isidentifier()
+        and p not in {"test", "tests", "fixtures", "conftest"}
+        and not p.startswith("test_")
+        and not p.endswith("_test")
+        for p in parts
+    )
+
+
+def _import_uses(tree, package):
+    uses, bases, bindings = Counter(), set(), []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            uses[node.id] += 1
+        elif isinstance(node, ast.ClassDef):
+            for base in node.bases:
+                bases.update(n.id for n in ast.walk(base) if isinstance(n, ast.Name))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bindings.extend(_local_imports(node, package))
+    for name, module in bindings:
+        if name in uses:
+            yield module.split("."), (name in bases, uses[name])
+
+
+def _rank_imports(path, tree, ranks):
+    """Reuse the primary AST. Prefer contracts inherited by local classes."""
+    parts = path.removesuffix(".py").split("/")
+    prefix = parts.pop(0) + "/" if parts[0] in {"src", "lib"} else ""
+    if len(parts) < 2 or not _production_module(parts):
+        return
+    for segments, rank in _import_uses(tree, parts[:-1]):
+        if segments[0] == parts[0] and _production_module(segments):
+            stem = prefix + "/".join(segments)
+            ranks[stem] = max(rank, ranks.get(stem, (False, 0)))
+
+
+def _import_file(root, stem, files, remaining):
+    for key in (stem + "/__init__.py", stem + ".py"):
+        path = root / key
+        if key in files:
+            break
+        # resolve() walks the entire path on Windows. Only do it once,
+        # inside read_review_file, after filtering out absent candidates.
+        if path.is_file():
+            if 0 < path.stat().st_size <= remaining:
+                return key, read_review_file(root, key, remaining)
+            break
+    return None
+
+
+def load_review_context(root, files, imports):
+    """At most 32 direct module candidates, five whole files and 160 kB."""
+    context, digests = {}, {}
+    remaining = 160_000
+    for stem in nsmallest(
+        32, imports or (), key=lambda k: (-int(imports[k][0]), -imports[k][1], k)
+    ):
+        if len(context) == 5 or not remaining:
+            break
+        item = _import_file(root, stem, files, remaining)
+        if item:
+            name, raw = item
+            context[name] = raw.decode("utf-8").splitlines()
+            digests[name] = hashlib.sha256(raw).hexdigest()
+            remaining -= len(raw)
+    return context, digests

@@ -42,6 +42,15 @@ durations per profile fell by 0.7 to 20.8 percent in this replay.
 Parallel execution and queue delays mean these are workload estimates.
 Measure elapsed time on subsequent hosted runs.
 
+macOS runner supply is the limit, not test time. On 2026-12-22 the queue held
+16 waiting macOS jobs with one running, and the last four finished `main`
+runs had failed because GitHub cancelled a macOS job that no runner picked up.
+Two shards ask for half as many runners as four and run the same tests.
+
+`ci-runner-retry.yml` retries a failed run when every failure traces to a job
+that never started. It allows three attempts in all and skips a branch that has
+a newer commit. It never retries after a job that started has failed.
+
 ## Delivered slice
 
 Graph Ops previously loaded four evidence projections and loaded them again
