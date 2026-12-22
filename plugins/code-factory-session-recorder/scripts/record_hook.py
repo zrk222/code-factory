@@ -31,31 +31,67 @@ def digest(value: object) -> str:
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+# Give up when no event has been saved for this long: the writer is stuck.
+_STALLED_SECONDS = 3.0
+# Never hold up the session for longer than this, however long the queue is.
+_LONGEST_WAIT = 12.0
+
+
+def _try_lock(stream) -> bool:
+    """Take the lock now, or say that another event holds it."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in {errno.EACCES, errno.EAGAIN}:
+            return False
+        raise
+    return True
+
+
+def _unlock(stream) -> None:
+    """Release at once. Windows may take its time when a file is only closed."""
+    if os.name == "nt":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _wait_for_lock(stream, target: Path) -> None:
+    """Keep waiting while the events ahead are still being saved."""
+    started = moved = time.monotonic()
+    saved = target.stat().st_mtime_ns
+    while not _try_lock(stream):
+        now = time.monotonic()
+        latest = target.stat().st_mtime_ns
+        if latest != saved:
+            saved, moved = latest, now
+        if now - moved >= _STALLED_SECONDS or now - started >= _LONGEST_WAIT:
+            raise TimeoutError("another event is still being recorded")
+        time.sleep(0.01)
+
+
 @contextmanager
 def session_lock(target: Path):
     """Bound lock contention. Closing the descriptor releases the OS lock."""
-    deadline = time.monotonic() + 3
     with (target / ".lock").open("a+b") as stream:
-        stream.seek(0)
-        while True:
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError as exc:
-                if (
-                    exc.errno not in {errno.EACCES, errno.EAGAIN}
-                    or time.monotonic() >= deadline
-                ):
-                    raise
-                time.sleep(0.01)
-        yield
+        _wait_for_lock(stream, target)
+        try:
+            yield
+        finally:
+            _unlock(stream)
 
 
 def _tail(target: Path) -> tuple[int, str | None]:
