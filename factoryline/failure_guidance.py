@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import json
 import re
@@ -563,3 +564,126 @@ def nothing_staged(git, root, deadline) -> str:
     else:
         hint = "To check committed work, run factory check --since <base branch>."
     return f"Nothing staged. No checks ran. {hint}"
+
+
+def _queue_signal(pr):
+    nodes = pr["commits"]["nodes"]
+    ref = pr["headRef"]
+    if not ref or len(nodes) != 1:
+        return "UNVERIFIED"
+    commit = nodes[0]["commit"]
+    if not pr["headRefOid"] == ref["target"]["oid"] == commit["oid"]:
+        return "UNVERIFIED"
+    checks = (commit["statusCheckRollup"] or {}).get("state")
+    if checks in {"ERROR", "FAILURE"}:
+        return "FIX_CHECKS"
+    state = pr["mergeStateStatus"]
+    if state == "DIRTY":
+        return "CONFLICT"
+    if checks in {"PENDING", "EXPECTED"}:
+        return "WATCH"
+    if checks != "SUCCESS":
+        return "UNVERIFIED"
+    if pr["reviewDecision"] not in (None, "APPROVED"):
+        return "REVIEW"
+    if not pr["autoMergeRequest"]:
+        return "MANUAL"
+    return {"BEHIND": "WAIT_BASE", "CLEAN": "VERIFY", "BLOCKED": "REVIEW"}.get(
+        state, "UNVERIFIED"
+    )
+
+
+_QUEUE_LANDING = {"VERIFY", "WATCH", "WAIT_BASE"}
+_QUEUE_MAY_LAND = {"VERIFY", "WATCH", "REVIEW", "FORK", "UNVERIFIED"}
+_QUEUE_CARRIED = _QUEUE_LANDING | {"FIX_CHECKS", "CONFLICT", "REVIEW", "MANUAL"}
+
+
+def _queue_contents(pr):
+    """Return the PR's commits, or none when the list lacks its own head."""
+    rows = (pr.get("contents") or {"nodes": []})["nodes"]
+    commits = {row["commit"]["oid"] for row in rows}
+    return commits if pr["headRefOid"] in commits else set()
+
+
+def _queue_lands(item, pr):
+    """Report whether a PR can merge without another push, review or approval."""
+    return (
+        item["auto"]
+        and item["action"] in _QUEUE_LANDING
+        and pr["reviewDecision"] in (None, "APPROVED")
+    )
+
+
+def _queue_carry(items, prs):
+    """Mark PRs whose exact head a landing PR already contains.
+
+    An unlisted commit only hides a match, so truncated history never invents one.
+    """
+    landing = [n for n, pr in prs.items() if _queue_lands(items[n], pr)]
+    contents = {n: _queue_contents(prs[n]) for n in landing}
+    carried = {}
+    for n, item in items.items():
+        head = item["head_sha"]
+        holders = [
+            m
+            for m in landing
+            if m != n
+            and head in contents[m]
+            and (items[m]["head_sha"] != head or m < n)
+        ]
+        if holders and item["action"] in _QUEUE_CARRIED:
+            # The widest holder is the bundle; a holder inside it lands with it.
+            carried[n] = max(holders, key=lambda m: (len(contents[m]), -m))
+            _queue_warn_squash(holders, items, prs)
+    for n, holder in carried.items():
+        items[n].update(action="CARRIED", carried_by=holder)
+    return Counter(carried.values())
+
+
+def _queue_warn_squash(holders, items, prs):
+    """Any holder may merge first, so each one needs a merge commit."""
+    for m in holders:
+        if prs[m]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
+            items[m]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
+
+
+def _queue_files(pr):
+    """Return every changed path, or None when the list may miss one.
+
+    GitHub lists a renamed file by its new path only.
+    """
+    files = pr.get("files")
+    if not files or files["totalCount"] != len(files["nodes"]):
+        return None
+    if any(row.get("changeType") == "RENAMED" for row in files["nodes"]):
+        return None
+    paths = {row["path"] for row in files["nodes"]}
+    return paths if all(isinstance(p, str) and p for p in paths) else None
+
+
+def _queue_claimed(items, prs):
+    """Collect files of PRs that may merge first, or None when any is unknown."""
+    claimed = set()
+    for n, item in items.items():
+        if not item["auto"] or item["action"] not in _QUEUE_MAY_LAND:
+            continue
+        paths = _queue_files(prs[n])
+        if item["action"] == "UNVERIFIED" or paths is None:
+            return None
+        claimed |= paths
+    return claimed
+
+
+def _queue_batch(items, prs):
+    """Pick green, behind PRs that share no file, so one CI run can test them all."""
+    waiting = [n for n in sorted(items) if items[n]["action"] == "WAIT_BASE"]
+    claimed = _queue_claimed(items, prs)
+    if claimed is None:
+        return []
+    batch = []
+    for n in waiting:
+        paths = _queue_files(prs[n])
+        if paths and claimed.isdisjoint(paths):
+            batch.append(n)
+            claimed |= paths
+    return batch if len(batch) > 1 else []
