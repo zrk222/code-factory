@@ -1000,10 +1000,10 @@ def test_lane_policy_rejects_unknown_kind_before_execution() -> None:
     assert error.value.code == "E_LANES"
 
 
-def test_counterexample_source_requires_exact_schema() -> None:
-    source = {
+def _counterexample_source() -> dict[str, object]:
+    return {
         "schema": "factory.counterexample-source.v1",
-        "id": "approval-flow",
+        "id": "checkout",
         "requirements": [
             {
                 "id": "REQ-001",
@@ -1012,22 +1012,35 @@ def test_counterexample_source_requires_exact_schema() -> None:
             }
         ],
     }
+
+
+def test_counterexample_source_requires_exact_schema() -> None:
+    source = _counterexample_source()
     try:
         normalized = validate_counterexample_source(source)
     except CounterexampleError as exc:
         raise AssertionError("A valid source must be accepted") from exc
     assert normalized == source
 
-    missing_id = {key: value for key, value in source.items() if key != "id"}
-    for malformed in (missing_id, {**source, "extra": True}):
-        with pytest.raises(
-            CounterexampleError, match="source must contain exactly"
-        ) as error:
-            validate_counterexample_source(malformed)
-        assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
 
-    with pytest.raises(CounterexampleError, match="schema must be") as error:
-        validate_counterexample_source({**source, "schema": "wrong"})
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"id": None}, "exactly schema, id, and requirements"),
+        ({"extra": True}, "exactly schema, id, and requirements"),
+        ({"schema": "wrong"}, "schema must be"),
+        ({"requirements": []}, "requirements must contain 1 through 128 entries"),
+    ],
+)
+def test_counterexample_source_rejects_invalid_fields(
+    change: dict[str, object], message: str
+) -> None:
+    merged = {**_counterexample_source(), **change}
+    source = {key: value for key, value in merged.items() if value is not None}
+
+    with pytest.raises(CounterexampleError, match=message) as error:
+        validate_counterexample_source(source)
+
     assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
 
 
