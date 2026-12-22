@@ -237,6 +237,7 @@ class _CleanupUnit:
         self.observed_descendants: dict[int, str] = {}
         self.last_descendant_observation = 0.0
         self.members: list[int] | None = []
+        self.snapshot_total: int | None = None
 
     def close(self) -> None:
         """Close the native cleanup handles after process exit is observed."""
@@ -522,11 +523,11 @@ def _windows_job_query(job_handle: int | None, kind: int, value) -> None:
         raise OSError("unreadable Job Object")
 
 
-def _windows_job_active(job_handle: int | None) -> int | None:
-    """Return active process count, or ``None`` if Job Object state is unreadable."""
+def _windows_job_counts(job_handle: int | None) -> tuple[int, int] | None:
+    """Read lifetime membership and active count from one accounting snapshot."""
     try:
         _windows_job_query(job_handle, 1, value := _JobAccounting())
-        return value.counts[2]
+        return value.counts[1], value.counts[2]
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
@@ -557,6 +558,8 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
     members: list[int] = []
     try:
         _windows_job_query(job_handle, 3, value := _JobMembers())
+        if value.assigned != value.listed or value.listed > len(value.pids):
+            return None
         kernel32 = _windows_identity_api()
         for pid in value.pids[: value.listed]:
             if handle := _windows_open_member(kernel32, job_handle, pid):
@@ -566,6 +569,17 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
         for handle in members:
             kernel32.CloseHandle(handle)
         return None
+
+
+def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> None:
+    """Bind handles once. Retrying a partial snapshot could lose draining members."""
+    if unit.snapshot_total is not None or unit.members is None:
+        return
+    if counts is None or unit.job_handle is None:
+        unit.members = None
+        return
+    unit.snapshot_total = counts[0]
+    unit.members = _windows_job_members(unit.job_handle)
 
 
 def _windows_members_exited(members: list[int] | None) -> bool | None:
@@ -676,9 +690,14 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
     if child.poll() is None:
         return False
     if os.name == "nt":
-        active = _windows_job_active(unit.job_handle)
-        if active is None or active:
-            return None if active is None else False
+        counts = _windows_job_counts(unit.job_handle)
+        if counts is None or counts[1]:
+            return None if counts is None else False
+        if counts[0] > 1 and unit.snapshot_total is None:
+            _windows_snapshot(unit, counts)
+        if unit.snapshot_total is not None and counts[0] != unit.snapshot_total:
+            # A child joined after enumeration. Its exit was never observed.
+            return None
         return _windows_members_exited(unit.members)
     return _posix_group_status(unit.pgid)
 
@@ -691,9 +710,7 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
     try:
         if os.name == "nt":
             if unit.job_handle is not None:
-                # Unknown members stay unknown: a draining job lists fewer of them.
-                if unit.members == []:
-                    unit.members = _windows_job_members(unit.job_handle)
+                _windows_snapshot(unit, _windows_job_counts(unit.job_handle))
                 kernel32 = ctypes.WinDLL("kernel32")
                 if not kernel32.TerminateJobObject(ctypes.c_void_p(unit.job_handle), 1):
                     clean = False

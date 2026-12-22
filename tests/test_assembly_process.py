@@ -471,24 +471,74 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+@pytest.mark.parametrize(("late_total", "listed"), [(3, 2), (2, 1)])
+def test_windows_cleanup_rejects_incomplete_snapshot(monkeypatch, late_total, listed):
+    """A late child or truncated PID list invalidates even a signalled snapshot."""
+    totals = iter([2, late_total])
+    api = SimpleNamespace(
+        TerminateJobObject=lambda *_: True, WaitForSingleObject=lambda *_: 0
+    )
+    child = SimpleNamespace(pid=10, poll=lambda: 0)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+
+    def query(job, kind, value):
+        assert job == 123
+        if kind == 1:
+            value.counts[1] = next(totals)
+        else:
+            assert kind == 3
+            value.assigned, value.listed = 2, listed
+            value.pids[:2] = [10, 11]
+
+    monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(
+        assembly_process.ctypes, "WinDLL", lambda *_: api, raising=False
+    )
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_open_member", lambda k, j, pid: pid)
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    assert assembly_process._terminate_unit(child, unit)
+    assert assembly_process._unit_status(child, unit) is None
+
+
+def test_windows_exited_root_observes_remaining_member(monkeypatch):
+    child = SimpleNamespace(poll=lambda: 0)
+    unit = assembly_process._CleanupUnit(pgid=10, job_handle=123)
+    api = SimpleNamespace(WaitForSingleObject=lambda *_: 258)
+
+    def query(job, kind, value):
+        assert job == 123 and kind == 1
+        value.counts[1] = 2
+
+    monkeypatch.setattr(assembly_process, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(assembly_process, "_windows_job_query", query)
+    monkeypatch.setattr(assembly_process, "_windows_job_members", lambda job: [11])
+    monkeypatch.setattr(assembly_process, "_windows_identity_api", lambda: api)
+    assert assembly_process._unit_status(child, unit) is False
+
+
 @pytest.mark.skipif(os.name != "nt", reason="native Windows Job Object members")
 def test_windows_cleanup_waits_for_descendants_to_finish_exiting(tmp_path):
     api = assembly_process._windows_identity_api()
     parent = (
-        "import subprocess,sys,time;"
+        "import subprocess,sys,time,pathlib;"
         "p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)']);"
-        "print(p.pid,flush=True);time.sleep(60)"
+        "f=pathlib.Path('started');f.write_text(str(p.pid));"
+        "f.replace(sys.argv[1]);time.sleep(60)"
     )
-    for _ in range(5):
+    for i in range(5):
+        ready = tmp_path / f"ready-{i}"
         child, unit, error = assembly_process._launch(
-            sys.executable, ["-I", "-c", parent], tmp_path
+            sys.executable, ["-I", "-c", parent, ready.name], tmp_path
         )
         assert error is None
         descendant = None
         try:
-            descendant = api.OpenProcess(
-                0x00100000, False, int(child.stdout.readline())
-            )
+            deadline = time.monotonic() + 5
+            while not ready.exists():
+                assert child.poll() is None and time.monotonic() < deadline
+                time.sleep(0.01)
+            descendant = api.OpenProcess(0x00100000, False, int(ready.read_text()))
             assert descendant and api.WaitForSingleObject(descendant, 0) != 0
             assert assembly_process._stop(child, unit) is True
             assert api.WaitForSingleObject(descendant, 0) == 0
