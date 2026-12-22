@@ -471,6 +471,65 @@ def test_cleanup_rejects_live_or_unknown_bound_group(monkeypatch, group_status):
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+@pytest.mark.skipif(os.name != "nt", reason="native Windows Job Object members")
+def test_windows_cleanup_waits_for_descendants_to_finish_exiting(tmp_path):
+    api = assembly_process._windows_identity_api()
+    parent = (
+        "import subprocess,sys,time;"
+        "p=subprocess.Popen([sys.executable,'-I','-c','import time;time.sleep(60)']);"
+        "print(p.pid,flush=True);time.sleep(60)"
+    )
+    for _ in range(5):
+        child, unit, error = assembly_process._launch(
+            sys.executable, ["-I", "-c", parent], tmp_path
+        )
+        assert error is None
+        descendant = None
+        try:
+            descendant = api.OpenProcess(
+                0x00100000, False, int(child.stdout.readline())
+            )
+            assert descendant and api.WaitForSingleObject(descendant, 0) != 0
+            assert assembly_process._stop(child, unit) is True
+            assert api.WaitForSingleObject(descendant, 0) == 0
+        finally:
+            assembly_process._stop(child, unit)
+            unit.close()
+            child.stdout.close()
+            child.stderr.close()
+            if descendant:
+                api.CloseHandle(descendant)
+    assert unit.members == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="native Windows Job Object members")
+def test_windows_cleanup_stays_unconfirmed_when_job_members_are_unreadable(
+    monkeypatch, tmp_path
+):
+    child, unit, error = assembly_process._launch(
+        sys.executable, ["-I", "-c", "import time;time.sleep(60)"], tmp_path
+    )
+    assert error is None
+
+    def refuse(*_args):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(assembly_process, "_windows_open_member", refuse)
+    monkeypatch.setattr(assembly_process, "CLEANUP_TIMEOUT_SECONDS", 1.0)
+    try:
+        assert assembly_process._stop(child, unit) is False
+        assert child.poll() is not None
+        monkeypatch.undo()
+        monkeypatch.setattr(assembly_process, "CLEANUP_TIMEOUT_SECONDS", 0.2)
+        assert assembly_process._await_cleanup(child, unit, terminate=False) is False
+        assembly_process._terminate_unit(child, unit)
+        assert assembly_process._unit_status(child, unit) is None
+    finally:
+        unit.close()
+        child.stdout.close()
+        child.stderr.close()
+
+
 @pytest.mark.parametrize(
     "process_snapshot",
     [{101: assembly_process._PosixProcess(101, 1, 101, "escaped")}, None],
