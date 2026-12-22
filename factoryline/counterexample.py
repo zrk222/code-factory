@@ -51,6 +51,10 @@ LOCAL_RUBRIC = (
     V4_RUBRIC.replace("issue.txt and *.py.txt", "the issue and Python source files")
     .replace("without .txt", "workspace-relative path using forward slashes")
     .replace(
+        "with three strings: input (12+ characters, concrete call or fixture), trace (15+ characters, cite actual relative file.py:line for each step including the finding, explain the state and the contract across files), actual_vs_expected",
+        "with input (12+ characters, a literal Python call or fixture expression, CLI invocation or Windows path), trace (a list of 1-12 distinct objects with file, line, source_line and reason; quote the complete exact source line including indentation, include the finding location, and explain state and contracts across files in each reason), actual_vs_expected",
+    )
+    .replace(
         "The packet, source_sha256, rubric_sha256 and reviewer are recorded separately.",
         "Wrap the judgment in an object with reviewer, packet_sha256 and judgment.",
     )
@@ -137,12 +141,30 @@ def _review_text(value, minimum):
     return isinstance(value, str) and len(value.strip()) >= minimum
 
 
+def _structured_trace(trace):
+    return (
+        isinstance(trace, list)
+        and 1 <= len(trace) <= 12
+        and all(
+            isinstance(site, dict)
+            and site.keys() == {"file", "line", "source_line", "reason"}
+            and _review_text(site["file"], 1)
+            and type(site["line"]) is int
+            and site["line"] >= 1
+            and _review_text(site["source_line"], 1)
+            and _review_text(site["reason"], 15)
+            for site in trace
+        )
+    )
+
+
 def _valid_shape(ce):
-    lengths = {"input": 12, "trace": 15, "actual_vs_expected": 15}
     return (
         isinstance(ce, dict)
-        and ce.keys() == lengths.keys()
-        and all(_review_text(ce[k], n) for k, n in lengths.items())
+        and ce.keys() == {"input", "trace", "actual_vs_expected"}
+        and _review_text(ce["input"], 12)
+        and _review_text(ce["actual_vs_expected"], 15)
+        and (_review_text(ce["trace"], 15) or _structured_trace(ce["trace"]))
     )
 
 
@@ -151,7 +173,15 @@ def has_concrete_counterexample(finding):
     ce = finding.get("counterexample") if isinstance(finding, dict) else None
     if not _valid_shape(ce):
         return False
-    if VAGUE.search(" ".join(" ".join(ce.values()).split())):
+    trace = ce["trace"]
+    explanation = (
+        trace if isinstance(trace, str) else " ".join(s["reason"] for s in trace)
+    )
+    if isinstance(trace, list) and not _concrete_input(ce["input"].strip()):
+        return False
+    if VAGUE.search(
+        " ".join(f"{ce['input']} {explanation} {ce['actual_vs_expected']}".split())
+    ):
         return False
     match = CONTRAST.fullmatch(ce["actual_vs_expected"].strip())
     if match is None:
@@ -202,6 +232,8 @@ def _supported(finding, src):
     if not has_concrete_counterexample(finding):
         return False
     trace = finding["counterexample"]["trace"]
+    if isinstance(trace, list):
+        return _bound_trace(trace, _location(finding), src)
     steps = _trace_steps(trace, src)
     if _location(finding) not in steps:
         return False
@@ -211,6 +243,28 @@ def _supported(finding, src):
         1 <= line <= len(src.get(path, ())) and src[path][line - 1].strip()
         for path, line in steps
     )
+
+
+def _bound_trace(trace, primary, src):
+    """Only admit literal quotations at exact coordinates in supplied source."""
+    if src is None:
+        return False
+    locations = set()
+    for site in trace:
+        path, line = site["file"], site["line"]
+        loc = path, line
+        if loc in locations or not 1 <= line <= len(src.get(path, ())):
+            return False
+        source_line = src[path][line - 1]
+        if isinstance(source_line, bytes):
+            try:
+                source_line = source_line.decode("utf-8")
+            except UnicodeDecodeError:
+                return False
+        if not source_line.strip() or site["source_line"] != source_line:
+            return False
+        locations.add(loc)
+    return primary in locations
 
 
 def _v4_vote(review, src, *, single=False):
