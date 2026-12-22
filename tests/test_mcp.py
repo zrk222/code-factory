@@ -5092,9 +5092,7 @@ def test_brief_keeps_a_nested_authority_that_grants_something():
     from factoryline.mcp import _brief
 
     granted = {"gate": {"authority": {"merge": True, "deploy": False}, "schema": "x"}}
-    assert _brief(granted) == {
-        "gate": {"authority": {"merge": True, "deploy": False}}
-    }
+    assert _brief(granted) == {"gate": {"authority": {"merge": True, "deploy": False}}}
     assert _brief({"gate": {"authority": "none"}}) == {"gate": {"authority": "none"}}
 
 
