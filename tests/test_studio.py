@@ -11727,6 +11727,30 @@ def test_live_factory_floor_ships_without_external_resources():
     assert not re.search(r"fetch\(|XMLHttp|new Image|import\(|\beval\b|Worker", scene)
 
 
+def _assert_balanced_and_senior_views(page, floor, expect):
+    page.locator('[data-cf-set-mode="balanced"]').click()
+    for hidden in (".foundry-stage-wrap", "#game-hud", "canvas"):
+        expect(page.locator(hidden)).to_be_hidden()
+    for level in page.locator(".stage-level").all():
+        expect(level).to_be_hidden()
+    expect(floor).to_be_visible()
+    assert page.locator("#foundry-floor #focus-step").count() == 0
+    page.locator('[data-cf-set-mode="senior"]').click()
+    page.evaluate("weekly.open=true; trail.open=true")
+    expect(page.locator("#week-head")).to_contain_text("3 changes passed")
+    expect(page.locator("#week-head")).not_to_contain_text("in a row")
+    for selector in (
+        "#foundry-floor",
+        ".foundry-scene",
+        "#game-hud",
+        "#hud-seal",
+        "#proof-trail",
+        ".achievements",
+        "#week-prize",
+    ):
+        expect(page.locator(selector)).to_be_hidden()
+
+
 @pytest.mark.parametrize("motion", ["no-preference", "reduce"])
 def test_live_factory_floor_is_truthful_and_scoped_to_its_mode(tmp_path, motion):
     from factoryline.live_activity import live_view_snapshot
@@ -11861,27 +11885,7 @@ def test_live_factory_floor_is_truthful_and_scoped_to_its_mode(tmp_path, motion)
                 assert floor.evaluate("""el => !el.getAnimations({subtree:true})
                     .some(a => a.playState==="running" && a.animationName)""")
 
-            page.locator('[data-cf-set-mode="balanced"]').click()
-            for hidden in (".foundry-stage-wrap", "#game-hud", "canvas"):
-                expect(page.locator(hidden)).to_be_hidden()
-            for level in page.locator(".stage-level").all():
-                expect(level).to_be_hidden()
-            expect(floor).to_be_visible()
-            assert page.locator("#foundry-floor #focus-step").count() == 0
-            page.locator('[data-cf-set-mode="senior"]').click()
-            page.evaluate("weekly.open=true; trail.open=true")
-            expect(page.locator("#week-head")).to_contain_text("3 changes passed")
-            expect(page.locator("#week-head")).not_to_contain_text("in a row")
-            for selector in (
-                "#foundry-floor",
-                ".foundry-scene",
-                "#game-hud",
-                "#hud-seal",
-                "#proof-trail",
-                ".achievements",
-                "#week-prize",
-            ):
-                expect(page.locator(selector)).to_be_hidden()
+            _assert_balanced_and_senior_views(page, floor, expect)
 
             # Senior never starts the renderer when it is the saved mode.
             page.reload()
