@@ -1,6 +1,8 @@
 import sys
 import time
 from types import SimpleNamespace
+import json
+
 import pytest
 import factoryline.assembly_process as assembly_process
 from factoryline.assembly_process import run_cli, run_cli_detailed
@@ -889,7 +891,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-26"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2, 3, 4]}
+    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
     assert macos_shards["strategy"]["fail-fast"] is False
     macos_tests = [
         step
@@ -913,7 +915,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'ln -s "$gnubin/sha256sum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/4 "
+        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
@@ -923,9 +925,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert "--junitxml=native-process-parity.junit.xml" in workflow
 
 
-@pytest.mark.parametrize(
-    "present", [(1, 2, 3, 4), (1, 2), (1, 2, 3), (2, 3, 4), (1, 3, 4), (1, 2, 4)]
-)
+@pytest.mark.parametrize("present", [(1, 2), (1,), (2,), ()])
 def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     import subprocess
     import sys
@@ -964,14 +964,109 @@ def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     )
 
     report = tmp_path / "pytest-results.xml"
-    if len(present) == 4:
+    if len(present) == 2:
         assert result.returncode == 0, result.stderr
         assert [
             case.get("name") for case in ElementTree.parse(report).iter("testcase")
-        ] == ["case-1", "case-2", "case-3", "case-4"]
+        ] == ["case-1", "case-2"]
     else:
         assert result.returncode != 0
         assert not report.exists()
+
+
+def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
+    """Run the workflow's own script against fake GitHub responses."""
+    import shutil
+    import subprocess
+
+    import yaml
+
+    if not shutil.which("node"):
+        pytest.skip("Node runs the workflow script")
+    text = Path(".github/workflows/ci-runner-retry.yml").read_text(encoding="utf-8")
+    step = yaml.safe_load(text)["jobs"]["retry"]["steps"][0]
+    event = {
+        "id": 7,
+        "path": ".github/workflows/ci.yml",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "head_branch": "main",
+        "head_sha": "a" * 40,
+        "head_repository": {"id": 1},
+        **run,
+    }
+    data = json.dumps({"run": event, "jobs": jobs, "tip": tip})
+    program = f"""
+    const input = {data};
+    const reruns = [];
+    const actions = {{reRunWorkflowFailedJobs: async args => reruns.push(args.run_id)}};
+    const repos = {{getBranch: async () => ({{data: {{commit: {{sha: input.tip}}}}}})}};
+    const github = {{paginate: async () => input.jobs, rest: {{actions, repos}}}};
+    const core = {{info() {{}}, notice() {{}}}};
+    const context = {{repo: {{owner: 'o', repo: 'r'}},
+      payload: {{workflow_run: input.run, repository: {{id: 1}}}}}};
+    (async () => {{ {step["with"]["script"]} }})().then(
+      () => console.log(JSON.stringify(reruns)));
+    """
+    path = tmp_path / "retry.cjs"
+    path.write_text(program, encoding="utf-8")
+    done = subprocess.run(
+        ["node", str(path)], capture_output=True, text=True, timeout=20, check=True
+    )
+    return json.loads(done.stdout)
+
+
+def _ci_job(name, conclusion="failure", runner=5, steps=3):
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "runner_id": runner,
+        "steps": [{}] * steps,
+    }
+
+
+_UNSERVED = _ci_job("macOS Python 3.12 shard 2/2", "cancelled", 0, 0)
+_MAC_SUMMARY = _ci_job("test (macos-latest, 3.12)")
+
+
+def test_runner_retry_reruns_only_jobs_that_never_started(tmp_path):
+    passed = _ci_job("macOS Python 3.12 shard 1/2", "success")
+    assert _runner_retry(tmp_path, [passed, _UNSERVED, _MAC_SUMMARY]) == [7]
+    assert _runner_retry(tmp_path, [_UNSERVED, _MAC_SUMMARY], run_attempt=2) == [7]
+
+
+@pytest.mark.parametrize(
+    ("jobs", "changes"),
+    [
+        ([_MAC_SUMMARY], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("candidate-quality")], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("Windows Python 3.12 shard 1/4")], {}),
+        ([_UNSERVED, _MAC_SUMMARY, _ci_job("test (ubuntu-latest, 3.12)")], {}),
+        ([_ci_job("macOS Python 3.12 shard 1/2", "cancelled"), _MAC_SUMMARY], {}),
+        ([_ci_job("macOS Python 3.12 shard 1/2"), _UNSERVED, _MAC_SUMMARY], {}),
+        ([_UNSERVED, _MAC_SUMMARY], {"tip": "b" * 40}),
+        ([_UNSERVED, _MAC_SUMMARY], {"run_attempt": 3}),
+        ([_UNSERVED, _MAC_SUMMARY], {"conclusion": "cancelled"}),
+        ([_UNSERVED, _MAC_SUMMARY], {"head_repository": {"id": 2}}),
+        ([_UNSERVED, _MAC_SUMMARY], {"path": ".github/workflows/other.yml"}),
+    ],
+)
+def test_runner_retry_leaves_real_failures_and_stale_runs_alone(
+    tmp_path, jobs, changes
+):
+    assert _runner_retry(tmp_path, jobs, **changes) == []
+
+
+def test_runner_retry_never_checks_out_code():
+    import yaml
+
+    text = Path(".github/workflows/ci-runner-retry.yml").read_text(encoding="utf-8")
+    job = yaml.safe_load(text)["jobs"]["retry"]
+    assert yaml.safe_load(text)["permissions"] == {}
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
+    assert [step["uses"].split("@")[0] for step in job["steps"]] == [
+        "actions/github-script"
+    ]
 
 
 def test_ci_preserves_all_protected_status_identities():
