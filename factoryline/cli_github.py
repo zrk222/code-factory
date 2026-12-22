@@ -12,7 +12,7 @@ from .cli_foundations import (
     add_github_parser as add_parser,  # noqa: F401 - compatibility
 )
 from . import canonical_json_compat_bytes
-from .failure_guidance import _queue_batch, _queue_carry, _queue_signal
+from .failure_guidance import _queue_batch, _queue_carry, _queue_signal, _queue_waits
 from collections import Counter
 import os
 import re
@@ -384,8 +384,9 @@ def _queue_plan(data):
     batch = _queue_batch(items, prs)
     first = {}
     for n in sorted(items, key=lambda n: (-carries[n], n)):
-        if items[n]["auto"]:
-            first.setdefault(items[n]["action"], n)
+        action = items[n]["action"]
+        if items[n]["auto"] and (action != "WAIT_BASE" or _queue_waits(items[n])):
+            first.setdefault(action, n)
     selected = first.get("VERIFY") or first.get("WATCH")
     # A batch already covers the waiting branches; updating one too wastes a run.
     waiting = not batch and "UNVERIFIED" not in first and "WAIT_BASE" in first
@@ -440,6 +441,7 @@ def _run_queue(a):
         for item in payload["items"]:
             holder = f" by #{item['carried_by']}" if "carried_by" in item else ""
             note = f" · {item['warning']}" if "warning" in item else ""
+            note += "".join(f" #{n}" for n in item.get("requested_changes", ()))
             print(
                 f"#{item['number']} {item['head_sha'][:12]} {item['action']}{holder}{note}"
             )

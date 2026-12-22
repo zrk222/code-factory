@@ -93,8 +93,10 @@ A bundle holds its PRs only while it can land by itself: automatic merge on,
 no conflict, no failed check and no missing review. Otherwise each PR shows its own action again.
 `BUNDLE_NEEDS_MERGE_COMMIT` means the bundle would squash or rebase, so GitHub
 would not close its PRs as merged. Choose a merge commit for a bundle.
-A PR with requested changes is never shown as `CARRIED`. Its bundle shows
-`BUNDLE_HAS_REQUESTED_CHANGES`: resolve that review before the bundle merges.
+A PR with requested changes is never shown as `CARRIED`. Every open PR that
+contains its head shows `BUNDLE_HAS_REQUESTED_CHANGES` and names it in
+`requested_changes`. Resolve that review before the bundle merges. Until then
+the bundle is not offered for an update or a batch.
 
 `batch` lists two or more green, behind PRs with automatic merge that share no
 changed file with each other or with an automatic-merge PR that may land first.
