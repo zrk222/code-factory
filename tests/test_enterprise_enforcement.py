@@ -1000,9 +1000,31 @@ def test_lane_policy_rejects_unknown_kind_before_execution() -> None:
     assert error.value.code == "E_LANES"
 
 
-def test_counterexample_source_requires_exact_schema() -> None:
-    with pytest.raises(CounterexampleError) as error:
-        validate_counterexample_source({"schema": "wrong", "requirements": []})
+def _counterexample_source() -> dict[str, object]:
+    return {
+        "schema": "factory.counterexample-source.v1",
+        "id": "checkout",
+        "requirements": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"id": None}, "exactly schema, id, and requirements"),
+        ({"extra": True}, "exactly schema, id, and requirements"),
+        ({"schema": "wrong"}, "schema must be"),
+        ({}, "requirements must contain 1 through 128 entries"),
+    ],
+)
+def test_counterexample_source_requires_exact_schema(
+    change: dict[str, object], message: str
+) -> None:
+    merged = {**_counterexample_source(), **change}
+    source = {key: value for key, value in merged.items() if value is not None}
+
+    with pytest.raises(CounterexampleError, match=message) as error:
+        validate_counterexample_source(source)
 
     assert error.value.code == "COUNTEREXAMPLE_SOURCE_INVALID"
 
