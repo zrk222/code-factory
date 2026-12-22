@@ -64,6 +64,8 @@ from .runtime_coverage import read_junit_report, read_runtime_coverage_report
 from .savings import SavingsError, public_savings_report, record_savings_pair
 from .continuous_proof import _decision_in_force
 from .app_builder import (
+    _prestige_browser_binding_matches,
+    _prestige_misses as _prestige_misses,
     _studio_evidence_dir as _studio_evidence_dir,
     _studio_retained_attempts as _studio_retained_attempts,
     serve_studio_preview_asset as serve_studio_preview_asset,
@@ -2003,38 +2005,6 @@ def _prestige_brick_summary(root: Path) -> dict[str, Any]:
         "top_fixes": [],
         "next_command": "prestige review --help",
     }
-
-
-def _prestige_browser_binding_matches(expected: dict, observed: dict) -> bool:
-    return observed.get("css") == expected["css"] and all(
-        (observed.get(label) or {}).get(field) == expected[label][field]
-        for label in ("html", "contract")
-        for field in ("path", "sha256")
-    )
-
-
-def _prestige_misses(design: dict, challenge: dict) -> list[dict]:
-    misses = [
-        {
-            "priority": 1,
-            "check": mutant["unit"],
-            "evidence": mutant["evidence"],
-            "remediation": f"Strengthen source rule check for '{mutant['unit']}' ({mutant['evidence']}).",
-        }
-        for mutant in challenge["mutations"]
-        if not mutant["killed"]
-    ]
-    misses.extend(
-        {
-            "priority": 2,
-            "check": f"{mutant['group']}:{mutant['token']}",
-            "evidence": mutant["failure_class"],
-            "remediation": f"Exercise design token {mutant['group']}:{mutant['token']} in HTML/CSS ({mutant['failure_class']}).",
-        }
-        for mutant in design["mutations"]["mutations"]
-        if not mutant["killed"]
-    )
-    return sorted(misses, key=lambda row: (row["priority"], row["check"]))
 
 
 def _guided_prestige_scaffold(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
