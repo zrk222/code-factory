@@ -387,7 +387,9 @@ def _queue_plan(data):
         if items[n]["auto"]:
             first.setdefault(items[n]["action"], n)
     selected = first.get("VERIFY") or first.get("WATCH")
-    if not selected and "UNVERIFIED" not in first and "WAIT_BASE" in first:
+    # A batch already covers the waiting branches; updating one too wastes a run.
+    waiting = not batch and "UNVERIFIED" not in first and "WAIT_BASE" in first
+    if not selected and waiting:
         selected = first["WAIT_BASE"]
         items[selected]["action"] = "UPDATE_ONE"
     plan = dict(base_sha=base, items=list(items.values()), next=selected)

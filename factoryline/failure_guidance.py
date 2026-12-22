@@ -631,7 +631,11 @@ def _queue_carry(items, prs):
             and head in contents[m]
             and (items[m]["head_sha"] != head or m < n)
         ]
-        if holders and item["action"] in _QUEUE_CARRIED:
+        if holders and prs[n]["reviewDecision"] == "CHANGES_REQUESTED":
+            # Its own row keeps the objection, and each bundle repeats it.
+            for m in holders:
+                items[m]["warning"] = "BUNDLE_HAS_REQUESTED_CHANGES"
+        elif holders and item["action"] in _QUEUE_CARRIED:
             # The widest holder is the bundle; a holder inside it lands with it.
             carried[n] = max(holders, key=lambda m: (len(contents[m]), -m))
             _queue_warn_squash(holders, items, prs)
@@ -644,7 +648,7 @@ def _queue_warn_squash(holders, items, prs):
     """Any holder may merge first, so each one needs a merge commit."""
     for m in holders:
         if prs[m]["autoMergeRequest"].get("mergeMethod") not in (None, "MERGE"):
-            items[m]["warning"] = "BUNDLE_NEEDS_MERGE_COMMIT"
+            items[m].setdefault("warning", "BUNDLE_NEEDS_MERGE_COMMIT")
 
 
 def _queue_files(pr):
