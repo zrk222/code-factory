@@ -1936,10 +1936,26 @@ _GITHUB_COLUMNS = {
         "private",
         "archived",
     ),
-    "actions": ("id", "name", "status", "conclusion", "head_branch", "updated_at"),
-    "issues": ("html_url", "title", "labels", "updated_at"),
+    "actions": (
+        "id",
+        "name",
+        "status",
+        "conclusion",
+        "head_branch",
+        "head_sha",
+        "html_url",
+        "updated_at",
+    ),
+    "issues": ("html_url", "title", "labels", "assignees", "updated_at"),
     "pull_requests": ("html_url", "title", "draft", "updated_at"),
-    "releases": ("tag_name", "published_at", "draft", "prerelease"),
+    "releases": (
+        "tag_name",
+        "name",
+        "html_url",
+        "published_at",
+        "draft",
+        "prerelease",
+    ),
 }
 
 
@@ -1948,8 +1964,10 @@ def _github_table(name: str, section: dict[str, object]) -> dict[str, object]:
     columns, items = _GITHUB_COLUMNS.get(name), section.get("items")
     if columns is None or not isinstance(items, list):
         return section
+    omitted = sorted({key for item in items for key in item} - set(columns))
     return {
         **{key: value for key, value in section.items() if key != "items"},
+        "omitted_columns": omitted,
         "external_text_trust": "UNTRUSTED",
         "columns": list(columns),
         "rows": [[item.get(column) for column in columns] for item in items],
@@ -1980,6 +1998,8 @@ def _github_overview(root: Path, arguments: object) -> dict[str, object]:
         and arguments["queue"] is True
     ):
         return _github_queue(root)
+    if isinstance(arguments, dict) and "queue" in arguments:
+        raise McpError("queue must be true and sent alone")
     full = _full_detail(arguments, "factory.github_overview", ("limit",))
     limit = arguments.get("limit", 30)
     if type(limit) is not int or not 1 <= limit <= 100:
@@ -1999,8 +2019,11 @@ def _github_overview(root: Path, arguments: object) -> dict[str, object]:
             name: _github_table(name, section)
             for name, section in overview["sections"].items()
         }
-        overview = {**overview, "sections": tables}
-        folded["omitted"] = "Less used columns. Request detail=full for every field."
+        schema = "factory.github-account-overview.brief.v1"
+        overview = {**overview, "schema": schema, "sections": tables}
+        folded["omitted"] = (
+            "Columns in each omitted_columns. Request detail=full for every field."
+        )
     return {
         "marker": "MCP_GITHUB_OVERVIEW_READ_ONLY",
         "overview": overview,

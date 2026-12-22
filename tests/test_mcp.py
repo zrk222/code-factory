@@ -5058,6 +5058,60 @@ def test_github_overview_default_keeps_facts_in_tables(tmp_path, monkeypatch):
     assert "detail" in brief["omitted"]
 
 
+def _brief_overview_section(tmp_path, monkeypatch, name, item):
+    from factoryline import github_account_overview
+
+    overview = {
+        "schema": "factory.github-account-overview.v1",
+        "sections": {name: {"items": [item], "state": "OK"}},
+    }
+    monkeypatch.setattr(
+        github_account_overview,
+        "build_github_account_overview",
+        lambda _root, *, limit: overview,
+    )
+    brief = _tool_answer(tmp_path, "factory.github_overview")["overview"]
+    return brief, brief["sections"][name]
+
+
+@pytest.mark.parametrize(
+    ("name", "needed", "dropped"),
+    [
+        # Without the commit, an old green run reads as the state of a new head.
+        ("actions", {"head_sha": "a" * 40, "html_url": "https://x/1"}, "event"),
+        ("issues", {"assignees": ["octocat"], "html_url": "https://x/2"}, "state"),
+        ("releases", {"name": "One", "html_url": "https://x/3"}, "target_commitish"),
+    ],
+)
+def test_github_overview_brief_keeps_the_facts_a_decision_needs(
+    tmp_path, monkeypatch, name, needed, dropped
+):
+    item = {**needed, dropped: "x"}
+    _, table = _brief_overview_section(tmp_path, monkeypatch, name, item)
+    row = dict(zip(table["columns"], table["rows"][0]))
+    assert {key: row.get(key) for key in needed} == needed
+    assert table["omitted_columns"] == [dropped]
+
+
+def test_github_overview_brief_has_its_own_schema_name(tmp_path, monkeypatch):
+    brief, _ = _brief_overview_section(tmp_path, monkeypatch, "actions", {"id": 1})
+    assert brief["schema"] == "factory.github-account-overview.brief.v1"
+    full = _tool_answer(tmp_path, "factory.github_overview", detail="full")
+    assert full["overview"]["schema"] == "factory.github-account-overview.v1"
+
+
+@pytest.mark.parametrize(
+    "arguments", [{"queue": True, "detail": "full"}, {"queue": False}, {"queue": 1}]
+)
+def test_github_overview_says_queue_must_be_sent_alone(tmp_path, arguments):
+    request = {"name": "factory.github_overview", "arguments": arguments}
+    response = dispatch(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": request},
+        tmp_path,
+    )
+    assert "queue must be true and sent alone" in response["error"]["message"]
+
+
 @pytest.mark.parametrize(
     "name", ["factory.mission_control_status", "factory.appforge_status"]
 )

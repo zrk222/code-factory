@@ -112,7 +112,8 @@ a pass.
 Four tools answer with a short form by default so they use less of an
 assistant's context. `factory.graph_ops` returns its summary; request
 `format=json` for the graph. `factory.github_overview` returns each list as
-`columns` and `rows`. `factory.mission_control_status` and
+`columns` and `rows`, names the rest in `omitted_columns`, and uses the schema
+`factory.github-account-overview.brief.v1`. `factory.mission_control_status` and
 `factory.appforge_status` leave out nested schema names, claim boundaries and
 permission blocks in which nothing is granted. For these three, request
 `detail=full` for every field. The answer names what was left out.
