@@ -3244,7 +3244,7 @@
       const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
       return actionName(row) + " · " + code + " · " + task;
     }
-    const missingScope = row => row.brick==="factory" && ["scan","check"].includes(row.action)
+    const missingScope = row => (row.brick==="factory" && ["scan","check"].includes(row.action) || row.action==="command")
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
@@ -3306,6 +3306,7 @@
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
+      : row.not_run==="usage" ? "Not run (this version does not accept that command or option; see its terminal)"
       : notRun(row) ? "Not run (stopped before checking; see its terminal)"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
@@ -3715,7 +3716,7 @@
         return;
       }
       clearTimeout(clearSignal);
-      const failed = !running.length && row.exit_code !== 0;
+      const failed = !running.length && row.exit_code !== 0 && !notRun(row);
       const message = [host[row.host] || "Local", names[row.brick], actionName(row),
         running.length ? "Running" : outcome(row)].join(" → ");
       if (workSignal.textContent !== message) workSignal.textContent = message;
@@ -3730,7 +3731,7 @@
       for (const item of recent || []) {
         const card = slots.get(item.brick)?.querySelector(".brick");
         if (!card || card.dataset.running === "true") continue;
-        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : "#ed4967");
+        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
         flash(card, "result-flash");
       }
     }
@@ -4297,7 +4298,8 @@
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
     // Exit 2 with no recorded result: the scan stopped before checking anything.
-    const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null;
+    const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
+      || row.not_run==="usage";
     const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {
@@ -4407,7 +4409,7 @@
       if (!issue || issue.resolved || issue.history_only || !needsReview(issue)) return;
       // Separate the last completed gate from open work. Neither a probe nor
       // an overlapping run can replace a failure, even on another target.
-      const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick &&
+      const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick && !notRun(row) &&
         ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
         .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
       if (!proof || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
@@ -5210,7 +5212,7 @@
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
           : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
-          : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
+          : notRun(command) ? "unmeasured" : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;
       const percent = validTotal && (passed < total || allPassed) ? Math.floor(100*passed/total) : null;

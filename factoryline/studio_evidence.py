@@ -129,12 +129,21 @@ def _guided_rel(root: Path, path: Path) -> str:
     return path.resolve().relative_to(Path(root).resolve()).as_posix()
 
 
+def _safe_yaml(raw):
+    """Read plain data only, with the faster C parser where PyYAML has it."""
+    import yaml
+
+    if yaml.__with_libyaml__:
+        return yaml.load(raw, Loader=yaml.CSafeLoader)
+    return yaml.load(raw, Loader=yaml.SafeLoader)
+
+
 def _decision_rows(workflow: str, raw: bytes) -> list[str]:
     """Name every declared branch row with the compiler's emitted trace format."""
     import yaml
 
     try:
-        document = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        document = _safe_yaml(raw)
     except yaml.YAMLError as exc:
         raise ValueError("Malformed decision table source") from exc
     return [
@@ -179,7 +188,7 @@ def _workflow_id(text: str) -> str | None:
     import yaml
 
     try:
-        data = yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        data = _safe_yaml(text)
     except yaml.YAMLError as exc:
         if "workflow_spec" in text:
             raise ValueError("malformed HSF workflow YAML") from exc
@@ -953,7 +962,9 @@ def _factory_gate(view, receipt):
         (
             _route_verdict(item, receipt)
             for item in view.get("operations", [])
-            if item.get("brick") == "factory" and item.get("action") == "check"
+            if item.get("brick") == "factory"
+            and item.get("action") == "check"
+            and not item.get("not_run")
         ),
         state,
     )

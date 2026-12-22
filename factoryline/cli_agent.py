@@ -635,8 +635,8 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     if usage := _cf_usage_error(invocation):
         sub = _CF_ARGS.search(invocation)["sub"].lower()
         return _deny(
-            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
-            f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}). "
+            f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
     marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
