@@ -246,13 +246,9 @@ class _CleanupUnit:
             return
         members, self.members = self.members or [], []
         try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            for handle in (*members, self.job_handle):
-                kernel32.CloseHandle(ctypes.c_void_p(handle))
+            _close_windows_handles([*members, self.job_handle])
         except (AttributeError, OSError):
-            # The caller already has a fail-closed cleanup result; handle
-            # closure is best effort and must not mask it.
-            pass
+            pass  # Best effort. The caller already has a fail-closed result.
         finally:
             self.job_handle = None
 
@@ -264,7 +260,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32 = _windows_identity_api()
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
         kernel32.SetInformationJobObject.argtypes = [
@@ -306,14 +302,14 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
         if not kernel32.SetInformationJobObject(
             handle, 9, ctypes.byref(value), ctypes.sizeof(value)
         ):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"SetInformationJobObject failed: {error}"
-        if not kernel32.AssignProcessToJobObject(handle, child._handle):
-            error = ctypes.get_last_error()
-            kernel32.CloseHandle(handle)
-            return None, f"AssignProcessToJobObject failed: {error}"
-        return handle, None
+            step = "SetInformationJobObject"
+        elif not kernel32.AssignProcessToJobObject(handle, child._handle):
+            step = "AssignProcessToJobObject"
+        else:
+            return handle, None
+        error = ctypes.get_last_error()
+        kernel32.CloseHandle(handle)
+        return None, f"{step} failed: {error}"
     except (AttributeError, OSError, TypeError, ValueError) as error:
         return None, f"Windows Job Object setup failed: {error}"
 
@@ -543,9 +539,8 @@ def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
 
 
 def _close_windows_handles(handles: list[int] | None) -> None:
-    kernel32 = _windows_identity_api() if handles else None
     for handle in handles or ():
-        kernel32.CloseHandle(handle)
+        _windows_identity_api().CloseHandle(handle)
 
 
 def _windows_job_members(job_handle: int) -> list[int] | None:
@@ -561,8 +556,7 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
                 members.append(handle)
         return members
     except (AttributeError, OSError, TypeError, ValueError):
-        for handle in members:
-            kernel32.CloseHandle(handle)
+        _close_windows_handles(members)
         return None
 
 
@@ -581,12 +575,11 @@ def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> Non
         counts = _windows_job_counts(unit.job_handle)
         if unit.members is not None and counts and counts[0] == unit.snapshot_total:
             return
+        members, unit.members = unit.members, None
+        _close_windows_handles(members)
         if time.monotonic() >= deadline:
-            break
-        _close_windows_handles(unit.members)
-        unit.members = []
+            return
         time.sleep(0.001)
-    _close_windows_handles(unit.members)
     unit.members = None
 
 
@@ -704,9 +697,11 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
         return False
     if os.name == "nt":
         counts = _windows_job_counts(unit.job_handle)
-        if counts is None or counts[1]:
-            return None if counts is None else False
-        if counts[0] > 1 and unit.snapshot_total is None:
+        if counts is None:
+            return None
+        if counts[1]:
+            return False
+        if counts[0] > 1:
             _windows_snapshot(unit, counts)
         if unit.snapshot_total is not None and counts[0] != unit.snapshot_total:
             # A child joined after enumeration. Its exit was never observed.
