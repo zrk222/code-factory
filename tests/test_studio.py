@@ -13271,7 +13271,9 @@ _FACTORY_SCENE_PROBE = """(() => {
     if (!shadow || !vertices) return;
     const frame=open={parts:[],lamps:[]};
     // The scene draws one frame in one task, so the frame is whole when that task ends.
-    queueMicrotask(()=>{ if (frame.camera) { Object.assign(probe,frame); probe.frames++; } });
+    queueMicrotask(()=>{ if (frame.camera) {
+      Object.assign(probe,frame); probe.frames++; probe.capture?.();
+    } });
   });
   wrap("uniformMatrix4fv",a=>{
     const name=names.get(a[0]);
@@ -13458,12 +13460,17 @@ _CANVAS_CHANGES = """async () => {
   const canvas=document.querySelector(".foundry-scene canvas"), copy=document.createElement("canvas");
   copy.width=canvas.width; copy.height=canvas.height;
   const pen=copy.getContext("2d",{willReadFrequently:true}), changes=[];
-  const next=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
   for (let k=0,last=null; k<7; k++) {
-    // Read in the same frame that drew the picture, before the browser clears it.
-    const drawn=probe.frames;
-    while (probe.frames===drawn) await next();
-    pen.drawImage(canvas,0,0);
+    // Capture before the WebGL drawing buffer clears, even on a slow renderer.
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        delete probe.capture; reject(new Error("No completed WebGL frame"));
+      }, 5000);
+      probe.capture=()=>{
+        delete probe.capture; clearTimeout(timer);
+        pen.drawImage(canvas,0,0); resolve();
+      };
+    });
     const now=pen.getImageData(0,0,copy.width,copy.height).data;
     if (last) {
       const columns=[0,0,0,0];

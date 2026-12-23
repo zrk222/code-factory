@@ -1770,7 +1770,11 @@ def test_muse_prestige_input_matches_the_public_page():
     snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
     plugin = ROOT / "plugins/muse-code-factory-audit/.muse-plugin/plugin.json"
     version = json.loads(plugin.read_bytes())["version"]
-    asset = f"/releases/download/v{__version__}/code-factory-build-audit-{version}.zip"
+    # Core-only releases do not republish the independently versioned Muse ZIP.
+    asset = f"https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-{version}.zip"
+    assert (ROOT / "docs/RELEASE_CHANNELS.md").read_text(encoding="utf-8").count(
+        asset
+    ) == 1
     assert page.read_text(encoding="utf-8").count(asset) == 2
     assert snapshot.read_bytes() == page.read_bytes(), (
         "Refresh the Prestige snapshot from public/meta-connector/index.html"
