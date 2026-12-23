@@ -6550,6 +6550,18 @@ def _tree(root):
     return {p: p.stat().st_mtime_ns for p in sorted(root.rglob("*"))}
 
 
+def test_workspace_status_joins_the_read_only_views(tmp_path):
+    from factoryline.cli_domain import workspace_status
+
+    view = workspace_status(tmp_path)
+    assert isinstance(view, dict)
+    assert view.get("schema") == "factory.status.v1"
+    assert view.get("root") == str(tmp_path)
+    assert view.get("assembly") == {"available": False, "status": "NONE"}
+    assert str(view.get("authority")).startswith("read only")
+    assert (view.get("daily_action") or {}).get("execution") == "NOT_RUN"
+
+
 def test_status_reports_a_workspace_without_writing_to_it(tmp_path, capsys):
     from factoryline.cli_bootstrap import main
 
