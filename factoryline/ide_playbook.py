@@ -21,6 +21,14 @@ from typing import Any
 
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
+from .guardrails import (  # noqa: F401 - cli_agent reads them here
+    _cd_check_rerun,
+    _edits_nothing,
+    _REDIRECT,
+    _shell_text,
+    _ships,
+    _without_heredocs,
+)
 
 SUPPORTED_JOURNEYS = ("solo", "team", "enterprise")
 
@@ -327,38 +335,56 @@ def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
 
 
-_REDIRECT = re.compile(
-    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
-    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
-)
-_HEREDOC = re.compile(
-    r"^(?P<lead>[^\n]*<<-?[ \t]*(['\"])(?P<tag>\w+)\2[^\n]*\n)"
-    r"(?:.*\n)*?[ \t]*(?P=tag)[ \t]*$",
-    re.MULTILINE,
-)
-_RUNS_INPUT = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k)?sh|py|python[\d.]*|node|bun|deno|ruby|perl"
-    r"|php|pwsh|powershell|ed|ex|xargs|eval|source)(?:\.exe)?(?=[\s;&|)]|$)"
-)
-_ASSIGNED = re.compile(
-    r"(?:^|[\n;]|&&)\s*([A-Za-z_]\w*)=([^\s;&|$`\"'()<>]+)(?=\s*(?:;|&&|\n))"
-)
+def _failed_check_label(name: str, output: str) -> str:
+    """Add the verdict and first next step of a finished check to its label."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        verdict, actions = report["verdict"], report.get("actions") or [""]
+        step = " ".join(str(actions[0]).split())[:200]
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return name
+    except RecursionError:  # deeply nested output must not break the Stop gate
+        return name
+    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
+        return name
+    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
 
 
-def _without_heredocs(command: str) -> str:
-    """Drop quoted heredoc text, which is data unless an interpreter reads it."""
-    return _HEREDOC.sub(
-        lambda m: m[0] if _RUNS_INPUT.search(m["lead"]) else m["lead"], command
+_NEXT_STEPS = {
+    "ATTENTION": "has a failed result that is still open",
+    "INTERRUPTED": "has an interrupted run that is still open",
+    "GAPS": "has a check with open gaps",
+    "CHECKPOINT": "is waiting for a person to decide",
+}
+
+
+def _live_module() -> Any:
+    from . import live_activity  # slow to import, so only a hook that reads it does
+
+    return live_activity
+
+
+def _open_work(root: Path, session: str) -> str:
+    """Name this session's open Live result in words; private text never enters."""
+    live = _live_module()
+
+    label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    try:
+        if live.live_app() or os.environ.get("T3CODE_THREAD_ID"):
+            label = live.client_app("claude")  # the recorder uses this host's label
+        with live.app_scope(label if session else "claude"):
+            focus = live.workspace_focus(root)
+        state, brick = focus["situation"], str(focus["focus_brick"])
+        action = str(focus["next_action"]).replace("_", " ").lower()
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if state not in _NEXT_STEPS:
+        return ""
+    return (
+        f"Code Factory Live: {brick} {_NEXT_STEPS[state]} in this session. Next step: "
+        f"{action}. Read that row, fix its cause and rerun the same command. "
+        "This note is not a check result."
     )
-
-
-def _shell_text(command: str) -> str:
-    """The command without heredoc data, with names it sets exactly once filled in."""
-    text = _without_heredocs(command)
-    for name, value in _ASSIGNED.findall(text):
-        if len(re.findall(rf"(?<![$\w{{/.-]){name}\b", text)) == 1:
-            text = re.sub(rf"\$(?:\{{{name}\}}|{name}\b)", lambda _, v=value: v, text)
-    return text
 
 
 def _verified_detail(output: str) -> str:
@@ -384,10 +410,25 @@ def _verified_detail(output: str) -> str:
     return f" ({'; '.join(parts)})" if parts else ""
 
 
-def _stop_gate_command() -> str:
+_STRICT_STOP_SCRIPT = _STOP_SCRIPT.replace("'stop-gate'", "'stop-gate', '--strict'")
+
+
+def _stop_gate_command(strict: bool = False) -> str:
     if factory := shutil.which("factory"):
-        return f'"{Path(factory).resolve()}" agent stop-gate'
-    return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
+        flag = " --strict" if strict else ""
+        return f'"{Path(factory).resolve()}" agent stop-gate{flag}'
+    script = _STRICT_STOP_SCRIPT if strict else _STOP_SCRIPT
+    return f'"{sys.executable}" -c "{script}"'
+
+
+def _has_strict_stop_hook(stop: list) -> bool:
+    """Whether any generated Stop hook is strict, so a repair never loosens it."""
+    return any(
+        _managed_stop_hook(hook) and "--strict" in hook["command"]
+        for group in stop
+        if isinstance(group, dict) and not group.get("matcher")
+        for hook in (group["hooks"] if isinstance(group.get("hooks"), list) else ())
+    )
 
 
 def _managed_stop_hook(hook: object) -> bool:
@@ -395,9 +436,12 @@ def _managed_stop_hook(hook: object) -> bool:
         return False
     cmd = str(hook.get("command", "")).strip()
     return bool(
-        re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
+        re.fullmatch(
+            rf'"[^"]+" -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
+            cmd,
+        )
         or re.fullmatch(
-            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate',
+            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate(?: --strict)?',
             cmd,
             re.I,
         )
@@ -451,7 +495,7 @@ def _stop_gate_plan(root: str) -> tuple:
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
         raise ValueError(".claude/settings.json hooks.Stop must be a list")
-    command = _stop_gate_command()
+    command = _stop_gate_command(_has_strict_stop_hook(stop))
     current, present = _merge_stop_hooks(stop, command)
     merged = {**data, "hooks": {**hooks, "Stop": current}} if current != stop else None
     return (
@@ -504,7 +548,13 @@ def _claude_start(event):
                 "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
                 "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
                 "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
-                "ends only after a passing CF check. " + _live_pane_hint(root)
+                "ends only after a passing CF check. "
+                + " ".join(
+                    filter(
+                        None,
+                        (_live_pane_hint(root), _open_work(root, str(session or ""))),
+                    )
+                )
             ),
         }
     }
@@ -608,6 +658,34 @@ def _claude_prompt(event) -> dict[str, Any]:
     url = _attach_live(root) or ""
     session = str(event.get("session_id", ""))
     key = hashlib.sha256(f"{session}\0{root}".encode()).hexdigest()[:24]
+    notes = [_pane_note(url, key), _open_work_note(root, session, key)]
+    if not any(notes):
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": " ".join(filter(None, notes)),
+        }
+    }
+
+
+def _open_work_note(root: Path, session: str, key: str) -> str:
+    """Speak once for each change, so an open row is not repeated on every prompt."""
+    note = _open_work(root, session)
+    state = Path(tempfile.gettempdir()) / "factoryline-live" / f"{key}.focus"
+    try:
+        previous = state.read_text(encoding="utf-8")
+    except OSError:
+        previous = ""
+    if note == previous:
+        return ""
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(note, encoding="utf-8")
+    return note
+
+
+def _pane_note(url: str, key: str) -> str:
+    """Say where the Live pane is when its URL is new, gone or unseen."""
     state = Path(tempfile.gettempdir()) / "factoryline-live" / f"{key}.txt"
     try:
         previous = state.read_text(encoding="utf-8")
@@ -615,7 +693,7 @@ def _claude_prompt(event) -> dict[str, Any]:
         previous = None
     lost = bool(url) and url == previous and _page_lost(url, state)
     if url == previous and not lost:
-        return {}
+        return ""
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(url, encoding="utf-8")
     if not url:
@@ -635,12 +713,7 @@ def _claude_prompt(event) -> dict[str, Any]:
             f"The Code Factory Live pane for this folder {change} {url}. Before "
             "anything else, point the Browser pane's Code Factory tab at it and keep it open on the right."
         )
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": note,
-        }
-    }
+    return note
 
 
 _PATCH_FILES = re.compile(
@@ -707,95 +780,8 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
 # --- Open failures come first -----------------------------------------------
 # A captured failure must be fixed before the agent moves on. This rule has no
 # setting: *_HOOKS=off and FACTORY_STOP_GATE=off pause the other hooks only.
-_SHELL_TOKEN = re.compile(
-    r"(?P<sep>&&|\|\||\$\(|[\n;&|()`])|(?P<comment>(?<!\S)#[^\n]*)"
-    r"|(?P<word>(?:\\.|\x22(?:\\.|[^\x22\\])*\x22|\x27[^\x27]*\x27|[^\s;&|()`\x22\x27\\])+)"
-)
-_QUOTED_PART = re.compile(r"\x22((?:\\.|[^\x22\\])*)\x22|\x27([^\x27]*)\x27")
-_HEREDOC_BODY = re.compile(
-    r"^([^\n]*<<-?[ \t]*[\x22\x27]?(\w+)[^\n]*\n)(?:.*\n)*?[ \t]*\2[ \t]*$",
-    re.MULTILINE,
-)
-_LEAD_WORDS = frozenset(
-    "{ ! then do else time timeout sudo env exec command nohup xargs rtk proxy npx uvx"
-    " run".split()
-)
-_LEAD_VALUES = frozenset("-u -g -C -I -k --user --unset --with --python".split())
-_LEAD_DATA = re.compile(r"-.*|[\d.]+[smhd]?|[A-Z]{3,}|\{\}", re.DOTALL)
-_SUBSTITUTED = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
-_GH_FIELDS = re.compile(r"\s(?:-[fF]|--(?:raw-)?field|--input)[\s=]")
-_SHELL_PROGRAMS = frozenset("bash sh zsh dash pwsh powershell cmd eval iex".split())
-_PACKAGE_TOOLS = frozenset("npm pnpm yarn uv poetry cargo vsce ovsx".split())
-_VALUE_FLAGS = frozenset(
-    "-C -c --git-dir --work-tree --namespace -R --repo --workspace -w --prefix --filter"
-    " -F --dir --registry --tag --config --context -H --host".split()
-)
-_GH_SHIPS = re.compile(
-    r"pr (?:create|merge|ready)|release (?:create|upload|edit)|workflow run"
-)
-_GH_API_SHIPS = re.compile(r"/(?:pulls|merges|releases|dispatches|git/refs)\b")
 _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
 _STOP_QUIET_SECONDS = 600
-
-
-def _ships(command: str) -> bool:
-    """Whether a command pushes, publishes, or opens or merges a pull request."""
-    text = re.sub(r"[\\`]\r?\n", " ", _shell_text(command))
-    text = _HEREDOC_BODY.sub(lambda m: m[0] if _RUNS_INPUT.search(m[1]) else m[1], text)
-    words: list[str] = []
-    for token in _SHELL_TOKEN.finditer(text + "\n"):
-        if token.lastgroup == "word":
-            for quoted in _QUOTED_PART.finditer(token[0]):
-                inner = _SUBSTITUTED.findall(quoted[1] or "")
-                if any(_ships(part) for pair in inner for part in pair if part):
-                    return True
-            words.append(_QUOTED_PART.sub(lambda m: m[1] or m[2] or "", token[0]))
-        elif token.lastgroup == "sep":
-            if _words_ship(words):
-                return True
-            words = []
-    return False
-
-
-def _words_ship(words: list[str]) -> bool:
-    """Read one simple command, past assignments and wrappers, in command position."""
-    led = False
-    while words:
-        if words[0] in ("uv", "poetry") and words[1:2] == ["run"]:
-            words = words[1:]
-        wrapper = words[0] in _LEAD_WORDS
-        skipped = led and _LEAD_DATA.fullmatch(words[0])
-        if not (wrapper or skipped or re.match(r"\w+=", words[0])):
-            break
-        words = words[2 if led and words[0] in _LEAD_VALUES else 1 :]
-        led = led or wrapper
-    if not words or {"--help", "--dry-run"} & set(words):
-        return False
-    tool = re.split(r"[\\/]", words[0])[-1].lower()
-    tool, rest = re.sub(r"\.(?:exe|cmd)$", "", tool), words[1:]
-    if "-h" in rest and tool != "gh":  # gh pr create -h names the head branch
-        return False
-    if tool in _SHELL_PROGRAMS:
-        inline = r"(?i)-\w*c|-command|/c"
-        at = next((i for i, w in enumerate(rest) if re.fullmatch(inline, w)), -1)
-        return (at >= 0 or tool in ("eval", "iex")) and _ships(" ".join(rest[at + 1 :]))
-    if re.fullmatch(r"py|python[\d.]*", tool) and rest[:1] == ["-m"]:
-        return _words_ship(rest[1:])
-    pairs = zip(["", *rest], rest)
-    verbs = [w for before, w in pairs if w[:1] != "-" and before not in _VALUE_FLAGS]
-    first, two = " ".join(verbs[:1]), " ".join(verbs[:2])
-    call = " ".join(rest)
-    if tool == "gh" and first == "api":
-        method = re.search(r"(?:-X|--method)[ =]?(\w+)", call)
-        writes = method[1].upper() != "GET" if method else _GH_FIELDS.search(call)
-        return bool(writes and _GH_API_SHIPS.search(call))
-    return bool(
-        (tool == "git" and (first == "push" or two == "subtree push"))
-        or (tool == "gh" and _GH_SHIPS.fullmatch(two))
-        or (tool in _PACKAGE_TOOLS and (first == "publish" or two == "npm publish"))
-        or (tool == "twine" and first == "upload")
-        or (tool == "docker" and (first == "push" or two == "image push"))
-    )
 
 
 def _sibling_roots(folder: Path) -> list[Path]:
@@ -852,7 +838,7 @@ def _open_failure(
     folder: Path, session: str, host: str, own: str = ""
 ) -> tuple[str, str] | None:
     """This session's first open failure in any worktree of the repository."""
-    from . import live_activity as live
+    live = _live_module()
 
     label = live.client_app(host)
     if session and host in ("claude", "codex") and not live.live_app():
