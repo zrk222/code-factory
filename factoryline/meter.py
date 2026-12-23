@@ -648,6 +648,7 @@ _WIN_PROC_LIST_PS = (
 
 
 def run_local_command(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+    """Run one local command and return its exit code, stdout and stderr."""
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, check=False
@@ -671,12 +672,14 @@ def _win32_handle_call(pid: int, access: int, fn) -> Any:
 
 
 def win32_priority_class(pid: int) -> int | None:
+    """Read the Windows priority class of a process, or None when unavailable."""
     return _win32_handle_call(
         pid, _WIN_QUERY_LIMITED, lambda k, h: int(k.GetPriorityClass(h)) or None
     )
 
 
 def win32_set_below_normal(pid: int) -> bool:
+    """Lower one Windows process to below-normal priority."""
     return bool(
         _win32_handle_call(
             pid, _WIN_SET_INFO, lambda k, h: k.SetPriorityClass(h, WIN_BELOW_NORMAL)
@@ -685,12 +688,14 @@ def win32_set_below_normal(pid: int) -> bool:
 
 
 def win32_terminate_pid(pid: int) -> bool:
+    """Stop one Windows process and report whether the call succeeded."""
     return bool(
         _win32_handle_call(pid, _WIN_TERMINATE, lambda k, h: k.TerminateProcess(h, 1))
     )
 
 
 def parse_power_schemes(text: str) -> list[tuple[str, str]]:
+    """Extract each power scheme GUID and name from powercfg output."""
     return [
         (m.group(1).lower(), m.group(2).strip())
         for m in _POWERCFG_GUID_RE.finditer(text)
@@ -700,6 +705,7 @@ def parse_power_schemes(text: str) -> list[tuple[str, str]]:
 def faster_power_scheme(
     schemes: list[tuple[str, str]], active_guid: str | None
 ) -> tuple[str, str] | None:
+    """Pick the fastest installed power scheme that is not already active."""
     for want in ("ultimate performance", "high performance"):
         for guid, name in schemes:
             if name.lower() == want:
@@ -708,6 +714,7 @@ def faster_power_scheme(
 
 
 def run_powercfg(runner, warnings: list[str], *args: str) -> str | None:
+    """Run powercfg and record a warning instead of raising on failure."""
     code, out, err = runner(["powercfg", *args], 10.0)
     if code == 0:
         return out
@@ -716,6 +723,7 @@ def run_powercfg(runner, warnings: list[str], *args: str) -> str | None:
 
 
 def windows_processes(runner, warnings: list[str]) -> list[dict[str, Any]]:
+    """List Windows processes with their parent and command line."""
     code, out, err = runner(
         ["powershell", "-NoProfile", "-Command", _WIN_PROC_LIST_PS], 20.0
     )

@@ -732,6 +732,7 @@ def doctor_notes(root: Path | None = None) -> dict[str, object]:
 
 
 def print_doctor_notes(elapsed: float) -> None:
+    """Print the closing doctor notes, elapsed time and native coverage hint."""
     if note := antigravity_note(Path.cwd()):
         print(note)
     print(f"checked in {elapsed:.2f}s")
