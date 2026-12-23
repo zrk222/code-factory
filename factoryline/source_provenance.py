@@ -35,16 +35,19 @@ from collections import deque
 
 def exception_capture_call(statement: ast.stmt) -> ast.Call | None:
     """Return the call from a plain local assignment, optionally indexing its tuple."""
-    if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
-        return None
-    if not isinstance(statement.targets[0], ast.Name):
-        return None
-    value = statement.value
-    if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
-        if type(value.slice.value) is int and value.slice.value in (0, 1, 2):
-            value = value.value
-    if isinstance(value, ast.Call) and not (value.args or value.keywords):
-        return value
+    match statement:
+        case ast.Assign(
+            targets=[ast.Name()],
+            value=ast.Subscript(value=call, slice=ast.Constant(value=slot)),
+        ):
+            if type(slot) is not int or slot not in (0, 1, 2):
+                return None
+        case ast.Assign(targets=[ast.Name()], value=call):
+            pass
+        case _:
+            return None
+    if isinstance(call, ast.Call) and not (call.args or call.keywords):
+        return call
     return None
 
 

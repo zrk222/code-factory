@@ -18000,3 +18000,26 @@ def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypa
         {"app": (source, "App"), "alias": (source, "App")},
         {source: index[source][0]},
     )
+
+
+def test_exception_capture_call_only_accepts_a_plain_local_and_valid_tuple_slot():
+    import ast
+    from factoryline.source_provenance import exception_capture_call
+
+    for suffix in ("", "[0]", "[1]", "[2]"):
+        call = exception_capture_call(
+            ast.parse("value = sys.exc_info()" + suffix).body[0]
+        )
+        assert isinstance(call, ast.Call)
+    for invalid in (
+        "f()",
+        "a.b = f()",
+        "a = b = f()",
+        "a = f(0)",
+        "a = f(x=0)",
+        "a = f()[False]",
+        "a = f()[3]",
+        "a = f()[slot]",
+        "a = f",
+    ):
+        assert exception_capture_call(ast.parse(invalid).body[0]) is None
