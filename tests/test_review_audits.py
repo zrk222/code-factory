@@ -6670,16 +6670,12 @@ def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     monkeypatch.setattr(module, "_oracle_source_inputs", discard_retained)
     actual = security_scan(tmp_path, cache_enabled=False)
 
-    assert expected["state"] == "CLEAN"
-    assert actual["state"] == "INCOMPLETE"
+    assert expected["state"] == actual["state"] == "CLEAN"
     assert actual["sources"] == expected["sources"]
     assert actual["findings"] == expected["findings"]
-    assert actual["database_context"]["status"] == "INCOMPLETE"
-    assert (
-        "database_python_source_retention_limit:app.py"
-        in actual["database_context"]["gaps"]
-    )
-    assert len(reads) == 5
+    assert actual["database_context"]["status"] == "NOT_APPLICABLE"
+    assert actual["database_context"]["gaps"] == []
+    assert len(reads) == 6  # one more: the database check reads it, then lets it go
 
 
 @pytest.mark.parametrize(
@@ -16570,7 +16566,7 @@ def test_collection_identity_transport_retains_configured_rules(tmp_path, select
 @pytest.mark.parametrize(
     "filename, config",
     [
-        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:plugin"\n'),
+        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:python"\n'),
         ("pytest.toml", '[pytest]\naddopts = ["-p", "external_plugin"]\n'),
         ("pytest.ini", "[pytest]\npytest_plugins = external_plugin\n"),
     ],
@@ -16918,6 +16914,194 @@ def test_security_seal_rejects_verification_builder_mutation(
     assert checked["finding_conservation"]["native_rows"] == "INVALIDATED"
     assert checked["agent_actions"] == []
     assert checked["finding_counts"]["SECURITY_DYNAMIC_EXECUTION"] == 1
+
+
+def _legacy_security_report(root, *extra, tenant_contract=True):
+    from factoryline.cli import _build_parser
+    from factoryline.cli_audit import prepare_bounded_security_report
+
+    contract = root / ".factory" / "tenant-read-contract.json"
+    contract.parent.mkdir(exist_ok=True)
+    if tenant_contract:
+        contract.write_text(
+            json.dumps({"schema": "factory.tenant-read-contract.v1", "reads": []})
+        )
+    args = _build_parser().parse_args(
+        ["audit", "security", "--root", str(root), "--security-only", *extra]
+    )
+    return args, prepare_bounded_security_report(args)
+
+
+def _exec_source(root, relative):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("def run(value):\n    exec(value)\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "relative, expected",
+    [
+        ("tests/helper.py", 0),
+        ("tests/fixtures/test_case.py", 0),
+        ("pkg/tests/helper.py", 0),
+        ("app.py", 2),
+        ("test_case.py", 2),
+        ("contests/app.py", 2),
+        ("pkg/test/app.py", 2),
+        ("examples/app.py", 2),
+    ],
+)
+def test_test_directory_findings_are_listed_without_failing(
+    tmp_path, capsys, relative, expected
+):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, relative)
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # The finding, its severity and the report state never change.
+    assert report["state"] == "BLOCKED"
+    assert f"HIGH SECURITY_DYNAMIC_EXECUTION: {relative}:2" in output
+    assert ("1 finding(s) in test directories" in output) is (expected == 0)
+
+
+def _untraced_source(root, relative="app.py"):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "import sqlite3\n\n\ndef load(store):\n"
+        "    return store.execute('SELECT id FROM accounts').fetchall()\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("beside", [None, "tests/helper.py", "other.py"])
+def test_untraced_database_details_are_listed_without_failing(tmp_path, capsys, beside):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _untraced_source(tmp_path)
+    if beside:
+        _exec_source(tmp_path, beside)
+    args, report = _legacy_security_report(tmp_path)
+    expected = 2 if beside == "other.py" else 0
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # Neither the state nor the evidence changes: this is not a clean report.
+    assert report["state"] == ("BLOCKED" if beside else "INCOMPLETE")
+    assert report["database_context"]["status"] == "INCOMPLETE"
+    gap = "python_execute_receiver_unproven:app.py"
+    assert gap in report["database_context"]["gaps"]
+    assert ("database detail(s) not verified" in output) is (expected == 0)
+    assert (gap in output) is (expected == 0)
+
+
+@pytest.mark.parametrize("source", [_exec_source, _untraced_source])
+def test_a_missing_tenant_contract_still_fails_the_audit(tmp_path, capsys, source):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path, tenant_contract=False)
+    assert _finish_bounded_security(args, report) != 0
+    assert "do not fail this audit" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            capture_state="changed_during_scan"
+        ),
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            collection_state="DISCOVERY_ONLY"
+        ),
+        lambda report, db: report["oracle_context"].update(
+            static_pytest_collection={"collection_state": "UNKNOWN"}
+        ),
+        lambda report, db: report["oracle_context"].pop("pytest_collection"),
+        lambda report, db: report.pop("tenant_read_contract"),
+        lambda report, db: db["gaps"].append("database_python_source_unreadable:a.py"),
+        lambda report, db: db["gaps"].append("source_size_limit"),
+        lambda report, db: db["gaps"].append("a_new_kind:app.py"),
+        lambda report, db: db.update(
+            gaps=["query_table_unresolved:users"], queries=[{"local_schema_miss": True}]
+        ),
+        lambda report, db: db.update(gaps=[]),
+        lambda report, db: db.update(status="UNSUPPORTED"),
+        lambda report, db: db.pop("discovery"),
+        lambda report, db: db["discovery"].update(inventory_complete=False),
+        lambda report, db: db["discovery"].update(python_sources_complete=False),
+        lambda report, db: (
+            db["gaps"].append("query_table_unresolved:users"),
+            db["tables"].append({"name": "accounts"}),
+        ),
+        lambda report, db: report["audit_coverage"].update(complete=False),
+        lambda report, db: report.update(parse_errors=["app.py"]),
+        lambda report, db: report.update(state="NO_SOURCES"),
+        lambda report, db: report.update(
+            findings=[{"path": "tests/a.py", "code": "QUALITY_UNKNOWN_TEST_ORACLE"}]
+        ),
+    ],
+)
+def test_other_database_gaps_still_fail_the_audit(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _untraced_source(tmp_path)
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 0
+    change(report, report["database_context"])
+    assert bounded_security_exit_code(args, report) != 0
+
+
+def test_discovery_only_collection_still_fails_with_only_test_findings(tmp_path):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        'addopts = ["--import-mode=importlib"]\n',
+        encoding="utf-8",
+    )
+    _exec_source(tmp_path, "tests/test_a.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert report["state"] == "INCOMPLETE"
+    assert bounded_security_exit_code(args, report) != 0
+
+
+def test_product_finding_still_fails_beside_test_findings(tmp_path, capsys):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, "tests/helper.py")
+    _exec_source(tmp_path, "app.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report: report.update(state="INCOMPLETE"),
+        lambda report: report.update(state="INVALID"),
+        lambda report: report.pop("audit_coverage"),
+        lambda report: report["audit_coverage"].update(complete=False),
+        lambda report: report.pop("database_context"),
+        lambda report: report["database_context"].update(status="INCOMPLETE"),
+        lambda report: report["database_context"].update(status="NEW_STATE"),
+        lambda report: report.update(parse_errors=["tests/broken.py"]),
+        lambda report: report.update(unreadable_sources=["app.py"]),
+        lambda report: report.update(oversized_sources=["app.py"]),
+        lambda report: report["findings"][0].update(path=None),
+        lambda report: report["findings"][0].update(path="tests/../app.py"),
+        lambda report: report["findings"][0].update(code="QUALITY_UNKNOWN_TEST_ORACLE"),
+    ],
+)
+def test_incomplete_evidence_still_fails_with_only_test_findings(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _exec_source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 0
+    change(report)
+    assert bounded_security_exit_code(args, report) != 0
 
 
 def test_bounded_security_report_keeps_unknown_collection_read_only(tmp_path):

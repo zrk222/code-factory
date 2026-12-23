@@ -208,6 +208,22 @@ coverage and mark missing evidence `INCOMPLETE`. Review leads need human
 review, and release decisions stay with your team. Software certification
 requires a separate assessment.
 
+How often did the detector point to a line the maintainer changed? Recall counts
+cases. Precision counts lines that model reviewers judged correct. Only the two
+Q15 rows used the same cases and scoring rule.
+
+| Cohort and detector | Confirmed recall | Model-labelled precision |
+| --- | --- | --- |
+| Held-out Q15 · Hunter v4, reject-only · `40911fce` | 33/60 (55.0%) | 172/180 (95.6%) |
+| Held-out Q15 · Hunter v2, reject-only · `40911fce` | 24/60 (40.0%) | 124/124 (100%) |
+| Held-out Q13 + Q14 · Hunter v2, reject-only · `95e51a06` and `59c82142` | 25/60 (41.7%) | 72/77 (93.5%) |
+| Exposed development · OpenGrep 2.1.0 + CodeQL · `37bcd299`, rules `4deb6260` | 137/161 (85.1%), including two unscored cases in the denominator | Unmeasured for the combined detector |
+
+On Q15, model reviewers accepted at least one matching line in **31/60**
+cases for v4 and **24/60** for v2. The development cohort was used for
+tuning. Its score cannot predict performance on unseen code.
+[Compare detector settings, cohorts and receipts](docs/RECALL_EVIDENCE.md#paired-recall-and-precision-results).
+
 In the advisory review lane, Q8 combined leads reached 81 of 120 registered cases and missed the
 preregistered 80% target. Confirmation reached the fixed lines in [30 of 120 registered cases](docs/evidence/q8-lead-hunter/hunter-confirmed.json).
 Separately, the [Q9 model review receipt](docs/evidence/heldout-recall-results-20261212-q9-model.json)
@@ -299,7 +315,9 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-Staged checks share 10 seconds per changed path, capped at 90 seconds.
+Staged checks allow 10 seconds per changed path or per 128 KiB of staged
+Python, whichever gives more time. The shared default stays capped at
+90 seconds. An explicit `--budget` takes precedence.
 On a clean checkout, `--since BASE` defaults to 90 seconds and scans the
 changed Git blobs. This review can miss interactions with unchanged files.
 Use `--strict` for workspace context. Blocking policies, required security
