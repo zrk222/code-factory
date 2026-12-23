@@ -5174,6 +5174,9 @@ def test_detail_rejects_unknown_values(tmp_path, name, detail):
     assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
 
 
+_AGY_PLUGIN_SOURCE = Path(mcp.__file__).parents[1] / "plugins/code-factory-antigravity"
+
+
 def _agy_workspace(
     tmp_path: Path, name: str = "app.rb", text: str = "require 'yaml'\n"
 ):
@@ -5288,6 +5291,114 @@ def test_antigravity_findings_never_store_the_credential(tmp_path):
     _agy_edit(root, "settings.py", f'AWS_KEY = "{value}"\n')
     saved = (root / ".factory/agy-findings.json").read_text(encoding="utf-8")
     assert "secret_lead" in saved and value not in saved
+
+
+def _agy_told(root: Path, **extra) -> str:
+    from factoryline.agui import antigravity_hook
+
+    return json.dumps(antigravity_hook("pre-invocation", _agy_payload(root, **extra)))
+
+
+def test_antigravity_python_and_old_syntax_errors(tmp_path):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path, "old.json", "{broken\n")
+    (root / "old.json").write_text("{still broken\n", encoding="utf-8")
+    (row,) = antigravity_audit(root, "old.json")["findings"]
+    assert row["rule"] == "json_syntax" and row["new"] is False
+    (root / "bad.py").write_text("def f(:\n", encoding="utf-8")
+    (row,) = antigravity_audit(root, "bad.py")["findings"]
+    assert (row["rule"], row["line"], row["new"]) == ("python_syntax", 1, True)
+    (root / "good.py").write_text("PATTERN = '\\d'\n", encoding="utf-8")
+    assert antigravity_audit(root, "good.py")["findings"] == []
+    (root / "tsconfig.json").write_text("{} // note\n", encoding="utf-8")
+    assert antigravity_audit(root, "tsconfig.json")["findings"] == []
+
+
+def test_antigravity_never_resolves_a_network_path(tmp_path, monkeypatch):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the path must be rejected before it is resolved")
+
+    monkeypatch.setattr(Path, "resolve", refuse)
+    for raw in (r"\\host.invalid\share\x.py", "//host.invalid/share/x.py"):
+        report = antigravity_audit(root, raw)
+        assert report["state"] == "outside_workspace" and root.name in report["reason"]
+
+
+def test_antigravity_limits_rows_and_reports_repeats(tmp_path):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert "app.rb:3" in _agy_told(root)
+    _agy_edit(root, "app.rb", _AGY_BAD + "b = YAML.load(new_text)\n")
+    assert "app.rb:4" in _agy_told(root), "a second copy is a new finding"
+    (root / "app.rb").write_text("a = YAML.load(x)\n" * 400, encoding="utf-8")
+    report = antigravity_audit(root, "app.rb")
+    assert (len(report["findings"]), report["omitted"]) == (25, 375)
+
+
+def test_antigravity_covers_every_open_folder_and_edit_tool(tmp_path):
+    from factoryline.agui import antigravity_hook
+
+    first = _agy_workspace(tmp_path / "a", "app.rb", _AGY_OLD)
+    second = _agy_workspace(tmp_path / "b", "app.rb", _AGY_OLD)
+    target = second / "app.rb"
+    target.write_text(_AGY_BAD, encoding="utf-8")
+    both = {"workspacePaths": [str(first), str(second)]}
+    call = {"name": "write_to_file", "args": {"TargetFile": json.dumps(str(target))}}
+    antigravity_hook("post-tool-use", _agy_payload(first, toolCall=call, **both))
+    assert "app.rb:3" in _agy_told(first, **both)
+    held = antigravity_hook("stop", _agy_payload(first, **both))
+    assert held["decision"] == "continue"
+    matcher = json.loads(
+        (_AGY_PLUGIN_SOURCE / "hooks.json").read_text(encoding="utf-8")
+    )["code-factory"]["PostToolUse"][0]["matcher"]
+    for tool in ("write_file", "edit_file", "write_to_file", "replace_file_content"):
+        assert re.fullmatch(matcher, tool)
+
+
+def test_antigravity_parallel_hooks_keep_every_finding(tmp_path):
+    root = _agy_workspace(tmp_path)
+    code = (
+        "import sys, pathlib; from factoryline.agui import antigravity_hook as hook\n"
+        "root, name = pathlib.Path(sys.argv[1]), sys.argv[2]\n"
+        "for i in range(12):\n"
+        "    path = root / f'{name}{i}.rb'\n"
+        "    path.write_text('a = YAML.load(x)')\n"
+        "    call = {'name': 'write_file', 'args': {'Path': str(path)}}\n"
+        "    hook('post-tool-use', {'conversationId': name, 'toolCall': call,\n"
+        "         'workspacePaths': [str(root)]})\n"
+    )
+    env = os.environ | {"PYTHONPATH": str(Path(mcp.__file__).parents[1])}
+    running = [
+        subprocess.Popen([sys.executable, "-c", code, str(root), name], env=env)
+        for name in ("one", "two", "three")
+    ]
+    assert [process.wait(timeout=90) for process in running] == [0, 0, 0]
+    saved = json.loads((root / ".factory/agy-findings.json").read_bytes())
+    counts = {key: len(row["files"]) for key, row in saved["conversations"].items()}
+    assert counts == {"one": 12, "two": 12, "three": 12}
+
+
+def test_antigravity_ignores_a_cloned_or_malformed_store(tmp_path):
+    from factoryline.agui import antigravity_panel
+
+    root = _agy_workspace(tmp_path, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    store = root / ".factory/agy-findings.json"
+    saved = json.loads(store.read_bytes())
+    store.write_text(json.dumps(saved | {"owner": "another PC"}), encoding="utf-8")
+    assert antigravity_panel(root)["totals"]["files"] == 0
+    saved["conversations"]["c1"]["files"]["app.rb"] = {}
+    store.write_text(json.dumps(saved), encoding="utf-8")
+    assert antigravity_panel(root)["totals"]["files"] == 0
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert antigravity_panel(root)["totals"]["blocking"] == 1
 
 
 def _agy_call(root: Path, method: str, **params):
@@ -5430,7 +5541,7 @@ def test_antigravity_install_is_confirmed_repeatable_and_keeps_user_edits(tmp_pa
 
 
 def test_antigravity_global_install_updates_its_own_old_files(tmp_path, monkeypatch):
-    from factoryline.agui import antigravity_note
+    from factoryline.mcp_setup import antigravity_note
 
     home = tmp_path / "home"
     (home / ".gemini/antigravity").mkdir(parents=True)

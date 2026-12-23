@@ -20,8 +20,10 @@ def nothing_waiting(payload):
         try:
             with open(os.path.join(root, STORE), encoding="utf-8") as handle:
                 conversation = json.load(handle)["conversations"].get(key, {})
-        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        except FileNotFoundError:
             continue
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            return False  # let Code Factory read or repair the file
         if conversation.get("pending"):
             return False
     return True

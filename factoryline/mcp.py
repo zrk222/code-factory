@@ -28,7 +28,13 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
-from .mcp_setup import tool_definitions as _build_tool_definitions
+from .mcp_setup import (
+    ANTIGRAVITY_APP_MIME,
+    ANTIGRAVITY_APP_URI,
+    ANTIGRAVITY_INSTRUCTIONS,
+    antigravity_tools,
+    tool_definitions as _build_tool_definitions,
+)
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -2975,28 +2981,33 @@ def _antigravity_result(
     name = params.get("name")
     try:
         if method == "tools/call" and name in {
-            tool["name"] for tool in agui.antigravity_tools()
+            tool["name"] for tool in antigravity_tools()
         }:
             return agui.antigravity_tool_call(root, name, params.get("arguments", {}))
-        if (method, params.get("uri")) == ("resources/read", agui.ANTIGRAVITY_APP_URI):
-            return {"contents": [agui.antigravity_app_resource()]}
+        if (method, params.get("uri")) == ("resources/read", ANTIGRAVITY_APP_URI):
+            page = {
+                "uri": ANTIGRAVITY_APP_URI,
+                "mimeType": ANTIGRAVITY_APP_MIME,
+                "text": agui.antigravity_page(),
+                "_meta": {"ui": {"prefersBorder": False}},
+            }
+            return {"contents": [page]}
     except agui.AguiError as exc:
         raise McpError(str(exc), exc.code) from exc
     return None
 
 
 def _antigravity_catalogue(method: str, body: dict[str, Any]) -> dict[str, Any]:
-    agui = import_module(".agui", __package__)
     if method == "initialize":
-        text = str(body.get("instructions", "")) + agui.ANTIGRAVITY_INSTRUCTIONS
+        text = str(body.get("instructions", "")) + ANTIGRAVITY_INSTRUCTIONS
         return {**body, "instructions": text}
     if method == "tools/list":
-        return {**body, "tools": [*body["tools"], *agui.antigravity_tools()]}
+        return {**body, "tools": [*body["tools"], *antigravity_tools()]}
     if method == "resources/list":
         entry = {
-            "uri": agui.ANTIGRAVITY_APP_URI,
+            "uri": ANTIGRAVITY_APP_URI,
             "name": "Code Factory",
-            "mimeType": agui.ANTIGRAVITY_APP_MIME,
+            "mimeType": ANTIGRAVITY_APP_MIME,
         }
         return {**body, "resources": [*body["resources"], entry]}
     return body

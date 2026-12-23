@@ -25,6 +25,8 @@ from .ide_playbook import (
     _HOSTS,
     _claude_prompt,
     _claude_start,
+    _git_out,
+    _runs_checks_directly,
     _host_inputs,
     _host_output,
     _PATCH_FILES,
@@ -451,7 +453,7 @@ def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
     last = events[edits[-1]]
     checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e) or e[0] == "clean"]
     if not checks:
-        return f"no Code Factory check ran after your last code edit ({last[1]})"
+        return f"{_NO_CF_CHECK} ({last[1]})"
     if checks[-1][0] == "clean" and not _repo_untouched(last, root):
         return f"the last Code Factory check found nothing to check, not your edit ({last[1]})"
     if checks[-1][0] != "clean" and not checks[-1][2]:
@@ -523,10 +525,8 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse sends CF commands through factory-live, so the live pane records
-# them, and runs strict doctor once per session and repository before the
-# first code edit. PostToolUse puts CF VERIFIED in the chat when a CF check
-# passes. Neither starts a paid check or approves a release.
+# PreToolUse sends CF commands through factory-live and keeps direct tests behind
+# a CF check. PostToolUse shows CF VERIFIED. Neither starts a paid check.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -558,6 +558,7 @@ _CF_ARGS = re.compile(
 )
 _DOCTOR_TIMEOUT = 45
 _DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
+_NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
 
@@ -575,15 +576,6 @@ def _live_rerun(command: str, root: str = ".") -> str:
     match = _CF_COMMAND.match(command)
     prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
     return (match["lead"].lstrip() + prefix + command[match.end("lead") :]).strip()
-
-
-def _git_out(root: Path, *args: str) -> bytes:
-    done = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
-    )
-    if done.returncode:
-        raise ValueError(f"git {args[0]} exited {done.returncode}")
-    return done.stdout
 
 
 def _check_preflight(command: str, root: Path) -> str | None:
@@ -650,7 +642,9 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
-    marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
+    own = found["args"] if (found := _CHECK_ARGS.search(invocation)) else ""
+    root_arg = _ROOT_ARG.search(own) or _ROOT_ARG.search(command)
+    marks = (_CD_LEAD.match(command), root_arg)
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
     if problem := _check_preflight(invocation, where):
         return _deny(
@@ -763,6 +757,22 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
+    """Refuse direct tests and linters until CF has checked the latest code edit."""
+    if not _runs_checks_directly(command):
+        return {}
+    problem, root = "", Path(str(event.get("cwd") or ".")).resolve()
+    with contextlib.suppress(OSError):
+        events = _session_events(_read_session(event.get("transcript_path")))
+        problem = _cf_check_problem(events, root) or ""
+    if not problem.startswith(_NO_CF_CHECK):
+        return {}
+    return _deny(
+        f"Code Factory: {problem}. Run `{_LIVE_PREFIX}factory check --json` first; on a "
+        "commit, `--since BASE --trust-tests` runs the tests. Direct runs work after it."
+    )
+
+
 def _claude_pre_tool(event: object) -> dict[str, Any]:
     if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
         raise ValueError("expected a Claude Code PreToolUse event")
@@ -771,7 +781,8 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     name = event.get("tool_name")
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
-        return _route_cf_command(command, str(event.get("cwd") or "."))
+        routed = _route_cf_command(command, str(event.get("cwd") or "."))
+        return routed or _cf_check_first(event, command)
     return _doctor_gate(event) if name in _EDIT_TOOLS else {}
 
 

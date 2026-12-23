@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import re
 from importlib import import_module
 from pathlib import Path
 import sys
@@ -534,7 +535,8 @@ def _antigravity_files(workspace: Path) -> dict[str, bytes]:
     config = _json_config(workspace, "antigravity")
     config = {"mcpServers": {"cf": config["mcpServers"]["code-factory"]}}
     files["mcp_config.json"] = (json.dumps(config, indent=2) + "\n").encode()
-    python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    plain = re.fullmatch(r"[\w:\\/.-]+", sys.executable)
+    python = sys.executable if plain else f'"{sys.executable}"'
     hooks = json.loads(files["hooks.json"])
     for event in hooks["code-factory"].values():
         for group in event:
@@ -613,22 +615,124 @@ def _install_antigravity_plugin(workspace: Path, shared: bool) -> dict[str, obje
     }
 
 
+ANTIGRAVITY_APP_URI = "ui://code-factory/live.html"
+ANTIGRAVITY_APP_MIME = "text/html;profile=mcp-app"
+ANTIGRAVITY_INSTRUCTIONS = (
+    " In Antigravity, Code Factory audits every file the agent edits and reports "
+    "new findings back into the conversation. Call factory.audit_file on the "
+    "files you changed before calling work done; open factory.live_panel to show "
+    "the Code Factory pane."
+)
+_AGY_PATHS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "paths": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "minItems": 1,
+            "maxItems": 25,
+        }
+    },
+    "required": ["paths"],
+    "additionalProperties": False,
+}
+
+
+def _agy_tool(name: str, title: str, description: str, **options) -> dict[str, object]:
+    app_only = options.get("app_only", False)
+    ui: dict[str, object] = {"resourceUri": ANTIGRAVITY_APP_URI}
+    meta: dict[str, object] = {"ui": {"visibility": ["app"]} if app_only else ui}
+    if options.get("entrypoints"):
+        meta["com.google.antigravity/ui"] = {
+            "entrypoints": [
+                {"type": kind, "title": "Code Factory"}
+                for kind in ("aux_pane", "global")
+            ]
+        }
+    writes = options.get("writes", False)
+    tool: dict[str, object] = {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": options.get("schema")
+        or {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {
+            "readOnlyHint": not writes,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    }
+    return tool | ({"_meta": meta} if options.get("ui", True) else {})
+
+
+def antigravity_tools() -> list[dict[str, object]]:
+    """Tools added only by the antigravity MCP profile."""
+    token = {
+        "type": "object",
+        "properties": {"panel_token": {"type": "string", "maxLength": 128}},
+        "required": ["panel_token"],
+        "additionalProperties": False,
+    }
+    return [
+        _agy_tool(
+            "factory.live_panel",
+            "Code Factory",
+            "Open the Code Factory pane: findings in files the agent edited, which are new since the last commit, and the next step. Read-only.",
+            entrypoints=True,
+        ),
+        _agy_tool(
+            "factory.audit_file",
+            "Audit files with Code Factory",
+            "Check workspace files now (syntax, security patterns, credential leads) and mark each finding new or already in the last commit. Read-only.",
+            schema=_AGY_PATHS_SCHEMA,
+            ui=False,
+        ),
+        _agy_tool(
+            "factory.app_refresh",
+            "Refresh the pane",
+            "Re-audit the files shown in the Code Factory pane. For the pane only.",
+            schema=token,
+            app_only=True,
+        ),
+        _agy_tool(
+            "factory.app_optimize_cpu",
+            "Optimize CPU",
+            "Apply the Windows CPU plan after the user clicks the pane's button. For the pane only.",
+            schema=token,
+            app_only=True,
+            writes=True,
+        ),
+    ]
+
+
+def antigravity_note(root: Path, home: Path | None = None) -> str | None:
+    """One doctor line when Antigravity is installed without the plugin."""
+    config = (home or Path.home()) / ".gemini"
+    if not (config / "antigravity").is_dir():
+        return None
+    plugin = "plugins/code-factory/plugin.json"
+    if (root / ".agents" / plugin).is_file() or (config / "config" / plugin).is_file():
+        return None
+    return (
+        "Antigravity found without the Code Factory plugin. Run factory mcp install "
+        '--client antigravity --confirmation "INSTALL Antigravity MCP"'
+    )
+
+
 def doctor_notes(root: Path | None = None) -> dict[str, object]:
     """Optional setup hints for factory doctor. They never change its verdict."""
     notes = {
         "cpu_advisory": import_module(
             ".policy_compiler", __package__
         ).cpu_power_advisory(),
-        "antigravity": import_module(".agui", __package__).antigravity_note(
-            root or Path.cwd()
-        ),
+        "antigravity": antigravity_note(root or Path.cwd()),
     }
     return {name: note for name, note in notes.items() if note}
 
 
 def print_doctor_notes(elapsed: float) -> None:
-    notes = doctor_notes()
-    if note := notes.get("antigravity"):
+    if note := antigravity_note(Path.cwd()):
         print(note)
     print(f"checked in {elapsed:.2f}s")
     print(

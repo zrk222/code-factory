@@ -352,6 +352,28 @@ def _without_heredocs(command: str) -> str:
     )
 
 
+_DIRECT_CHECK = re.compile(
+    r"(?:^|[;&|(\n]\s*|\s-m\s+|/|\\)(?:pytest|ruff|mypy|pyright|jest|vitest|tox|nox)(?:\.exe)?(?=\s|$)"
+    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint)\b"
+    r"|\b(?:go|cargo|dotnet)\s+(?:test|vet|clippy)\b"
+)
+
+
+def _runs_checks_directly(command: str) -> bool:
+    """True when a shell command starts a test runner or linter by itself."""
+    quoted = r"\x22[^\x22]*\x22|\x27[^\x27]*\x27"
+    return bool(_DIRECT_CHECK.search(re.sub(quoted, "x", _without_heredocs(command))))
+
+
+def _git_out(root: Path, *args: str) -> bytes:
+    done = subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
+    )
+    if done.returncode:
+        raise ValueError(f"git {args[0]} exited {done.returncode}")
+    return done.stdout
+
+
 def _shell_text(command: str) -> str:
     """The command without heredoc data, with names it sets exactly once filled in."""
     text = _without_heredocs(command)

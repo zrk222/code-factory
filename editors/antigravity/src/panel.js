@@ -102,6 +102,7 @@ function findingRow(file, finding) {
 function fileState(file) {
   if (file.state === "missing") return "File removed.";
   if (file.state !== "audited") return "Not checked: the file is binary or too large.";
+  if (file.omitted) return `Showing ${file.findings.length} findings. ${file.omitted} more not shown.`;
   return file.findings.length ? "" : "No findings.";
 }
 
