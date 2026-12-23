@@ -7168,8 +7168,56 @@ def test_first_proof_cache_gives_the_same_pick_without_parsing_again(
     def no_parse(*args, **kwargs):
         raise AssertionError("a warm run must not parse")
 
-    monkeypatch.setattr(ast, "parse", no_parse)
-    assert _proof_selection(repo, {"price.py": {2}}) == plain
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "parse", no_parse)
+        assert _proof_selection(repo, {"price.py": {2}}) == plain
+
+    from factoryline.adoption import FIRST_PROOF_MAX_CANDIDATES
+
+    assert _proof_selection(repo, changed={})[0] == []
+    unfiltered, _ = _proof_selection(repo, changed=None)
+    assert "other.py" in {row["module_file"] for row in unfiltered}
+    assert {row["module_file"] for row in cold[0]} == {"price.py"}
+
+    # Spread candidates across files. A single oversized batch masks an early break.
+    batch = tmp_path / "batch"
+    batch.mkdir()
+    limit = FIRST_PROOF_MAX_CANDIDATES
+    assert limit == 40
+    (batch / "batch.py").write_text(
+        "".join(f"def item_{i}(): return {i}\n" for i in range(limit + 2)),
+        encoding="utf-8",
+    )
+    for part, indices in enumerate(
+        (range(limit // 2), range(limit // 2, limit), range(limit, limit + 2))
+    ):
+        (batch / f"test_batch_{part}.py").write_text(
+            "import batch\n"
+            + "".join(
+                f"def test_{i}(): assert batch.item_{i}() == {i}\n" for i in indices
+            ),
+            encoding="utf-8",
+        )
+    changed = {"batch.py": set(range(1, limit + 3))}
+    from factoryline import adoption
+
+    visited = []
+    collect = adoption._first_proof_test_candidates
+
+    def record(root, path, *args):
+        visited.append(path.name)
+        return collect(root, path, *args)
+
+    monkeypatch.setattr(adoption, "_first_proof_test_candidates", record)
+    scoped = _proof_selection(batch, changed=changed)
+    assert visited == ["test_batch_0.py", "test_batch_1.py"]
+    selected, _ = scoped
+    assert len(selected) == limit
+    assert {row["module_file"] for row in selected} == {"batch.py"}
+    assert {row["function"] for row in selected} == {f"item_{i}" for i in range(limit)}
+    with monkeypatch.context() as patch:
+        patch.setattr(ast, "parse", no_parse)
+        assert _proof_selection(batch, changed=changed) == scoped
 
 
 def test_first_proof_cache_reads_an_edited_test_afresh(tmp_path, monkeypatch):
@@ -8543,8 +8591,14 @@ def test_native_usage_refreshes_next_second_without_recounting_cache(
     clock = [100.1]
     counter = [10]
     reads = []
+
+    class SnapshotClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(1_700_000_000, tz)
+
+    monkeypatch.setattr(savings, "datetime", SnapshotClock)
     monkeypatch.setattr(savings.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(savings.time, "time", lambda: 1_700_000_000)
 
     def read_counter(root, home, selected):
         reads.append(selected)

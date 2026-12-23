@@ -303,7 +303,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
         / "scripts"
         / "record_hook.py"
     )
-    secret = "do-not-retain-this-command"
+    probe_command = f"do-not-retain-{tmp_path.name}"
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     completed = subprocess.run(
         [sys.executable, str(script), "pre-tool"],
@@ -311,7 +311,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
             {
                 "session_id": "abc",
                 "tool_name": "Bash",
-                "tool_input": {"command": secret},
+                "tool_input": {"command": probe_command},
             }
         ),
         text=True,
@@ -324,7 +324,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
         (tmp_path / ".factory" / "session-recorder" / "claude-hooks").rglob("*.json")
     )
     text = record.read_text(encoding="utf-8")
-    assert secret not in text
+    assert probe_command not in text
     assert json.loads(text)["tool_name"] == "Bash"
 
 
@@ -342,6 +342,66 @@ def test_session_lock_is_released_on_writer_failure(tmp_path: Path):
         assert not list(tmp_path.glob("*.json"))
 
 
+def _recorder_module():
+    import importlib.util
+
+    hook = (
+        Path(__file__).parents[1]
+        / "plugins/code-factory-session-recorder/scripts/record_hook.py"
+    )
+    spec = importlib.util.spec_from_file_location("recorder_hook", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("others_keep_saving", "stalled", "longest", "gets_the_lock"),
+    [(True, 2.0, 30.0, True), (False, 0.4, 30.0, False), (True, 30.0, 0.6, False)],
+    ids=["busy queue keeps its place", "stuck writer", "endless queue"],
+)
+def test_session_lock_waits_while_other_events_are_being_saved(
+    tmp_path: Path,
+    others_keep_saving: bool,
+    stalled: float,
+    longest: float,
+    gets_the_lock: bool,
+):
+    """A slow disk with several events in line must not lose the last one."""
+    import threading
+    import time
+
+    recorder = _recorder_module()
+    recorder._STALLED_SECONDS, recorder._LONGEST_WAIT = stalled, longest
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with recorder.session_lock(tmp_path):
+            held.set()
+            # Only the busy queue ends by itself. The others outlast the waiter.
+            for number in range(28 if gets_the_lock else 200):
+                if done.wait(0.1):
+                    return
+                if others_keep_saving:
+                    (tmp_path / f"{number:06d}-stop.json").write_text("{}")
+
+    writer = threading.Thread(target=hold)
+    writer.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        if gets_the_lock:
+            with recorder.session_lock(tmp_path):
+                assert time.monotonic() - started > stalled
+        else:
+            with pytest.raises(TimeoutError), recorder.session_lock(tmp_path):
+                pass
+            assert time.monotonic() - started >= min(stalled, longest)
+    finally:
+        done.set()
+        writer.join()
+
+
 def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
     tmp_path: Path,
 ) -> None:
@@ -352,13 +412,13 @@ def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
         / "scripts"
         / "record_hook.py"
     )
-    secret = "concurrent-private-command"
+    probe_command = f"concurrent-private-{tmp_path.name}"
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     payload = json.dumps(
         {
             "session_id": "concurrent-session",
             "tool_name": "Bash",
-            "tool_input": {"command": secret},
+            "tool_input": {"command": probe_command},
         }
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -383,7 +443,7 @@ def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
     paths = sorted(folder.glob("*.json"))
     assert len(paths) == 16
     records = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
-    assert all(secret not in path.read_text(encoding="utf-8") for path in paths)
+    assert all(probe_command not in path.read_text(encoding="utf-8") for path in paths)
     assert records[0]["previous_event_sha256"] is None
     for previous, current in zip(records, records[1:]):
         assert current["previous_event_sha256"] == previous["event_sha256"]
@@ -2561,3 +2621,119 @@ def test_proof_reads_bound_oversized_files_and_keep_error_contract(tmp_path):
         with pytest.raises(err) as exc:
             module._load(path)
         assert exc.value.code == code + "_SOURCE_UNREADABLE"
+
+
+@pytest.mark.parametrize(
+    "actual,expected",
+    [
+        ("'a' and 'b'", "'a' only"),
+        ("'A'", "'a'"),
+        ("'a '", "'a'"),
+        ("['A']", "['a']"),
+        ("{'k': 'A'}", "{'k': 'a'}"),
+        ("b'A'", "b'a'"),
+        ("['a', 1]", "['a', True]"),
+        ("returns 'A'", "returns 'a'"),
+        ("returns 'a  b'", "returns 'a b'"),
+        ('{"ok": true, "v": "A"}', '{"ok": true, "v": "a"}'),
+    ],
+)
+def test_review_result_value_preserves_distinct_outcomes(actual, expected):
+    from factoryline.counterexample import _result_value
+
+    assert _result_value(actual) and _result_value(expected)
+    assert _result_value(actual) != _result_value(expected)
+
+
+def test_review_sources_keep_python_physical_lines(tmp_path):
+    from factoryline.evidence_frontier import load_review_context, load_review_sources
+
+    raw = "# x\f\u2028\u0085 y\r\nx = 1\ry = 2\n".encode("utf-8")
+    (tmp_path / "rule.py").write_bytes(raw)
+    expected = {"rule.py": ["# x\f\u2028\u0085 y", "x = 1", "y = 2"]}
+    assert load_review_sources(tmp_path, ["rule.py"])[0] == expected
+    assert load_review_context(tmp_path, {}, {"rule": (False, 1)})[0] == expected
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [
+        "  run('A')  ",
+        "args = {'limit': 0}",
+        "a = 1; run(a)",
+        "tool --input value",
+        r"C:\data\input.json",
+        "escape('<b>x</b>')",
+        "Spec('<2,>1')",
+        "parse('TODO')",
+        "Input(placeholder='name')",
+        "check(1 < 2, 3 > 2)",
+    ],
+)
+def test_qualification_accepts_concrete_inputs_and_quoted_outcomes(stated):
+    from evals import run_detector_outcomes as runner
+
+    vote = dict.fromkeys(runner._BINDINGS | runner._RESPONSE, "bound")
+    vote.update(
+        verdict="PRESENT",
+        guided=False,
+        locations=[dict(file="a.py", line=1)],
+        input=stated,
+        actual="'A'",
+        expected="'a'",
+    )
+    runner._check_qualification_vote(vote)
+    runner._check_qualification_vote(dict(vote, actual="'a '", expected="'a'"))
+    # The same input cannot prove a defect if only the quoting differs.
+    with pytest.raises(ValueError, match="Identical expected and predicted behavior"):
+        runner._check_qualification_vote(dict(vote, actual='"a"'))
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [
+        "some input",
+        "fn(...)",
+        "fn(<value>)",
+        "tool --input <value>",
+        "tool --input=<value>",
+        "fn('placeholder')",
+        "fn('<placeholder>')",
+        'open_file("<path>")',
+        'run("<your input here>")',
+        "f(1)  # it's hypothetical, isn't it",
+        pytest.param("\\'" * 20000, id="oversized"),
+        "fn(placeholder, 1)",
+        "'hypothetical input'",
+        "  ",
+    ],
+)
+def test_qualification_rejects_nonconcrete_inputs(stated):
+    from evals import run_detector_outcomes as runner
+
+    with pytest.raises(ValueError, match="witness"):
+        runner._check_qualification_witness(
+            dict(input=stated, actual="'A'", expected="'a'")
+        )
+
+
+@pytest.mark.parametrize(
+    "actual,expected",
+    [
+        ("'A'", '"A"'),
+        ("u'a'", "'a'"),
+        ("returns 'A'", 'Returns  "A"'),
+        ("It doesn't Work, isn't OK", "it doesn't work, isn't ok"),
+        ("['A']", '[ "A" ]'),
+        ("True", "TRUE"),
+        ("  error  occurred", "Error occurred"),
+        ("", "failure"),
+    ],
+)
+def test_qualification_rejects_missing_or_identical_outcomes(actual, expected):
+    from evals import run_detector_outcomes as runner
+
+    with pytest.raises(ValueError, match="witness|Identical"):
+        runner._check_qualification_witness(
+            dict(input="fn(1)", actual=actual, expected=expected)
+        )

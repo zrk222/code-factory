@@ -183,21 +183,10 @@ class _ScanProgress:
 
 def _analysis_options(args):
     fields = (
-        "root",
-        "max_files",
-        "deep",
-        "staged",
-        "partition",
-        "worktree",
-        "worker_config",
-        "oracle_evidence",
-        "oracle_trust_root",
-        "oracle_trust_sha256",
-        "oracle_environment_sha256",
-        "check_deps",
-        "sarif",
-        "no_fast_checks",
-    )
+        "root max_files deep staged partition worktree worker_config oracle_evidence "
+        "oracle_trust_root oracle_trust_sha256 oracle_environment_sha256 "
+        "check_deps sarif no_fast_checks"
+    ).split()
     return {key: getattr(args, key, None) for key in fields}
 
 
@@ -240,9 +229,17 @@ def supervised_scan(args, stats, local, process):
     if child["reason"] == "stage timed out":
         return progress.partial(budget, child["cleanup_confirmed"])
     if not child["ok"]:
-        raise ValueError(
-            child["reason"] or "Scan worker failed or cleanup could not be verified."
+        cleaned = child["cleanup_confirmed"]
+        result = progress.partial(budget, cleaned)
+        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
+        result["static_security"]["audit_coverage"]["reason"] = cause
+        result["state"] = "INVALID"
+        result["worker_failure"] = dict(
+            result.pop("deadline"),
+            exit_code=child["exit_code"],
+            reason=child["reason"] or cause,
         )
+        return result
     payload = json.loads(child["stdout"])
     if "error" in payload:
         raise ValueError(payload["error"])
@@ -252,7 +249,8 @@ def supervised_scan(args, stats, local, process):
 
 def seal_deadline(result, stats, digest):
     """A partial result has a separate schema and cannot authorize a baseline or a pass."""
-    deadline = result["deadline"]
+    failure = result.get("worker_failure")
+    deadline = failure or result["deadline"]
     coverage = result["static_security"]["audit_coverage"]
     audited, total = coverage["files_audited"], coverage["files_discovered"]
     remainder = (
@@ -260,10 +258,13 @@ def seal_deadline(result, stats, digest):
         if total is None
         else f"{audited} of {total} Python files audited, {coverage['files_remaining']} remaining"
     )
-    result["message"] = (
-        f"BUDGET · stopped at {deadline['seconds']:g}s during {deadline['phase']}. "
-        f"{remainder}. Rerun on a subfolder or increase --time-budget SECONDS."
-    )
+    if failure:
+        stop = f"Scan worker exit {failure['exit_code']} ({failure['reason']})"
+        action = "Inspect the worker failure before retrying."
+    else:
+        stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
+        action = "Rerun on a subfolder or increase --time-budget SECONDS."
+    result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
     if not deadline["cleanup_confirmed"]:
         result["message"] += " Worker cleanup could not be confirmed."
     result["timing"] = {

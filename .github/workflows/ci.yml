@@ -572,7 +572,7 @@ jobs:
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
     # Runner supply limits this job, not test time. Two shards need half the runners.
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -590,17 +590,22 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Use GNU checksum tools for release verification tests
+        timeout-minutes: 3
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
-          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
-          if [[ ! -x "$gnubin/sha256sum" ]]; then
-            brew install coreutils
+          checksum="$(command -v gsha256sum || true)"
+          if [[ -z "$checksum" ]]; then
+            checksum="$(brew --prefix coreutils)/libexec/gnubin/sha256sum"
+            if [[ ! -x "$checksum" ]]; then
+              brew install --force-bottle coreutils
+            fi
           fi
-          "$gnubin/sha256sum" --version
+          "$checksum" --version | grep -F 'GNU coreutils'
           checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
-          ln -s "$gnubin/sha256sum" "$checksums/sha256sum"
+          ln -s "$checksum" "$checksums/sha256sum"
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-

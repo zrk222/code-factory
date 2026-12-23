@@ -3527,6 +3527,7 @@ _DB_CACHE_BYTES = 0
 _DB_CACHE_LOCK = threading.RLock()
 _DB_LOG_FILTER_LOCK = threading.RLock()
 _DB_EXTRACTOR_ID = "native-db-v1"
+_DB_SIGNALS = (b"sqlalchemy", b"sqlite3", b"psycopg", b"alembic")
 
 
 def _nested_async_runner_invocations(test, definitions, targets, aliases):
@@ -3719,7 +3720,40 @@ def database_structure(
     return _database_structure(sources, dialect, migration_order)
 
 
-def _database_structure(sources, dialect, migration_order, python_trees=None):
+def _db_streamed_sources(root, inventory, read_source, snapshots):
+    """Examine files whose bytes were not kept, holding one file's bytes at a time.
+
+    The projection needs only a parsed tree, a digest and a size for Python. A
+    file that changed or cannot be read, decoded or parsed keeps its row and gap.
+    """
+    streamed = SimpleNamespace(files={}, trees={}, signaled=False)
+    rows = []
+    for row in inventory or ():
+        path = row.get("path", "")
+        if row.get("state") == "read" and not row.get("retained"):
+            try:
+                raw = read_source(root, path)
+                text = raw.decode("utf-8", errors="strict")
+                digest = sha256(raw).hexdigest()
+                tree = (snapshots or {}).get(root / path)
+                if not isinstance(tree, ast.Module):
+                    tree = ast.parse(text, filename=path)
+                elif getattr(tree, "_oracle_source_sha256", None) != digest:
+                    raise ValueError("source changed during the scan")
+            except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
+                rows.append(row)
+                continue
+            streamed.files[path] = (digest, len(raw))
+            streamed.trees[path] = tree
+            streamed.signaled |= any(signal in raw for signal in _DB_SIGNALS)
+            row = {**row, "retained": True}
+        rows.append(row)
+    return streamed, None if inventory is None else rows
+
+
+def _database_structure(
+    sources, dialect, migration_order, python_trees=None, streamed=None
+):
     """Project database facts, optionally reusing only invocation-owned trees."""
     from hashlib import sha256 as _sha256
 
@@ -3731,6 +3765,12 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
             "UNSUPPORTED", ["unsupported_dialect"], [], [], [], [], dialect_key
         )
     manifest, inputs, gaps, sql_count = _db_inventory(sources, _sha256)
+    for path, (digest, size) in (streamed or {}).items():
+        manifest.append({"path": path, "sha256": digest, "size": size})
+        inputs.append((path, b"", digest, "python"))  # facts come from its tree
+    if streamed:
+        manifest.sort(key=lambda row: row["path"])
+        inputs.sort(key=lambda row: row[0])
     inputs, order_gaps, normalized_order = _db_apply_migration_order(
         inputs, migration_order
     )
@@ -3755,6 +3795,7 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     )
     _db_migration_order_gaps(inputs, operations, normalized_order, gaps)
     _db_validate_references(tables, queries, gaps)
+    _db_mark_local_schema_misses(inputs, queries, gaps)
     result = {
         "status": "INCOMPLETE" if gaps else "COMPLETE",
         "schema_evolution": {
@@ -3784,6 +3825,48 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     serialized = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
     _db_cache_write(cache_key, serialized)
     return json.loads(serialized)
+
+
+_DB_CREATES_TABLE = re.compile(r"\bCREATE\s+(?:\w+\s+){0,4}TABLE\b", re.IGNORECASE)
+_DB_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
+
+
+def _db_source_creates_table(raw):
+    """Read decoded string literals, so split or escaped SQL cannot hide a schema."""
+    folded = raw.lower()
+    if b"create" not in folded or b"table" not in folded:
+        return False
+    try:
+        nodes = ast.walk(ast.parse(raw))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    literals = [
+        node.value
+        for node in nodes
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    plain = [_DB_SQL_COMMENT.sub(" ", literal) for literal in literals]
+    return bool(_DB_CREATES_TABLE.search("\n".join([*literals, *plain])))
+
+
+def _db_mark_local_schema_misses(inputs, queries, gaps):
+    """Flag a query that cannot match a schema created by its own Python file."""
+    unresolved = {
+        gap.partition(":")[2] for gap in gaps if gap.startswith("query_table_")
+    }
+    if not unresolved:
+        return
+    creators = {
+        path
+        for path, raw, _, kind in inputs
+        if kind == "python" and _db_source_creates_table(raw)
+    }
+    for query in queries:
+        missing = unresolved.intersection(query["tables"])
+        if missing - set(query.get("scoped_tables", {})) and (
+            query.get("source", {}).get("path") in creators
+        ):
+            query["local_schema_miss"] = True
 
 
 def _db_migration_order_gaps(inputs, operations, normalized_order, gaps):

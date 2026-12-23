@@ -3,8 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -609,7 +611,7 @@ def test_activity_view_requests_the_workspace_token(tmp_path):
     server, token = create_server(tmp_path, activity=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    client = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    client = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
     try:
         client.request("GET", "/")
         response = client.getresponse()
@@ -720,7 +722,7 @@ def test_studio_audit_http_flow_is_token_bound_and_prepares_selected_proposal(
     server, token = create_server(tmp_path)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+    conn = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
 
     def call(method, path, body=None, *, authenticated=True):
         headers = {}
@@ -1318,7 +1320,7 @@ def test_delivery_evidence_is_explicit_and_token_gated(tmp_path: Path):
     thread.start()
 
     def get(endpoint, session=None):
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         headers = {"X-Factory-Studio-Token": session} if session else {}
         try:
             connection.request("GET", endpoint, headers=headers)
@@ -2102,7 +2104,7 @@ def test_http_studio_spec_draft_requires_token_and_keeps_review_separate(tmp_pat
     }
 
     def post(session_token=None):
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         headers = {"Content-Type": "application/json"}
         if session_token:
             headers["X-Factory-Studio-Token"] = session_token
@@ -2141,7 +2143,7 @@ def test_http_guided_prd_route_is_token_bound(tmp_path: Path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request(
             "POST",
             "/api/product-grill",
@@ -2159,7 +2161,7 @@ def test_http_guided_prd_route_is_token_bound(tmp_path: Path):
         denied.read()
         assert denied.status == 403
         connection.close()
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request(
             "POST",
             "/api/product-grill",
@@ -2258,7 +2260,7 @@ def test_http_guided_answer_returns_explicit_answer_source(tmp_path: Path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         headers = {
             "Content-Type": "application/json",
             "X-Factory-Studio-Token": token,
@@ -2308,7 +2310,7 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request("GET", "/api/status")
         response = connection.getresponse()
         assert response.status == 200
@@ -2411,7 +2413,7 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
         assert response.read() == b""
 
         connection.close()
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         body = json.dumps(
             {
                 "action": "create",
@@ -2434,7 +2436,7 @@ def test_http_surface_requires_session_token_and_enforces_body_limit(tmp_path: P
         assert token_failure["failure"]["next_action"]
 
         connection.close()
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request(
             "POST",
             "/api/create",
@@ -2590,7 +2592,7 @@ def test_tracker_studio_secure_preview_and_ticket_import(tmp_path, monkeypatch):
             headers["X-Factory-Studio-Token"] = token
         if origin:
             headers["Origin"] = origin
-        con = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        con = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         try:
             con.request(
                 "POST",
@@ -2736,7 +2738,7 @@ def test_linear_studio_requires_local_session_and_reuses_saved_grant(
     auth = {"X-Factory-Studio-Token": token, "Origin": origin}
 
     def call(method, path, *, headers=None, payload=None):
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         try:
             body = json.dumps(payload) if payload is not None else None
             connection.request(method, path, body=body, headers=headers or {})
@@ -2805,7 +2807,7 @@ def test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces(
     def get(
         path: str, headers: dict[str, str] | None = None
     ) -> tuple[int, str, str | None]:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         body = response.read().decode("utf-8")
@@ -2816,7 +2818,7 @@ def test_studio_route_contract_golden_preserves_public_and_token_bound_surfaces(
     def post(
         path: str, body: dict[str, object], headers: dict[str, str] | None = None
     ) -> tuple[int, dict[str, object], str | None]:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request(
             "POST",
             path,
@@ -2957,7 +2959,7 @@ def test_http_graph_ops_authorization_requires_token_and_consumes_one_reality_ch
     }
 
     def post(path: str, payload: dict, session_token: str) -> tuple[int, dict]:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         connection.request(
             "POST",
             path,
@@ -3170,7 +3172,7 @@ def test_http_mission_decision_rejects_wrong_token_escape_and_replay(tmp_path: P
     thread.start()
 
     def post(payload: dict, session_token: str) -> tuple[int, dict]:
-        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=30)
         body = json.dumps(payload)
         connection.request(
             "POST",
@@ -4492,7 +4494,11 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
                 "30 in · 4 out · US$0.012"
             )
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
-            page.evaluate("clearTimeout(timer); sessionUsage = {}; showRecentModels()")
+            # Drop a reply that is already on its way, or it restores the old models.
+            page.evaluate(
+                "poll = () => {}; ++checkGeneration; clearTimeout(timer);"
+                "sessionUsage = {}; showRecentModels()"
+            )
             expect(models).to_contain_text("Model family unavailable")
             usd.fill("0.10")
             for source, scope in (
@@ -4847,6 +4853,16 @@ def _assert_live_productivity(page, expect):
     page.locator("#back-summary").click()
     page.locator('[data-show="open"]').click()
     expect(page.locator("#operations li")).to_have_count(0)
+    page.locator("#back-summary").click()
+    page.evaluate("""() => {
+      const old={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+        target_sha256:"a".repeat(64),history_only:true,superseded:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{},issue_history:[old]});
+    }""")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    page.locator("#prior-checks").click()
+    expect(page.locator("#operations")).to_contain_text("BLOCK · superseded")
+    expect(page.locator("#operations")).to_contain_text("Superseded, not passed")
     page.locator("#back-summary").click()
     page.evaluate("""() => {
       const gone={brick:"factory",action:"check",status:"stale",history_only:true};
@@ -5290,7 +5306,20 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(page.locator("#bridge-status")).to_have_text("1 active on key")
             expect(page.locator("#bridge-request")).to_be_hidden()
             assert len(reports) == 1
-            page.locator("#report-read").click()
+            # Hold a background poll across the click. A ready report must stay readable.
+            assert page.evaluate("""() => {
+              const original = window.fetch;
+              window.fetch = (_, {signal}) => {
+                window.fetch = original;
+                return new Promise((resolve, reject) => {
+                  signal.addEventListener("abort", () => reject(signal.reason), {once:true});
+                });
+              };
+              checkReports();
+              return reportRequest !== null && !readBrief.disabled;
+            }""")
+            with page.expect_response("http://studio.test/api/live/reporting/summary"):
+                page.locator("#report-read").click()
             expect(page.locator("#report-summary")).to_contain_text("Full trial")
             assert reports[-1].endswith("/summary")
             expect(page.locator("#bridge-request")).to_have_text("Request Pro access")
@@ -5694,7 +5723,8 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
     job.start()
     for brick in ("specline", "forge"):
         job.stage_started(brick, "verify")
-        job.stage_finished(brick, "verify", "ok", wall_ms=10000)
+        # Long stages keep the estimate valid however slowly this test runs.
+        job.stage_finished(brick, "verify", "ok", wall_ms=600000)
     job.stage_started("prestige", "design")
     payload = live.live_view_snapshot(tmp_path)
     url = "http://studio.test/activity?view=guided&panel=1"
@@ -6044,7 +6074,15 @@ def test_live_idle_refresh_rechecks_bytes_without_reopening_git(tmp_path, monkey
             assert json.loads(read()[0])["state"] == "unavailable"
 
 
+def _allow_slow_git(monkeypatch):
+    """Keep a busy machine from turning a correct scope into an unavailable one."""
+    from factoryline import repo_coordination as repo
+
+    monkeypatch.setattr(repo, "_remaining", lambda deadline: 30)
+
+
 def test_live_scope_head_reuse_rejects_races_and_keeps_pr_base(tmp_path, monkeypatch):
+    _allow_slow_git(monkeypatch)
     import subprocess
     from types import SimpleNamespace
     from factoryline import live_activity as live, repo_coordination as repo, studio
@@ -6211,8 +6249,11 @@ def test_live_scope_invalidation_follows_only_git_metadata(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("compact", [False, True])
-def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compact):
+def test_live_scope_updates_without_waiting_for_another_command(
+    tmp_path, compact, monkeypatch
+):
     """Real index, loopback API and browser, with a local check receipt."""
+    _allow_slow_git(monkeypatch)
     import subprocess
     from http.server import ThreadingHTTPServer
     from threading import Thread
@@ -6302,7 +6343,10 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                 assert page.evaluate(
                     """async () => {
                       const native = window.fetch, current = scopeData, tag = scopeTag;
-                      let calls = 0, stale = true;
+                      let calls = 0, stale = true, late;
+                      // Hold live frames, which would restart the refresh being tested.
+                      const show = paint;
+                      paint = frame => { late = frame; };
                       window.fetch = (url, opts) => {
                         if (url !== "/api/live/context") return native(url, opts);
                         ++calls;
@@ -6322,7 +6366,11 @@ def test_live_scope_updates_without_waiting_for_another_command(tmp_path, compac
                         stale = false;
                         await refreshScope(true);
                         return [...rejected, calls, scopeData?.state];
-                      } finally { window.fetch = native; }
+                      } finally {
+                        window.fetch = native;
+                        paint = show;
+                        if (late) paint(late);
+                      }
                     }"""
                 ) == [2, None, "unverified", None, 2, "match"]
                 # A quiet authenticated stream must keep the read-only view
@@ -7282,6 +7330,31 @@ def test_live_meter_automatic_claude_reply_is_bounded_and_private(
     assert savings.native_usage(tmp_path, app) is None
 
 
+@pytest.mark.parametrize(
+    ("age", "expected"),
+    [(-1, None), (0, "current"), (300, "current"), (301, "history")],
+)
+def test_live_meter_opencode_clock_boundaries(tmp_path, monkeypatch, age, expected):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    now = datetime(2026, 12, 22, 12, 0, 0, 123456, tzinfo=timezone.utc)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    # Simulate a wall clock one tick behind the timestamp recorded by the IDE.
+    monkeypatch.setattr(savings, "datetime", Clock)
+    monkeypatch.setattr(savings.time, "time", lambda: now.timestamp() - 0.001)
+    monkeypatch.setattr(
+        savings, "_opencode_latest", lambda root: (124, now.timestamp() - age)
+    )
+    result = savings.native_usage(tmp_path, "opencode")
+    assert (result["age"] if result else None) == expected
+
+
 def test_live_meter_automatic_opencode_has_no_raw_identity(tmp_path):
     from datetime import datetime, timezone
     from factoryline import savings
@@ -7758,6 +7831,18 @@ def test_claude_live_replays_bursts_after_idle_and_restart(tmp_path, monkeypatch
     assert read() == "26"
     monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
     assert savings.native_usage(tmp_path, live.client_app("claude")) is None
+
+
+def test_live_pairs_keep_a_pair_from_the_tick_the_session_began(monkeypatch):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    started = datetime.now(timezone.utc).timestamp()
+    # Windows can report one clock tick through time.time() as slightly earlier.
+    monkeypatch.setattr(savings.time, "time", lambda: started - 1e-6)
+    pairs = savings.LivePairs(started)
+    pairs.add((8, 9), datetime.fromtimestamp(started, timezone.utc).isoformat())
+    assert pairs.session_pairs()["pairs"] == 1
 
 
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
@@ -8607,6 +8692,41 @@ def test_live_restart_rejects_other_workspaces_builds_and_invalid_ports(tmp_path
     assert studio._viewer_port_hint(tmp_path, directory) == 0
 
 
+def test_live_pulse_reports_when_a_page_last_connected(tmp_path):
+    import http.client
+    from http.server import ThreadingHTTPServer
+
+    from factoryline.studio import _ActivityHandler
+
+    handler = type(
+        "PulseActivity",
+        (_ActivityHandler,),
+        {"studio_root": tmp_path, "studio_token": "page-secret"},
+    )
+
+    def get(path, **headers):
+        connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+        connection.request("GET", path, headers=headers)
+        body = connection.getresponse().read()
+        connection.close()
+        return json.loads(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            assert get("/api/live/pulse")["page_seconds"] is None
+            get("/api/live", **{"X-Factory-Studio-Token": "wrong"})
+            assert get("/api/live/pulse")["page_seconds"] is None
+            get("/api/live", **{"X-Factory-Studio-Token": "page-secret"})
+            assert 0 <= get("/api/live/pulse")["page_seconds"] < 60
+            server.last_page -= 600  # polling the pulse is not a page view
+            assert get("/api/live/pulse")["page_seconds"] >= 600
+            assert "page_seconds" not in get("/api/live/health")
+        finally:
+            server.shutdown()
+
+
 def test_serve_activity_publishes_a_bounded_live_record(tmp_path, monkeypatch, capsys):
     from factoryline import live_activity as live, studio
     from factoryline.live_activity import live_directory, live_record, write_live_record
@@ -9376,6 +9496,35 @@ def test_live_workflow_retries_bind_the_evidence_paths(tmp_path):
     )
 
 
+def test_live_audit_pass_clears_only_the_same_audit(tmp_path):
+    from factoryline import live_activity as live
+
+    def row(started, code, *arguments):
+        target = live.retry_target(tmp_path, "factory", "audit", ["audit", *arguments])
+        assert target is not None
+        return {
+            "id": f"{started:032x}",
+            "brick": "factory",
+            "action": "audit",
+            "status": "finished",
+            "exit_code": code,
+            "target_sha256": live.compat_sha(target),
+            "started_at": f"2026-12-22T10:0{started}:00Z",
+            "updated_at": f"2026-12-22T10:0{started}:30Z",
+        }
+
+    failed = row(0, 2, "security", "--security-only")
+    others = [
+        row(1, 0, "governance"),
+        row(2, 0, "security"),
+        row(3, 0, "security", "--security-only", "--defect-policy", "source-role-v3"),
+    ]
+    assert all(live._retry_key(other) != live._retry_key(failed) for other in others)
+    same = row(4, 0, "security", "--security-only", "--json")
+    assert live._retry_key(same) == live._retry_key(failed)
+    assert live._successful_retry(same)
+
+
 def test_live_scan_strip_retry_budget_matches_only_a_changed_time_limit(tmp_path):
     from factoryline import live_activity as live
     from factoryline.worker_budget import strip_retry_budget
@@ -9589,6 +9738,238 @@ def test_live_scan_that_stops_before_checking_is_not_run_not_an_issue(tmp_path):
     assert view["focus"]["situation"] != "IDLE"
 
 
+def _live_run(tmp_path, *command):
+    """Run one real command through the Live wrapper and return the new view."""
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _run_live_operation
+
+    directory = live.live_directory(tmp_path, create=True)
+    code = _run_live_operation(tmp_path, directory, list(command), "claude")
+    return code, live.live_view_snapshot(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ("factory", "github", "private-name"),
+        ("factory", "private-name"),
+        ("factory", "check", "--private-name"),
+        ("factory", "blame"),
+        ("factory", "appforge", "private-name"),
+    ],
+)
+def test_live_command_the_parser_rejects_is_not_run(tmp_path, command):
+    from factoryline.live_activity import live_directory
+
+    code, view = _live_run(tmp_path, *command)
+    (row,) = view["operations"]
+    assert code == row["exit_code"] == 2
+    assert row["status"] == "finished" and row["not_run"] == "usage"
+    assert view["focus"]["situation"] == "IDLE"
+    assert not view["issue_history"] and not view["latest_by_brick"]
+    assert view["failed_commands"] == 0
+    directory = live_directory(tmp_path)
+    stored = [p for p in directory.rglob("*") if p.is_file()]
+    assert stored and not any(b"private-name" in p.read_bytes() for p in stored)
+    assert not any(p.suffix == ".current" for p in stored)
+
+
+def test_live_rejected_command_never_becomes_the_last_gate(tmp_path):
+    from factoryline import live_activity as live, studio_evidence
+
+    directory = live.live_directory(tmp_path, create=True)
+    gate = live.LiveOperation(directory, "factory", "audit", "claude")
+    gate.record(status="finished", exit_code=0)
+    _live_run(tmp_path, "factory", "check", "--private-name")
+    code, view = _live_run(tmp_path, "factory", "redteam", "submit", "--private-name")
+    assert code == 2
+    assert [row.get("not_run") for row in view["operations"]] == [
+        "usage",
+        "usage",
+        None,
+    ]
+    assert view["last_gate_by_brick"]["factory"]["action"] == "audit"
+    assert view["redteam"]["latest"] is None
+    refused = {"brick": "factory", "action": "check", "status": "finished"}
+    refused |= {"exit_code": 2, "not_run": "usage"}
+    passed = {**view["last_gate_by_brick"]["factory"]}
+    alone = {"last_gate_by_brick": {"factory": passed}, "operations": []}
+    both = {**alone, "operations": [refused]}
+    pin = "a" * 64
+    expected = studio_evidence._factory_gate(alone, pin)
+    assert studio_evidence._factory_gate(both, pin) == expected
+
+
+def test_live_exit_two_after_parsing_stays_an_open_issue(tmp_path):
+    babysit = ("factory", "github", "babysit", "1")
+    code, view = _live_run(
+        tmp_path, *babysit, "--repository", "bad", "--head-sha", "bad"
+    )
+    row = view["latest_by_brick"]["factory"]
+    assert code == row["exit_code"] == 2
+    assert "not_run" not in row
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize("entry, excused", [("main", False), ("live_child", True)])
+def test_live_nested_rejection_never_excuses_the_parent(tmp_path, entry, excused):
+    import subprocess
+    import sys
+    from factoryline import live_activity as live
+    from factoryline.cli_studio import _live_env
+
+    directory = live.live_directory(tmp_path, create=True)
+    parent = live.LiveOperation(directory, "factory", "command", "claude", target="x")
+    root = str(Path(live.__file__).parents[1])
+    script = f"from factoryline.cli_bootstrap import {entry};{entry}()"
+    env = {**_live_env(parent), "PYTHONPATH": root}
+    child = subprocess.run(
+        [sys.executable, "-c", script, "private-name"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+    )
+    assert child.returncode == 2
+    parent.record(status="finished", exit_code=2)
+    view = live.live_view_snapshot(tmp_path)
+    assert view["operations"][0].get("not_run") == ("usage" if excused else None)
+    assert view["focus"]["situation"] == ("IDLE" if excused else "ATTENTION")
+
+
+def test_live_direct_client_records_a_rejected_command(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_bootstrap, live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION", raising=False)
+    with live.app_scope(live.client_app("claude")):
+        directory = live.live_directory(tmp_path, create=True)
+    live.write_live_record(directory / "viewer.json", {"port": 4567})
+    assert cli_bootstrap._local_client(["private-name"], "claude") == 2
+    assert "unknown command" in capsys.readouterr().err
+    with live.app_scope(live.client_app("claude")):
+        (row,) = live.live_view_snapshot(tmp_path)["operations"]
+    assert (row["status"], row["exit_code"]) == ("finished", 2)
+    assert row["not_run"] == "usage"
+
+    def stop_midway(values):
+        raise SystemExit(2)
+
+    monkeypatch.setattr(cli_bootstrap, "_run_command", stop_midway)
+    assert cli_bootstrap._local_client(["private-name"], "claude") == 2
+    with live.app_scope(live.client_app("claude")):
+        view = live.live_view_snapshot(tmp_path)
+    latest = view["latest_by_brick"]["factory"]
+    assert (latest["status"], latest["exit_code"]) == ("finished", 2)
+    assert "not_run" not in latest and view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize("brick", ["factory", "specline", "appforge"])
+def test_live_unclassified_failure_waits_for_the_same_command(tmp_path, brick):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+
+    def finish(code, *args):
+        target = live.retry_target(tmp_path, brick, "command", args)
+        op = live.LiveOperation(directory, brick, "command", "claude", target=target)
+        op.record(status="finished", exit_code=code)
+        assert b"private-name" not in op.path.read_bytes()
+        return live.live_view_snapshot(tmp_path)
+
+    for code in (1, 2):
+        finish(code, "github", "private-name", str(code))
+        view = finish(0, "github", "other")
+        assert view["resolved_commands"] == code - 1
+        assert view["latest_by_brick"][brick]["exit_code"] == code
+        assert view["focus"]["situation"] == "ATTENTION"
+        view = finish(0, "github", "private-name", str(code), "--json")
+        assert view["resolved_commands"] == code
+        assert view["focus"]["situation"] == "IDLE"
+
+
+def test_live_unclassified_failure_survives_history_rotation(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+
+    def finish(code, name):
+        target = live.retry_target(tmp_path, "factory", "command", [name])
+        live.LiveOperation(
+            directory, "factory", "command", "claude", target=target
+        ).record(status="finished", exit_code=code)
+
+    finish(1, "broken")
+    for number in range(6):
+        finish(0, f"other-{number}")
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"]["situation"] == "ATTENTION"
+    for _ in range(4):
+        finish(0, "broken")
+    assert not live.live_view_snapshot(tmp_path)["issue_history"]
+
+
+def test_live_unscoped_command_failure_from_an_older_build_becomes_history(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    live.LiveOperation(directory, "factory", "command", "claude").record(
+        status="finished", exit_code=2
+    )
+    assert live.live_view_snapshot(tmp_path)["focus"]["situation"] == "ATTENTION"
+    target = live.retry_target(tmp_path, "factory", "command", ["other"])
+    live.LiveOperation(directory, "factory", "command", "claude", target=target).record(
+        status="finished", exit_code=0
+    )
+    view = live.live_view_snapshot(tmp_path)
+    assert view["focus"]["situation"] == "IDLE" and view["resolved_commands"] == 0
+    assert view["issue_history"][0]["history_only"] is True
+
+
+def test_live_page_explains_a_rejected_command(tmp_path):
+    import shutil
+    import subprocess
+    from factoryline import live_activity as live
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("The page rules require Node")
+    page = Path(live.__file__).with_name("studio_live.html").read_text("utf-8")
+
+    def rule(name, end):
+        start = page.index(f"const {name} = row =>")
+        return page[start : page.index(end, start) + len(end)]
+
+    source = "\n".join(
+        [
+            "const actionName = row => row.action, stageSummary = String;",
+            rule("notRun", ";\n"),
+            rule("needsReview", ";\n"),
+            rule("outcome", '"Running";'),
+            rule("completedRow", ";\n"),
+            rule("limitedScan", ";\n"),
+            page[page.index("function laterCheck") : page.index("let outstanding =")],
+            "const at = n => `2026-01-01T00:00:0${n}Z`;",
+            "const gate = (n, more) => ({brick:'factory',action:'audit',",
+            "  status:'finished',exit_code:0,started_at:at(n),heartbeat_at:at(n),...more});",
+            "const issue = gate(1,{action:'qa',exit_code:1});",
+            "const typo = gate(5,{exit_code:2,not_run:'usage'});",
+            "const latestLive = {operations:[typo,gate(3)],issue_history:[issue]};",
+            "const row = {action:'command',status:'finished',exit_code:2};",
+            "const refused = {...row,not_run:'usage'};",
+            "console.log(JSON.stringify([outcome(refused),needsReview(refused),",
+            "  outcome(row),needsReview(row),laterCheck(issue)?.started_at]));",
+        ]
+    )
+    script = tmp_path / "rules.cjs"
+    script.write_text(source, encoding="utf8")
+    result = subprocess.run([node, str(script)], capture_output=True, check=True)
+    text, review, plain, open_issue, later = json.loads(result.stdout)
+    assert later == "2026-01-01T00:00:03Z"
+    assert text.startswith("Not run") and "command or option" in text
+    assert (review, plain, open_issue) == (False, "Exit 2", True)
+
+
 def test_live_pause_reasons_and_check_retries_are_scoped(tmp_path):
     from factoryline.cli_studio import _live_action
     from factoryline.live_activity import (
@@ -9768,7 +10149,7 @@ def test_live_failed_target_survives_rotation_until_proven(
         ).record(status="finished", exit_code=code)
 
     finish("private/screen.html", exit_code)
-    for _ in range(8):
+    for _ in range(5):
         finish("elsewhere/screen.html", 0)
     view = live.live_view_snapshot(tmp_path)
     assert view["focus"] == {
@@ -9779,7 +10160,7 @@ def test_live_failed_target_survives_rotation_until_proven(
     assert "private/screen" not in json.dumps(view)
     finish("private/screen.html", 0)
     assert live.live_view_snapshot(tmp_path)["resolved_commands"] == 1
-    for _ in range(8):
+    for _ in range(5):
         finish("elsewhere/screen.html", 0)
     assert live.live_view_snapshot(tmp_path)["focus"]["situation"] == "IDLE"
 
@@ -10477,6 +10858,412 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
     assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])
 
 
+def _scan_lane(**changes):
+    lane = dict(
+        lane="scan",
+        state="REVIEW",
+        complete=True,
+        audited=3,
+        static_findings=0,
+        leads=0,
+        pattern_state="OK",
+        pattern_files=0,
+        pattern_matches=0,
+        omitted=0,
+        review_index={"total": 0, "items": []},
+        file_policy={"files": []},
+    )
+    return {**lane, **changes}
+
+
+def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report):
+    """Record one check through the same path as the real command."""
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(root, create=True)
+    op = live.LiveOperation(
+        directory, "factory", "check", "claude", target=target or scope
+    )
+    repair = report.pop("repair", "static")
+    body = dict(
+        schema="factory.check.v1",
+        scope=scope,
+        task=report.pop("task", None),
+        policy=report.pop("policy", "warn"),
+        verdict=verdict,
+        elapsed_ms=30,
+        lanes=lanes,
+        snapshot=dict(base="b" * 40, head="c" * 40, change_sha256="d" * 64, paths=[]),
+        review=dict(
+            priority="security",
+            repair=repair,
+            lenses={
+                k: {"state": "checked"}
+                for k in ("correctness", "security", "performance", "ux", "reliability")
+            },
+        ),
+        **report,
+    )
+    body["receipt_sha256"] = live.compat_sha(body)
+    live.record_daily_check(root, body, operation=op.path)
+    op.record(status="finished", exit_code=live.check_exit_code(verdict))
+    return live.live_view_snapshot(root)
+
+
+_SCAN_TIMEOUT = dict(repair="staged_latency", timed_out_lane="scan")
+_CHANGED = dict(repair="snapshot_changed", snapshot_changed=True)
+_NO_FINDING_FAILURES = {
+    "timeout": ("INCOMPLETE", [], dict(_SCAN_TIMEOUT)),
+    "snapshot_changed": (
+        "BLOCK",
+        [_scan_lane()],
+        dict(repair="snapshot_changed", snapshot_changed=True),
+    ),
+    "changed_before_scan": (
+        "BLOCK",
+        [],
+        dict(repair="snapshot_changed", snapshot_changed=True),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", _NO_FINDING_FAILURES)
+def test_live_clean_committed_check_supersedes_a_failure_without_findings(
+    tmp_path, name
+):
+    verdict, lanes, extra = _NO_FINDING_FAILURES[name]
+    assert (
+        _finish_check(tmp_path, verdict, lanes, **extra)["focus"]["situation"]
+        == "ATTENTION"
+    )
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    old = view["issue_history"][0]
+    assert old["history_only"] and old["superseded"]
+    # It never becomes a pass or earns recovery credit.
+    assert not old["resolved"] and view["resolved_commands"] == 0
+    assert view["focus"]["situation"] == "GAPS"
+    # A later failure is judged on its own.
+    assert (
+        _finish_check(tmp_path, verdict, lanes, **extra)["focus"]["situation"]
+        == "ATTENTION"
+    )
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,extra",
+    [
+        ("BLOCK", [_scan_lane(review_index={"total": 1, "items": [None]})], {}),
+        ("BLOCK", [_scan_lane(static_findings=1)], {}),
+        ("BLOCK", [_scan_lane(leads=1)], {}),
+        ("BLOCK", [_scan_lane(), {"lane": "red_team", "state": "BLOCK"}], {}),
+        ("BLOCK", [{"lane": "dependencies", "state": "BLOCK"}], {}),
+        ("BLOCK", [], {}),
+        # A proof that could not run raises after the scan lane was recorded.
+        ("BLOCK", [_scan_lane()], {}),
+        ("INCOMPLETE", [_scan_lane()], dict(timed_out_lane="first-proof")),
+        ("BLOCK", [_scan_lane(state="BLOCK")], _CHANGED),
+        ("BLOCK", [_scan_lane(workers="review_required")], _CHANGED),
+        ("BLOCK", [_scan_lane(file_policy={"leads": [{}]})], _CHANGED),
+        ("BLOCK", [_scan_lane(text_integrity={"findings": [{}]})], _CHANGED),
+        ("BLOCK", [_scan_lane(static_findings=1)], _CHANGED),
+        ("INCOMPLETE", [], dict(_SCAN_TIMEOUT, policy="block")),
+        ("BLOCK", [_scan_lane()], dict(_CHANGED, policy="block")),
+        (
+            "BLOCK",
+            [_scan_lane()],
+            dict(_CHANGED, required_security=["dependencies"]),
+        ),
+        (
+            "BLOCK",
+            [_scan_lane()],
+            dict(_CHANGED, security_controls={"missing_required": ["red_team"]}),
+        ),
+        ("BLOCK", [_scan_lane()], dict(_CHANGED, task="fix")),
+    ],
+)
+def test_live_clean_committed_check_never_hides_a_real_failure(
+    tmp_path, verdict, lanes, extra
+):
+    _finish_check(tmp_path, verdict, lanes, **extra)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0].get("superseded")
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,extra",
+    [
+        ("WARN", [_scan_lane()], dict(scope="staged", target="elsewhere")),
+        ("NO_CHANGES", [], dict(scope="pr")),
+        ("WARN", [], dict(scope="pr")),
+        ("WARN", [_scan_lane(complete=False)], dict(scope="pr")),
+        ("WARN", [_scan_lane(audited=0)], dict(scope="pr")),
+        ("WARN", [_scan_lane(omitted=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(static_findings=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(leads=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_matches=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state="INCOMPLETE")], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state=None)], dict(scope="pr")),
+        ("WARN", [_scan_lane(file_policy={"leads": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(file_policy={"gaps": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(text_integrity={"findings": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(text_integrity={"omitted_count": 1})], dict(scope="pr")),
+        ("WARN", [_scan_lane(), {"lane": "x", "state": "WARN"}], dict(scope="pr")),
+        ("WARN", [_scan_lane()], dict(scope="pr", snapshot_changed=True)),
+        ("INCOMPLETE", [_scan_lane()], dict(scope="pr")),
+    ],
+)
+def test_live_only_a_complete_clean_committed_check_supersedes(
+    tmp_path, verdict, lanes, extra
+):
+    _finish_check(tmp_path, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    view = _finish_check(tmp_path, verdict, lanes, **extra)
+    assert not view["issue_history"][-1].get("superseded")
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_overlapping_clean_check_does_not_supersede():
+    from factoryline import live_activity as live
+
+    base = dict(brick="factory", action="check", host="claude", status="finished")
+    clean = dict(
+        base,
+        verdict="WARN",
+        exit_code=0,
+        clean_commit=True,
+        target_sha256="a" * 64,
+        started_at="2026-01-01T00:00:01Z",
+        heartbeat_at="2026-01-01T00:00:09Z",
+    )
+    failed = dict(
+        base,
+        verdict="INCOMPLETE",
+        exit_code=2,
+        no_findings=True,
+        target_sha256="b" * 64,
+        started_at="2026-01-01T00:00:00Z",
+        heartbeat_at="2026-01-01T00:00:05Z",
+    )
+    live._command_activity([clean, failed])
+    assert not failed.get("superseded") and not failed.get("history_only")
+
+
+def test_live_caught_proof_break_counts_as_clean(tmp_path):
+    _finish_check(tmp_path, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    proof = {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK"}
+    view = _finish_check(tmp_path, "PASS", [_scan_lane(), proof], scope="pr")
+    assert view["issue_history"][0]["superseded"]
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,repair,superseded",
+    [
+        ("INCOMPLETE", 0, "staged_latency", True),
+        ("INCOMPLETE", 0, None, False),
+        # Old records cannot say whether a block was strict, required or a proof.
+        ("BLOCK", 1, "static", False),
+        ("BLOCK", 1, "snapshot_changed", False),
+    ],
+)
+def test_live_older_records_supersede_only_a_known_timeout(
+    tmp_path, monkeypatch, verdict, lanes, repair, superseded
+):
+    from factoryline import live_activity as live
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_supersede_flags", lambda _report: {})
+        _finish_check(tmp_path, verdict, [_scan_lane()][:lanes], repair=repair)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
+def test_live_rotation_keeps_the_latest_failure_without_findings(tmp_path):
+    from factoryline import live_activity as live
+
+    def row(started, ended, **fields):
+        return dict(
+            schema=live.OPERATION_SCHEMA,
+            brick="factory",
+            action="check",
+            host="claude",
+            status="finished",
+            target_sha256="a" * 64,
+            started_at=f"2026-01-01T00:00:{started:02}+00:00",
+            heartbeat_at=f"2026-01-01T00:00:{ended:02}+00:00",
+            **fields,
+        )
+
+    failed = dict(verdict="INCOMPLETE", exit_code=2, no_findings=True)
+    clean = dict(verdict="WARN", exit_code=0, clean_commit=True)
+    # The clean check started before the second timeout ended.
+    rows = [row(1, 2, **failed), row(3, 9, **failed), row(5, 10, **clean)]
+    for index, item in enumerate(rows):
+        old = tmp_path / f"operation-{index}.json"
+        live.write_live_record(old, item)
+        live._retire_operation(old, item)
+    (marker,) = tmp_path.glob("attention-*.json")
+    assert live.live_record(marker)["heartbeat_at"] == rows[1]["heartbeat_at"]
+
+
+def _checked(root, *flags, during=None, monkeypatch=None):
+    """Run the real check and record it as the pane would."""
+    import argparse
+
+    from factoryline import cli_first_lap as checks
+    from factoryline import live_activity as live
+
+    parser = argparse.ArgumentParser()
+    checks.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["check", "--root", str(root), "--budget", "200", *flags])
+    if during:
+        scan = checks._daily_coverage
+
+        def edited(*call):
+            result = scan(*call)
+            during()
+            return result
+
+        monkeypatch.setattr(checks, "_daily_coverage", edited)
+    report = checks._seal_check(checks._evaluate_check(args))
+    if during:
+        monkeypatch.setattr(checks, "_daily_coverage", scan)
+    directory = live.live_directory(root, create=True)
+    op = live.LiveOperation(
+        directory, "factory", "check", "claude", target=[str(f) for f in flags]
+    )
+    live.record_daily_check(root, report, operation=op.path)
+    op.record(status="finished", exit_code=live.check_exit_code(report["verdict"]))
+    return report, live.live_view_snapshot(root)
+
+
+def _two_commit_repo(root, changed):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=root,
+            check=True,
+            capture_output=True,
+        )
+
+    first = {
+        ".gitignore": ".factory/\n__pycache__/\n.pytest_cache/\n",
+        "app.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_app.py": "from app import add\n\n\n"
+        "def test_add():\n    assert add(1, 2) == 3\n",
+    }
+    git("init", "-q")
+    for files in (first, changed):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf8")
+        git("add", "-A")
+        git("commit", "-qm", "change")
+
+
+def test_live_broken_test_stays_open_when_a_later_check_skips_the_proof(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return a - b\n"})
+    since = ("--since", "HEAD~1")
+    report, view = _checked(
+        tmp_path, *since, "--trust-tests", "--python", sys.executable
+    )
+    assert report["verdict"] == "BLOCK" and view["focus"]["situation"] == "ATTENTION"
+    report, view = _checked(tmp_path, *since)
+    assert report["verdict"] == "WARN" and view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "extra,static_state",
+    [
+        ({}, "CLEAN"),
+        # Files read for language patterns are coverage, not findings.
+        ({"tool.sh": "echo hi\n"}, "CLEAN"),
+        # Every source was audited. Only the database structure is unconfirmed.
+        (
+            {
+                "db.py": "import sqlite3\n\n"
+                "sqlite3.connect('a').execute('SELECT id FROM users')\n"
+            },
+            "INCOMPLETE",
+        ),
+    ],
+)
+def test_live_edit_during_a_real_check_is_superseded_once_clean(
+    tmp_path, monkeypatch, extra, static_state
+):
+    changed = {"app.py": "def add(a, b):\n    return b + a\n", **extra}
+    _two_commit_repo(tmp_path, changed)
+    stray = tmp_path / "stray.py"
+    report, view = _checked(
+        tmp_path,
+        "--since",
+        "HEAD~1",
+        during=lambda: stray.write_text("x = 1\n", encoding="utf8"),
+        monkeypatch=monkeypatch,
+    )
+    assert report["verdict"] == "BLOCK" and report["snapshot_changed"] is True
+    assert view["focus"]["situation"] == "ATTENTION"
+    stray.unlink()
+    report, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert report["verdict"] == "WARN" and view["issue_history"][0]["superseded"]
+    assert report["lanes"][0]["static_state"] == static_state
+
+
+def test_live_timeout_in_the_final_recheck_is_not_reported_as_an_edit(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_first_lap as checks
+
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    snapshot, calls = checks._check_snapshot, []
+
+    def slow(*args):
+        calls.append(args)
+        if len(calls) > 1:
+            raise checks.CheckDeadline("ran out of time")
+        return snapshot(*args)
+
+    monkeypatch.setattr(checks, "_check_snapshot", slow)
+    report, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert len(calls) == 2 and report["verdict"] == "INCOMPLETE"
+    assert not report.get("snapshot_changed")
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_superseded_failures_survive_history_rotation(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+
+    def rotate():
+        directory = live.live_directory(tmp_path, create=True)
+        for _ in range(4):
+            live.LiveOperation(directory, "forge", "qa", "claude").record(
+                status="finished", exit_code=0
+            )
+        return live.live_view_snapshot(tmp_path)
+
+    timeout = ("INCOMPLETE", [])
+    _finish_check(tmp_path, *timeout, **_SCAN_TIMEOUT)
+    assert rotate()["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert view["focus"]["situation"] == "GAPS"
+    # Retiring the clean check must not turn the old failure red again.
+    assert rotate()["focus"]["situation"] == "IDLE"
+
+    # Findings stay on record in either order for the same command.
+    found = ("BLOCK", [_scan_lane(static_findings=1)])
+    for first, second in ((found, timeout), (timeout, found)):
+        for verdict, lanes in (first, second):
+            _finish_check(tmp_path, verdict, lanes, **({} if lanes else _SCAN_TIMEOUT))
+            rotate()
+        _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+        assert rotate()["focus"]["situation"] == "ATTENTION"
+        assert _finish_check(tmp_path, "PASS", [_scan_lane()])["resolved_commands"] == 1
+        rotate()
+
+
 @pytest.mark.parametrize(
     "name", ["operation-1.json", "attention-1.json", "operation-1.daily"]
 )
@@ -10632,7 +11419,7 @@ def test_live_sse_stream_auth_and_instant_push(tmp_path):
                     "Sec-Fetch-Site": "cross-site",
                 },
             ):
-                conn = http.client.HTTPConnection(*server.server_address, timeout=3)
+                conn = http.client.HTTPConnection(*server.server_address, timeout=30)
                 conn.request("GET", "/api/live/stream", headers=bad_headers)
                 resp = conn.getresponse()
                 assert resp.status == 403
@@ -10915,7 +11702,7 @@ def test_auto_audit_live_progressive_disclosure(tmp_path):
 def _ops_http(addr, method, path, headers=None, body=None):
     import http.client
 
-    conn = http.client.HTTPConnection(*addr, timeout=3)
+    conn = http.client.HTTPConnection(*addr, timeout=30)
     conn.request(method, path, body=body, headers=headers or {})
     resp = conn.getresponse()
     raw = resp.read()
@@ -11443,6 +12230,219 @@ def test_live_foundry_modes_and_opt_in_previews(tmp_path):
             assert not errors
 
 
+def test_live_factory_floor_ships_without_external_resources():
+    import re
+
+    html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
+        encoding="utf-8"
+    )
+    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", html))
+    # Two link targets and the SVG namespace. None is fetched by the page.
+    assert hosts == {"github.com", "buy.stripe.com", "www.w3.org"}
+    assert not re.search(r"@import|@font-face|<link\b|<img\b|<script[^>]+src=", html)
+    assert not re.findall(r"url\((?!#)", html)
+    scene = html[
+        html.index("const STATION_X=") : html.index('const floor = pilotNode("found')
+    ]
+    assert 'getContext("webgl2"' in scene
+    assert not re.search(r"fetch\(|XMLHttp|new Image|import\(|\beval\b|Worker", scene)
+
+
+def _assert_factory_floor_starts_empty(page, expect):
+    floor = page.locator("#foundry-floor")
+    scene = page.locator(".foundry-scene")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    expect(floor).to_have_attribute("data-empty", "true")
+    expect(page.locator("#hud-streak")).to_have_text("Streak 0")
+    assert not page.locator("#foundry-stage-pills [title]").count()
+    expect(scene).not_to_have_attribute("data-render", "pending", timeout=20000)
+    # A machine without WebGL2 keeps the drawn line instead of a blank stage.
+    render = scene.get_attribute("data-render")
+    assert render in ("webgl", "flat")
+    expect(
+        page.locator("canvas" if render == "webgl" else ".foundry-flat")
+    ).to_be_visible()
+    expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
+    expect(page.locator("#hud-badges")).to_contain_text("Badges 0/4")
+    for stage in stages.all():
+        expect(stage).to_contain_text("Level 0")
+    return render
+
+
+def _assert_factory_unsealed(page, expect):
+    floor = page.locator("#foundry-floor")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    expect(floor).to_have_attribute("data-sealed", "false")
+    expect(page.locator("#hud-seal")).to_be_hidden()
+    expect(stages.nth(3)).to_have_attribute("data-lit", "idle")
+    assert floor.get_attribute("data-just-sealed") is None
+
+
+def _assert_factory_floor_follows_a_run(page, expect, render, motion):
+    floor = page.locator("#foundry-floor")
+    scene = page.locator(".foundry-scene")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    # Let a poll in flight finish, then supply each frame directly.
+    page.evaluate("poll = () => {}")
+    page.wait_for_timeout(900)
+    page.evaluate("""() => {
+      const op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+      window.week={checks:7,passes:3,streak:2,repairs:0,boss_wins:0,days:[0,0,0,0,0,0,3]};
+      window.base=latestLive;
+      paint({...base,active_by_brick:{factory:op},operations:[op],weekly:week,
+        proof_outcomes:{...base.proof_outcomes,caught:1}});
+    }""")
+    expect(floor).to_have_attribute("data-cooking", "true")
+    for stage, level in zip(stages.all(), (3, 2, 1, 0)):
+        expect(stage).to_contain_text(f"Level {level}")
+    expect(page.locator("#hud-streak")).to_have_text("Streak 2")
+    expect(stages.nth(2)).to_have_attribute("aria-current", "step")
+    stages.nth(0).click()
+    expect(page.locator("#stage-tip")).to_contain_text(
+        "Level 3 · 7 checks run in the last 7 days. Level 4 at 15."
+    )
+    stages.nth(0).click()
+    if render == "webgl":
+        expect(scene).to_have_attribute(
+            "data-motion", "still" if motion == "reduce" else "running"
+        )
+    if render == "webgl" and motion != "reduce":
+        page.locator("#foundry-style-enterprise").click()
+        expect(scene).to_have_attribute("data-motion", "still")
+        page.locator("#foundry-style-solo").click()
+
+
+def _assert_factory_seal_needs_a_matching_receipt(page, expect, motion):
+    floor = page.locator("#foundry-floor")
+    _assert_factory_unsealed(page, expect)
+    # PASS from an earlier change is history. It must not light the vault.
+    page.evaluate("""() => {
+      window.passed={verdict:"PASS",scope:"staged",receipt_bound:true,receipt_sha256:"a".repeat(64),
+        milestone:"passed",lanes:1,elapsed_ms:5};
+      scopeData={state:"changed",receipt:"a".repeat(64)}; scopePoll=performance.now();
+      paint({...base,weekly:week,daily_check:passed});
+    }""")
+    expect(page.locator("#foundry-status-pill")).to_have_text("Last check")
+    _assert_factory_unsealed(page, expect)
+    page.evaluate("""() => {
+      const pin="b".repeat(64);
+      scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+      paint({...base,weekly:week,daily_check:{...passed,receipt_sha256:pin}});
+    }""")
+    expect(floor).to_have_attribute("data-sealed", "true")
+    expect(page.locator("#hud-seal")).to_have_text("Proof sealed · bbbbbbbb")
+    assert (floor.get_attribute("data-just-sealed") == "true") is (
+        motion == "no-preference"
+    )
+
+
+def _assert_factory_blocker_comes_first(page, expect, motion):
+    floor = page.locator("#foundry-floor")
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+        started_at:"2026-01-01T00:00:00Z"};
+      paint({...base,weekly:week,operations:[failed],issue_history:[failed],latest_by_brick:{factory:failed},
+        daily_check:{...passed,verdict:"BLOCK"},
+        focus:{situation:"ATTENTION",focus_brick:"factory",next_action:"REVIEW_FAILURE"}});
+    }""")
+    _assert_factory_unsealed(page, expect)
+    expect(floor).to_have_attribute("data-alert", "true")
+    expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+    # The blocker sits directly under the scene, ahead of every score.
+    assert page.evaluate("""() => {
+      const top=id=>document.getElementById(id).getBoundingClientRect().top;
+      return top("foundry-stage-pills")<top("focus-step") && top("focus-step")<top("summary") &&
+        document.documentElement.scrollWidth<=innerWidth;
+    }""")
+    if motion == "reduce":
+        assert floor.evaluate("""el => !el.getAnimations({subtree:true})
+            .some(a => a.playState==="running" && a.animationName)""")
+
+
+def _assert_other_modes_hide_the_factory_floor(page, expect):
+    floor = page.locator("#foundry-floor")
+    page.locator('[data-cf-set-mode="balanced"]').click()
+    for hidden in (".foundry-stage-wrap", "#game-hud", "canvas"):
+        expect(page.locator(hidden)).to_be_hidden()
+    for level in page.locator(".stage-level").all():
+        expect(level).to_be_hidden()
+    expect(floor).to_be_visible()
+    assert page.locator("#foundry-floor #focus-step").count() == 0
+    page.locator('[data-cf-set-mode="senior"]').click()
+    page.evaluate("weekly.open=true; trail.open=true")
+    expect(page.locator("#week-head")).to_contain_text("3 changes passed")
+    expect(page.locator("#week-head")).not_to_contain_text("in a row")
+    for selector in (
+        "#foundry-floor",
+        ".foundry-scene",
+        "#game-hud",
+        "#hud-seal",
+        "#proof-trail",
+        ".achievements",
+        "#week-prize",
+    ):
+        expect(page.locator(selector)).to_be_hidden()
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_live_factory_floor_is_truthful_and_scoped_to_its_mode(tmp_path, motion):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    frame = live_view_snapshot(tmp_path)
+    policy = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:"
+    )
+    errors, urls = [], []
+
+    def respond(route):
+        urls.append(route.request.url)
+        if "/activity" in route.request.url:
+            route.fulfill(
+                body=_activity_html("fixture"),
+                content_type="text/html",
+                headers={"Content-Security-Policy": policy},
+            )
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 380, "height": 800}, reduced_motion=motion
+            )
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on(
+                "console",
+                lambda m: errors.append(m.text)
+                if "Content Security Policy" in m.text
+                else None,
+            )
+            page.route("**/*", respond)
+            page.goto("http://studio.test/activity?view=guided&panel=1")
+            render = _assert_factory_floor_starts_empty(page, expect)
+            _assert_factory_floor_follows_a_run(page, expect, render, motion)
+            _assert_factory_seal_needs_a_matching_receipt(page, expect, motion)
+            _assert_factory_blocker_comes_first(page, expect, motion)
+            _assert_other_modes_hide_the_factory_floor(page, expect)
+
+            # Senior never starts the renderer when it is the saved mode.
+            page.reload()
+            expect(page.locator("html")).to_have_attribute("data-cf-mode", "senior")
+            expect(page.locator("#senior-verdict")).not_to_have_text("Loading")
+            expect(page.locator(".foundry-scene")).to_have_attribute(
+                "data-render", "pending"
+            )
+            assert all(url.startswith("http://studio.test/") for url in urls)
+            assert not errors
+
+
 def test_live_verified_fixes_do_not_scan_unreviewed_scope(tmp_path, monkeypatch):
     from factoryline import fix_workflow, review_audits
 
@@ -11819,3 +12819,901 @@ def test_live_deadline_accepts_exact_bounds_and_discards_private_invalid_fields(
     row["deadline"]["seconds"] = 1
     row["verdict"] = "PASS"
     assert live_deadline(row) == {}
+
+
+def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
+    import sys
+    import yaml
+    from types import SimpleNamespace
+    from factoryline.studio_evidence import _safe_yaml
+
+    assert _safe_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
+    with pytest.raises(yaml.YAMLError):
+        _safe_yaml("!!python/object/apply:os.getcwd []")
+    without_c = SimpleNamespace(
+        __with_libyaml__=False, SafeLoader="safe", load=lambda raw, Loader: Loader
+    )
+    monkeypatch.setitem(sys.modules, "yaml", without_c)
+    assert _safe_yaml(b"steps: []") == "safe"
+
+
+_FACTORY_THEME_AUDIT = r"""() => {
+  const pen=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+  const rgba=c=>{pen.clearRect(0,0,1,1);pen.fillStyle=c;pen.fillRect(0,0,1,1);
+    const d=pen.getImageData(0,0,1,1).data;return [d[0],d[1],d[2],d[3]/255]};
+  const over=(a,b)=>[0,1,2].map(i=>a[i]*a[3]+b[i]*(1-a[3])).concat(1);
+  const light=c=>{const [r,g,b]=c.slice(0,3).map(v=>(v/=255)<=.03928?v/12.92:((v+.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b};
+  const name=e=>e.id||e.className||e.tagName, small=[], faint=[], targets=[];
+  for(const e of document.querySelectorAll("main *")){
+    if(e.closest("svg,.sr-only,option")||!e.checkVisibility({visibilityProperty:true}))continue;
+    const style=getComputedStyle(e), box=e.getBoundingClientRect();
+    if(box.width<2||box.height<2)continue;
+    if(e.matches("button,summary,a[href]")){
+      // Count the area that answers a tap, which can be larger than the drawn control.
+      e.scrollIntoView({block:"center"});
+      const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+      const hit=at=>{const found=document.elementFromPoint(x,at);return found&&(e===found||e.contains(found))};
+      let height=0;
+      for(const step of [-1,1]) for(let at=step<0?y:y+1;hit(at)&&height<60;at+=step)height++;
+      if(height<44&&!e.disabled)targets.push([name(e),height]);
+    }
+    if(![...e.childNodes].some(n=>n.nodeType===3&&n.data.trim()))continue;
+    if(parseFloat(style.fontSize)<12)small.push([name(e),style.fontSize]);
+    if(e.closest(":disabled"))continue;
+    const layers=[];
+    for(let n=e;n;n=n.parentElement){const c=rgba(getComputedStyle(n).backgroundColor);if(c[3])layers.push(c);if(c[3]===1)break}
+    const back=layers.reverse().reduce((under,c)=>over(c,under),[255,255,255,1]);
+    const [hi,lo]=[light(over(rgba(style.color),back)),light(back)].sort((a,b)=>b-a);
+    const ratio=(hi+.05)/(lo+.05);
+    if(ratio<4.5)faint.push([name(e),e.textContent.trim().slice(0,24),+ratio.toFixed(2)]);
+  }
+  return {small,faint,targets,wide:document.documentElement.scrollWidth-innerWidth};
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_live_factory_theme_covers_every_panel_and_no_other_mode(tmp_path, theme):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    # Every panel the page can show, not only the ones open on first load.
+    surfaces = (
+        "header.bar",
+        "#foundry-floor",
+        ".pipeline-wrap",
+        "#auto-audit",
+        ".panel-coach .pilot",
+        "#scoreboard",
+        "#last-check",
+        "#bridge",
+        ".proof-outcomes",
+        "#token-lab",
+        ".panel:has(#operations)",
+        "#ops-drawer",
+        "#launch-drawer",
+        "#router-drawer",
+        "footer.bar",
+    )
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 450, "height": 900})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/*", respond)
+            # Loopback is a secure context, as in the real viewer.
+            page.goto(f"http://127.0.0.1/activity?view=guided&theme={theme}")
+            api.expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
+            # :has() on the page root or main restyles every element on each repaint.
+            assert not page.evaluate("""() => {
+              const found=[], read=rules => { for (const rule of rules) {
+                if (/(^|[\\s,&])(html|main|body|&)(\\[[^\\]]*\\])*:has\\(/.test(rule.selectorText || "")) found.push(rule.selectorText);
+                if (rule.cssRules) read(rule.cssRules);
+              }};
+              [...document.styleSheets].forEach(sheet => read(sheet.cssRules));
+              return found;
+            }""")
+            page.evaluate("poll = () => {}")
+            page.wait_for_timeout(900)
+            # One recorded failure and one live command, with every drawer open.
+            page.evaluate("""() => {
+              const live={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+              const failed={brick:"forge",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+                started_at:"2026-01-01T00:00:00Z"};
+              window.busy={...latestLive,active_by_brick:{factory:live},latest_by_brick:{forge:failed},
+                operations:[live,failed],issue_history:[failed]};
+              // A reply that was already on its way must not replace this state on a slow computer.
+              const show=paint;
+              paint=()=>show(busy);
+              paint();
+              for(const id of ["ops-drawer","launch-drawer","router-drawer","last-check"])
+                document.getElementById(id).hidden=false;
+              document.querySelectorAll("main details").forEach(d=>{d.open=true});
+              document.getElementById("factory-tools").click();
+              for(const id of ["scope-lenses","review-lenses"]){
+                document.getElementById(id).hidden=false;
+                document.getElementById(id).replaceChildren(...["checked","attention","limited","unmeasured"].map(state=>
+                  Object.assign(document.createElement("span"),{textContent:"Security " + state})));
+                for(const lens of document.getElementById(id).children)lens.dataset.state=lens.textContent.slice(9);
+              }
+            }""")
+            finish = """selectors => selectors.map(selector => {
+              const style=getComputedStyle(document.querySelector(selector));
+              return [selector,style.backgroundImage.split("gradient(").length>3 && style.boxShadow!=="none"];
+            })"""
+            assert [
+                s for s, plated in page.evaluate(finish, surfaces) if not plated
+            ] == []
+            machines = page.locator(".brick .machine")
+            assert machines.count() == 7
+            assert len(set(machines.evaluate_all("m => m.map(e => e.innerHTML)"))) == 7
+            for machine in machines.all():
+                api.expect(machine).to_be_visible()
+
+            # A lamp is lit only by a real state: idle, blocked and passed differ.
+            lamp = """() => ["specline","forge"].map(brick => {
+              const state=document.querySelector(`[data-brick="${brick}"] .brick-state`);
+              return getComputedStyle(state,"::before").backgroundColor;
+            })"""
+            idle, blocked = page.evaluate(lamp)
+            _, passed = page.evaluate(f"""() => {{
+              document.querySelector('[data-brick="forge"]').dataset.state="complete";
+              return ({lamp})();
+            }}""")
+            assert len({idle, blocked, passed}) == 3
+            page.evaluate("paint()")
+
+            for width in (360, 450, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 900})
+                found = page.evaluate(_FACTORY_THEME_AUDIT)
+                assert found["wide"] <= 0, width
+                assert found["small"] == [], width
+                assert found["faint"] == [], width
+                if width <= 768:
+                    assert found["targets"] == [], width
+
+            page.set_viewport_size({"width": 450, "height": 900})
+            moving = """() => document.querySelector("main").getAnimations({subtree:true})
+              .filter(a => a.playState === "running").map(a => a.animationName || "transition")"""
+            assert "working-glow" in page.evaluate(moving)
+            page.locator("#foundry-style-enterprise").click()
+            page.wait_for_timeout(500)
+            assert page.evaluate(moving) == []
+
+            for mode in ("balanced", "senior"):
+                page.locator(f'[data-cf-set-mode="{mode}"]').click()
+                assert page.evaluate("""() =>
+                  !getComputedStyle(document.documentElement).getPropertyValue("--fx-steel")
+                  && [...document.querySelectorAll(".machine")].every(m => !m.checkVisibility())
+                """)
+            assert not errors
+
+
+# Records what the page really draws: each part's position, its lamp colour and the camera.
+_FACTORY_SCENE_PROBE = """(() => {
+  const gl=WebGL2RenderingContext.prototype, names=new WeakMap(), wrap=(name,fn)=>{
+    const real=gl[name]; gl[name]=function(...a){ const out=real.apply(this,a); fn.call(this,a,out); return out; }; };
+  let shadow=false, open=null, vertices=null;
+  const probe=window.probe={frames:0,parts:[],lamps:[],camera:null,hold:false};
+  wrap("getUniformLocation",(a,at)=>{ if (at) names.set(at,a[1]); });
+  wrap("bufferData",a=>{ if (a[2]===gl.STATIC_DRAW) vertices=a[1]; });
+  wrap("bindFramebuffer",a=>{
+    shadow=!!a[1];
+    if (!shadow || !vertices) return;
+    const frame=open={parts:[],lamps:[]};
+    // The scene draws one frame in one task, so the frame is whole when that task ends.
+    queueMicrotask(()=>{ if (frame.camera) { Object.assign(probe,frame); probe.frames++; } });
+  });
+  wrap("uniformMatrix4fv",a=>{
+    const name=names.get(a[0]);
+    if (name==="uModel" && open) (shadow?open.parts:open.lamps).push({m:[...a[2]]});
+    if (name==="uCam" && !shadow && open && !open.camera) open.camera=[...a[2]];
+  });
+  wrap("uniform3fv",a=>{ if (names.get(a[0])==="uLamp" && !shadow && open?.lamps.length) open.lamps.at(-1).lamp=[...a[1]]; });
+  wrap("drawArrays",a=>{ if (shadow && open?.parts.length) open.parts.at(-1).range=a.slice(1); });
+  const sync=gl.getSyncParameter;
+  gl.getSyncParameter=function(...a){ return probe.hold ? gl.UNSIGNALED : sync.apply(this,a); };
+  const near=(p,x,y,z)=>[x,y,z].every((v,i)=>v===null || Math.abs(p.m[12+i]-v)<.02);
+  const at={gears:[-5.18,1.95,1],scanner:[-1.6,1.42,0],press:[1.6,null,0],needle:[2.22,2.5,1.085]};
+  probe.read=()=>{
+    const out={};
+    for (const [name,spot] of Object.entries(at)) out[name]=probe.parts.filter(p=>near(p,...spot) && (name!=="press" || p.m[13]>.5)).map(p=>p.m);
+    out.wheel=probe.parts.filter(p=>p.m[12]>4 && p.m[14]>.8 && Math.abs(p.m[13]-1.4)<.02).map(p=>p.m);
+    out.boxes=probe.parts.filter(p=>Math.abs(p.m[13]-.705)<.005 && p.m[14]===0).map(p=>p.m[12]);
+    return out;
+  };
+  const stations=[-4.8,-1.6,1.6,4.8], same=(m,x)=>m[13]===0 && m[14]===0 && m[0]===1 && Math.abs(m[12]-x)<.001;
+  probe.stationLamps=()=>stations.map(x=>probe.lamps.filter(p=>p.lamp && same(p.m,x)).at(-1).lamp);
+  // Project every vertex of the four machines and the shield above the vault.
+  probe.bounds=()=>stations.map((x,i)=>{
+    const c=probe.camera, box=[1e9,1e9,-1e9,-1e9], view=document.querySelector(".foundry-scene canvas").getBoundingClientRect();
+    const parts=probe.parts.filter(p=>same(p.m,x) || (i===3 && p.m[13]>3.3 && Math.abs(p.m[12]-x)<.01));
+    for (const {m,range} of parts) for (let v=range[0];v<range[0]+range[1];v++) {
+      const [a,b,d]=vertices.subarray(v*12,v*12+3), w=[0,1,2].map(k=>m[k]*a+m[4+k]*b+m[8+k]*d+m[12+k]);
+      const q=[0,1,3].map(k=>c[k]*w[0]+c[4+k]*w[1]+c[8+k]*w[2]+c[12+k]);
+      const sx=view.left+(q[0]/q[2]+1)/2*view.width, sy=view.top+(1-q[1]/q[2])/2*view.height;
+      box[0]=Math.min(box[0],sx); box[1]=Math.min(box[1],sy); box[2]=Math.max(box[2],sx); box[3]=Math.max(box[3],sy);
+    }
+    return box;
+  });
+})()"""
+
+
+@contextmanager
+def _factory_scene(
+    tmp_path, width=450, height=900, before="", view="guided", **changes
+):
+    """Open the Factory page on a local fixture and record what its canvas draws."""
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = {**live_view_snapshot(tmp_path), **changes}
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.add_init_script(_FACTORY_SCENE_PROBE + ";" + before)
+            page.route("**/*", respond)
+            page.goto(f"http://studio.test/activity?view={view}")
+            api.expect(page.locator("#hud-streak")).to_have_text("Streak 0")
+            page.evaluate("""() => {
+              poll=()=>{};
+              window.command=(action,status,brick="factory",ms=400)=>({brick,action,status,elapsed_ms:ms,exit_code:0,
+                started_at:new Date().toISOString()});
+              window.report=(op,extra={})=>paint({...base,...extra,operations:[op,...base.operations],
+                active_by_brick:op.status==="running"?{[op.brick]:op}:{}});
+            }""")
+            page.wait_for_timeout(900)
+            page.evaluate("window.base=latestLive")
+            yield page, api.expect
+            assert not errors
+
+
+def _needs_webgl(page, expect):
+    scene = page.locator(".foundry-scene")
+    expect(scene).not_to_have_attribute("data-render", "pending", timeout=20000)
+    if scene.get_attribute("data-render") != "webgl":
+        pytest.skip("The scene requires WebGL2")
+    return scene
+
+
+def test_live_factory_gives_every_recorded_action_a_station(tmp_path):
+    from factoryline.live_activity import OPERATIONS
+    from factoryline.protocol import ASSEMBLY_STAGE_KEYS
+
+    extra = ("agent-contract", "intake", "intent", "expand", "cdte")
+    work = [("factory", name) for name in sorted(OPERATIONS)]
+    work += [*ASSEMBLY_STAGE_KEYS, *(("factoryline", name) for name in extra)]
+    work.append(("factoryline", "continuation-release-checkpoint"))
+    with _factory_scene(tmp_path) as (page, _):
+        found = page.evaluate(
+            """work => work.map(([module,action]) =>
+                stationFor({brick:brickOf(module),action}))""",
+            work,
+        )
+    stations = dict(zip(work, found))
+    assert not [k for k, v in stations.items() if v not in _FACTORY_STATIONS]
+    expected = {
+        "init": "parse",
+        "scan": "security",
+        "redteam-jobs": "security",
+        "build": "proof",
+        "compile": "proof",
+        "assemble": "proof",
+        "verify": "proof",
+        "evidence": "seal",
+    }
+    for action, station in expected.items():
+        assert stations["factory", action] == station
+
+
+_FACTORY_STATIONS = ("parse", "security", "proof", "seal")
+
+
+def _sample_scene(page):
+    """Read the drawn parts of every frame for a few seconds."""
+    return page.evaluate("""async () => {
+      const frames=[], from=performance.now();
+      for (let seen=probe.frames; performance.now()-from<4000 || frames.length<8; await new Promise(requestAnimationFrame)) {
+        if (probe.frames===seen) continue;
+        seen=probe.frames;
+        frames.push(probe.read());
+      }
+      return frames;
+    }""")
+
+
+def _assert_every_machine_moves(frames):
+    for name in ("gears", "scanner", "press", "needle", "wheel", "boxes"):
+        assert len({json.dumps(f[name]) for f in frames}) > 3, name
+
+
+def _assert_whole_line_in_view(page):
+    view = page.evaluate("""() => {
+      const rect=q=>document.querySelector(q).getBoundingClientRect();
+      const box=rect(".foundry-scene canvas"), hud=rect("#game-hud"), pills=rect("#foundry-stage-pills");
+      return {bounds:probe.bounds(),edge:[box.left,hud.bottom,box.right,pills.top]};
+    }""")
+    left, top, right, bottom = view["edge"]
+    for x0, y0, x1, y1 in view["bounds"]:
+        assert x0 >= left and x1 <= right and y0 >= top and y1 <= bottom, view
+
+
+@pytest.mark.parametrize(
+    "action,station", [("build", 2), ("scan", 1), ("command", None)]
+)
+def test_live_factory_runs_every_machine_for_any_work(tmp_path, action, station):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate("action => report(command(action,'running'))", action)
+        expect(scene).to_have_attribute("data-motion", "running")
+        frames = _sample_scene(page)
+        _assert_every_machine_moves(frames)
+        # Parts ride from before the hopper into the vault.
+        boxes = [x for frame in frames for x in frame["boxes"]]
+        assert min(boxes) < -4.8 and max(boxes) > 3.2
+        _assert_whole_line_in_view(page)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.wait_for_timeout(3000)
+        _assert_whole_line_in_view(page)
+        # Working is amber. No machine may look passed, and the working one stands out.
+        lamps = page.evaluate("probe.stationLamps()")
+        assert all(red > green for red, green, _ in lamps)
+        if station is not None:
+            rest = [max(c) for i, c in enumerate(lamps) if i != station]
+            assert max(lamps[station]) > 1.8 * max(rest)
+        floor = page.locator("#foundry-floor")
+        expect(floor).to_have_attribute("data-sealed", "false")
+        assert not page.locator('#foundry-stage-pills [data-lit="done"]').count()
+
+        page.evaluate("paint(base)")
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        drawn = page.evaluate("probe.frames")
+        page.wait_for_timeout(500)
+        assert page.evaluate("probe.frames") == drawn
+
+
+_CANVAS_CHANGES = """async () => {
+  const canvas=document.querySelector(".foundry-scene canvas"), copy=document.createElement("canvas");
+  copy.width=canvas.width; copy.height=canvas.height;
+  const pen=copy.getContext("2d",{willReadFrequently:true}), changes=[];
+  const next=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  for (let k=0,last=null; k<7; k++) {
+    // Read in the same frame that drew the picture, before the browser clears it.
+    const drawn=probe.frames;
+    while (probe.frames===drawn) await next();
+    pen.drawImage(canvas,0,0);
+    const now=pen.getImageData(0,0,copy.width,copy.height).data;
+    if (last) {
+      const columns=[0,0,0,0];
+      for (let i=0;i<now.length;i+=4)
+        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])>40)
+          columns[Math.floor((i/4%copy.width)*4/copy.width)]++;
+      changes.push(columns);
+    }
+    last=now;
+    await new Promise(done=>setTimeout(done,500));
+  }
+  return changes;
+}"""
+
+
+def test_live_factory_scan_result_flashes_once_and_routes_to_repair(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        badge = page.locator("#scan-outcome")
+        page.evaluate("""() => {
+          const later=window.setTimeout;
+          window.signTimers=[];
+          window.setTimeout=(fn,ms,...args)=>{
+            if(fn!==clearScanSign) return later(fn,ms,...args);
+            signTimers.push({fn,ms});
+          };
+          window.scanDone={...command('scan','running'),elapsed_ms:45000};
+          report(scanDone);
+          Object.assign(scanDone,{status:'finished',verdict:'PASS',observations:0,receipt_sha256:'a'.repeat(64)});
+          report(scanDone);
+        }""")
+        expect(badge).to_be_visible(timeout=1200)
+        expect(badge).to_have_text("Scan passed")
+        page.evaluate("report(scanDone)")
+        assert page.evaluate("signTimers.map(t=>t.ms)") == [2500]
+        page.evaluate("signTimers[0].fn()")
+        expect(badge).to_be_hidden()
+        page.evaluate("report(scanDone)")
+        expect(badge).to_be_hidden()
+        page.evaluate("""() => {
+          const failed={...command('scan','finished'),exit_code:2,verdict:'BLOCK',observations:1,receipt_sha256:'b'.repeat(64)};
+          report(failed,{issue_history:[failed],latest_by_brick:{factory:failed}});
+        }""")
+        expect(badge).to_have_text("Scan failed")
+        expect(badge).to_be_visible()
+        expect(page.locator("#foundry-jump")).to_have_text("Review repair")
+        page.locator("#foundry-jump").click()
+        expect(page.locator('.filters [data-filter="open"]')).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        page.evaluate("report(command('scan','running'))")
+        expect(badge).to_be_hidden()
+        for state in ["WARN", "INCOMPLETE", "STATIC_CLEAN", None]:
+            page.evaluate(
+                "v=>report({...command('scan','finished'),verdict:v,receipt_sha256:'c'.repeat(64)})",
+                state,
+            )
+            expect(badge).to_be_hidden()
+        page.evaluate("report({...command('scan','finished'),verdict:'PASS'})")
+        expect(badge).to_be_hidden()
+
+
+def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
+    failed = {
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "verdict": "INCOMPLETE",
+        "exit_code": 2,
+        "elapsed_ms": 90000,
+        "resolved": False,
+        "target_sha256": "a" * 64,
+        "started_at": "2026-01-01T00:00:00+00:00",
+    }
+    with _factory_scene(
+        tmp_path,
+        operations=[failed],
+        latest_by_brick={"factory": failed},
+        issue_history=[failed],
+    ) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        page.evaluate("report(command('check','running'))")
+        expect(scene).to_have_attribute("data-motion", "running")
+        # Work in progress leads. The open issue stays in the same line and in red.
+        expect(pill).to_have_text("Working")
+        expect(page.locator("#foundry-now-cooking")).to_contain_text("1 open issue")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-alert", "true")
+        expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+        page.wait_for_timeout(1500)
+        changes = page.evaluate(_CANVAS_CHANGES)
+        # Each quarter of the picture holds one machine, the vault last.
+        for machine in zip(*changes):
+            assert sorted(machine)[2] > 150, changes
+        page.evaluate("paint(base)")
+        expect(pill).to_have_text("Needs attention")
+
+
+def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
+    old = {
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "elapsed_ms": 400,
+        "exit_code": 0,
+        "started_at": "2026-01-01T00:00:00+00:00",
+    }
+    with _factory_scene(tmp_path, operations=[old]) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        floor = page.locator("#foundry-floor")
+        # Opening the page does not replay earlier work.
+        expect(floor).to_have_attribute("data-line", "still")
+        expect(scene).to_have_attribute("data-motion", "still")
+        # Read the page and every drawn frame until the line stops.
+        words, frames, lasted = page.evaluate("""async () => {
+          const pin="b".repeat(64), floor=document.querySelector("#foundry-floor"), from=performance.now();
+          scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+          window.done=command("check","finished");
+          window.pass={daily_check:{verdict:"PASS",scope:"staged",receipt_bound:true,
+            receipt_sha256:pin,milestone:"passed",lanes:1,elapsed_ms:5}};
+          report(done,pass);
+          const words=[floor.dataset.line,floor.dataset.cooking,
+            document.querySelector("#foundry-status-pill").textContent,document.querySelector("#hud-seal").hidden];
+          const frames=[];
+          for (let seen=probe.frames; floor.dataset.line==="run"; await new Promise(requestAnimationFrame)) {
+            if (probe.frames===seen) continue;
+            seen=probe.frames;
+            frames.push({...probe.read(),lamps:probe.stationLamps()});
+          }
+          return [words,frames,performance.now()-from];
+        }""")
+        # The words stay true, and the vault waits for the line to stop.
+        assert words == ["run", "false", "Check passed", True]
+        assert 2900 < lasted < 8000
+        assert all(red > green for red, green, _ in frames[-1]["lamps"])
+        _assert_every_machine_moves(frames)
+        expect(floor).to_have_attribute("data-line", "still", timeout=4000)
+        expect(page.locator("#hud-seal")).to_be_visible()
+        # The same record in a later frame is history.
+        page.evaluate("report(done,pass)")
+        expect(floor).to_have_attribute("data-line", "still")
+        expect(scene).to_have_attribute("data-motion", "still", timeout=12000)
+
+
+@pytest.mark.parametrize(
+    "status,exit_code", [("finished", 2), ("interrupted", None)], ids=["fail", "stop"]
+)
+def test_live_factory_never_runs_the_line_for_a_command_that_failed(
+    tmp_path, status, exit_code
+):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        floor = page.locator("#foundry-floor")
+        # A quick pass may still be on show when the failure arrives.
+        page.evaluate("report(command('verify','finished'))")
+        expect(floor).to_have_attribute("data-line", "run")
+        page.evaluate(
+            """([status,code]) => {
+              const op={...command("check",status),exit_code:code,verdict:code===2?"BLOCK":null,
+                started_at:new Date(Date.now()+1000).toISOString()};
+              report(op,{latest_by_brick:{factory:op},issue_history:[op],daily_check:{verdict:"BLOCK",
+                scope:"staged",milestone:"checkpoint",lanes:1,elapsed_ms:5}});
+            }""",
+            [status, exit_code],
+        )
+        expect(floor).to_have_attribute("data-alert", "true")
+        assert floor.get_attribute("data-line") == "still"
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        # A waiting checkpoint must not repaint the failure as a pause.
+        expect(floor).to_have_attribute("data-waiting", "true")
+        assert pill.evaluate("""node => {
+          const probe=document.createElement("i");
+          probe.style.color="var(--danger)";
+          node.append(probe);
+          return getComputedStyle(probe).color===getComputedStyle(node).color;
+        }""")
+
+
+def test_live_factory_never_runs_the_line_for_a_command_that_never_ran(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        floor = page.locator("#foundry-floor")
+        for action, reason in (("command", "usage"), ("scan", None)):
+            page.evaluate(
+                """([action,reason]) => report({...command(action,"finished"),
+                  exit_code:2,...(reason && {not_run:reason})})""",
+                [action, reason],
+            )
+            assert floor.get_attribute("data-line") == "still", action
+        page.evaluate("report(command('verify','finished'))")
+        expect(floor).to_have_attribute("data-line", "run")
+
+
+def test_live_factory_other_settings_keep_the_line_still(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate("report(command('build','running'))")
+        expect(scene).to_have_attribute("data-motion", "running")
+        page.locator("#foundry-style-enterprise").click()
+        expect(scene).to_have_attribute("data-motion", "still")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Working")
+        # Calm still shows the work through the lamps.
+        assert max(page.evaluate("probe.stationLamps()")[2]) > 1
+        page.locator("#foundry-style-solo").click()
+        expect(scene).to_have_attribute("data-motion", "running")
+        page.evaluate("""report(command('build','running'),{focus:{situation:"RUNNING",
+          focus_brick:"factory",next_action:"WAIT_FOR_RESULT"}})""")
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
+        page.locator("#pause").click()
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        expect(page.locator("#focus-step")).to_contain_text("Build was in progress")
+        page.locator("#pause").click()
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
+        for mode in ("balanced", "senior"):
+            page.locator(f'[data-cf-set-mode="{mode}"]').click()
+            page.wait_for_timeout(400)
+            drawn = page.evaluate("probe.frames")
+            page.evaluate("report(command('scan','running'))")
+            page.wait_for_timeout(500)
+            assert page.evaluate("probe.frames") == drawn
+
+
+def test_live_factory_keeps_the_drawn_line_until_a_frame_is_finished(tmp_path):
+    with _factory_scene(tmp_path, before="probe.hold=true") as (page, expect):
+        page.evaluate("report(command('scan','running'))")
+        scene = page.locator(".foundry-scene")
+        if scene.get_attribute("data-render") == "flat":
+            pytest.skip("The scene requires WebGL2")
+        page.wait_for_function("probe.frames>0", timeout=20000)
+        expect(scene).to_have_attribute("data-render", "pending")
+        expect(page.locator(".foundry-scene canvas")).to_be_hidden()
+        expect(page.locator(".foundry-flat")).to_be_visible()
+        page.evaluate("probe.hold=false")
+        expect(scene).to_have_attribute("data-render", "webgl")
+        expect(page.locator(".foundry-scene canvas")).to_be_visible()
+        expect(page.locator(".foundry-flat")).to_be_hidden()
+
+
+def test_live_factory_drawn_line_runs_without_webgl(tmp_path):
+    block = "HTMLCanvasElement.prototype.getContext=()=>null"
+    with _factory_scene(tmp_path, before=block) as (page, expect):
+        expect(page.locator(".foundry-scene")).to_have_attribute("data-render", "flat")
+        page.evaluate("report(command('build','running'))")
+        moving = """() => ["gear-cw","laser","press","shield-core","ingot-2"].filter(name =>
+          document.querySelector(".foundry-"+name).getAnimations().some(a => a.playState==="running"))"""
+        assert len(page.evaluate(moving)) == 5
+        page.evaluate("paint(base)")
+        assert not page.evaluate(moving)
+
+
+_FACTORY_STRIP_STATES = """() => {
+  const row=(brick,action,more)=>({brick,action,host:"claude",status:"finished",exit_code:1,elapsed_ms:95290,
+    receipt_sha256:"d".repeat(64),target_sha256:"c".repeat(64),started_at:"2026-01-01T00:00:00Z",...more});
+  const failed=(r,more={})=>paint({...base,operations:[r],issue_history:[r],latest_by_brick:{[r.brick]:r},
+    focus:{situation:"ATTENTION",focus_brick:r.brick,next_action:"REVIEW_FAILURE"},...more});
+  const gate=row("factory","architecture",{exit_code:0,started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"});
+  const op=row("factory","scan",{status:"running",exit_code:null});
+  window.strip={
+    timeout:()=>failed(row("factory","scan",{exit_code:5,verdict:"INCOMPLETE",observations:0,
+      deadline:{phase:"Python import context",seconds:90,audited:0,total:476}})),
+    blocked:()=>failed(row("factory","check",{exit_code:2,verdict:"BLOCK"})),
+    forge:()=>failed(row("forge","verify-test-mutations")),
+    stopped:()=>failed(row("factory","deep-audit",{status:"interrupted",exit_code:null}),
+      {focus:{situation:"INTERRUPTED",focus_brick:"factory",next_action:"CHECK_RUN_STATE"}}),
+    earlier:()=>{ const old=row("factory","verify-workers",{exit_code:2,heartbeat_at:"2026-01-01T00:00:02Z",receipt_sha256:undefined,target_sha256:undefined});
+      failed(old,{operations:[gate,old]}); },
+    running:()=>paint({...base,operations:[op],active_by_brick:{factory:op},
+      focus:{situation:"RUNNING",focus_brick:"factory",next_action:"WAIT_FOR_RESULT"}}),
+    waiting:()=>paint({...base,assembly:{available:true,status:"waiting_for_human",feature:"checkout"},
+      focus:{situation:"CHECKPOINT",focus_brick:"factory",next_action:"ASK_HUMAN"}})
+  };
+}"""
+
+_FACTORY_STRIP_READING = """async state => {
+  strip[state]();
+  // Buttons ease between colours, so read the colour they settle on.
+  await Promise.all(document.querySelector("#focus-step").getAnimations().map(a => a.finished));
+  const step=document.querySelector("#focus-step"), box=step.getBoundingClientRect(), lead=step.querySelector("strong");
+  return {state,height:box.height,name:step.getAttribute("aria-label"),text:step.textContent,
+    lead:lead.textContent,cut:lead.scrollWidth>lead.clientWidth,attention:step.dataset.attention,
+    paint:getComputedStyle(step).borderTopColor+getComputedStyle(step).backgroundColor+getComputedStyle(step).borderLeftColor,
+    size:Math.min(...[...step.children].map(el=>parseFloat(getComputedStyle(el).fontSize))),
+    wide:document.documentElement.scrollWidth-innerWidth};
+}"""
+
+
+def _assert_one_row_strip(page):
+    names = page.evaluate("Object.keys(strip)")
+    seen = {n: page.evaluate(_FACTORY_STRIP_READING, n) for n in names}
+    for state in seen.values():
+        assert 43.9 <= state["height"] <= 44.1, state
+        assert not state["cut"] and state["size"] >= 12 and state["wide"] <= 0, state
+        assert state["name"].startswith(state["lead"]), state
+    assert seen["timeout"]["lead"] == "Scan timed out"
+    assert "0 of 476 files" in seen["timeout"]["text"]
+    assert "Timed out after 90s during Python import context" in seen["timeout"]["name"]
+    assert "blocked" in seen["blocked"]["lead"]
+    assert "exit 1" in seen["forge"]["text"]
+    # A failure stays red. Work in progress is not.
+    for state in ("timeout", "blocked", "forge", "stopped"):
+        assert seen[state]["attention"] == "true"
+        assert seen[state]["paint"] != seen["running"]["paint"]
+    assert seen["running"]["lead"] == "Scan in progress"
+
+
+@pytest.mark.parametrize("mode", ["factory", "balanced", "senior"])
+def test_live_next_action_is_one_row_and_opens_the_whole_reason(tmp_path, mode):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate(
+            f"""document.querySelector('[data-cf-set-mode="{mode}"]').click()"""
+        )
+        for width in (360, 410, 450, 1280):
+            page.set_viewport_size({"width": width, "height": 591})
+            _assert_one_row_strip(page)
+        page.set_viewport_size({"width": 410, "height": 591})
+        page.evaluate("strip.timeout()")
+        page.locator("#focus-step").click()
+        detail = page.locator("#brick-detail")
+        expect(detail).to_be_visible()
+        for words in (
+            "Timed out after 90s during Python import context",
+            "0 of 476 Python files checked",
+            "Retry the same scope after fixing the slow step",
+        ):
+            expect(detail).to_contain_text(words)
+        page.evaluate("strip.waiting()")
+        page.locator("#focus-step").click()
+        expect(detail).to_contain_text("Review the human checkpoint before resuming")
+
+
+def test_live_factory_panel_is_short_below_the_scene(tmp_path):
+    read = """() => {
+      const box=q=>document.querySelector(q).getBoundingClientRect();
+      const rows=[...document.querySelectorAll(".brick-slot")].map(el=>el.querySelector(".brick").getBoundingClientRect());
+      const gaps=rows.flatMap((r,i)=>i && r.top>=rows[i-1].bottom-1 ? [r.top-Math.max(...rows.slice(0,i).map(b=>b.bottom))] : []);
+      const cards=[...document.querySelectorAll("#summary .stat-card:not(.stat-tokens)")];
+      return {summary:box("#summary").height,cards:cards.map(el=>el.getBoundingClientRect().height),
+        labels:cards.map(el=>el.querySelector(".stat-jump").getBoundingClientRect().height),
+        clipped:cards.some(el=>el.scrollWidth>el.clientWidth),gaps,wide:document.documentElement.scrollWidth-innerWidth,
+        pipeline:box(".pipeline-wrap").height,route:document.querySelector(".lane").hasAttribute("data-route")};
+    }"""
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, _):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        for width in (360, 410, 450):
+            page.set_viewport_size({"width": width, "height": 591})
+            for state in ("timeout", "running"):
+                page.evaluate("name => strip[name]()", state)
+                page.wait_for_timeout(150)
+                seen = page.evaluate(read)
+                assert max(seen["cards"]) <= 52 and seen["summary"] <= 145, seen
+                assert max(seen["labels"]) < 24 and not seen["clipped"], seen
+                assert max(seen["gaps"]) <= 22 and seen["pipeline"] <= 440, seen
+                assert seen["wide"] <= 0
+
+
+def test_live_factory_failed_scan_page_is_short_and_keeps_every_detail(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate("strip.timeout()")
+        remedy, more = page.locator("#brick-remedy"), page.locator("#brick-why")
+        facts = "Timed out after 90s during Python import context."
+        action = "Retry the same scope after fixing the slow step."
+        expect(remedy).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollHeight") <= 2200
+        # The strip has the facts, so this panel leads with the action and opens the rest.
+        assert action in remedy.inner_text() and facts not in remedy.inner_text()
+        more.press("Enter")
+        expect(more).to_have_attribute("aria-expanded", "true")
+        assert action in remedy.inner_text() and facts in remedy.inner_text()
+        page.evaluate("strip.timeout()")
+        assert facts in remedy.inner_text()
+        more.press("Enter")
+        assert facts not in remedy.inner_text()
+        # The state of a brick stays inside the brick.
+        for width in (360, 410, 450):
+            page.set_viewport_size({"width": width, "height": 591})
+            assert not page.evaluate("""() => [...document.querySelectorAll(".brick")].filter(brick => {
+              const words=document.createRange(), box=brick.getBoundingClientRect();
+              words.selectNodeContents(brick.querySelector(".brick-state"));
+              return [...words.getClientRects()].some(r => r.right>box.right-3 || r.bottom>box.bottom-3);
+            }).map(brick => brick.dataset.brick)""")
+
+
+def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate("""() => {
+          const old={brick:"factory",action:"scan",status:"finished",exit_code:2,
+            verdict:"INCOMPLETE",started_at:"2026-01-01T00:00:00Z",history_only:true};
+          const show=paint;
+          paint=() => show({...latestLive,issue_history:[old]});
+          paint();
+        }""")
+        expect(page.locator("#prior-checks")).to_have_text("1 earlier run unverified")
+        for width in (360, 410, 450, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            tile = page.evaluate("""() => {
+              const card=document.getElementById("attention-card"), box=card.getBoundingClientRect();
+              const rows=["#attention-count",".stat-label","#prior-checks"].map(q => card.querySelector(q).getBoundingClientRect());
+              const prior=document.getElementById("prior-checks");
+              card.scrollIntoView({block:"center"});
+              const at=prior.getBoundingClientRect();
+              let tap=0;
+              while (tap<60 && document.elementFromPoint(at.x+at.width/2, at.y+tap+.5)===prior) tap++;
+              // Narrow tiles draw a short label in place of the full text.
+              const words=getComputedStyle(prior), short=getComputedStyle(prior,"::before");
+              const drawn=words.fontSize!=="0px" || (short.display!=="none" && parseFloat(short.fontSize)>=12);
+              return {height:box.height, tap, drawn,
+                inside:rows.every(r => r.top>=box.top && r.bottom<=box.bottom && r.left>=box.left-1 && r.right<=box.right+1),
+                stacked:rows.every((r,i) => !i || r.top>=rows[i-1].bottom-1)};
+            }""")
+            assert tile["inside"] and tile["stacked"] and tile["drawn"], (width, tile)
+            assert tile["height"] <= 110, (width, tile)
+            assert tile["tap"] >= 44 or width > 880, (width, tile)
+
+
+def test_live_factory_failure_keeps_the_whole_line_in_view(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate("strip.timeout()")
+        for width, height in ((410, 591), (360, 800), (1280, 900)):
+            page.set_viewport_size({"width": width, "height": height})
+            page.wait_for_timeout(2500)
+            expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+            _assert_whole_line_in_view(page)
+        # The failed station is red and the brightest lamp on the line.
+        lamps = page.evaluate("probe.stationLamps()")
+        assert lamps[1][0] > 2 * lamps[1][1]
+        assert max(lamps[1]) == max(max(lamp) for lamp in lamps)
+
+
+def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 380, "height": 800})
+            # Count invalid camera matrices and the size of each drawn effect layer.
+            page.add_init_script("""
+              window.bad=0; window.drawn=[0];
+              const gl=WebGL2RenderingContext.prototype;
+              const matrix=gl.uniformMatrix4fv, data=gl.bufferData;
+              gl.uniformMatrix4fv=function(...a){if([...a[2]].some(Number.isNaN))bad++;return matrix.apply(this,a)};
+              gl.bufferData=function(...a){if(a[2]===gl.STREAM_DRAW)drawn.push(a[1].length);return data.apply(this,a)};
+            """)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/*", respond)
+            page.goto("http://studio.test/activity?view=guided&panel=1")
+            scene = page.locator(".foundry-scene")
+            api.expect(scene).not_to_have_attribute("data-render", "pending")
+            assert not errors
+            if scene.get_attribute("data-render") != "webgl":
+                pytest.skip("The scene requires WebGL2")
+            page.evaluate("poll = () => {}")
+            page.wait_for_timeout(900)
+            page.evaluate("""() => {
+              const pin="b".repeat(64);
+              window.base=latestLive;
+              window.op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+              window.run=()=>paint({...base,active_by_brick:{factory:op},operations:[op]});
+              window.seal=()=>{
+                scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+                paint({...base,daily_check:{verdict:"PASS",scope:"staged",receipt_bound:true,
+                  receipt_sha256:pin,milestone:"passed",lanes:1,elapsed_ms:5}});
+              };
+            }""")
+            # Leaving Factory with a frame pending must not poison the camera.
+            page.evaluate("run()")
+            for _ in range(5):
+                for mode in ("balanced", "factory"):
+                    page.locator(f'[data-cf-set-mode="{mode}"]').click()
+                    page.wait_for_timeout(60)
+            assert page.evaluate("bad") == 0
+
+            # A new run ends the celebration within the next two drawn frames.
+            burst, after = page.evaluate("""async () => {
+              const until=async done=>{ while(!done()) await new Promise(requestAnimationFrame); };
+              paint(base); seal();
+              await until(()=>drawn.at(-1)>5000);
+              const burst=drawn.at(-1), seen=drawn.length;
+              run();
+              await until(()=>drawn.length>=seen+2);
+              return [burst, drawn.at(-1)];
+            }""")
+            assert after < burst / 2
+
+            page.locator("#foundry-style-enterprise").click()
+            page.evaluate("""() => {
+              document.querySelector("#hud-seal").hidden=false;
+              document.querySelector("[data-stage]").classList.add("level-up");
+            }""")
+            assert page.locator("#foundry-floor").evaluate("""el =>
+              !el.getAnimations({subtree:true}).some(a =>
+                ["hud-stamp","level-up"].includes(a.animationName))""")

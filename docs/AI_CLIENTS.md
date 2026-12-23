@@ -81,6 +81,15 @@ A repeated stop goes through with a visible warning. None of this confers
 release approval. Keep unavailable checks explicit. This plugin starts no paid
 service.
 
+**Audit results in chat.** Claude Code and Codex post ✅ [CF VERIFIED]
+with the command name after a successful foreground audit. For example,
+run `factory-live --root . --host codex -- factory audit evals --json`
+(use `--host claude` in Claude Code). Use JSON for the most reliable
+recognition of patterns, guard paths, all, fingerprint, security, governance,
+evals, workflows and data audits. A partial result, a background job or a
+pipeline gets no stamp. The mark records what that command reported.
+It grants no release approval and cannot satisfy the code-change stop gate.
+
 **Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
 through their own hook files. Run `factory agent host-hook --host codex
 --install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,
@@ -402,7 +411,7 @@ Every configured MCP client can inspect the same bounded surfaces:
 - `factory.search_audit_rules` for context-bounded discovery of relevant
   six-lane rejection conditions and required evidence before a human-run audit;
   it never executes the selected lane; and
-- `factory.graph_ops` for commit-local Proof-Delta halt telemetry: a
+- `factory.graph_ops` with `format=json` for commit-local Proof-Delta halt telemetry: a
   `NO_GAIN_HALT` node explains the exact candidate/evidence digests, proof debt,
   and next fact-derived action without granting retry or execution authority;
 - `factory.release_decision` for a stateless MCP2-style `input_required`

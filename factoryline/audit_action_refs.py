@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 
+from .failure_guidance import only_untraced_database_gaps
 from .runtime_audit_common import canonical_bytes
 from .import_context import _declaration_bindings
 from .repo_coordination import (
@@ -27,7 +28,6 @@ from .repo_coordination import (
     _scan_cache_files,
 )
 
-from .audit_taxonomy import _canonical
 from .agent_contract import (
     audit_remediation_packet as audit_remediation_packet,
     _expected_reference as _expected_reference,
@@ -52,6 +52,8 @@ from collections import defaultdict
 from contextlib import ExitStack
 from types import MappingProxyType
 import os
+
+_canonical = canonical_bytes
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -277,6 +279,45 @@ def _security_scan_state(
     if not files:
         return "NO_SOURCES"
     return "FINDINGS" if findings else "CLEAN"
+
+
+_DATABASE_NOTE_LIMIT = 20
+
+
+def _database_alone_incomplete(scan, security, database):
+    """Any other cause of an incomplete scan rewrites the state or the summary."""
+    coverage = security["audit_coverage"]
+    return (
+        scan["state"] != "BLOCKED"
+        and {security["state"], database.get("status")} == {"INCOMPLETE"}
+        and security.get("action_summary")
+        == _security_scan_action_summary("INCOMPLETE")
+        and coverage.get("complete") is True
+        and bool(coverage.get("files_audited"))
+    )
+
+
+def database_note(scan: dict) -> dict | None:
+    """List untraced details. A visible schema makes a missing table a real problem."""
+    security = scan["static_security"]
+    database = security.get("database_context") or {}
+    gaps = database.get("gaps")
+    if not gaps or not _database_alone_incomplete(scan, security, database):
+        return None
+    if not only_untraced_database_gaps(database):
+        return None
+    return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
+
+
+def record_database_note(row: dict, scan: dict, policy: str) -> bool:
+    """Attach the note to a scan lane. A blocking policy keeps its required action."""
+    note = database_note(scan) if row["static_state"] == "INCOMPLETE" else None
+    if note and policy != "block" and not row["static_findings"]:
+        row["database_note"] = note
+        return True
+    if note and note["gaps"] == ["database_dialect_confirmation_required"]:
+        row["database_dialect_required"] = True
+    return False
 
 
 def _security_scan_action_summary(state: str) -> str:
@@ -2601,37 +2642,8 @@ def _security_scan_context(audit, security_only, evidence, configuration=None):
     return audit._security_only_scan_context(enabled)
 
 
-def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
-    """Recognize explicitly imported SQLite types at a top-level function signature."""
-    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return set(), set()
-    if module is None or scope not in module.body:
-        return set(), set()
-    imports = resolve_imports(module, aliases, scope)
-    annotations = {
-        "sqlite3.Connection": set(),
-        "sqlite3.Cursor": set(),
-    }
-    arguments = scope.args
-    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
-        annotation = arg.annotation
-        if isinstance(annotation, ast.Name):
-            name = imports.get(annotation.id)
-        elif isinstance(annotation, ast.Attribute) and isinstance(
-            annotation.value, ast.Name
-        ):
-            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
-        else:
-            continue
-        if name in annotations:
-            annotations[name].add(arg.arg)
-    return (
-        {
-            ("sql-connection", "sqlite3", name)
-            for name in annotations["sqlite3.Connection"]
-        },
-        {("sql-cursor", "sqlite3", name) for name in annotations["sqlite3.Cursor"]},
-    )
+# Retain the existing import for consumers of the SQL binding helper.
+sqlite_parameter_bindings = import_context.sqlite_parameter_bindings
 
 
 def _prepare_security_scan_transaction(

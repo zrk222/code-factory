@@ -21,19 +21,30 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
     _HOSTS,
+    _cd_check_rerun,
     _claude_prompt,
     _claude_start,
+    _edits_nothing,
+    _failed_check_label,
     _host_inputs,
+    _host_output,
+    _PATCH_FILES,
+    _HOST_EDITS,
+    _HOST_SHELLS,
     _host_reply,
     _host_hooks_plan,
     _ledger,
     _ledger_add,
     _ledger_events,
+    _REDIRECT,
     _repo_root,
+    _shell_text,
     _stop_gate_plan,
     _verified_detail,
+    _without_heredocs,
 )
 
 COMMAND_GROUP = "agent"
@@ -188,7 +199,8 @@ _CONDITIONAL = re.compile(
     r"\b(?:if|once|when|whenever|until|unless|will|would)\b", re.IGNORECASE
 )
 _VERIFY = re.compile(
-    r"\bfactory\s+(?:check|scan)\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
+    r"\bfactory(?:\.exe|\.cmd)?\s+(?:check|scan|audit\s+(?:patterns|guard-paths|all|"
+    r"fingerprint|security|evals|governance|workflows|data))\b|\bpytest\b|\b(?:npm|pnpm|yarn|bun)\s+"
     r"(?:run\s+)?test\b|\bgo\s+test\b|\bcargo\s+(?:test|nextest)\b"
     r"|\b(?:gradlew|mvnw|gradle|mvn)\b[^|;&]*\b(?:test|check|verify)\b"
     r"|\bdotnet\s+test\b|\bmake\s+(?:test|check)\b|\bforge\s+qa\b"
@@ -201,18 +213,15 @@ _FAILED = re.compile(
     r"|\b(?:BLOCK(?:ED)?|INCOMPLETE|WARN(?:ING)?)\b|(?i:\btimed? out\b|\bno tests ran\b)"
 )
 _MUTATE = re.compile(
-    r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
+    r"\bsed\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
     r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
     r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
-    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge|pull|rebase|cherry-pick"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-(?:base|tree)\b)|pull|rebase|cherry-pick"
     r"|revert|restore|stash\s+(?:pop|apply))\b"
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
-_REDIRECT = re.compile(
-    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
-    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
-)
+_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
@@ -290,8 +299,9 @@ def _result_text(block: dict[str, Any]) -> str:
 
 def _verification_name(command: str) -> str | None:
     """Accept direct checks only. Never echo raw shell arguments into chat."""
+    command = _STDERR_JOIN.sub("", command)
     if re.search(
-        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only)\b",
+        r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
         command,
     ):
         return None
@@ -303,11 +313,13 @@ def _verification_name(command: str) -> str | None:
         command.strip(),
     )
     head = re.sub(r"^(?:uv\s+run\s+|npx\s+|python(?:3(?:\.\d+)?)?\s+-m\s+)+", "", head)
+    head = re.sub(r"^factoryline\.cli(?=\s)", "factory", head)
     match = _VERIFY.match(head)
     if not match:
         return None
-    tool = match.group(0).split()[0]
-    return match.group(0) if tool in {"factory", "forge"} else tool
+    label = re.sub(r"(?i)^factory(?:\.exe|\.cmd)?", "factory", match.group(0).lower())
+    tool = label.split()[0]
+    return " ".join(label.split()) if tool in {"factory", "forge"} else tool
 
 
 def _tool_event(use: dict[str, Any], results: dict[str, Any]):
@@ -323,11 +335,17 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         error, output = results.get(use.get("id"), (True, ""))
         passed = _check_passed(check_name, output) and not error
         clean = not (passed or error) and _found_nothing(check_name, output)
-        kind = "clean" if clean and "|" not in command else "verify"
+        kind = "audit" if check_name.startswith("factory audit ") else "verify"
+        if clean and "|" not in command:
+            kind = "clean"
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not (passed or error):
+            check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
-    if _MUTATE.search(command):
-        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(command))
-        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", command))
+    if _edits_nothing(command, _MUTATE):
+        return None
+    if _MUTATE.search(text := _shell_text(command)):
+        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(text))
+        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
         return ("edit", f"{name} {short}", targets if only else "")
     return None
 
@@ -352,10 +370,10 @@ def _repo_untouched(edit: tuple, root: Path) -> bool:
 
 
 def _check_passed(name, output, response=None):
-    if not output.strip() or _FAILED.search(output):
+    if not output.strip():
         return False
     if name.split()[0] not in _CF_CHECK_TOOLS:
-        return True
+        return not _FAILED.search(output)
     from .agentic_control import cf_verification_passed, tool_failed
 
     if isinstance(response, dict) and tool_failed(response):
@@ -513,10 +531,8 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse sends CF commands through factory-live, so the live pane records
-# them, and runs strict doctor once per session and repository before the
-# first code edit. PostToolUse puts CF VERIFIED in the chat when a CF check
-# passes. Neither starts a paid check or approves a release.
+# PreToolUse routes CF commands through factory-live and gates the first code edit
+# on strict doctor. PostToolUse reports a pass. Neither starts a paid check.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -607,7 +623,7 @@ def _check_preflight(command: str, root: Path) -> str | None:
 
 def _cf_usage_error(command: str) -> str | None:
     """Parse a scan or check's flags with CF's own parser before it runs."""
-    found = _CF_ARGS.search(command)
+    found = _CF_ARGS.search(re.sub(r"\s\d>{1,2}(?=[&\s/\w])", " >", command))
     if not found or re.search(r"[$`%]", found["args"]):
         return None  # shell expansion: the real arguments are unknown here
     from .cli_first_lap import add_parser
@@ -629,14 +645,15 @@ def _cf_usage_error(command: str) -> str | None:
 
 def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     """Refuse a direct or chained CF command and name the exact command to run."""
+    command = _without_heredocs(command)
     chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
     direct = _CF_COMMAND.match(command)
     invocation = chained["cf"] if chained and not direct else command
     if usage := _cf_usage_error(invocation):
         sub = _CF_ARGS.search(invocation)["sub"].lower()
         return _deny(
-            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
-            f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}). "
+            f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
     marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
@@ -645,6 +662,11 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
         return _deny(
             f"Code Factory: this check would BLOCK before it runs: {problem}. "
             "Fix that, then run the check again."
+        )
+    if rerun := _cd_check_rerun(command):
+        return _deny(
+            "Code Factory: a check after `cd` is not counted, because the gate cannot "
+            f"tell which folder it covered. Run it alone: {rerun}"
         )
     if direct:
         return _deny(
@@ -771,7 +793,11 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     inputs = event.get("tool_input") or {}
     command = str(inputs.get("command") or "")
     name = _verification_name(command)
-    if not name or name.split()[0] not in _CF_CHECK_TOOLS:
+    if (
+        event.get("tool_name") not in _SHELL_TOOLS
+        or not name
+        or name.split()[0] not in _CF_CHECK_TOOLS
+    ):
         return {}
     if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
@@ -787,7 +813,10 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
         return {}
     folder = Path(str(event.get("cwd") or ".")).name
     detail = _verified_detail(str(output or ""))
-    return {"systemMessage": f"\u2705 [CF VERIFIED] {name} passed in {folder}{detail}."}
+    message = f"\u2705 [CF VERIFIED] {name} passed in {folder}{detail}."
+    if name.startswith("factory audit "):
+        return _host_reply("claude", "post-tool", message)
+    return {"systemMessage": message}
 
 
 # --- Codex, Cursor, Copilot and Junie hooks -------------------------------
@@ -796,34 +825,6 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
 # The rules match Claude's: the first code edit of a session engages CF (strict
 # doctor, cached as for Claude), a passing CF check shows CF VERIFIED, and a
 # turn that edited code ends only after a CF check passed after the last edit.
-_PATCH_FILES = re.compile(
-    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
-)
-_HOST_EDITS = frozenset(
-    {"apply_patch", "edit", "write", "multiedit", "create", "delete", "notebookedit"}
-)
-_HOST_SHELLS = frozenset({"bash", "shell", "powershell", "exec_command", "terminal"})
-
-
-def _host_output(response: object) -> tuple[bool, str]:
-    """Whether a tool failed, and its text, from any host's tool result shape."""
-    if not isinstance(response, dict):
-        return False, "" if response is None else str(response)[-200_000:]
-    code = next(
-        (response[k] for k in ("exit_code", "exitCode", "returncode") if k in response),
-        0,
-    )
-    failed = (
-        response.get("resultType") in {"failure", "error", "denied"}
-        or response.get("is_error") is True
-        or (isinstance(code, int) and code != 0)
-        or bool(_FAILED.search(str(response.get("stderr") or "")))
-    )
-    keys = ("stdout", "output", "textResultForLlm", "content", "result")
-    text = " ".join(str(response.get(key) or "") for key in keys).strip()
-    return failed, text[-200_000:]
-
-
 def _host_events(raw: dict[str, Any]) -> list[tuple]:
     """Classify one host tool call with the rules the Claude stop gate uses."""
     inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
@@ -840,15 +841,15 @@ def _host_events(raw: dict[str, Any]) -> list[tuple]:
         uses = [{"name": "Edit", "input": {"file_path": str(path or "")}}]
     else:
         command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
-        known = tool in _HOST_SHELLS or "command" in raw
-        uses = (
-            [{"name": "Bash", "input": {"command": str(command)}}]
-            if command and known
-            else []
-        )
+        known = tool in _HOST_SHELLS or (tool == "none" and "command" in raw)
+        shell = {
+            "command": str(command),
+            "run_in_background": inputs.get("run_in_background"),
+        }
+        uses = [{"name": "Bash", "input": shell}] if command and known else []
     keys = "tool_response tool_result toolResult tool_output output".split()
     response = next((raw[k] for k in keys if k in raw), None)
-    results = {None: _host_output(response)}
+    results = {None: _host_output(response, _FAILED)}
     return [event for event in (_tool_event(use, results) for use in uses) if event]
 
 
@@ -920,7 +921,7 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     notes += [
         f"\u2705 [CF VERIFIED] {event[1]} passed in {root.name}."
         for event in new
-        if _cf_check(event) and event[2]
+        if (_cf_check(event) or event[0] == "audit") and event[2]
     ]
     return _host_reply(args.host, args.event, " ".join(notes))
 
@@ -969,7 +970,6 @@ def run(args: Any) -> dict[str, Any]:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
-        from .runtime_audit_common import RuntimeAuditError
 
         try:
             return execute_proof_agent(

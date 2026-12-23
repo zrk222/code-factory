@@ -9,6 +9,10 @@
 Stage an edit in a trusted Git project. Check it locally, then see whether
 a passing test would catch a deliberate change to your code.
 
+**Python 3.11 or newer is required for core 0.55.0.** Python 3.10 cannot
+install this release. An unpinned install on 3.10 can select the older 0.54.0
+instead. Use the explicit Python version below and check `factory --version`.
+
 ```sh
 uv tool install --python 3.11 factoryline-code-factory
 factory check --staged
@@ -140,7 +144,7 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 | --- | --- | --- |
 | **Review AI-assisted PRs** | `factory first-proof --since origin/main` | A deliberate break test for changed code and a [GitHub job summary](docs/GITHUB_PROOF_REVIEW.md#check-your-tests-on-every-pull-request) your reviewer can read. |
 | **Own engineering quality or release evidence** | `factory scan . --strict` and [Proof Review](docs/PROOF_REVIEW_WORKFLOW.md) | What was checked, where evidence is missing, and which receipts support the result. |
-| **Build a product with a small team** | [Product Missions](docs/PRODUCT_MISSIONS.md) and the five bricks below | Acceptance criteria, tested behavior, compiled decisions and design evidence tied to one mission. |
+| **Build a product with a small team** | [Product Missions](docs/PRODUCT_MISSIONS.md) and the seven bricks below | Acceptance criteria, tested behavior, compiled decisions and design evidence tied to one mission. |
 | **Build in multiple languages or inside T3 Code** | [Runtime examples](docs/OVERVIEW.md#who-benefits) and [T3 setup](docs/T3_CODE.md) | Proof for supported runtimes and a result bound to the worktree's checkpoint. |
 
 `factory --help` shows the common paths, and `factory guide` helps you choose
@@ -158,20 +162,26 @@ uv tool install --python 3.11 factoryline-code-factory
 For the optional SpecLine, ForgeLine, HSF and Prestige bricks, use
 `uv tool install --python 3.11 'factoryline-code-factory[factory]'`. AppForge is
 included in the core. For offline installation, download and verify the [offline
-application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
+application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
 before copying it to the offline machine.
 
-## The five bricks
+## The seven bricks
 
 Start with First Proof. For a full mission, SpecLine records intent, ForgeLine
 checks the build against it, HSF compiles recurring decisions, Prestige checks
 design, and FactoryLine ties the evidence together. AppForge packages the
 delivery evidence for app and mobile releases.
+RED-TEAM provides optional hosted security reports. The product has seven
+bricks. Five Python distributions provide six local bricks: the core includes
+FactoryLine and AppForge, and `[factory]` installs four companion packages.
+The [public ProofLab fixture](docs/OVERVIEW.md#run-the-five-brick-workflow)
+exercises five of the seven bricks in 0.55.0.
 **Use Python 3.11 or newer.** On Python 3.10 an unpinned install silently stops at core 0.54.0. To require 0.55.0 or later, use `python3.11 -m pip install -U "factoryline-code-factory>=0.55.0"` and check `factory --version`. The full `[factory]` install requires Python 3.11+.
-The [offline application bundle](docs/RELEASE_CHANNELS.md#install-all-six-bricks-offline)
+The [offline application bundle](docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline)
 installs the core, AppForge and four separately distributed packages. Core 0.55.0
 pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 [`pyproject.toml`](pyproject.toml). Their source lives in the linked repositories.
+[Compare released and source-only changes](docs/OVERVIEW.md#release-and-source-status).
 
 | Brick | What it gives you | First command |
 | --- | --- | --- |
@@ -180,6 +190,8 @@ pins SpecLine 0.6.1, ForgeLine 0.10.10, HSF 0.6.1 and Prestige 0.9.1 in
 | **[ForgeLine](https://github.com/zrk222/code-factory-2-forge)** | Code built and tested against that spec, with the diff checked against the approved plan | `forge architect <feature> <ssat>` |
 | **HSF** (Harness Software Factory) | Business rules compiled into decision tables that give the same answer every run | `hsf compile specs/<feature>.yaml` |
 | **Prestige** | Design findings ranked for reviewers, from readiness to visual proof | `prestige score smoke/<feature>.ui` |
+| **AppForge** (bundled with the core) | Mobile build, device and submission evidence | [AppForge guide](docs/APPFORGE_SUBMISSION_ASSURANCE.md) |
+| **RED-TEAM** (optional hosted service) | Authorized security job status and reports | [Offline quick start](docs/START_HERE.md#red-team-quick-start) |
 
 **AppForge** connects mobile starters to build identity, device-test results
 and a submission checklist. **Code Factory Live** shows active work and
@@ -196,19 +208,42 @@ coverage and mark missing evidence `INCOMPLETE`. Review leads need human
 review, and release decisions stay with your team. Software certification
 requires a separate assessment.
 
-Q8 combined review leads reached 81 of 120 registered cases and missed the
+How often did the detector point to a line the maintainer changed? Recall counts
+cases. Precision counts lines that model reviewers judged correct. Only the two
+Q15 rows used the same cases and scoring rule.
+
+| Cohort and detector | Confirmed recall | Model-labelled precision |
+| --- | --- | --- |
+| Held-out Q15 · Hunter v4, reject-only · `40911fce` | 33/60 (55.0%) | 172/180 (95.6%) |
+| Held-out Q15 · Hunter v2, reject-only · `40911fce` | 24/60 (40.0%) | 124/124 (100%) |
+| Held-out Q13 + Q14 · Hunter v2, reject-only · `95e51a06` and `59c82142` | 25/60 (41.7%) | 72/77 (93.5%) |
+| Exposed development · OpenGrep 2.1.0 + CodeQL · `37bcd299`, rules `4deb6260` | 137/161 (85.1%), including two unscored cases in the denominator | Unmeasured for the combined detector |
+
+On Q15, model reviewers accepted at least one matching line in **31/60**
+cases for v4 and **24/60** for v2. The development cohort was used for
+tuning. Its score cannot predict performance on unseen code.
+[Compare detector settings, cohorts and receipts](docs/RECALL_EVIDENCE.md#paired-recall-and-precision-results).
+
+In the advisory review lane, Q8 combined leads reached 81 of 120 registered cases and missed the
 preregistered 80% target. Confirmation reached the fixed lines in [30 of 120 registered cases](docs/evidence/q8-lead-hunter/hunter-confirmed.json).
-Claude model reviewers judged 277 of 310 model-confirmed lines
+Separately, the [Q9 model review receipt](docs/evidence/heldout-recall-results-20261212-q9-model.json)
+records that Claude model reviewers judged 277 of 310 model-confirmed lines
 correct within that subset; no human has labelled them. The registered blind
-human precision audit stands at 0 of 60 labels. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
+human precision audit stands at 0 of 60 labels. These are advisory-lane,
+model-labelled results against registered advisory fixes. Workspace scan
+false-positive rates on healthy repositories remain unmeasured. Q16 is unscored;
+0.53.0 through 0.55.0 establish no fresh held-out accuracy result. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
 lanes, denominators and limits.
 
 ## Launch Readiness Report
 
-[Preview your scan and get a report](https://code-factory-entitlements.vercel.app/report.html) for **US$29 total, once**. Turn an existing scan into a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
+[Preview the report checkout](https://code-factory-entitlements.vercel.app/report.html) for **US$29 total, once**. The intended report uses an existing scan to create a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. A live purchase and successful report retrieval remain unverified. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
 
 ## Full Suite seats
+
+The published plan and checkout links are available. A live purchase, seat
+activation and refund have not yet been verified end to end.
 
 **Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
@@ -224,7 +259,7 @@ Prices are in US dollars. Stripe may show a local currency total. The Canadian d
 
 [Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
 
-After payment, use your checkout email to claim your key within 30 minutes. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
+The documented key-claim process uses your checkout email within 30 minutes of payment. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
 ### RED-TEAM · 25-tool MCP security suite
 
@@ -232,7 +267,7 @@ After payment, use your checkout email to claim your key within 30 minutes. Live
 
 The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/docs/EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) checks whether the private service lists all 25 tools. Track a job in Code Factory Live, retrieve its brief and compare redacted reports in Graph Ops. Local proof works without a service key.
 
-**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service available now. A Full Suite seat does not include Pro. This powerful suite stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
+**Free basic audit and two free deep reports per agent key.** RED-TEAM Pro is a separate paid service. A Full Suite seat does not include Pro. Hosted access requires a service key. The offline fixture verifies the connection contract. The service stays private to limit misuse. Authorized reviews only. [Request free access](mailto:rick@sudhi.app?subject=Code%20Factory%20RED-TEAM%20free%20access%20request).
 
 ## GitLab CI
 
@@ -280,7 +315,9 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-Staged checks share 10 seconds per changed path, capped at 90 seconds.
+Staged checks allow 10 seconds per changed path or per 128 KiB of staged
+Python, whichever gives more time. The shared default stays capped at
+90 seconds. An explicit `--budget` takes precedence.
 On a clean checkout, `--since BASE` defaults to 90 seconds and scans the
 changed Git blobs. This review can miss interactions with unchanged files.
 Use `--strict` for workspace context. Blocking policies, required security

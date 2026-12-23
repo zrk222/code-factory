@@ -197,8 +197,15 @@
       background: var(--accent); box-shadow: 0 0 8px var(--accent);
       animation: dot-pulse 1.2s ease-in-out infinite;
     }
-    #focus-step { display:block; text-align:left; white-space:normal; margin:0 0 12px;
-      width:100%; padding:10px 14px; border-left:4px solid var(--accent); }
+    /* One row in every state. The full message is the accessible name and opens in the brick panel. */
+    #focus-step { display:flex; align-items:center; gap:8px; height:44px; min-height:0; text-align:left; margin:0 0 12px;
+      width:100%; padding:0 12px; border-left:4px solid var(--accent); font-size:.95rem; }
+    html:not([data-cf-mode="factory"]) #brick-why { display:none; }
+    #focus-step>strong { flex:none; max-width:100%; font-weight:700; white-space:nowrap; }
+    #focus-step>span { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+    #focus-step>span::before { content:"· "; }
+    #focus-step>em { flex:none; margin-left:auto; color:var(--accent); font-size:.85rem; font-style:normal; font-weight:650; text-decoration:underline; text-underline-offset:3px; }
+    @media(max-width:430px) { #focus-step { gap:6px; padding-inline:9px; font-size:.87rem; } #focus-step>em { font-size:.8rem; } }
     #focus-step[hidden] { display:none; }
     #focus-step[data-attention="true"] { border-left-color:var(--danger); }
     .pipeline-header .live-flow-tag {
@@ -810,7 +817,7 @@
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
     [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
     [data-paused="true"] .brick-link path {animation-play-state:paused!important}
-    main:has(#foundry-floor[data-tone-mode="enterprise"]) :is(#route-map .pulse,.brick-link path,.conduit-flow,.handoff-arrow) {animation:none!important}
+    [data-cf-motion="calm"] main :is(#route-map .pulse,.brick-link path,.conduit-flow,.handoff-arrow) {animation:none!important}
     @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
     .pilot {margin:14px 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 4px 18px #3148820a;overflow:hidden}
     .pilot-head,.pilot-actions,.week-line,.modes {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -1176,7 +1183,7 @@
       #foundry-mode-switch button {min-height:40px}
     }
     @media(prefers-reduced-motion:reduce) {#foundry-mode-switch {display:none}}
-    /* Blender-style 3D Isometric SVG Foundry Stage */
+    /* Stage: WebGL scene in Factory mode. The isometric SVG is its fallback. */
     .foundry-stage-wrap {
       position: relative;
       border-radius: 11px;
@@ -1195,11 +1202,8 @@
         linear-gradient(180deg, #e7f1f7 0%, #f4f9fc 62%, #dfe9f1 100%);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -8px 18px rgba(18, 42, 64, 0.08);
     }
+    .foundry-flat {display:block;width:100%;height:auto}
     .foundry-scene {
-      display: block;
-      width: 100%;
-      height: auto;
-      max-height: 132px;
       --foundry-tempo: 1;
       --fc-top: #2c4159;
       --fc-left: #1d2c3f;
@@ -1251,11 +1255,12 @@
       animation: foundry-seal-burst 950ms cubic-bezier(.16, 1, .3, 1) 1 !important;
     }
     .foundry-station-node { transition: opacity 220ms ease, filter 220ms ease; }
-    .foundry-floor[data-cooking="true"] .foundry-station-node { opacity: .52; }
+    .foundry-floor[data-cooking="true"]:not([data-station="other"]) .foundry-station-node { opacity: .52; }
     .foundry-floor[data-cooking="true"][data-station="parse"] .foundry-station-node[data-station-node="1"],
     .foundry-floor[data-cooking="true"][data-station="security"] .foundry-station-node[data-station-node="2"],
     .foundry-floor[data-cooking="true"][data-station="proof"] .foundry-station-node[data-station-node="3"],
     .foundry-floor[data-cooking="true"][data-station="multi"] .foundry-station-node:is([data-station-node="2"],[data-station-node="3"]),
+    .foundry-floor[data-cooking="true"][data-station="seal"] .foundry-station-node[data-station-node="4"],
     .foundry-floor[data-just-sealed="true"] .foundry-station-node[data-station-node="4"] {
       opacity: 1;
       filter: drop-shadow(0 0 8px var(--fc-core-a));
@@ -1264,42 +1269,42 @@
       transform-box: fill-box;
       transform-origin: center;
     }
-    /* Exact station-bound kinematics: only animate what CF is actually executing */
-    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-cw {
+    /* Any CF work runs the whole line. The highlighted station is the one doing it. */
+    .foundry-floor[data-line="run"] .foundry-gear-cw {
       animation: foundry-spin-cw calc(2.6s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-ccw {
+    .foundry-floor[data-line="run"] .foundry-gear-ccw {
       animation: foundry-spin-ccw calc(1.9s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-belt-ticks {
+    .foundry-floor[data-line="run"] .foundry-belt-ticks {
       animation: foundry-ticks calc(0.8s * var(--foundry-tempo)) linear infinite;
     }
     .foundry-ingot {
       opacity: .22;
       transform: translateX(0px);
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-1 {
+    .foundry-floor[data-line="run"] .foundry-ingot-1 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-2 {
+    .foundry-floor[data-line="run"] .foundry-ingot-2 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-1.46s * var(--foundry-tempo)) infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-3 {
+    .foundry-floor[data-line="run"] .foundry-ingot-3 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-2.93s * var(--foundry-tempo)) infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-laser {
+    .foundry-floor[data-line="run"] .foundry-laser {
       animation: foundry-laser-scan calc(1.3s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="proof"],[data-station="multi"]) .foundry-press {
+    .foundry-floor[data-line="run"] .foundry-press {
       animation: foundry-press-stamp calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-core-glow {
       animation: foundry-core-pulse calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-shield-core {
+    .foundry-floor[data-line="run"] .foundry-shield-core {
       animation: foundry-shield-float calc(2.2s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-spark { opacity: 0; }
@@ -1308,13 +1313,13 @@
     }
     .foundry-floor[data-cooking="true"] .foundry-spark-2 { animation-delay: -0.6s; }
     .foundry-floor[data-cooking="true"] .foundry-spark-3 { animation-delay: -1.2s; }
-    .foundry-floor[data-alert="true"] .foundry-conveyor-belt,
-    .foundry-floor[data-alert="true"] .foundry-belt-ticks,
-    .foundry-floor[data-alert="true"] .foundry-ingot {
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-conveyor-belt,
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-belt-ticks,
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-ingot {
       animation: none !important;
     }
-    .foundry-floor[data-cooking="false"]:not([data-just-sealed="true"]) .foundry-scene *,
-    .foundry-floor[data-cooking="false"] .foundry-conveyor-belt,
+    .foundry-floor:not([data-line="run"],[data-just-sealed="true"]) .foundry-scene *,
+    .foundry-floor:not([data-line="run"]) .foundry-conveyor-belt,
     .foundry-floor[data-paused="true"] .foundry-scene *,
     .foundry-floor[data-paused="true"] .foundry-conveyor-belt {
       animation: none !important;
@@ -1336,7 +1341,6 @@
       .foundry-spark { display: none; }
     }
     .foundry-stage-pills,.foundry-stage-wrap {width:100%;max-width:880px;justify-self:center}
-    [data-panel="true"] .foundry-scene {max-height:108px}
     @media(prefers-reduced-motion:no-preference) {
       #pro-inspect:not([hidden]),#pilot-help:not([hidden]) {animation:cf-reveal .16s ease-out}
       @keyframes cf-reveal {from{opacity:.55;transform:translateY(2px)}to{opacity:1;transform:none}}
@@ -1698,7 +1702,7 @@
     #audit-setting {display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
     #audit-policy {width:20px;height:20px;accent-color:var(--accent)}
     #audit-policy:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
-    [data-cf-mode="factory"] #foundry-floor {margin:6px 0;gap:4px;min-width:0}
+    [data-cf-mode="factory"] #foundry-floor {margin:6px 0;min-width:0}
     #factory-tools:focus-visible {outline:3px solid var(--accent);outline-offset:2px}
     [data-cf-mode="factory"] #auto-audit {gap:4px;padding:10px 12px;margin:8px 0}
     [data-cf-mode="factory"] #audit-guide:has(#audit-decision[hidden]):has(#audit-steps:is([data-selecting="true"],[data-watching="true"])) {display:none}
@@ -1710,7 +1714,6 @@
     [data-panel="true"][data-cf-mode="factory"] .controls button {padding-inline:7px}
     [data-cf-mode="factory"] #audit-launch {margin:0}
     [data-cf-mode="factory"] #audit-options {margin-top:5px}
-    [data-cf-mode="factory"] #foundry-floor[data-empty="true"] .foundry-top {display:none}
     #foundry-floor #summary {margin:0;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
     #foundry-floor #summary .stat-card:not(.stat-tokens) {
       display:flex;align-items:center;flex-direction:column;justify-content:center;gap:0;
@@ -1736,12 +1739,10 @@
       [data-cf-mode="factory"] #connection {margin-left:auto;flex-shrink:0}
       [data-cf-mode="factory"] .controls {display:contents}
       [data-cf-mode="factory"] #turbo-settings-bar {margin-right:auto}
-      [data-cf-mode="factory"] #foundry-floor {padding:6px 10px}
       [data-cf-mode="factory"] #audit-paths {gap:5px}
       [data-cf-mode="factory"] #audit-paths button {padding-inline:7px}
       [data-cf-mode="factory"] #pause {order:-1;padding:5px;font-size:.8rem}
       [data-cf-mode="factory"] #foundry-floor #summary .stat-jump {font-size:.75rem}
-      [data-cf-mode="factory"] #foundry-floor {gap:4px}
       [data-cf-mode="factory"] .controls #turbo-settings-bar button {padding-inline:4px}
     }
     @media(max-width:375px) {
@@ -1798,8 +1799,6 @@
       #meter-table .pair-side {display:none}
       #meter-table .qualifier {position:static;clip-path:none}
     }
-    #foundry-floor .foundry-scene {max-height:96px}
-    html[data-cf-mode="factory"] #foundry-floor {margin:6px 0;gap:4px}
     @media(min-width:980px) {#foundry-floor #summary {grid-template-columns:repeat(4,minmax(0,1fr)) minmax(430px,3.6fr)}}
     @media(max-width:880px) {
       html .bar .controls #theme-toggle {font-size:0;min-width:34px;gap:0}
@@ -1843,7 +1842,7 @@
       html[data-panel="true"] header.bar {gap:4px;padding:0;align-items:center}
       html[data-panel="true"] .bar .brand {gap:5px;min-width:0}
       html[data-panel="true"] .bar .brand>div:last-child {min-width:0}
-      html[data-panel="true"] .bar .brand h1 {line-height:1.2;font-size:.9rem}
+      html[data-panel="true"] .bar .brand h1 {line-height:1.5;font-size:.9rem}
       html[data-panel="true"] #workflow-label:not(:empty) {
         margin:0;padding:0;border:0;background:none;line-height:1.5;
         font-size:.73rem;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
@@ -1851,6 +1850,89 @@
       html[data-panel="true"] .bar .controls #turbo-settings-bar {padding:1px}
       html[data-panel="true"] .bar .controls #turbo-settings-bar button {min-height:32px}
     }
+    /* Factory mode: the game floor. HUD plates share one grid with the 3D scene behind them. */
+    .foundry-scene canvas {display:none}
+    .foundry-scene[data-render="webgl"] canvas {display:block;position:absolute;inset:0;width:100%;height:100%}
+    .foundry-scene[data-render="webgl"] .foundry-flat {display:none}
+    /* The canvas needs its size to draw, but stays hidden behind the drawn line until a frame is finished. */
+    [data-cf-mode="factory"] .foundry-scene[data-render="pending"] canvas {display:block;visibility:hidden;position:absolute;inset:0;width:100%;height:100%}
+    .game-hud,.stage-level {display:none}
+    [data-cf-mode="factory"] #foundry-floor {
+      --plate:color-mix(in srgb,var(--panel) 94%,transparent);
+      padding:0 0 10px;row-gap:0;overflow:clip;border-color:var(--border-strong);
+      grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(clamp(150px,30vh,320px),auto) auto;
+      box-shadow:0 12px 30px -18px rgba(4,14,24,.55);
+    }
+    [data-cf-mode="factory"] #foundry-floor[data-alert="true"] {border-color:var(--danger)}
+    [data-cf-mode="factory"] #foundry-floor>* {grid-column:1;min-width:0}
+    [data-cf-mode="factory"] .foundry-stage-wrap {grid-row:1/5;max-width:none;border:0;border-radius:11px 11px 0 0}
+    [data-cf-mode="factory"] .foundry-scene {position:absolute;inset:0;max-height:none}
+    [data-cf-mode="factory"] .foundry-flat {position:absolute;inset:auto 0 58px;width:100%;height:calc(100% - 156px);max-height:none}
+    [data-cf-mode="factory"] .foundry-top {
+      grid-row:1;z-index:1;min-height:46px;margin:8px 8px 0;padding:4px 5px 4px 11px;border:1px solid var(--border-strong);
+      border-left:4px solid var(--muted);border-radius:9px;background:var(--plate);
+    }
+    [data-cf-mode="factory"] [data-cooking="true"] .foundry-top {border-left-color:var(--warm)}
+    [data-cf-mode="factory"] [data-waiting="true"] .foundry-top {border-left-color:var(--warm)}
+    [data-cf-mode="factory"] [data-sealed="true"] .foundry-top {border-left-color:var(--accent)}
+    [data-cf-mode="factory"] [data-alert="true"] .foundry-top {border-color:var(--danger)}
+    [data-cf-mode="factory"] :is([data-waiting="true"]:not([data-alert="true"]),[data-cooking="true"]) .foundry-status-pill {color:var(--warm)}
+    [data-cf-mode="factory"] .game-hud {grid-row:2;z-index:1;display:flex;flex-wrap:wrap;gap:6px;margin:6px 8px 0;pointer-events:none}
+    .game-hud>* {
+      pointer-events:auto;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:3px 10px;font-size:.82rem;font-weight:650;
+      color:var(--text);background:var(--plate);border:1px solid var(--border-strong);border-radius:9px;font-variant-numeric:tabular-nums;
+    }
+    .game-hud [hidden] {display:none}
+    .game-hud button:focus-visible,[data-cf-mode="factory"] .foundry-stage-pills button:focus-visible {outline:3px solid var(--accent);outline-offset:-1px}
+    .game-hud svg {width:15px;height:15px;flex:none;fill:currentColor}
+    #hud-streak svg {color:var(--muted)}
+    #hud-streak[data-hot="true"] svg {color:var(--warm)}
+    .hud-medals {display:inline-flex;gap:3px}
+    .hud-medals i {width:15px;height:15px;border-radius:50%;border:1.5px dashed var(--muted)}
+    .hud-medals i[data-earned="true"] {border:1.5px solid #8a5a00;background:radial-gradient(circle at 34% 28%,#fff3c4,#f2b632 45%,#b8780c)}
+    /* A result rides the line once. The repair control stays in reach. */
+    #scan-outcome {display:none}
+    [data-cf-mode="factory"] #scan-outcome:not([hidden]) {
+      --signal:#69f4b2;grid-row:3;place-self:start center;margin-top:8px;z-index:3;pointer-events:none;
+      display:flex;align-items:center;gap:9px;padding:7px 15px 7px 7px;
+      background:linear-gradient(#19372f,#09271e);border:1px solid var(--signal);border-radius:12px;
+      color:#fff;font-size:1rem;line-height:1.5;font-weight:750;letter-spacing:.01em;
+      box-shadow:inset 0 1px #ffffff45,0 3px #081920,0 6px 18px #03161f66;
+    }
+    [data-cf-mode="factory"] #scan-outcome[data-repair="true"]:not([hidden]) {
+      --signal:#ff8187;background:linear-gradient(#50262c,#36171e);
+    }
+    #scan-outcome svg {width:36px;height:36px;padding:5px;border-radius:50%;background:var(--signal);color:#06251c}
+    #scan-outcome[data-repair="true"] svg {color:#381116}
+    #foundry-jump[data-repair="true"] {border-color:var(--danger);color:var(--danger)}
+    #hud-seal {margin-left:auto;color:var(--accent);border-color:var(--accent);animation:hud-stamp .5s cubic-bezier(.2,1.4,.4,1)}
+    @keyframes hud-stamp {from{transform:scale(1.35);opacity:0}}
+    [data-cf-mode="factory"] .foundry-stage-pills {
+      grid-row:4;z-index:1;align-self:end;max-width:none;gap:1px;background:color-mix(in srgb,var(--muted) 45%,var(--panel));border-top:1px solid color-mix(in srgb,var(--muted) 45%,var(--panel));
+      font-size:.86rem;
+    }
+    [data-cf-mode="factory"] .foundry-stage-pills button {
+      min-height:52px;padding:6px 2px;border-radius:0;background:var(--panel);
+      color:var(--text);line-height:1.5;box-shadow:inset 0 3px 0 transparent;
+    }
+    [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
+    [data-cf-mode="factory"] .foundry-stage-pills [data-lit="active"] {box-shadow:inset 0 3px 0 var(--warm);text-decoration:none;color:var(--warm)}
+    [data-cf-mode="factory"] .foundry-stage-pills [data-lit="done"] {box-shadow:inset 0 3px 0 var(--accent);color:var(--accent)}
+    [data-cf-mode="factory"] .foundry-stage-pills button.level-up {animation:level-up .7s ease-out}
+    @keyframes level-up {40%{background:color-mix(in srgb,var(--accent) 34%,var(--panel))}}
+    [data-cf-mode="factory"] .stage-level {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:1px 6px;font-size:.78rem;font-weight:600;color:var(--muted)}
+    .stage-pips {display:inline-flex;gap:2px}
+    .stage-pips i {width:7px;height:5px;border-radius:1px;border:1px solid var(--muted)}
+    .stage-pips i[data-lit="true"] {background:var(--accent);border-color:var(--accent)}
+    [data-cf-mode="factory"] #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin:9px 10px 0}
+    [data-cf-mode="factory"] #foundry-floor #focus-step {width:auto}
+    @media(max-width:420px) {
+      .game-hud>* {padding-inline:8px;gap:5px}
+      [data-cf-mode="factory"] .foundry-stage-pills {font-size:.8rem}
+    }
+    #foundry-floor[data-tone-mode="enterprise"] :is(#hud-seal,.level-up) {animation:none!important}
+    @media(prefers-reduced-motion:reduce) {#hud-seal,.foundry-stage-pills button.level-up {animation:none!important}}
+    html[data-cf-mode="senior"] #week-prize {display:none}
     /* Keep the work area compact without shrinking controls or hiding blockers. */
     main .pilot, main .grid-2, main .panel-full, main .proof-outcomes {margin-block:7px;gap:8px}
     main .panel, main .pipeline-wrap {background:var(--panel);box-shadow:none}
@@ -1884,6 +1966,405 @@
     @media(max-width:880px) {#theme-toggle .mode-text {display:none}}
     [data-panel=true] #theme-toggle .mode-text {display:none}
     @media(pointer:coarse) {main :is(.pilot,.brief,.filters) :is(button,summary,a),.history-toggle {min-height:44px}}
+    /* Factory material system: painted plates, push keys, dark readouts, signal lamps and one belt.
+       Every rule is nested under the mode, so Balanced and Senior cannot pick up any of it. */
+    html:not([data-cf-mode="factory"]) .machine {display:none}
+    html[data-cf-mode="factory"]:not(#fx#fx) {
+      --bg:#0a1118; --surface:#121c26; --panel:#1e2a36; --panel-2:#293745; --muted:#adc0d0;
+      --border:rgba(158,188,210,.2); --border-strong:rgba(158,188,210,.44);
+      --fx-hi:rgba(255,255,255,.14); --fx-lo:rgba(0,0,0,.4); --fx-edge:#060b10; --fx-seam:rgba(0,0,0,.34);
+      --fx-livery:#3f84aa; --fx-shell:#d5dee6; --fx-top:#f6f9fb; --fx-side:#8fa2b1; --fx-dark:#18222c;
+      /* Readouts are dark glass in both themes, so their inks never change. */
+      --fx-screen:#0b141b; --fx-ink:#eaf3f8; --fx-off:#a9bbc9; --fx-unlit:#4a5966;
+      --fx-ok:#5ef2be; --fx-busy:#62d0f5; --fx-warn:#ffcb6b; --fx-bad:#ff93a6;
+      --fx-label:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow","Liberation Sans Narrow",system-ui,sans-serif;
+      --fx-digits:ui-monospace,SFMono-Regular,Consolas,monospace;
+      --fx-hazard:repeating-linear-gradient(-45deg,#f3b01f 0 7px,#161d24 7px 14px);
+      --fx-bolt:radial-gradient(circle at 38% 32%,#eef4f8 0 9%,#8797a5 36%,#3f4c58 60%,transparent 70%);
+      --fx-bolts:var(--fx-bolt) 2px 2px/7px 7px no-repeat,var(--fx-bolt) calc(100% - 2px) 2px/7px 7px no-repeat,
+        var(--fx-bolt) 2px calc(100% - 2px)/7px 7px no-repeat,var(--fx-bolt) calc(100% - 2px) calc(100% - 2px)/7px 7px no-repeat;
+      --fx-steel:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,0) 46px,rgba(0,0,0,.09));
+      --fx-key:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.02) 55%,rgba(0,0,0,.12));
+      --fx-relief:inset 0 1px 0 var(--fx-hi),inset 0 -2px 0 var(--fx-seam),0 2px 0 var(--fx-edge),0 9px 14px -10px #000a;
+      --fx-tread:linear-gradient(#7c8d9b,#3b4854) 0 0/100% 2px no-repeat,linear-gradient(#4d5b67,#1c252d) 0 100%/100% 2px no-repeat,
+        repeating-linear-gradient(90deg,#34414d 0 8px,#121a21 8px 10px);
+      --fx-tread-down:linear-gradient(90deg,#7c8d9b,#3b4854) 0 0/2px 100% no-repeat,linear-gradient(90deg,#4d5b67,#1c252d) 100% 0/2px 100% no-repeat,
+        repeating-linear-gradient(180deg,#34414d 0 8px,#121a21 8px 10px);
+      &[data-theme="light"] {
+        --bg:#b9c5cf; --surface:#f6f9fb; --panel:#e6ecf1; --panel-2:#d6dfe7; --muted:#3d5061;
+        --border:rgba(24,44,64,.2); --border-strong:rgba(24,44,64,.44);
+        --accent:#035f47; --cyan:#07587a; --warm:#784300; --violet:#5538ad; --danger:#a51a39;
+        --fx-hi:rgba(255,255,255,.95); --fx-lo:rgba(24,44,64,.3); --fx-edge:#74879a; --fx-seam:rgba(24,44,64,.16);
+        --fx-livery:#2f7399; --fx-shell:#fbfdfe; --fx-top:#ffffff; --fx-side:#a9bac8;
+        --fx-steel:linear-gradient(180deg,rgba(255,255,255,.6),rgba(255,255,255,.1) 46px,rgba(24,44,64,.05));
+        --fx-key:linear-gradient(180deg,rgba(255,255,255,.75),rgba(255,255,255,.12) 55%,rgba(24,44,64,.08));
+        --fx-relief:inset 0 1px 0 var(--fx-hi),inset 0 -2px 0 var(--fx-seam),0 2px 0 var(--fx-edge),0 9px 14px -10px #1b2f4280;
+      }
+
+      /* Wall: riveted sheets with a seam every 168 px. */
+      body {background:linear-gradient(90deg,var(--fx-seam) 0 2px,var(--fx-hi) 2px 3px,transparent 3px) 0 0/168px 100%,
+        linear-gradient(180deg,var(--fx-seam) 0 2px,transparent 2px) 0 0/100% 232px,var(--bg)}
+      body::before {display:none}
+
+      /* Plates */
+      header.bar,footer.bar,#foundry-floor,.pipeline-wrap,#auto-audit,.pilot,.panel,#ops-drawer,#launch-drawer,#router-drawer {
+        border:1px solid var(--fx-edge);border-radius:8px;background:var(--fx-bolts),var(--fx-steel),var(--panel);box-shadow:var(--fx-relief);
+      }
+      #foundry-floor[data-alert="true"] {border-color:var(--danger)}
+      #last-check {border-inline-start:6px solid var(--check-color,var(--border-strong))}
+      #bridge {border-left:6px solid var(--cyan)}
+      #bridge[data-phase="active"] {border-left-color:var(--accent)}
+      #bridge[data-phase="review"] {border-left-color:var(--danger)}
+      .pipeline-wrap {background:var(--fx-hazard) 50% 0/148px 5px no-repeat,var(--fx-bolts),var(--fx-steel),var(--panel)}
+      main {padding-top:0}
+      header.bar {margin:0 0 2px;padding:7px 12px;border-top:0;border-radius:0 0 8px 8px;-webkit-backdrop-filter:none;backdrop-filter:none}
+      footer.bar {margin-top:8px;padding:10px 14px}
+      :is(.stat-card:not(.stat-tokens),.ops-health-card,.launch-card,.launch-honesty-box,.launch-verdict,.router-chip,.fix-card,.replay-body,
+        #panel-coach-label,#session-alerts,#agent-summary,#fleet-snapshot,#polyglot-list li,.retry-pair div) {
+        border-radius:6px;background:var(--fx-key),var(--panel-2);box-shadow:inset 0 1px 0 var(--fx-hi),0 1px 0 var(--fx-edge);
+      }
+
+      /* Enamel name plates */
+      :is(.panel h2,#audit-heading,#pipeline-title,.panel-head h2,.pilot-head>strong,.handoff-tag) {
+        width:fit-content;max-width:100%;padding:2px 13px;border:1px solid var(--fx-edge);border-radius:3px;
+        color:#f1f6f9;background:radial-gradient(circle,#8797a5 0 1.5px,transparent 2px) 0 50%/10px 10px no-repeat,
+          radial-gradient(circle,#8797a5 0 1.5px,transparent 2px) 100% 50%/10px 10px no-repeat,#1a2530;
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),0 1px 0 var(--fx-hi);
+        font-family:var(--fx-label);font-weight:650;letter-spacing:.055em;line-height:1.5;text-transform:uppercase;
+      }
+      .handoff-tag {font-size:.8rem}
+      .pilot-head>strong svg {color:var(--fx-ok)}
+      #check-title {padding:0;border:0;color:var(--check-color,var(--text));background:none;box-shadow:none}
+      h1 {font-family:var(--fx-label);font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+      .brand h1 {font-size:1.1rem;white-space:nowrap}
+      :is(.bar button,.pipe-key-btn) {font-family:var(--fx-label);font-stretch:88%;letter-spacing:.01em}
+      #workflow-label {letter-spacing:.01em;white-space:normal;text-transform:none}
+      .brand-mark {border:1px solid var(--fx-edge);border-radius:6px;background:linear-gradient(160deg,#ffcd55,#eda50f);box-shadow:inset 0 1px 0 #fff9,inset 0 -2px 0 #0003,0 2px 0 var(--fx-edge)}
+      .brand-mark svg {stroke:#1b242c;stroke-width:2.1}
+
+      /* Push keys. Transparent key colours keep the key inside a selector slot flat. */
+      main :where(button:not(.stat-jump,.brick,.report-toggle,#meter-open,#focus-step,[data-stage])),#appforge-gallery,.brief a:not(.primary),#open-live a {
+        border:1px solid var(--fx-edge);border-radius:6px;color:var(--key-ink,var(--text));background:var(--fx-key),var(--key,var(--panel-2));
+        box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);text-decoration:none;
+      }
+      main button:hover:not(:disabled,.stat-jump,.brick,.report-toggle,#meter-open) {--key:color-mix(in srgb,var(--accent) 16%,var(--panel-2))}
+      main button:active:not(:disabled,.stat-jump,.brick,.report-toggle,#meter-open,[data-stage]) {transform:translateY(1px);box-shadow:inset 0 2px 3px var(--fx-lo)}
+      main button:disabled:not(.brick) {--key-ink:var(--muted);--key:transparent;box-shadow:inset 0 1px 3px var(--fx-lo)}
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch) {
+        border:1px solid var(--fx-edge);border-radius:8px;padding:2px;gap:2px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo);
+      }
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch) button {--key-ink:var(--muted);border-color:transparent;border-radius:5px;background:none;box-shadow:none}
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch,.filters,#audit-paths) button[aria-pressed="true"] {
+        --key-ink:var(--text);border-color:var(--fx-edge);background:var(--fx-key),color-mix(in srgb,var(--accent) 20%,var(--panel-2));
+        box-shadow:inset 0 1px 0 var(--fx-hi),inset 0 -3px 0 var(--accent);
+      }
+      .brief a.primary,main :is(#pilot-check,#audit-start:not(:disabled),.recheck),#review-scope:not([hidden])+.pilot-actions #pilot-next {
+        --key:#07684e;--key-ink:#fff;color:#fff;border:1px solid #02392a;border-radius:6px;background:linear-gradient(180deg,#ffffff1a,#fff0 60%),#07684e;box-shadow:inset 0 1px 0 #fff5,0 2px 0 #02392a;
+      }
+      #appforge-gallery {gap:6px;color:var(--cyan)}
+      #appforge-gallery::before {display:none}
+      .brief a:not(.primary) {padding:4px 12px;font-size:.88rem}
+      #brick-why {float:right;position:relative;min-height:44px;margin:-28px 0 -16px 8px;border:0;background:none;box-shadow:none;color:var(--accent);font-size:max(12px,.8rem);text-decoration:underline;text-underline-offset:3px}
+      #brick-evidence[hidden]+#brick-why {margin-top:-6px}
+      #brick-why[aria-expanded="false"]+#brick-remedy>span {display:none}
+      #reconnect {--key-ink:var(--warm)}
+      :is(button,summary,input,textarea,a):focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+      :is(.search,textarea) {border:1px solid var(--fx-edge);border-radius:5px;background:var(--surface);box-shadow:inset 0 2px 3px var(--fx-lo)}
+      ::placeholder {color:var(--muted);opacity:1}
+
+      /* Readouts: dark glass with fixed inks. Status words inside keep their tone. */
+      :is(#token-savings,.stat-value,.brick-state,.run-state,.pill:not(#appforge-gallery),.pipeline-live-pill,.ops-badge,#audit-state,#agent-status,.ops-metric,
+        .stage-level,.launch-tag,#scope-lenses span,#review-lenses span,#week-chart,.launch-card-preview,.fix-card pre,code,.kbd) {
+        --text:var(--fx-ink);--muted:var(--fx-off);--accent:var(--fx-ok);--cyan:var(--fx-busy);--warm:var(--fx-warn);--danger:var(--fx-bad);
+        --panel:#16212b;--panel-2:#16212b;--surface:#0b141b;--border:rgba(160,190,210,.24);--border-strong:rgba(160,190,210,.44);
+        border:1px solid var(--fx-edge);border-radius:4px;background:var(--fx-screen);box-shadow:inset 0 1px 3px #000,0 1px 0 var(--fx-hi);
+      }
+      :is(.brick-state,.pill,.pipeline-live-pill:not([data-working="true"],[data-tone]),.stage-level,.launch-tag,.kbd) {color:var(--fx-off)}
+      :is(code,.launch-card-preview,.fix-card pre,.ops-metric,#week-chart) {color:var(--fx-ink)}
+      :is(#scope-lenses,#review-lenses) span:not([data-state="checked"],[data-state="attention"],[data-state="limited"]) {color:var(--fx-off)}
+      #review-lenses [data-state="limited"] {color:var(--fx-warn)}
+      code {padding-inline:5px}
+      .ops-metric {width:fit-content;padding:1px 10px;font-family:var(--fx-digits)}
+      .kbd {font-family:var(--fx-digits)}
+      #review-meta {font-family:var(--fx-digits)}
+
+      /* Lamps: dark until a recorded state lights them. */
+      :is(.brick-state,.run-state,.ops-badge,#audit-state,.pill:not(#appforge-gallery),.pipeline-live-pill)::before {
+        content:"";display:inline-block;flex:none;width:8px;height:8px;margin:0 7px 0 3px;border-radius:50%;vertical-align:0;
+        background:radial-gradient(circle at 36% 30%,rgba(255,255,255,.7),transparent 48%) var(--lamp,var(--fx-unlit));box-shadow:0 0 0 2px #2b3843;
+      }
+      .brick-state,.ops-badge,.pill,.pipeline-live-pill {gap:0}
+      .brick[data-state="review"] {--lamp:var(--fx-warn)}
+      .brick[data-state="error"] {--lamp:var(--fx-bad)}
+      .brick:is([data-state="running"],[data-state="complete"]) {--lamp:var(--fx-ok)}
+      .brick[data-state="complete"] .brick-state::before {box-shadow:0 0 0 2px #2b3843,0 0 0 3px var(--fx-ok)}
+      .brick:not([data-state="idle"]) .brick-state {color:var(--lamp,var(--fx-off))}
+      .run[data-tone] .run-state,.ops-badge,#audit-state[data-tone]:not([data-tone=""]) {--lamp:currentColor}
+      .pipeline-live-pill[data-working="true"] {--lamp:var(--fx-ok)}
+      .pipeline-live-pill[data-tone="warn"] {--lamp:var(--fx-bad)}
+      #connection.pill {border-radius:6px;--ink:var(--fx-warn);--lamp:var(--fx-warn);color:var(--ink);font-family:var(--fx-label);font-weight:650;letter-spacing:.03em}
+      #connection[data-state="active"] {--ink:var(--fx-ok);--lamp:var(--fx-ok)}
+      #connection[data-state="offline"] {--ink:var(--fx-bad);--lamp:var(--fx-bad)}
+      #bridge-status[data-state="active"] {--lamp:var(--fx-ok);color:var(--fx-ok)}
+      .brief[data-phase="review"] .pill {--lamp:var(--fx-bad);color:var(--fx-bad)}
+
+      /* Floor console */
+      .foundry-top,.game-hud>* {border-radius:6px;background:var(--fx-key),color-mix(in srgb,var(--panel) 95%,transparent);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge)}
+      .foundry-stage-pills {gap:2px;background:var(--fx-edge);border-top:2px solid var(--fx-edge)}
+      .foundry-stage-pills button {background:var(--fx-key),var(--panel-2);font-family:var(--fx-label);letter-spacing:.03em}
+      .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:var(--fx-key),color-mix(in srgb,var(--accent) 14%,var(--panel-2))}
+      .stage-level {width:fit-content;margin:2px auto 0;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0}
+      .stage-pips i[data-lit="true"] {background:var(--fx-ok);border-color:var(--fx-ok)}
+      #focus-step {
+        padding:0 12px 0 20px;border:1px solid var(--fx-edge);border-radius:6px;color:var(--text);
+        background:linear-gradient(var(--accent),var(--accent)) 0 0/9px 100% no-repeat,var(--fx-key),var(--panel-2);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);
+      }
+      #focus-step[data-attention="true"] {border-color:var(--danger);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--danger) 10%,var(--panel-2))}
+
+      /* A human checkpoint is a pause, not a failure. */
+      #foundry-floor[data-waiting="true"]:not([data-alert="true"]) #focus-step[data-attention="true"] {border-color:var(--warm);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--warm) 10%,var(--panel-2))}
+
+      /* Counters */
+      #foundry-floor #summary .stat-card:not(.stat-tokens) {padding:7px 4px 5px;border:1px solid var(--fx-edge)}
+      #foundry-floor #summary .stat-card[data-alert="true"] {border-color:var(--danger);background:var(--fx-key),color-mix(in srgb,var(--danger) 16%,var(--panel-2))}
+      #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {
+        min-width:2.6em;padding:0 8px;text-align:center;font-family:var(--fx-digits);font-size:1.3rem;line-height:1.5;letter-spacing:.02em;
+      }
+      #foundry-floor #summary :is(.stat-running,.stat-resolved) .stat-value {color:var(--fx-ok)}
+      #foundry-floor #summary .stat-complete .stat-value {color:var(--fx-busy)}
+      #foundry-floor #summary .stat-attention .stat-value {color:var(--fx-ink)}
+      #foundry-floor #summary .stat-attention[data-alert="true"] .stat-value {color:var(--fx-bad)}
+      #foundry-floor #summary .stat-label,#foundry-floor #summary .stat-jump {color:var(--text);font-family:var(--fx-label);letter-spacing:.02em}
+      #foundry-floor #token-savings {padding:5px 9px 4px;color:var(--text);background:var(--fx-screen);border:1px solid var(--fx-edge);box-shadow:inset 0 1px 4px #000,0 1px 0 var(--fx-hi)}
+
+      /* Machines on one belt */
+      .glyph:not(.machine) {display:none}
+      .glyph {height:54px;margin-bottom:4px}
+      .machine {stroke:#0a1118;stroke-width:.9;color:var(--lamp,#7fa9c2)}
+      .m-a {fill:var(--fx-shell)} .m-b {fill:var(--fx-top)} .m-c {fill:var(--fx-side)} .m-d {fill:#1c2731} .m-e {fill:var(--fx-livery)}
+      .m-g {fill:#0b141b} .m-l {fill:var(--lamp,var(--fx-unlit))} .m-i {fill:none;stroke:currentColor;stroke-width:2}
+      .m-h {fill:#f3b01f}
+      .brick {
+        border-radius:7px;background:linear-gradient(var(--fx-dark),var(--fx-dark)) 0 100%/100% 4px no-repeat,var(--fx-key),var(--status-surface);
+        box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);
+      }
+      .brick[aria-pressed="true"]:not(:focus-visible) {outline-color:var(--text)}
+      .brick[data-state="idle"] {--status-ink:var(--muted);--status-edge:var(--fx-edge);--status-surface:var(--panel-2)}
+      .brick-title {font-family:var(--fx-label);font-weight:650;letter-spacing:.02em}
+      .lane {padding-bottom:2px}
+      .brick-slot {--belt-reach:-10px;padding-bottom:12px}
+      .brick-slot::after {content:"";position:absolute;z-index:-1;left:0;right:var(--belt-reach);bottom:0;height:12px;background:var(--fx-tread)}
+      .brick-slot:has([data-hot="true"])::after {box-shadow:0 0 0 1px var(--fx-ok)}
+      .brick-slot:last-child {--belt-reach:0px}
+      .brick-link {top:auto;bottom:-1px;transform:none}
+      .brick-link path {stroke:#dfe8ee;stroke-width:2.6}
+      .brick-link[data-hot="true"] path {stroke:var(--fx-ok);filter:none}
+      #report-switch {margin-top:-6px}
+      .handoff-banner {border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      .handoff-banner[data-active="true"] {border-color:var(--accent)}
+      :is(.handoff-node,.handoff) {border:1px solid var(--border-strong);border-radius:4px;background:var(--fx-key),var(--panel-2)}
+
+      /* A finished handoff is history, so it is drawn neutral instead of in the live or passed colour. */
+      .handoff-banner:not([data-active="true"]) .handoff-node {border-color:var(--border-strong);color:var(--text)}
+      .handoff-banner:not([data-active="true"]) .conduit-flow {stroke:var(--muted)}
+      .handoff-banner:not([data-active="true"]) .conduit-head {fill:var(--muted)}
+      .lane:has(.brick[data-state="error"]) #route-map[data-live="false"] {color:var(--muted)}
+
+      /* Logs, trail and week */
+      .timeline:not(:empty) {padding:2px 10px;border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      .trail {border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      #weekly {background:none}
+      :is(#weekly,#project-impact) {padding-inline:14px}
+      #week-chart {padding:8px 8px 4px}
+      #panel-nav {border-top:2px solid var(--fx-edge);background:var(--fx-steel),var(--panel);box-shadow:inset 0 1px 0 var(--fx-hi),0 -5px 14px -6px #0007}
+
+      /* Reading size: nothing under 12 px in this mode. */
+      :is(.bar button,.bar .pill,.ops-badge,.stat-label,#foundry-floor #summary .stat-jump,#prior-checks,.stage-level,.brick-state,.brick-description,.handoff-node,.handoff-chain,
+        .kbd,#meter-table,#meter-table :is(thead,tbody th),.meter-foot,#brief-event,#meter-open,.pipeline-live-pill,.pipe-key-btn,#report-switch,#workflow-label,
+        #audit-state,#audit-steps li,#week-chart span,#week-recovery code,#agent-status,.launch-tag,.fix-card pre,#pro-inspect,.pilot-copy p,.pilot-actions .chip,.ops-strip,
+        .trail .award,#review-meta,#review-extra,#scope-lenses span,#studio-result,#studio-state,.pilot-head strong,.ops-health-card strong,
+        .brick-title,.launch-card-where,.launch-card-preview,.router-chip,#meter-warning,#ops-events-wrap,.brick-description[data-file]) {
+        font-size:max(12px,.8rem);
+      }
+
+      #foundry-floor {grid-template-rows:auto auto minmax(clamp(138px,28vh,320px),auto) auto}
+
+      /* One small gap between brick rows, always the same, so machines never jump when a transfer changes.
+         The belt runs in it and the transfer line is drawn over the belt. */
+      @media(max-width:1130px) {
+        .lane {--route-lift:13;--route-tip:5;row-gap:14px;padding-bottom:9px}
+        .lane[data-route] {padding-top:19px;row-gap:14px}
+        .brick-slot {padding-bottom:0}
+        .brick-slot::after {top:100%;bottom:auto;height:8px}
+      }
+      /* The panel stays narrow in a wide window, so its counters keep the four-column row. */
+      &[data-panel="true"] #foundry-floor #summary {grid-template-columns:repeat(4,minmax(0,1fr))}
+      &[data-panel="true"] #foundry-floor #token-savings {grid-column:1/-1}
+      @media(max-width:880px) {
+        .foundry-top {padding-block:0}
+        /* Counters: number above name, one short row. */
+        #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin-top:6px}
+        #foundry-floor #summary {gap:5px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:50px;padding:0 2px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;font-size:1.15rem;line-height:1.5}
+        #foundry-floor #summary .stat-label {gap:0;line-height:1.5;order:2}
+        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.5;white-space:nowrap}
+        #foundry-floor #summary .stat-label .stat-jump::before {display:none}
+        /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
+        #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
+        #foundry-floor #attention-card {overflow:visible}
+        #foundry-floor #summary #prior-checks::before {content:"+" attr(data-count) " old";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
+        #foundry-floor #token-savings {padding:0 8px}
+        #meter-table {line-height:1.5}
+        #meter-table :is(td,th) {padding-block:0}
+        #foundry-floor #token-savings .meter-foot {line-height:1.5}
+        #summary #token-savings #meter-open {min-height:20px}
+        #foundry-floor {padding-bottom:7px}
+        .pipeline-wrap {padding:7px 8px 8px}
+        .pipeline-title-group {flex-wrap:wrap;gap:3px 8px;min-width:0;max-width:100%}
+        #work-signal {flex:1 1 130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
+        .handoff-banner {margin-bottom:0;padding:2px 6px}
+        .handoff-chain {flex-wrap:nowrap;min-width:0}
+        .handoff-chain .handoff-node {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--fx-label);font-stretch:85%}
+        .handoff-banner .handoff-node {padding:1px 6px}
+        .handoff-banner .handoff-tag {padding-inline:8px;letter-spacing:.02em}
+      }
+      /* Three machines a row: picture beside the name, one line of purpose, then the state. */
+      &[data-panel="true"] .brick {min-height:0;padding-block:3px 5px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) {display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;gap:1px 5px;padding-inline:5px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {grid-area:1/1;width:30px;height:21px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-head {grid-area:1/2}
+      &[data-panel="true"] .brick .brick-title {line-height:1.5;letter-spacing:0;font-stretch:75%}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {display:block;grid-area:2/1/3/3;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {grid-area:3/1/4/3;justify-self:start;max-width:100%;margin:0;padding:0 4px;white-space:normal;line-height:1.5;font-family:var(--fx-label);font-stretch:80%;letter-spacing:0}
+      &[data-panel="true"] .brick-state::before {margin:0 5px 0 1px}
+      &[data-panel="true"] .brick[data-brick="redteam"] .brick-state {grid-area:1/3/3/4;align-self:center;margin:0}
+      @media(max-width:400px) {
+        .brand h1 {font-size:.84rem;letter-spacing:0}
+        #pipeline-title {padding-inline:8px;font-size:.95rem;font-stretch:75%;letter-spacing:0;white-space:nowrap}
+        .pipeline-live-pill {white-space:nowrap}
+      }
+      @media(max-width:1130px) {
+        .brick-slot {--belt-reach:-8px}
+        .brick-slot:nth-child(3n+1) {--belt-reach:0px}
+      }
+      &[data-panel="true"] .brick .glyph {width:40px;height:27px;margin:0}
+      &[data-panel="true"] .brick[data-brick="redteam"] {grid-template-columns:40px minmax(0,1fr) auto}
+      &[data-panel="true"] .brick-slot {--belt-reach:-6px}
+      &[data-panel="true"] .brick-slot:is(:nth-child(3n+1),:last-child) {--belt-reach:0px}
+      @media(min-width:881px) {.bar .controls :is(button,#appforge-gallery) {padding-inline:6px}}
+      @media(max-width:880px),(pointer:coarse) {
+        /* Header and HUD keys are drawn at 36 px and answer a 44 px tap, so the next action stays high on the page. */
+        header.bar {row-gap:8px}
+        .bar button,#appforge-gallery,.game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
+        .live-flow-tag {row-gap:8px}
+        #foundry-mode-switch {overflow:visible}
+        :is(.bar button,.game-hud button,.pipe-key-btn)::before,#appforge-gallery::after {content:"";position:absolute;inset:-5px 0}
+        #prior-checks::after {inset:0 0 -24px}
+        #meter-open {position:relative}
+        #meter-open::after {content:"";position:absolute;inset:-13px -4px -11px}
+        :is(#foundry-jump,.pilot button,.filters .chip,.brief :is(a,button),.history-toggle,.panel-head button,
+          .actions button,#auto-audit button,#ops-strip button,main summary,.timeline button,.trail-body button:not(.award),#studio-proof,.cf-support a,#panel-nav button,.search:not(textarea)) {min-height:44px}
+      }
+      @media(min-width:521px) and (max-width:900px) {
+        &:not([data-panel="true"]) .brick {grid-template-columns:58px minmax(0,1fr)}
+        &:not([data-panel="true"]) .brick[data-brick="redteam"] {grid-template-columns:58px minmax(0,1fr) auto}
+        .brick .glyph {height:38px;margin:0}
+      }
+      @media(max-width:520px) {
+        header.bar {padding:4px 5px 5px;gap:8px 3px}
+        .brand h1 {font-size:.95rem}
+        :is(.cf-mode-pill,#foundry-mode-switch) {padding:0;gap:1px}
+        .bar :is(button,.pill) {font-stretch:75%;letter-spacing:0}
+        .bar .controls button:is([data-cf-set-mode],#foundry-style-solo,#foundry-style-enterprise,#factory-tools,#pause,#check-settings) {padding-inline:4px}
+        .bar .controls :is(#appforge-gallery,#theme-toggle,#check-settings) {width:34px;min-width:34px;padding:3px}
+        &:not([data-panel="true"]) .brick-slot {padding:0 0 0 17px}
+        &:not([data-panel="true"]) .lane:not([data-route]) {row-gap:6px}
+        &:not([data-panel="true"]) .lane {padding-bottom:2px}
+        &:not([data-panel="true"]) .lane[data-route] {--belt-drop:-14px}
+        &:not([data-panel="true"]) .brick {grid-template-columns:54px minmax(0,1fr) auto}
+        &:not([data-panel="true"]) .brick .glyph {height:38px;margin:0}
+        &:not([data-panel="true"]) .brick-slot::after {top:0;right:auto;bottom:var(--belt-drop,-6px);width:12px;height:auto;background:var(--fx-tread-down)}
+        &:not([data-panel="true"]) .brick-slot:last-child::after {bottom:0}
+        &:not([data-panel="true"]) #report-switch {margin-top:0}
+      }
+      /* Shorter page. A 44 px tap row may reach over the plain text or padding beside it, never over another control. */
+      @media(max-width:880px) {
+        :is(#auto-audit,.pilot,.panel,.grid-2,.pipeline-wrap,footer.bar,.panel-coach) {margin-block:4px}
+        #foundry-floor {margin-bottom:4px}
+        .grid-2 .panel {margin-block:0}
+        &[data-panel="true"] main {padding-bottom:calc(58px + env(safe-area-inset-bottom, 0px))}
+        :is(.panel,#auto-audit) {padding:3px 9px}
+        .panel :is(h2,#proof-heading) {margin-bottom:3px}
+        :is(.run summary,#audit-launch>summary,.access-note>summary) {position:relative;margin:-10px 0 -9px;padding:12px 0;line-height:20px}
+        :is(.run details,#audit-launch,.access-note)[open]>summary {margin-bottom:0}
+        .timeline li.run {padding-block:5px 6px;row-gap:1px}
+        .timeline li:not(.run,[hidden]) {display:block;padding:5px 0;line-height:1.5}
+        .timeline li:not(.run)>*+* {margin-inline-start:8px}
+        .timeline li:last-child {padding-bottom:2px;border-bottom:0}
+        .timeline:not(:empty) {padding-block:0 2px;margin-top:3px}
+        #brick-detail .panel-head {gap:8px 6px}
+        #brick-detail-title {margin:0}
+        #brick-detail .panel-head :is(#back-bricks,.copy-cmd) {position:relative;min-height:36px;margin:0}
+        #brick-detail .panel-head :is(#back-bricks,.copy-cmd)::after {content:"";position:absolute;inset:-6px 0}
+        #brick-remedy:not([hidden]) {margin-block:3px;padding:4px 9px;line-height:1.5;font-size:.88rem}
+        #bridge-title {display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;width:auto;padding-inline:9px;font-size:.88rem;font-stretch:75%;letter-spacing:0}
+        #bridge-title .pill {min-height:0;padding:0 6px;font-size:max(12px,.8rem)}
+        #bridge .actions :is(button,a) {padding-inline:8px;font-size:.82rem;white-space:nowrap}
+        #bridge .actions .primary {min-height:44px;padding-block:4px}
+        #bridge .details {line-height:1.5}
+        #weekly>summary {padding-block:3px;line-height:1.5}
+        #week-head {display:inline;margin:0 0 0 6px}
+        :is(#proof-count,#proof-next):not([hidden]) {display:inline;line-height:1.5;font-size:.86rem}
+        #project-impact {margin-block:1px}
+        #token-lab {padding-block:0}
+        #token-lab>summary {line-height:28px}
+        .panel :is(h2,#proof-heading) {padding-block:1px}
+        .timeline li:not(.run) {font-size:.88rem}
+        .timeline li:not(.run) strong {font-size:inherit}
+        .proof-outcomes {padding-bottom:3px}
+        footer.bar {padding:4px 12px 3px;gap:0}
+        footer.bar p {font-size:max(12px,.76rem);line-height:1.5}
+        .cf-support {gap:0 10px;font-size:max(12px,.78rem)}
+        .cf-support a {font-size:inherit}
+      }
+      @media(max-width:520px) {
+        /* Tool keys on one row each: narrow label face, drawn at 36 px and answering a 44 px tap. */
+        :is(.filters .chip,#brick-detail .panel-head button,#bridge .actions :is(button,a)) {
+          position:relative;min-height:36px;padding:2px 6px;font-family:var(--fx-label);font-size:.8rem;font-stretch:75%;letter-spacing:.01em;white-space:nowrap;
+        }
+        :is(.filters .chip,#brick-detail .panel-head button,#bridge .actions :is(button,a))::after {content:"";position:absolute;inset:-6px 0}
+        #bridge .actions .primary {min-height:36px;padding-block:2px}
+        #bridge .actions {gap:9px 5px;margin-block:4px}
+        #brick-detail-title {padding-inline:8px;font-size:.8rem;font-stretch:75%;letter-spacing:0}
+        #brick-detail .panel-head {column-gap:4px}
+        #brick-detail .panel-head button {padding-inline:5px}
+        footer.bar p {font-family:var(--fx-label);font-stretch:75%;letter-spacing:.01em}
+        #brick-detail .copy-cmd {margin-inline-start:auto}
+        .filters {gap:9px 4px;margin-block:0}
+        .panel-head:has(.filters) {row-gap:7px}
+        .filters .chip {flex:1 1 auto}
+        #op-search {flex:1 1 100%}
+        .trail {margin-top:4px}
+        .trail>summary {padding-block:0}
+        .foundry-top {margin-top:5px}
+      }
+      /* The narrowest panes: the name and the state of a brick each keep to the fewest lines. */
+      @media(max-width:400px) {
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) {grid-template-columns:24px minmax(0,1fr);column-gap:4px}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {width:26px;height:18px}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-title {white-space:nowrap}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {padding:0 2px;font-size:.85rem;font-stretch:75%}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state::before {margin-right:4px}
+      }
+      /* Calm means still: no pulse, sweep or key travel anywhere on the page. */
+      &[data-cf-motion="calm"] {
+        main *,main *::before,main *::after {animation:none!important;transition:none!important}
+      }
+      @media(prefers-reduced-motion:reduce) {
+        main *,main *::before,main *::after {animation:none!important;transition:none!important}
+      }
+    }
   </style>
 </head>
 <body data-unbound>
@@ -2322,8 +2803,13 @@
           </div>
           <button type="button" class="chip" id="foundry-jump">Next step</button>
         </div>
+        <div id="scan-outcome" role="status" aria-atomic="true" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path/></svg>
+          <span></span>
+        </div>
         <div class="foundry-stage-wrap" aria-hidden="true">
-          <svg class="foundry-scene" viewBox="0 0 880 132" role="presentation" focusable="false">
+          <div class="foundry-scene" data-render="pending">
+          <svg class="foundry-flat" viewBox="0 0 880 132" role="presentation" focusable="false">
             <defs>
               <linearGradient id="foundry-glass" x1="0" y1="0" x2="1" y2="1">
                 <stop offset="0%" stop-color="#ffffff" stop-opacity="0.48"/>
@@ -2496,6 +2982,13 @@
               </g>
             </g>
           </svg>
+          <canvas></canvas>
+          </div>
+        </div>
+        <div id="game-hud" class="game-hud">
+          <button type="button" id="hud-streak"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.6 0c.5 2.9-3.9 4.4-3.9 8.2 0 .7.2 1.3.5 1.8-1-.4-1.6-1.4-1.6-2.6C2.500 8.500 2 9.700 2 11c0 3 2.700 5 6 5s6-2.100 6-5.300C14 6.200 9.700 5 8.600 0Zm-.4 14.200c-1.300 0-2.200-.8-2.200-2 0-1.500 1.700-2 1.900-3.700 1.200.9 2.400 2.100 2.400 3.700 0 1.200-.9 2-2.100 2Z"/></svg><span id="hud-streak-text">Streak –</span></button>
+          <button type="button" id="hud-badges"><span class="hud-medals" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="hud-badges-text">Badges –</span></button>
+          <strong id="hud-seal" hidden></strong>
         </div>
         <div id="foundry-stage-pills" class="foundry-stage-pills" role="group" aria-label="What each step does">
           <button type="button" data-stage="parse" data-tip="Find which files changed and which checks apply.">Prepare</button>
@@ -2519,6 +3012,7 @@
               <path d="M25 17 48 7l23 10v28L48 57 25 45Z M25 17l23 12 23-12M48 29v28"/>
               <circle class="ink motion" cx="48" cy="29" r="7" fill="#17382e"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 16h2v32h-2z"/><path class="m-b" d="M14 30l6-4h54l-6 4z"/><path class="m-c" d="M68 30l6-4v25l-6 4z"/><path class="m-a" d="M14 30h54v25h-54z"/><path class="m-e" d="M14 30V17l18 13V17l18 13V17l18 13z"/><path class="m-d" d="M20 41h11v14H20z"/><circle class="m-g" cx="50" cy="42" r="8.5"/><path class="m-i motion" d="M50 36.5v11M44.5 42h11M46 38l8 8m0-8l-8 8"/><circle class="m-l" cx="82" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Code Factory</span><span class="kbd">1</span></span>
             <span class="brick-description">Scan, proof, and orchestrate</span><span class="brick-state">Idle</span>
           </button>
@@ -2530,6 +3024,7 @@
               <path d="M31 50h-7V11h35v8M32 18h40v37H32Z M41 28h22m-22 8h22m-22 8h11"/>
               <path class="ink motion" d="m55 45 4 4 8-9"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 20h2v32h-2z"/><path class="m-b" d="M12 38l6-4h60l-6 4z"/><path class="m-c" d="M72 38l6-4v17l-6 4z"/><path class="m-a" d="M12 38h60v17h-60z"/><path class="m-e" d="M12 43h60v5H12z"/><path class="m-b" d="M22 13h40v29H22z"/><path class="m-d" d="M17 8h50v6H17zM52 14h5v17h-5z"/><path class="m-i motion" d="M27 22h22M27 29h18"/><path class="m-c" d="M27 35h28v2H27z"/><circle class="m-l" cx="84" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">SpecLine</span><span class="kbd">2</span></span>
             <span class="brick-description">Define and verify intent</span><span class="brick-state">Idle</span>
           </button>
@@ -2541,6 +3036,7 @@
               <path d="M22 48h52l-12 9H34Z M31 47l-4-7h42l-4 7"/>
               <g class="motion ink"><path d="m42 20 8-8 18 10-8 8Z M47 24 34 37"/><path d="m54 34 2 3m7-5 5 4"/></g>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 24h2v32h-2z"/><path class="m-b" d="M12 10l6-4h16l-6 4z"/><path class="m-c" d="M28 10l6-4v45l-6 4z"/><path class="m-a" d="M12 10h16v45h-16z"/><path class="m-b" d="M12 10l6-4h50l-6 4z"/><path class="m-a" d="M12 10h50v11H12z"/><path class="m-e" d="M28 13h30v5H28z"/><path class="m-d" d="M36 47h36v8H36zM41 42h26v5H41z"/><path class="m-i" d="M46 40h16"/><g class="motion"><path class="m-c" d="M51 21h6v5h-6z"/><path class="m-d" d="M44 25h20v10H44z"/><path class="m-h" d="M44 32h20v3H44z"/></g><circle class="m-l" cx="82" cy="22" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">ForgeLine</span><span class="kbd">3</span></span>
             <span class="brick-description">Build and challenge code</span><span class="brick-state">Idle</span>
           </button>
@@ -2552,6 +3048,7 @@
               <path d="M18 27h12v11H18zM42 25l8 8-8 8-8-8zM30 33h4m16 0h8V17h10m-10 16v15h10M68 12h10v10H68zM68 43h10v10H68z"/>
               <circle class="ink motion" cx="57" cy="33" r="2.7" fill="currentColor"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM47 16h2v32h-2z"/><path class="m-b" d="M10 14l6-4h30l-6 4z"/><path class="m-c" d="M40 14l6-4v41l-6 4z"/><path class="m-a" d="M10 14h30v41h-30z"/><path class="m-e" d="M10 47h30v5H10z"/><path class="m-g" d="M15 19h20v20H15z"/><path class="m-i" d="M19 25h5m3 0h5M19 30h5m3 0h5M19 35h5m3 0h5" /><path class="m-c" d="M44 24h34l5 5H44zM44 35h34l5 5H44zM44 46h34l5 5H44z"/><path class="m-d" d="M44 29h39v3H44zM44 40h39v3H44zM44 51h39v3H44z"/><circle class="m-l motion" cx="60" cy="33" r="3.6"/><circle class="m-l" cx="48" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">HSF</span><span class="kbd">4</span></span>
             <span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
           </button>
@@ -2563,6 +3060,7 @@
               <path d="M20 14h56v37H20Z M20 23h56M27 19h2m4 0h2 M30 32h19v13H30z m25 0h11m-11 6h11m-11 6h8"/>
               <path class="ink motion" d="M24 28h48"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 18h2v32h-2z"/><path class="m-b" d="M12 14l6-4h56l-6 4z"/><path class="m-c" d="M68 14l6-4v41l-6 4z"/><path class="m-a" d="M12 14h56v41h-56z"/><path class="m-e" d="M12 14h56v6H12z"/><path class="m-g" d="M19 24h42v27H19z"/><path class="m-c" d="M24 29h14v17H24zM42 29h14v3H42zM42 35h14v3H42zM42 41h9v3h-9z"/><path class="m-d" d="M34 5h12v9H34z"/><circle class="m-b" cx="40" cy="10" r="2.6"/><path class="m-i motion" d="M20 27h40"/><circle class="m-l" cx="84" cy="16" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Prestige</span><span class="kbd">5</span></span>
             <span class="brick-description">Audit design evidence</span><span class="brick-state">Idle</span>
           </button>
@@ -2574,6 +3072,7 @@
               <path d="M16 13h52v35H16Z M16 21h52M24 28h20v12H24zM31 54h22"/>
               <g class="motion ink"><rect x="59" y="24" width="21" height="32" rx="5" fill="#172c38"/><path d="M65 32h9m-9 6h9m-7 13h5"/></g>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 16h2v32h-2z"/><path class="m-b" d="M10 38l6-4h46l-6 4z"/><path class="m-c" d="M56 38l6-4v17l-6 4z"/><path class="m-a" d="M10 38h46v17h-46z"/><path class="m-e" d="M10 45h46v5H10z"/><path class="m-a" d="M13 10h40v25H13zM29 35h8v3h-8z"/><path class="m-g" d="M16 13h34v18H16z"/><path class="m-i" d="M20 18h12M20 23h18"/><g class="motion"><path class="m-d" d="M58 24h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H58a3 3 0 0 1-3-3V27a3 3 0 0 1 3-3z"/><path class="m-b" d="M58 28h18v19H58z"/><path class="m-e" d="M61 31h12v5H61zM61 38h12v2H61z"/></g><circle class="m-l" cx="84" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
             <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
           </button>
@@ -2585,6 +3084,7 @@
               <path d="M40 23h16m-16 7h16m-16 7h9" opacity=".7"/>
               <path class="ink motion" d="M32 20h32" stroke-width="3"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM87 20h2v32h-2z"/><path class="m-b" d="M10 16l6-4h11l-6 4zM65 16l6-4h11l-6 4z"/><path class="m-c" d="M21 16l6-4v39l-6 4zM76 16l6-4v39l-6 4z"/><path class="m-a" d="M10 16h11v39h-11zM65 16h11v39h-11z"/><path class="m-e" d="M10 22h11v5H10zM65 22h11v5H65z"/><path class="m-b" d="M43 6l19 7v14q0 16-19 25-19-9-19-25V13z"/><path class="m-d" d="M43 11l14 5v11q0 12-14 19-14-7-14-19V16z"/><path class="m-i motion" d="M31 20h24"/><circle class="m-l" cx="88" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">RED-TEAM</span><span class="kbd">7</span></span>
             <span class="brick-description">Security reports</span><span class="brick-state">Idle</span>
           </button>
@@ -2687,6 +3187,7 @@
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
         <p id="brick-evidence" class="details" hidden></p>
+        <button type="button" id="brick-why" aria-controls="brick-remedy" aria-expanded="false" hidden>Full message</button>
         <p id="brick-remedy" class="details" hidden></p>
         <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
@@ -2898,18 +3399,21 @@
       new IntersectionObserver(([entry]) => { headerBar.dataset.stuck = String(!entry.isIntersecting); })
         .observe(document.getElementById("top-sentinel"));
     }
+    // Factory Calm shows no one-shot effects, and must not save them up for later.
+    const still = () => reducedMotion.matches || (document.documentElement.dataset.cfMode === "factory"
+      && document.getElementById("foundry-floor").dataset.toneMode === "enterprise");
     function setCount(element, value, label = String(value)) {
       if (element.textContent === label) return;
       // Keep the numeric value current even when snapshots arrive mid-animation.
       const changed = element.textContent !== "—";
       element.textContent = label;
-      if (changed && !reducedMotion.matches && !element.classList.contains("bump")) {
+      if (changed && !still() && !element.classList.contains("bump")) {
         element.classList.add("bump");
         element.addEventListener("animationend", () => element.classList.remove("bump"), {once:true});
       }
     }
     function flash(element, name) {
-      if (reducedMotion.matches) return;
+      if (still()) return;
       element.classList.remove(name);
       // SVG has no offsetWidth. Flush the previous pulse before a fast replay.
       element.getBoundingClientRect();
@@ -3108,6 +3612,7 @@
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       paintFoundryFloor();
+      if (latestLive) paintFocus(latestLive);
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
@@ -3131,6 +3636,7 @@
       }
       selectBrick(focusStep.dataset.brick);
       paintDetail(...lastPaint);
+      showRemedyFacts(!remedyMore.hidden);
       const title = document.getElementById("brick-detail-title");
       title.tabIndex = -1;
       title.focus();
@@ -3234,9 +3740,48 @@
       if (!message) { delete focusStep.dataset.brick; return focus; }
       focusStep.dataset.brick = focus.focus_brick;
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const label = names[focus.focus_brick] + " · " + (earlier ? "Earlier issue · "+actionName(row)+" · View open history" : message) + "  →";
-      if (focusStep.textContent !== label) focusStep.textContent = label;
+      const [lead, rest] = earlier ? ["Earlier issue", actionName(row)] : focusLead(focus, row, data);
+      const full = names[focus.focus_brick] + " · " + (earlier ? actionName(row)+" · View open history" : message);
+      const name = lead + " · " + rest + ". " + full;
+      focusReason = earlier ? null : {brick:focus.focus_brick, text:full};
+      if (focusStep.getAttribute("aria-label") !== name) {
+        const parts = [["strong",lead],["span",rest],["em",earlier ? "History" : "Details"]].map(([tag,text]) => {
+          const part = document.createElement(tag);
+          part.textContent = text;
+          return part;
+        });
+        focusStep.setAttribute("aria-label", name);
+        focusStep.title = full;
+        focusStep.replaceChildren(...parts);
+      }
       return earlier ? null : focus;
+    }
+    /* The strip leads with the outcome. Everything after it may be cut, because Details shows the whole message. */
+    let focusReason = null;
+    function focusLead(focus, row, data) {
+      const doing = op => {
+        const text = (focus.focus_brick === "factory" ? "" : names[focus.focus_brick] + " ") + (op ? actionName(op).replaceAll("-"," ") : "work");
+        return text[0].toUpperCase() + text.slice(1);
+      };
+      const known = {
+        ASK_HUMAN:["Your decision is needed","Review before resuming"],
+        REVIEW_ASSEMBLY:["Assembly stopped","Inspect the last stage"],
+        CHECK_RUN_STATE:[doing(row) + " stopped","No heartbeat. Check the process"],
+        INSPECT_LAST_CHECK:["Last check has gaps","Review before continuing"]
+      }[focus.next_action];
+      if (known) return known;
+      if (focus.situation === "RETRYING") return ["Rechecking the repair","Open until it passes"];
+      if (focus.next_action === "WAIT_FOR_RESULT")
+        return [doing(data.active_by_brick[focus.focus_brick]) + (paused ? " was in progress" : " in progress"),
+          paused ? "Resume updates to follow it" : "Follow the active check"];
+      if (!row) return ["Operation failed","Inspect it"];
+      const task = recoveryHint(row, data.daily_check);
+      if (row.action === "scan" && row.exit_code === 5) {
+        const total = row.deadline?.total;
+        return [doing(row) + " timed out", total == null ? task : row.deadline.audited + " of " + total + " files"];
+      }
+      const outcome = {BLOCK:"blocked",INCOMPLETE:"incomplete",WARN:"has warnings"}[row.verdict];
+      return outcome ? [doing(row) + " " + outcome, task] : [doing(row) + " failed","exit " + (row.exit_code ?? "unknown") + " · " + task];
     }
     function recovery(row, daily) {
       if (!row) return "Inspect the failed operation";
@@ -3244,9 +3789,10 @@
       const code = row.verdict || ("exit " + (row.exit_code ?? "unknown"));
       return actionName(row) + " · " + code + " · " + task;
     }
-    const missingScope = row => row.brick==="factory" && ["scan","check"].includes(row.action)
+    const missingScope = row => (row.brick==="factory" && ["scan","check"].includes(row.action) || row.action==="command")
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
+      if (row.superseded) return "Superseded, not passed. This run recorded no findings. A later check of committed work found no problems.";
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
       if (row.brick==="factory" && row.action==="audit" && row.exit_code===2)
         return "Open the audit result. Fix the failed check or stale evidence, then rerun the same audit.";
@@ -3298,6 +3844,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.superseded ? row.verdict + " · superseded"
       : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
@@ -3306,6 +3853,7 @@
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
+      : row.not_run==="usage" ? "Not run (this version does not accept that command or option; see its terminal)"
       : notRun(row) ? "Not run (stopped before checking; see its terminal)"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
@@ -3331,7 +3879,7 @@
       const fields=["brick","action","host","status","started_at","heartbeat_at","elapsed_ms","exit_code",
         "verdict","target_sha256","receipt_sha256","observations","retry_started_at","retry_receipt_sha256"];
       return {schema:"factory.error-replay.v1", ...Object.fromEntries(fields.filter(k=>row[k]!=null).map(k=>[k,row[k]])),
-        disposition:row.resolved?"resolved":row.history_only?"historical":"open",
+        disposition:row.resolved?"resolved":row.superseded?"superseded":row.history_only?"historical":"open",
         authority:"observation_only"};
     }
     function replayAction(node,label,run) {
@@ -3535,13 +4083,33 @@
       svg.append(track, flow, head);
       return svg;
     }
+    const remedyMore=document.getElementById("brick-why");
+    function showRemedyFacts(open) {
+      remedyMore.setAttribute("aria-expanded",String(open));
+      remedyMore.textContent=open?"Less":"Full message";
+    }
+    remedyMore.addEventListener("click",()=>showRemedyFacts(remedyMore.getAttribute("aria-expanded")!=="true"));
+    function writeRemedy(text) {
+      const remedy=pilotNode("brick-remedy");
+      if (remedy.textContent===text) return;
+      const [,facts,next]=/^(Timed out after .*(?:remaining|unknown)\. )(.+)$/.exec(text) || [];
+      if (!facts) { remedy.textContent=text; return; }
+      const detail=document.createElement("span");
+      detail.textContent=facts;
+      remedy.replaceChildren(detail,next);
+    }
     let lastDetail;
     function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
       const issue=latest[selected];
       const remedy=pilotNode("brick-remedy");
       remedy.hidden=!issue || issue.history_only || issue.resolved || earlierBricks.has(selected) || !needsReview(issue);
-      if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
+      if (!remedy.hidden) writeRemedy(recoveryHint(issue,latestLive?.daily_check));
+      else if (focusReason?.brick===selected && !focusStep.hidden) {
+        remedy.hidden=false;
+        writeRemedy(focusReason.text);
+      }
+      remedyMore.hidden=remedy.hidden || !remedy.childElementCount;
       paintRetry();
       const current = currentStage(live);
       const working = current && brickOf(current.module) === selected;
@@ -3608,7 +4176,12 @@
     const routeMap = document.getElementById("route-map");
     const lane = routeMap.parentElement;
     const slots = new Map(cards.map(card => [card.dataset.brick, card.parentElement]));
-    function idleBridge(x, end, y) {
+    // Balanced and Senior set neither value and keep the original clearances.
+    const routeSpace = () => {
+      const css = getComputedStyle(lane);
+      return {lift:Number(css.getPropertyValue("--route-lift")) || 19, tip:Number(css.getPropertyValue("--route-tip")) || 6};
+    };
+    function idleBridge(x, end, y, {lift, tip}) {
       const between = cards.filter(card => {
         const slot=card.parentElement;
         const center=slot.offsetLeft+slot.offsetWidth/2;
@@ -3619,9 +4192,10 @@
       const exit = x + dir * slots.get(routeMap.dataset.from).offsetWidth / 2;
       const enter = end - dir * slots.get(routeMap.dataset.to).offsetWidth / 2;
       // Cross only the top lip of idle cards. Clear both live endpoints at any column width.
-      return `M${x} ${y-2} C${x} ${y-23} ${exit-dir*12} ${y-17} ${exit} ${y-6}` +
+      const high = y-lift-4*lift/19, low = y-lift+2*lift/19;
+      return `M${x} ${y-2} C${x} ${high} ${exit-dir*12} ${low} ${exit} ${y-tip}` +
         ` Q${exit+dir*9} ${y+2} ${exit+dir*20} ${y+2} H${enter-dir*20}` +
-        ` Q${enter-dir*9} ${y+2} ${enter} ${y-6} C${enter+dir*12} ${y-17} ${end} ${y-23} ${end} ${y-6}`;
+        ` Q${enter-dir*9} ${y+2} ${enter} ${y-tip} C${enter+dir*12} ${low} ${end} ${high} ${end} ${y-tip}`;
     }
     function traceRoute() {
       const anchor = key => {
@@ -3633,11 +4207,12 @@
       if (!from || !to) return;
       const [x, y] = from, [end, bottom] = to;
       const rail = x + end > lane.clientWidth ? lane.clientWidth + 6 : -6;
-      const startY = y < 0 ? y : y - 2, endY = bottom < 0 ? bottom : bottom - 6;
-      const hostRail = slots.get("factory").offsetTop - 19;
-      const startRail = y < 0 ? hostRail : y - 19, endRail = bottom < 0 ? hostRail : bottom - 19;
+      const space = routeSpace(), {lift, tip} = space;
+      const startY = y < 0 ? y : y - 2, endY = bottom < 0 ? bottom : bottom - tip;
+      const hostRail = slots.get("factory").offsetTop - lift;
+      const startRail = y < 0 ? hostRail : y - lift, endRail = bottom < 0 ? hostRail : bottom - lift;
       const turn = startRail === endRail ? "" : " H" + rail + " V" + endRail;
-      const bridge = y===bottom && y>=0 && idleBridge(x,end,y);
+      const bridge = y===bottom && y>=0 && idleBridge(x,end,y,space);
       const d = bridge || "M" + x + " " + startY + " V" + startRail + turn + " H" + end + " V" + endY;
       if (routeMap.querySelector(".wire").getAttribute("d") === d) return;
       routeMap.dataset.bridge=String(!!bridge);
@@ -3715,7 +4290,7 @@
         return;
       }
       clearTimeout(clearSignal);
-      const failed = !running.length && row.exit_code !== 0;
+      const failed = !running.length && row.exit_code !== 0 && !notRun(row);
       const message = [host[row.host] || "Local", names[row.brick], actionName(row),
         running.length ? "Running" : outcome(row)].join(" → ");
       if (workSignal.textContent !== message) workSignal.textContent = message;
@@ -3730,7 +4305,7 @@
       for (const item of recent || []) {
         const card = slots.get(item.brick)?.querySelector(".brick");
         if (!card || card.dataset.running === "true") continue;
-        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : "#ed4967");
+        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
         flash(card, "result-flash");
       }
     }
@@ -4208,7 +4783,7 @@
       const receipts = finished.filter(pinned);
       const earlier = history.filter(row=>row.status==="finished" && pinned(row));
       const pins = new Map([...receipts,...earlier].map(row=>[row.receipt_sha256,row]));
-      const unique = pins.size;
+      const unique = receiptTotal = pins.size;
       const limited = Array.from(pins.values()).filter(r=>r.verdict==="INCOMPLETE" || r.file_limits?.length).length;
       const summary = document.getElementById("evidence-count");
       const basis = document.getElementById("evidence-basis");
@@ -4297,7 +4872,8 @@
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
     // Exit 2 with no recorded result: the scan stopped before checking anything.
-    const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null;
+    const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
+      || row.not_run==="usage";
     const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {
@@ -4407,7 +4983,7 @@
       if (!issue || issue.resolved || issue.history_only || !needsReview(issue)) return;
       // Separate the last completed gate from open work. Neither a probe nor
       // an overlapping run can replace a failure, even on another target.
-      const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick &&
+      const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick && !notRun(row) &&
         ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
         .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
       if (!proof || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
@@ -4532,6 +5108,7 @@
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
+      prior.dataset.count = earlier;
       attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
       markRecovery(latestLive?.issue_history || [],live,attention,retained);
       attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
@@ -4589,11 +5166,17 @@
       }
     }
     async function checkReports(read = false) {
-      if (controls.hidden || paused || document.hidden || reportRequest) return;
+      if (controls.hidden || paused || document.hidden) return;
+      if (reportRequest) {
+        // An explicit summary read takes priority over a status poll, once.
+        if (!read || readBrief.disabled) return;
+        reportRequest.abort();
+      }
       const request = new AbortController();
       reportRequest = request;
       const timeout = setTimeout(() => request.abort(), 6000);
-      refreshJobs.disabled = readBrief.disabled = true;
+      refreshJobs.disabled = true;
+      readBrief.disabled = read;
       health.textContent = read ? "Reading report summary…" : "Checking reporting service…";
       try {
         const reply = await fetch("/api/live/reporting" + (read ? "/summary" : ""), {
@@ -4829,7 +5412,8 @@
     }
     let weeklyKey, lastWins;
     function paintWeek(w, savings, proofs) {
-      const key = JSON.stringify([new Date().toISOString().slice(0,10),w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
+      const plain = document.documentElement.dataset.cfMode==="senior";
+      const key = JSON.stringify([plain,new Date().toISOString().slice(0,10),w,savings?.saved_tokens,savings?.pairs,proofs?.caught]);
       if (weeklyKey===key) return;
       weeklyKey=key;
       paintRecovery(w?.last_recovery);
@@ -4837,7 +5421,7 @@
       const streak = w?.streak || 0;
       const wins = w?.boss_wins || 0;
       pilotNode("week-head").textContent = count
-        ? w.passes+(w.passes===1?" change passed":" changes passed")+" · "+streak+" in a row"
+        ? w.passes+(w.passes===1?" change passed":" changes passed")+(plain ? "" : " · "+streak+" in a row")
         : "Your first checked change starts the week";
       const days = w?.days || [0,0,0,0,0,0,0];
       const chart = pilotNode("week-chart");
@@ -4860,7 +5444,7 @@
         : "Build your streak with a different passing change";
       if (lastWins!=null && wins>lastWins) {
         flash(weekly,"win");
-        announce("Boss cleared. A verified fix after multiple checks needed attention.");
+        if (!plain) announce("Boss cleared. A verified fix after multiple checks needed attention.");
       }
       lastWins=wins;
       pilotNode("personal-records").textContent = count+(count===1?" check":" checks")+" · "+(w?.reused||0)+(w?.reused===1?" scan reused":" scans reused")+" · "+
@@ -5134,7 +5718,7 @@
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
-        : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+        : issue?"Fix the reported cause. A passing retry of the same scope clears it. A timeout or Git change that recorded no findings can move to history after a later clean check of committed work. Strict and required checks stay open."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
       pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
@@ -5210,7 +5794,7 @@
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
           : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
-          : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
+          : notRun(command) ? "unmeasured" : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;
       const percent = validTotal && (passed < total || allPassed) ? Math.floor(100*passed/total) : null;
@@ -5673,6 +6257,563 @@
       paintFoundryFloor();
       drawScope(data);
     }
+    /* Factory mode floor: a small WebGL2 renderer with procedural machines, one shadow map and a floor
+       reflection. It draws only the state paintFoundryFloor hands it. The SVG stays as the fallback. */
+    const STATION_X=[-4.8,-1.6,1.6,4.8], PART_GAP=1.6, SEAL_SECONDS=2.6;
+    const sceneMath=(() => {
+      const unit=()=>[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+      const mul=(a,b)=>{
+        const o=new Array(16);
+        for (let c=0;c<4;c++) for (let r=0;r<4;r++)
+          o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];
+        return o;
+      };
+      const move=(x,y,z)=>[1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1];
+      const size=(x,y=x,z=x)=>[x,0,0,0, 0,y,0,0, 0,0,z,0, 0,0,0,1];
+      const turnX=a=>{const c=Math.cos(a),s=Math.sin(a);return [1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1];};
+      const turnY=a=>{const c=Math.cos(a),s=Math.sin(a);return [c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1];};
+      const turnZ=a=>{const c=Math.cos(a),s=Math.sin(a);return [c,s,0,0, -s,c,0,0, 0,0,1,0, 0,0,0,1];};
+      const chain=(...all)=>all.reduce(mul);
+      const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+      const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+      const norm=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l);};
+      const point=(m,p)=>[0,1,2].map(i=>m[i]*p[0]+m[4+i]*p[1]+m[8+i]*p[2]+m[12+i]);
+      const look=(eye,at)=>{
+        const z=norm(eye.map((v,i)=>v-at[i])), x=norm(cross([0,1,0],z)), y=cross(z,x);
+        return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,eye),-dot(y,eye),-dot(z,eye),1];
+      };
+      const lens=(fov,aspect,near,far,sx,sy)=>{
+        const f=1/Math.tan(fov/2);
+        return [f/aspect,0,0,0, 0,f,0,0, -sx,-sy,(far+near)/(near-far),-1, 0,0,2*far*near/(near-far),0];
+      };
+      const flat=(w,h,near,far)=>[1/w,0,0,0, 0,1/h,0,0, 0,0,-2/(far-near),0, 0,0,-(far+near)/(far-near),1];
+      return {unit,mul,move,size,turnX,turnY,turnZ,chain,cross,dot,norm,point,look,lens,flat};
+    })();
+    /* Geometry. m = [metal, roughness, light]. light: 1 lamp, 2+ level pip, -1 floor, -2 hazard paint, -3 screen. */
+    function buildFactoryMesh() {
+      const {unit,chain,move,turnX,turnY,turnZ,cross,dot,norm}=sceneMath;
+      const parts={};
+      let data=new Float32Array(1<<19), used=0, at=unit(), color=[1,1,1], finish=[0,.5,0];
+      const paint=(c,metal=0,rough=.5,light=0)=>{ color=c; finish=[metal,rough,light]; };
+      const place=(m,draw)=>{ const old=at; at=chain(old,m); draw(); at=old; };
+      const vertex=(p,n)=>{
+        if (used+12>data.length) { const more=new Float32Array(data.length*2); more.set(data); data=more; }
+        const m=at, x=m[0]*n[0]+m[4]*n[1]+m[8]*n[2], y=m[1]*n[0]+m[5]*n[1]+m[9]*n[2], z=m[2]*n[0]+m[6]*n[1]+m[10]*n[2], l=Math.sqrt(x*x+y*y+z*z)||1;
+        data[used++]=m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12]; data[used++]=m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13]; data[used++]=m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14];
+        data[used++]=x/l; data[used++]=y/l; data[used++]=z/l;
+        data[used++]=color[0]; data[used++]=color[1]; data[used++]=color[2]; data[used++]=finish[0]; data[used++]=finish[1]; data[used++]=finish[2];
+      };
+      const tri=(a,b,c,na,nb,nc)=>{
+        const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2],vx=c[0]-a[0],vy=c[1]-a[1],vz=c[2]-a[2];
+        const front=(uy*vz-uz*vy)*na[0]+(uz*vx-ux*vz)*na[1]+(ux*vy-uy*vx)*na[2]>=0;
+        vertex(a,na);
+        if (front) { vertex(b,nb); vertex(c,nc); } else { vertex(c,nc); vertex(b,nb); }
+      };
+      const face=(pts,n)=>{ for (let i=2;i<pts.length;i++) tri(pts[0],pts[i-1],pts[i],n,n,n); };
+      const box=(x,y,z,w,h,d,b=.035)=>{
+        const half=[w/2,h/2,d/2], mid=[x,y,z], bevel=Math.min(b,...half.map(v=>v*.48));
+        const corner=(s,axis)=>s.map((v,i)=>mid[i]+v*(half[i]-(i===axis?0:bevel)));
+        const signs=[-1,1];
+        for (let a=0;a<3;a++) {
+          const [u,v]=[(a+1)%3,(a+2)%3];
+          for (const s of signs) {
+            const ring=[[-1,-1],[1,-1],[1,1],[-1,1]].map(([p,q])=>{const c=[];c[a]=s;c[u]=p;c[v]=q;return corner(c,a);});
+            const n=[0,0,0]; n[a]=s; face(ring,n);
+            for (const t of signs) {
+              const lo=[],hi=[]; lo[a]=hi[a]=s; lo[u]=hi[u]=t; lo[v]=-1; hi[v]=1;
+              const e=[0,0,0]; e[a]=s; e[u]=t; face([corner(lo,a),corner(hi,a),corner(hi,u),corner(lo,u)],norm(e));
+            }
+          }
+        }
+        for (const i of signs) for (const j of signs) for (const k of signs)
+          face([0,1,2].map(a=>corner([i,j,k],a)),norm([i,j,k]));
+      };
+      const lathe=(profile,seg=28)=>{
+        for (let i=1;i<profile.length;i++) {
+          const [r0,y0]=profile[i-1],[r1,y1]=profile[i];
+          const edge=k=>{ const t=k/seg*Math.PI*2, c=Math.cos(t), z=Math.sin(t); return [[c*r0,y0,z*r0],[c*r1,y1,z*r1],[c*(y1-y0),r0-r1,z*(y1-y0)]]; };
+          let near=edge(0);
+          for (let k=1;k<=seg;k++) {
+            const next=edge(k);
+            if (r0>0) tri(near[0],next[0],next[1],near[2],next[2],next[2]);
+            if (r1>0) tri(near[0],next[1],near[1],near[2],next[2],near[2]);
+            near=next;
+          }
+        }
+      };
+      const drum=(r,h,b=.03,seg=28)=>lathe([[0,0],[r-b,0],[r,b],[r,h-b],[r-b,h],[0,h]],seg);
+      const tube=(r,t,h,seg=36)=>lathe([[r-t,0],[r-.02,0],[r,.02],[r,h-.02],[r-.02,h],[r-t,h],[r-t,0]],seg);
+      const rod=(a,b,r,seg=14)=>{
+        const d=b.map((v,i)=>v-a[i]), l=Math.hypot(...d), y=norm(d);
+        const x=norm(cross(Math.abs(y[1])>.9?[1,0,0]:[0,1,0],y)), z=cross(x,y);
+        place([...x,0,...y,0,...z,0,...a,1],()=>drum(r,l,.012,seg));
+      };
+      const prism=(pts,d,b=.03)=>{
+        const inset=pts.map(([x,y])=>{const l=Math.hypot(x,y);return [x*(1-b/l),y*(1-b/l)];});
+        const z=d/2;
+        pts.forEach((p,i)=>{
+          const j=(i+1)%pts.length, q=pts[j], n=norm([q[1]-p[1],p[0]-q[0],0]), out=dot(n,[p[0],p[1],0])<0?n.map(v=>-v):n;
+          face([[...p,-z],[...q,-z],[...q,z-b],[...p,z-b]],out);
+          face([[...p,z-b],[...q,z-b],[...inset[j],z],[...inset[i],z]],norm([out[0],out[1],1]));
+          face([[0,0,z],[...inset[i],z],[...inset[j],z]],[0,0,1]);
+          face([[0,0,-z],[...p,-z],[...q,-z]],[0,0,-1]);
+        });
+      };
+      const gear=(r,teeth,d)=>{
+        const pts=[];
+        for (let i=0;i<teeth;i++) for (const [o,k] of [[0,.82],[.22,1],[.5,1],[.72,.82]]) {
+          const t=(i+o)/teeth*Math.PI*2; pts.push([Math.cos(t)*r*k,Math.sin(t)*r*k]);
+        }
+        prism(pts,d,.025);
+      };
+      const bolts=list=>{ for (const p of list) place(chain(move(...p),turnX(Math.PI/2)),()=>drum(.035,.03,.01,6)); };
+      const part=(name,draw)=>{ const from=used/12; draw(); parts[name]=[from,used/12-from]; };
+      const shell=()=>paint([.74,.79,.84],0,.34), steel=()=>paint([.17,.21,.27],.35,.42), chrome=()=>paint([.86,.88,.91],1,.17);
+      const dark=()=>paint([.055,.065,.08],0,.72), blue=()=>paint([.05,.33,.55],0,.3), teal=()=>paint([.01,.25,.2],0,.3);
+      const hazard=()=>paint([.96,.66,.08],0,.5,-2), lamp=()=>paint([1,1,1],0,.3,1), copper=()=>paint([.86,.44,.24],1,.3);
+      const pips=(x,y,z,count=5)=>{
+        for (let i=0;i<count;i++) { paint([.5,.6,.6],0,.4,2+i); box(x+(i-(count-1)/2)*.17,y,z,.12,.07,.04,.015); }
+      };
+      const digit=(n,x,y,z)=>{
+        const h=.09, bars={a:[0,h],d:[0,-h],g:[0,0],b:[.06,h/2],c:[.06,-h/2],f:[-.06,h/2],e:[-.06,-h/2]};
+        lamp();
+        for (const k of {1:"bc",2:"abged",3:"abgcd",4:"fgbc"}[n])
+          box(x+bars[k][0],y+bars[k][1],z,"adg".includes(k)?.15:.03,"adg".includes(k)?.03:.12,.04,.006);
+      };
+      const plinth=(n,w=2.3,d=2.5)=>{
+        steel(); box(0,.1,0,w,.2,d,.05);
+        hazard(); box(0,.2,d/2-.07,w-.12,.02,.1,.005);
+        shell(); box(0,.36,d/2-.32,w-.3,.36,.3,.05);
+        dark(); box(0,.38,d/2-.165,w-.5,.27,.02,.01);
+        digit(n,-w/2+.42,.38,d/2-.15); pips(.28,.38,d/2-.15);
+      };
+      const mast=(x,z,h)=>{ steel(); rod([x,.2,z],[x,h,z],.035); chrome(); place(move(x,h,z),()=>drum(.1,.05,.012));
+        lamp(); place(move(x,h+.05,z),()=>lathe([[.085,0],[.085,.13],[.06,.18],[0,.2]],18)); };
+
+      part("floor",()=>{ paint([1,1,1],0,.3,-1); face([[-26,0,-3.6],[26,0,-3.6],[26,0,16],[-26,0,16]],[0,1,0]); });
+      part("hall",()=>{
+        paint([.6,.67,.73],0,.75); box(0,4,-3.75,52,8,.3,.02);
+        for (let i=-8;i<=8;i++) {
+          const x=i*3.2;
+          paint([.5,.57,.64],0,.6); box(x,3.9,-3.52,.34,7.8,.22,.03);
+          paint([.68,.74,.79],0,.62); box(x+1.6,1.05,-3.57,2.6,1.7,.1,.05);
+          steel(); for (let k=0;k<5;k++) box(x+1.6,.62+k*.2,-3.5,1.7,.07,.08,.02);
+        }
+        copper(); rod([-26,2.5,-3.3],[26,2.5,-3.3],.09); blue(); rod([-26,2.78,-3.3],[26,2.78,-3.3],.07);
+        chrome(); for (let i=-8;i<=8;i++) for (const y of [2.5,2.78]) rod([i*3.2-.1,y,-3.3],[i*3.2+.1,y,-3.3],.13);
+        steel(); box(0,5.35,-3.3,52,.3,.5,.04); box(0,.12,-3.4,52,.24,.3,.03);
+        lamp(); box(0,5.12,-3.2,46,.06,.12,.02);
+        // guard rail in front of the line
+        for (let i=-3;i<=3;i++) { paint([.95,.66,.1],0,.4); rod([i*2.4,0,2.35],[i*2.4,.52,2.35],.045); }
+        rod([-7.4,.5,2.35],[7.4,.5,2.35],.035); rod([-7.4,.27,2.35],[7.4,.27,2.35],.025);
+        // stock waiting at the intake and tool crates beside the vault
+        for (const [x,y,z,s,r] of [[-8.6,.42,-.9,.82,.2],[-8.75,1.13,-.85,.6,.5],[-9.4,.38,.3,.74,-.2],[7.7,.4,-1.5,.78,.3],[7.65,1.05,-1.5,.52,-.1]])
+          place(chain(move(x,y,z),turnY(r)),()=>{ paint([.62,.45,.27],0,.7); box(0,0,0,s,s,s,.03); steel();
+            for (const k of [-1,1]) { box(k*s*.36,0,0,.06,s*1.02,s*1.02,.01); box(0,k*s*.4,0,s*1.02,.06,s*1.02,.01); } });
+      });
+      part("streak",()=>{ steel(); box(0,4.35,-3.35,2.9,.46,.16,.05); dark(); box(0,4.35,-3.26,2.7,.3,.03,.01);
+        for (let i=0;i<7;i++) { paint([.5,.5,.5],0,.4,2+i); box((i-3)*.36,4.35,-3.23,.26,.16,.05,.03); } });
+      part("medal",()=>{
+        steel(); prism([[-.34,.4],[.34,.4],[.34,-.4],[-.34,-.4]],.1,.03);
+        paint([.75,.77,.8],1,.24); place(chain(move(0,0,.05),turnX(Math.PI/2)),()=>lathe([[0,0],[.27,0],[.29,.03],[.27,.06],[.21,.06],[.19,.04],[0,.04]],32));
+        place(move(0,0,.12),()=>prism(Array.from({length:10},(_,i)=>{const t=Math.PI/2+i*Math.PI/5,r=i%2?.07:.16;return [Math.cos(t)*r,Math.sin(t)*r];}),.05,.015));
+      });
+      part("belt",()=>{
+        const from=-8.5,to=3.9,len=to-from,mid=(from+to)/2;
+        dark(); box(mid,.6,0,len,.16,.92,.05);
+        shell(); for (const z of [-.54,.54]) box(mid,.62,z,len,.26,.1,.03);
+        teal(); for (const z of [-.6,.6]) box(mid,.62,z,len-.1,.07,.03,.01);
+        steel(); for (let x=from+.5;x<to;x+=1.6) for (const z of [-.46,.46]) { rod([x,0,z],[x,.52,z],.05); box(x,.03,z,.22,.06,.22,.02); }
+        chrome(); for (let x=from+.1;x<to;x+=.4) for (const z of [-.6,.6]) place(chain(move(x,.56,z),turnX(z>0?Math.PI/2:-Math.PI/2)),()=>drum(.045,.03,.01,10));
+        steel(); box(from-.12,.55,0,.4,.5,1.25,.08); hazard(); box(from-.12,.81,0,.36,.02,1.2,.005);
+      });
+      part("slats",()=>{ paint([.13,.15,.18],0,.6); for (let i=0;i<31;i++) box(-8.3+i*.4,.69,0,.3,.03,.86,.012); });
+      part("part",()=>{
+        paint([.2,.26,.33],.5,.32); box(0,.21,0,.56,.42,.56,.06); shell(); box(0,.21,0,.6,.1,.6,.02);
+        lamp(); box(0,.425,0,.3,.02,.3,.008); for (const [x,z] of [[-.2,0],[.2,0],[0,-.2],[0,.2]]) box(x,.425,z,x?.1:.05,.015,x?.05:.1,.004);
+        for (const s of [-1,1]) { box(s*.285,.32,0,.012,.05,.3,.004); box(0,.32,s*.285,.3,.05,.012,.004); }
+        chrome(); for (const x of [-.24,.24]) for (const z of [-.24,.24]) place(move(x,.41,z),()=>drum(.03,.03,.008,8));
+      });
+      // 1 Prepare: hopper, sorting hood and gear train
+      part("s0",()=>{
+        plinth(1); mast(-.98,-.95,3.0);
+        shell(); box(0,1.0,-.98,1.9,1.5,.5,.08); for (const x of [-.86,.86]) box(x,1.0,.72,.2,1.3,.26,.05);
+        shell(); box(0,1.95,-.1,2.06,.62,2.0,.1); teal(); box(0,1.95,.915,1.9,.42,.05,.03);
+        steel(); box(0,2.3,-.1,1.4,.1,1.4,.03);
+        place(chain(move(0,2.34,-.1),turnY(Math.PI/4)),()=>{ shell(); lathe([[.42,0],[1.02,.72],[1.06,.72],[1.06,.8],[.98,.8],[.36,.05]],4); dark(); lathe([[.9,.7],[0,.7]],4); });
+        lamp(); box(0,2.3,.62,1.1,.035,.03,.01);
+        chrome(); bolts([[-.88,2.12,.93],[.88,2.12,.93],[-.88,1.78,.93],[.88,1.78,.93]]);
+        dark(); box(-.62,1.15,.86,.02,.4,.04); copper(); rod([.98,.5,-1.1],[.98,2.0,-1.1],.06); rod([.98,2.0,-1.1],[.7,2.0,-1.0],.06);
+      });
+      part("gearA",()=>{ paint([.95,.72,.3],1,.27); gear(.36,14,.12); steel(); place(chain(move(0,0,.05),turnX(Math.PI/2)),()=>drum(.13,.06,.015)); dark(); for (let i=0;i<5;i++) place(turnZ(i*1.2566),()=>box(.22,0,.058,.09,.05,.01,.004)); });
+      part("gearB",()=>{ chrome(); gear(.25,10,.11); steel(); place(chain(move(0,0,.05),turnX(Math.PI/2)),()=>drum(.09,.05,.012)); dark(); for (let i=0;i<4;i++) place(turnZ(i*1.5708),()=>box(.155,0,.053,.06,.04,.01,.004)); });
+      // 2 Check: scanner ring around the belt with a rotating sensor head
+      part("s1",()=>{
+        plinth(2); mast(.98,-1.0,2.9);
+        shell(); for (const z of [-.98,.98]) { box(0,.55,z,1.0,.6,.42,.07); }
+        place(chain(move(-.38,1.42,0),turnZ(-Math.PI/2)),()=>{
+          shell(); lathe([[.92,0],[1.26,0],[1.33,.08],[1.33,.68],[1.26,.76],[.92,.76]],48);
+          dark(); lathe([[.92,.76],[.88,.72],[.88,.46]],48); lathe([[.88,.3],[.88,.04],[.92,0]],48);
+          lamp(); lathe([[.885,.46],[.885,.3]],48); lathe([[1.1,.765],[1.14,.765]],48);
+          blue(); lathe([[1.335,.24],[1.35,.26],[1.35,.5],[1.335,.52]],48);
+        });
+        steel(); box(0,2.82,0,.5,.18,.5,.05); chrome(); for (const a of [.5,1.2,1.94,2.64]) place(chain(move(.385,1.42,0),turnX(-a),move(0,0,1.2),turnY(Math.PI/2)),()=>place(turnX(Math.PI/2),()=>drum(.04,.03,.01,6)));
+        steel(); rod([.75,.2,1.05],[.75,1.0,1.05],.05); place(chain(move(.75,1.12,1.06),turnY(-.15),turnX(-.35)),()=>{ shell(); box(0,0,0,.62,.42,.08,.04); paint([.1,.5,.6],0,.2,-3); box(0,0,.045,.52,.32,.01,.004); });
+      });
+      part("sensor",()=>{ for (let i=0;i<3;i++) place(turnX(i*2.0944),()=>{ steel(); box(0,.8,0,.3,.14,.26,.03); lamp(); box(0,.72,0,.12,.03,.14,.008); }); });
+      // 3 Prove: four-post hydraulic press
+      part("s2",()=>{
+        plinth(3); mast(-.98,-1.05,3.25);
+        chrome(); for (const x of [-.72,.72]) for (const z of [-.82,.82]) rod([x,.2,z],[x,2.5,z],.085,20);
+        steel(); for (const x of [-.72,.72]) for (const z of [-.82,.82]) for (const y of [.48,2.18]) place(move(x,y,z),()=>drum(.14,.1,.02));
+        shell(); box(0,2.5,0,1.95,.5,2.05,.1); hazard(); box(0,2.5,1.03,1.7,.14,.02,.005); box(.98,2.5,0,.02,.14,1.7,.005);
+        steel(); place(move(0,2.74,0),()=>drum(.42,.12,.03)); shell(); place(move(0,2.84,0),()=>drum(.32,.5,.06)); blue(); place(move(0,3.02,0),()=>tube(.34,.03,.12)); chrome(); place(move(0,3.34,0),()=>drum(.12,.08,.02));
+        copper(); rod([.3,3.1,0],[.62,3.1,-.3],.04); rod([.62,3.1,-.3],[.62,2.7,-.3],.04);
+        steel(); box(0,.62,0,1.0,.1,.98,.03);
+        place(chain(move(.62,2.5,1.04),turnX(Math.PI/2)),()=>{ chrome(); tube(.17,.03,.05); paint([.95,.96,.97],0,.4); drum(.145,.03,.005); });
+        shell(); box(-.98,1.15,.98,.3,.55,.3,.05); lamp(); box(-.98,1.22,1.14,.16,.16,.02,.01);
+      });
+      part("needle",()=>{ paint([.75,.08,.1],0,.4); box(0,.045,0,.018,.11,.01,.003); });
+      part("ram",()=>{ chrome(); place(move(0,.18,0),()=>drum(.15,1.1,.02,24)); steel(); box(0,.12,0,1.0,.18,1.0,.05); paint([.95,.66,.1],0,.4); box(0,.02,0,.72,.08,.72,.03); lamp(); box(0,.12,.505,.5,.04,.01,.004); });
+      // 4 Receipt: vault, locking door and proof shield
+      part("s3",()=>{
+        plinth(4,2.6,2.7); mast(1.15,-1.15,2.95);
+        shell(); box(0,1.4,-.2,2.3,2.1,1.7,.12); steel(); for (const y of [.52,2.32]) box(0,y,-.2,2.38,.14,1.78,.04);
+        teal(); box(0,1.4,.655,2.0,1.72,.03,.03);
+        place(chain(move(0,1.4,.6),turnX(Math.PI/2)),()=>{ steel(); lathe([[.7,0],[.94,0],[.97,.04],[.97,.12],[.92,.16],[.74,.16],[.7,.12]],44); dark(); lathe([[.74,.09],[0,.09]],36); lamp(); lathe([[.86,.163],[.82,.163]],44); });
+        paint([.6,.46,.22],1,.35); for (let i=0;i<4;i++) box(-.3+i*.2,1.3,.71,.13,.42-.06*(i%2),.05,.01);
+        steel(); box(0,2.5,-.2,1.4,.1,1.2,.04); chrome(); place(move(0,2.54,-.2),()=>tube(.52,.09,.08,40)); lamp(); place(move(0,2.545,-.2),()=>tube(.4,.05,.06,40));
+        dark(); box(-1.16,1.05,-.05,.03,.72,.9,.01); chrome(); bolts([[-.98,2.1,.68],[.98,2.1,.68],[-.98,.7,.68],[.98,.7,.68]]);
+      });
+      part("door",()=>{
+        place(turnX(Math.PI/2),()=>{ chrome(); lathe([[0,-.02],[.66,-.02],[.7,.02],[.7,.12],[.8,.13],[.8,.2],[.76,.24],[.5,.24],[.46,.2],[0,.2]],44); });
+        steel(); for (let i=0;i<8;i++) place(turnZ(i*Math.PI/4),()=>place(chain(move(.63,0,.24),turnX(Math.PI/2)),()=>drum(.05,.05,.012,12)));
+        steel(); box(-.82,0,.12,.16,.5,.16,.04);
+      });
+      part("wheel",()=>{ copper(); place(turnX(Math.PI/2),()=>tube(.34,.05,.06,36)); chrome(); for (let i=0;i<3;i++) place(turnZ(i*Math.PI/3),()=>box(0,0,.03,.62,.05,.04,.015)); steel(); place(turnX(Math.PI/2),()=>drum(.1,.1,.02)); });
+      part("shield",()=>{
+        const right=[[0,.72],[.2,.64],[.42,.57],[.6,.55],[.6,.12],[.56,-.12],[.46,-.36],[.28,-.58],[0,-.76]];
+        const outline=[...right,...right.slice(1,-1).reverse().map(([x,y])=>[-x,y])];
+        paint([.8,.84,.88],1,.24); prism(outline,.2,.06); paint([.45,.5,.56],.7,.35);
+        place(move(0,0,.06),()=>prism(outline.map(([x,y])=>[x*.8,y*.8]),.12,.03));
+      });
+      part("check",()=>{ paint([1,1,1],0,.3,1); place(chain(move(-.2,-.08,.14),turnZ(.76)),()=>box(0,0,0,.12,.36,.07,.02)); place(chain(move(.09,.02,.14),turnZ(-.62)),()=>box(0,0,0,.12,.66,.07,.02)); });
+      part("armBase",()=>{ steel(); drum(.32,.16,.03); shell(); place(move(0,.16,0),()=>lathe([[.26,0],[.24,.3],[.16,.36],[0,.36]],24)); });
+      part("arm",()=>{ paint([.93,.6,.1],0,.36); box(0,.5,0,.18,1.0,.2,.06); steel(); for (const y of [0,1]) place(chain(move(0,y,-.14),turnX(Math.PI/2)),()=>drum(.13,.28,.02)); dark(); box(0,.5,.105,.08,.6,.02,.01); });
+      part("claw",()=>{ chrome(); rod([0,0,0],[0,.22,0],.05); steel(); box(0,.25,0,.34,.08,.14,.02); for (const x of [-.14,.14]) box(x,.38,0,.05,.22,.12,.015); });
+      part("gate",()=>{ hazard(); box(0,0,-.85,.09,.12,1.7,.02); steel(); place(chain(move(-.08,0,0),turnZ(-Math.PI/2)),()=>drum(.12,.16,.02)); });
+      part("gatePost",()=>{ steel(); box(0,.45,0,.22,.9,.22,.04); lamp(); place(move(0,.9,0),()=>lathe([[.09,0],[.09,.1],[.05,.16],[0,.17]],16)); });
+      return {data:data.subarray(0,used),parts};
+    }
+    const SCENE_VERTEX=`#version 300 es
+      layout(location=0) in vec3 p;layout(location=1) in vec3 n;layout(location=2) in vec3 c;layout(location=3) in vec3 m;
+      uniform mat4 uCam,uModel,uSun;out vec3 vP,vN,vC,vM;out vec4 vS;
+      void main(){vec4 w=uModel*vec4(p,1.);vP=w.xyz;vN=mat3(uModel)*n;vC=c;vM=m;vS=uSun*vec4(w.xyz+normalize(vN)*.03,1.);gl_Position=uCam*w;}`;
+    const SCENE_FRAGMENT=`#version 300 es
+      precision highp float;precision highp sampler2DShadow;
+      in vec3 vP,vN,vC,vM;in vec4 vS;out vec4 o;
+      uniform sampler2DShadow uShadow;uniform vec3 uEye,uSunDir,uKey,uSky,uGround,uBack,uFloor,uLine,uLamp,uAim;
+      uniform vec4 uTint;uniform vec3 uSpot[4],uGlow[4];uniform float uPips,uMirror,uDim,uReflect;
+      vec3 room(vec3 r){vec3 c=mix(uGround,uSky,smoothstep(-.35,.7,r.y));
+        float a=smoothstep(.2,.5,r.y)*smoothstep(.34,.16,abs(fract(r.x*1.15+.2)-.5));return c+uKey*a*.75;}
+      float shade(){if(uMirror>.5)return 1.;vec3 s=vS.xyz*.5+.5;if(s.z>1.||any(lessThan(s.xy,vec2(0)))||any(greaterThan(s.xy,vec2(1))))return 1.;
+        float t=0.,k=1./float(textureSize(uShadow,0).x);
+        for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++)t+=texture(uShadow,vec3(s.xy+vec2(x,y)*k*1.3,s.z-.0012));return t/9.;}
+      vec3 film(vec3 x){return pow(clamp(x*(2.51*x+.03)/(x*(2.43*x+.59)+.14),0.,1.),vec3(1./2.2));}
+      float band(float v,float w){float f=fwidth(v);return 1.-smoothstep(w,w+f*1.5,abs(v));}
+      void main(){
+        if(uMirror>.5&&vP.y>0.)discard;
+        vec3 N=normalize(vN),V=normalize(uEye-vP),A=mix(vC,vC*uTint.rgb,uTint.a);
+        float metal=vM.x,rough=vM.y,light=vM.z,ao=1.,alpha=1.;vec3 E=vec3(0);
+        if(light>.5&&light<1.5)E=uLamp;
+        else if(light>1.5){float on=step(light-1.5,uPips);A=mix(vec3(.12,.15,.18),uTint.rgb*.4,on);E=uTint.rgb*on*1.25;}
+        else if(light<-2.5){float row=floor(vP.y*24.),size=.12+.36*fract(sin(row*7.31)*91.7);E=uLamp*(.08+.8*step(.4,fract(vP.y*24.))*step(vP.x+1.08,size)*step(-1.08,vP.x));A=vec3(.02,.05,.07);}
+        else if(light<-1.5){A=mix(vec3(.045),vC,step(.5,fract((vP.x+vP.y+vP.z)*3.2)));}
+        else if(light<-.5){
+          A=uFloor;vec2 g=abs(fract(vP.xz/1.6+vec2(0.,.35))-.5)*1.6;float seam=max(1.-smoothstep(.0,.02+fwidth(vP.x),.8-g.x),1.-smoothstep(.0,.02+fwidth(vP.z),.8-g.y));
+          A*=1.-.32*seam;A*=.965+.07*fract(sin(dot(floor(vP.xz/1.6+vec2(.5,.85)),vec2(12.9,78.2)))*43758.5);
+          float lane=band(vP.z-1.72,.045)+band(vP.z+2.2,.045);A=mix(A,uLine,lane*.85);
+          float dash=band(vP.z-2.95,.1)*step(.5,fract((vP.x+vP.z)*1.4));A=mix(A,vec3(.92,.62,.07),dash*.75);
+          for(int i=0;i<4;i++){vec2 d=max(abs(vP.xz-uSpot[i].xz)-vec2(1.05,1.1),0.);ao*=mix(.5,1.,smoothstep(0.,.75,length(d)));}
+          ao*=mix(.6,1.,smoothstep(.35,1.1,abs(vP.z)+step(3.9,vP.x)*2.));
+          float f=pow(1.-max(dot(N,V),0.),3.);alpha=1.-uReflect*(.16+.55*f)*(1.-.6*seam);
+        } else ao=mix(.55,1.,smoothstep(-.1,1.1,vP.y));
+        float nv=max(dot(N,V),.001),nl=max(dot(N,uSunDir),0.);vec3 H=normalize(V+uSunDir);
+        float a2=max(rough*rough,.02);a2*=a2;float nh=max(dot(N,H),0.),den=nh*nh*(a2-1.)+1.;
+        vec3 F0=mix(vec3(.04),A,metal),F=F0+(1.-F0)*pow(1.-max(dot(H,V),0.),5.);
+        float spec=min(a2/(3.1416*den*den)/(4.*mix(nv,1.,.35)),7.);vec3 base=A*(1.-metal);
+        vec3 col=(base+F*spec)*uKey*nl*shade()+base*mix(uGround,uSky,(uMirror>.5?-N.y:N.y)*.5+.5)*ao;
+        vec3 Fe=F0+(max(vec3(1.-rough),F0)-F0)*pow(1.-nv,5.);col+=room(reflect(-V,N))*Fe*mix(1.,.45,rough)*ao;
+        for(int i=0;i<4;i++){vec3 L=uSpot[i]-vP;float d=dot(L,L);L*=inversesqrt(d);
+          float s=max(dot(N,L),0.);col+=uGlow[i]*(base*s+F0*pow(max(dot(reflect(-V,N),L),0.),18.)*1.6)/(1.+d*.9);}
+        col=film(col*uDim+E);float mist=smoothstep(8.5,17.,length(vP.xz-uAim.xz*vec2(.5,0.)));
+        col=mix(col,uBack,mist);if(uMirror>.5)col=mix(col,uBack,smoothstep(0.,2.6,-vP.y));
+        o=vec4(col,alpha);}`;
+    const FLASH_VERTEX=`#version 300 es
+      layout(location=0) in vec3 p;layout(location=1) in vec3 q;layout(location=2) in vec4 c;uniform mat4 uCam;out vec3 v;out vec4 k;
+      void main(){v=q;k=c;gl_Position=uCam*vec4(p,1.);}`;
+    const FLASH_FRAGMENT=`#version 300 es
+      precision highp float;in vec3 v;in vec4 k;out vec4 o;uniform float uSolid;
+      void main(){float r=length(v.xy),a=v.z<.5?pow(max(1.-r,0.),2.2):v.z<1.5?(1.-smoothstep(.75,1.,abs(v.y)))*(.25+.75*pow(1.-abs(v.x),2.)):
+        v.z<2.5?1.:smoothstep(.72,.86,r)*(1.-smoothstep(.88,1.,r));a*=k.a;o=vec4(k.rgb*a,v.z>1.5&&v.z<2.5?a:a*uSolid);}`;
+    const SCENE_THEMES={
+      dark:{back:[.035,.052,.075],sky:[.12,.16,.22],ground:[.04,.055,.075],key:[.98,1.02,1.12],floor:[.075,.1,.135],line:[.05,.5,.42],hall:[.13,.17,.22],reflect:1,solid:0,
+        off:[.05,.07,.09],run:[2.6,1.3,.3],good:[.16,1.9,1.1],bad:[2.7,.2,.28],wait:[2.3,1.35,.3],rest:[.1,.42,.56],strip:[.3,.5,.68]},
+      light:{back:[.83,.885,.92],sky:[.5,.57,.63],ground:[.23,.27,.31],key:[1.42,1.36,1.26],floor:[.36,.42,.47],line:[.02,.36,.3],hall:[.74,.8,.85],reflect:.55,solid:.8,
+        off:[.12,.15,.19],run:[1.35,.55,.03],good:[.01,.68,.4],bad:[1.25,.04,.1],wait:[1.2,.6,.02],rest:[.03,.3,.46],strip:[1.1,1.12,1.1]}
+    };
+    function createFoundryScene(canvas, onLost, onReady) {
+      const M=sceneMath, options={antialias:true,alpha:false,powerPreference:"low-power"};
+      let gl=canvas.getContext("webgl2",{...options,failIfMajorPerformanceCaveat:true}), slow=false;
+      if (!gl) { gl=canvas.getContext("webgl2",options); slow=!!gl; }
+      if (!gl) return null;
+      const program=(vertex,fragment)=>{
+        const p=gl.createProgram();
+        for (const [type,text] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+          const s=gl.createShader(type); gl.shaderSource(s,text); gl.compileShader(s); gl.attachShader(p,s);
+        }
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p,gl.LINK_STATUS)) return null;
+        const at={}, count=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);
+        for (let i=0;i<count;i++) { const name=gl.getActiveUniform(p,i).name.replace("[0]",""); at[name]=gl.getUniformLocation(p,name); }
+        return {p,at};
+      };
+      const solid=program(SCENE_VERTEX,SCENE_FRAGMENT), flash=program(FLASH_VERTEX,FLASH_FRAGMENT);
+      const depth=program(SCENE_VERTEX,"#version 300 es\nprecision mediump float;void main(){}");
+      if (!solid || !flash || !depth) return null;
+      const layout=(sizes,buffer)=>{
+        const vao=gl.createVertexArray(), stride=sizes.reduce((a,b)=>a+b)*4; let offset=0;
+        gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+        sizes.forEach((n,i)=>{ gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i,n,gl.FLOAT,false,stride,offset); offset+=n*4; });
+        return vao;
+      };
+      const mesh=buildFactoryMesh(), solidBuffer=gl.createBuffer(), flashBuffer=gl.createBuffer();
+      const solidLayout=layout([3,3,3,3],solidBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER,mesh.data,gl.STATIC_DRAW);
+      const flashLayout=layout([3,3,4],flashBuffer);
+      const shadowSize=slow?1024:2048, shadowMap=gl.createTexture(), shadowTarget=gl.createFramebuffer();
+      gl.bindTexture(gl.TEXTURE_2D,shadowMap);
+      gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,shadowSize,shadowSize);
+      for (const [k,v] of [[gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],
+        [gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,shadowTarget);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,shadowMap,0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      const sunDir=M.norm([-.5,1.15,.78]);
+      const sunView=M.mul(M.flat(9.6,6.2,1,34),M.look(sunDir.map((v,i)=>v*16+[-.6,.6,-.4][i]),[-.6,.6,-.4]));
+
+      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0, stir=0;
+      let pointer=[0,0], lean=[0,0], lost=false, lamps=null, ready=false, fence=null;
+      // While work runs, every machine turns. drive is 1 at the station doing the work and lower at the others.
+      let line=0, drive=[0,0,0,0], phase=[0,0,0,0];
+      const ease=t=>t*t*(3-2*t), clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+      function goal(width,height) {
+        const {top,bottom}=state.inset, safeH=Math.max(60,height-top-bottom), aspect=width/safeH, wide=clamp((aspect-1.5)/3,0,1);
+        // The whole line stays in the picture. The camera only turns toward the active or failed station.
+        const at=state.mode==="run"?[...state.active]:state.focus, pull=at.length?at.reduce((sum,i)=>sum+STATION_X[i],0)/at.length/STATION_X[3]:0;
+        const spots=sealClock>=0?[3]:[], near=aspect<3.2 && spots.length && spots.length<4;
+        const low=near?STATION_X[Math.min(...spots)]-1.55:-6.6, high=near?STATION_X[Math.max(...spots)]+1.55:6.35;
+        const box=[]; for (const x of [low,high]) for (const y of [0,near?3.15:3.35]) for (const z of [-1.3,1.35]) box.push([x,y,z]);
+        if (high>4.8) for (const x of [4.15,5.45]) box.push([x,4.25,-.2]);
+        const target=[(low+high)/2,1.25,0], yaw=near?.46-.12*wide:.66-.42*wide+pull*.09, pitch=near?.33:.44-.1*wide;
+        const room=[-.95,.95,-1+2*bottom/height+.03,1-2*top/height-.02];
+        const bounds=d=>{
+          const cam=M.mul(M.lens(.56,width/height,.5,90,0,0),M.look(eyeOf([...target,yaw,pitch,d]),target)), xs=[],ys=[];
+          for (const p of box) { const w=cam[3]*p[0]+cam[7]*p[1]+cam[11]*p[2]+cam[15], q=M.point(cam,p); xs.push(q[0]/w); ys.push(q[1]/w); }
+          return [Math.min(...xs),Math.max(...xs),Math.min(...ys),Math.max(...ys)];
+        };
+        let a=4,b=60;
+        for (let i=0;i<18;i++) { const d=(a+b)/2,q=bounds(d); if (q[1]-q[0]>room[1]-room[0] || q[3]-q[2]>room[3]-room[2]) a=d; else b=d; }
+        const q=bounds(b);
+        return [...target,yaw,pitch,b,(room[0]+room[1]-q[0]-q[1])/2,(room[2]+room[3]-q[2]-q[3])/2];
+      }
+      function eyeOf([x,y,z,yaw,pitch,d]) {
+        return [x+Math.sin(yaw)*Math.cos(pitch)*d,y+Math.sin(pitch)*d,z+Math.cos(yaw)*Math.cos(pitch)*d];
+      }
+      function pose() {
+        const draw=[], add=(name,m,lamp,tint,pips)=>draw.push({range:mesh.parts[name],m,lamp,tint,pips});
+        const theme=SCENE_THEMES[state.dark?"dark":"light"], {move,turnX,turnY,turnZ,size,chain}=M, base=x=>move(x,0,0);
+        const run=state.mode==="run", beat=line%1, travel=Math.floor(line)+ease(Math.min(1,beat/.52));
+        const dwell=beat<.52?0:Math.sin((beat-.52)/.48*Math.PI);
+        const pip=state.dark?[.36,1,.75]:[.02,.62,.42];
+        add("hall",M.unit(),theme.strip.map(v=>v*(state.mode==="stop"?.25:1)),[...theme.hall,1]);
+        add("streak",move(0,-.8,0),[0,0,0],[...(state.dark?[1,.66,.2]:[.95,.45,.02]),0],Math.min(7,state.streak));
+        [6.5,7.4,8.3,9.2].forEach((x,i)=>add("medal",move(x,3.5,-3.32),[0,0,0],state.badges[i]?[1.35,.98,.4,1]:[.3,.34,.4,1]));
+        add("belt",M.unit(),[0,0,0]);
+        add("slats",move(run?(travel*PART_GAP)%.4:0,0,0),[0,0,0]);
+        STATION_X.forEach((x,i)=>add("s"+i,base(x),lamps[i],[...pip,0],state.levels[i] ?? 0));
+        const spin=phase[0]*1.6;
+        add("gearA",chain(move(-5.18,1.95,1.0),turnZ(spin)),[0,0,0]);
+        add("gearB",chain(move(-4.62,1.9,1.0),turnZ(-spin*1.4+.16)),[0,0,0]);
+        add("gearB",chain(move(-4.18,2.06,1.0),turnZ(spin*1.4+.1)),[0,0,0]);
+        add("sensor",chain(move(-1.6,1.42,0),turnX(phase[1]*2.2+.5)),lamps[1]);
+        // Away from its own work the press makes a shallow stroke on every second part.
+        const pressed=run?dwell*(Math.floor(line)%2?drive[2]:1)*(.45+.55*drive[2]):0;
+        add("ram",move(1.6,1.72-pressed*.56,0),lamps[2]);
+        add("needle",chain(move(2.22,2.5,1.085),turnZ(2.1-pressed*3.4)),[0,0,0]);
+        // The vault works in plain view: its door takes each part in and its shield sways. It never closes before a pass.
+        const swing=(1-closed)*(1.25-stir*(.35-.35*Math.cos(phase[3]*2.2)));
+        const hinge=chain(move(4.8-.82,1.4,.78),turnY(-swing),move(.82,0,0));
+        add("door",hinge,[0,0,0]); add("wheel",chain(hinge,move(0,0,.24),turnZ(closed*3.6+phase[3]*1.5)),[0,0,0]);
+        const burst=sealClock>=0?clamp(sealClock/SEAL_SECONDS,0,1):1, bounce=burst<1?Math.sin(Math.min(1,burst*2.2)*Math.PI)*.16:0;
+        const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+stir*.5*Math.sin(phase[3]*1.6)+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
+        add("shield",shield,[0,0,0],state.sealed?(state.dark?[.18,1.15,.72,1]:[.05,.78,.5,1]):[.62,.68,.74,1]);
+        if (state.sealed) add("check",shield,state.dark?[1.6,1.9,1.75]:[1.7,1.8,1.75]);
+        const tilt=run?Math.sin(clock*1.5):0;
+        const arm=chain(move(3.2,0,-1.75),turnY(run?.25+.7*Math.sin(clock*.75):.35));
+        add("armBase",arm,[0,0,0]);
+        const lower=chain(arm,move(0,.46,0),turnX(.42+tilt*.12)), upper=chain(lower,move(0,1,0),turnX(1.05-tilt*.18)), hand=chain(upper,move(0,1,0),turnX(.95));
+        add("arm",lower,[0,0,0]); add("arm",chain(upper,size(.86,1,.86)),[0,0,0]); add("claw",hand,[0,0,0]);
+        add("gatePost",move(3.2,0,1.0),barrier>.05?theme.wait:theme.off);
+        add("gate",chain(move(3.2,.92,.95),turnX((1-barrier)*1.35)),[0,0,0]);
+        const parts=[];
+        if (run) {
+          const last=STATION_X[3]-.8;
+          for (let k=0;;k++) {
+            const x=STATION_X[0]-2*PART_GAP+k*PART_GAP+(travel%1)*PART_GAP;
+            const s=Math.min(clamp((x+8.05)/.5,0,1),clamp(1-(x-last)/.8,0,1));
+            if (x>last+.8) break;
+            if (s>.02) parts.push([x,s,theme.run]);
+          }
+        } else if (state.mode==="alert") parts.push([STATION_X[state.trouble[0] ?? 0]-1.15,1,theme.bad]);
+        else if (state.mode==="wait") parts.push([2.45,1,theme.wait]);
+        for (const [x,s,glow] of parts) add("part",chain(move(x,.705,0),size(s)),glow);
+        return {draw,theme,pressed,parts,burst};
+      }
+      function flashes(view,theme,shown) {
+        const out=[], right=[view[0],view[4],view[8]], up=[view[1],view[5],view[9]];
+        const quad=(c,a,b,kind,rgb,alpha)=>{ for (const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]])
+          out.push(...c.map((q,i)=>q+a[i]*u+b[i]*v),u,v,kind,...rgb,alpha); };
+        const glow=(c,r,rgb,alpha)=>quad(c,right.map(v=>v*r),up.map(v=>v*r),0,rgb,alpha);
+        const top=v=>{ const peak=Math.max(1,...v); return v.map(c=>c/peak); };
+        const mast=[[-5.78,3.12,-.95],[-.62,3.02,-1],[.62,3.37,-1.05],[5.95,3.07,-1.15]];
+        lamps.forEach((c,i)=>{ const power=Math.max(...c); if (power<.63) return;
+          glow(mast[i],.7,top(c),state.dark?.9:.6);
+          quad([STATION_X[i],.03,0],[2.05,0,0],[0,0,2.05],3,top(c),state.dark?.85:.75); });
+        for (const [x,s,c] of shown.parts) glow([x,1.02,0],.62*s,top(c),state.dark?.42:.24);
+        const run=state.mode==="run", share=i=>.35+.65*drive[i];
+        if (run) {
+          const x=-1.6+(state.animate?Math.sin(phase[1]*2.4)*.32:0);
+          quad([x,1.42,0],[0,0,.86],[0,.72,0],1,top(state.dark?[.35,1,.85]:[0,.5,.45]),(state.dark?.6:.5)*share(1));
+        }
+        if (run && shown.pressed>.4) glow([1.6,1.2,.45],.7*shown.pressed,top(theme.run),.8*share(2));
+        if (state.sealed) glow([4.8,3.4,-.45],1.25,top(theme.good),state.dark?.55:.34);
+        if (run) for (let i=0;i<5;i++) { const t=(phase[0]*.8+i/5)%1; glow([-4.9+Math.sin(i*5)*.3,3.15+t*.7,-.1+Math.cos(i*7)*.3],.09,top(theme.run),(1-t)*.8*share(0)); }
+        if (shown.burst<1) {
+          const t=sealClock, fade=1-shown.burst, color=[[.12,.85,.58],[.25,.68,.95],[1,.75,.25],[.7,.52,1]];
+          quad([4.8,3.4,-.1],right.map(v=>v*(.5+t*2.2)),up.map(v=>v*(.5+t*2.2)),3,top(theme.good),fade*.9);
+          for (let i=0;i<110;i++) {
+            const angle=i*2.39996, speed=1.3+((i*37)%17)/8, rise=3.1+((i*53)%23)/9;
+            const p=[4.8+Math.cos(angle)*speed*t,Math.max(.05,3.2+rise*t-2.9*t*t),-.1+Math.sin(angle)*speed*t*.7];
+            const spinA=t*(4+i%5)+i, a=right.map((v,k)=>(v*Math.cos(spinA)+up[k]*Math.sin(spinA))*.085), b=right.map((v,k)=>(up[k]*Math.cos(spinA)-v*Math.sin(spinA))*.048*Math.abs(Math.cos(spinA*1.7)));
+            quad(p,a,b,2,color[i%4],Math.min(1,fade*2.5));
+          }
+        }
+        return new Float32Array(out);
+      }
+      function draw(loop) {
+        // Software rendering keeps full detail for still frames and lowers it only while moving.
+        const ratio=slow && loop?1:Math.min(devicePixelRatio||1,2), width=canvas.clientWidth, height=canvas.clientHeight;
+        if (!width || !height || !state) return;
+        const w=Math.round(width*ratio), h=Math.round(height*ratio);
+        if (canvas.width!==w || canvas.height!==h) { canvas.width=w; canvas.height=h; }
+        const shown=pose(), theme=shown.theme, cam=[...camera]; cam[3]+=lean[0]*.16; cam[4]=clamp(cam[4]+lean[1]*.07,.12,.8);
+        const eye=eyeOf(cam), view=M.look(eye,cam.slice(0,3)), full=M.mul(M.lens(.56,w/h,.5,90,cam[6],cam[7]),view);
+        const pass=(prog,camMatrix,mirror,only)=>{
+          for (const item of shown.draw) {
+            if (only && !only(item)) continue;
+            gl.uniformMatrix4fv(prog.at.uModel,false,mirror?M.mul(M.size(1,-1,1),item.m):item.m);
+            if (prog===solid) { gl.uniform3fv(prog.at.uLamp,item.lamp); gl.uniform4fv(prog.at.uTint,item.tint||[1,1,1,0]); gl.uniform1f(prog.at.uPips,item.pips||0); }
+            gl.drawArrays(gl.TRIANGLES,...item.range);
+          }
+        };
+        gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.depthMask(true); gl.frontFace(gl.CCW);
+        gl.bindVertexArray(solidLayout);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,shadowTarget); gl.viewport(0,0,shadowSize,shadowSize); gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(depth.p); gl.uniformMatrix4fv(depth.at.uCam,false,sunView); pass(depth,sunView,false,item=>item.range!==mesh.parts.hall);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null); gl.viewport(0,0,w,h); gl.clearColor(...theme.back,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(solid.p); gl.bindTexture(gl.TEXTURE_2D,shadowMap);
+        const set=(name,value)=>gl.uniform3fv(solid.at[name],value);
+        gl.uniformMatrix4fv(solid.at.uCam,false,full); gl.uniformMatrix4fv(solid.at.uSun,false,sunView);
+        set("uEye",eye); set("uSunDir",sunDir); set("uKey",theme.key); set("uSky",theme.sky); set("uGround",theme.ground); set("uBack",theme.back);
+        set("uFloor",theme.floor); set("uLine",theme.line); set("uAim",cam.slice(0,3)); set("uSpot",STATION_X.flatMap(x=>[x,1.5,1.05]));
+        set("uGlow",lamps.flatMap(c=>c.map(v=>Math.max(0,v-.2)*(state.dark?1.7:.9))));
+        gl.uniform1f(solid.at.uDim,state.mode==="stop"?.62:1);
+        const reflect=slow?0:theme.reflect; gl.uniform1f(solid.at.uReflect,reflect); gl.uniform1f(solid.at.uMirror,0);
+        if (reflect) { gl.uniform1f(solid.at.uMirror,1); set("uSunDir",[sunDir[0],-sunDir[1],sunDir[2]]); gl.frontFace(gl.CW); pass(solid,full,true); gl.frontFace(gl.CCW);
+          gl.uniform1f(solid.at.uMirror,0); set("uSunDir",sunDir); gl.clear(gl.DEPTH_BUFFER_BIT); }
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniformMatrix4fv(solid.at.uModel,false,M.unit()); gl.uniform3fv(solid.at.uLamp,[0,0,0]); gl.uniform4fv(solid.at.uTint,[1,1,1,0]);
+        gl.drawArrays(gl.TRIANGLES,...mesh.parts.floor); gl.disable(gl.BLEND);
+        pass(solid,full,false);
+        const light=flashes(view,theme,shown);
+        if (light.length) {
+          gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.disable(gl.CULL_FACE);
+          gl.useProgram(flash.p); gl.uniformMatrix4fv(flash.at.uCam,false,full); gl.uniform1f(flash.at.uSolid,theme.solid);
+          gl.bindVertexArray(flashLayout); gl.bindBuffer(gl.ARRAY_BUFFER,flashBuffer); gl.bufferData(gl.ARRAY_BUFFER,light,gl.STREAM_DRAW);
+          gl.drawArrays(gl.TRIANGLES,0,light.length/10); gl.depthMask(true);
+        }
+      }
+      function lampGoals() {
+        const theme=SCENE_THEMES[state.dark?"dark":"light"], calmer=(state.active.size?.5:.95)/Math.max(...theme.run);
+        return STATION_X.map((_,i)=>state.mode==="stop"?theme.off:state.trouble.includes(i)||(state.mode==="alert" && !state.trouble.length)?theme.bad:
+          state.mode==="alert"?theme.off:state.mode==="run"?(state.active.has(i)?theme.run:theme.run.map(v=>v*calmer)):i===3 && state.mode==="wait"?theme.wait:i===3 && state.sealed?theme.good:theme.rest);
+      }
+      function advance(step) {
+        // Frame-rate independent easing. A still scene lands on its goal in one frame.
+        const still=!state.animate, blend=rate=>still?1:1-Math.exp(-step*rate);
+        const follow=(from,to,rate)=>{ const v=from+(to-from)*blend(rate); return Math.abs(to-v)<.002?to:v; };
+        const aim=goal(canvas.clientWidth,canvas.clientHeight), lights=lampGoals();
+        camera=camera?camera.map((v,i)=>follow(v,aim[i],2.6)):aim;
+        lamps=lamps?lamps.map((c,i)=>c.map((v,k)=>follow(v,lights[i][k],6))):lights;
+        closed=follow(closed,state.sealed?1:0,3.4); lifted=follow(lifted,state.sealed?1:0,4); barrier=follow(barrier,state.mode==="wait"?1:0,4);
+        stir=follow(stir,!still && state.mode==="run"?1:0,4);
+        lean=lean.map((v,i)=>follow(v,still?0:pointer[i],5));
+        if (state.mode==="run") {
+          drive=drive.map((v,i)=>follow(v,state.active.has(i)?1:.6,3));
+          if (!still) {
+            clock+=step; line+=step/(state.turbo?1.25:2.1);
+            phase=phase.map((v,i)=>v+step*(.4+.6*drive[i]));
+          }
+        }
+        if (sealClock>=0) { sealClock+=step; if (still || sealClock>=SEAL_SECONDS) sealClock=-1; }
+        return camera.some((v,i)=>v!==aim[i]) || lamps.some((c,i)=>c.some((v,k)=>v!==lights[i][k])) || closed!==Number(state.sealed) ||
+          barrier!==Number(state.mode==="wait") || stir!==Number(!still && state.mode==="run") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
+      }
+      function tick(now) {
+        frame=0;
+        // A stage without a size has no camera. Drawing resumes when it is shown again.
+        if (!visible || lost || !state || document.hidden || !canvas.clientWidth || !canvas.clientHeight) return;
+        if (!ready) {
+          // Shaders can take seconds on a busy computer. Keep the drawn line up until the first frame is finished.
+          if (!fence) { advance(.016); draw(false); fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0); gl.flush(); }
+          if (gl.getSyncParameter(fence,gl.SYNC_STATUS)!==gl.SIGNALED) { frame=requestAnimationFrame(tick); return; }
+          gl.deleteSync(fence); ready=true; before=0; onReady();
+        }
+        const wait=slow?120:sealClock>=0?0:28;
+        if (now-before<wait) { frame=requestAnimationFrame(tick); return; }
+        const moving=advance(Math.min(.1,before?(now-before)/1000:.016)); before=now;
+        const loop=state.animate && (state.mode==="run" || moving);
+        draw(loop);
+        canvas.parentElement.dataset.motion=loop?"running":"still";
+        if (loop) frame=requestAnimationFrame(tick);
+      }
+      const wake=()=>{ if (!frame && visible && !lost && state) { if (!canvas.parentElement.dataset.motion || canvas.parentElement.dataset.motion==="still") before=0; frame=requestAnimationFrame(tick); } };
+      canvas.addEventListener("webglcontextlost",()=>{ lost=true; cancelAnimationFrame(frame); frame=0; onLost(); });
+      canvas.parentElement.dataset.quality=slow?"software":"full";
+      return {
+        update(next) {
+          state=next;
+          // The celebration belongs to a seal that still holds.
+          if (!next.sealed || next.mode!=="idle") sealClock=-1;
+          wake();
+        },
+        celebrate() { if (visible && state?.animate && state.sealed) { sealClock=0; wake(); } },
+        lookAt(x,y) { pointer=[x,y]; if (state?.animate) wake(); },
+        show(on) { visible=on; if (on) wake(); else { cancelAnimationFrame(frame); frame=0; canvas.parentElement.dataset.motion="still"; } },
+        refresh:wake
+      };
+    }
     const floor = pilotNode("foundry-floor");
     const calm = pilotNode("foundry-style-enterprise");
     const solo = pilotNode("foundry-style-solo");
@@ -5680,9 +6821,90 @@
     function setFoundryStyle(mode) {
       const quiet = mode==="enterprise";
       floor.dataset.toneMode = quiet ? "enterprise" : "solo";
+      document.documentElement.dataset.cfMotion = quiet ? "calm" : "moving";
       solo.setAttribute("aria-pressed", String(!quiet));
       calm.setAttribute("aria-pressed", String(quiet));
+      paintScene();
     }
+    /* Game state. Every reading below comes from the current telemetry frame, never from a local counter. */
+    const STAGE_KEYS=["parse","security","proof","seal"], LEVEL_STEPS=[1,3,7,15,30];
+    const sceneBox=floor.querySelector(".foundry-scene"), sceneCanvas=sceneBox.querySelector("canvas");
+    const sealBanner=pilotNode("hud-seal"), awardNodes=[...trail.querySelectorAll(".award")];
+    let foundryScene, sceneInput, sceneKey, gameKey, receiptTotal=null, levels=[null,null,null,null], streak=0;
+    const levelOf=count=>Number.isSafeInteger(count) && count>=0 ? LEVEL_STEPS.filter(step=>count>=step).length : null;
+    for (const step of floor.querySelectorAll("[data-stage]")) {
+      const level=document.createElement("span"), text=document.createElement("span"), pips=document.createElement("span");
+      level.className="stage-level"; pips.className="stage-pips"; pips.setAttribute("aria-hidden","true");
+      pips.append(...LEVEL_STEPS.map(()=>document.createElement("i")));
+      level.append(text,pips); step.append(level);
+    }
+    function levelNote(count,index) {
+      const noun=[["check run","checks run","in the last 7 days"],["change passed","changes passed","in the last 7 days"],
+        ["test catch","test catches","in First Proof records"],["receipt","receipts","in recent commands and issue history"]][index];
+      const level=levelOf(count), next=LEVEL_STEPS[level];
+      if (level===null) return "No level reading yet.";
+      return "Level "+level+" · "+count+" "+noun[count===1?0:1]+" "+noun[2]+"."+(next?" Level "+(level+1)+" at "+next+".":" Top level.");
+    }
+    function paintGame(data) {
+      const week=data.weekly, counts=[week?.checks,week?.passes,data.proof_outcomes?.caught,receiptTotal];
+      const earned=awardNodes.map(node=>node.dataset.earned==="true"), run=Number.isSafeInteger(week?.streak)?week.streak:null;
+      const key=JSON.stringify([counts,earned,run]);
+      if (gameKey===key) return;
+      const first=gameKey===undefined, next=counts.map(levelOf);
+      gameKey=key;
+      floor.querySelectorAll("[data-stage]").forEach((step,i)=>{
+        const label=next[i]===null?"Level –":"Level "+next[i];
+        step.querySelector(".stage-level>span").textContent=label;
+        step.querySelectorAll(".stage-pips i").forEach((pip,k)=>{ pip.dataset.lit=String(k<(next[i] ?? 0)); });
+        step.dataset.level=levelNote(counts[i],i);
+        if (step.getAttribute("aria-expanded")==="true") pilotNode("stage-tip").querySelector(".stage-level").textContent=step.dataset.level;
+        // Receipts leave the recent window, so that level can fall and rise without news.
+        if (!first && i<3 && levels[i]!==null && next[i]>levels[i] && document.documentElement.dataset.cfMode==="factory") {
+          flash(step,"level-up");
+          announce(step.firstChild.textContent+" station reached level "+next[i]+".");
+        }
+      });
+      levels=next; streak=run ?? 0;
+      const total=earned.filter(Boolean).length, flame=pilotNode("hud-streak"), badges=pilotNode("hud-badges");
+      flame.dataset.hot=String(streak>=3);
+      pilotNode("hud-streak-text").textContent="Streak "+(run ?? "–");
+      flame.setAttribute("aria-label","Build streak "+(run ?? "not reported")+". Distinct changes passed in a row, last 7 days. Open the week.");
+      badges.querySelectorAll(".hud-medals i").forEach((medal,i)=>{ medal.dataset.earned=String(earned[i]); });
+      pilotNode("hud-badges-text").textContent="Badges "+total+"/"+earned.length;
+      badges.setAttribute("aria-label","Badges "+total+"/"+earned.length+" earned. "+
+        awardNodes.map((node,i)=>node.textContent+(earned[i]?" earned":" locked")).join(", ")+". Open the proof trail.");
+    }
+    pilotNode("hud-streak").onclick=()=>{ weekly.open=true; showEvidence(weekly.querySelector("summary")); };
+    pilotNode("hud-badges").onclick=()=>{ trail.open=true; showEvidence(trail.querySelector("summary")); };
+    function startScene() {
+      foundryScene=createFoundryScene(sceneCanvas,()=>{ foundryScene=null; sceneBox.dataset.render="flat"; },()=>{ sceneBox.dataset.render="webgl"; });
+      if (!foundryScene) { sceneBox.dataset.render="flat"; return; }
+      sceneBox.parentElement.addEventListener("pointermove",event=>{
+        const box=sceneBox.getBoundingClientRect();
+        foundryScene?.lookAt((event.clientX-box.left)/box.width*2-1,(event.clientY-box.top)/box.height*2-1);
+      });
+      sceneBox.parentElement.addEventListener("pointerleave",()=>foundryScene?.lookAt(0,0));
+      if ("ResizeObserver" in window) new ResizeObserver(()=>{ sceneKey=null; paintScene(); }).observe(sceneBox);
+      if ("IntersectionObserver" in window) new IntersectionObserver(entries=>foundryScene?.show(entries[entries.length-1].isIntersecting)).observe(sceneBox);
+      else foundryScene.show(true);
+    }
+    function paintScene() {
+      // Balanced and Senior never create or run the renderer.
+      if (!sceneInput || document.documentElement.dataset.cfMode!=="factory" || document.hidden || !sceneBox.clientWidth) return;
+      if (foundryScene===undefined) startScene();
+      if (!foundryScene) return;
+      const box=sceneBox.getBoundingClientRect(), hud=pilotNode("game-hud").getBoundingClientRect(), console=pilotNode("foundry-stage-pills").getBoundingClientRect();
+      const next={...sceneInput,levels,streak,badges:awardNodes.map(node=>node.dataset.earned==="true"),
+        dark:document.documentElement.dataset.theme==="dark",animate:!reducedMotion.matches && floor.dataset.toneMode==="solo",
+        inset:{top:Math.max(0,hud.bottom-box.top),bottom:Math.max(0,box.bottom-console.top)}};
+      const key=JSON.stringify([next,[...next.active]]);
+      if (key===sceneKey) return;
+      sceneKey=key;
+      foundryScene.update(next);
+    }
+    new MutationObserver(paintScene).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","data-cf-mode"]});
+    reducedMotion.addEventListener?.("change",paintScene);
+    document.addEventListener("visibilitychange",()=>{ paintScene(); foundryScene?.refresh(); });
     for (const b of [calm,solo]) b.addEventListener("click",()=>{
       setFoundryStyle(b===calm?"enterprise":"solo");
       displayChoice("motion",floor.dataset.toneMode);
@@ -5706,7 +6928,12 @@
         const tip=pilotNode("stage-tip"), open=step.getAttribute("aria-expanded")!=="true";
         for (const other of steps) other.setAttribute("aria-expanded",String(open && other===step));
         tip.hidden=!open;
-        tip.textContent=open ? step.dataset.tip : "";
+        tip.replaceChildren();
+        if (!open) return;
+        const level=document.createElement("span");
+        level.className="stage-level";
+        level.textContent=step.dataset.level || "";
+        tip.append(step.dataset.tip,level);
       };
     }
     pilotNode("pro-log").onclick=()=>showEvidence(pilotNode("operations-title"));
@@ -5721,14 +6948,85 @@
       else if (floor.dataset.cooking==="true") showEvidence(document.querySelector(".brick[data-running=true]") || pilotNode("operations-title"));
       else showEvidence(pilotNext.disabled ? pilotNode("pilot-title") : pilotNext);
     };
+    /* Every action and assembly stage that Live records, at the machine that does that kind of work. */
+    const STATION_WORK={
+      parse:"adopt init new next doctor status help version efficiency architect intake intent tasks expand cdte agent-contract",
+      security:"scan check audit deep-audit render-audit critique review guard controls architecture gate arch-gate validate strict qa score states harness-check verify-tokens",
+      proof:"build compile assemble continue advance fill smoke challenge demo replay first-proof verify verify-tests verify-test-mutations verify-workers",
+      seal:"evidence dossier handoff submission-assurance ship continuation-release-checkpoint"
+    };
+    const STATION_OF=new Map(Object.entries(STATION_WORK).flatMap(([station,actions])=>actions.split(" ").map(action=>[action,station])));
     function stationFor(op) {
       if (op.preparing || op.brick==="specline") return "parse";
-      if (op.brick==="redteam" || /scan|audit|check|policy/.test(op.action)) return "security";
-      return op.brick!=="factory" || /proof|verify|test/.test(op.action) ? "proof" : "other";
+      if (op.brick==="redteam" || op.action?.startsWith("redteam-")) return "security";
+      if (STATION_OF.has(op.action)) return STATION_OF.get(op.action);
+      if (/scan|audit|check|policy/.test(op.action)) return "security";
+      // Live records a command it cannot name as "command". The line runs, but no station claims it.
+      return /proof|verify|test/.test(op.action) || (op.brick!=="factory" && op.action!=="command") ? "proof" : "other";
+    }
+    /* A command can start and finish between two frames. Show the line running briefly so that it is seen. */
+    const GLIMPSE_MS=3000;
+    let seenWork, glimpse=null, glimpseTimer;
+    const resultSign=pilotNode("scan-outcome");
+    let resultTimer, resultMotion;
+    function clearScanSign() {
+      clearTimeout(resultTimer);
+      resultMotion?.cancel();
+      resultSign.hidden=true;
+    }
+    function showScanSign(failed) {
+      clearScanSign();
+      resultSign.dataset.repair=String(failed);
+      resultSign.querySelector("path").setAttribute("d",failed?"M6 6l12 12M18 6L6 18":"M4 12l5 5L20 6");
+      resultSign.querySelector("span").textContent=failed?"Scan failed":"Scan passed";
+      resultSign.hidden=false;
+      const goal=pilotNode("foundry-jump");
+      if (floor.dataset.toneMode==="solo" && !matchMedia("(prefers-reduced-motion: reduce)").matches && resultSign.animate) {
+        const here=resultSign.getBoundingClientRect(), there=goal.getBoundingClientRect();
+        const x=there.left-here.left+(there.width-here.width)/2;
+        const y=there.top-here.top+(there.height-here.height)/2;
+        const end=failed ? "translate("+x+"px,"+y+"px) scale(.26)" : "translateY(-6px)";
+        resultMotion=resultSign.animate([
+          {opacity:0,transform:"scale(.86)"},{offset:.08,opacity:1,transform:"none"},
+          {offset:failed ? .66 : .9,opacity:1,transform:"none"},{opacity:0,transform:end}
+        ],{duration:2500,easing:"linear",fill:"forwards"});
+      }
+      resultTimer=setTimeout(clearScanSign,2500);
+    }
+    function finishedUnseen(data) {
+      const past=seenWork, key=op=>[op.brick,op.action,op.started_at].join(" ");
+      const rows=(data.operations||[]).filter(op=>Number.isFinite(Date.parse(op.started_at)));
+      const ended=rows.filter(op=>op.status==="finished" || op.status==="interrupted");
+      seenWork={ended:new Set(ended.map(key)),live:new Set(rows.filter(op=>op.status==="running").map(key)),
+        newest:Math.max(past?.newest ?? -Infinity,...rows.map(op=>Date.parse(op.started_at)))};
+      if (!past) return [];
+      const fresh=ended.filter(op=>!past.ended.has(key(op)) && !notRun(op) &&
+        (past.live.has(key(op)) || Date.parse(op.started_at)>=past.newest));
+      const scan=rows.find(op=>op.brick==="factory" && op.action==="scan");
+      if (!resultSign.hidden && (!scan || data.active_by_brick?.factory || fresh.some(needsReview))) clearScanSign();
+      if (scan && fresh.includes(scan) && scan.status==="finished" && !scan.resolved && !scan.history_only && !data.active_by_brick?.factory) {
+        const blocked=scan.verdict==="BLOCK" || (Number.isInteger(scan.exit_code) && scan.exit_code!==0 && scan.verdict!=="INCOMPLETE");
+        if (blocked) showScanSign(true);
+        else if (scan.verdict==="PASS" && scan.exit_code===0 && pinOK(scan.receipt_sha256) &&
+                 scan.observations===0 && !scan.policy_gaps?.length && !fresh.some(needsReview)) showScanSign(false);
+        else clearScanSign();
+      }
+      return fresh.filter(op=>!past.live.has(key(op)) || op.elapsed_ms<GLIMPSE_MS);
+    }
+    function noteFinishedWork(data,stopped) {
+      if (stopped) { clearScanSign(); seenWork=undefined; glimpse=null; clearTimeout(glimpseTimer); return; }
+      const ended=finishedUnseen(data);
+      if (!ended.length) return;
+      // A failed or interrupted command stops the line at once. Only good work is shown running.
+      if (ended.some(needsReview)) { glimpse=null; clearTimeout(glimpseTimer); return; }
+      glimpse=[...new Set([...(glimpse||[]),...ended.map(stationFor)])];
+      clearTimeout(glimpseTimer);
+      glimpseTimer=setTimeout(()=>{ glimpse=null; paintFoundryFloor(); },GLIMPSE_MS);
     }
     function paintFoundryFloor() {
       const data=latestLive;
       if (!data) return;
+      paintGame(data);
       const check=data.daily_check;
       const {last,current,active}=assemblyRoute(data.assembly);
       const ops=new Map(Object.entries(data.active_by_brick||{}));
@@ -5737,6 +7035,9 @@
       if (keyJobs && !ops.has("redteam")) ops.set("redteam",{brick:"redteam",action:"redteam-jobs"});
       const stopped=paused || failures>0 || document.hidden;
       const work=stopped ? [] : [...ops.values()];
+      // An assembly command only waits for its current stage, so the stage shows where the work is.
+      const acting=owner && owner!=="factory" ? work.filter(op=>op.brick!=="factory" || !/^(assemble|continue)$/.test(op.action)) : work;
+
       const busy=!stopped && (work.length>0 || workPending(data));
       const issues=Number(attentionCount.textContent)||0;
       const waiting=data.assembly?.status==="waiting_for_human" || check?.milestone==="checkpoint";
@@ -5749,19 +7050,29 @@
       const elapsedMs=data.operations?.find(o=>o.receipt_sha256 && o.receipt_sha256===check?.receipt_sha256)?.elapsed_ms;
       const context=data.workflow_label?.replace(/^(codex|claude|cursor|opencode|t3)-([0-9a-f]{12})$/i,(_,app,id)=>(host[app]||app)+" · "+id.slice(-5));
       const detail=(context?context+" · ":"")+summary+(!stopped && !busy && Number.isFinite(elapsedMs)?" · "+elapsed(elapsedMs):"");
+      const trouble=stopped || !issues ? [] : [...new Set(cards.filter(card=>card.dataset.openError==="true").map(card=>
+        STAGE_KEYS.indexOf(stationFor({brick:card.dataset.brick,action:data.latest_by_brick?.[card.dataset.brick]?.action || ""}))))].filter(i=>i>=0);
+      const alert=!stopped && issues>0;
+      const jump=pilotNode("foundry-jump");
+      jump.hidden=!!stopped;
+      const repair=alert && (data.issue_history||[]).some(op=>op.brick==="factory" && op.action==="scan" && !op.resolved && !op.history_only && needsReview(op) && op.verdict!=="INCOMPLETE");
+      jump.dataset.repair=String(repair);
+      const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
+      noteFinishedWork(data,stopped);
       const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
-        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state]);
-      if (line===lastLine) return;
+        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
+      if (line===lastLine) return paintScene();
       lastLine=line;
       pilotNode("pro-summary").textContent=detail;
       pilotNode("pro-receipt").hidden=stopped || !pinOK(check?.receipt_sha256);
-      const stations=new Set(work.map(stationFor));
-      const station=stations.size>1?"multi":[...stations][0] || (busy?"security":"idle");
-      const alert=!stopped && issues>0;
+      const stations=new Set(acting.map(stationFor));
+      if (busy && !stations.size) stations.add("security");
+      const station=stations.size>1?"multi":[...stations][0] || "idle";
       Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
-        pace:work.length>1?"turbo":"normal",station,sealed:String(!!sealed)});
-      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
-        busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+        pace:acting.length>1?"turbo":"normal",station,sealed:String(!!sealed),waiting:String(!stopped && waiting)});
+      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":busy?"Working":alert?"Needs attention":
+        waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
@@ -5771,9 +7082,7 @@
       pilotNode("foundry-status-pill").textContent=label;
       pilotNode("foundry-now-cooking").textContent=busy ?
         (action.slice(0,2).join(" + ")||"Checking staged changes")+(action.length>2?" + "+(action.length-2)+" more":"")+(alert?" · "+advice:"") : advice;
-      const jump=pilotNode("foundry-jump");
-      jump.hidden=!!stopped;
-      jump.textContent=alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      floor.dataset.line=busy||glimpse?"run":"still";
       const transfer=pilotNode("foundry-handoff-chip");
       transfer.hidden=!transition;
       if (transition) transfer.textContent=names[brickOf(last.from_module)]+" → "+names[owner];
@@ -5784,15 +7093,26 @@
         lastTransfer=last.started_at;
       }
       if (!transition) delete floor.dataset.handoff;
-      if (!pin) delete floor.dataset.justSealed;
-      if (pin && lastReceipt!==undefined && lastReceipt!==pin && !stopped && !reducedMotion.matches && floor.dataset.toneMode==="solo") {
-        floor.dataset.justSealed="true";
+      const busyStations=new Set((busy?[...stations]:glimpse||[]).map(name=>STAGE_KEYS.indexOf(name)).filter(i=>i>=0));
+      sceneInput={mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
+        focus:trouble.length?trouble:waiting?[2,3]:[]};
+      paintScene();
+      if (!pin) { delete floor.dataset.justSealed; sealBanner.hidden=true; }
+      if (pin && !glimpse && lastReceipt!==undefined && lastReceipt!==pin) {
+        // A new current receipt passed. Announce it once; motion settings decide only how it looks.
+        sealBanner.textContent="Proof sealed · "+pin.slice(0,8);
+        sealBanner.hidden=false;
+        if (document.documentElement.dataset.cfMode==="factory") announce("Proof sealed. Receipt "+pin.slice(0,8)+".");
+        if (!reducedMotion.matches && floor.dataset.toneMode==="solo") {
+          floor.dataset.justSealed="true";
+          foundryScene?.celebrate();
+        }
         clearTimeout(sealTimer);
-        sealTimer=setTimeout(()=>delete floor.dataset.justSealed,950);
+        sealTimer=setTimeout(()=>{ delete floor.dataset.justSealed; sealBanner.hidden=true; },SEAL_SECONDS*1000+1400);
       }
-      if (pin || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
+      if ((pin && !glimpse) || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
       for (const item of steps) {
-        const lit=item.dataset.stage==="seal" ? (sealed?"done":"idle") : stations.has(item.dataset.stage)?"active":"idle";
+        const lit=stations.has(item.dataset.stage)?"active":item.dataset.stage==="seal" && sealed?"done":"idle";
         item.dataset.lit=lit;
         if (lit==="active") item.setAttribute("aria-current","step");
         else item.removeAttribute("aria-current");
@@ -6763,16 +8083,18 @@
           auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";
           if (factory) {
             auditPanel.before(floor,bricks);
-            floor.append(stats);
+            pilotNode("stage-tip").after(focusStep,stats);
           } else {
             pipelineAnchor.before(stats,bricks);
             lineHome.before(floor);
+            document.getElementById("live-handoff-banner").before(focusStep);
           }
           const status = document.getElementById("connection");
           document.querySelector(".bar .brand").append(status);
           toolsToggle.setAttribute("aria-expanded", "false");
           if (factory && rootEl.dataset.view==="guided") auditNode("options").open=false;
         }
+        if (latestLive) paintWeek(latestLive.weekly,latestLive.token_savings,latestLive.proof_outcomes);
         paintSenior(latestLive);
         rootEl.dataset.cfPace = state.pace;
         rootEl.dataset.cfComfort = state.comfort;

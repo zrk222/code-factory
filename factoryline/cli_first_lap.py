@@ -21,10 +21,12 @@ from .repo_coordination import (
     _check_snapshot,
     _index_changes,
     _staged_blob_digests,
+    _staged_work_units,
     _remaining,
 )
 from .cli_foundations import _check_options
-from .failure_guidance import nothing_staged
+from .failure_guidance import nothing_staged, print_database_notes
+from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
@@ -610,7 +612,6 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
-    database = security.get("database_context") or {}
     if observer := fast.get("patterns", {}).get("observer"):
         row["pattern_review"] = {
             "authority": "review_only",
@@ -618,14 +619,6 @@ def _check_scan(scan, staged):
             "observations_sha256": compat_sha(observer),
             "ruleset_sha256": observer["ruleset_sha256"],
         }
-    if (
-        scan["state"] != "BLOCKED"
-        and security["state"] == database.get("status") == "INCOMPLETE"
-        and database.get("gaps") == ["database_dialect_confirmation_required"]
-        and row["complete"]
-        and row["audited"]
-    ):
-        row["database_dialect_required"] = True
     return row
 
 
@@ -664,7 +657,10 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    gaps = _check_static_actions(row, scan)
+    from . import audit_action_refs, first_lap
+
+    noted = audit_action_refs.record_database_note(row, scan, policy)
+    gaps = [] if noted else _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
         gaps.append(
@@ -683,10 +679,10 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    from .first_lap import staged_language_gaps
-
-    other = _non_python_suffixes(paths)
-    return gaps + staged_language_gaps(other, paths, row, scan, compiler)
+    other = first_lap.discharge_checked_markdown(
+        _non_python_suffixes(paths), paths, row, policy
+    )
+    return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
 
 
 def _reprove_once(root, deadline, args, activation):
@@ -1485,12 +1481,8 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
             if is_sha256_hex(packet.get("sha256"))
         }
         if len(blobs) == len(packets) and sorted(blobs) == snapshot["paths"]:
-            cache.update(
-                snapshot={**snapshot, "paths": snapshot["paths"].copy()},
-                scan=scan,
-                identity=identity,
-                blobs=blobs,
-            )
+            saved = {**snapshot, "paths": snapshot["paths"].copy()}
+            cache.update(snapshot=saved, scan=scan, identity=identity, blobs=blobs)
     return scan
 
 
@@ -1821,7 +1813,7 @@ def _daily_inputs(args, root, deadline, report):
     pool = getattr(args, "_watch_pool", None)
     identity = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        rows = [] if identity else None
+        rows = []
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
         from .cli_quality import _review_security_evidence
@@ -1829,7 +1821,6 @@ def _daily_inputs(args, root, deadline, report):
         _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
         if identity:
-            # Validate the index while the same worker still hashes the scanner.
             cache = args._warm
             matched = cache.get("snapshot") == snapshot
             report["reused_scan"] = False
@@ -1838,7 +1829,7 @@ def _daily_inputs(args, root, deadline, report):
             scanner = identity.result(timeout=_remaining(deadline))
             report["scanner_sha256"] = scanner
             report["reused_scan"] = matched and cache["identity"] == scanner
-        return snapshot, rules
+        return snapshot, rules, [] if report.get("reused_scan") else rows
     finally:
         if identity:
             identity.cancel()
@@ -1849,7 +1840,14 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
     pool = getattr(args, "_watch_pool", None)
     pending = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+        try:
+            current = _check_snapshot(root, deadline, args.since, args.trust_tests)
+        except ValueError as exc:
+            # Clean at the start, so the worktree changed. A failed Git call has a cause.
+            if exc.__cause__ is None and not isinstance(exc, CheckDeadline):
+                report["snapshot_changed"] = True
+            raise
+        if snapshot != current:
             report["snapshot_changed"] = True
             raise ValueError("Git snapshot changed. Re-run on the current revision.")
         if pending and report["scanner_sha256"] != pending.result(
@@ -1911,10 +1909,10 @@ _DAILY_DEFAULT_LIMIT = 90
 
 
 def _daily_check(args, root, deadline, report, *, preparing=False):
-    snapshot, rules = _daily_inputs(args, root, deadline, report)
+    snapshot, rules, rows = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
-        # Extend the original clock once. No new Git reads or second scan.
-        budget = min(_DAILY_DEFAULT_LIMIT, 10 * max(1, len(snapshot["paths"])))
+        units = _staged_work_units(root, deadline, snapshot["paths"], rows)
+        budget = min(_DAILY_DEFAULT_LIMIT, 10 * units)
         deadline += budget - report["budget_seconds"]
         report["budget_seconds"] = budget
     report["required_security"] = sorted(
@@ -1956,20 +1954,6 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     if required_block or blocked or (report["actions"] and strict):
         return "BLOCK"
     return "WARN" if report["actions"] else "PASS"
-
-
-def _pattern_status(scan):
-    count = scan.get("pattern_files")
-    matched = scan.get("pattern_matches", count if _positive_count(count) else None)
-    if (
-        scan.get("pattern_state") != "OK"
-        or type(count) is not int
-        or count < 0
-        or type(matched) is not int
-        or matched != count
-    ):
-        return "incomplete"
-    return "checked" if count else "no_matching_files"
 
 
 def _scan_controls(scan):
@@ -2116,7 +2100,8 @@ def _static_repair(scan):
         "NO_SOURCES",
     ):
         return "polyglot"
-    if scan.get("static_state") == "CLEAN" and scan.get("complete") is True:
+    static_ok = scan.get("static_state") == "CLEAN" or scan.get("database_note")
+    if static_ok and scan.get("complete") is True:
         policy = scan.get("file_policy", {})
         if policy.get("leads") or policy.get("gaps"):
             return "file_policy"
@@ -2348,6 +2333,8 @@ def _emit_check(args, report):
             f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · {label}"
         )
         print(_paint(summary, "green"))
+    if not args.json:
+        print_database_notes(report)
     return check_exit_code(report["verdict"])
 
 
@@ -2893,21 +2880,19 @@ def _execute_scan_request(
             result = supervised_scan(args, stats, _local_analysis, assembly_process)
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
-        if "deadline" in result:
-            return seal_deadline(result, stats, compat_sha), 5, False
+        if "deadline" in result or "worker_failure" in result:
+            status = 2 if "worker_failure" in result else 5
+            return seal_deadline(result, stats, compat_sha), status, False
         _record_scan_timing(result, stats, staged)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
-        return (
-            {
-                "schema": "factory.repo-scan.error.v1",
-                "state": "INVALID",
-                "verdict": "INCOMPLETE",
-                "message": str(exc),
-            },
-            2,
-            False,
-        )
+        error = {
+            "schema": "factory.repo-scan.error.v1",
+            "state": "INVALID",
+            "verdict": "INCOMPLETE",
+            "message": str(exc),
+        }
+        return error, 2, False
     finally:
         if interactive:
             _tty_status(None)
@@ -2941,7 +2926,7 @@ def _render_human_scan(args, result, code, elapsed):
     from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
-    if "deadline" in result:
+    if "deadline" in result or "worker_failure" in result:
         _print_scan_summary(result, code, lambda: _print_scan_findings(result))
         _print_scan_exit(code, False)
         return
@@ -3122,7 +3107,9 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
     """Print the result, then the findings, then the gate and state lines."""
     gate = result.get("gate") or {}
     text, style = _scan_result_line(result)
-    if code == 4:
+    if "worker_failure" in result:
+        text, style = result["message"], "red"
+    elif code == 4:
         text, style = (
             "INCOMPLETE · review missing evidence before relying on this result.",
             "bold",

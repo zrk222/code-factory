@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from factoryline.review_audits import security_scan
+from factoryline.security_effect_audit import source_replaces_builtin
 from factoryline.security_sensors.core import (
     RULES,
     compile_patterns,
@@ -535,3 +537,263 @@ def test_scan_streams_each_file_once_and_preserves_cache(tmp_path, monkeypatch):
         == len(paths) - 1
     )
     assert scan_tree(tmp_path, files=iter(()))["files_scanned"] == 0
+
+
+_YAML_LIBYAML_READER = (
+    "import yaml\n"
+    "def read(raw):\n"
+    "    if yaml.__with_libyaml__:\n"
+    "        return yaml.load(raw, Loader=yaml.CSafeLoader)\n"
+    "    return yaml.load(raw, Loader=yaml.SafeLoader)\n"
+)
+
+
+def _yaml_reader_findings(tmp_path, sibling):
+    (tmp_path / "parse.py").write_text(_YAML_LIBYAML_READER, encoding="utf-8")
+    (tmp_path / "sibling.py").write_text("import yaml\n" + sibling, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    return [
+        item["line"]
+        for item in findings
+        if item["code"] == "SECURITY_UNSAFE_YAML" and item["path"] == "parse.py"
+    ]
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "flag = getattr(yaml, '__with_libyaml__', False)\n",
+        "assert issubclass(Custom, yaml.CSafeLoader)\n",
+        "assert isinstance(loader, yaml.SafeLoader)\n",
+        "yaml.load(raw, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "yaml.compose(raw, getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "names = {name for name in vars(other)}\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+    ],
+)
+def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
+    """A builtin that only reads the yaml module cannot change a loader."""
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+
+
+def test_yaml_policy_reader_does_not_expose_the_loader_module(tmp_path):
+    import inspect
+
+    from factoryline.security_sensors import fast_checks
+
+    source = "\n".join(
+        inspect.getsource(reader)
+        for reader in (fast_checks._policy_yaml, fast_checks._policy_yaml_items)
+    )
+    assert _yaml_reader_findings(tmp_path, source) == []
+    assert _yaml_reader_findings(tmp_path, source + "\nunknown(yaml)\n") == [4, 5]
+
+
+def test_yaml_provider_index_shared_but_loader_verdicts_stay_independent(
+    tmp_path, monkeypatch
+):
+    from factoryline import finite_capture
+
+    contexts = []
+    original = finite_capture.finite_provider_mutation_index
+
+    def counted(*args, **kwargs):
+        if kwargs.get("argument_predicate") is not None:
+            contexts.append(frozenset(args[1].items()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(finite_capture, "finite_provider_mutation_index", counted)
+    reads = "isinstance(loader, yaml.SafeLoader)\ngetattr(yaml, '__with_libyaml__', False)\n"
+    assert _yaml_reader_findings(tmp_path, reads * 16) == []
+    assert contexts and len(contexts) == len(set(contexts))
+
+    # Each loader still gets its own decision, even with shared mutation facts.
+    assert _yaml_reader_findings(tmp_path, "yaml.SafeLoader = replacement\n") == [5]
+    assert _yaml_reader_findings(tmp_path, "yaml.CSafeLoader = replacement\n") == [4]
+
+    # A later sibling or a new snapshot can invalidate an earlier benign read.
+    patch = tmp_path / "patch.py"
+    patch.write_text("import yaml\nfrom unsafe import *\n" + reads, encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("import builtins\nbuiltins.getattr = wrapper\n", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) == []
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "getattr(yaml, 'SafeLoader').add_constructor('tag', handler)\n"
+        "getattr(yaml, 'CSafeLoader').add_constructor('tag', handler)\n",
+        "loader = getattr(yaml, 'SafeLoader')\nloader.add_constructor('t', h)\n",
+        "register(getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "yaml.load(raw, Loader=(L := getattr(yaml, 'SafeLoader')))\n"
+        "L.add_constructor('tag', handler)\n",
+        "getattr(yaml, name)\n",
+        "class U(getattr(yaml, 'SafeLoader')):\n    pass\n"
+        "U.yaml_constructors['tag'] = handler\n",
+        "match patch:\n    case isinstance:\n        pass\nisinstance(1, yaml)\n",
+        "from helpers import *\nisinstance(1, yaml)\n",
+        "__builtins__['isinstance'] = patch\nisinstance(1, yaml)\n",
+        "import sys\nsys.modules[__name__].isinstance = patch\nisinstance(1, yaml)\n",
+        "vars(this_module)['getattr'] = replacement\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "getattr(yaml, '__dict__')['CSafeLoader'] = replacement\n",
+        "issubclass(yaml, Custom)\n",
+        "getattr(yaml, '__with_libyaml__', *extra)\n",
+        "def getattr(module, *rest):\n    module.SafeLoader = replacement\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "from helpers import patch as issubclass\nissubclass(Custom, yaml)\n",
+        "def check(isinstance):\n    isinstance(loader, yaml)\n",
+        "import sys\nsys.modules[__name__].__dict__.update([('getattr', w)])\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "import sys\nsetattr(sys.modules[__name__], name, w)\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "globals()[name] = w\ngetattr(yaml, '__with_libyaml__', False)\n",
+        "setattr(yaml, 'SafeLoader', replacement)\n",
+        "yaml.SafeLoader = replacement\n",
+    ],
+)
+def test_yaml_safe_loader_keeps_builtin_escapes_unknown(tmp_path, sibling):
+    """Only a genuine builtin read is credited; its result must not escape."""
+    assert _yaml_reader_findings(tmp_path, sibling)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "import builtins\nbuiltins.getattr = wrapper\n",
+        "import builtins\nsetattr(builtins, 'getattr', wrapper)\n",
+        "import builtins\nbuiltins.__dict__['getattr'] = wrapper\n",
+        "import builtins\nbuiltins.__dict__.update(getattr=wrapper)\n",
+        "import builtins\nbuiltins.getattr, other = wrapper, None\n",
+        "import sibling\nsibling.getattr = wrapper\n",
+        "def test(mocker):\n    mocker.patch('builtins.getattr', wrapper)\n",
+        "import builtins\nname = 'getattr'\nsetattr(builtins, name, wrapper)\n",
+        "import builtins as b\nsetattr(b, 'get' + 'attr', wrapper)\n",
+        "import builtins\nbuiltins.__dict__.update([('getattr', wrapper)])\n",
+        "import builtins\nKEY = 'getattr'\nbuiltins.__dict__[KEY] = wrapper\n",
+    ],
+)
+def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, patch):
+    """A builtin read earns no credit once any scanned file replaces the builtin."""
+    (tmp_path / "patch.py").write_text(patch, encoding="utf-8")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n"
+    assert _yaml_reader_findings(tmp_path, sibling)
+
+
+def test_yaml_builtin_checks_run_once_however_many_reads(tmp_path, monkeypatch):
+    """Each source is read once per builtin, not once per YAML reference."""
+    from collections import Counter
+
+    from factoryline import semantic_credential_sensor as sensor
+
+    calls = Counter()
+
+    def counted(name):
+        original = getattr(sensor, name)
+
+        def measured(*args):
+            calls[name] += 1
+            return original(*args)
+
+        monkeypatch.setattr(sensor, name, measured)
+
+    counted("_module_may_shadow_builtin")
+    counted("source_replaces_builtin")
+    counted("sha256")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n" * 40
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+    few = dict(calls)
+    calls.clear()
+    assert _yaml_reader_findings(tmp_path, sibling * 4) == []
+    assert dict(calls) == few
+    assert few["_module_may_shadow_builtin"] <= 2
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (b"builtins.getattr = wrapper\n", True),
+        (b"del builtins.getattr\n", True),
+        (b"namespace['getattr'] = wrapper\n", True),
+        (b"namespace.update({'getattr': wrapper})\n", True),
+        (b"setattr(builtins, 'getattr', wrapper)\n", True),
+        (b"builtins.getattr = (\n", True),
+        (b"flag = getattr(module, 'name', None)\n", False),
+        (b"allowed = {'getattr', 'isinstance'}\n", False),
+        (b"describe('getattr')\n", False),
+        (b"builtins.isinstance = wrapper\n", False),
+        (b"import builtins\nalias = builtins\n", True),
+        (b"import builtins\ninstall(builtins)\n", True),
+        (b"import builtins\ninstall(target=builtins)\n", True),
+        (b"import builtins\nvars(builtins)[key] = wrapper\n", True),
+        (b"import builtins\nbuiltins.__dict__.update({key: wrapper})\n", True),
+        (b"import builtins\nbuiltins.__dict__.update(**extra)\n", True),
+        (b"import builtins\nbuiltins.__dict__ |= extra\n", True),
+        (b"import builtins\nbuiltins.__setattr__(key, wrapper)\n", True),
+        (b"sys.modules['builtins'].__dict__[key] = wrapper\n", True),
+        (b"setattr(import_module('builtins'), key, wrapper)\n", True),
+        (b"__builtins__[key] = wrapper\n", True),
+        (b"mocker.patch(f'builtins.{key}', wrapper)\n", True),
+        (b"mocker.patch('builtins.' + key, wrapper)\n", True),
+        (b"import builtins\nmonkeypatch.setattr(builtins, 'open', fake)\n", False),
+        (b"import builtins\nnames = set(dir(builtins))\n", False),
+        (b"import builtins\nkind = getattr(builtins, key, None)\n", False),
+        (b"import builtins\nopen_file = builtins.open\n", False),
+        (b"import builtins\nseen = key in builtins.__dict__\n", False),
+        (b"import builtins\nvalue = vars(builtins)[key]\n", False),
+        (b"import builtins\nbuiltins.__dict__['open'] = fake\n", False),
+        (b"import builtins\nbuiltins.__dict__.update({'open': fake})\n", False),
+        (b"mocker.patch('builtins.open', fake)\n", False),
+        (b"setattr(self, key, value)\n", False),
+    ],
+)
+def test_source_replaces_builtin_reads_writes_not_mentions(source, expected):
+    """A write to the builtin counts; a call or a mention does not."""
+    assert source_replaces_builtin(source, "getattr") is expected
+
+
+def test_yaml_builtin_proof_reads_each_module_and_source_once(tmp_path, monkeypatch):
+    from factoryline import semantic_credential_sensor as sensor
+
+    (tmp_path / "loader.py").write_text(
+        "import yaml\n\ndef read(raw):\n"
+        "    return yaml.load(raw, Loader=yaml.SafeLoader)\n",
+        encoding="utf-8",
+    )
+    reads = "".join(
+        f"def check_{index}(value):\n    return isinstance(value, yaml.YAMLError)\n"
+        for index in range(12)
+    )
+    (tmp_path / "sibling.py").write_text("import yaml\n" + reads, encoding="utf-8")
+    walks, scans = [], []
+    shadow, replaced = sensor._module_may_shadow_builtin, sensor._scan_replaces_builtin
+    monkeypatch.setattr(
+        sensor,
+        "_module_may_shadow_builtin",
+        lambda module, name: walks.append((id(module), name)) or shadow(module, name),
+    )
+    monkeypatch.setattr(
+        sensor,
+        "_scan_replaces_builtin",
+        lambda owner, name: scans.append(name) or replaced(owner, name),
+    )
+    result = security_scan(tmp_path, cache_enabled=False)
+
+    assert not [r for r in result["findings"] if r["code"] == "SECURITY_UNSAFE_YAML"]
+    assert walks and len(walks) == len(set(walks))
+    assert len(scans) < 12
+
+
+def test_yaml_builtin_proof_reuses_a_rejection(tmp_path):
+    """Many reads share one answer, so a replaced builtin must fail all of them."""
+    reads = "isinstance(value, yaml)\n" * 12
+    assert _yaml_reader_findings(tmp_path, reads) == []
+    (tmp_path / "patch.py").write_text(
+        "import builtins\nbuiltins.isinstance = wrapper\n", encoding="utf-8"
+    )
+    assert _yaml_reader_findings(tmp_path, reads)
+    (tmp_path / "patch.py").unlink()
+    assert _yaml_reader_findings(tmp_path, "from helpers import *\n" + reads)

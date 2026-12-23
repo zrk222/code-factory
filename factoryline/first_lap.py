@@ -8,7 +8,12 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
+import argparse
 import ast
+import contextlib
+import ctypes
+import io
+import sys
 import copy
 from collections import Counter
 from datetime import datetime, timezone
@@ -28,6 +33,11 @@ from datetime import date
 from datetime import timedelta
 from itertools import islice
 from urllib.parse import quote
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module.
+    resource = None
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1862,6 +1872,58 @@ def _staged_ts_blobs(root, deadline, paths, scope):
     return blobs
 
 
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
+_DOCUMENT_FILES = frozenset(
+    "authors changelog code_of_conduct contributing history license notice readme "
+    "roadmap security support".split()
+)
+_AGENT_WORDS = frozenset(
+    """
+    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
+    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
+    qwen rule rules skill skills steering style styles workflow workflows
+    """.split()
+)
+
+
+def _is_plain_document(path):
+    """Recognize documentation. Any other Markdown may be directing an agent."""
+    item = Path(path.lower())
+    folders = item.parts[:-1]
+    if "." in item.stem or any(part.startswith(".") for part in folders):
+        return False
+    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
+        return False
+    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
+
+
+def _markdown_fully_checked(row, total):
+    """Both text checks must have read every document and reported nothing."""
+    integrity = row.get("text_integrity") or {}
+    structure = row.get("file_policy") or {}
+    text = integrity.get("coverage", {}).get("markdown", {})
+    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
+    problems = (
+        text.get("failed"),
+        integrity.get("omitted_count"),
+        structure.get("gaps"),
+        structure.get("leads"),
+        row["omitted"],
+    )
+    return counted == {total} and not any(problems)
+
+
+def discharge_checked_markdown(other, paths, row, policy):
+    """Stop asking for a language check on documentation that was fully checked."""
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    if policy == "block" or not _markdown_fully_checked(row, len(names)):
+        return other
+    if not all(map(_is_plain_document, names)):
+        return other
+    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
+
+
 def staged_language_gaps(other, paths, row, scan, compiler):
     """Discharge only the matching language check. All other gates remain independent."""
     if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):
@@ -1883,3 +1945,49 @@ def staged_language_gaps(other, paths, row, scan, compiler):
             + ". Run the matching language checks."
         ]
     return []
+
+
+# The daily worker runs in an isolated interpreter. The parent supplies only the
+# pinned package path. Per-request state must never spill into the next reply.
+def _worker_peak_bytes() -> int | None:
+    try:
+        if sys.platform == "win32":
+            counters = (ctypes.c_uint32 * 20)()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
+            ):
+                return ctypes.c_size_t.from_buffer(counters, 8).value
+        elif resource is not None:
+            size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return size if sys.platform == "darwin" else size * 1024
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def _staged_reply(parser, run_scan, root: str) -> dict:
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = parser.parse_args(["scan", "--root", root, "--json", "--staged"])
+            rc = int(run_scan(args) or 0)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err.write(f"{type(exc).__name__}: {exc}\n")
+    return {
+        "exit_code": rc,
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "peak": _worker_peak_bytes(),
+    }
+
+
+def _serve_staged_scan(add_scan_parser, run_scan) -> None:
+    parser = argparse.ArgumentParser()
+    add_scan_parser(parser.add_subparsers(dest="cmd"))
+    output = sys.stdout
+    for line in sys.stdin:
+        reply = _staged_reply(parser, run_scan, json.loads(line)["root"])
+        print(json.dumps(reply), file=output, flush=True)

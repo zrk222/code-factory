@@ -32,6 +32,11 @@ from .security_effect_audit import (
     _yaml_consumer_slot_present as _yaml_consumer_slot_present,
     _yaml_consumer_module as _yaml_consumer_module,
     _yaml_consumer_binding as _yaml_consumer_binding,
+    _reflection_reads_names_only as _reflection_reads_names_only,
+    _module_may_shadow_builtin as _module_may_shadow_builtin,
+    _yaml_getattr_reads_flag as _yaml_getattr_reads_flag,
+    _yaml_readonly_builtin as _yaml_readonly_builtin,
+    source_replaces_builtin as source_replaces_builtin,
     yaml_load_call_signature as yaml_load_call_signature,
     _yaml_load_signature_shape as _yaml_load_signature_shape,
 )
@@ -194,28 +199,35 @@ def _provider_identity_uncertain(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    index_memo=None,
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
 
-    nodes = list(ast.walk(tree)) if nodes is None else nodes
-    if parents is None:
-        parents = {
-            id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-        }
-    audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
+    if index_memo is not None:
+        cache, key = index_memo
+        mutations = cache.get(key)
     if mutations is None:
+        nodes = list(ast.walk(tree)) if nodes is None else nodes
+        if parents is None:
+            parents = {
+                id(child): node
+                for node in nodes
+                for child in ast.iter_child_nodes(node)
+            }
         mutations = finite_provider_mutation_index(
             nodes,
             aliases,
-            audit,
+            SimpleNamespace(_resolved_ast_name=_resolved_ast_name),
             parents,
             argument_predicate=argument_predicate,
             inventory_projector=inventory_projector,
             inventory_dependencies=inventory_dependencies,
         )
+        if index_memo is not None:
+            cache[key] = mutations
     return any(
         _provider_path_conflicts(path, attribute, root)
         if selected_paths
@@ -225,30 +237,109 @@ def _provider_identity_uncertain(
     )
 
 
-def yaml_loader_argument_consumer(node, aliases, parents):
-    """Identify exact, modeled YAML consumer value slots for provider indexing."""
+def _yaml_bound_module(call, parents):
+    """Return the call's module with its security scopes bound."""
     from .review_integrity import bind_security_call_scopes
 
+    module = _yaml_consumer_module(call, parents)
+    if module is not None and not hasattr(module, "_security_scope_kind"):
+        bind_security_call_scopes(module)
+    return module
+
+
+def yaml_loader_argument_consumer(node, aliases, parents):
+    """Identify exact, modeled YAML consumer value slots for provider indexing."""
     call, child = _yaml_consumer_call(node, parents)
     if call is None or _configuration._expanded(call):
         return None
     if not _yaml_consumer_slot_present(call, child):
         return None
-    module = _yaml_consumer_module(call, parents)
-    if module is None:
+    if _yaml_bound_module(call, parents) is None:
         return None
-    if not hasattr(module, "_security_scope_kind"):
-        bind_security_call_scopes(module)
     return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
+
+
+def _remember_builtin_check(module, check, name):
+    """Keep one answer per bound module, because every YAML reference asks again."""
+    cache = getattr(module, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict):
+        return check(module, name)
+    sources = getattr(module, "_security_source_context", None)
+    known = cache.get((check, name))
+    if known is None or known[0] is not sources:
+        known = cache[(check, name)] = (sources, check(module, name))
+    return known[1]
+
+
+def _scan_replaces_builtin(owner, name):
+    """Check every captured source, since any file can patch a shared builtin."""
+    context = getattr(owner, "_security_source_context", None)
+    sources = context[1] if isinstance(context, tuple) and len(context) == 2 else None
+    if not isinstance(sources, dict):
+        return False
+    shared = getattr(owner, "_security_oracle_context", None)
+    cache = shared.get("_security_provider_mutation_cache") if shared else None
+    for path, source in sources.items():
+        if not str(path).lower().endswith(".py"):
+            continue
+        data = source.encode() if isinstance(source, str) else source
+        if not isinstance(data, bytes):
+            return True
+        key = ("replaces_builtin", name, sha256(data).hexdigest())
+        replaced = cache.get(key) if isinstance(cache, dict) else None
+        if replaced is None:
+            replaced = source_replaces_builtin(data, name)
+            if isinstance(cache, dict) and len(cache) < 4096:
+                cache[key] = replaced
+        if replaced:
+            return True
+    return False
+
+
+def _yaml_readonly_builtin_use(node, aliases, parents, owner):
+    """Credit a genuine builtin that reads YAML names and keeps the result contained."""
+    name, call = _yaml_readonly_builtin(node, parents)
+    if call is None:
+        return False
+    if name == "getattr" and not _yaml_getattr_reads_flag(call):
+        # Any other read is safe only as the exact value of a modeled loader slot.
+        if _yaml_consumer_call(call, parents)[1] is not call:
+            return False
+        if yaml_loader_argument_consumer(call, aliases, parents) is None:
+            return False
+    module = _yaml_bound_module(call, parents)
+    if module is None:
+        return False
+    if _remember_builtin_check(module, _module_may_shadow_builtin, name):
+        return False
+    if _remember_builtin_check(owner, _scan_replaces_builtin, name):
+        return False
+    # Keep one predicate per bound module so the identity proof stays memoized.
+    names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
+        "names_only_reflection",
+        lambda _canonical, _node, read: _reflection_reads_names_only(read, parents),
+    )
+    return _security_builtin_identity_closed(
+        module, aliases, {name}, readonly_reflection=names_only
+    )
 
 
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
+    # Rebinding the module resets this cache. Share mutation facts only for
+    # identical aliases. The selected loader is checked separately each time.
+    cache = getattr(module, "_security_builtin_identity_cache", {})
+    sources = getattr(module, "_security_source_context", None)
+    entry = cache.get("yaml_provider_mutations")
+    if entry is None or entry[0] is not sources:
+        entry = cache["yaml_provider_mutations"] = (sources, {})
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
-        return consumer is None
+        return consumer is None and not _yaml_readonly_builtin_use(
+            node, local_aliases, parents, module
+        )
 
     return _provider_identity_uncertain(
         module,
@@ -256,6 +347,7 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         roots=roots,
         selected_paths=True,
         argument_predicate=argument_escapes,
+        index_memo=(entry[1], frozenset(aliases.items())),
     )
 
 

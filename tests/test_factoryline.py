@@ -825,7 +825,7 @@ def test_doctor_resolves_compiler_once_per_invocation(tmp_path, monkeypatch, com
     monkeypatch.setattr(
         cli,
         "_project_typescript_inventory",
-        lambda root: ({".ts", ".tsx"}, [root], True),
+        lambda root, **kwargs: ({".ts", ".tsx"}, [root], True),
     )
     resolutions, calls = [], []
 
@@ -954,6 +954,42 @@ def test_doctor_inventory_final_operation_cannot_overrun_deadline(
             tmp_path, timeout=5
         )
     assert complete is False
+
+
+@pytest.mark.parametrize(
+    "bounds, expected",
+    [
+        ({"max_entries": 0}, "entry limit"),
+        ({"max_directories": 0}, "directory limit"),
+        ({"max_depth": 0}, "depth limit"),
+        ({"timeout": 0}, "deadline"),
+    ],
+)
+def test_doctor_inventory_reports_failed_budget(tmp_path, bounds, expected):
+    from factoryline.cli_foundations import project_script_inventory
+
+    (tmp_path / "nested").mkdir()
+    diagnostics = {}
+    result = project_script_inventory(tmp_path, diagnostics=diagnostics, **bounds)
+    assert result[2] is False
+    assert expected in diagnostics["reason"]
+    assert diagnostics["path"] in (".", "nested")
+
+
+def test_doctor_inventory_reports_unreadable_directory(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import factoryline.cli as cli
+    import factoryline.cli_foundations as foundations
+
+    def denied(*args):
+        raise PermissionError("unreadable source")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(foundations.os, "scandir", denied)
+    result = cli._forgeline_feature_canaries(SimpleNamespace(cli="forge"), {}, True)
+    assert result["ok"] is False
+    assert "PermissionError" in result["reason"]
+    assert result["inventory_path"] == "."
 
 
 def test_forgeline_typescript_resolver_searches_nested_package_roots(
@@ -3023,8 +3059,13 @@ def add_scan_parser(sub):
 def _run_scan(args):
     if MODE == "hang":
         beat = os.path.join(args.root, "beat.txt")
-        subprocess.Popen([sys.executable, "-c",
-            "import time\\nwhile True:\\n open(%r, 'a').write('.')\\n time.sleep(0.05)" % beat])
+        if not os.path.exists(beat):
+            subprocess.Popen([sys.executable, "-c",
+                "import time\\nwhile True:\\n open(%r, 'a').write('.')\\n time.sleep(0.05)" % beat])
+            while not os.path.exists(beat) or not os.path.getsize(beat):
+                time.sleep(0.02)
+            print("ready")
+            return 0
         time.sleep(60)
     print(MODE)
     return 0
@@ -3034,7 +3075,10 @@ def _run_scan(args):
 def _stub_scanner_package(tmp_path, mode):
     package = tmp_path / "pkg"
     (package / "factoryline").mkdir(parents=True, exist_ok=True)
-    (package / "factoryline" / "__init__.py").write_text("")
+    # Exercise the real isolated worker protocol. Only the scanner itself is a stub.
+    source = Path(__file__).resolve().parents[1] / "factoryline"
+    for name in ("__init__.py", "first_lap.py"):
+        (package / "factoryline" / name).write_bytes((source / name).read_bytes())
     module = package / "factoryline" / "cli_first_lap.py"
     module.write_text(f"MODE = {mode!r}\n" + _STUB_SCANNER)
     return package, module
@@ -3111,6 +3155,30 @@ def test_staged_worker_digest_parity_and_identity(tmp_path, monkeypatch):
     assert ap._scanner_stamp(root, deadline) != before
 
 
+def test_staged_worker_failure_does_not_leak_into_next_reply():
+    import argparse
+    from factoryline.first_lap import _staged_reply
+
+    parser = argparse.ArgumentParser()
+    scan = parser.add_subparsers().add_parser("scan")
+    scan.add_argument("--root")
+    scan.add_argument("--json", action="store_true")
+    scan.add_argument("--staged", action="store_true")
+
+    def run(args):
+        print(args.root)
+        if args.root == "broken":
+            raise ValueError("missing input")
+        return 0
+
+    failed = _staged_reply(parser, run, "broken")
+    assert failed["exit_code"] == 1
+    assert failed["stderr"] == "ValueError: missing input\n"
+    clean = _staged_reply(parser, run, "valid")
+    assert clean["exit_code"] == 0
+    assert clean["stdout"] == "valid\n" and clean["stderr"] == ""
+
+
 def test_staged_worker_restarts_when_scanner_code_changes(tmp_path):
     import os
     import time
@@ -3146,6 +3214,10 @@ def test_staged_worker_timeout_confirms_cleanup_of_the_whole_process_tree(tmp_pa
     beat = tmp_path / "beat.txt"
     worker = _StagedScanWorker()
     try:
+        # Start the deadline test only once the real descendant is writing.
+        ready = worker.run_staged(tmp_path, package, time.monotonic() + 30)
+        assert ready and ready["stdout"].strip() == "ready"
+        assert beat.read_bytes()
         result = worker.run_staged(tmp_path, package, time.monotonic() + 3)
         assert result["reason"] == "stage timed out"
         assert result["cleanup_confirmed"] is True

@@ -21,13 +21,35 @@ from factoryline.assembly_process import MAX_STREAM_BYTES
 )
 def test_started_observer_matches_native_child_output_once(tmp_path):
     observed = []
+    payload = b"stdin-sentinel-939:\x00\xff\n"
+    stdin_seen = []
+    with pytest.raises(TypeError, match="stdin_bytes must be bytes"):
+        run_cli_detailed(
+            sys.executable,
+            ["-c", "pass"],
+            tmp_path,
+            stdin_bytes="text",
+            started_observer=observed.append,
+            timeout=5,
+        )
+    assert not observed
     result = run_cli_detailed(
         sys.executable,
-        ["-c", "import os,time; print(os.getpid(),flush=True); time.sleep(0.3)"],
+        [
+            "-c",
+            "import os, sys, time; print(os.getpid(), flush=True); "
+            "sys.stderr.buffer.write(sys.stdin.buffer.read()); time.sleep(0.3)",
+        ],
         tmp_path,
         started_observer=observed.append,
+        stdin_bytes=payload,
+        stderr_line=stdin_seen.append,
+        timeout=5,
     )
     assert result["ok"] and result["streams_closed"]
+    assert result["exit_code"] == 0
+    assert stdin_seen == [payload]
+    assert result["stderr"] == payload
     assert len(observed) == 1
     assert set(observed[0]) == {"pid", "creation"}
     assert observed[0]["pid"] == int(result["stdout"])
@@ -1074,7 +1096,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}
     assert "strategy" not in macos
     macos_shards = jobs["macos-shards"]
-    assert macos_shards["runs-on"] == "macos-26"
+    assert macos_shards["runs-on"] == "macos-15"
     assert macos_shards["timeout-minutes"] == 25
     assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
     assert macos_shards["strategy"]["fail-fast"] is False
@@ -1092,12 +1114,14 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert macos_shards["steps"].index(checksum_setup) < macos_shards["steps"].index(
         macos_tests[0]
     )
-    assert checksum_setup["env"] == {"HOMEBREW_NO_AUTO_UPDATE": "1"}
-    assert 'gnubin="$(brew --prefix coreutils)/libexec/gnubin"' in checksum_setup["run"]
-    assert 'if [[ ! -x "$gnubin/sha256sum" ]]; then' in checksum_setup["run"]
-    assert "brew install coreutils" in checksum_setup["run"]
+    assert checksum_setup["timeout-minutes"] == 3
+    assert checksum_setup["env"]["HOMEBREW_NO_AUTO_UPDATE"] == "1"
+    script = checksum_setup["run"]
+    assert script.index("command -v gsha256sum") < script.index("brew install")
+    assert "brew install --force-bottle coreutils" in script
+    assert '"$checksum" --version' in script
     assert 'echo "$gnubin" >> "$GITHUB_PATH"' not in checksum_setup["run"]
-    assert 'ln -s "$gnubin/sha256sum" "$checksums/sha256sum"' in checksum_setup["run"]
+    assert 'ln -s "$checksum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
         "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
@@ -1185,7 +1209,10 @@ def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
     const input = {data};
     const reruns = [];
     const actions = {{reRunWorkflowFailedJobs: async args => reruns.push(args.run_id)}};
-    const repos = {{getBranch: async () => ({{data: {{commit: {{sha: input.tip}}}}}})}};
+    const repos = {{getBranch: async () => {{
+      if (typeof input.tip === "number") throw Object.assign(new Error("branch lookup"), {{status: input.tip}});
+      return {{data: {{commit: {{sha: input.tip}}}}}};
+    }}}};
     const github = {{paginate: async () => input.jobs, rest: {{actions, repos}}}};
     const core = {{info() {{}}, notice() {{}}}};
     const context = {{repo: {{owner: 'o', repo: 'r'}},
@@ -1212,6 +1239,16 @@ def _ci_job(name, conclusion="failure", runner=5, steps=3):
 
 _UNSERVED = _ci_job("macOS Python 3.12 shard 2/2", "cancelled", 0, 0)
 _MAC_SUMMARY = _ci_job("test (macos-latest, 3.12)")
+
+
+def test_runner_retry_skips_deleted_branch_but_propagates_api_failures(tmp_path):
+    import subprocess
+
+    jobs = [_UNSERVED, _MAC_SUMMARY]
+    assert _runner_retry(tmp_path, jobs, tip=404) == []
+    for status in (403, 500):
+        with pytest.raises(subprocess.CalledProcessError):
+            _runner_retry(tmp_path, jobs, tip=status)
 
 
 def test_runner_retry_reruns_only_jobs_that_never_started(tmp_path):

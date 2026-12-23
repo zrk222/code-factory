@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-
+from factoryline.audit_action_refs import (
+    _security_scan_action_summary,
+    database_note,
+)
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -3200,6 +3203,49 @@ def test_staged_budget_scales_with_snapshot_and_respects_explicit_limit(
     assert _daily_verdict(tmp_path, capsys, "--budget", "301")["verdict"] == "BLOCK"
 
 
+def _workload_budget(repo, capsys, *flags):
+    from factoryline.cli_bootstrap import main
+
+    assert main(["check", "--root", str(repo), "--staged", "--json", *flags]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["verdict"] == (
+        "WARN" if "manual.md" in record["snapshot"]["paths"] else "PASS"
+    )
+    return record["budget_seconds"]
+
+
+def test_staged_budget_uses_index_bytes_without_charging_unstaged_changes(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    source = tmp_path / "value.py"
+    unit = 128 * 1024
+    for size, seconds in (
+        (unit, 10),
+        (unit + 1, 20),
+        (6 * unit + 1, 70),
+        (10 * unit, 90),
+    ):
+        source.write_bytes(b"#" * size)
+        git("add", "value.py")
+        source.write_bytes(b"small = True")
+        assert _workload_budget(tmp_path, capsys) == seconds
+    assert _workload_budget(tmp_path, capsys, "--budget", "7") == 7
+    git("add", "value.py")
+    source.write_bytes(b"#" * (10 * unit))
+    assert _workload_budget(tmp_path, capsys) == 10
+
+
+def test_staged_budget_charges_duplicate_python_paths_but_not_large_text(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    for name in ("value.py", "same.py", "manual.md"):
+        (tmp_path / name).write_bytes(b"#" * (2 * 128 * 1024))
+    git("add", "value.py", "same.py", "manual.md")
+    assert _workload_budget(tmp_path, capsys) == 40
+
+
 def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert _daily_verdict(tmp_path, capsys, "--budget", "0")["verdict"] == "BLOCK"
@@ -4018,15 +4064,22 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security = scan["static_security"]
     security.update(
         state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
         database_context={
             "status": "INCOMPLETE",
             "gaps": ["database_dialect_confirmation_required"],
             "source_manifest": [{"path": "private_name.py"}],
         },
     )
-    result = _daily_verdict(tmp_path, capsys, "--staged")
+    noted = _daily_verdict(tmp_path, capsys, "--staged")
+    assert noted["verdict"] == "PASS" and noted["review"]["repair"] is None
+    assert noted["lanes"][0]["database_note"]["gaps"] == [
+        "database_dialect_confirmation_required"
+    ]
+    assert "private_name" not in json.dumps(noted)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--strict")
     live = _review_summary(result["review"])
-    assert result["verdict"] == "WARN" and live["repair"] == "database_dialect"
+    assert result["verdict"] == "BLOCK" and live["repair"] == "database_dialect"
     assert "factory.database.json" in live["next_action"] == result["actions"][0]
     assert "private_name" not in json.dumps(result)
     scan["state"] = "BLOCKED"
@@ -4036,6 +4089,189 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security.update(state="CLEAN", database_context={"status": "COMPLETE", "gaps": []})
     resolved = _daily_verdict(tmp_path, capsys, "--staged")
     assert resolved["verdict"] == "PASS" and resolved["review"]["repair"] is None
+
+
+def _database_gap_scan(tmp_path, monkeypatch, *gaps):
+    _, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    scan["static_security"].update(
+        state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
+        findings=[],
+        database_context={"status": "INCOMPLETE", "gaps": list(gaps)},
+    )
+    return scan
+
+
+_UNTRACED_GAPS = (
+    "python_execute_receiver_unproven:tests/test_store.py",
+    "query_table_unresolved:threads",
+)
+
+
+def test_daily_check_notes_untraced_database_details_without_warning(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    lane = result["lanes"][0]
+    assert result["verdict"] == "PASS" and result["actions"] == []
+    assert lane["database_note"] == {"total": 2, "gaps": list(_UNTRACED_GAPS)}
+    assert lane["static_state"] == "INCOMPLETE"
+    assert result["review"]["lenses"]["security"]["state"] == "limited"
+    assert result["security_controls"]["states"]["static"] == "attention"
+    assert main(["check", "--root", str(tmp_path), "--staged"]) == 0
+    shown = capsys.readouterr().out
+    assert shown.splitlines()[0].startswith("PASS ")
+    assert "Database details not verified: 2" in shown
+    assert all(gap in shown for gap in _UNTRACED_GAPS)
+    for flag in ("--strict", "--require-complete"):
+        blocked = _daily_verdict(tmp_path, capsys, "--staged", flag)
+        assert blocked["verdict"] == "BLOCK", flag
+    scan["text_integrity"] = {"omitted_count": 1}
+    warned = _daily_verdict(tmp_path, capsys, "--staged")
+    assert warned["verdict"] == "WARN" and len(warned["actions"]) == 1
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "database_configuration_invalid",
+        "database_python_source_unreadable:value.py",
+        "database_source_size_limit:schema.sql",
+        "python_parse_error:value.py",
+        "python_resource_context_limit:value.py",
+        "query_column_unresolved:users.emial",
+        "sql_parse_error:schema.sql",
+        "some_future_gap:value.py",
+    ],
+)
+def test_daily_check_still_warns_on_unread_or_mismatched_database_sources(
+    tmp_path, monkeypatch, capsys, gap
+):
+    _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS, gap)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+def test_daily_check_database_note_never_hides_other_scan_problems(
+    tmp_path, monkeypatch, capsys
+):
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    security = scan["static_security"]
+    coverage = security["audit_coverage"]
+    finding = {"severity": "MEDIUM", "code": "QUALITY_X", "path": "value.py", "line": 1}
+    for target, change, verdict in (
+        (security, {"findings": [finding]}, "WARN"),
+        (security, {"action_summary": "Collection could not be verified."}, "WARN"),
+        (security["database_context"], {"tables": [{"name": "users"}]}, "WARN"),
+        (security["database_context"], {"operations": [{"op": "drop_table"}]}, "WARN"),
+        (coverage, {"complete": False}, "WARN"),
+        (coverage, {"files_audited": 0}, "WARN"),
+        (security, {"state": "BLOCKED"}, "BLOCK"),
+        (scan, {"state": "BLOCKED"}, "BLOCK"),
+    ):
+        before = dict(target)
+        target.update(change)
+        result = _daily_verdict(tmp_path, capsys, "--staged")
+        assert result["verdict"] == verdict, change
+        assert "database_note" not in result["lanes"][0]
+        target.clear()
+        target.update(before)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "db.execute('CREATE TABLE users (id INTEGER, email TEXT)')",
+        "db.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER, email TEXT)')",
+        "db.executescript('CREATE TABLE users (id INTEGER, email TEXT);')",
+        "db.executescript('CREATE /* c */ TABLE users (id INTEGER);')",
+        "db.executescript('CREATE -- c\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE ' 'TABLE users (id INTEGER);')",
+        "db.executescript('CREATE OR REPLACE TEMPORARY TABLE users (id INTEGER);')",
+    ],
+    ids=[
+        "create",
+        "create-if-not-exists",
+        "executescript",
+        "block-comment",
+        "line-comment",
+        "escaped-newline",
+        "split-literal",
+        "three-modifiers",
+    ],
+)
+def test_staged_check_warns_on_a_table_the_same_file_never_creates(
+    tmp_path, monkeypatch, capsys, setup
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    source = f"import sqlite3\n\ndb = sqlite3.connect('app.db')\n{setup}\n"
+    source += "db.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(source, encoding="utf8")
+    git("add", "value.py")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {
+            "conftest.py": "def pytest_collection_modifyitems(items):\n    items.clear()\n",
+            "test_a.py": "def test_a():\n    assert True\n",
+        },
+        {"schema.sql": "CREATE TABLE users (id INTEGER, email TEXT);\n"},
+    ],
+    ids=["unknown-collection", "table-missing-from-schema"],
+)
+def test_staged_check_warns_when_more_than_database_details_is_unknown(
+    tmp_path, monkeypatch, capsys, extra
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    query = "import sqlite3\n\ndb = sqlite3.connect(':memory:')\ndb.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(query, encoding="utf8")
+    git("add", "value.py")
+    flags = ("--staged", "--budget", "60")
+    alone = _daily_verdict(tmp_path, capsys, *flags)
+    assert alone["verdict"] == "PASS"
+    assert "query_table_unresolved:usres" in alone["lanes"][0]["database_note"]["gaps"]
+    for name, text in extra.items():
+        (tmp_path / name).write_text(text, encoding="utf8")
+        git("add", name)
+    widened = _daily_verdict(tmp_path, capsys, *flags)
+    assert widened["verdict"] == "WARN"
+    assert "database_note" not in widened["lanes"][0]
+    assert any("static coverage" in action for action in widened["actions"])
+
+
+def test_database_note_reports_total_when_the_listing_is_cut():
+    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
+    scan = {
+        "state": "INCOMPLETE",
+        "static_security": {
+            "state": "INCOMPLETE",
+            "action_summary": _security_scan_action_summary("INCOMPLETE"),
+            "audit_coverage": {"files_audited": 1, "complete": True},
+            "findings": [],
+            "database_context": {"status": "INCOMPLETE", "gaps": gaps},
+        },
+    }
+    assert database_note(scan) == {"total": 30, "gaps": gaps[:20]}
+    scan["static_security"]["database_context"]["gaps"] = []
+    assert database_note(scan) is None
 
 
 def test_daily_check_distinguishes_mixed_coverage_from_python_findings():
@@ -4473,20 +4709,19 @@ def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
     assert events == ["assemble", "verify"] * 2
 
 
-def test_daily_check_agent_requires_a_mapped_intent(tmp_path, monkeypatch, capsys):
-    from factoryline import cli_first_lap as daily
-
+def test_daily_check_agent_requires_a_mapped_intent(tmp_path, capsys):
     assert _daily_verdict(tmp_path, capsys, "--run-bricks")["verdict"] == "BLOCK"
-    snapshot = {
-        "head": "a" * 40,
-        "base": "b" * 40,
-        "paths": ["file.py"],
-        "change_sha256": "0" * 64,
-    }
-    monkeypatch.setattr(daily, "_daily_inputs", lambda *_: (snapshot, {}))
+    _git(tmp_path, "init", "-q")
+    source = tmp_path / "file.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    base = _commit(tmp_path, "base")
+    source.write_text("value = 2\n", encoding="utf-8")
+    head = _commit(tmp_path, "unmapped change")
     result = _daily_verdict(
         tmp_path, capsys, "--since", "HEAD~1", "--agent", "--trust-tests"
     )
+    assert result["snapshot"]["base"] == base and result["snapshot"]["head"] == head
+    assert result["snapshot"]["paths"] == ["file.py"]
     assert result["verdict"] == "BLOCK" and "--feature" in result["actions"][0]
 
 
@@ -5271,6 +5506,110 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
     )
     assert not proc._isolated_ts_source("a.d.ts", b"declare const n: number;")
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
+
+
+def _markdown_row(checked=1, **changes):
+    row = {
+        "omitted": 0,
+        "text_integrity": {
+            "coverage": {"markdown": {"checked": checked, "failed": 0}},
+            "omitted_count": 0,
+        },
+        "file_policy": {"counts": {"markdown": checked}, "gaps": 0, "leads": []},
+    }
+    return {**row, **changes}
+
+
+@pytest.mark.parametrize(
+    "paths, row, policy, expected",
+    [
+        (["docs/guide.md"], _markdown_row(), "warn", []),
+        (["README.md", "docs/b.markdown"], _markdown_row(2), "observe", []),
+        (["docs/guide.md", "app.css"], _markdown_row(), "warn", [".css"]),
+        (["docs/guide.md"], _markdown_row(), "block", [".md"]),
+        (["docs/guide.md"], _markdown_row(omitted=1), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(text_integrity={}), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(file_policy={}), "warn", [".md"]),
+        (["a.md", "b.md"], _markdown_row(1), "warn", [".md"]),
+        (["CLAUDE.md"], _markdown_row(), "warn", [".md"]),
+        (["videos/demo/AGENTS.md"], _markdown_row(), "warn", [".md"]),
+        (["skills/x/notes.md"], _markdown_row(), "warn", [".md"]),
+        (["plugins/x/commands/verify.md"], _markdown_row(), "warn", [".md"]),
+        ([".github/guide.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/style.instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/guide.md", "SKILL.md"], _markdown_row(2), "warn", [".md"]),
+        (["AGENTS.override.md"], _markdown_row(), "warn", [".md"]),
+        (["CODEX.md"], _markdown_row(), "warn", [".md"]),
+        (["plugin/reviewer.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/reviewer.agent.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/x.chatmode.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/instructions/build.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/output-styles/a.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/copilot-instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/system_prompt.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/agent/review.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/memory-bank/activeContext.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/steering/x.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/ai/CONVENTIONS.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/llm-notes.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/maintainers/email.md"], _markdown_row(), "warn", []),
+        (["src/pkg/README.md", "CHANGELOG.md"], _markdown_row(2), "warn", []),
+    ],
+)
+def test_checked_markdown_needs_no_language_check(paths, row, policy, expected):
+    from factoryline.first_lap import discharge_checked_markdown
+
+    other = sorted({Path(path).suffix for path in paths})
+    remaining = discharge_checked_markdown(other, paths, row, policy)
+    assert remaining == expected
+
+
+@pytest.mark.parametrize(
+    "name, text, verdict",
+    [
+        ("README.md", "# Guide\n", "PASS"),
+        ("README.md", "key: AKIA" + "Q7" * 8 + "\n", "WARN"),
+        ("README.md", "-----BEGIN RSA " + "PRIVATE KEY-----\n", "WARN"),
+        ("README.md", "key: AKIAIOSFODNN7EXAMPLE\n", "PASS"),
+        ("guide.md", "# Unrecognised document\n", "WARN"),
+        ("README.md", "```sh\nfactory check\n", "WARN"),
+        ("README.md", "<<<<<<< ours\n", "BLOCK"),
+        ("CLAUDE.md", "# Rules\n", "WARN"),
+        ("page.css", "a{color:red}\n", "WARN"),
+    ],
+)
+def test_staged_check_passes_python_with_checked_markdown(
+    tmp_path, monkeypatch, capsys, name, text, verdict
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    (tmp_path / name).write_text(text, encoding="utf8")
+    git("add", name)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == verdict
+
+
+@pytest.mark.parametrize(
+    "template, reported",
+    [
+        ("{key}", True),
+        ("_{key}_", True),
+        ("AWS_{key}", True),
+        ("{key}_", True),
+        ("x{key}", False),
+        ("_AKIAIOSFODNN7EXAMPLE_", False),
+        ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", True),
+        ("-----BEGIN PGP PUBLIC KEY BLOCK-----", False),
+    ],
+)
+def test_markdown_policy_reports_credentials(template, reported):
+    from factoryline.security_sensors.fast_checks import _markdown_policy
+
+    text = template.format(key="AKIA" + "ABCD1234" + "EFGH5678")
+    assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
@@ -6294,3 +6633,253 @@ def test_tool_hooks_answer_without_the_full_cli_or_a_receipt(
         [sys.executable, "-c", probe, json.dumps(event)], cwd=home, capture_output=True
     )
     assert done.returncode == 0, done.stderr
+
+
+_QUEUE_BASE = "b" * 40
+
+
+def _bundled_pr(number, *, holds=(), files=("a.py",), checks="SUCCESS", **changes):
+    head = f"{number:040x}"
+    commits = [{"commit": {"oid": oid}} for oid in (*holds, head)]
+    rollup = {"oid": head, "statusCheckRollup": {"state": checks}}
+    row = {
+        "number": number,
+        "state": "OPEN",
+        "isDraft": False,
+        "isCrossRepository": False,
+        "baseRefName": "main",
+        "headRefOid": head,
+        "baseRef": {"target": {"oid": _QUEUE_BASE}},
+        "headRef": {"target": {"oid": head}},
+        "reviewDecision": None,
+        "mergeStateStatus": "BEHIND",
+        "autoMergeRequest": {"enabledAt": "2026-01-01", "mergeMethod": "MERGE"},
+        "commits": {"nodes": [{"commit": rollup}]},
+        "contents": {"nodes": commits},
+        "files": {"totalCount": len(files), "nodes": [{"path": p} for p in files]},
+    }
+    return {**row, **changes}
+
+
+def _bundled_plan(*prs):
+    from factoryline.cli_github import _queue_plan
+
+    plan = _queue_plan(
+        {
+            "defaultBranchRef": {"name": "main", "target": {"oid": _QUEUE_BASE}},
+            "pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": list(prs)},
+        }
+    )
+    return plan, {item["number"]: item for item in plan["items"]}
+
+
+def test_queue_holds_prs_that_a_landing_bundle_already_contains():
+    one, two, three = (f"{n:040x}" for n in (1, 2, 3))
+    plan, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(2, holds=[one]),
+        _bundled_pr(3, mergeStateStatus="DIRTY", autoMergeRequest=None),
+        _bundled_pr(4, checks="PENDING", files=["z.py"]),
+        _bundled_pr(9, holds=[one, two, three], checks="PENDING"),
+    )
+    assert {n: items[n].get("carried_by") for n in items} == {
+        1: 9,
+        2: 9,
+        3: 9,
+        4: None,
+        9: None,
+    }
+    assert [items[n]["action"] for n in (1, 2, 3)] == ["CARRIED"] * 3
+    assert plan["next"] == 9 and "batch" not in plan and "warning" not in items[9]
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        {"checks": "FAILURE"},
+        {"mergeStateStatus": "DIRTY"},
+        {"isDraft": True},
+        {"isCrossRepository": True},
+        {"autoMergeRequest": None},
+        {"baseRefName": "other"},
+        {"contents": {"nodes": []}},
+        {"contents": {"nodes": [{"commit": {"oid": f"{1:040x}"}}]}},
+        {"checks": "PENDING", "reviewDecision": "CHANGES_REQUESTED"},
+        {"checks": "PENDING", "reviewDecision": "REVIEW_REQUIRED"},
+    ],
+)
+def test_queue_releases_prs_when_the_bundle_cannot_land(bundle):
+    plan, items = _bundled_plan(
+        _bundled_pr(1), _bundled_pr(9, holds=[f"{1:040x}"], **bundle)
+    )
+    assert "carried_by" not in items[1]
+    assert items[1]["action"] in {"UPDATE_ONE", "WAIT_BASE"}
+
+
+def test_queue_releases_a_pr_pushed_after_it_was_bundled():
+    _, items = _bundled_plan(
+        _bundled_pr(1), _bundled_pr(9, holds=["c" * 40], checks="PENDING")
+    )
+    assert items[1]["action"] == "WAIT_BASE" and "carried_by" not in items[1]
+
+
+def test_queue_keeps_one_of_two_prs_with_the_same_head():
+    head = f"{1:040x}"
+    twin = {**_bundled_pr(1), "number": 2}
+    plan, items = _bundled_plan(_bundled_pr(1), twin)
+    assert twin["headRefOid"] == head
+    assert items[2]["carried_by"] == 1 and "carried_by" not in items[1]
+    assert plan["next"] == 1
+
+
+def test_queue_warns_when_a_bundle_would_be_squashed():
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    _, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(9, holds=[f"{1:040x}"], checks="PENDING", autoMergeRequest=squash),
+    )
+    assert items[9]["warning"] == "BUNDLE_NEEDS_MERGE_COMMIT"
+
+
+def test_queue_batches_only_green_prs_that_share_no_file():
+    truncated = {"totalCount": 101, "nodes": [{"path": "f.py"}]}
+    prs = [
+        _bundled_pr(1, files=["a.py"]),
+        _bundled_pr(2, files=["a.py", "b.py"]),
+        _bundled_pr(3, files=["c.py"]),
+        _bundled_pr(4, files=["d.py"], checks="FAILURE"),
+        _bundled_pr(5, files=["e.py"], autoMergeRequest=None),
+        _bundled_pr(6, files=["f.py"]),
+        _bundled_pr(7, files=["g.py"]),
+    ]
+    prs[5]["files"] = truncated
+    assert _bundled_plan(*prs)[0]["batch"] == [1, 3, 7]
+    active = _bundled_pr(8, files=["c.py"], checks="PENDING")
+    assert _bundled_plan(*prs, active)[0]["batch"] == [1, 7]
+    unknown = {**active, "files": truncated}
+    assert "batch" not in _bundled_plan(*prs, unknown)[0]
+
+
+@pytest.mark.parametrize(
+    ("first", "batch"),
+    [
+        ({"mergeStateStatus": "UNKNOWN"}, None),
+        ({"mergeStateStatus": "UNSTABLE"}, None),
+        ({"headRef": None}, None),
+        ({"isCrossRepository": True, "checks": "PENDING"}, [3, 4]),
+        ({"mergeStateStatus": "BLOCKED"}, [3, 4]),
+        ({"checks": "PENDING", "files": [None]}, None),
+        ({"checks": "FAILURE"}, [2, 3, 4]),
+    ],
+)
+def test_queue_batch_avoids_files_of_any_pr_that_may_merge_first(first, batch):
+    prs = [
+        _bundled_pr(1, **{"files": ["x.py"], **first}),
+        _bundled_pr(2, files=["x.py"]),
+        _bundled_pr(3, files=["y.py"]),
+        _bundled_pr(4, files=["z.py"]),
+    ]
+    assert _bundled_plan(*prs)[0].get("batch") == batch
+
+
+def test_queue_batch_skips_a_rename_because_its_old_path_is_unknown():
+    renamed = _bundled_pr(1, files=["new.py"])
+    renamed["files"]["nodes"][0]["changeType"] = "RENAMED"
+    prs = [_bundled_pr(n, files=[f"{n}.py"]) for n in (2, 3)]
+    assert _bundled_plan(renamed, *prs)[0]["batch"] == [2, 3]
+
+
+def test_queue_warns_every_squash_holder_that_could_merge_first():
+    head = f"{1:040x}"
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    plan, items = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(8, holds=[head], mergeStateStatus="CLEAN", autoMergeRequest=squash),
+        _bundled_pr(9, holds=[head, "c" * 40], checks="PENDING"),
+    )
+    assert items[1]["carried_by"] == 9 and plan["next"] == 8
+    assert items[8]["warning"] == "BUNDLE_NEEDS_MERGE_COMMIT"
+    assert "warning" not in items[9]
+
+
+@pytest.mark.parametrize(
+    ("rejected", "action"),
+    [
+        ({}, "REVIEW"),
+        ({"isDraft": True}, "DRAFT"),
+        ({"checks": "FAILURE"}, "FIX_CHECKS"),
+    ],
+)
+def test_queue_shows_requested_changes_that_a_bundle_would_ship(rejected, action):
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    one, two = f"{1:040x}", f"{2:040x}"
+    _, items = _bundled_plan(
+        _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", **rejected),
+        _bundled_pr(2),
+        _bundled_pr(9, holds=[one, two], checks="PENDING", autoMergeRequest=squash),
+    )
+    assert items[1]["action"] == action and "carried_by" not in items[1]
+    assert items[2]["carried_by"] == 9
+    # The rejected code matters more than how the bundle merges.
+    assert items[9]["warning"] == "BUNDLE_HAS_REQUESTED_CHANGES"
+
+
+@pytest.mark.parametrize(
+    "bundle",
+    [
+        {"checks": "PENDING"},
+        {"autoMergeRequest": None},
+        {"checks": "FAILURE"},
+        {"reviewDecision": "REVIEW_REQUIRED"},
+    ],
+)
+def test_queue_names_the_rejected_pr_on_every_bundle_that_holds_it(bundle):
+    _, items = _bundled_plan(
+        _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", checks="PENDING"),
+        _bundled_pr(9, holds=[f"{1:040x}"], **bundle),
+    )
+    assert items[9]["warning"] == "BUNDLE_HAS_REQUESTED_CHANGES"
+    assert items[9]["requested_changes"] == [1]
+    assert "requested_changes" not in items[1]
+
+
+def test_queue_never_offers_a_bundle_with_requested_changes_for_an_update():
+    rejected = _bundled_pr(1, reviewDecision="CHANGES_REQUESTED", autoMergeRequest=None)
+    bundle = _bundled_pr(9, holds=[f"{1:040x}"], files=["a.py", "b.py"])
+    others = [_bundled_pr(n, files=[f"{n}.py"]) for n in (3, 4)]
+    assert _bundled_plan(rejected, bundle, *others)[0]["batch"] == [3, 4]
+    plan, items = _bundled_plan(rejected, bundle, others[0])
+    assert "batch" not in plan and plan["next"] == 3
+    plan, items = _bundled_plan(rejected, bundle)
+    assert plan["next"] is None and items[9]["action"] == "WAIT_BASE"
+
+
+def test_queue_gives_one_instruction_when_a_batch_exists():
+    prs = [_bundled_pr(n, files=[f"{n}.py"]) for n in (1, 3)]
+    plan, items = _bundled_plan(*prs)
+    assert plan["batch"] == [1, 3] and plan["next"] is None
+    assert {item["action"] for item in items.values()} == {"WAIT_BASE"}
+    # Without a batch, one branch is still picked for an update.
+    plan, items = _bundled_plan(prs[0])
+    assert plan["next"] == 1 and items[1]["action"] == "UPDATE_ONE"
+
+
+def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, capsys):
+    from factoryline import cli_github
+
+    squash = {"enabledAt": "2026-01-01", "mergeMethod": "SQUASH"}
+    plan, _ = _bundled_plan(
+        _bundled_pr(1),
+        _bundled_pr(2, files=["b.py"]),
+        _bundled_pr(3, files=["c.py"]),
+        _bundled_pr(9, holds=[f"{1:040x}"], checks="PENDING", autoMergeRequest=squash),
+    )
+    monkeypatch.setattr(
+        cli_github,
+        "github_queue_snapshot",
+        lambda repository: {"status": "OBSERVED", **plan},
+    )
+    assert cli_github._run_queue(SimpleNamespace(repository="o/r", json=False)) == 0
+    out = capsys.readouterr().out
+    assert "CARRIED by #9" in out and "BUNDLE_NEEDS_MERGE_COMMIT" in out
+    assert "next: #9" in out and "one CI run can cover: #2 #3" in out

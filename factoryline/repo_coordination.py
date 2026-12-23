@@ -183,7 +183,7 @@ def _blob_responses(proc, sizes, action, deadline):
             yield oid, proc.stdout.readline(128)
 
 
-def _blob_sizes(proc, rows, deadline, file_limit, total_limit):
+def _blob_metadata(proc, rows, deadline):
     sizes = dict.fromkeys(oid for _, oid in rows)
     if not all(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in sizes):
         raise ValueError("Invalid staged Git blob identity.")
@@ -192,6 +192,11 @@ def _blob_sizes(proc, rows, deadline, file_limit, total_limit):
         if not match or match[1] != oid.encode("ascii"):
             raise ValueError("A staged Git blob is missing. Retry the check.")
         sizes[oid] = int(match[2])
+    return sizes
+
+
+def _blob_sizes(proc, rows, deadline, file_limit, total_limit):
+    sizes = _blob_metadata(proc, rows, deadline)
     if any(size > file_limit for size in sizes.values()) or (
         sum(sizes[oid] for _, oid in rows) > total_limit
     ):
@@ -415,22 +420,38 @@ def _index_changes(raw, *, skipped=None):
     return sorted(names), sorted(rows)
 
 
-def _staged_snapshot(root, deadline, head, staged_rows=None):
-    """Reuse an already checked worktree HEAD when a mission brackets the read."""
-    raw = _check_git(root, deadline, *_INDEX_DIFF)
+def _staged_work_units(root, deadline, paths, rows):
+    """Estimate work from index metadata, without reading the worktree or blob contents."""
+    count = max(1, len(paths))
+    if count >= 9:
+        return count
+    python = [(p, oid) for p, oid in rows if p.endswith(".py")]
+    if not python:
+        return count
+    with _blob_reader(root, deadline, "--batch-check") as proc:
+        sizes = _blob_metadata(proc, python, deadline)
+    total = sum(sizes[oid] for _, oid in python)
+    return max(count, 1 + (total - 1) // (128 * 1024))
+
+
+def _snapshot_data(head, base, raw, staged_rows=None):
     names, rows = _index_changes(raw)
     if staged_rows is not None:
         staged_rows.extend(rows)
-    return {
-        "head": head,
-        "base": head,
-        "change_sha256": hashlib.sha256(raw).hexdigest(),
-        "paths": names,
-    }
+    digest = hashlib.sha256(raw).hexdigest()
+    return dict(head=head, base=base, change_sha256=digest, paths=names)
+
+
+def _staged_snapshot(root, deadline, head, staged_rows=None):
+    """Reuse an already checked worktree HEAD when a mission brackets the read."""
+    return _snapshot_data(
+        head, head, _check_git(root, deadline, *_INDEX_DIFF), staged_rows
+    )
 
 
 def _check_snapshot(root, deadline, since, trust, staged_rows=None):
     git = partial(_check_git, root, deadline)
+    raw = None
     if not since and not trust:
         from concurrent.futures import ThreadPoolExecutor
 
@@ -441,25 +462,14 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
             diff_fut = pool.submit(git, *_INDEX_DIFF)
             rev_out = rev_fut.result()
             raw = diff_fut.result()
-        prefix, _, head_bytes = rev_out.partition(b"\n")
-        if prefix.strip():
-            raise ValueError("Use --root with the Git repository root.")
-        head = head_bytes.decode().strip()
-        names, rows = _index_changes(raw)
-        if staged_rows is not None:
-            staged_rows.extend(rows)
-        return {
-            "head": head,
-            "base": head,
-            "change_sha256": hashlib.sha256(raw).hexdigest(),
-            "paths": names,
-        }
-    prefix, _, head_bytes = git(
-        "rev-parse", "--show-prefix", "--revs-only", "HEAD"
-    ).partition(b"\n")
+    else:
+        rev_out = git("rev-parse", "--show-prefix", "--revs-only", "HEAD")
+    prefix, _, head_bytes = rev_out.partition(b"\n")
     if prefix.strip():
         raise ValueError("Use --root with the Git repository root.")
     head = head_bytes.decode().strip()
+    if raw is not None:
+        return _snapshot_data(head, head, raw, staged_rows)
     base = (
         git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
         .decode()
@@ -474,23 +484,13 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
             raise ValueError(
                 "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
             ) from exc
-    if since or trust:
-        dirty = _check_dirty(git, since)
-        if dirty or not head:
-            raise ValueError(
-                "Proof needs a clean worktree matching the snapshot and a committed base."
-            )
+    if _check_dirty(git, since) or not head:
+        raise ValueError(
+            "Proof needs a clean worktree matching the snapshot and a committed base."
+        )
     if not since:
         return _staged_snapshot(root, deadline, head, staged_rows)
-    else:
-        raw = git(*_commit_diff(base, head))
-        names, _ = _index_changes(raw)
-    return {
-        "head": head,
-        "base": base,
-        "change_sha256": hashlib.sha256(raw).hexdigest(),
-        "paths": names,
-    }
+    return _snapshot_data(head, base, git(*_commit_diff(base, head)))
 
 
 def _check_digest(payload, field):
@@ -943,9 +943,8 @@ def _read_scan_cache(disk_cache_key):
         ):
             return None
         payload = doc["payload"]
-        return (
-            payload if doc.get("payload_sha256") == ascii_compat_sha(payload) else None
-        )
+        valid = doc.get("payload_sha256") == ascii_compat_sha(payload)
+        return payload if valid else None
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return None
 
@@ -985,13 +984,16 @@ def _write_scan_cache(disk_cache_key, encoded_payload, payload_copy):
         if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
             return
         dest = cache_dir / f"cf-scan-{disk_cache_key}.json"
-        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".scan-", suffix=".tmp")
+        # Windows mkstemp can retry a sandbox denial for minutes.
+        tmp_name = cache_dir / f".scan-{os.urandom(16).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp_name, flags, 0o600)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
             os.replace(tmp_name, dest)
         except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
+            tmp_name.unlink(missing_ok=True)
             raise
         _static_scan_disk_prune(cache_dir)
     except OSError:

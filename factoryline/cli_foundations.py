@@ -18,11 +18,11 @@ from .failure_guidance import explain_failure
 def _script_alias_suffix(entry, root: Path) -> str:
     """Check an in-tree alias without traversing it as another inventory path."""
     if not entry.is_symlink():
-        raise ValueError("unsupported script inventory reparse point")
+        raise ValueError(f"unsupported script inventory reparse point: {entry.name}")
     path = Path(entry.path)
     target = path.resolve(strict=True)
     if not target.is_relative_to(root):
-        raise ValueError("script inventory link escapes the workspace")
+        raise ValueError(f"script inventory link escapes the workspace: {entry.name}")
     return path.suffix.lower() if target.is_file() else ""
 
 
@@ -31,8 +31,10 @@ def _script_directory(current, root, ignored, entries, max_entries, deadline):
     with os.scandir(current) as stream:
         for entry in stream:
             entries += 1
-            if entries > max_entries or time.monotonic() >= deadline:
-                raise ValueError("script inventory budget exhausted")
+            if entries > max_entries:
+                raise ValueError("script inventory entry limit exceeded")
+            if time.monotonic() >= deadline:
+                raise ValueError("script inventory deadline exceeded")
             if entry.name.lower() in ignored:
                 continue
             attributes = entry.stat(follow_symlinks=False)
@@ -54,25 +56,13 @@ def project_script_inventory(
     max_directories: int = 10_000,
     max_depth: int = 64,
     timeout: float = 5.0,
+    diagnostics: dict[str, str] | None = None,
 ) -> tuple[set[str], list[Path], bool]:
     """Bound script discovery without traversing generated trees or links."""
-    ignored = {
-        ".git",
-        ".hg",
-        ".svn",
-        ".factory",
-        ".venv",
-        "venv",
-        "node_modules",
-        "vendor",
-        "build",
-        "dist",
-        "coverage",
-        ".next",
-        ".nuxt",
-        ".cache",
-        "target",
-    }
+    ignored = set(
+        ".git .hg .svn .factory .venv venv node_modules vendor "
+        "build dist coverage .next .nuxt .cache target".split()
+    )
     scripts = set().union(*_SCRIPT_LANGUAGE_SUFFIXES.values())
     suffixes: set[str] = set()
     roots: list[Path] = []
@@ -84,12 +74,12 @@ def project_script_inventory(
         while pending:
             current, depth = pending.pop()
             directories += 1
-            if (
-                directories > max_directories
-                or depth > max_depth
-                or time.monotonic() >= deadline
-            ):
-                return suffixes, roots, False
+            if directories > max_directories:
+                raise ValueError("script inventory directory limit exceeded")
+            if depth > max_depth:
+                raise ValueError("script inventory depth limit exceeded")
+            if time.monotonic() >= deadline:
+                raise ValueError("script inventory deadline exceeded")
             children, local_suffixes, entries = _script_directory(
                 current, root, ignored, entries, max_entries, deadline
             )
@@ -100,9 +90,20 @@ def project_script_inventory(
             pending.extend(
                 (child, depth + 1) for child in sorted(children, reverse=True)
             )
-    except (OSError, RuntimeError, ValueError):
+        if time.monotonic() >= deadline:
+            raise ValueError("script inventory deadline exceeded")
+    except (OSError, RuntimeError, ValueError) as error:
+        if diagnostics is not None:
+            diagnostics.update(
+                reason=(
+                    str(error)
+                    if isinstance(error, ValueError)
+                    else type(error).__name__
+                ),
+                path=current.relative_to(root).as_posix(),
+            )
         return suffixes, roots, False
-    return suffixes, roots, time.monotonic() < deadline
+    return suffixes, roots, True
 
 
 def emit_version(as_json: bool) -> int:
@@ -994,22 +995,23 @@ def _architecture_summary(report: dict) -> str:
     metrics = report["metrics"]
     grades = metrics["modularity"]
     counts = "  ".join(f"{grade} {n}" for grade, n in grades["counts"].items())
+    decision = report["decision"]
+    if decision == "HEALTHY":
+        decision = "AT LIMIT" if metrics.get("at_capacity") else "WITHIN LIMITS"
     lines = [
-        f"Budget decision {report['decision']}  |  Package grade {grades['grade']}",
+        f"Budget decision {decision}  |  Package grade {grades['grade']}",
         f"Module grades  {counts}",
     ]
     limits = report["policy"]["budgets"]
-    if (
-        ratio := metrics["d_module_ratio"]
-    ) is not None and "max_d_module_ratio" in limits:
+    ratio = metrics["d_module_ratio"]
+    if ratio is not None and "max_d_module_ratio" in limits:
         lines.append(f"D or worse  {ratio:.2%} / {limits['max_d_module_ratio']:.2%}")
     for name in ("core_modules", "python_files", "cli_lines", "import_cycle"):
         actual = metrics.get("largest_import_cycle" if name == "import_cycle" else name)
         cap = limits.get("max_" + name)
         if actual is not None and cap is not None:
-            lines.append(
-                f"{name}  {actual}/{cap}" + ("  AT LIMIT" if actual == cap else "")
-            )
+            suffix = "  AT LIMIT" if actual == cap else ""
+            lines.append(f"{name}  {actual}/{cap}{suffix}")
     worst = sorted(
         grades["modules"].items(),
         key=lambda item: (item[1]["grade"], item[1]["lines"], item[0]),
@@ -1019,9 +1021,8 @@ def _architecture_summary(report: dict) -> str:
         if row["drivers"]:
             reasons = ", ".join(f"{k}={row[k]}" for k in row["drivers"])
             lines.append(f"  {row['grade']}  {name}  {reasons}")
-    lines.extend(
-        row["message"] for row in report["regressions"] + report["baseline_debt"]
-    )
+    issues = report["regressions"] + report["baseline_debt"]
+    lines.extend(row["message"] for row in issues)
     lines.append(report["next_action"])
     return "\n".join(lines)
 
@@ -1041,7 +1042,6 @@ def _run_architecture(args: Any) -> int:
     except (
         ArchitectureHealthError,
         OSError,
-        UnicodeDecodeError,
         ValueError,
     ) as exc:
         error = {
@@ -1933,7 +1933,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--budget",
         type=int,
-        help="set a shared 1-300s deadline (default 10s per staged path up to 90s, 90s PR)",
+        help="set a shared 1-300s deadline (default 10s per staged path or 128 KiB of Python, whichever is greater, up to 90s, 90s PR)",
     )
     check.add_argument(
         "--explain", action="store_true", help="show the per-lane verdict and evidence"

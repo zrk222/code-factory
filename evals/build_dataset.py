@@ -430,5 +430,39 @@ def main():
     return 0 if args.dataset else 1
 
 
+def verify_blind_alignment(path: Path, expected_sha256: str) -> tuple[str, set[str]]:
+    """Return a stable panel pin and the original file digests it consumes.
+
+    Patch text and unused sources do not affect either value. The file digests
+    reveal no deleted line, so the launch ledger can retain them.
+    """
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Alignment receipt digest mismatch")
+    receipt = json.loads(raw, object_pairs_hook=_swe_fields)
+    if not isinstance(receipt, dict) or not isinstance(
+        receipt.get("input_sha256"), str
+    ):
+        raise ValueError("Expected a source coordinates receipt")
+    manifest = path.parent / "inputs.jsonl"
+    pin = receipt["input_sha256"]
+    verified = preflight_coordinates(manifest, pin)
+    if raw != canonical_bytes(verified) + b"\n":
+        raise ValueError("Alignment receipt differs from verified coordinates")
+    inputs = manifest.read_bytes()
+    if hashlib.sha256(inputs).hexdigest() != pin:
+        raise ValueError("Alignment manifest changed")
+    tasks, claims = [], set()
+    for line in inputs.splitlines():
+        row = json.loads(line, object_pairs_hook=_swe_fields)
+        targets = verified["targets"][row["case_id"]]
+        task = {name: [row["sources"][name], lines] for name, lines in targets.items()}
+        tasks.append(hashlib.sha256(canonical_bytes(task)).hexdigest())
+        claims.update(row["sources"][name] for name in targets)
+    if len(set(tasks)) != len(tasks):
+        raise ValueError("Duplicate blind source task")
+    return hashlib.sha256(canonical_bytes(sorted(tasks))).hexdigest(), claims
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

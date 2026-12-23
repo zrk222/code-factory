@@ -21,7 +21,6 @@ from .evidence_frontier import (
     rank_source_spans as _rank_spans,
 )
 
-from hashlib import sha256
 from itertools import combinations
 import json
 from keyword import iskeyword
@@ -38,9 +37,6 @@ from . import CodedError
 COUNTEREXAMPLE_SOURCE_SCHEMA = "factory.counterexample-source.v1"
 COUNTEREXAMPLE_PLAN_SCHEMA = "factory.counterexample-plan.v1"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
-_TAGS = frozenset(
-    {"boundary", "authorization", "idempotency", "temporal", "state", "validation"}
-)
 _MUTATIONS = {
     "boundary": "outside_declared_boundary",
     "authorization": "missing_or_wrong_authority",
@@ -192,6 +188,39 @@ def _valid_shape(ce):
     )
 
 
+# An apostrophe inside a word is prose, not the start of a string.
+_QUOTED = re.compile(
+    r"""(?<!\w)[rbfu]{0,2}(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")""", re.I | re.S
+)
+
+
+def _quoted_value(text):
+    """Compare a quoted part by its value, so the quote style does not matter."""
+    try:
+        return repr(ast.literal_eval(text))
+    except (SyntaxError, ValueError):
+        return text
+
+
+def _result_value(text):
+    """Keep case and spacing inside literals and any quoted part of a sentence."""
+    text = text.strip()
+    if len(text) <= 2048:
+        try:
+            value = ast.literal_eval(text)
+            if isinstance(value, (str, bytes, list, tuple, dict, set)):
+                return ("literal", repr(value))
+        except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+            pass
+        parts, end = [], 0
+        for match in _QUOTED.finditer(text):
+            parts.append(re.sub(r"\s+", " ", text[end : match.start()]).casefold())
+            parts.append(_quoted_value(match.group()))
+            end = match.end()
+        return "".join([*parts, re.sub(r"\s+", " ", text[end:]).casefold()])
+    return " ".join(text.split()).casefold()
+
+
 def has_concrete_counterexample(finding):
     """Check the supplied prediction format. This does not execute the example."""
     ce = finding.get("counterexample") if isinstance(finding, dict) else None
@@ -210,7 +239,7 @@ def has_concrete_counterexample(finding):
     match = CONTRAST.fullmatch(ce["actual_vs_expected"].strip())
     if match is None:
         return False
-    actual, expected = (" ".join(part.split()).casefold() for part in match.groups())
+    actual, expected = map(_result_value, match.groups())
     return bool(actual and expected and actual != expected)
 
 
@@ -408,7 +437,7 @@ def _read_vote(root, name, packet, files, trace_files, *, single=False):
         vote["reviewer"].casefold(),
         verdict,
         locations,
-        sha256(raw).hexdigest(),
+        sha256_hex(raw),
         candidates,
     )
 
@@ -533,16 +562,13 @@ def review_counterexample(root, args):
         imports = {} if getattr(args, "import_context", False) else None
         causal = _causal_sites(files, issue_text, imports=imports)
         context, pins = load_review_context(root, files, imports)
-        engine = sha256(
-            _canonical(
-                [
-                    sha256(Path(__file__).read_bytes()).hexdigest(),
-                    sha256(
-                        Path(__file__).with_name("evidence_frontier.py").read_bytes()
-                    ).hexdigest(),
-                ]
-            )
-        ).hexdigest()
+        module = Path(__file__)
+        engine = _sha(
+            [
+                sha256_hex(module.read_bytes()),
+                sha256_hex(module.with_name("evidence_frontier.py").read_bytes()),
+            ]
+        )
         rubric = (
             SINGLE_RUBRIC if getattr(args, "single_witness", False) else LOCAL_RUBRIC
         )
@@ -552,7 +578,7 @@ def review_counterexample(root, args):
             [
                 engine,
                 rubric,
-                sha256(issue).hexdigest(),
+                sha256_hex(issue),
                 bindings,
                 hints,
                 ranked,
@@ -600,6 +626,10 @@ def _relative(root: Path, path: Path) -> str:
         ) from exc
 
 
+def _invalid_source(message: str) -> CounterexampleError:
+    return CounterexampleError("COUNTEREXAMPLE_SOURCE_INVALID", message)
+
+
 def _load(root: Path, path: Path) -> tuple[dict[str, Any], str, str]:
     candidate = Path(path).resolve()
     relative = _relative(root, candidate)
@@ -612,29 +642,22 @@ def _load(root: Path, path: Path) -> tuple[dict[str, Any], str, str]:
     try:
         source = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", f"source is not UTF-8 JSON: {exc}"
-        ) from exc
+        raise _invalid_source(f"source is not UTF-8 JSON: {exc}") from exc
     if not isinstance(source, dict):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", "source must contain one JSON object"
-        )
-    return source, relative, sha256(raw).hexdigest()
+        raise _invalid_source("source must contain one JSON object")
+    return source, relative, sha256_hex(raw)
 
 
 def _text(
     value: object, field: str, *, limit: int = 480, identifier: bool = False
 ) -> str:
     if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"{field} must be a non-empty string of at most {limit} characters",
+        raise _invalid_source(
+            f"{field} must be a non-empty string of at most {limit} characters"
         )
     result = value.strip()
     if identifier and not _IDENTIFIER.fullmatch(result):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", f"{field} has an unsupported identifier"
-        )
+        raise _invalid_source(f"{field} has an unsupported identifier")
     return result
 
 
@@ -651,30 +674,25 @@ def _clear_requirement(value: str, field: str) -> str:
 
 def _validated_requirement(item: object, index: int, seen: set[str]) -> dict[str, Any]:
     if not isinstance(item, dict) or set(item) != {"id", "statement", "risk_tags"}:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}] must contain exactly id, statement, and risk_tags",
+        raise _invalid_source(
+            f"requirements[{index}] must contain exactly id, statement, and risk_tags"
         )
     requirement_id = _text(
         item.get("id"), f"requirements[{index}].id", limit=96, identifier=True
     )
     if requirement_id in seen:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID", "requirement ids must be unique"
-        )
+        raise _invalid_source("requirement ids must be unique")
     seen.add(requirement_id)
     tags = item.get("risk_tags")
     if not isinstance(tags, list) or not 1 <= len(tags) <= 6:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}].risk_tags must contain 1 through 6 supported tags",
+        raise _invalid_source(
+            f"requirements[{index}].risk_tags must contain 1 through 6 supported tags"
         )
-    if any(not isinstance(tag, str) or tag not in _TAGS for tag in tags) or len(
+    if any(not isinstance(tag, str) or tag not in _MUTATIONS for tag in tags) or len(
         set(tags)
     ) != len(tags):
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"requirements[{index}].risk_tags must be unique supported tags",
+        raise _invalid_source(
+            f"requirements[{index}].risk_tags must be unique supported tags"
         )
     statement = _text(item.get("statement"), f"requirements[{index}].statement")
     return {
@@ -687,21 +705,14 @@ def _validated_requirement(item: object, index: int, seen: set[str]) -> dict[str
 def validate_counterexample_source(value: object) -> dict[str, Any]:
     """Validate and normalize bounded requirement input for counterexample planning."""
     if not isinstance(value, dict) or set(value) != {"schema", "id", "requirements"}:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            "source must contain exactly schema, id, and requirements",
+        raise _invalid_source(
+            "source must contain exactly schema, id, and requirements"
         )
     if value.get("schema") != COUNTEREXAMPLE_SOURCE_SCHEMA:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            f"schema must be {COUNTEREXAMPLE_SOURCE_SCHEMA}",
-        )
+        raise _invalid_source(f"schema must be {COUNTEREXAMPLE_SOURCE_SCHEMA}")
     requirements = value.get("requirements")
     if not isinstance(requirements, list) or not 1 <= len(requirements) <= 128:
-        raise CounterexampleError(
-            "COUNTEREXAMPLE_SOURCE_INVALID",
-            "requirements must contain 1 through 128 entries",
-        )
+        raise _invalid_source("requirements must contain 1 through 128 entries")
     normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for index, item in enumerate(requirements):
