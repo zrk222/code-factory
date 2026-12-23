@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -2176,10 +2178,6 @@ def test_tracked_file_sizes_is_the_single_stat_pass(tmp_path, monkeypatch):
 
 
 def test_hot_yaml_readers_use_the_libyaml_loaders():
-    import yaml
-
-    from factoryline import full_stack_ux_spec
-
     root = Path(__file__).resolve().parents[1] / "factoryline"
     for name in (
         "appforge_eas",
@@ -2192,5 +2190,100 @@ def test_hot_yaml_readers_use_the_libyaml_loaders():
         assert "yaml.safe_load(" not in source, name
         assert "Loader=yaml.BaseLoader" not in source, name
         assert "(yaml.SafeLoader)" not in source, name
-    if getattr(yaml, "__with_libyaml__", False):
-        assert issubclass(full_stack_ux_spec._UniqueKeyLoader, yaml.CSafeLoader)
+
+
+_YAML_READER_PROBE = r"""
+import json, sys
+
+if sys.argv[1] == "python":
+    sys.modules["yaml._yaml"] = None  # PyYAML then loads without its C parser
+import yaml
+from factoryline import full_stack_ux_spec as spec, read_yaml
+
+fast = yaml.__with_libyaml__
+base = yaml.CSafeLoader if fast else yaml.SafeLoader
+plain = yaml.CBaseLoader if fast else yaml.BaseLoader
+
+
+class Replaced(base):
+    pass
+
+
+Replaced.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, spec._construct_unique_mapping
+)
+
+
+def outcome(read, raw):
+    try:
+        return repr(read(raw))
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+
+
+cases = json.load(sys.stdin)
+rows = [
+    [
+        outcome(lambda raw: yaml.load(raw, Loader=Replaced), raw),
+        outcome(spec.read_unique_yaml, raw),
+        outcome(lambda raw: yaml.load(raw, Loader=base), raw),
+        outcome(read_yaml, raw),
+        outcome(lambda raw: yaml.load(raw, Loader=plain), raw),
+        outcome(lambda raw: read_yaml(raw, strings_only=True), raw),
+    ]
+    for raw in cases
+]
+used = []
+yaml.load = yaml.compose = lambda raw, Loader: used.append(Loader.__name__)
+read_yaml("a: 1")
+read_yaml("a: 1", strings_only=True)
+spec.read_unique_yaml("a: 1")
+print(json.dumps({"fast": fast, "rows": rows, "used": used}))
+"""
+
+
+@pytest.mark.parametrize("parser", ["libyaml", "python"])
+def test_yaml_readers_match_the_loaders_they_replaced(parser):
+    cases = [
+        "a: [1, 2.5, true, null, 2026-12-23]\nb: {c: 'x'}\n",
+        "",
+        "- &x {a: 1}\n- *x\n",
+        "&x [*x]\n",
+        "a: 1\na: 2\n",
+        "1: a\n0x1: b\n",
+        "a: {b: 1, b: 2}\n",
+        "base: &b {a: 1}\nuse:\n  <<: *b\n",
+        "? [a]\n: 1\n",
+        "a: 1\n---\nb: 2\n",
+        "a: [\n",
+        "!!python/object/apply:os.getcwd []\n",
+        "!custom {a: 1}\n",
+    ]
+    result = subprocess.run(
+        [sys.executable, "-c", _YAML_READER_PROBE, parser],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+        timeout=60,
+        check=True,
+    )
+    probe = json.loads(result.stdout)
+    if parser == "libyaml" and not probe["fast"]:
+        pytest.skip("PyYAML was built without libyaml")
+    prefix = "C" if parser == "libyaml" else ""
+    assert probe["fast"] is (parser == "libyaml")
+    assert probe["used"] == [f"{prefix}{n}Loader" for n in ("Safe", "Base", "Safe")]
+    for raw, (unique, unique_now, safe, safe_now, text, text_now) in zip(
+        cases, probe["rows"], strict=True
+    ):
+        assert unique_now == unique, raw
+        assert safe_now == safe, raw
+        assert text_now == text, raw
+    by_case = dict(zip(cases, probe["rows"], strict=True))
+    assert "DUPLICATE_KEY" in str(by_case["a: 1\na: 2\n"][1]) or "duplicate" in str(
+        by_case["a: 1\na: 2\n"][1]
+    )
+    unsafe = by_case["!!python/object/apply:os.getcwd []\n"]
+    assert unsafe[1].startswith("ConstructorError")
+    assert unsafe[3].startswith("ConstructorError")

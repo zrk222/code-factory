@@ -438,7 +438,12 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
     if encoding != "utf-8":
         return False  # Another codec can spell the name with different bytes.
     if data.isascii() and root.isascii():
-        word = rb"(?<![A-Za-z0-9_])" + re.escape(root.encode()) + rb"(?![A-Za-z0-9_])"
+        # A negative lookbehind forces a regex visit at every byte, even for
+        # the common case where this sibling never mentions the provider.
+        literal = root.encode()
+        if literal not in data:
+            return True
+        word = rb"(?<![A-Za-z0-9_])" + re.escape(literal) + rb"(?![A-Za-z0-9_])"
         return re.search(word, data) is None
     try:
         text = data.decode("utf-8")

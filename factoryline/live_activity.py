@@ -852,10 +852,7 @@ def retry_target(root, brick, action, arguments):
         return None
     if action == "verify-workers":
         return (str(root.resolve()), _worker_scope(arguments))
-    if action not in _SCOPED_ACTIONS and tuple(arguments[:2]) not in (
-        ("audit", "data"),
-        ("audit", "workflows"),
-    ):
+    if action not in _SCOPED_ACTIONS and tuple(arguments[:1]) != ("audit",):
         return None
     args = list(arguments)
     if action in ("check", "scan"):

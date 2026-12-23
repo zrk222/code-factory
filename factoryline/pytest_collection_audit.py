@@ -27,6 +27,12 @@ from .fixture_scope_value_audit import (
     _hash_fixture_collection_path_clear,
     _reference_local_export,
 )
+from .runtime_audit_common import RuntimeAuditError
+from .test_callback_closure import (
+    SELECTION_HOOK as _SELECTION_HOOK,
+    disables_external_plugin,
+    split_inactive_collection_hooks,
+)
 from urllib.parse import urlsplit
 
 try:
@@ -240,6 +246,21 @@ def _pytest_collection_config(root, source_files=None, *, allow_unknown=False):
     ), identity
 
 
+def _admit_inactive_hooks(root, identity, hooks, trees, read_source):
+    """Record hooks proven inert and return only those that may change selection."""
+    if not any(hook.get("names") == [_SELECTION_HOOK] for hook in hooks):
+        return identity, hooks
+    try:
+        raw = read_source(root, identity["path"]) if identity.get("path") else None
+    except (OSError, RuntimeAuditError):
+        raw = None
+    flags = _configured_pytest_flags(raw, identity)
+    hooks, inactive = split_inactive_collection_hooks(hooks, trees, flags)
+    if inactive:
+        identity = {**identity, "inactive_collection_hook_sources": inactive}
+    return identity, hooks
+
+
 def _pytest_collection_source_identity(
     root, identity, source_files=None, *, allow_unknown=False
 ):
@@ -255,6 +276,7 @@ def _pytest_collection_source_identity(
 
     sources = []
     hooks = []
+    conftest_trees = {}
     roots = identity.get("static_testpaths", ())
     profile = identity.get("static_discovery")
     discovered, doctests = [], []
@@ -293,6 +315,8 @@ def _pytest_collection_source_identity(
                 )
             continue
         found = _pytest_collection_hook_names(tree, is_conftest, is_test_module)
+        if is_conftest:
+            conftest_trees[relative] = tree
         discovered.extend(
             _pytest_discovery_source(
                 relative, data, in_declared_root and is_test_module
@@ -330,6 +354,9 @@ def _pytest_collection_source_identity(
             if is_conftest
             else []
         )
+    identity, hooks = _admit_inactive_hooks(
+        root, identity, hooks, conftest_trees, _security_source_bytes
+    )
     if hooks and not allow_unknown:
         raise ReviewAuditError(
             "Cannot determine pytest test collection: custom collection hooks "
@@ -457,6 +484,30 @@ def _pytest_collection_hook_names(tree, is_conftest, is_test_module):
         ):
             found.append(node.name)
     return found
+
+
+def _configured_pytest_flags(raw, identity):
+    """Read addopts from the exact configuration already bound, or return None."""
+    if identity.get("path") is None:
+        return []
+    if raw is None or hashlib.sha256(raw).hexdigest() != identity.get("sha256"):
+        return None
+    try:
+        section = dict(_PYTEST_CONFIG_SECTIONS)[identity["path"]]
+        options = _pytest_configuration_options(raw.decode("utf-8"), section)
+    except (ValueError, KeyError, configparser.Error, RecursionError):
+        return None
+    if options is _ABSENT_PYTEST_SECTION:
+        return []
+    flags = options.get("addopts", []) if isinstance(options, dict) else None
+    if isinstance(flags, str):
+        try:
+            return shlex.split(flags)  # pytest splits a string value the same way
+        except ValueError:
+            return None
+    if not isinstance(flags, list) or not all(isinstance(x, str) for x in flags):
+        return None
+    return flags
 
 
 def _pytest_plugin_declaration_active(node):
@@ -4071,14 +4122,11 @@ def _pytest_config_uses_custom_collection(options):
 
 
 def _pytest_collection_flags(tokens):
-    """Omit only the exact built-in cache disable from collection analysis."""
-    cache_flag, cache_selection = _PYTEST_CACHE_DISABLE
+    """Omit cache and external plugin disables from collection analysis."""
     position = 0
     while position < len(tokens):
-        if (
-            tokens[position] == cache_flag
-            and position + 1 < len(tokens)
-            and tokens[position + 1] == cache_selection
+        if position + 1 < len(tokens) and disables_external_plugin(
+            tokens[position], tokens[position + 1]
         ):
             position += 2
         else:

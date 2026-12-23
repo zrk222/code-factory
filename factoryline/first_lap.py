@@ -1901,6 +1901,58 @@ def _staged_ts_blobs(root, deadline, paths, scope):
     return blobs
 
 
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
+_DOCUMENT_FILES = frozenset(
+    "authors changelog code_of_conduct contributing history license notice readme "
+    "roadmap security support".split()
+)
+_AGENT_WORDS = frozenset(
+    """
+    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
+    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
+    qwen rule rules skill skills steering style styles workflow workflows
+    """.split()
+)
+
+
+def _is_plain_document(path):
+    """Recognize documentation. Any other Markdown may be directing an agent."""
+    item = Path(path.lower())
+    folders = item.parts[:-1]
+    if "." in item.stem or any(part.startswith(".") for part in folders):
+        return False
+    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
+        return False
+    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
+
+
+def _markdown_fully_checked(row, total):
+    """Both text checks must have read every document and reported nothing."""
+    integrity = row.get("text_integrity") or {}
+    structure = row.get("file_policy") or {}
+    text = integrity.get("coverage", {}).get("markdown", {})
+    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
+    problems = (
+        text.get("failed"),
+        integrity.get("omitted_count"),
+        structure.get("gaps"),
+        structure.get("leads"),
+        row["omitted"],
+    )
+    return counted == {total} and not any(problems)
+
+
+def discharge_checked_markdown(other, paths, row, policy):
+    """Stop asking for a language check on documentation that was fully checked."""
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    if policy == "block" or not _markdown_fully_checked(row, len(names)):
+        return other
+    if not all(map(_is_plain_document, names)):
+        return other
+    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
+
+
 def staged_language_gaps(other, paths, row, scan, compiler):
     """Discharge only the matching language check. All other gates remain independent."""
     if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):

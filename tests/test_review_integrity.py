@@ -894,6 +894,105 @@ def test_database_context_missing_python_inventory_fails_closed(
     assert graph["discovery"]["python_sources_complete"] is False
 
 
+_STREAMED_PROJECT = {
+    "pkg/__init__.py": "from .extensions import Base\n",
+    "pkg/extensions.py": (
+        "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\n"
+    ),
+    "pkg/models.py": (
+        "from sqlalchemy import Column, Integer\nfrom .extensions import Base\n"
+        "class Account(Base):\n    __tablename__ = 'accounts'\n"
+        "    id = Column(Integer, primary_key=True)\n"
+    ),
+    "pkg/other.py": (
+        "from . import Base\nclass Quiet(Base):\n    __tablename__ = 'quiet'\n"
+    ),
+    "pkg/run.py": (
+        "import sqlite3\ndef go(name):\n    db = sqlite3.connect(':memory:')\n"
+        "    db.execute('SELECT id FROM accounts')\n    db.execute(name)\n"
+    ),
+    "plain.py": "value = 1\n",
+}
+
+
+def _database_projection(root, limit, *, snapshots=True):
+    from factoryline import intent_quality, review_audits
+    from factoryline.context_efficiency import (
+        _database_workspace_context,
+        provider_source_inventory,
+    )
+
+    files = sorted(root.rglob("*.py"))
+    kept, bindings, manifest, _ = review_audits._oracle_source_inputs(
+        root, files, retention_limit=limit
+    )
+    trees = intent_quality.bound_snapshots(root, files, kept, bindings)
+    intent_quality._DB_CACHE.clear()
+    result = _database_workspace_context(
+        root,
+        kept,
+        review_audits._security_source_bytes,
+        provider_source_inventory(root, kept, manifest),
+        trees if snapshots else None,
+    )
+    return kept, result
+
+
+@pytest.mark.parametrize("snapshots", [True, False])
+def test_database_context_beyond_the_retention_limit_equals_the_retained_result(
+    tmp_path, snapshots
+):
+    for name, text in _STREAMED_PROJECT.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    kept, expected = _database_projection(tmp_path, 1 << 20)
+    assert len(kept) == len(_STREAMED_PROJECT)
+    dropped, actual = _database_projection(tmp_path, 1, snapshots=snapshots)
+    assert dropped == {}
+    assert actual["discovery"].pop("python_sources_streamed") == len(kept)
+    for report in (expected, actual):
+        report.pop("graph_digest")
+        report["discovery"].pop("python_sources_selected")
+    assert actual == expected
+    assert any(gap.endswith(":pkg/other.py") for gap in actual["gaps"])
+    assert "accounts" in {table["name"] for table in actual["tables"]}
+
+
+@pytest.mark.parametrize(
+    "raw", [b"value = (\n", b"\xef\xbb\xbfx = 1\n", b"# \xff\n", b"x = 1\0\n", None]
+)
+def test_database_context_keeps_a_gap_for_a_file_it_could_not_stream(tmp_path, raw):
+    from factoryline.context_efficiency import _database_workspace_context
+
+    def read(_root, name):
+        if raw is None:
+            raise OSError("unreadable")
+        return raw if name == "bad.py" else b"import sqlite3\n"
+
+    rows = [
+        {"path": name, "state": "read", "retained": False}
+        for name in ("bad.py", "a.py")
+    ]
+    graph = _database_workspace_context(tmp_path, {}, read, rows)
+    assert graph["status"] == "INCOMPLETE"
+    assert "database_python_source_retention_limit:bad.py" in graph["gaps"]
+    assert graph["discovery"]["python_sources_complete"] is False
+    assert rows[0]["retained"] is rows[1]["retained"] is False
+
+
+def test_database_context_keeps_a_gap_when_a_streamed_file_changed(tmp_path):
+    from factoryline import intent_quality
+
+    stale = ast.parse("value = 1\n")
+    stale._oracle_source_sha256 = "0" * 64
+    rows = [{"path": "a.py", "state": "read", "retained": False}]
+    streamed, kept = intent_quality._db_streamed_sources(
+        tmp_path, rows, lambda *_: b"import sqlite3\n", {tmp_path / "a.py": stale}
+    )
+    assert streamed.files == streamed.trees == {}
+    assert kept == rows  # still not retained, so it is still reported as a gap
+
+
 def test_database_context_without_python_inventory_is_unverified(tmp_path):
     from factoryline.context_efficiency import database_workspace_context
 
@@ -8536,6 +8635,32 @@ def test_foreign_source_is_silent_only_without_the_name(source, root, silent):
     # A file that was never parsed must keep its conservative wildcard facts.
     assert not _foreign_source_silent(module, "missing.py", data, digest, root)
     assert not _foreign_source_silent(module, "other.py", data, "0" * 64, root)
+
+
+def test_absent_ascii_provider_skips_the_boundary_regex(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import import_context
+
+    data = b"import json\n" * 1024
+    digest = hashlib.sha256(data).hexdigest()
+    tree = ast.parse(data)
+    tree._oracle_source_sha256 = digest
+    model = SimpleNamespace(snapshots={"other.py": tree})
+    tree._security_oracle_context = {"_security_source_model": model}
+    searched = []
+    search = import_context.re.search
+
+    def observe(word, source, *args, **kwargs):
+        if source is data:
+            searched.append(word)
+        return search(word, source, *args, **kwargs)
+
+    monkeypatch.setattr(import_context.re, "search", observe)
+    silent = import_context._foreign_source_silent
+    assert silent(tree, "other.py", data, digest, "shlex")
+    assert not searched
+    assert not silent(tree, "other.py", data, digest, "json")
 
 
 def _loop_flow_source(body):
