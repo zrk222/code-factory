@@ -958,7 +958,9 @@ def test_database_context_beyond_the_retention_limit_equals_the_retained_result(
     assert "accounts" in {table["name"] for table in actual["tables"]}
 
 
-@pytest.mark.parametrize("raw", [b"value = (\n", b"# \xff\n", b"x = 1\0\n", None])
+@pytest.mark.parametrize(
+    "raw", [b"value = (\n", b"\xef\xbb\xbfx = 1\n", b"# \xff\n", b"x = 1\0\n", None]
+)
 def test_database_context_keeps_a_gap_for_a_file_it_could_not_stream(tmp_path, raw):
     from factoryline.context_efficiency import _database_workspace_context
 
@@ -978,17 +980,17 @@ def test_database_context_keeps_a_gap_for_a_file_it_could_not_stream(tmp_path, r
     assert rows[0]["retained"] is rows[1]["retained"] is False
 
 
-def test_database_context_ignores_a_stale_tree_for_a_streamed_file(tmp_path):
+def test_database_context_keeps_a_gap_when_a_streamed_file_changed(tmp_path):
     from factoryline import intent_quality
 
     stale = ast.parse("value = 1\n")
     stale._oracle_source_sha256 = "0" * 64
     rows = [{"path": "a.py", "state": "read", "retained": False}]
-    streamed, _ = intent_quality._db_streamed_sources(
+    streamed, kept = intent_quality._db_streamed_sources(
         tmp_path, rows, lambda *_: b"import sqlite3\n", {tmp_path / "a.py": stale}
     )
-    assert isinstance(streamed.trees["a.py"].body[0], ast.Import)
-    assert streamed.signaled
+    assert streamed.files == streamed.trees == {}
+    assert kept == rows  # still not retained, so it is still reported as a gap
 
 
 def test_database_context_without_python_inventory_is_unverified(tmp_path):

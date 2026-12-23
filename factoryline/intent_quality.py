@@ -3724,7 +3724,7 @@ def _db_streamed_sources(root, inventory, read_source, snapshots):
     """Examine files whose bytes were not kept, holding one file's bytes at a time.
 
     The projection needs only a parsed tree, a digest and a size for Python. A
-    file that cannot be read, decoded or parsed keeps its row and its gap.
+    file that changed or cannot be read, decoded or parsed keeps its row and gap.
     """
     streamed = SimpleNamespace(files={}, trees={}, signaled=False)
     rows = []
@@ -3733,14 +3733,13 @@ def _db_streamed_sources(root, inventory, read_source, snapshots):
         if row.get("state") == "read" and not row.get("retained"):
             try:
                 raw = read_source(root, path)
-                raw.decode("utf-8", errors="strict")
+                text = raw.decode("utf-8", errors="strict")
                 digest = sha256(raw).hexdigest()
                 tree = (snapshots or {}).get(root / path)
-                if (
-                    not isinstance(tree, ast.Module)
-                    or getattr(tree, "_oracle_source_sha256", None) != digest
-                ):
-                    tree = ast.parse(raw, filename=path)
+                if not isinstance(tree, ast.Module):
+                    tree = ast.parse(text, filename=path)
+                elif getattr(tree, "_oracle_source_sha256", None) != digest:
+                    raise ValueError("source changed during the scan")
             except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
                 rows.append(row)
                 continue

@@ -85,14 +85,16 @@ def test_uncertain_click_provider_or_callback_is_not_diagnosed(
 
 
 def test_ordinary_tests_skip_click_module_walk(tmp_path, monkeypatch):
-    def unexpected_walk(*_args):
-        pytest.fail("Click provider traversal ran without a local command candidate")
-
-    monkeypatch.setattr(review_integrity, "_click_provider_escapes", unexpected_walk)
+    walks = []
+    monkeypatch.setattr(
+        review_integrity, "_click_provider_escapes", lambda *args: walks.append(args)
+    )
     (tmp_path / "test_smoke.py").write_text(
         "def test_smoke(): compute()\n", encoding="utf-8"
     )
-    security_scan(tmp_path, cache_enabled=False)
+    report = security_scan(tmp_path, cache_enabled=False)
+    assert report["audit_coverage"]["files_audited"] == 1
+    assert walks == []
 
 
 @pytest.mark.parametrize(

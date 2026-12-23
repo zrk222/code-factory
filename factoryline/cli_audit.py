@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 import os
 
+from .failure_guidance import evidence_is_settled, untraced_database_details
+
 COMMAND_GROUP = "audit"
 OWNER = "quality-security"
 
@@ -721,7 +723,7 @@ def _finish_bounded_security(args, result):
                 f"{item['severity']} {item['code']}: {item['path']}:{item['line']} — {item['message']}"
             )
         print(result["action_summary"])
-        if _only_listed_details_remain(result):
+        if bounded_security_exit_code(args, result) == 0:
             _print_listed_details(result)
         _print_finding_tier_report(result.get("finding_tier_report"))
     return bounded_security_exit_code(args, result)
@@ -739,7 +741,7 @@ def _only_listed_details_remain(result):
     The report keeps every finding, every gap and its state. Any other missing or
     partial evidence never qualifies, so this changes the exit status and nothing else.
     """
-    from .audit_action_refs import untraced_database_details
+    from .pytest_collection_audit import pytest_collection_authoritative
 
     findings = result.get("findings")
     database = result.get("database_context") or {}
@@ -753,12 +755,8 @@ def _only_listed_details_remain(result):
             and item.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE"
             for item in findings
         )
-        and result.get("audit_coverage", {}).get("complete") is True
+        and evidence_is_settled(result, pytest_collection_authoritative)
         and (bool(untraced) or database.get("status") in {"COMPLETE", "NOT_APPLICABLE"})
-        and not any(
-            result.get(name)
-            for name in ("parse_errors", "unreadable_sources", "oversized_sources")
-        )
     )
 
 

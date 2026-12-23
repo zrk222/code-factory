@@ -279,45 +279,6 @@ def _security_scan_state(
     return "FINDINGS" if findings else "CLEAN"
 
 
-# What the database check could not follow, not something it found wrong. Unread
-# files, parse errors, limits, conflicts and any new kind stay out of this list.
-_UNTRACED_DATABASE_GAPS = {
-    "database_dialect_confirmation_required",
-    "python_connection_alias_unsupported",
-    "python_connection_escape_schema_unknown",
-    "python_connection_escaped_schema_unproven",
-    "python_connection_method_unsupported",
-    "python_dynamic_or_unwrapped_sql",
-    "python_execute_argument_effect_unproven",
-    "python_execute_comprehension_scope_unsupported",
-    "python_execute_nested_scope_unsupported",
-    "python_execute_receiver_unproven",
-    "python_execute_target_changed_during_arguments",
-    "python_executed_non_query_unsupported",
-    "python_guarded_schema_effect_unknown",
-    "query_table_unresolved",
-}
-
-
-def untraced_database_details(database: dict) -> list[str]:
-    """Return the gaps when every one is an untraced detail, else nothing.
-
-    Once some schema was read, a query on a missing table may be a real mistake.
-    """
-    gaps = database.get("gaps") or []
-    discovery = database.get("discovery") or {}
-    has_schema = database.get("tables") or database.get("operations")
-    if (
-        database.get("status") != "INCOMPLETE"
-        or discovery.get("inventory_complete") is not True
-        or discovery.get("python_sources_complete") is not True
-        or any(gap.partition(":")[0] not in _UNTRACED_DATABASE_GAPS for gap in gaps)
-        or (has_schema and any(gap.startswith("query_table_") for gap in gaps))
-    ):
-        return []
-    return list(gaps)
-
-
 def _security_scan_action_summary(state: str) -> str:
     if state == "INCOMPLETE":
         return (

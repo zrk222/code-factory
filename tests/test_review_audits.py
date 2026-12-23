@@ -16916,10 +16916,16 @@ def test_security_seal_rejects_verification_builder_mutation(
     assert checked["finding_counts"]["SECURITY_DYNAMIC_EXECUTION"] == 1
 
 
-def _legacy_security_report(root, *extra):
+def _legacy_security_report(root, *extra, tenant_contract=True):
     from factoryline.cli import _build_parser
     from factoryline.cli_audit import prepare_bounded_security_report
 
+    contract = root / ".factory" / "tenant-read-contract.json"
+    contract.parent.mkdir(exist_ok=True)
+    if tenant_contract:
+        contract.write_text(
+            json.dumps({"schema": "factory.tenant-read-contract.v1", "reads": []})
+        )
     args = _build_parser().parse_args(
         ["audit", "security", "--root", str(root), "--security-only", *extra]
     )
@@ -16990,9 +16996,30 @@ def test_untraced_database_details_are_listed_without_failing(tmp_path, capsys, 
     assert (gap in output) is (expected == 0)
 
 
+@pytest.mark.parametrize("source", [_exec_source, _untraced_source])
+def test_a_missing_tenant_contract_still_fails_the_audit(tmp_path, capsys, source):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path, tenant_contract=False)
+    assert _finish_bounded_security(args, report) != 0
+    assert "do not fail this audit" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "change",
     [
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            capture_state="changed_during_scan"
+        ),
+        lambda report, db: report["oracle_context"]["pytest_collection"].update(
+            collection_state="DISCOVERY_ONLY"
+        ),
+        lambda report, db: report["oracle_context"].update(
+            static_pytest_collection={"collection_state": "UNKNOWN"}
+        ),
+        lambda report, db: report["oracle_context"].pop("pytest_collection"),
+        lambda report, db: report.pop("tenant_read_contract"),
         lambda report, db: db["gaps"].append("database_python_source_unreadable:a.py"),
         lambda report, db: db["gaps"].append("source_size_limit"),
         lambda report, db: db["gaps"].append("a_new_kind:app.py"),
