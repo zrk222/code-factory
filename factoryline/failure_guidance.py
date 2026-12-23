@@ -708,3 +708,11 @@ def _queue_batch(items, prs):
             batch.append(n)
             claimed |= paths
     return batch if len(batch) > 1 else []
+
+
+def print_database_notes(report: dict) -> None:
+    """Show unverified database details under a check result."""
+    for note in filter(None, (r.get("database_note") for r in report["lanes"])):
+        print(f"  Database details not verified: {note['total']} (note only)")
+        for gap in note["gaps"]:
+            print(f"    {ascii(gap)[1:-1]}")

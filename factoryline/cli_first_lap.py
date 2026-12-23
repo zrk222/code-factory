@@ -24,7 +24,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
-from .failure_guidance import nothing_staged
+from .failure_guidance import nothing_staged, print_database_notes
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
@@ -40,7 +40,6 @@ from .cli_quality import (
     _print_scan_next_actions as _print_scan_next_actions,
     _print_oracle_hint as _print_oracle_hint,
     _print_scan_lane_blocks as _print_scan_lane_blocks,
-    _print_database_notes as _print_database_notes,
     _print_file_policy as _print_file_policy,
     _print_staged_scope as _print_staged_scope,
     _print_text_integrity as _print_text_integrity,
@@ -656,9 +655,9 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    from .audit_action_refs import record_database_note
+    from . import audit_action_refs, first_lap
 
-    noted = record_database_note(row, scan, policy)
+    noted = audit_action_refs.record_database_note(row, scan, policy)
     gaps = [] if noted else _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
@@ -678,10 +677,8 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    from .first_lap import staged_language_gaps
-
     other = _non_python_suffixes(paths)
-    return gaps + staged_language_gaps(other, paths, row, scan, compiler)
+    return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
 
 
 def _reprove_once(root, deadline, args, activation):
@@ -2345,7 +2342,7 @@ def _emit_check(args, report):
         )
         print(_paint(summary, "green"))
     if not args.json:
-        _print_database_notes(report)
+        print_database_notes(report)
     return check_exit_code(report["verdict"])
 
 
