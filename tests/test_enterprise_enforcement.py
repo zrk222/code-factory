@@ -1004,8 +1004,23 @@ def _counterexample_source() -> dict[str, object]:
     return {
         "schema": "factory.counterexample-source.v1",
         "id": "checkout",
-        "requirements": [],
+        "requirements": [
+            {
+                "id": "REQ-001",
+                "statement": "Only an approver can release a change.",
+                "risk_tags": ["authorization"],
+            }
+        ],
     }
+
+
+def test_counterexample_source_requires_exact_schema() -> None:
+    source = _counterexample_source()
+    try:
+        normalized = validate_counterexample_source(source)
+    except CounterexampleError as exc:
+        raise AssertionError("A valid source must be accepted") from exc
+    assert normalized == source
 
 
 @pytest.mark.parametrize(
@@ -1014,10 +1029,10 @@ def _counterexample_source() -> dict[str, object]:
         ({"id": None}, "exactly schema, id, and requirements"),
         ({"extra": True}, "exactly schema, id, and requirements"),
         ({"schema": "wrong"}, "schema must be"),
-        ({}, "requirements must contain 1 through 128 entries"),
+        ({"requirements": []}, "requirements must contain 1 through 128 entries"),
     ],
 )
-def test_counterexample_source_requires_exact_schema(
+def test_counterexample_source_rejects_invalid_fields(
     change: dict[str, object], message: str
 ) -> None:
     merged = {**_counterexample_source(), **change}

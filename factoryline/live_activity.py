@@ -831,17 +831,19 @@ def live_input_file(root, brick, args):
 
 
 _PRESTIGE_INPUTS = {"audit", "critique", "challenge", "render-audit", "verify-tokens"}
+# One action name covers different work, so a retry must match the recorded scope.
+_SCOPED_ACTIONS = ("scan", "check", "command")
 
 
 def retry_target(root, brick, action, arguments):
     """Keep coverage options in the retry hash. A longer timeout changes no checks."""
     if brick == "prestige" and action in _PRESTIGE_INPUTS and len(arguments) > 1:
         return (str(root.resolve()), tuple(arguments))
-    if brick != "factory":
+    if brick != "factory" and action != "command":
         return None
     if action == "verify-workers":
         return (str(root.resolve()), _worker_scope(arguments))
-    if action not in ("scan", "check") and tuple(arguments[:2]) not in (
+    if action not in _SCOPED_ACTIONS and tuple(arguments[:2]) not in (
         ("audit", "data"),
         ("audit", "workflows"),
     ):
@@ -879,9 +881,8 @@ def _retry_key(row):
 
 
 def _matchable(row):
-    return row.get("action") not in ("check", "scan") or _weekly_digest(
-        row.get("target_sha256")
-    )
+    pin = row.get("target_sha256")
+    return row.get("action") not in _SCOPED_ACTIONS or _weekly_digest(pin)
 
 
 def _successful_retry(row):
@@ -1092,6 +1093,9 @@ class LiveOperation:
             exit_code=exit_code,
         )
         if status != "running":
+            note = live_record(self.path.with_suffix(".current")).get("not_run")
+            if (note, exit_code) == ("usage", 2):
+                self.state["not_run"] = note
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
                 view = _scan_summary(live_record(self.path.with_suffix(".daily")))
@@ -1315,6 +1319,7 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
+        **({"not_run": "usage"} if row.get("not_run") == "usage" else {}),
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
@@ -3319,6 +3324,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         target = retry_target(workspace, "factory", "check", ["check", "--staged"])
         if latest.get("target_sha256") == compat_sha(target):
             latest["retry_staged"] = True
+    ran = [row for row in operations if not _not_run(row)]
     return {
         **summary,
         "session_savings": session,
@@ -3327,13 +3333,11 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "jev": _jev_advisory(workspace),
         "workflow_label": workflow_label,
         "operations": operations[:24],
-        "last_gate_by_brick": _last_gates(operations),
+        "last_gate_by_brick": _last_gates(ran),
         "weekly": _weekly_view(workspace, window, locate=_live_directory_at),
         "redteam": {
             "wired": _wired_reports(workspace, window),
-            "latest": next(
-                (row for row in operations if row["brick"] == "redteam"), None
-            ),
+            "latest": next((row for row in ran if row["brick"] == "redteam"), None),
             "brief": _bridge_report(workspace, locate=_live_directory_at),
         },
         "issue_history": [
@@ -3343,7 +3347,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         ],
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
-            for row in operations
+            for row in ran
         ),
         **_usage_views(workspace),
         "local_usage": _live_local_usage(workspace),
@@ -3524,9 +3528,9 @@ def _lost_contact(row):
 
 
 def _not_run(row: dict) -> bool:
-    """Exit 2 with no recorded result: the scan stopped before checking anything."""
+    """The parser refused the command, or a scan stopped before checking anything."""
     key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
-    return key == ("scan", "finished", 2, None)
+    return row.get("not_run") == "usage" or key == ("scan", "finished", 2, None)
 
 
 def _needs_review(row: dict) -> bool:
@@ -3656,7 +3660,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
 def _pulse_color(path, row):
     if row["status"] == "running":
         return "running"
-    if row["status"] != "finished" or row["exit_code"] is None:
+    if row["status"] != "finished" or row["exit_code"] is None or row.get("not_run"):
         return "unknown"
     if row["exit_code"]:
         return "red"

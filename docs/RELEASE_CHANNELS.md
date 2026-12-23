@@ -80,7 +80,9 @@ This measures report size only. Whole-session savings and provider charges are u
 
 At the next approved publication, verify the rendered links on GitHub, PyPI, the MCP Registry, Muse, Hugging Face, Zenodo, VS Code, Open VSX, JetBrains, Devin, OpenCode, Codex, Claude Code, DeepSeek Harness, T3 Code and Product Hunt. Keep each channel’s permissions and approval process intact.
 
-### Install all six bricks offline
+<span id="install-all-six-bricks-offline"></span>
+
+### Install the six local bricks offline
 
 Once published, download `code-factory-app-v0.55.0.zip` and its Sigstore bundle from the
 [GitHub release](https://github.com/zrk222/code-factory/releases/tag/v0.55.0).
@@ -92,8 +94,10 @@ python -m sigstore verify identity --bundle code-factory-app-v0.55.0.zip.sigstor
 
 Unpack the archive and use CPython 3.11 to run
 `python factory-app/install.py .factory-app`. The installer verifies the wheel
-inventory and installs all six bricks into a new environment without a package
-index. The wheels target Windows x64, Linux x64 with glibc 2.28 or later, and macOS 11 or
+inventory and installs the core (FactoryLine and AppForge) and four companion
+packages into a new environment without a package index. These are six of the
+seven product bricks. RED-TEAM is an optional hosted service. The wheels target
+Windows x64, Linux x64 with glibc 2.28 or later, and macOS 11 or
 later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.

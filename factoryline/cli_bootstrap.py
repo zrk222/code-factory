@@ -8,6 +8,7 @@ nothing. Quick paths (--help / --version / live) return before dispatch.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -55,7 +56,6 @@ Handled before the command list above (run `factory <command> --help`):
 def _scan_worker():
     """Keep the scanner isolated. Interactive review and baseline writes stay in the parent."""
     from argparse import Namespace
-    import json
     from .cli_first_lap import _local_analysis
     from .worker_budget import _SCAN_STATS, _SCAN_PROGRESS, run_scan_child
 
@@ -99,6 +99,56 @@ def _configure_utf8_streams() -> None:
 def live_main(argv=None) -> int:
     """``factory-live ARGS`` is ``factory live ARGS``, for hosts that call it by that name."""
     return main(["live", *(sys.argv[1:] if argv is None else argv)])
+
+
+def live_child() -> int:
+    """Only the Live wrapper starts here, so a nested command cannot mark its parent."""
+    return _report_rejection(main)
+
+
+# These functions parse a whole command line before any command runs.
+_COMMAND_PARSERS = frozenset({"_parse_command", "janitor_command", "attach_studio"})
+
+
+def _parser_rejected(stopped: SystemExit) -> bool:
+    """True only when argparse refused the command line itself, not a later exit 2."""
+    calls, trace = [], stopped.__traceback__
+    while trace:
+        calls.append(trace.tb_frame.f_code.co_name)
+        trace = trace.tb_next
+    return stopped.code == 2 and any(
+        caller in _COMMAND_PARSERS and called in ("parse_args", "parse_known_args")
+        for caller, called in zip(calls, calls[1:])
+    )
+
+
+def _report_rejection(run):
+    """Leave the recorder a fixed note. It never holds the command or its arguments."""
+    try:
+        return run()
+    except SystemExit as stopped:
+        if _parser_rejected(stopped):
+            from . import live_activity as live
+
+            name = os.environ.get("FACTORY_LIVE_OPERATION", "")
+            try:
+                path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
+                if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
+                    note = path.with_suffix(".current")
+                    live.write_live_record(note, {"not_run": "usage"})
+            except (OSError, ValueError):
+                pass  # Without the note, Live keeps the exit as an open issue.
+        raise
+
+
+def _observed_code(values):
+    """Return a numeric SystemExit so Live records the result, not an interruption."""
+    try:
+        return _report_rejection(lambda: _run_command(values))
+    except SystemExit as stopped:
+        if type(stopped.code) is int:
+            return stopped.code
+        raise
 
 
 def main(argv=None) -> int:
@@ -161,7 +211,6 @@ _TOOL_HOOKS = {("agent", "claude-pre-tool"), ("agent", "claude-post-tool")}
 
 def _run_tool_hook(name: str) -> int:
     """Answer a hook that runs on every tool call: no full CLI, no receipt per call."""
-    import json
     from .cli_agent import run
 
     apply_launch_default_mode()
@@ -297,8 +346,9 @@ def _local_client(values, host, panel=None):
             host,
             brick,
             _live_action(values),
-            lambda: _run_command(values),
-            arguments=values,
+            lambda: _observed_code(values),
+            # The wrapper also drops the brick name, so both record one retry scope.
+            arguments=values[1:] if brick == "appforge" else values,
             workspace=_root_from_argv
             if panel and values[:1] in (["scan"], ["check"])
             else None,

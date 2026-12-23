@@ -8543,8 +8543,14 @@ def test_native_usage_refreshes_next_second_without_recounting_cache(
     clock = [100.1]
     counter = [10]
     reads = []
+
+    class SnapshotClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(1_700_000_000, tz)
+
+    monkeypatch.setattr(savings, "datetime", SnapshotClock)
     monkeypatch.setattr(savings.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(savings.time, "time", lambda: 1_700_000_000)
 
     def read_counter(root, home, selected):
         reads.append(selected)

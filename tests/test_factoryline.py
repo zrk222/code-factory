@@ -825,7 +825,7 @@ def test_doctor_resolves_compiler_once_per_invocation(tmp_path, monkeypatch, com
     monkeypatch.setattr(
         cli,
         "_project_typescript_inventory",
-        lambda root: ({".ts", ".tsx"}, [root], True),
+        lambda root, **kwargs: ({".ts", ".tsx"}, [root], True),
     )
     resolutions, calls = [], []
 
@@ -954,6 +954,42 @@ def test_doctor_inventory_final_operation_cannot_overrun_deadline(
             tmp_path, timeout=5
         )
     assert complete is False
+
+
+@pytest.mark.parametrize(
+    "bounds, expected",
+    [
+        ({"max_entries": 0}, "entry limit"),
+        ({"max_directories": 0}, "directory limit"),
+        ({"max_depth": 0}, "depth limit"),
+        ({"timeout": 0}, "deadline"),
+    ],
+)
+def test_doctor_inventory_reports_failed_budget(tmp_path, bounds, expected):
+    from factoryline.cli_foundations import project_script_inventory
+
+    (tmp_path / "nested").mkdir()
+    diagnostics = {}
+    result = project_script_inventory(tmp_path, diagnostics=diagnostics, **bounds)
+    assert result[2] is False
+    assert expected in diagnostics["reason"]
+    assert diagnostics["path"] in (".", "nested")
+
+
+def test_doctor_inventory_reports_unreadable_directory(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import factoryline.cli as cli
+    import factoryline.cli_foundations as foundations
+
+    def denied(*args):
+        raise PermissionError("unreadable source")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(foundations.os, "scandir", denied)
+    result = cli._forgeline_feature_canaries(SimpleNamespace(cli="forge"), {}, True)
+    assert result["ok"] is False
+    assert "PermissionError" in result["reason"]
+    assert result["inventory_path"] == "."
 
 
 def test_forgeline_typescript_resolver_searches_nested_package_roots(

@@ -31,9 +31,12 @@ from .ide_playbook import (
     _ledger,
     _ledger_add,
     _ledger_events,
+    _REDIRECT,
     _repo_root,
+    _shell_text,
     _stop_gate_plan,
     _verified_detail,
+    _without_heredocs,
 )
 
 COMMAND_GROUP = "agent"
@@ -209,10 +212,6 @@ _MUTATE = re.compile(
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
-_REDIRECT = re.compile(
-    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
-    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
-)
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
@@ -325,9 +324,9 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         clean = not (passed or error) and _found_nothing(check_name, output)
         kind = "clean" if clean and "|" not in command else "verify"
         return (kind, check_name, passed and "|" not in command)
-    if _MUTATE.search(command):
-        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(command))
-        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", command))
+    if _MUTATE.search(text := _shell_text(command)):
+        targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(text))
+        only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
         return ("edit", f"{name} {short}", targets if only else "")
     return None
 
@@ -629,14 +628,15 @@ def _cf_usage_error(command: str) -> str | None:
 
 def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
     """Refuse a direct or chained CF command and name the exact command to run."""
+    command = _without_heredocs(command)
     chained = next((m for m in _CF_CHAINED.finditer(command) if m["cf"]), None)
     direct = _CF_COMMAND.match(command)
     invocation = chained["cf"] if chained and not direct else command
     if usage := _cf_usage_error(invocation):
         sub = _CF_ARGS.search(invocation)["sub"].lower()
         return _deny(
-            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}) "
-            f"and leave a failed row in the Live pane. Run `factory {sub} --help` "
+            f"Code Factory: `factory {sub}` would stop with a usage error ({usage}). "
+            f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
     marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))

@@ -2893,21 +2893,19 @@ def _execute_scan_request(
             result = supervised_scan(args, stats, _local_analysis, assembly_process)
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
-        if "deadline" in result:
-            return seal_deadline(result, stats, compat_sha), 5, False
+        if "deadline" in result or "worker_failure" in result:
+            status = 2 if "worker_failure" in result else 5
+            return seal_deadline(result, stats, compat_sha), status, False
         _record_scan_timing(result, stats, staged)
         return result, code, completed
     except (OSError, UnicodeError, ValueError) as exc:
-        return (
-            {
-                "schema": "factory.repo-scan.error.v1",
-                "state": "INVALID",
-                "verdict": "INCOMPLETE",
-                "message": str(exc),
-            },
-            2,
-            False,
-        )
+        error = {
+            "schema": "factory.repo-scan.error.v1",
+            "state": "INVALID",
+            "verdict": "INCOMPLETE",
+            "message": str(exc),
+        }
+        return error, 2, False
     finally:
         if interactive:
             _tty_status(None)
@@ -2941,7 +2939,7 @@ def _render_human_scan(args, result, code, elapsed):
     from fnmatch import fnmatchcase
 
     rows = _scan_findings(result)
-    if "deadline" in result:
+    if "deadline" in result or "worker_failure" in result:
         _print_scan_summary(result, code, lambda: _print_scan_findings(result))
         _print_scan_exit(code, False)
         return
@@ -3122,7 +3120,9 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
     """Print the result, then the findings, then the gate and state lines."""
     gate = result.get("gate") or {}
     text, style = _scan_result_line(result)
-    if code == 4:
+    if "worker_failure" in result:
+        text, style = result["message"], "red"
+    elif code == 4:
         text, style = (
             "INCOMPLETE · review missing evidence before relying on this result.",
             "bold",

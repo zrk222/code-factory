@@ -303,7 +303,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
         / "scripts"
         / "record_hook.py"
     )
-    private_command = "do-not-retain-this-command"
+    probe_command = f"do-not-retain-{tmp_path.name}"
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     completed = subprocess.run(
         [sys.executable, str(script), "pre-tool"],
@@ -311,7 +311,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
             {
                 "session_id": "abc",
                 "tool_name": "Bash",
-                "tool_input": {"command": private_command},
+                "tool_input": {"command": probe_command},
             }
         ),
         text=True,
@@ -324,7 +324,7 @@ def test_claude_hook_plugin_hashes_input_without_retaining_it(tmp_path: Path) ->
         (tmp_path / ".factory" / "session-recorder" / "claude-hooks").rglob("*.json")
     )
     text = record.read_text(encoding="utf-8")
-    assert private_command not in text
+    assert probe_command not in text
     assert json.loads(text)["tool_name"] == "Bash"
 
 
@@ -412,13 +412,13 @@ def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
         / "scripts"
         / "record_hook.py"
     )
-    private_command = "concurrent-private-command"
+    probe_command = f"concurrent-private-{tmp_path.name}"
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(tmp_path)}
     payload = json.dumps(
         {
             "session_id": "concurrent-session",
             "tool_name": "Bash",
-            "tool_input": {"command": private_command},
+            "tool_input": {"command": probe_command},
         }
     )
     from concurrent.futures import ThreadPoolExecutor
@@ -443,9 +443,7 @@ def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
     paths = sorted(folder.glob("*.json"))
     assert len(paths) == 16
     records = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
-    assert all(
-        private_command not in path.read_text(encoding="utf-8") for path in paths
-    )
+    assert all(probe_command not in path.read_text(encoding="utf-8") for path in paths)
     assert records[0]["previous_event_sha256"] is None
     for previous, current in zip(records, records[1:]):
         assert current["previous_event_sha256"] == previous["event_sha256"]

@@ -1261,6 +1261,29 @@ def test_hosted_release_and_editor_versions_are_declared():
     assert "docs/commercial-model.md" in readme
     normalized = " ".join(readme.split())
     assert "The full `[factory]` install requires Python 3.11+" in normalized
+    overview = (ROOT / "docs/OVERVIEW.md").read_text(encoding="utf-8")
+    assert "## The seven bricks" in readme
+    assert "### Install the six local bricks offline" in release_channels
+    assert '<span id="install-all-six-bricks-offline"></span>' in release_channels
+    assert (
+        readme.count("docs/RELEASE_CHANNELS.md#install-the-six-local-bricks-offline")
+        == 2
+    )
+    assert "RED-TEAM is an optional hosted service" in release_channels
+    for page in (readme, overview):
+        normalized_page = " ".join(page.split())
+        assert "Five Python distributions provide six local bricks" in normalized_page
+        assert "Python 3.10 cannot install this release" in normalized_page
+        for name in (
+            "FactoryLine",
+            "SpecLine",
+            "ForgeLine",
+            "HSF",
+            "Prestige",
+            "AppForge",
+            "RED-TEAM",
+        ):
+            assert re.search(rf"^\| \*\*[^|]*{name}[^|]*\*\*", page, re.M)
     assert "docs/RECALL_PRECISION.md" in readme
     for listing in (readme, vscode_readme, release_channels):
         for superseded in ("0/161", "88.24%", "15/91", "114/161", "116/161"):

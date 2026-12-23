@@ -572,7 +572,7 @@ jobs:
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
     # Runner supply limits this job, not test time. Two shards need half the runners.
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 25
     strategy:
       fail-fast: false
