@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **YAML readers** — Product code that reads YAML now shares one safe reader instead of nine separate spellings, which the security audit reported as unproven loaders. The parsed data, errors and duplicate-key checks are unchanged.
 - **Untraced database details** — `factory audit security` lists database details it could not trace as not verified and no longer fails for them alone. The report stays INCOMPLETE. Unread files, parse errors, limits, and a query on a missing table when the audit has read a schema still fail.
 - **Database check on large repositories** — The security audit now examines every Python file's database code when the repository exceeds the source retention limit. It reads one file at a time and keeps only the parsed result. The limit is unchanged, and a file it cannot read or parse is still reported as a gap.
 - **Security audit** — `factory audit security` still lists every finding, but findings inside a `tests` directory no longer fail it when the evidence is complete. Findings anywhere else fail as before. The audit now also reads projects that disable external pytest plugins or keep a collection hook that is off by default. A pass in Live clears only a failure of the same audit. Failed audits recorded by older versions do not say which audit they ran, so a later pass no longer clears them.
