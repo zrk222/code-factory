@@ -69,10 +69,10 @@ footer{padding-inline:5%;color:var(--grey)}
 <main>
 <section class="hero">
 <div>
-<p class="label">Muse Code plugin · 2.0.3</p>
+<p class="label">Muse Code plugin · 2.0.2</p>
 <h1>The test passed.<br><span>Would it catch a real bug?</span></h1>
 <p>Ask Muse what a change actually proved. Get the findings, the checks still missing and one concrete next step, tied to the code you reviewed.</p>
-<div class="actions"><a class="primary" href="https://github.com/zrk222/code-factory/releases/download/v0.56.0/code-factory-build-audit-2.0.3.zip" download>Get the plugin · ZIP</a><a href="https://zrk222.github.io/code-factory/sidecourt/">Watch the build · 88s</a></div>
+<div class="actions"><a class="primary" href="https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip" download>Get the plugin · ZIP</a><a href="https://zrk222.github.io/code-factory/sidecourt/">Watch the build · 88s</a></div>
 <small>Local Git workspace · Six tools · You decide what ships</small>
 </div>
 <article class="preview" aria-labelledby="case">
@@ -124,7 +124,7 @@ footer{padding-inline:5%;color:var(--grey)}
 <p class="label">Get started</p>
 <h2>Bring a real change to Muse Code</h2>
 <p>Download the native plugin and unpack it. From the parent folder, inspect the package before installing it. Use Muse Code, Node.js and a trusted Git checkout with Code Factory, ForgeLine and RTK installed.</p>
-<div class="actions"><a href="https://github.com/zrk222/code-factory/releases/download/v0.56.0/code-factory-build-audit-2.0.3.zip" download>Download 2.0.3 · ZIP</a><a href="https://github.com/zrk222/code-factory/blob/main/docs/MCP_REGISTRY.md">Installation guide</a></div>
+<div class="actions"><a href="https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip" download>Download 2.0.2 · ZIP</a><a href="https://github.com/zrk222/code-factory/blob/main/docs/MCP_REGISTRY.md">Installation guide</a></div>
 <div class="steps"><code>muse plugins validate ./code-factory-build-audit</code><code>muse plugins install ./code-factory-build-audit --scope user</code></div>
 <p>Inspect the hooks and tool permissions. Once enabled, start a new session and run <code>/verify-work</code>. The plugin has its own version and leaves the installed CLI unchanged.</p>
 <p><small>Local checks have limits. Python syntax checks, inventory checks and missing full-depth evidence are reported separately. A receipt records the work performed. It cannot approve a release.</small></p>
