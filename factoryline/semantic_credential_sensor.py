@@ -277,7 +277,7 @@ def _scan_replaces_builtin(owner, name):
     return False
 
 
-def _yaml_readonly_builtin_use(node, aliases, parents, owner):
+def _yaml_readonly_builtin_use(node, aliases, parents, owner, shadows, replacements):
     """Credit a genuine builtin that reads YAML names and keeps the result contained."""
     name, call = _yaml_readonly_builtin(node, parents)
     if call is None:
@@ -291,7 +291,14 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    if _module_may_shadow_builtin(module, name) or _scan_replaces_builtin(owner, name):
+    key = (module, name)
+    if key not in shadows:
+        shadows[key] = _module_may_shadow_builtin(module, name)
+    if shadows[key]:
+        return False
+    if name not in replacements:
+        replacements[name] = _scan_replaces_builtin(owner, name)
+    if replacements[name]:
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
     names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
@@ -306,11 +313,14 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
+    # Only these two facts are invariant for this proof. Check each argument's
+    # slot, aliases and lexical identity separately, including in sibling files.
+    shadows, replacements = {}, {}
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
         return consumer is None and not _yaml_readonly_builtin_use(
-            node, local_aliases, parents, module
+            node, local_aliases, parents, module, shadows, replacements
         )
 
     return _provider_identity_uncertain(

@@ -576,6 +576,42 @@ def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
     assert _yaml_reader_findings(tmp_path, sibling) == []
 
 
+def test_yaml_builtin_checks_scale_with_modules_not_calls(tmp_path, monkeypatch):
+    """Reusing a builtin in one snapshot must not multiply tree and source walks."""
+    from factoryline import semantic_credential_sensor as sensor
+
+    walks = []
+    shadow = sensor._module_may_shadow_builtin
+    replaces = sensor._scan_replaces_builtin
+
+    def count_shadow(module, name):
+        walks.append(("module", name))
+        return shadow(module, name)
+
+    def count_sources(owner, name):
+        walks.append(("sources", name))
+        return replaces(owner, name)
+
+    monkeypatch.setattr(sensor, "_module_may_shadow_builtin", count_shadow)
+    monkeypatch.setattr(sensor, "_scan_replaces_builtin", count_sources)
+    reads = "isinstance(loader, yaml.SafeLoader)\ngetattr(yaml, '__with_libyaml__', False)\n"
+    assert _yaml_reader_findings(tmp_path, reads) == []
+    once = sorted(walks)
+    assert {("sources", "getattr"), ("module", "isinstance")} <= set(once)
+    walks.clear()
+    assert _yaml_reader_findings(tmp_path, reads * 16) == []
+    assert sorted(walks) == once
+
+    # A later sibling or a new snapshot can invalidate an earlier benign read.
+    patch = tmp_path / "patch.py"
+    patch.write_text("import yaml\nfrom unsafe import *\n" + reads, encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("import builtins\nbuiltins.getattr = wrapper\n", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) == []
+
+
 @pytest.mark.parametrize(
     "sibling",
     [
