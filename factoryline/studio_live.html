@@ -2238,7 +2238,7 @@
         /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
         #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
         #foundry-floor #attention-card {overflow:visible}
-        #foundry-floor #summary #prior-checks::before {content:"+" attr(data-count) " old";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
+        #foundry-floor #summary #prior-checks::before {content:"History";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
         #foundry-floor #token-savings {padding:0 8px}
         #meter-table {line-height:1.5}
         #meter-table :is(td,th) {padding-block:0}
@@ -5161,12 +5161,15 @@
         .filter(row=>needsReview(row) && !row.resolved && !row.history_only));
       attentionCount.dataset.summary=issueSummary(openGroups,attention);
       attentionCount.dataset.hasGap=String(openGroups.some(limitedScan));
-      const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
-      if (attentionCount.textContent !== String(attention)) {
-        if (attention > Number(attentionCount.textContent || 0)) announce(label);
-        setCount(attentionCount, attention);
-        attentionCount.setAttribute("aria-label", label);
+      const currentGroups=openGroups.filter(row=>!earlierBricks.has(row.brick));
+      const failures=currentGroups.filter(row=>!limitedScan(row)).length;
+      const openCount=failures || currentGroups.length || attention;
+      const label=issueSummary(currentGroups,attention);
+      if (attentionCount.textContent !== String(openCount)) {
+        if (openCount > Number(attentionCount.textContent || 0)) announce(label);
+        setCount(attentionCount, openCount);
       }
+      attentionCount.setAttribute("aria-label", label);
       const limited = reviews>0 && reviews===attention;
       const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
         earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
@@ -5177,11 +5180,11 @@
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
-      prior.dataset.count = earlier;
+      prior.title = hint;
       attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
       markRecovery(latestLive?.issue_history || [],live,attention,retained);
       attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
-        : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
+        : limited ? "Scan finished · verification incomplete" : openCount ? label :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {

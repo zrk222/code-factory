@@ -5023,7 +5023,10 @@ def _assert_live_summary_shortcuts(page, expect):
     page.keyboard.press("Enter")
     expect(page.locator("#operations-title")).to_be_focused()
     expect(page.locator("#op-search")).to_have_value("")
-    expect(page.locator("#attention-count")).to_have_text("2")
+    expect(page.locator("#attention-count")).to_have_text("3")
+    expect(page.locator("#attention-count")).to_have_attribute(
+        "aria-label", "3 open issues"
+    )
     expect(history.locator("li")).to_have_count(3)
     expect(history).to_contain_text("2 attempts")
     expect(history.locator('[data-tone="error"] .run-state')).to_have_count(3)
@@ -14405,6 +14408,9 @@ def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
           paint();
         }""")
         expect(page.locator("#prior-checks")).to_have_text("1 earlier run unverified")
+        assert page.locator("#prior-checks").evaluate(
+            "el => !getComputedStyle(el,'::before').content.includes('+')"
+        )
         for width in (360, 410, 450, 768, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             tile = page.evaluate("""() => {
