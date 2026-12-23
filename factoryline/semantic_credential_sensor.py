@@ -199,28 +199,35 @@ def _provider_identity_uncertain(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    index_memo=None,
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
 
-    nodes = list(ast.walk(tree)) if nodes is None else nodes
-    if parents is None:
-        parents = {
-            id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-        }
-    audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
+    if index_memo is not None:
+        cache, key = index_memo
+        mutations = cache.get(key)
     if mutations is None:
+        nodes = list(ast.walk(tree)) if nodes is None else nodes
+        if parents is None:
+            parents = {
+                id(child): node
+                for node in nodes
+                for child in ast.iter_child_nodes(node)
+            }
         mutations = finite_provider_mutation_index(
             nodes,
             aliases,
-            audit,
+            SimpleNamespace(_resolved_ast_name=_resolved_ast_name),
             parents,
             argument_predicate=argument_predicate,
             inventory_projector=inventory_projector,
             inventory_dependencies=inventory_dependencies,
         )
+        if index_memo is not None:
+            cache[key] = mutations
     return any(
         _provider_path_conflicts(path, attribute, root)
         if selected_paths
@@ -250,6 +257,18 @@ def yaml_loader_argument_consumer(node, aliases, parents):
     if _yaml_bound_module(call, parents) is None:
         return None
     return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
+
+
+def _remember_builtin_check(module, check, name):
+    """Keep one answer per bound module, because every YAML reference asks again."""
+    cache = getattr(module, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict):
+        return check(module, name)
+    sources = getattr(module, "_security_source_context", None)
+    known = cache.get((check, name))
+    if known is None or known[0] is not sources:
+        known = cache[(check, name)] = (sources, check(module, name))
+    return known[1]
 
 
 def _scan_replaces_builtin(owner, name):
@@ -291,7 +310,9 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    if _module_may_shadow_builtin(module, name) or _scan_replaces_builtin(owner, name):
+    if _remember_builtin_check(module, _module_may_shadow_builtin, name):
+        return False
+    if _remember_builtin_check(owner, _scan_replaces_builtin, name):
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
     names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
@@ -306,6 +327,13 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
+    # Rebinding the module resets this cache. Share mutation facts only for
+    # identical aliases. The selected loader is checked separately each time.
+    cache = getattr(module, "_security_builtin_identity_cache", {})
+    sources = getattr(module, "_security_source_context", None)
+    entry = cache.get("yaml_provider_mutations")
+    if entry is None or entry[0] is not sources:
+        entry = cache["yaml_provider_mutations"] = (sources, {})
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
@@ -319,6 +347,7 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         roots=roots,
         selected_paths=True,
         argument_predicate=argument_escapes,
+        index_memo=(entry[1], frozenset(aliases.items())),
     )
 
 
