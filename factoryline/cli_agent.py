@@ -25,12 +25,15 @@ from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
     _HOSTS,
     _cd_check_rerun,
+    _blocks,
     _claude_prompt,
     _claude_start,
+    _deny,
     _git_out,
     _runs_checks_directly,
     _edits_nothing,
     _failed_check_label,
+    _final_text,
     _host_inputs,
     _host_output,
     _PATCH_FILES,
@@ -230,24 +233,6 @@ def _read_session(path: object) -> list[dict[str, Any]]:
         if isinstance(row, dict) and not row.get("isSidechain"):
             rows.append(row)
     return rows
-
-
-def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
-    content = (row.get("message") or {}).get("content")
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return [block for block in content or () if isinstance(block, dict)]
-
-
-def _final_text(rows: list[dict[str, Any]]) -> str:
-    """Join the assistant text written after the last user or tool-result row."""
-    parts: list[str] = []
-    for row in rows:
-        if row.get("type") == "user":
-            parts = []
-        elif row.get("type") == "assistant":
-            parts += [b.get("text", "") for b in _blocks(row) if b["type"] == "text"]
-    return "\n".join(part for part in parts if isinstance(part, str))
 
 
 def _claims(text: str) -> list[str]:
@@ -548,16 +533,6 @@ _NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
 
-def _deny(reason: str) -> dict[str, Any]:
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }
-
-
 def _live_rerun(command: str, root: str = ".") -> str:
     match = _CF_COMMAND.match(command)
     prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
@@ -628,9 +603,9 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
-    own = found["args"] if (found := _CHECK_ARGS.search(invocation)) else ""
-    root_arg = _ROOT_ARG.search(own) or _ROOT_ARG.search(command)
-    marks = (_CD_LEAD.match(command), root_arg)
+    found = _CHECK_ARGS.search(invocation)
+    own = _ROOT_ARG.search(found["args"]) if found else None
+    marks = (_CD_LEAD.match(command), own or _ROOT_ARG.search(command))
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
     if problem := _check_preflight(invocation, where):
         return _deny(

@@ -365,6 +365,34 @@ def _runs_checks_directly(command: str) -> bool:
     return bool(_DIRECT_CHECK.search(re.sub(quoted, "x", _without_heredocs(command))))
 
 
+def _deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [block for block in content or () if isinstance(block, dict)]
+
+
+def _final_text(rows: list[dict[str, Any]]) -> str:
+    """Join the assistant text written after the last user or tool-result row."""
+    parts: list[str] = []
+    for row in rows:
+        if row.get("type") == "user":
+            parts = []
+        elif row.get("type") == "assistant":
+            parts += [b.get("text", "") for b in _blocks(row) if b["type"] == "text"]
+    return "\n".join(part for part in parts if isinstance(part, str))
+
+
 def _git_out(root: Path, *args: str) -> bytes:
     done = subprocess.run(
         ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
