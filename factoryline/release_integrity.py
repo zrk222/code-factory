@@ -727,6 +727,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "mutation_proof.mjs",
         "studio_live.html",
         "studio_integrations.html",
+        "antigravity_live.html",
         "appforge_gallery.html",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",

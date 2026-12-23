@@ -7324,12 +7324,3 @@ def test_read_bounded_matches_plain_bounded_read(tmp_path, monkeypatch, reported
             assert module.read_bounded(stream, limit) == expected
         monkeypatch.undo()
     assert module.read_bounded(io.BytesIO(b"x" * 40), limit) == b"x" * (limit + 1)
-
-
-def test_unknown_suffix_is_web_only_when_the_content_is_an_html_page():
-    from factoryline.runtime_audit_process import source_language
-
-    assert source_language("page.ui", b"\n<!DOCTYPE html>\n<html>") == "web"
-    assert source_language("form.ui", b'<?xml version="1.0"?><ui>') == "unknown"
-    assert source_language("note.bin", b"see <!doctype html>") == "unknown"
-    assert source_language("app.py", b"<!doctype html>") == "python"

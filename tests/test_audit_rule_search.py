@@ -4776,6 +4776,13 @@ def test_source_language_classification_does_not_promote_unknown_formats():
     assert source_language("payload.bin", b"\x00\x01") == "unknown"
 
 
+def test_unknown_suffix_is_web_only_when_the_content_is_an_html_page():
+    assert source_language("page.ui", b"\n<!DOCTYPE html>\n<html>") == "web"
+    assert source_language("form.ui", b'<?xml version="1.0"?><ui>') == "unknown"
+    assert source_language("note.bin", b"see <!doctype html>") == "unknown"
+    assert source_language("app.py", b"<!doctype html>") == "python"
+
+
 def test_bound_bytes_requires_matching_hash_and_workspace_containment(tmp_path):
     evidence = tmp_path / "evidence.json"
     evidence.write_bytes(b'{"state":"PASS"}')
