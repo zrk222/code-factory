@@ -61,7 +61,7 @@ def digest(value: object) -> str:
 
 
 def bound_bytes(root: Path, binding: dict, limit: int = LIMIT) -> bytes:
-    """Read at most the evidence byte budget and verify its caller-supplied SHA-256 binding."""
+    """Read up to ``limit`` bytes and verify their SHA-256."""
     expected = require_digest(binding["sha256"], "sha256")
     path = local_file(root, binding["path"])
     with path.open("rb") as stream:
