@@ -51,6 +51,9 @@
       border: 1px solid rgba(94, 242, 190, 0.42);
       box-shadow: 0 0 24px rgba(94, 242, 190, 0.18);
     }
+    #cf-home { position:relative; }
+    #cf-home::after { content:""; position:absolute; inset:-11px; }
+    #cf-home:hover { filter:brightness(1.08); }
     .brand-mark svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.9; }
     .subtitle { margin-top: 4px; color: var(--muted); font-size: .92rem; }
     .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
@@ -2403,9 +2406,10 @@
     <p id="announcer" class="sr-only" aria-live="polite"></p>
     <header class="bar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
-        </div>
+        <a id="cf-home" class="brand-mark" href="/activity" title="Back to the main Factory view">
+          <span class="sr-only">Factory home</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
+        </a>
         <div>
           <h1>Code Factory Live<span id="workflow-label"></span></h1>
           <p class="subtitle">Follow six assembly bricks and RED-TEAM reporting.</p>
@@ -8351,6 +8355,19 @@
           applySettings();
         })
       );
+      const home = document.getElementById("cf-home");
+      home.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!opsDrawer.hidden) toggleOpsDrawer(false);
+        if (!routerDrawer.hidden) toggleRouterDrawer(false);
+        setLaunchOpen(false);
+        if (sourceTile) backSummary.click();
+        document.querySelector('[data-cf-set-mode="factory"]').click();
+        if (!detail.hidden) document.getElementById("back-bricks").click();
+        home.focus({preventScroll:true});
+        scrollTo({top:0, behavior:reducedMotion.matches ? "auto" : "smooth"});
+      });
       document.querySelectorAll("[data-cf-set-pace]").forEach((btn) =>
         btn.addEventListener("click", () => {
           state.pace = btn.dataset.cfSetPace;

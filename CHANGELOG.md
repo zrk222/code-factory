@@ -6,6 +6,8 @@
 
 - **Start with a project status check** — Run `factory status` for a quick overview. Use `factory doctor --optimize-cpu` to review CPU configuration.
 - **Verification stamps** — A passing check in another repository cannot verify this one. An empty check cannot turn an earlier failure into a successful verification.
+- **Factory home** — Select the Code Factory icon to close open panels, switch to Factory mode and return to the top. A clean rerun of the same command on the same snapshot moves a previous timeout into history. Other findings stay visible.
+- **First Proof in GitHub Actions** — The reusable workflow accepts [fixed pip install commands](docs/FIRST_PROOF_ACTION.md). Move custom shell setup into your own CI job before running the CLI.
 - **Live handoffs** — An empty staged check keeps the last measured result visible. Reviewed findings have their own status. A hidden IDE tab can reconnect without losing the original issue history.
 - **Antigravity** — The core includes the local panel and hooks for the Antigravity integration. Editor publication is separate.
 - **First Proof** — Different tests of the same function remain eligible within the search budget. The regression tests cover stopping at the limit and selecting changed files.
