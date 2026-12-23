@@ -101,6 +101,9 @@ def _interpreter_language(first: bytes) -> str:
     return match.lastgroup if match else "unknown"
 
 
+_HTML_PAGE = re.compile(rb"(?:\xef\xbb\xbf)?\s{0,64}<!doctype html[\s>]", re.IGNORECASE)
+
+
 def source_language(name: str, raw: bytes) -> str:
     """Classify source paths and interpreter markers."""
     path = Path(name)
@@ -116,6 +119,8 @@ def source_language(name: str, raw: bytes) -> str:
         return "configuration"
     if base in DATA_BASENAMES:
         return "data"
+    if suffix not in LANGUAGE_BY_SUFFIX and _HTML_PAGE.match(raw):
+        return "web"
     return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else "unknown")
 
 
