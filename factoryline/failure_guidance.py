@@ -708,3 +708,87 @@ def _queue_batch(items, prs):
             batch.append(n)
             claimed |= paths
     return batch if len(batch) > 1 else []
+
+
+# What the database check could not follow, not something it found wrong. Unread
+# files, parse errors, limits, conflicts and any new kind stay out of this list.
+_UNTRACED_DATABASE_GAPS = {
+    "database_dialect_confirmation_required",
+    "python_connection_alias_unsupported",
+    "python_connection_escape_schema_unknown",
+    "python_connection_escaped_schema_unproven",
+    "python_connection_method_unsupported",
+    "python_dynamic_or_unwrapped_sql",
+    "python_execute_argument_effect_unproven",
+    "python_execute_comprehension_scope_unsupported",
+    "python_execute_nested_scope_unsupported",
+    "python_execute_receiver_unproven",
+    "python_execute_target_changed_during_arguments",
+    "python_executed_non_query_unsupported",
+    "python_guarded_schema_effect_unknown",
+    "query_table_unresolved",
+}
+
+
+def only_untraced_database_gaps(database: dict) -> bool:
+    """Both scan entry points must preserve evidence of a local schema mismatch."""
+    kinds = {gap.partition(":")[0] for gap in database.get("gaps") or []}
+    if not kinds or kinds - _UNTRACED_DATABASE_GAPS:
+        return False
+    if "query_table_unresolved" not in kinds:
+        return True
+    return not (
+        database.get("tables")
+        or database.get("operations")
+        or any(
+            query.get("local_schema_miss") for query in database.get("queries") or []
+        )
+    )
+
+
+def untraced_database_details(database: dict) -> list[str]:
+    """Return the gaps when every one is an untraced detail, else nothing.
+
+    Once some schema was read, a query on a missing table may be a real mistake.
+    """
+    gaps = database.get("gaps") or []
+    discovery = database.get("discovery") or {}
+    if (
+        database.get("status") != "INCOMPLETE"
+        or discovery.get("inventory_complete") is not True
+        or discovery.get("python_sources_complete") is not True
+        or not only_untraced_database_gaps(database)
+    ):
+        return []
+    return list(gaps)
+
+
+def _every_source_was_read(result):
+    unread = ("parse_errors", "unreadable_sources", "oversized_sources")
+    coverage = result.get("audit_coverage") or {}
+    return coverage.get("complete") is True and not any(map(result.get, unread))
+
+
+def evidence_is_settled(result, collection_authoritative):
+    """Rule out every other cause of an incomplete report by name.
+
+    The report state keeps one cause, so a database gap could hide another.
+    """
+    oracle = result.get("oracle_context") or {}
+    collection = oracle.get("pytest_collection") or {}
+    tenant = (result.get("tenant_read_contract") or {}).get("configuration") or {}
+    return (
+        tenant.get("state") == "loaded"
+        and collection.get("capture_state") == "stable_pre_post"
+        and collection_authoritative(collection)
+        and collection_authoritative(oracle.get("static_pytest_collection"))
+        and _every_source_was_read(result)
+    )
+
+
+def print_database_notes(report: dict) -> None:
+    """Show unverified database details under a check result."""
+    for note in filter(None, (r.get("database_note") for r in report["lanes"])):
+        print(f"  Database details not verified: {note['total']} (note only)")
+        for gap in note["gaps"]:
+            print(f"    {ascii(gap)[1:-1]}")

@@ -48,7 +48,13 @@ jobs:
               core.info(`No retry. Jobs that failed after starting: ${other.map(job => job.name).join(', ') || 'none'}`);
               return;
             }
-            const { data: branch } = await github.rest.repos.getBranch({ owner, repo, branch: run.head_branch });
+            let branch;
+            try {
+              ({ data: branch } = await github.rest.repos.getBranch({ owner, repo, branch: run.head_branch }));
+            } catch (error) {
+              if (error.status === 404) return core.info('No retry. The source branch is no longer available.');
+              throw error;
+            }
             if (branch.commit.sha !== run.head_sha) return core.info('No retry. The branch has a newer commit.');
             try {
               await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
