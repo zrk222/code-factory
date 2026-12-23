@@ -704,6 +704,18 @@ def test_cleanup_rejects_live_or_unknown_escaped_descendant(
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+def test_every_workflow_limits_the_default_token():
+    import yaml
+
+    workflows = sorted(Path(".github/workflows").glob("*.y*ml"))
+    assert workflows
+    for path in workflows:
+        granted = yaml.safe_load(path.read_text(encoding="utf-8"))["permissions"]
+        writes = {name for name, level in granted.items() if level == "write"}
+        # The registry workflow has one job, which signs in with its own identity.
+        assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
+
+
 def test_observed_posix_descendant_outside_cleanup_group_blocks_receipt(monkeypatch):
     unit = assembly_process._CleanupUnit(pgid=100)
     snapshot = {
@@ -1926,15 +1938,3 @@ def test_first_proof_action(tmp_path, marker, ok, status, expected):
             len(rows) == 2
             and json.loads(rows[1].removeprefix("card=")) == card.read_text()
         )
-
-
-def test_every_workflow_limits_the_default_token():
-    import yaml
-
-    workflows = sorted(Path(".github/workflows").glob("*.y*ml"))
-    assert workflows
-    for path in workflows:
-        granted = yaml.safe_load(path.read_text(encoding="utf-8"))["permissions"]
-        writes = {name for name, level in granted.items() if level == "write"}
-        # The registry workflow has one job, which signs in with its own identity.
-        assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
