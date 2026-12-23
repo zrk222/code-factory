@@ -6703,6 +6703,35 @@ def test_host_hooks_engage_cf_gate_the_stop_and_stamp_a_passing_check(
     )
 
 
+def test_host_hook_check_does_not_cross_repos_in_one_session(host_repo, tmp_path):
+    repo, _ = host_repo
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    edit, _, stop = _host_calls("codex", repo)
+    _, check_elsewhere, _ = _host_calls("codex", other)
+    _host("codex", "post-tool", edit)
+    _host("codex", "post-tool", check_elsewhere)
+    result = _host("codex", "stop", stop)
+    assert result.get("decision") == "block"
+    assert "no Code Factory check ran" in result["reason"]
+
+
+@pytest.mark.parametrize("old_pass", [True, False])
+def test_host_stop_does_not_stamp_a_clean_noop(host_repo, monkeypatch, old_pass):
+    from factoryline import cli_agent
+
+    repo, _ = host_repo
+    monkeypatch.setattr(cli_agent, "_repo_untouched", lambda edit, root: True)
+    events = [
+        ("verify", "factory check", old_pass),
+        ("edit", "Bash", None),
+        ("clean", "factory check", False),
+    ]
+    result = cli_agent._host_stop("codex", {}, events, repo, repo / "activity")
+    assert not result.get("decision")
+    assert "CF VERIFIED" not in str(result)
+
+
 def test_host_hook_failed_check_docs_and_outside_edits_do_not_verify(
     host_repo, tmp_path, monkeypatch
 ) -> None:

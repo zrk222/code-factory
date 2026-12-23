@@ -56,10 +56,7 @@ OWNER = "agent-governance"
 
 def add_parser(sub: Any) -> None:
     """Register the agent command family without loading verifier engines."""
-    agent = sub.add_parser(
-        "agent",
-        help="validate secret-free Core-5 agent contracts and verifier receipts",
-    )
+    agent = sub.add_parser("agent", help="validate agent contracts and receipts")
     commands = agent.add_subparsers(dest="agent_cmd", required=True)
     command = commands.add_parser
     contract = command("contract", help="validate a hash-bound Core-5 contract")
@@ -70,14 +67,10 @@ def add_parser(sub: Any) -> None:
     attestation.add_argument("--contract-digest")
     control = command("control", help="show the agent access policy as JSON")
     control.add_argument("--root", default=".")
-    control.add_argument(
-        "--json",
-        action="store_true",
-        help="accepted for compatibility; output is always JSON",
-    )
+    control.add_argument("--json", action="store_true", help="always outputs JSON")
     plan = command("plan", help="prepare a routing plan for human approval")
     plan.add_argument(
-        "request", help="JSON request with intent, workflows, recipes, and task ids"
+        "request", help="JSON with intent, workflows, recipes and task IDs"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
     route = command("route", help="seal a read-only model routing decision")
@@ -93,28 +86,20 @@ def add_parser(sub: Any) -> None:
     card_audit.add_argument("card", help="local JSON Agent Card file")
     drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
-    drift.add_argument(
-        "--current", help="current projection JSON; defaults to the live projection"
-    )
+    drift.add_argument("--current", help="projection JSON (default: live projection)")
     drift.add_argument("--root", default=".")
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
-    extended = command(
-        "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
-    )
+    extended = command("extended", help="verify Receipt v2 lanes 7 and 8")
     extended.add_argument("feature")
     extended.add_argument("--root", default=".")
-    extended.add_argument(
-        "--evidence", help="JSON evidence object for the two extended lanes"
-    )
+    extended.add_argument("--evidence", help="JSON evidence for both extended lanes")
     extended.add_argument("--extended-assurance", action="store_true")
     extended.add_argument("--required-lane", action="append", default=[])
     extended.add_argument("--tenant-id", default="local")
     extended.add_argument("--run-id", default="extended-assurance")
     extended.add_argument("--timestamp")
-    extended.add_argument(
-        "--verify", help="verify an existing Receipt v2 payload instead of building one"
-    )
+    extended.add_argument("--verify", help="verify an existing Receipt v2 payload")
     prove = command("prove", help="run an approved, signed six-lane proof plan")
     required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
     for name in (*required.split(), "mission-root", "owner", "confirmation"):
@@ -126,15 +111,9 @@ def add_parser(sub: Any) -> None:
             parser.add_argument("--json", action="store_true")
     command("claude-start", help="link Claude Code to local checks")
     command("claude-prompt", help="keep the Live pane attached before each prompt")
-    command(
-        "claude-pre-tool",
-        help="route commands through Live and check setup before editing",
-    )
+    command("claude-pre-tool", help="route via Live and check setup before editing")
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
-    host_hook = command(
-        "host-hook",
-        help="run the Code Factory hooks for Codex, Cursor, Copilot or Junie",
-    )
+    host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
     host_hook.add_argument("--host", choices=_HOSTS, required=True)
     host_hook.add_argument("--event", choices=("post-tool", "stop"))
     host_hook.add_argument(
@@ -143,12 +122,8 @@ def add_parser(sub: Any) -> None:
         help="add both hooks and, for Codex, the Plan Mode intake skill",
     )
     host_hook.add_argument("--root", default=".")
-    host_hook.add_argument(
-        "--user", action="store_true", help="install for every project of this user"
-    )
-    stop_gate = command(
-        "stop-gate", help="require evidence for completion claims after edits"
-    )
+    host_hook.add_argument("--user", action="store_true", help="install for this user")
+    stop_gate = command("stop-gate", help="require proof of completion after edits")
     stop_gate.add_argument(
         "--install",
         action="store_true",
@@ -889,8 +864,9 @@ def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Pa
     problem = _cf_check_problem(events, root)
     if not problem:
         edited = any(_code_edit(event, root) for event in events)
-        checks = [event[1] for event in events if _cf_check(event)]
-        stamp = edited and checks and f"\u2705 [CF VERIFIED] {checks[-1]} passed"
+        checks = [e for e in events if _cf_check(e) or e[0] == "clean"]
+        passed = edited and checks and checks[-1][0] == "verify" and checks[-1][2]
+        stamp = passed and f"\u2705 [CF VERIFIED] {checks[-1][1]} passed"
         return _host_reply(
             host, "stop", f"{stamp} after the last code edit." if stamp else ""
         )
@@ -922,7 +898,7 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     session = (
         raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
     )
-    ledger = _ledger(args.host, str(session or root))
+    ledger = _ledger(args.host, f"{os.path.normcase(root)}\0{session or ''}")
     events = _ledger_events(ledger)
     if args.event == "stop":
         return _host_stop(args.host, raw, events, root, ledger)

@@ -209,6 +209,8 @@ class ServiceConfig:
 class ServiceState:
     """Encrypted local store for license keys and entitlements by customer."""
 
+    _persist_to_disk = True
+
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self._lock = threading.Lock()
@@ -247,6 +249,8 @@ class ServiceState:
         return Fernet(self._key_path.read_bytes())
 
     def _save_locked(self) -> None:
+        if not self._persist_to_disk:
+            return  # Hosted state flushes once at the transaction boundary.
         self.path.parent.mkdir(parents=True, exist_ok=True)
         ciphertext = self._cipher(create=True).encrypt(json.dumps(self._data).encode())
         with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as tmp:
@@ -930,8 +934,7 @@ BILLING_TABLE = """CREATE TABLE IF NOT EXISTS cf_billing_v1 (
 class _PostgresState(ServiceState):
     """Only a database transaction may persist changes to this request's state."""
 
-    def _save_locked(self):
-        pass  # Flush exactly once at the end of the transaction.
+    _persist_to_disk = False
 
     def persist(self, db, customer):
         from psycopg.types.json import Jsonb
@@ -999,7 +1002,7 @@ def _billing_config_for(folder):
         identity="code-factory-entitlements",
         issuer="https://code-factory-entitlements.vercel.app",
         covered_min="0.52.7",
-        covered_max="0.55.0",
+        covered_max="0.56.0",
         state_path=Path(folder) / "unused",
         webhook_secret=os.environ["STRIPE_WEBHOOK_SECRET"],
         stripe_payment_link=monthly,

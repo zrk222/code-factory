@@ -576,9 +576,7 @@ def optimal_worker_count(
     profile = cpu_kernel_profile()
     base = int(profile.get(kind, profile["io_bound"]))
     workers = max(1, min(cap, base, _positive_env_int(env_var) or cap))
-    if items is not None:
-        return 0 if items <= 0 else min(workers, items)
-    return workers
+    return workers if items is None else min(workers, items)
 
 
 def shared_resource_budget(

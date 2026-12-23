@@ -73,7 +73,7 @@ The repository keeps its acceptance contracts in `specs/ssat/`. Assembly and
 legacy root locations. Existing projects can leave their files in place.
 
 Run `factoryd --panel` from the main distribution for local checks.
-For Assembly on 0.55.0, run `uv tool install 'factoryline-code-factory[assembly]'`.
+For Assembly on 0.56.0, run `uv tool install 'factoryline-code-factory[assembly]'`.
 The older `[factory]` extra uses the same pins and also works on 0.54.1.
 Only an explicit feature request can start Assembly.
 
@@ -331,8 +331,8 @@ for the counts on narrow screens. Cache hits alone earn no savings credit.
 
 ### Measure scan time
 
-On **0.55.0**, the Python scan cache checks the whole workspace. Even a comment
-in one source file can bring `python_files_reused` back to zero. To measure your
+On **0.56.0**, an edit can reuse clean results for unchanged, self-contained Python
+modules. Changes to shared inputs can still invalidate reuse. To measure your
 edit loop, run `factory scan --root . --json` twice, edit one file, then run it
 again. Compare the three `timing` records and the number of files audited.
 A fast repeat with no edits measures a different workload.
@@ -607,7 +607,7 @@ the 20 s target.
 ## Other ways to install
 
 - With pipx, run `pipx run --spec factoryline-code-factory factory first-proof`.
-- For a permanent install, use Python 3.11+ and run `python -m pip install -U "factoryline-code-factory>=0.55.0"`. An unpinned install on Python 3.10 can silently select 0.54.0. Confirm with `factory --version`.
+- For a permanent install, use Python 3.11+ and run `python -m pip install -U "factoryline-code-factory>=0.56.0"`. An unpinned install on Python 3.10 can silently select 0.54.0. Confirm with `factory --version`.
 - On long scans, progress goes to stderr every five seconds. In JSON, `timing` records elapsed time, Python analysis time, other work and the number of audited and reused Python files. Other work includes inventory and checks outside Python. CLI startup and output rendering are outside this interval.
 - Repeat workspace scans can reuse the Python analysis after checking its local authentication tag, scanner, options, configuration and every source digest. Gate decisions and baselines are evaluated again. The cache holds local diagnostics under `~/.cache/factoryline/scan-v2` with a separate key in `~/.factoryline`. Set `FACTORY_SCAN_CACHE_DIR=off` to disable reuse. Staged checks reuse the analysis of identical index bytes from an earlier capture of the same workspace. Strict, partitioned, custom worker and external oracle scans bypass this cache. The cache keeps the 64 most recently created workspace folders.
 - **After an edit on the development branch**, the scanner rebuilds project context. It can reuse clean results for unchanged, self-contained Python files. Files with imports, calls, attributes, classes or decorators are checked again. Changes to test inputs, configuration or the file list can invalidate all reuse. If the workspace moves during partial reuse, finish the edit and rerun the scan.

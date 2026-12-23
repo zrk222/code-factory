@@ -280,8 +280,7 @@ def captured_patterns(stage, sources, excluded):
 
 
 def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
-    manifests = lb.discover_manifests(root)
-    if not manifests:
+    if not (manifests := lb.discover_manifests(root)):
         return {"state": "NO_MANIFESTS"}, []
     report = lb.check_manifests(manifests)
     rows = [
@@ -1944,16 +1943,10 @@ def _launch_header_lines(
     report: dict, app_name: str | None, md_cell, marker
 ) -> list[str]:
     verdict = str(report.get("verdict") or "review")
-    icon = {"ready": "READY", "not_ready": "NOT READY", "review": "REVIEW"}.get(
-        verdict, "REVIEW"
-    )
+    icon = {"ready": "READY", "not_ready": "NOT READY"}.get(verdict, "REVIEW")
     headline = str(report.get("headline") or "Launch Check summary")
     title = f"{app_name} — {headline}" if app_name else headline
-    lines = [
-        marker,
-        f"## [{icon}] Launch Check: {md_cell(title)}",
-        "",
-    ]
+    lines = [marker, f"## [{icon}] Launch Check: {md_cell(title)}", ""]
     tags = [md_cell(s) for s in ((report.get("stack") or {}).get("stacks") or [])]
     if tags:
         lines.append(f"**Detected stack:** {', '.join(tags)}")
@@ -1995,18 +1988,12 @@ def _render_launch_pr_comment(
                 "",
             ]
         )
-    lines.extend(
-        _launch_bullet_section(
-            "What we checked", list(report.get("what_we_checked") or []), md_cell
-        )
-    )
-    lines.extend(
-        _launch_bullet_section(
-            "What we couldn't check",
-            list(report.get("what_we_could_not_check") or []),
-            md_cell,
-        )
-    )
+    for heading, key in (
+        ("What we checked", "what_we_checked"),
+        ("What we couldn't check", "what_we_could_not_check"),
+    ):
+        items = list(report.get(key) or [])
+        lines.extend(_launch_bullet_section(heading, items, md_cell))
     lines.append(
         "_Proof report generated read-only by Code Factory. Fixes are never applied or deployed without your approval, and every applied fix can be undone._\n"
     )

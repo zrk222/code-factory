@@ -920,8 +920,7 @@ def _static_scan_cache_dir() -> Path | None:
 
 
 def _read_scan_cache(disk_cache_key):
-    cache_dir = _static_scan_cache_dir()
-    if cache_dir is None:
+    if (cache_dir := _static_scan_cache_dir()) is None:
         return None
     entry_path = cache_dir / f"cf-scan-{disk_cache_key}.json"
     try:

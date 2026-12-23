@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.56.0 (2026-12-23)
+
+- **Start with a project status check** — Run `factory status` for a quick overview. Use `factory doctor --optimize-cpu` to review CPU configuration.
+- **Verification stamps** — A passing check in another repository cannot verify this one. An empty check cannot turn an earlier failure into a successful verification.
+- **Live handoffs** — An empty staged check keeps the last measured result visible. Reviewed findings have their own status. A hidden IDE tab can reconnect without losing the original issue history.
+- **Antigravity** — The core includes the local panel and hooks for the Antigravity integration. Editor publication is separate.
+- **First Proof** — Different tests of the same function remain eligible within the search budget. The regression tests cover stopping at the limit and selecting changed files.
+- **Review evidence** — The [conditional review protocol](docs/RECALL_PRECISION.md#qualify-conditional-review-on-fresh-responses) separates fresh qualification from historical replay. No new independent held-out score is available.
+- **Report size** — At 04:36 UTC on December 23, the [editor checkpoints](https://github.com/zrk222/code-factory/pull/956) showed 342 Codex reports reduced from 3,880,256 to 99,464 tokens as briefs and 458 Claude Code reports from 2,185,785 to 163,245. The counts measure report size since installation. Editors can overlap. Whole-session savings and billing were not measured.
 - **YAML check speed** — Repeated reads in a file share checks for replaced builtins and matching import aliases. Each loader still gets its own decision. A changed source invalidates the shared evidence. Large cold scans can still reach their time limit.
 - **YAML readers** — Product code that reads YAML now shares one safe reader instead of nine separate spellings, which the security audit reported as unproven loaders. The parsed data, errors and duplicate-key checks are unchanged.
 - **Untraced database details** — `factory audit security` lists database details it could not trace as not verified and no longer fails for them alone. The report stays INCOMPLETE. Unread files, parse errors, limits, and a query on a missing table when the audit has read a schema still fail.

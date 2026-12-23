@@ -1049,8 +1049,7 @@ def _guided_response(
     if any(q.get("return_to") for q in grill["questions"]):
         if ready := _independent_slice(response["source_text"]):
             response["ready_slice"] = ready
-    handoff = _guided_approved_handoff(root, core)
-    if handoff is not None:
+    if (handoff := _guided_approved_handoff(root, core)) is not None:
         response["agent_handoff"] = handoff
     return response
 
@@ -2121,8 +2120,7 @@ def _first_product_mission(
 def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any]:
     """Project the existing mission intent packet into editable SpecLine Markdown."""
     feature = mission["id"]
-    packet = mission.get("task_packet")
-    if packet is None:
+    if (packet := mission.get("task_packet")) is None:
         context = mission["context_packet"]
         packet = {
             "packet_sha256": mission["mission_sha256"],

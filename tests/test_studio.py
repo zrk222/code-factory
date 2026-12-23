@@ -4698,7 +4698,12 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
             ],
         )
         snapshot["assembly"] = assembly
-        page.evaluate("clearTimeout(timer); poll()")
+        # A timer can already own the fetch. Wait for it before requesting
+        # the next fixture, then hold that snapshot during the motion check.
+        page.wait_for_function("() => !inFlight && !streamActive && !!agentEpoch")
+        page.evaluate(
+            "async () => { clearTimeout(timer); await poll(); clearTimeout(timer); }"
+        )
         expect(route).to_have_attribute("data-from", source)
         expect(route).to_have_attribute(
             "data-to", "forge" if target == "forgeline" else target
@@ -4945,7 +4950,7 @@ def _assert_live_pending_checks(page, expect):
         started_at:"2026-01-01T00:00:07Z",heartbeat_at:"2026-01-01T00:00:08Z"};
       paint({...pendingRun,operations:[empty,...pendingRun.operations]});
     }""")
-    expect(card).to_contain_text("architecture complete")
+    expect(card).to_contain_text("Architecture complete")
     expect(page.locator("#attention-count")).to_have_text("0")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
@@ -10195,6 +10200,7 @@ def test_live_page_explains_a_rejected_command(tmp_path):
             "const actionName = row => row.action, stageSummary = String;",
             rule("notRun", ";\n"),
             rule("needsReview", ";\n"),
+            rule("reviewedRow", ";\n"),
             rule("outcome", '"Running";'),
             rule("completedRow", ";\n"),
             rule("limitedScan", ";\n"),
@@ -10213,7 +10219,8 @@ def test_live_page_explains_a_rejected_command(tmp_path):
     )
     script = tmp_path / "rules.cjs"
     script.write_text(source, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, check=True)
+    result = subprocess.run([node, str(script)], capture_output=True)
+    assert result.returncode == 0, result.stderr.decode("utf8", errors="replace")
     text, review, plain, open_issue, later = json.loads(result.stdout)
     assert later == "2026-01-01T00:00:03Z"
     assert text.startswith("Not run") and "command or option" in text

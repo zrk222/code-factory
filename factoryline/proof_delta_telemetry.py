@@ -1,12 +1,16 @@
-"""Portable mutation receipts and local projections for verified proof telemetry.
+"""Source finding identities, portable mutation receipts and proof telemetry.
 
-This module only hashes already-verified inputs. It does not read files, run
+This module derives identities from caller-supplied evidence. It does not read files, run
 commands, or grant any authority; Graph Ops owns the read-only node projection.
 """
 
 from __future__ import annotations
 
-
+import ast
+import copy
+import io
+import tokenize
+from urllib.parse import quote
 from typing import Any
 import re
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -411,8 +415,202 @@ def _last_gates(operations):
         "gate",
     }
     for row in operations:
+        if row.get("verdict") == "NO_CHANGES" or row.get("not_run") == "usage":
+            continue
         if row["action"] in actions and row["status"] == "finished":
             prior = gates.get(row["brick"])
             if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
                 gates[row["brick"]] = row
     return gates
+
+
+def _find_enclosing_symbol(
+    node: ast.AST, line: int, prefix: str
+) -> tuple[int, int, str] | None:
+    best: tuple[int, int, str] | None = None
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        start = getattr(child, "lineno", 0)
+        end = getattr(child, "end_lineno", None) or start
+        if not (start <= line <= end):
+            continue
+        full = f"{prefix}.{child.name}" if prefix else child.name
+        candidate = (end - start, start, full)
+        nested = _find_enclosing_symbol(child, line, full)
+        winner = (
+            nested if nested is not None and nested[0] <= candidate[0] else candidate
+        )
+        if best is None or winner[0] <= best[0]:
+            best = winner
+    return best
+
+
+def _enclosing_python_symbol(
+    source: str,
+    line: int,
+    tree_cache: dict[str, ast.AST | None] | None = None,
+    path: str = "",
+) -> str:
+    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
+    if not source or line <= 0:
+        return "<module>"
+    tree: ast.AST | None
+    if tree_cache is not None and path in tree_cache:
+        tree = tree_cache[path]
+    else:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree_cache is not None:
+            tree_cache[path] = tree
+    if tree is None:
+        return "<module>"
+    best = _find_enclosing_symbol(tree, line, "")
+    return best[2] if best is not None else "<module>"
+
+
+def _normalized_code_span(
+    source: str, line: int, end_line: int, *, is_python: bool
+) -> str:
+    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
+    lines = source.splitlines()
+    if not lines or line <= 0:
+        return ""
+    start_idx = max(0, min(line - 1, len(lines) - 1))
+    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
+    snippet = "\n".join(lines[start_idx : end_idx + 1])
+    if is_python:
+        ignored = {
+            tokenize.COMMENT,
+            tokenize.NL,
+            tokenize.NEWLINE,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+            tokenize.ENCODING,
+            tokenize.ENDMARKER,
+        }
+        try:
+            tokens = [
+                tok.string
+                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
+                if tok.type not in ignored and tok.string
+            ]
+            if tokens:
+                return " ".join(tokens)
+        except (tokenize.TokenError, IndentationError):
+            pass
+    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
+    return " ".join(cleaned.split())
+
+
+def _legacy_static_finding_id(row: dict[str, Any]) -> str:
+    """Compute legacy line-dependent SHA-256 matching prior ``_sarif_result`` hash."""
+
+    severity = row.get("severity", "INFO")
+    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
+    rule = row.get("code") or row.get("rule_id") or "FINDING"
+    rule = (
+        rule
+        if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", rule)
+        else "FINDING"
+    )
+    msg = row.get("message") or row.get("summary") or row.get("remediation")
+    msg_text = msg if isinstance(msg, str) and msg else "Review finding evidence."
+    result: dict[str, Any] = {
+        "ruleId": rule,
+        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
+            severity.upper(), "note"
+        ),
+        "message": {
+            "text": "".join(c if c.isprintable() else " " for c in msg_text)[:2048]
+            or "Review finding evidence."
+        },
+        "properties": {"originalSeverity": severity},
+    }
+    path, line = row.get("path"), row.get("line")
+    if isinstance(path, str) and path and type(line) is int and line > 0:
+        result["locations"] = [
+            {
+                "physicalLocation": {
+                    "artifactLocation": {"uri": quote(path, safe="/")},
+                    "region": {"startLine": line},
+                }
+            }
+        ]
+    return sha256_hex(json.dumps(result, sort_keys=True, ensure_ascii=True).encode())
+
+
+def _finding_coordinate(row: dict[str, Any], name: str, default: int = 0) -> int:
+    value = row.get(name)
+    return int(value or default) if isinstance(value, int) else default
+
+
+def _finding_scan_order(row: dict[str, Any]) -> tuple[str, int, int, str]:
+    return (
+        str(row.get("path") or ""),
+        _finding_coordinate(row, "line"),
+        _finding_coordinate(row, "column"),
+        str(row.get("code") or row.get("rule_id") or ""),
+    )
+
+
+def _declaration_rename(row, tree, role_pattern):
+    """Bind only a standalone literal declaration, optionally returned directly."""
+    line = _finding_coordinate(row, "line")
+    scope = next(
+        (
+            node
+            for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.lineno <= line <= node.end_lineno
+        ),
+        tree,
+    )
+    if len(scope.body) > 2:
+        return None
+    match scope.body:
+        case [
+            ast.Assign(
+                targets=[ast.Name(id=name)], value=ast.Constant() as value
+            ) as assignment,
+            *rest,
+        ]:
+            pass
+        case _:
+            return None
+    roles = role_pattern.findall(name.lower())
+    if (
+        assignment.lineno != line
+        or assignment.end_lineno != line
+        or row.get("facts") != {"name": name}
+        or len(roles) != 1
+        or not _simple_declaration_use(scope, name, rest)
+    ):
+        return None
+    header = copy.copy(scope)
+    header.body = []
+    return _sha(
+        [
+            "factory.declaration-rename.v1",
+            row["path"],
+            row["code"],
+            row.get("message"),
+            roles,
+            ast.dump(header),
+            ast.dump(value),
+            bool(rest),
+        ]
+    )
+
+
+def _simple_declaration_use(scope, name, rest):
+    if any(isinstance(node, ast.arg) and node.arg == name for node in ast.walk(scope)):
+        return False
+    match rest:
+        case []:
+            return True
+        case [ast.Return(value=ast.Name(id=returned))]:
+            return returned == name
+    return False
