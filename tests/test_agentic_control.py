@@ -4080,6 +4080,29 @@ def test_strict_stop_gate_requires_a_cf_check_after_the_last_code_edit(
     assert _strict_stop(tmp_path, capsys, monkeypatch, docs) == {}
 
 
+@pytest.mark.parametrize(
+    ("report", "verified"),
+    [
+        ({"verdict": "PASS", "lanes": [{"full_scan_state": "INCOMPLETE"}]}, True),
+        ({"verdict": "WARN", "lanes": [{"full_scan_state": "INCOMPLETE"}]}, False),
+        ({"verdict": "BLOCKED"}, False),
+        ({"verdict": "PASS", "gate": {"decision": "BLOCK"}}, False),
+    ],
+)
+def test_strict_stop_gate_reads_the_verdict_of_a_json_check(
+    tmp_path, capsys, monkeypatch, report, verified
+) -> None:
+    transcript = _session(
+        tmp_path / "a.jsonl",
+        _prompt("speed it up"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *_tool("t2", "Bash", json.dumps(report), command="factory check --json"),
+        _said("Here is a summary of the change."),
+    )
+    result = _strict_stop(tmp_path, capsys, monkeypatch, transcript)
+    assert (result.get("decision") != "block") is verified
+
+
 def _pushed_repo(root: Path) -> Path:
     """A clean git repository whose only commit is already on a remote branch."""
     root.mkdir()
