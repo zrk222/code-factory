@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from factoryline.review_audits import security_scan
+from factoryline.security_effect_audit import source_replaces_builtin
 from factoryline.security_sensors.core import (
     RULES,
     compile_patterns,
@@ -626,3 +627,23 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
     (tmp_path / "patch.py").write_text(patch, encoding="utf-8")
     sibling = "getattr(yaml, '__with_libyaml__', False)\n"
     assert _yaml_reader_findings(tmp_path, sibling)
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        (b"builtins.getattr = wrapper\n", True),
+        (b"del builtins.getattr\n", True),
+        (b"namespace['getattr'] = wrapper\n", True),
+        (b"namespace.update({'getattr': wrapper})\n", True),
+        (b"setattr(builtins, 'getattr', wrapper)\n", True),
+        (b"builtins.getattr = (\n", True),
+        (b"flag = getattr(module, 'name', None)\n", False),
+        (b"allowed = {'getattr', 'isinstance'}\n", False),
+        (b"describe('getattr')\n", False),
+        (b"builtins.isinstance = wrapper\n", False),
+    ],
+)
+def test_source_replaces_builtin_reads_writes_not_mentions(source, expected):
+    """A write to the builtin counts; a call or a mention does not."""
+    assert source_replaces_builtin(source, "getattr") is expected
