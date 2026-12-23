@@ -3527,6 +3527,7 @@ _DB_CACHE_BYTES = 0
 _DB_CACHE_LOCK = threading.RLock()
 _DB_LOG_FILTER_LOCK = threading.RLock()
 _DB_EXTRACTOR_ID = "native-db-v1"
+_DB_SIGNALS = (b"sqlalchemy", b"sqlite3", b"psycopg", b"alembic")
 
 
 def _nested_async_runner_invocations(test, definitions, targets, aliases):
@@ -3719,7 +3720,41 @@ def database_structure(
     return _database_structure(sources, dialect, migration_order)
 
 
-def _database_structure(sources, dialect, migration_order, python_trees=None):
+def _db_streamed_sources(root, inventory, read_source, snapshots):
+    """Examine files whose bytes were not kept, holding one file's bytes at a time.
+
+    The projection needs only a parsed tree, a digest and a size for Python. A
+    file that cannot be read, decoded or parsed keeps its row and its gap.
+    """
+    streamed = SimpleNamespace(files={}, trees={}, signaled=False)
+    rows = []
+    for row in inventory or ():
+        path = row.get("path", "")
+        if row.get("state") == "read" and not row.get("retained"):
+            try:
+                raw = read_source(root, path)
+                raw.decode("utf-8", errors="strict")
+                digest = sha256(raw).hexdigest()
+                tree = (snapshots or {}).get(root / path)
+                if (
+                    not isinstance(tree, ast.Module)
+                    or getattr(tree, "_oracle_source_sha256", None) != digest
+                ):
+                    tree = ast.parse(raw, filename=path)
+            except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
+                rows.append(row)
+                continue
+            streamed.files[path] = (digest, len(raw))
+            streamed.trees[path] = tree
+            streamed.signaled |= any(signal in raw for signal in _DB_SIGNALS)
+            row = {**row, "retained": True}
+        rows.append(row)
+    return streamed, None if inventory is None else rows
+
+
+def _database_structure(
+    sources, dialect, migration_order, python_trees=None, streamed=None
+):
     """Project database facts, optionally reusing only invocation-owned trees."""
     from hashlib import sha256 as _sha256
 
@@ -3731,6 +3766,12 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
             "UNSUPPORTED", ["unsupported_dialect"], [], [], [], [], dialect_key
         )
     manifest, inputs, gaps, sql_count = _db_inventory(sources, _sha256)
+    for path, (digest, size) in (streamed or {}).items():
+        manifest.append({"path": path, "sha256": digest, "size": size})
+        inputs.append((path, b"", digest, "python"))  # facts come from its tree
+    if streamed:
+        manifest.sort(key=lambda row: row["path"])
+        inputs.sort(key=lambda row: row[0])
     inputs, order_gaps, normalized_order = _db_apply_migration_order(
         inputs, migration_order
     )

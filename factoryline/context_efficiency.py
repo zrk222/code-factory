@@ -2543,15 +2543,18 @@ def _database_workspace_context(
     root, python_sources, read_source, python_inventory=None, oracle_snapshots=None
 ):
     """Build the JSON projection without exposing parser trees to callers."""
-    from .intent_quality import database_structure
+    from . import intent_quality as iq
 
     paths, gaps = _database_sql_paths(root)
+    streamed, python_inventory = iq._db_streamed_sources(
+        root, python_inventory, read_source, oracle_snapshots
+    )
     python_gaps = _database_python_inventory_gaps(python_inventory, python_sources)
     gaps.extend(python_gaps)
-    database_signals = bool(paths) or any(
-        any(name in raw for name in (b"sqlalchemy", b"sqlite3", b"psycopg", b"alembic"))
-        for raw in python_sources.values()
+    database_signals = bool(paths or streamed.signaled) or any(
+        any(name in raw for name in iq._DB_SIGNALS) for raw in python_sources.values()
     )
+    released = streamed.files if database_signals else {}
     selected = (
         {path.relative_to(root).as_posix(): raw for path, raw in python_sources.items()}
         if database_signals
@@ -2560,7 +2563,7 @@ def _database_workspace_context(
     config, config_binding = _database_configuration(root, read_source, gaps)
     bindings = [config_binding] if config_binding else []
     bindings.extend(_database_sql_sources(root, paths, read_source, selected, gaps))
-    if not selected or any("limit" in gap for gap in gaps):
+    if not (selected or released) or any("limit" in gap for gap in gaps):
         result = {
             "status": "NOT_APPLICABLE",
             "gaps": [],
@@ -2570,27 +2573,26 @@ def _database_workspace_context(
             "source_manifest": [],
         }
     else:
-        if oracle_snapshots is None:
-            result = database_structure(
+        if oracle_snapshots is None and not released:
+            result = iq.database_structure(
                 selected,
                 config.get("dialect", "postgres"),
                 migration_order=config.get("migration_order"),
             )
         else:
-            from .intent_quality import _database_structure
-
-            trees = {
+            trees = streamed.trees | {
                 path.relative_to(root).as_posix(): tree
                 for path, raw in python_sources.items()
-                if isinstance((tree := oracle_snapshots.get(path)), ast.Module)
+                if isinstance((tree := (oracle_snapshots or {}).get(path)), ast.Module)
                 and getattr(tree, "_oracle_source_sha256", None)
                 == hashlib.sha256(raw).hexdigest()
             }
-            result = _database_structure(
+            result = iq._database_structure(
                 selected,
                 config.get("dialect", "postgres"),
                 config.get("migration_order"),
                 trees,
+                released,
             )
         if "dialect" not in config:
             gaps.append("database_dialect_confirmation_required")
@@ -2600,6 +2602,8 @@ def _database_workspace_context(
     result["discovery"] = _database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
+    if released:
+        result["discovery"]["python_sources_streamed"] = len(released)
     result["configuration_sources"] = bindings
     result.pop("graph_digest", None)
     result["graph_digest"] = _sha(result)

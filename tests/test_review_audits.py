@@ -6670,16 +6670,12 @@ def test_security_scan_falls_back_to_secure_reads_when_bytes_are_not_retained(
     monkeypatch.setattr(module, "_oracle_source_inputs", discard_retained)
     actual = security_scan(tmp_path, cache_enabled=False)
 
-    assert expected["state"] == "CLEAN"
-    assert actual["state"] == "INCOMPLETE"
+    assert expected["state"] == actual["state"] == "CLEAN"
     assert actual["sources"] == expected["sources"]
     assert actual["findings"] == expected["findings"]
-    assert actual["database_context"]["status"] == "INCOMPLETE"
-    assert (
-        "database_python_source_retention_limit:app.py"
-        in actual["database_context"]["gaps"]
-    )
-    assert len(reads) == 5
+    assert actual["database_context"]["status"] == "NOT_APPLICABLE"
+    assert actual["database_context"]["gaps"] == []
+    assert len(reads) == 6  # one more: the database check reads it, then lets it go
 
 
 @pytest.mark.parametrize(
@@ -16962,6 +16958,69 @@ def test_test_directory_findings_are_listed_without_failing(
     assert report["state"] == "BLOCKED"
     assert f"HIGH SECURITY_DYNAMIC_EXECUTION: {relative}:2" in output
     assert ("1 finding(s) in test directories" in output) is (expected == 0)
+
+
+def _untraced_source(root, relative="app.py"):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "import sqlite3\n\n\ndef load(store):\n"
+        "    return store.execute('SELECT id FROM accounts').fetchall()\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("beside", [None, "tests/helper.py", "other.py"])
+def test_untraced_database_details_are_listed_without_failing(tmp_path, capsys, beside):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _untraced_source(tmp_path)
+    if beside:
+        _exec_source(tmp_path, beside)
+    args, report = _legacy_security_report(tmp_path)
+    expected = 2 if beside == "other.py" else 0
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # Neither the state nor the evidence changes: this is not a clean report.
+    assert report["state"] == ("BLOCKED" if beside else "INCOMPLETE")
+    assert report["database_context"]["status"] == "INCOMPLETE"
+    gap = "python_execute_receiver_unproven:app.py"
+    assert gap in report["database_context"]["gaps"]
+    assert ("database detail(s) not verified" in output) is (expected == 0)
+    assert (gap in output) is (expected == 0)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report, db: db["gaps"].append("database_python_source_unreadable:a.py"),
+        lambda report, db: db["gaps"].append("source_size_limit"),
+        lambda report, db: db["gaps"].append("a_new_kind:app.py"),
+        lambda report, db: db.update(gaps=[]),
+        lambda report, db: db.update(status="UNSUPPORTED"),
+        lambda report, db: db.pop("discovery"),
+        lambda report, db: db["discovery"].update(inventory_complete=False),
+        lambda report, db: db["discovery"].update(python_sources_complete=False),
+        lambda report, db: (
+            db["gaps"].append("query_table_unresolved:users"),
+            db["tables"].append({"name": "accounts"}),
+        ),
+        lambda report, db: report["audit_coverage"].update(complete=False),
+        lambda report, db: report.update(parse_errors=["app.py"]),
+        lambda report, db: report.update(state="NO_SOURCES"),
+        lambda report, db: report.update(
+            findings=[{"path": "tests/a.py", "code": "QUALITY_UNKNOWN_TEST_ORACLE"}]
+        ),
+    ],
+)
+def test_other_database_gaps_still_fail_the_audit(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _untraced_source(tmp_path)
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 0
+    change(report, report["database_context"])
+    assert bounded_security_exit_code(args, report) != 0
 
 
 def test_discovery_only_collection_still_fails_with_only_test_findings(tmp_path):

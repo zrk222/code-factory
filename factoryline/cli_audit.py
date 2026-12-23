@@ -721,11 +721,8 @@ def _finish_bounded_security(args, result):
                 f"{item['severity']} {item['code']}: {item['path']}:{item['line']} — {item['message']}"
             )
         print(result["action_summary"])
-        if _only_test_findings_remain(result):
-            print(
-                f"{len(result['findings'])} finding(s) in test directories are "
-                "listed for review and do not fail this audit."
-            )
+        if _only_listed_details_remain(result):
+            _print_listed_details(result)
         _print_finding_tier_report(result.get("finding_tier_report"))
     return bounded_security_exit_code(args, result)
 
@@ -736,29 +733,48 @@ def _in_test_directory(path):
     return "tests" in parts[:-1] and not {"", ".", ".."} & set(parts)
 
 
-def _only_test_findings_remain(result):
-    """Return whether complete evidence leaves only findings in test directories.
+def _only_listed_details_remain(result):
+    """Return whether nothing but test findings and untraced database details is left.
 
-    The report keeps every finding and its state. Missing or partial evidence
-    never qualifies, so this changes the exit status and nothing else.
+    The report keeps every finding, every gap and its state. Any other missing or
+    partial evidence never qualifies, so this changes the exit status and nothing else.
     """
+    from .audit_action_refs import untraced_database_details
+
     findings = result.get("findings")
+    database = result.get("database_context") or {}
+    untraced = untraced_database_details(database)
+    states = {"BLOCKED", "FINDINGS"} if findings else set()
     return (
-        bool(findings)
-        and result.get("state") in {"BLOCKED", "FINDINGS"}
+        isinstance(findings, list)
+        and result.get("state") in states | ({"INCOMPLETE"} if untraced else set())
         and all(
             _in_test_directory(item.get("path"))
             and item.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE"
             for item in findings
         )
         and result.get("audit_coverage", {}).get("complete") is True
-        and result.get("database_context", {}).get("status")
-        in {"COMPLETE", "NOT_APPLICABLE"}
+        and (bool(untraced) or database.get("status") in {"COMPLETE", "NOT_APPLICABLE"})
         and not any(
             result.get(name)
             for name in ("parse_errors", "unreadable_sources", "oversized_sources")
         )
     )
+
+
+def _print_listed_details(result):
+    """Say what was listed without failing, so exit 0 never reads as all clear."""
+    if result["findings"]:
+        print(
+            f"{len(result['findings'])} finding(s) in test directories are "
+            "listed for review and do not fail this audit."
+        )
+    if gaps := (result.get("database_context") or {}).get("gaps"):
+        print(
+            f"{len(gaps)} database detail(s) not verified. They do not fail this audit:"
+        )
+        for gap in gaps:
+            print(f"  {ascii(gap)[1:-1]}")
 
 
 def bounded_security_exit_code(args, result):
@@ -772,7 +788,7 @@ def bounded_security_exit_code(args, result):
         return 2
     if getattr(args, "defect_policy", "legacy-v1") != "legacy-v1":
         return result.get("defect_policy_decision", {}).get("exit_code", 2)
-    if _only_test_findings_remain(result):
+    if _only_listed_details_remain(result):
         return 0
     return 0 if result["state"] == "CLEAN" else 2 if result["state"] == "BLOCKED" else 1
 
