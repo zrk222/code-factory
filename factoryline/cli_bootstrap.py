@@ -359,7 +359,10 @@ def _recheck_prerequisite(root, deadline, base, report, scope):
         if snapshot["base"] != report["snapshot"]["base"]:
             raise ValueError("Assembly base has changed.")
         rules = lap._check_policy(root, deadline, snapshot)
-        missions = lap._daily_routes(snapshot["paths"], rules, None)
+        # The original UI or spec may no longer differ from base. Keep its gates.
+        paths = sorted(set(snapshot["paths"]).union(report["snapshot"]["paths"]))
+        evidence["snapshot"] = dict(snapshot, paths=paths)
+        missions = lap._daily_routes(paths, rules, report["missions"][0])
         args = SimpleNamespace(
             since=base,
             physical_matrix=None,

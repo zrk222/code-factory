@@ -11270,6 +11270,42 @@ _NO_FINDING_FAILURES = {
 }
 
 
+def test_live_recheck_receipt_staged_digest_includes_gate_and_checks():
+    from factoryline import live_activity as live
+
+    report = dict(
+        staged_scope={"kind": "git_index"},
+        gate={"decision": "PASS"},
+        fast_checks=dict(
+            findings=[], patterns=dict(state="OK"), dependencies=dict(state="SKIPPED")
+        ),
+    )
+    report["run_receipt_sha256"] = live.compat_sha(report)
+    assert live._static_receipt_current(report)
+    report["gate"]["decision"] = "BLOCK"
+    assert not live._static_receipt_current(report)
+
+
+def test_live_recheck_receipt_preserves_original_mission_and_ui(tmp_path, monkeypatch):
+    from factoryline import cli_bootstrap as boot, cli_first_lap as lap
+
+    old = dict(missions=["feature"], snapshot=dict(base="b", paths=["page.html"]))
+    monkeypatch.setattr(
+        lap, "_check_snapshot", lambda *_: dict(base="b", head="h", paths=["x.py"])
+    )
+    monkeypatch.setattr(lap, "_check_policy", lambda *_: {})
+    calls = []
+
+    def bricks(request, deadline):
+        calls.append(request[1:4])
+        return dict(lanes=[dict(lane="assembly", state="PASS")], actions=[])
+
+    monkeypatch.setattr(lap, "_bounded_bricks", bricks)
+    result = boot._recheck_prerequisite(tmp_path, 123, "b", old, "assembly")
+    assert calls == [[["feature"], True, "h"]]
+    assert result["lanes"][0]["state"] == "PASS"
+
+
 def test_live_recheck_receipt_requires_same_host_and_current_head(
     tmp_path, monkeypatch
 ):
