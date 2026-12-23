@@ -28,7 +28,6 @@ from .repo_coordination import (
     _scan_cache_files,
 )
 
-from .audit_taxonomy import _canonical
 from .agent_contract import (
     audit_remediation_packet as audit_remediation_packet,
     _expected_reference as _expected_reference,
@@ -53,6 +52,8 @@ from collections import defaultdict
 from contextlib import ExitStack
 from types import MappingProxyType
 import os
+
+_canonical = canonical_bytes
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
