@@ -342,6 +342,66 @@ def test_session_lock_is_released_on_writer_failure(tmp_path: Path):
         assert not list(tmp_path.glob("*.json"))
 
 
+def _recorder_module():
+    import importlib.util
+
+    hook = (
+        Path(__file__).parents[1]
+        / "plugins/code-factory-session-recorder/scripts/record_hook.py"
+    )
+    spec = importlib.util.spec_from_file_location("recorder_hook", hook)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize(
+    ("others_keep_saving", "stalled", "longest", "gets_the_lock"),
+    [(True, 2.0, 30.0, True), (False, 0.4, 30.0, False), (True, 30.0, 0.6, False)],
+    ids=["busy queue keeps its place", "stuck writer", "endless queue"],
+)
+def test_session_lock_waits_while_other_events_are_being_saved(
+    tmp_path: Path,
+    others_keep_saving: bool,
+    stalled: float,
+    longest: float,
+    gets_the_lock: bool,
+):
+    """A slow disk with several events in line must not lose the last one."""
+    import threading
+    import time
+
+    recorder = _recorder_module()
+    recorder._STALLED_SECONDS, recorder._LONGEST_WAIT = stalled, longest
+    held, done = threading.Event(), threading.Event()
+
+    def hold():
+        with recorder.session_lock(tmp_path):
+            held.set()
+            # Only the busy queue ends by itself. The others outlast the waiter.
+            for number in range(28 if gets_the_lock else 200):
+                if done.wait(0.1):
+                    return
+                if others_keep_saving:
+                    (tmp_path / f"{number:06d}-stop.json").write_text("{}")
+
+    writer = threading.Thread(target=hold)
+    writer.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        if gets_the_lock:
+            with recorder.session_lock(tmp_path):
+                assert time.monotonic() - started > stalled
+        else:
+            with pytest.raises(TimeoutError), recorder.session_lock(tmp_path):
+                pass
+            assert time.monotonic() - started >= min(stalled, longest)
+    finally:
+        done.set()
+        writer.join()
+
+
 def test_claude_hook_plugin_concurrent_events_form_an_immutable_chain(
     tmp_path: Path,
 ) -> None:
