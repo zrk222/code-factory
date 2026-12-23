@@ -498,6 +498,11 @@ def add_commercial_parser(sub: Any) -> None:
     )
     doctor.add_argument("--json", action="store_true")
 
+    founding = commercial_sub.add_parser("founding", help="local registration only")
+    founding.add_argument("founding_cmd", choices=("claim", "status", "verify"))
+    founding.add_argument("--seat-file", help="local registration path")
+    founding.add_argument("--json", action="store_true")
+
     serve = commercial_sub.add_parser(
         "serve",
         help="run the Stripe webhook / entitlement service (operator only)",
@@ -874,6 +879,10 @@ def _dispatch_commercial_cmd(
     usage_ledger: Any,
 ) -> int:
     cmd = args.commercial_cmd
+    if cmd == "founding":
+        data, code = policy_mod.founding_record(args.founding_cmd, args.seat_file, now)
+        _print_commercial(data if args.json else data["message"], args.json)
+        return code
     handlers = {
         "plan": lambda: (
             _print_commercial(

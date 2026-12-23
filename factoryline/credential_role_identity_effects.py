@@ -2232,7 +2232,10 @@ def captured_function_valid(function, path, index):
     return bool(
         isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
         and index.validate(path)
-        and any(node is function for node in ast.walk(index.snapshots[path]))
+        and (
+            any(node is function for node in index.snapshots[path].body)
+            or any(node is function for node in ast.walk(index.snapshots[path]))
+        )
     )
 
 

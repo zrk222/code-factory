@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Code Factory</title>
+<style>
+:root { color-scheme: light dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 16px;
+  background: var(--color-background-primary, #fff);
+  color: var(--color-text-primary, #1f1f1f);
+  font: 13px/1.5 var(--font-sans, system-ui, sans-serif);
+}
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+h1 { font-size: 15px; margin: 0; flex: 1 1 auto; }
+h2 { font-size: 13px; margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+p { margin: 0; }
+button {
+  font: inherit; color: inherit; cursor: pointer; min-height: 28px; padding: 3px 10px;
+  background: var(--color-background-secondary, #f3f3f3);
+  border: 1px solid var(--color-border-primary, #c9c9c9); border-radius: 6px;
+}
+button:hover:not(:disabled) { background: var(--color-background-tertiary, #e7e7e7); }
+button:focus-visible { outline: 2px solid var(--color-ring-primary, #2563eb); outline-offset: 1px; }
+button:disabled { opacity: .6; cursor: progress; }
+.muted { color: var(--color-text-secondary, #5c5c5c); }
+#summary { margin: 10px 0 14px; font-weight: 600; }
+#status { min-height: 20px; }
+.file { border-top: 1px solid var(--color-border-secondary, #e2e2e2); padding: 12px 0; }
+.file > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.file > div h2 { flex: 1 1 160px; }
+ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+li {
+  padding: 8px 10px; border-radius: 6px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border-left: 3px solid var(--color-border-primary, #9a9a9a);
+}
+li[data-level="blocking"] { border-left-color: var(--color-border-danger, #c62828); }
+li[data-level="new"] { border-left-color: var(--color-border-warning, #b26a00); }
+li p { overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Code Factory</h1>
+  <button id="cpu" type="button" hidden>Optimize CPU</button>
+  <button id="refresh" type="button" disabled>Check again</button>
+</header>
+<p id="summary">Loading…</p>
+<p id="status" class="muted" role="status" aria-live="polite"></p>
+<main id="files"></main>
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

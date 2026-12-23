@@ -1,8 +1,7 @@
 """Privacy-safe lifecycle telemetry for FactoryLine CLI operations.
 
-The recorder is deliberately local and aggregate-friendly.  It captures command
-family, lifecycle status, timing, exit code, and immutable package provenance,
-but never prompts, paths, arguments, source, or logs.
+The recorder is local. It captures command family, status, timing, exit code and
+package provenance, but never prompts, paths, arguments, source, or logs.
 """
 
 from __future__ import annotations
@@ -256,6 +255,8 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     argv = tuple(argv)
     if not argv:
         return True
+    if argv[:2] == ("intake", "plan"):
+        return not any(arg.startswith("--approv") for arg in argv[2:])
     if argv[:2] in {("appforge", "prove"), ("revenue", "appforge-prove")}:
         flags = {value.partition("=")[0] for value in argv[2:]}
         return (
@@ -264,15 +265,14 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
     if _scan_machine_option(argv, ("--output-contract", "--pre-commit-config")):
         return True
     prefix: list[str] = []
-    for item in argv:
+    for item in argv[:2]:
         value = str(item)
         if value.startswith("-"):
             break
         prefix.append(value)
-        if len(prefix) == 2:
-            break
     return tuple(prefix) in {
         ("home",),
+        ("status",),
         ("memory", "brief"),
         ("github", "overview"),
         ("graph", "ops"),

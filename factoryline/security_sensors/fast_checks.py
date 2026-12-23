@@ -52,11 +52,29 @@ _TEXT_KINDS = {
     ".md": "markdown",
     ".markdown": "markdown",
 }
+_WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
 _CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
 
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError("Nonstandard JSON constant")
+
+
+def _text_kind(name: str) -> str | None:
+    """Other YAML may be a template, so only workflow files are parsed strictly."""
+    if _WORKFLOW.fullmatch(name.replace("\\", "/")):
+        return "workflow"
+    return _TEXT_KINDS.get(Path(name).suffix.lower())
+
+
+def _check_workflow(text: str) -> None:
+    """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
+    for _ in _policy_yaml(text):
+        pass
+    root = next(iter(_yaml_documents(text)), None)
+    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
+    if not {"on", "jobs"} <= set(keys):
+        raise ValueError("workflow needs on and jobs")
 
 
 def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
@@ -75,6 +93,8 @@ def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
+        elif kind == "workflow":
+            _check_workflow(text)
     except (ValueError, RecursionError) as exc:
         return getattr(
             exc, "lineno", None
@@ -104,7 +124,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
-        for kind in dict.fromkeys(_TEXT_KINDS.values())
+        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow"])
     }
     findings = []
     unsupported = set()
@@ -112,7 +132,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
-        kind = _TEXT_KINDS.get(suffix)
+        kind = _text_kind(name)
         if kind in {None, "source"} and suffix != ".py":
             unsupported.add(suffix or "(no extension)")
         if not kind:
@@ -260,8 +280,7 @@ def captured_patterns(stage, sources, excluded):
 
 
 def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
-    manifests = lb.discover_manifests(root)
-    if not manifests:
+    if not (manifests := lb.discover_manifests(root)):
         return {"state": "NO_MANIFESTS"}, []
     report = lb.check_manifests(manifests)
     rows = [
@@ -1017,35 +1036,38 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _policy_yaml(text):
+def _yaml_documents(text):
+    """Parse without building objects, so tags and templates run nothing."""
     import yaml
 
     try:
-        for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
-            todo = [root]
-            seen = set()
-            while todo:
-                node = todo.pop()
-                if node is None or id(node) in seen:
-                    continue
-                seen.add(id(node))
-                if isinstance(node, yaml.SequenceNode):
-                    todo.extend(node.value)
-                elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml.ScalarNode)
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, scalar_type):
+def _policy_yaml(text):
+    for root in _yaml_documents(text):
+        todo = [root]
+        seen = set()
+        while todo:
+            node = todo.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if node.id == "sequence":
+                todo.extend(node.value)
+            elif node.id == "mapping":
+                yield from _policy_yaml_items(node, todo)
+
+
+def _policy_yaml_items(node, todo):
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, scalar_type) or key.value in keys:
+        if key.id != "scalar" or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, scalar_type) and (
-            rule := _policy_option(key.value, value.value)
-        ):
+        if value.id == "scalar" and (rule := _policy_option(key.value, value.value)):
             yield rule, key.start_mark.line + 1
         todo.append(value)
 
@@ -1460,6 +1482,7 @@ _POLICY_REASONS = {
     "reserved": "Generated .factory state is excluded from project inputs.",
     "index_size": "Blob exceeds the Git index capture limit. Review the file separately.",
     "excluded": "Directory excluded by workspace scope. Its contents were not inventoried.",
+    "tool_cache": "Generated tool cache with no tracked file. Its contents were not checked.",
     "python_lane": "Delegated to the separately reported Python lane.",
     "python_limit": "The Python lane stopped before parsing because its file count limit was exceeded.",
     "python_size": "The Python source exceeds its analyzer byte limit.",
@@ -1638,6 +1661,50 @@ def _apply_python_coverage(inputs, bindings, errors, fallback):
         )
 
 
+_TOOL_CACHES = (".forge/qa-cache", ".mypy_cache", ".ruff_cache", ".pytest_cache")
+_UNCHECKED_HANDLING = frozenset({"excluded", "python_lane"})
+_OPAQUE_SUFFIXES = (
+    *(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".mp4"),
+    *(".zip", ".gz", ".jar", ".whl", ".vsix", ".db", ".sqlite", ".woff2"),
+)
+
+
+def _tracked_names(root):
+    """Names in this repository's own Git index, or None when Git cannot tell."""
+    # A staged snapshot has no index of its own.
+    if not os.path.lexists(root / ".git"):
+        return None
+    try:
+        return {name.casefold() for name in git_inventory_names(root, True)}
+    except (OSError, ValueError):
+        return None
+
+
+def _is_tracked(name, tracked):
+    """Git lists a submodule as one name, so a listed parent also counts."""
+    parts = name.casefold().split("/")
+    return any("/".join(parts[:end]) in tracked for end in range(len(parts), 0, -1))
+
+
+def _exclude_tool_caches(inputs, tracked):
+    """Leave a root cache out only when Git confirms that it tracks nothing there."""
+    if tracked is None:
+        return
+
+    def inside(folder, name):
+        return name.startswith(folder + "/")
+
+    # Git lists a submodule as one name, so a listed parent also counts as tracked.
+    unused = [
+        folder
+        for folder in _TOOL_CACHES
+        if not any(inside(folder, n) or inside(n, folder + "/") for n in tracked)
+    ]
+    for row in inputs:
+        if any(inside(folder, row["path"]) for folder in unused):
+            row.setdefault("reason_code", "tool_cache")
+
+
 def _policy_skip(row, remaining, byte_limit):
     if row.get("reason_code"):
         return row["reason_code"]
@@ -1656,28 +1723,56 @@ def check_file_policy(
     root: Path, inputs: list[dict], limit: int, *, static=None, records_required=False
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
+    tracked = None
     if static is not None:
         inputs = [dict(row) for row in inputs]
         _python_file_reasons(inputs, static)
+        tracked = _tracked_names(root)
+        _exclude_tool_caches(inputs, tracked)
     return _policy_rows(
-        root, inputs, limit, _POLICY_TOTAL, [], [], records_required=records_required
+        root,
+        inputs,
+        limit,
+        _POLICY_TOTAL,
+        [],
+        [],
+        records_required=records_required,
+        tracked=tracked,
     )
 
 
 def _policy_rows(
-    root, inputs, remaining, byte_limit, files, leads, *, records_required=False
+    root,
+    inputs,
+    remaining,
+    byte_limit,
+    files,
+    leads,
+    *,
+    records_required=False,
+    tracked=None,
 ):
     # Keep the same file and byte ceilings. Generated reports must not starve
-    # source checks merely because their directory sorts before the code.
+    # source checks merely because their directory sorts before the code. Tracked
+    # files go before untracked ones of the same kind, small before bulky, and
+    # binary files wait until the text has been checked.
     ordered = sorted(
-        inputs, key=lambda r: (not polyglot_language(r["path"]), r["path"])
+        inputs,
+        key=lambda r: (
+            not polyglot_language(r["path"]),
+            r["path"].lower().endswith(_OPAQUE_SUFFIXES),
+            tracked is not None and not _is_tracked(r["path"], tracked),
+            r.get("bytes", 0),
+            r["path"],
+        ),
     )
     for src in ordered:
         row = dict(src)
         files.append(row)
         if reason := _policy_skip(row, remaining, byte_limit):
+            handling = "excluded" if reason == "tool_cache" else reason
             row.update(
-                handling=reason, reason=_POLICY_REASONS[reason], reason_code=reason
+                handling=handling, reason=_POLICY_REASONS[reason], reason_code=reason
             )
             continue
         remaining -= 1
@@ -1697,14 +1792,20 @@ def policy_receipt(files, leads):
 
     counts = dict(Counter(r["handling"] for r in files))
     gaps = sum(
-        "reason" in r and r["handling"] not in {"excluded", "python_lane"}
-        for r in files
+        "reason" in r and r["handling"] not in _UNCHECKED_HANDLING for r in files
     )
+    caches = {
+        folder: _POLICY_REASONS["tool_cache"]
+        for folder in _TOOL_CACHES
+        for r in files
+        if r.get("reason_code") == "tool_cache" and r["path"].startswith(folder + "/")
+    }
     data = {
         "schema": "factory.file-policy.v1",
         "scope_exclusions": {
             ".factory": _POLICY_REASONS["reserved"],
             ".git": "Repository internals are outside working file scope.",
+            **caches,
         },
         "limits": {
             "bytes_per_file": _POLICY_MAX,
@@ -1842,16 +1943,10 @@ def _launch_header_lines(
     report: dict, app_name: str | None, md_cell, marker
 ) -> list[str]:
     verdict = str(report.get("verdict") or "review")
-    icon = {"ready": "READY", "not_ready": "NOT READY", "review": "REVIEW"}.get(
-        verdict, "REVIEW"
-    )
+    icon = {"ready": "READY", "not_ready": "NOT READY"}.get(verdict, "REVIEW")
     headline = str(report.get("headline") or "Launch Check summary")
     title = f"{app_name} — {headline}" if app_name else headline
-    lines = [
-        marker,
-        f"## [{icon}] Launch Check: {md_cell(title)}",
-        "",
-    ]
+    lines = [marker, f"## [{icon}] Launch Check: {md_cell(title)}", ""]
     tags = [md_cell(s) for s in ((report.get("stack") or {}).get("stacks") or [])]
     if tags:
         lines.append(f"**Detected stack:** {', '.join(tags)}")
@@ -1893,18 +1988,12 @@ def _render_launch_pr_comment(
                 "",
             ]
         )
-    lines.extend(
-        _launch_bullet_section(
-            "What we checked", list(report.get("what_we_checked") or []), md_cell
-        )
-    )
-    lines.extend(
-        _launch_bullet_section(
-            "What we couldn't check",
-            list(report.get("what_we_could_not_check") or []),
-            md_cell,
-        )
-    )
+    for heading, key in (
+        ("What we checked", "what_we_checked"),
+        ("What we couldn't check", "what_we_could_not_check"),
+    ):
+        items = list(report.get(key) or [])
+        lines.extend(_launch_bullet_section(heading, items, md_cell))
     lines.append(
         "_Proof report generated read-only by Code Factory. Fixes are never applied or deployed without your approval, and every applied fix can be undone._\n"
     )

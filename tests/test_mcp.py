@@ -3,6 +3,7 @@ from __future__ import annotations
 from factoryline import __version__
 from io import StringIO
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -23,6 +24,8 @@ from factoryline.mcp_setup import (
     mcp_connection_config,
 )
 import io
+import os
+import sys
 import yaml
 from factoryline.mcp import _tool_definitions
 from factoryline.mcp_replay import (
@@ -133,6 +136,12 @@ def test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit(tmp_
     setup = mcp_connection_config(tmp_path, "devin")
     assert setup["connection"]["args"][-2:] == ["--profile", "devin"]
     assert str(tmp_path.resolve()) in setup["connection"]["args"]
+    assert setup["config"]["mcpServers"]["code-factory"]["args"][-1] == "devin"
+    assert setup["target"].startswith("Devin MCP configuration")
+    antigravity = mcp_connection_config(tmp_path, "antigravity")
+    assert "code-factory" in antigravity["config"]["mcpServers"]
+    assert antigravity["target"].startswith(".agents/plugins/code-factory/")
+    assert not {"agent_profile", "command_line"} & (setup.keys() | antigravity.keys())
     assert not setup["writes"] and before == _files(tmp_path)
     root = Path(__file__).resolve().parents[1]
     plugin = json.loads(
@@ -4724,6 +4733,14 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  assert.equal((await tool.execute({})).verdict,"BLOCK");
  latestLive.daily_check.dependency_check="PASS";
  assert.equal((await tool.execute({})).verdict,"PASS");
+ const draft=recorded.find(t=>t.name==="factory.prepare"),caps=recorded.find(t=>t.name==="factory.capabilities");
+ const prepare=async kind=>draft.execute({kind,ticket:(await caps.execute({})).ticket});
+ cards[0].dataset.openError="true";
+ assert.equal((await tool.execute({})).required_next,"FIX_OPEN_FAILURE");
+ assert.equal((await prepare("waiver")).state,"BLOCKED");
+ assert.equal((await prepare("recheck")).kind,"recheck");
+ cards[0].dataset.openError="false";
+ assert(!("required_next" in await tool.execute({})));
  latestLive.assistant={state:"CHECKING"};
  assert.equal((await tool.execute({})).next,"WAIT");
  latestLive.assistant=null;
@@ -5170,3 +5187,509 @@ def test_detail_rejects_unknown_values(tmp_path, name, detail):
         tmp_path,
     )
     assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
+
+
+_AGY_PLUGIN_SOURCE = Path(mcp.__file__).parents[1] / "plugins/code-factory-antigravity"
+
+
+def _agy_workspace(
+    tmp_path: Path, name: str = "app.rb", text: str = "require 'yaml'\n"
+):
+    root = tmp_path / "space here"
+    (root / ".factory").mkdir(parents=True)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (root / name).write_text(text, encoding="utf-8")
+    for command in (["init", "-q"], ["add", name], ["commit", "-qm", "base"]):
+        subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
+    return root.resolve()
+
+
+def _agy_payload(root: Path, **extra):
+    common = {"conversationId": "c1", "workspacePaths": [str(root)], "cwd": str(root)}
+    return common | extra
+
+
+def _agy_edit(root: Path, name: str, text: str):
+    from factoryline.agui import antigravity_hook
+
+    (root / name).write_text(text, encoding="utf-8")
+    call = {"id": "1", "name": "write_file", "args": {"Path": str(root / name)}}
+    assert antigravity_hook("post-tool-use", _agy_payload(root, toolCall=call)) == {}
+
+
+_AGY_OLD = "require 'yaml'\na = YAML.load(old_text)\n"
+_AGY_BAD = _AGY_OLD + "b = YAML.load(new_text)\n"
+
+
+def test_antigravity_reports_only_new_findings_once(tmp_path):
+    from factoryline.agui import antigravity_audit, antigravity_hook
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    rows = antigravity_audit(root, "app.rb")["findings"]
+    assert {(row["line"], row["new"]) for row in rows} == {(2, False), (3, True)}
+
+    first = antigravity_hook("pre-invocation", _agy_payload(root, invocationNum=1))
+    assert set(first) == {"injectSteps"}
+    (step,) = first["injectSteps"]
+    assert set(step) == {"systemMessage"}
+    assert set(step["systemMessage"]) == {"systemMessage", "metadata"}
+    assert set(step["systemMessage"]["metadata"]) == {"user_markdown"}
+    assert "app.rb:3" in step["systemMessage"]["systemMessage"]
+    assert "app.rb:2" not in step["systemMessage"]["systemMessage"]
+    assert antigravity_hook("pre-invocation", _agy_payload(root)) == {}
+
+    # A finding that is fixed and then comes back is news again.
+    _agy_edit(root, "app.rb", _AGY_OLD)
+    assert antigravity_hook("pre-invocation", _agy_payload(root)) == {}
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert antigravity_hook("pre-invocation", _agy_payload(root)) != {}
+
+
+def test_antigravity_counts_a_repeated_line_as_new(tmp_path):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    (root / "app.rb").write_text(
+        _AGY_OLD + "a = YAML.load(old_text)\n", encoding="utf-8"
+    )
+    rows = antigravity_audit(root, "app.rb")["findings"]
+    assert sorted(row["new"] for row in rows) == [False, True]
+
+
+def test_antigravity_stop_asks_once_and_never_loops(tmp_path, monkeypatch):
+    from factoryline.agui import antigravity_hook
+
+    allow = {"decision": "allow"}
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    stop = _agy_payload(root, terminationReason="NO_TOOL_CALL")
+    assert antigravity_hook("stop", stop) == allow
+    _agy_edit(root, "app.rb", _AGY_OLD)
+    assert antigravity_hook("stop", stop) == allow, "old findings never block"
+
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert antigravity_hook("stop", stop | {"continuationActive": True}) == allow
+    assert antigravity_hook("stop", stop | {"terminationReason": "ERROR"}) == allow
+    monkeypatch.setenv("FACTORY_AGY_GATE", "off")
+    assert antigravity_hook("stop", stop) == allow
+    monkeypatch.delenv("FACTORY_AGY_GATE")
+
+    held = antigravity_hook("stop", stop)
+    assert set(held) == {"decision", "reason"} and held["decision"] == "continue"
+    assert "app.rb:3" in held["reason"] and "app.rb:2" not in held["reason"]
+    _agy_edit(root, "app.rb", _AGY_BAD + "# explained\n")
+    assert antigravity_hook("stop", stop) == allow, "an explained finding is settled"
+
+
+def test_antigravity_hooks_ignore_other_folders_and_outside_paths(tmp_path):
+    from factoryline.agui import antigravity_audit, antigravity_hook
+
+    root = _agy_workspace(tmp_path)
+    outside = tmp_path / "outside.rb"
+    outside.write_text(_AGY_BAD, encoding="utf-8")
+    call = {"name": "write_file", "args": {"Path": str(outside)}}
+    antigravity_hook("post-tool-use", _agy_payload(root, toolCall=call))
+    assert not (root / ".factory/agy-findings.json").exists()
+    assert antigravity_audit(root, "../outside.rb")["state"] == "outside_workspace"
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _agy_edit(plain, "app.rb", _AGY_BAD)
+    assert not (plain / ".factory").exists()
+    (root / ".factory/agy-findings.json").write_text("not json", encoding="utf-8")
+    assert antigravity_hook("pre-invocation", _agy_payload(root)) == {}
+
+
+def test_antigravity_findings_never_store_the_credential(tmp_path):
+    root = _agy_workspace(tmp_path, "settings.py", "A = 1\n")
+    value = "AKIA" + "Z7Q4" * 4
+    _agy_edit(root, "settings.py", f'AWS_KEY = "{value}"\n')
+    saved = (root / ".factory/agy-findings.json").read_text(encoding="utf-8")
+    assert "secret_lead" in saved and value not in saved
+
+
+def _agy_told(root: Path, **extra) -> str:
+    from factoryline.agui import antigravity_hook
+
+    return json.dumps(antigravity_hook("pre-invocation", _agy_payload(root, **extra)))
+
+
+def test_antigravity_python_and_old_syntax_errors(tmp_path):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path, "old.json", "{broken\n")
+    (root / "old.json").write_text("{still broken\n", encoding="utf-8")
+    (row,) = antigravity_audit(root, "old.json")["findings"]
+    assert row["rule"] == "json_syntax" and row["new"] is False
+    (root / "bad.py").write_text("def f(:\n", encoding="utf-8")
+    (row,) = antigravity_audit(root, "bad.py")["findings"]
+    assert (row["rule"], row["line"], row["new"]) == ("python_syntax", 1, True)
+    (root / "good.py").write_text("PATTERN = '\\d'\n", encoding="utf-8")
+    assert antigravity_audit(root, "good.py")["findings"] == []
+    (root / "tsconfig.json").write_text("{} // note\n", encoding="utf-8")
+    assert antigravity_audit(root, "tsconfig.json")["findings"] == []
+
+
+def test_antigravity_never_resolves_a_network_path(tmp_path, monkeypatch):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the path must be rejected before it is resolved")
+
+    monkeypatch.setattr(Path, "resolve", refuse)
+    for raw in (r"\\host.invalid\share\x.py", "//host.invalid/share/x.py"):
+        report = antigravity_audit(root, raw)
+        assert report["state"] == "outside_workspace" and root.name in report["reason"]
+
+
+def test_antigravity_limits_rows_and_reports_repeats(tmp_path):
+    from factoryline.agui import antigravity_audit
+
+    root = _agy_workspace(tmp_path, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert "app.rb:3" in _agy_told(root)
+    _agy_edit(root, "app.rb", _AGY_BAD + "b = YAML.load(new_text)\n")
+    assert "app.rb:4" in _agy_told(root), "a second copy is a new finding"
+    (root / "app.rb").write_text("a = YAML.load(x)\n" * 400, encoding="utf-8")
+    report = antigravity_audit(root, "app.rb")
+    assert (len(report["findings"]), report["omitted"]) == (25, 375)
+
+
+def test_antigravity_covers_every_open_folder_and_edit_tool(tmp_path):
+    from factoryline.agui import antigravity_hook
+
+    first = _agy_workspace(tmp_path / "a", "app.rb", _AGY_OLD)
+    second = _agy_workspace(tmp_path / "b", "app.rb", _AGY_OLD)
+    target = second / "app.rb"
+    target.write_text(_AGY_BAD, encoding="utf-8")
+    both = {"workspacePaths": [str(first), str(second)]}
+    call = {"name": "write_to_file", "args": {"TargetFile": json.dumps(str(target))}}
+    antigravity_hook("post-tool-use", _agy_payload(first, toolCall=call, **both))
+    assert "app.rb:3" in _agy_told(first, **both)
+    held = antigravity_hook("stop", _agy_payload(first, **both))
+    assert held["decision"] == "continue"
+    matcher = json.loads(
+        (_AGY_PLUGIN_SOURCE / "hooks.json").read_text(encoding="utf-8")
+    )["code-factory"]["PostToolUse"][0]["matcher"]
+    for tool in ("write_file", "edit_file", "write_to_file", "replace_file_content"):
+        assert re.fullmatch(matcher, tool)
+
+
+def test_antigravity_parallel_hooks_keep_every_finding(tmp_path):
+    root = _agy_workspace(tmp_path)
+    code = (
+        "import sys, pathlib; from factoryline.agui import antigravity_hook as hook\n"
+        "root, name = pathlib.Path(sys.argv[1]), sys.argv[2]\n"
+        "for i in range(12):\n"
+        "    path = root / f'{name}{i}.rb'\n"
+        "    path.write_text('a = YAML.load(x)')\n"
+        "    call = {'name': 'write_file', 'args': {'Path': str(path)}}\n"
+        "    hook('post-tool-use', {'conversationId': name, 'toolCall': call,\n"
+        "         'workspacePaths': [str(root)]})\n"
+    )
+    env = os.environ | {"PYTHONPATH": str(Path(mcp.__file__).parents[1])}
+    running = [
+        subprocess.Popen([sys.executable, "-c", code, str(root), name], env=env)
+        for name in ("one", "two", "three")
+    ]
+    assert [process.wait(timeout=90) for process in running] == [0, 0, 0]
+    saved = json.loads((root / ".factory/agy-findings.json").read_bytes())
+    counts = {key: len(row["files"]) for key, row in saved["conversations"].items()}
+    assert counts == {"one": 12, "two": 12, "three": 12}
+
+
+def test_antigravity_ignores_a_cloned_or_malformed_store(tmp_path):
+    from factoryline.agui import antigravity_panel
+
+    root = _agy_workspace(tmp_path, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    store = root / ".factory/agy-findings.json"
+    saved = json.loads(store.read_bytes())
+    store.write_text(json.dumps(saved | {"owner": "another PC"}), encoding="utf-8")
+    assert antigravity_panel(root)["totals"]["files"] == 0
+    saved["conversations"]["c1"]["files"]["app.rb"] = {}
+    store.write_text(json.dumps(saved), encoding="utf-8")
+    assert antigravity_panel(root)["totals"]["files"] == 0
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert antigravity_panel(root)["totals"]["blocking"] == 1
+
+
+def _agy_call(root: Path, method: str, **params):
+    from factoryline.mcp import dispatch_antigravity_profile
+
+    request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    return dispatch_antigravity_profile(request, root)
+
+
+def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
+    tmp_path, monkeypatch
+):
+    from factoryline import policy_compiler
+
+    root = _agy_workspace(tmp_path)
+    tools = {t["name"]: t for t in _agy_call(root, "tools/list")["result"]["tools"]}
+    panel = tools["factory.live_panel"]["_meta"]
+    uri = panel["ui"]["resourceUri"]
+    assert uri.startswith("ui://")
+    kinds = [e["type"] for e in panel["com.google.antigravity/ui"]["entrypoints"]]
+    assert kinds == ["aux_pane", "global"]
+    app_only = {"factory.app_refresh", "factory.app_optimize_cpu"}
+    assert {
+        name
+        for name, tool in tools.items()
+        if tool.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]
+    } == app_only
+    full = {
+        t["name"]
+        for t in mcp.dispatch(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, root
+        )["result"]["tools"]
+    }
+    assert set(tools) - full == app_only | {"factory.live_panel", "factory.audit_file"}
+
+    applied = []
+
+    def fake_state(_root, *, apply=False):
+        applied.append(apply)
+        return {"needs_optimization": not apply, "completed": apply, "summary": "x"}
+
+    monkeypatch.setattr(policy_compiler, "cpu_panel_state", fake_state)
+    opened = _agy_call(root, "tools/call", name="factory.live_panel", arguments={})
+    assert opened["result"]["structuredContent"]["totals"]["files"] == 0
+    for name in app_only:
+        for arguments in ({}, {"panel_token": "guess"}, {"panel_token": "é"}):
+            refused = _agy_call(root, "tools/call", name=name, arguments=arguments)
+            assert refused["error"]["code"] == -32602
+    assert applied == [False]
+
+    listed = _agy_call(root, "resources/list")["result"]["resources"]
+    assert uri in {item["uri"] for item in listed}
+    (page,) = _agy_call(root, "resources/read", uri=uri)["result"]["contents"]
+    assert page["mimeType"] == "text/html;profile=mcp-app"
+    assert "__CF_PANEL_TOKEN__" not in page["text"]
+    from factoryline.agui import _AGY_PANEL_TOKEN
+
+    assert page["text"].count(_AGY_PANEL_TOKEN) == 1
+    assert _AGY_PANEL_TOKEN not in json.dumps(opened)
+    clicked = _agy_call(
+        root,
+        "tools/call",
+        name="factory.app_optimize_cpu",
+        arguments={"panel_token": _AGY_PANEL_TOKEN},
+    )
+    assert clicked["result"]["structuredContent"]["cpu"]["completed"] is True
+    assert applied == [False, True]
+
+
+def test_antigravity_audit_tool_and_pane_refresh(tmp_path):
+    from factoryline.agui import antigravity_panel
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    result = _agy_call(
+        root, "tools/call", name="factory.audit_file", arguments={"paths": ["app.rb"]}
+    )["result"]
+    assert result["structuredContent"]["blocking"] == 1
+    for bad in ({}, {"paths": []}, {"paths": ["a"] * 26}, {"paths": "app.rb"}, []):
+        reply = _agy_call(root, "tools/call", name="factory.audit_file", arguments=bad)
+        assert reply["error"]["code"] == -32602
+    (root / "app.rb").write_text(_AGY_OLD, encoding="utf-8")
+    assert antigravity_panel(root)["totals"]["blocking"] == 1
+    assert antigravity_panel(root, refresh=True)["totals"]["blocking"] == 0
+
+
+def _agy_plugin_hook(folder: Path, event: str, payload: object, **env):
+    script = folder / "hooks/cf_hook.py"
+    done = subprocess.run(
+        [sys.executable, str(script), event],
+        input=json.dumps(payload).encode(),
+        capture_output=True,
+        env=os.environ | {"PYTHONPATH": str(Path(mcp.__file__).parents[1])} | env,
+        timeout=60,
+        check=True,
+    )
+    return json.loads(done.stdout), done.stderr.decode()
+
+
+def test_antigravity_install_is_confirmed_repeatable_and_keeps_user_edits(tmp_path):
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    with pytest.raises(McpSetupError, match="confirmation"):
+        install_project_mcp_config(root, "antigravity", "yes")
+    args = (root, "antigravity", "INSTALL Antigravity MCP")
+    first = install_project_mcp_config(*args)
+    folder = root / first["target"]
+    assert first["state"] == "installed" and not any(first["authority"].values())
+    assert install_project_mcp_config(*args)["state"] == "already_current"
+    server = json.loads((folder / "mcp_config.json").read_bytes())["mcpServers"]["cf"]
+    assert server["env"] == {"FACTORY_LIVE_APP": "antigravity"}
+    assert server["args"][-4:] == ["--root", str(root), "--profile", "antigravity"]
+    hooks = json.loads((folder / "hooks.json").read_bytes())["code-factory"]
+    assert set(hooks) == {"PostToolUse", "PreInvocation", "Stop"}
+    assert sys.executable in hooks["Stop"][0]["command"]
+    assert sys.executable in hooks["PostToolUse"][0]["hooks"][0]["command"]
+
+    # The installed script runs as its own process, as the editor runs it.
+    (root / "app.rb").write_text(_AGY_BAD, encoding="utf-8")
+    call = {"name": "edit_file", "args": {"Path": str(root / "app.rb")}}
+    edited = _agy_payload(root, toolCall=call)
+    assert _agy_plugin_hook(folder, "post-tool-use", edited) == ({}, "")
+    told, _ = _agy_plugin_hook(folder, "pre-invocation", _agy_payload(root))
+    assert "app.rb:3" in json.dumps(told)
+    quiet = _agy_plugin_hook(
+        folder, "pre-invocation", _agy_payload(root), PYTHONPATH="", PATH=""
+    )
+    assert quiet == ({}, ""), "nothing new must not load Code Factory"
+    broken, log = _agy_plugin_hook(folder, "stop", ["not", "an", "object"])
+    assert broken == {"decision": "allow"}
+
+    rule = folder / "rules/AGENTS.md"
+    rule.write_text("mine\n", encoding="utf-8")
+    with pytest.raises(McpSetupError, match="no overwrite"):
+        install_project_mcp_config(*args)
+    assert rule.read_text(encoding="utf-8") == "mine\n"
+    with pytest.raises(McpSetupError, match="--global requires"):
+        install_project_mcp_config(
+            root, "cursor", "INSTALL Cursor MCP", global_install=True
+        )
+
+
+def test_antigravity_global_install_updates_its_own_old_files(tmp_path, monkeypatch):
+    from factoryline.mcp_setup import antigravity_note
+
+    home = tmp_path / "home"
+    (home / ".gemini/antigravity").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    root = _agy_workspace(tmp_path)
+    assert "INSTALL Antigravity MCP" in antigravity_note(root)
+    args = (root, "antigravity", "INSTALL Antigravity MCP")
+    folder = Path(install_project_mcp_config(*args, global_install=True)["target"])
+    assert folder == home / ".gemini/config/plugins/code-factory"
+    assert antigravity_note(root) is None
+
+    rule, receipt = folder / "rules/AGENTS.md", folder / ".cf-install.json"
+    rule.write_bytes(b"older release\n")
+    saved = json.loads(receipt.read_bytes())
+    saved["files"]["rules/AGENTS.md"] = hashlib.sha256(b"older release\n").hexdigest()
+    receipt.write_text(json.dumps(saved), encoding="utf-8")
+    again = install_project_mcp_config(*args, global_install=True)
+    assert again["files_changed"] == ["rules/AGENTS.md"]
+    assert rule.read_bytes() != b"older release\n"
+
+
+def test_antigravity_pane_matches_its_reviewed_source():
+    repo = Path(mcp.__file__).parents[1]
+    source = repo / "editors/antigravity"
+    receipt = json.loads((source / "panel.sha256.json").read_bytes())
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+    assert receipt["output"] == digest(repo / "factoryline/antigravity_live.html")
+    for name, expected in receipt["inputs"].items():
+        assert digest(source / name) == expected, "run npm run build"
+
+
+def test_run_antigravity_hook_answers_neutrally_when_input_is_broken():
+    from factoryline.agui import run_antigravity_hook
+
+    for event, neutral in (("stop", {"decision": "allow"}), ("post-tool-use", {})):
+        out, err = io.StringIO(), io.StringIO()
+        assert run_antigravity_hook(event, io.StringIO("{broken"), out, err) == 0
+        assert json.loads(out.getvalue()) == neutral
+        assert f"{event} hook skipped" in err.getvalue()
+
+
+def test_antigravity_tool_call_needs_the_pane_token(tmp_path, monkeypatch):
+    from factoryline import agui
+
+    monkeypatch.setattr(
+        agui, "_agy_cpu", lambda _root, *, apply: {"summary": f"apply={apply}"}
+    )
+    name = "factory.app_optimize_cpu"
+    for arguments in (None, {}, {"panel_token": "guess"}, {"panel_token": 1}):
+        with pytest.raises(agui.AguiError):
+            agui.antigravity_tool_call(tmp_path, name, arguments)
+    with pytest.raises(agui.AguiError):
+        agui.antigravity_tool_call(tmp_path, "factory.live_panel", {"extra": 1})
+    allowed = agui.antigravity_tool_call(
+        tmp_path, name, {"panel_token": agui._AGY_PANEL_TOKEN}
+    )
+    assert allowed["structuredContent"] == {"cpu": {"summary": "apply=True"}}
+
+
+def test_antigravity_page_carries_the_token_once():
+    from factoryline import agui
+
+    page = agui.antigravity_page()
+    assert "__CF_PANEL_TOKEN__" not in page
+    assert page.count(agui._AGY_PANEL_TOKEN) == 1
+
+
+def test_antigravity_tools_only_mark_the_cpu_action_as_writing():
+    from factoryline.mcp_setup import antigravity_tools
+
+    tools = {tool["name"]: tool for tool in antigravity_tools()}
+    writes = {
+        name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
+    }
+    assert writes == {"factory.app_optimize_cpu"}
+    assert {
+        name
+        for name, tool in tools.items()
+        if tool["inputSchema"].get("required") == ["panel_token"]
+    } == {"factory.app_refresh", "factory.app_optimize_cpu"}
+
+
+def test_doctor_notes_drop_empty_hints_and_print_doctor_notes_shows_them(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import mcp_setup, policy_compiler
+
+    monkeypatch.setattr(policy_compiler, "cpu_power_advisory", lambda: None)
+    monkeypatch.setattr(mcp_setup, "antigravity_note", lambda _root: None)
+    assert mcp_setup.doctor_notes(tmp_path) == {}
+    mcp_setup.print_doctor_notes(1.234)
+    assert capsys.readouterr().out.startswith("checked in 1.23s\n")
+
+    monkeypatch.setattr(mcp_setup, "antigravity_note", lambda _root: "install it")
+    assert mcp_setup.doctor_notes(tmp_path) == {"antigravity": "install it"}
+    mcp_setup.print_doctor_notes(1.234)
+    assert capsys.readouterr().out.startswith("install it\nchecked in 1.23s\n")
+
+
+def test_nothing_waiting_is_false_for_pending_or_unreadable_findings(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "cf_hook_under_test", _AGY_PLUGIN_SOURCE / "hooks/cf_hook.py"
+    )
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    payload = {"conversationId": "c1", "workspacePaths": [str(tmp_path)]}
+    assert hook.nothing_waiting(payload) is True
+
+    store = tmp_path / hook.STORE
+    store.parent.mkdir(parents=True)
+    for pending, quiet in (({}, True), ({"app.rb": 1}, False)):
+        conversations = {"c1": {"pending": pending}}
+        store.write_text(json.dumps({"conversations": conversations}), "utf-8")
+        assert hook.nothing_waiting(payload) is quiet
+    store.write_text("{broken", encoding="utf-8")
+    assert hook.nothing_waiting(payload) is False
+
+
+def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
+    from factoryline import ide_playbook, mcp
+
+    found = ("id", "`factory check` in C:\\Users\\me\\repo ended BLOCK")
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: found)
+    monkeypatch.setattr(mcp, "_tool_call", lambda *_: mcp._content({"ok": True}))
+    for name in sorted(mcp._DECISION_TOOLS):
+        (only,) = mcp._tools_call(tmp_path, {"name": name})["content"]
+        answer = json.loads(only["text"])
+        assert answer["state"] == "BLOCK" and "in repo ended" in answer["next_action"]
+    plain, note = mcp._tools_call(tmp_path, {"name": "factory.status"})["content"]
+    assert json.loads(plain["text"]) == {"ok": True}
+    assert "still open" in note["text"] and "Users" not in note["text"]
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    assert len(mcp._tools_call(tmp_path, {"name": "verify_claim"})["content"]) == 1

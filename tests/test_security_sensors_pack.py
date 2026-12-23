@@ -453,6 +453,160 @@ def test_builtin_security_bounded_and_no_false_credit(tmp_path):
     assert not report["leads"]
 
 
+def _policy_repo(root, files, tracked=()):
+    import subprocess
+
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    if tracked is not None:
+        for argv in (["init", "-q"], ["add", "-f", "--", *tracked]):
+            subprocess.run(["git", *argv], cwd=root, check=True, capture_output=True)
+    return [{"path": name, "bytes": len(data)} for name, data in files.items()]
+
+
+def test_untracked_tool_caches_do_not_use_the_file_limit(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    caches = {
+        ".forge/qa-cache/a.json": b"{}",
+        ".mypy_cache/b.json": b"{}",
+        ".ruff_cache/CACHEDIR.TAG": b"Signature",
+        ".pytest_cache/v/lastfailed": b"{}",
+    }
+    # Only these exact root folders qualify. Look-alikes stay in scope.
+    kept = {
+        "a.json": b'{"ok": true}',
+        ".forge/state.json": b"{}",
+        "pkg/.mypy_cache/c.json": b"{}",
+        ".mypy_cache_notes/d.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, {**caches, **kept}, ["a.json"])
+    report = check_file_policy(tmp_path, rows, len(kept), static={})
+    found = {row["path"]: row for row in report["files"]}
+    assert {found[name]["handling"] for name in kept} == {"json"}
+    assert {found[name]["handling"] for name in caches} == {"excluded"}
+    assert {found[name]["reason_code"] for name in caches} == {"tool_cache"}
+    assert report["total"] == len(rows) and report["gaps"] == 0
+    assert report["state"] == "OBSERVED"
+    listed = set(report["scope_exclusions"]) - {".factory", ".git"}
+    assert listed == {
+        ".forge/qa-cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+    }
+
+
+@pytest.mark.parametrize("git", ["tracked", "case", "absent", "nested", "failed"])
+def test_tool_cache_exclusion_never_drops_a_tracked_file(tmp_path, monkeypatch, git):
+    from factoryline.security_sensors import fast_checks
+
+    files = {
+        ".mypy_cache/kept.json": b'{"verify_ssl": false}',
+        ".mypy_cache/other.json": b"{}",
+    }
+    # A snapshot below another repository must not trust that repository's index.
+    root = tmp_path / "snapshot" if git == "nested" else tmp_path
+    if git == "nested":
+        _policy_repo(tmp_path, {"outer.json": b"{}"}, ["outer.json"])
+    tracked = None if git in {"absent", "nested"} else [".mypy_cache/kept.json"]
+    rows = _policy_repo(root, files, tracked)
+    if git == "case":
+        listed = {".MyPy_Cache/kept.json"}
+        monkeypatch.setattr(fast_checks, "git_inventory_names", lambda *a, **k: listed)
+    if git == "failed":
+
+        def broken(*args, **kwargs):
+            raise OSError("Git inventory failed")
+
+        monkeypatch.setattr(fast_checks, "git_inventory_names", broken)
+    report = fast_checks.check_file_policy(root, rows, 10, static={})
+    assert report["counts"] == {"json": 2}
+    assert [lead["path"] for lead in report["leads"]] == [".mypy_cache/kept.json"]
+    assert ".mypy_cache" not in report["scope_exclusions"]
+
+
+def test_explicit_file_review_still_reads_tool_caches(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    rows = _policy_repo(tmp_path, {".mypy_cache/a.json": b"{}"})
+    assert check_file_policy(tmp_path, rows, 10)["counts"] == {"json": 1}
+
+
+@pytest.mark.parametrize("folder", [".pytest_cache", ".forge/qa-cache"])
+@pytest.mark.parametrize("listed", ["folder", "parent"])
+def test_tool_cache_inside_a_submodule_stays_in_scope(
+    tmp_path, monkeypatch, folder, listed
+):
+    from factoryline.security_sensors import fast_checks
+
+    # Git lists a submodule as one name, without the files inside it.
+    link = folder if listed == "folder" else folder.split("/")[0]
+    rows = _policy_repo(tmp_path, {f"{folder}/a.json": b'{"verify_ssl": false}'}, [])
+    monkeypatch.setattr(fast_checks, "git_inventory_names", lambda *a, **k: {link})
+    report = fast_checks.check_file_policy(tmp_path, rows, 10, static={})
+    assert report["counts"] == {"json": 1} and report["leads"]
+
+
+def test_policy_limit_checks_tracked_files_before_untracked_ones(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "big.js": b"let ready = true;\n" * 300,
+        "x.js": b"1",
+        "y.js": b"2",
+        "notes.json": b'{"ok": true}',
+        "draft.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, files, ["big.js", "notes.json"])
+    for limit, left in (
+        (1, {"x.js", "y.js", "notes.json", "draft.json"}),
+        (4, {"draft.json"}),
+    ):
+        report = check_file_policy(tmp_path, rows, limit, static={})
+        assert left == {
+            row["path"] for row in report["files"] if row["handling"] == "budget"
+        }
+
+
+def test_policy_limit_treats_submodule_files_as_tracked(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks
+
+    files = {"vendor/lib/app.js": b"let ready = true;\n", "x.js": b"1"}
+    rows = _policy_repo(tmp_path, files, None)
+    # Git lists a submodule as one name and never the files inside it.
+    monkeypatch.setattr(fast_checks, "_tracked_names", lambda _: {"vendor/lib"})
+    report = fast_checks.check_file_policy(tmp_path, rows, 1, static={})
+    left = [row["path"] for row in report["files"] if row["handling"] == "budget"]
+    assert left == ["x.js"]
+
+
+def test_policy_limit_checks_small_text_before_bulky_and_binary_files(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "a.png": b"\x89PNG",
+        "archive.zip": b"PK\x03\x04",
+        "bulky.json": b"[" + b"1," * 400 + b"1]",
+        "large.go": b"package main\n" + b"// note\n" * 200,
+        "small.yaml": b"verify_ssl: false\n",
+        "tiny.json": b"{}",
+    }
+    rows = _policy_repo(tmp_path, files, None)
+    for limit, left in (
+        (3, {"a.png", "archive.zip", "bulky.json"}),
+        (4, {"a.png", "archive.zip"}),
+    ):
+        report = check_file_policy(tmp_path, rows, limit)
+        assert report == check_file_policy(tmp_path, rows[::-1], limit)
+        assert left == {
+            row["path"] for row in report["files"] if row["handling"] == "budget"
+        }
+        assert [lead["path"] for lead in report["leads"]] == ["small.yaml"]
+
+
 def test_document_policy_is_structural_bounded_and_value_free(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 
@@ -1560,3 +1714,62 @@ def test_launch_reports_distinguish_local_variants_from_templates(tmp_path):
         report = run(tmp_path)
         assert [row["where"] for row in report["blockers"]] == [".env.production.local"]
         assert ".env.production.local" in report["blockers"][0]["fix_preview"]
+
+
+@pytest.mark.parametrize(
+    "line,found",
+    [
+        ("const re = /^(a+)+$/;", True),
+        ("new RegExp('(?:[a-z]*)*x')", True),
+        ("if (line.startsWith('+++ ')) next();", False),
+        ("const head = '--- a/x.py\\n+++ b/x.py';", False),
+        ("const n = '5' + (i++)+1 + 'px';", False),
+    ],
+)
+def test_redos_rule_needs_a_repeated_group_not_a_diff_header(line, found):
+    import re
+    from factoryline.security_sensors import core
+
+    rules = [row for group in _all_pattern_rules(core) for row in group]
+    rule = next(row for row in rules if row["rule_id"] == "TSJS-RE-DOS-006")
+    assert bool(re.search(rule["pattern"], line)) is found
+
+
+def _all_pattern_rules(core):
+    tables = [value for value in vars(core).values() if isinstance(value, dict)]
+    return [
+        rows
+        for table in tables
+        for rows in table.values()
+        if isinstance(rows, list) and rows and isinstance(rows[0], dict)
+        if "pattern" in rows[0]
+    ]
+
+
+def test_staged_workflow_syntax_is_checked_and_templates_stay_unsupported(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    good = "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo ${{ github.sha }}\n"
+    cases = {
+        "good.yml": good,
+        "tabs.yml": "on: push\njobs:\n\ta: 1\n",
+        "twice.yaml": good + "jobs: {}\n",
+        "empty.yml": "name: nothing runs\n",
+        "list.yml": "- on\n- jobs\n",
+    }
+    for name, text in cases.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    names = [f".github/workflows/{name}" for name in cases]
+    report = check_staged_text(tmp_path, names, len(names))
+    assert report["coverage"]["workflow"] == {"matched": 5, "checked": 5, "failed": 4}
+    assert {Path(row["path"]).name for row in report["findings"]} == set(cases) - {
+        "good.yml"
+    }
+    assert report["unsupported_extensions"] == []
+
+    (tmp_path / "chart.yml").write_text("a: {{ .Values.a }}\n{{- end }}\n")
+    template = check_staged_text(tmp_path, ["chart.yml"], 1)
+    assert template["findings"] == []
+    assert template["unsupported_extensions"] == [".yml"]

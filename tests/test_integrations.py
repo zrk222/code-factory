@@ -1958,6 +1958,26 @@ def test_issue_requests_only_reach_fixed_provider_hosts(provider, issue, site, c
         _issue_target(provider, issue, site)
 
 
+def test_issue_request_checks_the_key_again_before_it_reaches_a_url(monkeypatch):
+    from factoryline import integrations
+
+    monkeypatch.setattr(integrations, "_issue_target", lambda *a: "https://x.invalid")
+    monkeypatch.setattr(integrations, "_issue_http", lambda request: pytest.fail())
+    with pytest.raises(IssueIntegrationError, match="ISSUE_IDENTIFIER_INVALID"):
+        integrations._issue_request("jira", "CF-1/../../admin", "", "GET")
+
+
+def test_linear_callback_keeps_request_parameters_out_of_access_logs(capsys):
+    from factoryline.integrations import _linear_callback_handler
+
+    handler = _linear_callback_handler(None, None, None, {})
+    request = object.__new__(handler)
+    request.requestline = "GET /callback?code=private&state=sample HTTP/1.1"
+    assert request.log_request(200) is None
+    assert request.log_error("invalid callback %s", request.requestline) is None
+    assert capsys.readouterr() == ("", "")
+
+
 def test_issue_targets_accept_only_the_provider_api_origin():
     assert _issue_target("jira", "ENG-12", "https://acme.atlassian.net") == (
         "https://acme.atlassian.net"

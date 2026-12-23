@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Export only a current HMAC-sealed Muse audit summary to the Meta REST API.
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitState, receiptMac } from '../hooks/audit.mjs';
+import { gitState, readBoundedFile, receiptMac } from '../hooks/audit.mjs';
 
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const STATUS = { passed: 'PASS', findings: 'FAIL', failed: 'FAIL',
@@ -40,8 +40,11 @@ function readCurrentReceipt(workspace) {
   if (!current) throw new Error('Git snapshot cannot be verified.');
   const dir = path.join(process.env.MUSE_PLUGIN_DATA_DIR || os.tmpdir(), 'cf-build-audit', 'receipts');
   const file = path.join(dir, `${createHash('sha256').update(root).digest('hex')}.json`);
-  if (statSync(file).size > MAX_RECEIPT_BYTES) throw new Error('Audit receipt exceeds size limit.');
-  const receipt = JSON.parse(readFileSync(file, 'utf8'));
+  const content = readBoundedFile(file, MAX_RECEIPT_BYTES, (opened) => {
+    if (opened.size > MAX_RECEIPT_BYTES) throw new Error('Audit receipt exceeds size limit.');
+    return true;
+  });
+  const receipt = JSON.parse(content.toString('utf8'));
   if (!receiptMatchesState(receipt, root, current)) {
     throw new Error('Audit receipt is stale, tampered, expired, or for another worktree.');
   }

@@ -501,7 +501,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin
-          -q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87
+          -q -n 3 --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87
           --junitxml=.factory/test-reports/pytest.xml --durations=20
           --cov=factoryline --cov-branch --cov-report=
       - name: Seal runtime coverage shard
@@ -571,8 +571,8 @@ jobs:
     name: macOS Python 3.12 shard ${{ matrix.shard }}/2
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
-    # Runner supply limits this job, not test time. Two shards need half the runners.
-    runs-on: macos-15
+    # Use the same Intel pool as native parity. Keep the required check name stable.
+    runs-on: macos-15-intel
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -591,25 +591,30 @@ jobs:
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Use GNU checksum tools for release verification tests
         timeout-minutes: 3
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
+          [[ "$(uname -m)" == x86_64 ]]
+          checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
           checksum="$(command -v gsha256sum || true)"
           if [[ -z "$checksum" ]]; then
-            checksum="$(brew --prefix coreutils)/libexec/gnubin/sha256sum"
-            if [[ ! -x "$checksum" ]]; then
-              brew install --force-bottle coreutils
-            fi
+            checksum="/usr/local/opt/coreutils/libexec/gnubin/sha256sum"
+          fi
+          if [[ ! -x "$checksum" ]]; then
+            # No Intel bottle is available. Extract only the pinned GNU executable.
+            archive="$RUNNER_TEMP/coreutils.conda"
+            curl -fsSL --retry 2 --max-time 40 -o "$archive" \
+              https://conda.anaconda.org/conda-forge/osx-64/coreutils-9.12-had63097_0.conda
+            echo "a0e582dc00ea2ea7d7952e18758a4b40bfd941685a751b11109fbb4fcd65e217  $archive" | shasum -a 256 -c -
+            checksum="$RUNNER_TEMP/cf-gsha256sum"
+            unzip -p "$archive" 'pkg-*.tar.zst' | zstd -dc | tar -xOf - bin/sha256sum > "$checksum"
+            chmod 755 "$checksum"
           fi
           "$checksum" --version | grep -F 'GNU coreutils'
-          checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
           ln -s "$checksum" "$checksums/sha256sum"
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
+          python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard results
         if: always()
@@ -702,14 +707,15 @@ jobs:
           "$RUNNER_TEMP/cf-runtime-venv/bin/python" -m pip install -e . pytest
           "$RUNNER_TEMP/cf-runtime-venv/bin/python" -m pytest tests/test_runtime_attestation.py -q
       - name: Preflight scanner source contracts
-        if: matrix.shard == 1
+        # The first shard already prepares the separate symlinked runtime.
+        if: matrix.shard == 2
         run: >-
           python -m pytest -q
           tests/test_review_audits.py::test_security_scan_orchestration_stays_within_complexity_budget
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=27
+          python -m pytest -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=27
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()
@@ -763,9 +769,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,enterprise]"
+        run: python -m pip install -e ".[dev,enterprise]"
       - name: Preflight scanner source contracts
         if: matrix.shard == 1
         run: >-
@@ -774,7 +778,7 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=99
+          python -m pytest -n 3 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=99
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()

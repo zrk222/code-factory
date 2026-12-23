@@ -4,6 +4,7 @@ import tempfile
 from collections import deque
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -13,6 +14,10 @@ import threading
 import time
 
 import pytest
+
+# The runtime gate reads these. Tests must not inherit the agent that runs them.
+for _name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "FACTORY_LIVE_HOST"):
+    os.environ.pop(_name, None)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

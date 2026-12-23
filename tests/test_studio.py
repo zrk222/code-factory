@@ -20,6 +20,11 @@ from factoryline.app_builder import (
     studio_journey_plan,
     studio_journey_status,
 )
+from factoryline.proof_delta_telemetry import (
+    _not_run_view,
+    _nothing_checked,
+    _whole_scan,
+)
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
@@ -4698,7 +4703,12 @@ def _assert_live_transfers(page, snapshot, cards, route, expect):
             ],
         )
         snapshot["assembly"] = assembly
-        page.evaluate("clearTimeout(timer); poll()")
+        # A timer can already own the fetch. Wait for it before requesting
+        # the next fixture, then hold that snapshot during the motion check.
+        page.wait_for_function("() => !inFlight && !streamActive && !!agentEpoch")
+        page.evaluate(
+            "async () => { clearTimeout(timer); await poll(); clearTimeout(timer); }"
+        )
         expect(route).to_have_attribute("data-from", source)
         expect(route).to_have_attribute(
             "data-to", "forge" if target == "forgeline" else target
@@ -4898,7 +4908,7 @@ def _assert_live_pending_checks(page, expect):
     card = page.locator('.brick[data-brick="factory"]')
     expect(card).to_have_attribute("data-state", "complete")
     expect(card).to_have_attribute("data-open-error", "false")
-    expect(card).to_contain_text("architecture complete")
+    expect(card).to_contain_text("Architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
@@ -4939,6 +4949,17 @@ def _assert_live_pending_checks(page, expect):
         )
         expect(card).to_have_attribute("data-state", "error")
         expect(page.locator("#attention-count")).to_have_text("1")
+    # A check with nothing staged checked nothing, so the last real gate still counts.
+    page.evaluate("""() => {
+      const empty={...pendingRun.operations[0],action:"check",verdict:"NO_CHANGES",
+        started_at:"2026-01-01T00:00:07Z",heartbeat_at:"2026-01-01T00:00:08Z"};
+      paint({...pendingRun,operations:[empty,...pendingRun.operations]});
+    }""")
+    expect(card).to_contain_text("Architecture complete")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
     page.evaluate("""() => {
       const old={...pendingRun.issue_history[0],action:"scan",target_sha256:"a".repeat(64),verdict:"BLOCK"};
       const repaired={...old,target_sha256:"b".repeat(64),resolved:true};
@@ -4948,7 +4969,7 @@ def _assert_live_pending_checks(page, expect):
         latest_by_brick:{factory:old},issue_history:[repaired,old],resolved_commands:1};
       paint(afterFix);
     }""")
-    expect(card).to_contain_text("scan resolved")
+    expect(card).to_contain_text("Scan resolved")
     expect(page.locator("#attention-count")).to_have_text("0")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
@@ -6920,6 +6941,47 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     )
 
 
+def test_live_check_of_another_folder_settles_only_its_own_block(tmp_path, monkeypatch):
+    import argparse
+    from factoryline import compat_sha, cli_first_lap, live_activity as live
+
+    workspace, project = tmp_path / "viewer", tmp_path / "other"
+    project.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    # The viewer's own timeout must not be excused by a check of another folder.
+    _finish_check(workspace, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    directory = live.live_directory(workspace, create=True)
+    args = argparse.Namespace(root=project, json=True)
+
+    def attempt(verdict, lanes, base="main", **extra):
+        argv = ["check", "--root", str(project), "--since", base]
+        target = live.retry_target(workspace, "factory", "check", argv)
+        op = live.LiveOperation(directory, "factory", "check", "claude", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        monkeypatch.setattr(sys, "argv", ["factory", *argv])
+        report = dict(schema="factory.check.v1", scope="pr", verdict=verdict)
+        report |= dict(lanes=lanes, elapsed_ms=5, actions=[], release_approval=False)
+        report |= extra
+        report["receipt_sha256"] = compat_sha(report)
+        op.record(status="finished", exit_code=cli_first_lap._emit_check(args, report))
+        return live.live_view_snapshot(workspace)
+
+    def blocks(view):
+        found = [r for r in view["issue_history"] if r.get("verdict") == "BLOCK"]
+        return [bool(r["resolved"]) for r in found]
+
+    assert blocks(attempt(*_FOUND)) == [False]
+    assert blocks(attempt("WARN", [_scan_lane()], base="other")) == [False]
+    assert blocks(attempt("WARN", [_scan_lane(omitted=1)])) == [False]
+    view = attempt("BLOCK", [], nothing_selected=True)
+    assert blocks(view) == [False] and view["operations"][0]["not_run"] == "empty"
+    view = attempt("WARN", [_scan_lane()])
+    assert blocks(view) == [True] and view["daily_check"]["verdict"] == "INCOMPLETE"
+    timeout = view["issue_history"][-1]
+    assert not timeout["resolved"] and not timeout.get("superseded")
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 
@@ -8550,6 +8612,46 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
     assert checks == [10]
 
 
+@pytest.mark.parametrize(
+    "path, lifetime",
+    [("/api/live/health", 600), ("/activity", 43200), ("/", 43200)],
+)
+def test_background_viewer_outlives_a_hidden_page(
+    tmp_path, monkeypatch, path, lifetime
+):
+    """A hidden tab stops polling, so an opened page must not lose its server."""
+    from factoryline import live_activity as live, studio
+
+    now = 0
+    waits = []
+    handle = studio._LiveServer.handle_request
+
+    def request(server):
+        nonlocal now
+        if waits:
+            now += 300
+            waits.append(now)
+            return
+        waits.append(now)
+        client = HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        try:
+            client.request("GET", path)
+            handle(server)
+            response = client.getresponse()
+            assert response.status == 200
+            response.read()
+        finally:
+            client.close()
+
+    monkeypatch.setattr(studio, "monotonic", lambda: now)
+    monkeypatch.setattr(studio._LiveServer, "handle_request", request)
+    monkeypatch.setattr(studio, "_viewer_outdated", lambda: False)
+    studio.serve_activity(
+        tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
+    )
+    assert waits[-1] == lifetime
+
+
 def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypatch):
     from factoryline import live_activity as live, studio
 
@@ -8610,17 +8712,34 @@ def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
     assert len(set(ports)) >= 9
 
 
+def _workspace_with_free_ports(studio, tmp_path):
+    """Find a workspace whose own port and the next one are both unused here."""
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    for index in range(20):
+        workspace = tmp_path / str(index)
+        workspace.mkdir()
+        expected = _workspace_port(workspace)
+        following = base + (expected - base + 1) % span
+        try:
+            for port in (expected, following):
+                studio._LiveServer(
+                    ("127.0.0.1", port), studio._ActivityHandler
+                ).server_close()
+        except OSError:
+            continue
+        return workspace, expected, following
+    pytest.fail("20 workspaces in a row had a busy port")
+
+
 def test_live_viewer_moves_past_a_busy_workspace_port(tmp_path, monkeypatch):
     from factoryline import live_activity as live, studio
 
-    directory = live.live_directory(tmp_path, create=True)
+    workspace, expected, following = _workspace_with_free_ports(studio, tmp_path)
+    directory = live.live_directory(workspace, create=True)
     ports = _serve_live_ports(studio, live, monkeypatch)
-    expected = _workspace_port(tmp_path)
-    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
-    following = base + (expected - base + 1) % span
     # Another workspace's viewer or an unrelated process holds the port.
     with studio._LiveServer(("127.0.0.1", expected), studio._ActivityHandler):
-        studio.serve_activity(tmp_path, directory, 0, background=True)
+        studio.serve_activity(workspace, directory, 0, background=True)
     assert ports == [following]
 
 
@@ -9356,6 +9475,245 @@ def test_static_repair_only_retires_matching_complete_source_checks(
     assert clean["verdict"] == "INCOMPLETE"
 
 
+@pytest.fixture
+def reviewed_scan(tmp_path, monkeypatch, capsys):
+    """Run the real scan command as one Live operation with one accepted finding."""
+    from factoryline import live_activity as live
+    from factoryline.cli import main
+    from factoryline.cli_studio import _static_scan_scope
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_HOST", raising=False)
+    directory = live.live_directory(tmp_path, create=True)
+    app = tmp_path / "app.py"
+    app.write_text("import subprocess\ndef go(x): subprocess.run(x, shell=True)\n")
+    argv = ["scan", ".", "--static-only", "--json", "--no-fast-checks"]
+
+    def run(*extra, change=None, args=argv):
+        target = live.retry_target(tmp_path, "factory", "scan", args)
+        op = live.LiveOperation(
+            directory,
+            "factory",
+            "scan",
+            "claude",
+            target=target,
+            scan_scope=_static_scan_scope,
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        record = live.record_scan_result
+
+        def recorded(result, **options):
+            if change:
+                change(result)
+            record(result, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(live, "record_scan_result", recorded)
+            code = main([*args, *extra])
+        capsys.readouterr()
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)
+        return view["operations"][0], view
+
+    run.app = app
+    row, view = run()
+    assert row["verdict"] == "BLOCK" and view["focus"]["situation"] == "ATTENTION"
+    accept = ("--update-baseline", "--owner", "ops", "--reason", "fixed command")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION")
+    assert main([*argv, *accept]) == 0
+    capsys.readouterr()
+    return run
+
+
+def test_reviewed_findings_resolve_the_failed_scan_without_hiding_the_count(
+    reviewed_scan,
+):
+    row, view = reviewed_scan()
+    assert row["verdict"] == "STATIC_REVIEWED"
+    assert row["full_scan_verdict"] == "INCOMPLETE"
+    assert row["observations"] == row["accepted"] == 1
+    assert row["exit_code"] == 0
+    assert view["resolved_commands"] == 1
+    assert view["focus"]["situation"] == "IDLE"
+
+
+_NEW_FINDINGS = {
+    "new": "\ndef again(y): subprocess.run(y, shell=True)\n",
+    "new_medium": (
+        "\nclass Later:\n    def run(self):\n        raise NotImplementedError\n"
+    ),
+}
+_SAMPLE_FAST_CHECKS = {
+    "findings": [{"rule_id": "sample"}],
+    "patterns": {"state": "OK"},
+    "dependencies": {"state": "SKIPPED"},
+}
+_UNSEALED_PROBLEMS = {
+    "expired": lambda result: result["gate"]["accepted_findings"][0].update(
+        expires="2020-01-01"
+    ),
+    "unaccepted": lambda result: result["gate"].update(new_counts={"LOW": 1}),
+    "swapped": lambda result: result["gate"]["accepted_findings"][0].update(
+        finding_id="0" * 64
+    ),
+    "tampered": lambda result: result["static_security"]["findings"][0].update(line=99),
+    "no_baseline": lambda result: result["gate"].update(baseline=None),
+    "fast_check": lambda result: result.update(fast_checks=_SAMPLE_FAST_CHECKS),
+}
+
+
+def _add_accepted_oracle_gap(result):
+    """An accepted finding must not hide a test that could not be judged."""
+    row = {**result["static_security"]["findings"][0], "finding_id": "f" * 64}
+    result["static_security"]["findings"].append(
+        dict(row, code="QUALITY_UNKNOWN_TEST_ORACLE", severity="MEDIUM")
+    )
+    accepted = result["gate"]["accepted_findings"]
+    accepted.append(dict(accepted[0], finding_id="f" * 64))
+
+
+# These carry a valid receipt, so only the reviewed rule itself can refuse them.
+_SEALED_PROBLEMS = {
+    "partial": lambda result: result["static_security"]["audit_coverage"].update(
+        complete=False
+    ),
+    "gap": lambda result: result["file_policy"].update(state="INCOMPLETE", gaps=1),
+    "lead": lambda result: result["file_policy"].update(state="REVIEW", leads=[{}]),
+    "regression": lambda result: result["static_security"].update(regressions=[{}]),
+    "database": lambda result: result["static_security"].update(
+        database_context={"status": "INCOMPLETE"}
+    ),
+    "oracle": _add_accepted_oracle_gap,
+}
+
+
+def _sealed_change(problem):
+    from factoryline import compat_sha
+
+    def change(result):
+        _SEALED_PROBLEMS[problem](result)
+        result.pop("run_receipt_sha256")
+        pinned = {key: value for key, value in result.items() if key != "gate"}
+        result["run_receipt_sha256"] = compat_sha(pinned)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "problem", [*_NEW_FINDINGS, *_UNSEALED_PROBLEMS, *_SEALED_PROBLEMS]
+)
+def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem):
+    source = reviewed_scan.app.read_text() + _NEW_FINDINGS.get(problem, "")
+    reviewed_scan.app.write_text(source)
+    change = _UNSEALED_PROBLEMS.get(problem)
+    if problem in _SEALED_PROBLEMS:
+        change = _sealed_change(problem)
+    row, view = reviewed_scan(change=change)
+    assert row["verdict"] in ("BLOCK", "INCOMPLETE")
+    assert row["observations"] >= 1 and "accepted" not in row
+    assert view["resolved_commands"] == 0
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_reviewed_scan_page_never_reads_as_finished_or_clean(reviewed_scan):
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    _, view = reviewed_scan()
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+        if not Path(executable).is_file():
+            pytest.skip("Reviewed scan page needs Chromium")
+        with playwright.chromium.launch(executable_path=executable) as browser:
+            page = browser.new_page()
+            html = _activity_html("test-token")
+            page.route("**/*", lambda route: route.fulfill(status=404))
+            page.route(
+                url, lambda route: route.fulfill(content_type="text/html", body=html)
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=view)
+            )
+            page.goto(url)
+            # Read only what the page shows. Its script holds every label as text.
+            run = page.locator("li.run", has_text="Findings reviewed").first
+            api.expect(run).to_have_attribute("data-tone", "review")
+            shown = run.evaluate("node => node.textContent")
+            assert "Findings reviewed" in shown
+            assert "1 accepted by review · deep verification pending" in shown
+            row = view["operations"][0]
+            assert page.evaluate("row => reviewedRow(row)", row) is True
+            assert page.evaluate("row => completedRow(row)", row) is False
+            state = page.locator("#live-progress-state")
+            api.expect(state).to_have_text("Review coverage")
+            # The brick card must not call an accepted finding resolved either.
+            card = page.locator(".brick-state", has_text="Findings reviewed")
+            api.expect(card).to_have_count(1)
+            brick = page.locator(".brick", has=card)
+            api.expect(brick).to_have_attribute("data-state", "review")
+            # Accepted findings need no action, and they are not a finished pass.
+            assert page.evaluate("attentionCount.textContent") == "0"
+            assert page.evaluate("completeCount.textContent") == "0"
+            page.evaluate("activeFilter='complete'")
+            assert page.evaluate("row => matchesFilter(row)", row) is False
+
+
+def test_reviewed_scan_panel_line_reads_reviewed(reviewed_scan):
+    from factoryline import live_activity as live
+
+    _, view = reviewed_scan()
+    assert view["latest_by_brick"]["factory"]["recovered"] is True
+    assert live._brick_line("factory", view) == ("REVIEWED", "scan")
+
+
+def test_an_empty_check_never_replaces_the_last_real_gate():
+    from factoryline import live_activity as live
+
+    gate = dict(
+        brick="factory", action="architecture", status="finished", heartbeat_at="1"
+    )
+    empty = dict(gate, action="check", verdict="NO_CHANGES", heartbeat_at="2")
+    assert live._last_gates([empty, gate]) == {"factory": gate}
+    assert live._last_gates([empty]) == {}
+
+
+def test_scan_of_a_single_file_is_refused_and_never_recorded_as_a_failure(
+    reviewed_scan, capsys
+):
+    # The command checked nothing, so Live must not show a red scan for it.
+    args = ["scan", "app.py", "--static-only"]
+    row, view = reviewed_scan(args=args)
+    assert (row["action"], row["exit_code"]) == ("scan", 2)
+    assert row.get("verdict") is None and row.get("observations") is None
+
+
+def test_reviewed_scan_record_needs_a_matching_count_and_no_gaps():
+    from factoryline import live_activity as live
+
+    row = dict(
+        verdict="STATIC_REVIEWED", receipt_sha256="a" * 64, observations=2, accepted=2
+    )
+    assert live._scan_summary(row)["verdict"] == "STATIC_REVIEWED"
+    skipped = {"tool_cache": 4}
+    summary = live._scan_summary(dict(row, policy_gaps=skipped))
+    assert summary["verdict"] == "STATIC_REVIEWED"
+    assert summary["policy_gaps"] == skipped
+    clean = dict(row, verdict="STATIC_CLEAN", observations=0, policy_gaps=skipped)
+    assert live._scan_summary(clean)["verdict"] == "STATIC_CLEAN"
+    for bad in (
+        dict(accepted=1),
+        dict(accepted=None),
+        dict(accepted=True, observations=True),
+        dict(accepted=0, observations=0),
+        dict(policy_gaps={"budget": 1}),
+        dict(policy_gaps={"excluded": 1, "tool_cache": 1}),
+    ):
+        summary = live._scan_summary({**row, **bad})
+        assert summary["verdict"] == "BLOCK" and "accepted" not in summary
+
+
 def test_static_clean_requires_launch_check_coverage():
     from factoryline import compat_sha, live_activity as live
 
@@ -9904,6 +10262,7 @@ def test_live_page_explains_a_rejected_command(tmp_path):
         [
             "const actionName = row => row.action, stageSummary = String;",
             rule("notRun", ";\n"),
+            rule("reviewedRow", ";\n"),
             rule("needsReview", ";\n"),
             rule("outcome", '"Running";'),
             rule("completedRow", ";\n"),
@@ -9923,7 +10282,8 @@ def test_live_page_explains_a_rejected_command(tmp_path):
     )
     script = tmp_path / "rules.cjs"
     script.write_text(source, encoding="utf8")
-    result = subprocess.run([node, str(script)], capture_output=True, check=True)
+    result = subprocess.run([node, str(script)], capture_output=True)
+    assert result.returncode == 0, result.stderr.decode("utf8", errors="replace")
     text, review, plain, open_issue, later = json.loads(result.stdout)
     assert later == "2026-01-01T00:00:03Z"
     assert text.startswith("Not run") and "command or option" in text
@@ -10836,7 +11196,9 @@ def _scan_lane(**changes):
     return {**lane, **changes}
 
 
-def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report):
+def _finish_check(
+    root, verdict, lanes, *, scope="staged", target=None, head="c" * 40, **report
+):
     """Record one check through the same path as the real command."""
     from factoryline import live_activity as live
 
@@ -10853,9 +11215,9 @@ def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report
         verdict=verdict,
         elapsed_ms=30,
         lanes=lanes,
-        snapshot=dict(base="b" * 40, head="c" * 40, change_sha256="d" * 64, paths=[]),
+        snapshot=dict(base="b" * 40, head=head, change_sha256="d" * 64, paths=[]),
         review=dict(
-            priority="security",
+            priority=report.pop("priority", "security"),
             repair=repair,
             lenses={
                 k: {"state": "checked"}
@@ -10982,6 +11344,300 @@ def test_live_only_a_complete_clean_committed_check_supersedes(
     assert view["focus"]["situation"] == "ATTENTION"
 
 
+def _older_check(patch, *args, **kwargs):
+    """Record a check the way versions without the supersede flags did."""
+    from factoryline import live_activity as live
+
+    with patch.context() as older:
+        older.setattr(live, "_supersede_flags", lambda _report: {})
+        return _finish_check(*args, **kwargs)
+
+
+def _roll_over(root, monkeypatch):
+    """Push every earlier record out of the rolling history."""
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    for _ in range(4):
+        live.LiveOperation(live.live_directory(root), "forge", "qa", "claude").record(
+            status="finished", exit_code=0
+        )
+    return live.live_view_snapshot(root)["focus"]["situation"]
+
+
+# A timeout whose cause is unknown, unlike the known scan timeout above.
+_UNEXPLAINED = dict(repair=None)
+
+
+@pytest.mark.parametrize("scope", ["pr", "staged"])
+def test_live_same_content_rerun_supersedes_its_own_timeout(
+    tmp_path, monkeypatch, scope
+):
+    timeout = (tmp_path, "INCOMPLETE", [])
+    view = _older_check(monkeypatch, *timeout, scope=scope, **_UNEXPLAINED)
+    assert view["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope=scope)
+    old = view["issue_history"][0]
+    assert old["superseded"] and old["history_only"] and not old["resolved"]
+    assert view["resolved_commands"] == 0 and view["focus"]["situation"] == "GAPS"
+    # The answer survives after both records leave the rolling history.
+    assert _roll_over(tmp_path, monkeypatch) != "ATTENTION"
+    # A new timeout is judged on its own.
+    view = _older_check(monkeypatch, *timeout, scope=scope, **_UNEXPLAINED)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ({}, dict(head="e" * 40)),
+        ({}, dict(target="elsewhere")),
+        ({}, dict(lanes=[_scan_lane(review_index={"total": 1, "items": [None]})])),
+        ({}, dict(lanes=[_scan_lane(static_findings=1)])),
+        ({}, dict(lanes=[_scan_lane(complete=False)])),
+        ({}, dict(lanes=[_scan_lane(audited=0)])),
+        ({}, dict(lanes=[_scan_lane(pattern_state="ERROR")])),
+        ({}, dict(lanes=[_scan_lane(text_integrity={"omitted_count": 4})])),
+        ({}, dict(lanes=[_scan_lane(omitted=1)])),
+        ({}, dict(lanes=[])),
+        ({}, dict(lanes=[_scan_lane(), {"lane": "x", "state": "WARN"}])),
+        ({}, dict(verdict="INCOMPLETE")),
+        (dict(verdict="BLOCK", lanes=[_scan_lane()]), {}),
+        (dict(verdict="BLOCK"), {}),
+        (dict(lanes=[_scan_lane()]), {}),
+    ],
+)
+def test_live_same_content_rerun_never_hides_anything_else(
+    tmp_path, monkeypatch, first, second
+):
+    def fields(verdict, lanes, changes):
+        base = dict(verdict=verdict, lanes=lanes, scope="staged", **_UNEXPLAINED)
+        return base | changes
+
+    _finish_check(tmp_path, **fields("INCOMPLETE", [], first))
+    view = _finish_check(tmp_path, **fields("WARN", [_scan_lane()], second))
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][-1].get("superseded")
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+
+
+def test_live_older_review_cannot_prove_a_complete_scan(tmp_path, monkeypatch):
+    """Those records never said whether the scan read every file."""
+    fields = dict(scope="staged", **_UNEXPLAINED)
+    _older_check(monkeypatch, tmp_path, "INCOMPLETE", [], **fields)
+    view = _older_check(monkeypatch, tmp_path, "WARN", [_scan_lane()], **fields)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize("lanes", [[], [_scan_lane(complete=False)]])
+def test_live_rerun_of_one_commit_keeps_another_commits_failure(
+    tmp_path, monkeypatch, lanes
+):
+    fields = dict(scope="staged", **_UNEXPLAINED)
+    _finish_check(tmp_path, "INCOMPLETE", [], **fields)
+    _finish_check(tmp_path, "INCOMPLETE", lanes, head="e" * 40, **fields)
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **fields)
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+
+
+_FOUND = ("BLOCK", [_scan_lane(static_findings=1)])
+
+
+def test_live_clean_rerun_of_the_same_check_resolves_its_block(tmp_path):
+    same = dict(scope="pr", target="same")
+    _finish_check(tmp_path, *_FOUND, **same)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], **same)
+    old = view["issue_history"][0]
+    assert old["resolved"] and old["retry_receipt_sha256"]
+    # The files the scan cannot read keep the latest check at WARN.
+    assert view["focus"]["situation"] == "GAPS"
+    assert view["daily_check"]["verdict"] == "WARN"
+    # A block that comes back is a new open issue.
+    view = _finish_check(tmp_path, *_FOUND, **same)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "target,lanes,extra",
+    [
+        ("other", [_scan_lane()], {}),
+        ("same", [], {}),
+        ("same", [_scan_lane(complete=False)], {}),
+        ("same", [_scan_lane(omitted=1)], {}),
+        ("same", [_scan_lane(launch_gap=True)], {}),
+        ("same", [_scan_lane(leads=1)], {}),
+        ("same", [_scan_lane(static_findings=1)], {}),
+        ("same", [_scan_lane(file_policy={"gaps": [{}]})], {}),
+        ("same", [_scan_lane(), {"lane": "first-proof", "state": "SKIPPED"}], {}),
+        ("same", [_scan_lane()], dict(snapshot_changed=True)),
+        ("same", [_scan_lane()], dict(scope="staged")),
+    ],
+)
+def test_live_block_stays_open_without_a_complete_clean_rerun(
+    tmp_path, target, lanes, extra
+):
+    _finish_check(tmp_path, *_FOUND, scope="pr", target="same")
+    extra = {"scope": "pr", **extra}
+    view = _finish_check(tmp_path, "WARN", lanes, target=target, **extra)
+    assert not view["issue_history"][-1]["resolved"]
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_clean_rerun_keeps_its_block_resolved_after_rotation(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    same = dict(scope="pr", target="same")
+
+    def rotate():
+        directory = live.live_directory(tmp_path, create=True)
+        for _ in range(4):
+            live.LiveOperation(directory, "forge", "qa", "claude").record(
+                status="finished", exit_code=0
+            )
+        return live.live_view_snapshot(tmp_path)["focus"]["situation"]
+
+    _finish_check(tmp_path, *_FOUND, **same)
+    assert rotate() == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **{**same, "target": "other"})
+    assert rotate() == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **same)
+    assert rotate() == "IDLE"
+
+
+def test_live_check_with_nothing_selected_is_not_run(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    report, view = _checked(tmp_path, "--since", "HEAD")
+    # The command still fails for scripts and hooks. Only the pane calls it not run.
+    assert report["verdict"] == "BLOCK" and not report["lanes"]
+    (row,) = view["operations"]
+    assert row["exit_code"] == 2 and row["not_run"] == "empty"
+    assert view["focus"]["situation"] == "IDLE" and view["daily_check"] is None
+    assert not view["issue_history"] and view["failed_commands"] == 0
+
+
+def test_only_an_empty_selection_counts_as_nothing_checked():
+    empty = {"nothing_selected": True, "verdict": "BLOCK", "lanes": []}
+    assert _nothing_checked(empty) is True
+    assert _nothing_checked({**empty, "nothing_selected": False}) is False
+    assert _nothing_checked({**empty, "verdict": "INCOMPLETE"}) is False
+    assert _nothing_checked({**empty, "lanes": [_scan_lane()]}) is False
+    assert _nothing_checked({**empty, "snapshot_changed": True}) is False
+    assert _nothing_checked({**empty, "required_security": ["red_team"]}) is False
+
+
+def test_a_real_result_outranks_an_empty_selection():
+    assert _not_run_view("empty", False, 2) == {"not_run": "empty"}
+    assert _not_run_view("usage", True, 2) == {"not_run": "usage"}
+    assert _not_run_view("empty", True, 2) == {}
+    assert _not_run_view("empty", False, 0) == {}
+    assert _not_run_view("PRIVATE_TEXT", False, 2) == {}
+
+
+def test_only_a_whole_scan_can_clear_a_block():
+    assert _whole_scan(_scan_lane()) is True
+    assert _whole_scan(_scan_lane(launch_gap=True)) is False
+    assert _whole_scan(_scan_lane(omitted=1)) is False
+    assert _whole_scan(_scan_lane(static_findings=1)) is False
+
+
+def test_live_empty_selection_never_clears_an_open_block(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    _finish_check(tmp_path, *_FOUND, scope="pr", target=["--since", "HEAD"])
+    _, view = _checked(tmp_path, "--since", "HEAD")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0]["resolved"]
+
+
+@pytest.mark.parametrize("order", [("empty", "found"), ("found", "empty")])
+def test_live_watch_never_hides_a_block_behind_an_empty_selection(tmp_path, order):
+    """Watch mode records every round on one operation."""
+    from factoryline import live_activity as live
+
+    _finish_check(tmp_path, *_FOUND)
+    source = live.live_directory(tmp_path)
+    (saved,) = source.glob("*.daily")
+    receipt = live.live_record(saved)["receipt_sha256"]
+    op = live.LiveOperation(source, "factory", "check", "claude", target="watch")
+    common = dict(scope="staged", task=None, elapsed_ms=1, receipt_sha256=receipt)
+    reports = {
+        "empty": dict(common, verdict="BLOCK", lanes=[], nothing_selected=True),
+        "found": dict(common, verdict="BLOCK", lanes=_FOUND[1]),
+    }
+    for name in order:
+        live.record_daily_check(tmp_path, reports[name], operation=op.path)
+    # The pane can hold the note open, so a stale one may survive a real result.
+    live.write_live_record(op.path.with_suffix(".current"), {"not_run": "empty"})
+    op.record(status="finished", exit_code=2)
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert "not_run" not in row and live._needs_review(row)
+
+
+def test_live_empty_selection_keeps_the_last_check_result(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    before = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    _, view = _checked(tmp_path, "--since", "HEAD")
+    assert view["operations"][0]["not_run"] == "empty"
+    assert view["daily_check"] == before["daily_check"]
+    assert view["focus"]["situation"] == before["focus"]["situation"] == "GAPS"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"nothing_selected": False},
+        {"required_security": ["dependencies"]},
+        {"security_controls": {"missing_required": ["red_team"]}},
+        {"lanes": [_scan_lane()]},
+        {"snapshot_changed": True},
+    ],
+)
+def test_live_other_blocks_are_never_called_not_run(tmp_path, changes):
+    report = {"nothing_selected": True, "lanes": [], **changes}
+    lanes = report.pop("lanes")
+    view = _finish_check(tmp_path, "BLOCK", lanes, scope="pr", **report)
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert "not_run" not in view["operations"][0]
+
+
+def test_live_empty_task_stays_blocked_after_an_unrelated_clean_check(tmp_path):
+    view = _finish_check(
+        tmp_path, "BLOCK", [], scope="pr", task="fix", nothing_selected=True
+    )
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert "not_run" not in view["operations"][0]
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr", target="other")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0].get("superseded")
+
+
+@pytest.mark.parametrize(
+    "extra,superseded",
+    [
+        ({}, True),
+        ({"nothing_selected": False}, False),
+        ({"task": "fix"}, False),
+        ({"required_security": ["dependencies"]}, False),
+    ],
+)
+def test_live_an_empty_range_moves_to_history_after_a_clean_check(
+    tmp_path, extra, superseded, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    empty = {"nothing_selected": True, "scope": "pr", **extra}
+    # Earlier viewers stored an empty selection as a failed check.
+    with monkeypatch.context() as older:
+        older.setattr(live, "_nothing_checked", lambda _report: False)
+        red = _finish_check(tmp_path, "BLOCK", [], **empty)
+    assert red["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
 def test_live_overlapping_clean_check_does_not_supersede():
     from factoryline import live_activity as live
 
@@ -11035,6 +11691,41 @@ def test_live_older_records_supersede_only_a_known_timeout(
         _finish_check(tmp_path, verdict, [_scan_lane()][:lanes], repair=repair)
     view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
     assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
+_OUT_OF_TIME = dict(scope="pr", repair=None, priority="performance", target="old")
+
+
+@pytest.mark.parametrize(
+    "changes,superseded",
+    [
+        ({}, True),
+        # Without the budget marker, nothing says why the check stopped.
+        (dict(priority="security"), False),
+        (dict(scope="staged"), False),
+        (dict(task="fix"), False),
+        (dict(lanes=[_scan_lane()]), False),
+        (dict(verdict="BLOCK"), False),
+    ],
+)
+def test_live_older_branch_timeout_needs_its_budget_marker(
+    tmp_path, monkeypatch, changes, superseded
+):
+    fields = dict(verdict="INCOMPLETE", lanes=[]) | _OUT_OF_TIME | changes
+    _older_check(monkeypatch, tmp_path, **fields)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    old = view["issue_history"][0]
+    assert bool(old.get("superseded")) is superseded and not old["resolved"]
+    assert (view["focus"]["situation"] == "ATTENTION") is not superseded
+    assert (_roll_over(tmp_path, monkeypatch) == "ATTENTION") is not superseded
+
+
+def test_live_older_branch_timeout_needs_a_clean_committed_check(tmp_path, monkeypatch):
+    _older_check(monkeypatch, tmp_path, "INCOMPLETE", [], **_OUT_OF_TIME)
+    partial = [_scan_lane(complete=False)]
+    for lanes, scope in ((partial, "pr"), ([_scan_lane()], "staged")):
+        view = _finish_check(tmp_path, "WARN", lanes, scope=scope)
+        assert view["focus"]["situation"] == "ATTENTION"
 
 
 def test_live_rotation_keeps_the_latest_failure_without_findings(tmp_path):
@@ -12149,6 +12840,7 @@ def test_live_foundry_modes_and_opt_in_previews(tmp_path):
             page.goto(url)
             expect = api.expect
             floor = page.locator("#foundry-floor")
+            page.wait_for_function("latestLive")
             page.evaluate("""() => {
               clearTimeout(timer);
               const help={brick:'factory',action:'help',exit_code:0,status:'finished'};
@@ -12785,16 +13477,16 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     import sys
     import yaml
     from types import SimpleNamespace
-    from factoryline.studio_evidence import _safe_yaml
+    from factoryline import read_yaml
 
-    assert _safe_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
+    assert read_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
     with pytest.raises(yaml.YAMLError):
-        _safe_yaml("!!python/object/apply:os.getcwd []")
+        read_yaml("!!python/object/apply:os.getcwd []")
     without_c = SimpleNamespace(
         __with_libyaml__=False, SafeLoader="safe", load=lambda raw, Loader: Loader
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
-    assert _safe_yaml(b"steps: []") == "safe"
+    assert read_yaml(b"steps: []") == "safe"
 
 
 _FACTORY_THEME_AUDIT = r"""() => {
@@ -12974,7 +13666,9 @@ _FACTORY_SCENE_PROBE = """(() => {
     if (!shadow || !vertices) return;
     const frame=open={parts:[],lamps:[]};
     // The scene draws one frame in one task, so the frame is whole when that task ends.
-    queueMicrotask(()=>{ if (frame.camera) { Object.assign(probe,frame); probe.frames++; } });
+    queueMicrotask(()=>{ if (frame.camera) {
+      Object.assign(probe,frame); probe.frames++; probe.capture?.();
+    } });
   });
   wrap("uniformMatrix4fv",a=>{
     const name=names.get(a[0]);
@@ -13048,6 +13742,7 @@ def _factory_scene(
                 active_by_brick:op.status==="running"?{[op.brick]:op}:{}});
             }""")
             page.wait_for_timeout(900)
+            page.wait_for_function("latestLive")
             page.evaluate("window.base=latestLive")
             yield page, api.expect
             assert not errors
@@ -13161,12 +13856,17 @@ _CANVAS_CHANGES = """async () => {
   const canvas=document.querySelector(".foundry-scene canvas"), copy=document.createElement("canvas");
   copy.width=canvas.width; copy.height=canvas.height;
   const pen=copy.getContext("2d",{willReadFrequently:true}), changes=[];
-  const next=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
   for (let k=0,last=null; k<7; k++) {
-    // Read in the same frame that drew the picture, before the browser clears it.
-    const drawn=probe.frames;
-    while (probe.frames===drawn) await next();
-    pen.drawImage(canvas,0,0);
+    // Capture before the WebGL drawing buffer clears, even on a slow renderer.
+    await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        delete probe.capture; reject(new Error("No completed WebGL frame"));
+      }, 5000);
+      probe.capture=()=>{
+        delete probe.capture; clearTimeout(timer);
+        pen.drawImage(canvas,0,0); resolve();
+      };
+    });
     const now=pen.getImageData(0,0,copy.width,copy.height).data;
     if (last) {
       const columns=[0,0,0,0];
@@ -13263,6 +13963,136 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
             assert sorted(machine)[2] > 150, changes
         page.evaluate("paint(base)")
         expect(pill).to_have_text("Needs attention")
+
+
+@pytest.mark.parametrize(
+    "state,color", [("REVIEWED", 33), ("ATTENTION", 31), ("COMPLETE", 32)]
+)
+def test_terminal_view_never_paints_a_reviewed_scan_green(
+    tmp_path, monkeypatch, capsys, state, color
+):
+    from factoryline import cli_studio, live_activity
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    panel = {"bricks": {"factory": {"state": state}}, "situation": "IDLE"}
+    monkeypatch.setattr(live_activity, "operations_panel", lambda *_a, **_k: panel)
+    monkeypatch.setattr(cli_studio, "_attach_activity", lambda *_a: "url")
+    monkeypatch.setattr(
+        cli_studio, "_panel_lines", lambda *_a: ["title", f"Code Factory {state}"]
+    )
+    monkeypatch.setattr(cli_studio.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli_studio.time, "sleep", stop)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert cli_studio._terminal_view(tmp_path, tmp_path) == 0
+    assert f"\033[{color}mCode Factory {state}\033[0m" in capsys.readouterr().out
+
+
+def test_live_history_folds_old_empty_checks_and_reads_plainly(tmp_path):
+    def row(minute, action, verdict=None, code=0):
+        return {
+            "brick": "factory",
+            "action": action,
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": code,
+            "elapsed_ms": 1200,
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [row(59, "scan", "INCOMPLETE")]
+    for minute in range(58, 40, -2):
+        rows += [row(minute, "architecture"), row(minute - 1, "check", "NO_CHANGES")]
+    rows.append(row(10, "scan", "BLOCK", 2))
+    with _factory_scene(tmp_path, width=380, operations=rows) as (page, expect):
+        history = page.locator("#operations")
+        shown = history.locator("li.run:not([hidden])")
+        # Six recent rows and the old failure. Nothing that needs action is folded.
+        expect(shown).to_have_count(7)
+        expect(shown.last.locator(".run-state")).to_have_text("Blocked")
+        expect(shown.first.locator(".run-state")).to_have_text("Incomplete")
+        # Each row says when it ran, in the reader's own time.
+        when = page.evaluate(
+            """stamp => new Date(stamp).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})""",
+            rows[0]["started_at"],
+        )
+        expect(shown.first.locator(".run-meta")).to_contain_text(when)
+        more = page.locator("#operations-more")
+        expect(more).to_have_text("Show 13 earlier")
+        more.click()
+        expect(shown).to_have_count(len(rows))
+        # The verdict stays on one line, and no text is cut off in a narrow pane.
+        pill = page.locator("#operations .run-state", has_text="No staged changes")
+        assert pill.first.evaluate("e => e.getBoundingClientRect().height") < 34
+        assert (
+            page.locator(".brick-description,.handoff-node").evaluate_all(
+                "all => all.filter(e=>e.checkVisibility() && e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)"
+            )
+            == []
+        )
+
+
+def test_live_history_folds_only_attempts_that_a_later_run_settled(tmp_path):
+    def scan(minute, scope, verdict, alerts=0):
+        return {
+            "brick": "factory",
+            "action": "scan",
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": 2,
+            "elapsed_ms": 90000,
+            "observations": alerts,
+            "target_sha256": scope * 64,
+            "receipt_sha256": f"{minute:064x}",
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [scan(59, "b", "INCOMPLETE"), scan(50, "a", "BLOCK", 122)]
+    rows += [scan(49, "a", "BLOCK", 122), scan(48, "a", "BLOCK", 7)]
+    rows += [scan(minute, "a", "INCOMPLETE") for minute in range(40, 30, -1)]
+    rows += [scan(20, "c", "INCOMPLETE"), scan(19, "d", "BLOCK", 3)]
+    with _factory_scene(tmp_path, operations=rows, issue_history=rows) as (
+        page,
+        expect,
+    ):
+        shown = page.locator("#operations li.run:not([hidden])")
+        # Ten timeouts of scope "a" ended in a finished scan. "c" and "d" never did.
+        expect(shown).to_have_count(8)
+        expect(shown.nth(6)).to_contain_text("Incomplete")
+        expect(shown.nth(7)).to_contain_text("Blocked")
+        # The same result found again says so. A different one stays its own issue.
+        notes = page.locator("#operations li.run").evaluate_all(
+            "all => all.map(e => e.textContent.includes('Newer result recorded'))"
+        )
+        assert notes == [False, False, True, False, *[True] * 10, False, False]
+        # Folding tidies the list. It never settles an issue.
+        assert page.evaluate("latestLive.issue_history.length") == len(rows)
+
+
+def test_live_history_never_folds_an_open_check_for_a_run_that_checked_nothing(
+    tmp_path,
+):
+    def check(minute, verdict, scope="a"):
+        return {
+            "brick": "factory",
+            "action": "check",
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": 0 if verdict == "NO_CHANGES" else 2,
+            "elapsed_ms": 900,
+            "target_sha256": scope * 64,
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [check(minute, "NO_CHANGES") for minute in range(40, 30, -1)]
+    rows.append(check(20, "INCOMPLETE"))
+    with _factory_scene(tmp_path, operations=rows) as (page, expect):
+        shown = page.locator("#operations li.run:not([hidden])")
+        expect(shown).to_have_count(7)
+        expect(shown.last.locator(".run-state")).to_have_text("Incomplete")
+        expect(shown.last).not_to_contain_text("Newer result")
 
 
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
@@ -13677,3 +14507,182 @@ def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):
             assert page.locator("#foundry-floor").evaluate("""el =>
               !el.getAnimations({subtree:true}).some(a =>
                 ["hud-stamp","level-up"].includes(a.animationName))""")
+
+
+def test_live_optimize_cpu_button_and_loopback_endpoints(tmp_path, monkeypatch):
+    from factoryline import studio
+
+    html = studio._activity_html("tok-123", "bind-123")
+    assert 'id="optimize-cpu" type="button" hidden' in html
+    assert "/api/live/optimize-cpu" in html
+    assert "optimizeCpuBtn.hidden = true;" in html
+
+    fake_dry = {
+        "schema": "factory.doctor-cpu.v1",
+        "mode": "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": "win32",
+        "platform_remediation_supported": True,
+        "cpu_logical_count": 16,
+        "recommended_max_workers": 5,
+        "actions": [{"id": "windows_power_plan", "status": "planned"}],
+        "warnings": [],
+        "ok": True,
+    }
+    fake_applied = {
+        **fake_dry,
+        "mode": "applied",
+        "actions": [{"id": "windows_power_plan", "status": "applied"}],
+    }
+    monkeypatch.setattr(
+        "factoryline.policy_compiler.build_cpu_optimization_plan",
+        lambda *, apply=False, root=None: fake_applied if apply else fake_dry,
+    )
+
+    class _DummyAssistant:
+        def status(self, foreground=False):
+            return {"active": True}
+
+        def recheck(self):
+            return True
+
+    def _run_server(handler_base, assistant):
+        token = "tok-cpu-test"
+        cls = type(
+            "TestLiveCpuHandler",
+            (handler_base,),
+            {"studio_root": tmp_path, "studio_token": token, "assistant": assistant},
+        )
+        srv = studio._LiveServer(("127.0.0.1", 0), cls)
+        srv.workflow_scope = ""
+        srv.daemon_threads = True
+        srv.last_view = time.monotonic()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return srv, token, t
+
+    # 1. Read-only viewer: GET reports needs_optimization=False, POST returns 405
+    srv_ro, tok_ro, t_ro = _run_server(studio._ActivityHandler, None)
+    try:
+        c = HTTPConnection("127.0.0.1", srv_ro.server_port, timeout=10)
+        c.request(
+            "GET", "/api/live/optimize-cpu", headers={"X-Factory-Studio-Token": tok_ro}
+        )
+        r = c.getresponse()
+        body = json.loads(r.read())
+        assert r.status == 200
+        assert body["assisted"] is False
+        assert body["needs_optimization"] is False
+        c.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={"X-Factory-Studio-Token": tok_ro},
+        )
+        r2 = c.getresponse()
+        r2.read()
+        assert r2.status == 405
+        c.close()
+    finally:
+        srv_ro.shutdown()
+        srv_ro.server_close()
+        t_ro.join(timeout=3)
+
+    # 2. Assisted viewer: GET reports needs_optimization=True, POST enforces origin/token and completes
+    srv_as, tok_as, t_as = _run_server(
+        studio._AssistedActivityHandler, _DummyAssistant()
+    )
+    try:
+        host = f"127.0.0.1:{srv_as.server_port}"
+        c = HTTPConnection("127.0.0.1", srv_as.server_port, timeout=10)
+        c.request(
+            "GET", "/api/live/optimize-cpu", headers={"X-Factory-Studio-Token": tok_as}
+        )
+        r = c.getresponse()
+        body = json.loads(r.read())
+        assert r.status == 200
+        assert body["assisted"] is True
+        assert body["needs_optimization"] is True
+
+        # Missing Origin / Sec-Fetch-Site must be rejected with 403
+        c.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={"X-Factory-Studio-Token": tok_as},
+        )
+        r_bad = c.getresponse()
+        r_bad.read()
+        assert r_bad.status == 403
+        c.close()
+
+        # Valid same-origin POST succeeds and marks completed=True, needs_optimization=False
+        c2 = HTTPConnection("127.0.0.1", srv_as.server_port, timeout=10)
+        c2.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={
+                "Host": host,
+                "Origin": f"http://{host}",
+                "Sec-Fetch-Site": "same-origin",
+                "Content-Length": "0",
+                "X-Factory-Studio-Token": tok_as,
+            },
+        )
+        r_ok = c2.getresponse()
+        ok_body = json.loads(r_ok.read())
+        assert r_ok.status == 200
+        assert ok_body["mode"] == "applied"
+        assert ok_body["completed"] is True
+        assert ok_body["needs_optimization"] is False
+        c2.close()
+    finally:
+        srv_as.shutdown()
+        srv_as.server_close()
+        t_as.join(timeout=3)
+
+
+@pytest.mark.parametrize("start", ["balanced", "senior"])
+def test_live_icon_returns_to_the_main_factory_view(tmp_path, start):
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    payload = live.live_view_snapshot(tmp_path)
+    url = "http://studio.test/activity?panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live icon verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 620, "height": 740}, reduced_motion="reduce"
+            )
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("http://studio.test/api/**", lambda r: r.fulfill(json=payload))
+            page.route(
+                url,
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html"),
+            )
+            page.goto(url)
+            page.locator(f'[data-cf-set-mode="{start}"]').click()
+            page.evaluate(
+                "toggleOpsDrawer(true); toggleRouterDrawer(true);"
+                "document.querySelector('.brick').click(); scrollTo(0, 900)"
+            )
+            expect(page.locator("#brick-detail")).to_be_visible()
+
+            home = page.get_by_role("link", name="Factory home")
+            home.press("Enter")
+
+            mode = page.locator('[data-cf-set-mode="factory"]')
+            expect(mode).to_have_attribute("aria-pressed", "true")
+            for panel in ("#ops-drawer", "#router-drawer", "#launch-drawer"):
+                expect(page.locator(panel)).to_be_hidden()
+            expect(page.locator("#brick-detail")).to_be_hidden()
+            expect(home).to_be_focused()
+            page.wait_for_function("scrollY === 0")
+            assert page.url == url  # stays in place, so the panel settings survive
+            assert errors == []

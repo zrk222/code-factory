@@ -12,7 +12,7 @@ Install the published package in the same environment that the client can
 launch, then verify the workspace boundary:
 
 ```powershell
-python -m pip install factoryline-code-factory==0.55.0
+python -m pip install factoryline-code-factory==0.56.0
 factory mcp status --root C:\work\my-mvp --json
 factory mcp config --client generic --root C:\work\my-mvp --json
 ```
@@ -90,6 +90,13 @@ evals, workflows and data audits. A partial result, a background job or a
 pipeline gets no stamp. The mark records what that command reported.
 It grants no release approval and cannot satisfy the code-change stop gate.
 
+**Codex Plan Mode.** Plan once, then carry the same decisions into CF.
+The Codex installer below includes [Intake Grill for Plan Mode](INTAKE_GRILL.md#codex-plan-mode).
+Existing installations can run the installer again after upgrading. In a new
+Codex thread, enter Plan Mode and ask `$cf-plan-intake Plan the feature in PRD.md
+and prepare the CF handoff`. Codex asks for missing decisions and prepares
+the packet. You review the scope and decide whether to record it.
+
 **Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
 through their own hook files. Run `factory agent host-hook --host codex
 --install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,
@@ -111,6 +118,41 @@ To pause Code Factory's PreToolUse and PostToolUse hooks, set
 `FACTORY_CLAUDE_HOOKS=off` in the environment that starts Claude Code. SessionStart
 and the strict Stop hook stay active. Unset the variable and restart Claude Code
 to resume the tool hooks. Disable the plugin to remove all of its hooks.
+
+**Open failures come first.** This rule has no off switch. The variables on this
+page do not pause it. A Code Factory command that fails, is blocked or times out
+stays open until the same command stops failing, or until a complete check of
+committed work finds nothing. While one of the session's failures is open, in any
+worktree of the repository:
+
+- Claude Code refuses `git push`, publishing commands, and creating or merging a
+  pull request. Every other shell or edit call names the failure to fix.
+- Claude Code, Codex, Cursor, Copilot and Junie refuse to end the turn. After three
+  refusals for one failure the turn ends and names what is still open, so a fix
+  that needs your decision can reach you.
+
+Code Factory's own runtime applies the same rule, so it does not depend on a hook:
+
+- **CLI and `factory-live`:** `release`, `pr-pack`, `attest`, `passport`, `override`
+  and `launch` stop with exit code 2. Commands that find or fix the cause still run.
+- **MCP:** `verify_claim`, `factory.next_action`, `factory.release_readiness` and
+  `factory.release_decision` answer BLOCK. Every other tool result names the failure.
+- **WebMCP in the Live pane:** each result carries `required_next: FIX_OPEN_FAILURE`.
+  Baseline and waiver drafts are refused. A recheck draft is allowed.
+
+The hooks read local shell commands. It does not see a push made through an MCP
+connector or another program. Cursor, Copilot and Junie give a command no session
+id, so for them a failure from any of that host's sessions in the repository
+counts. For Copilot that includes checks run in a terminal without a host.
+
+**No repeated checks.** Claude Code refuses a check that already finished on the
+same code within the last hour. It also refuses a plain pytest command that names
+only the test First Proof ran in `factory check` on that code. A failed check, a code
+change or a run in the background can always be run again.
+`FACTORY_CLAUDE_HOOKS=off` pauses this hook. The runtime applies the rule to
+`factory check` for every agent session: it prints `UNCHANGED`, runs nothing and
+exits 0. `UNCHANGED` points to the earlier result and is not a new pass. Checks a
+person runs in a terminal are never skipped.
 
 **Standalone Claude Code stop gate.** If you do not use the Live plugin,
 run `factory agent stop-gate --install` once in the
@@ -137,9 +179,12 @@ updates for the session. Compaction carries the last observation.
 
 `factory-live --root . --attach` starts or reuses a local, read-only background
 viewer. The viewer can keep running after a wrapped command finishes or the
-browser tab closes. It exits after about 10 minutes without a local GET request.
-An open pane or a health check can reset that timer. If the viewer exits, run
-the attach command again and open the returned URL.
+browser tab closes. If its page was never opened, it exits after about 10
+minutes without a local GET request. Once the page has been opened, it stays
+available for 12 hours after the last request, so a hidden tab can reconnect.
+A visible pane or a health check resets the timer. It still exits after an
+update. If the viewer exits, run the attach command again and open the returned
+URL.
 
 **Factory Studio opens in the activity pane.** Expand **Factory Studio** in a compact pane to review the current scope and check the newest native or TypeScript First Proof receipt. The check reads local evidence on request. Use `factory studio` separately for actions that can change the project.
 
@@ -345,6 +390,36 @@ uses MCP approval controls by default; do not enable automatic tool execution
 for a workspace that should remain human-controlled. Cursor's CLI can use the
 same project MCP configuration for headless runs, but the `--force` option is
 outside this read-only Code Factory boundary and must be governed separately.
+
+## Antigravity
+
+From the workspace, run:
+
+```sh
+factory mcp install --root . --client antigravity --confirmation "INSTALL Antigravity MCP"
+```
+
+Then refresh **MCP Servers** in Antigravity and open **Code Factory** from the
+side pane's **+** menu.
+
+The plugin goes in `.agents/plugins/code-factory`. Git ignores it, because its
+files hold paths from this PC. Add `--global` to install it in
+`~/.gemini/config/plugins` for every workspace. The hooks then follow the open
+workspace, but the pane and tools stay bound to `--root`. The installer never
+edits Antigravity's `config.json` and never replaces a file you changed.
+
+- **After each edit:** Code Factory checks that file for syntax errors, known
+  security patterns and credentials. The agent sees each new finding once.
+- **When the agent finishes:** a new blocking finding holds it once, so it can
+  fix the problem or explain it. Findings already in the last commit never hold
+  it. Set `FACTORY_AGY_GATE=off` before starting Antigravity to turn this off.
+- **In the pane:** see findings for each edited file, send one to the agent,
+  open the file, or apply the Windows CPU steps. To restore the earlier power
+  plan, run `factory doctor --optimize-cpu --revert`.
+
+Findings stay in `.factory/agy-findings.json`. No findings does not prove a
+change is correct. Files changed by terminal commands are not checked, so run
+`factory check` before you commit.
 
 ## OpenCode
 

@@ -5275,6 +5275,52 @@ def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
     return fingerprints, _own_security_snapshot(root, snapshots, selected, fingerprints)
 
 
+_SPAWN_LOCAL_KEYS = frozenset(
+    {
+        "_security_source_context",
+        "_security_launch_configs",
+        "_security_provider_mutation_cache",
+        "_security_provider_batch_index",
+        "_security_source_model",
+    }
+)
+
+
+def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
+    """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
+    if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
+        return None
+    cleaned = []
+    for path, calls, bindings, ctx, _tree in jobs:
+        if ctx.get("_callback_source_trees"):
+            return None
+        kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
+        cleaned.append((path, calls, bindings, kept))
+    bucket_count = max(1, min(workers, len(cleaned)))
+    buckets = [[] for _ in range(bucket_count)]
+    loads = [0] * bucket_count
+    ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
+    for item in ranked:
+        slot = min(range(bucket_count), key=loads.__getitem__)
+        buckets[slot].append(item)
+        loads[slot] += len(retained.get(item[0]) or b"") or 1
+    head = (workspace, dict(retained), *settings)
+    if precomputed is not None:
+        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
+    return [(*head, bucket) for bucket in buckets if bucket]
+
+
+def _spawn_precomputed_fingerprints(source):
+    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
+    fps = getattr(source, "producer_fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
+
+
 def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):
     inventory = {
         path: hashlib.sha256(raw).hexdigest() for path, raw in selected.items()

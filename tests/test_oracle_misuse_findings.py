@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from factoryline.review_audits import security_scan
+from conftest import run_script
 
 
 @pytest.mark.parametrize("capture", ["ast-only", "missing", "incomplete"])
@@ -767,8 +768,7 @@ def test_coroutine_binding_counterexamples_really_raise(tmp_path, binding, error
         + binding
         + "def test_case(): compute()\n"
     )
-    namespace = {}
-    exec(compile(source, "<binding-counterexample>", "exec"), namespace)
+    namespace = vars(run_script(source))
     with pytest.raises(error):
         namespace["test_case"]()
     (tmp_path / "test_binding.py").write_text(source, encoding="utf-8")

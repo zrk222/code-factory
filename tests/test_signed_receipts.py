@@ -36,6 +36,7 @@ from factoryline.runtime_audit_contract import (
 )
 from factoryline.intake_parameters import REQUIRED_AUDIT_LANES
 from test_adoption_guide import _intake
+from conftest import run_script
 
 
 def _receipt(tmp_path: Path) -> Path:
@@ -286,12 +287,15 @@ def test_cli_receipt_verify_requires_identity(capsys):
 
 
 def test_sigstore_workflow_uses_oidc_and_verifies_exact_workflow_identity():
+    import re
+
     workflow = Path(".github/workflows/signed-receipts.yml").read_text(encoding="utf-8")
     assert "id-token: write" in workflow
     assert "persist-credentials: false" in workflow
     assert "verify: true" in workflow
     assert "signed-receipts.yml@refs/heads/main" in workflow
-    assert "https://token.actions.githubusercontent.com" in workflow
+    issuers = re.findall(r"oidc-issuer:? \"?([^\s\"]+)", workflow)
+    assert set(issuers) == {"https://token.actions.githubusercontent.com"}
     assert "tampered receipt unexpectedly verified" in workflow
     assert "factory verify-receipts" in workflow
     assert ".factory/challenges/verify-receipts.json" in workflow
@@ -775,11 +779,11 @@ def test_signed_workflow_validator_binds_retained_receipts_to_producer_attempts(
     )
     if mutation not in (None, "metadata-delay", "legacy-cli"):
         with pytest.raises(AssertionError):
-            exec(compile(program, "signed-receipts-workflow", "exec"), {})
+            run_script(program)
         assert not (tmp_path / "ci-receipt.json").exists()
         assert len(sleeps) <= 19
         return
-    exec(compile(program, "signed-receipts-workflow", "exec"), {})
+    run_script(program)
     result = json.loads((tmp_path / "ci-receipt.json").read_text())
     assert result["identity"] == identity
     assert {

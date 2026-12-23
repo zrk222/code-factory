@@ -53,6 +53,7 @@ from . import PrefixedCodedError
 from . import PrefixedCodedRuntimeError
 from uuid import uuid4
 import tempfile
+import secrets
 
 WORKLOAD_IDENTITY_SCHEMA = "factory.workload-identity.v1"
 WORKLOAD_IDENTITY_PAYLOAD_TYPE = "application/vnd.factory.workload-identity.v1+json"
@@ -2105,3 +2106,115 @@ def settle_scan(admission: Any | None, *, outcome: str) -> None:
             outcome,
             exc_info=True,
         )
+
+
+def _founding_body(policy, claimed, identifier):
+    try:
+        expiry = claimed.replace(year=claimed.year + 1)
+    except ValueError:  # February 29
+        expiry = claimed.replace(year=claimed.year + 1, day=28)
+    body = {
+        "schema": "factory.founding-seat.v1",
+        "seat_id": identifier,
+        "claimed_at": claimed.isoformat(),
+        "claim_deadline": policy.prelaunch_free_until.isoformat(),
+        "expires_at": expiry.isoformat(),
+        "policy_revision": commercial_policy_revision(DEFAULT_POLICY),
+        "authority": "none",
+    }
+    body["claim_sha256"] = hashlib.sha256(canonical_json(body)).hexdigest()
+    return body
+
+
+def _publish_founding(path, body):
+    # Publish a complete record only if no other writer won the same path.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        source = Path(directory) / "record.json"
+        source.write_bytes(canonical_json(body))
+        try:
+            publish = os.rename if os.name == "nt" else os.link
+            publish(source, path)
+        except FileExistsError:
+            return False
+    return True
+
+
+def _read_founding(path, policy, moment):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Expected a regular registration file")
+    with path.open("rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Oversized registration")
+    record = json.loads(raw)
+    identifier = record["seat_id"]
+    claimed = datetime.fromisoformat(record["claimed_at"])
+    if (
+        not isinstance(identifier, str)
+        or len(identifier) != 36
+        or not identifier.startswith("fnd-")
+    ):
+        raise ValueError("Invalid registration identifier")
+    if bytes.fromhex(identifier[4:]).hex() != identifier[4:]:
+        raise ValueError("Invalid registration identifier")
+    if (
+        claimed.tzinfo != timezone.utc
+        or claimed > moment
+        or claimed.date() >= policy.prelaunch_free_until
+    ):
+        raise ValueError("Invalid registration date")
+    expected = _founding_body(policy, claimed, identifier)
+    if canonical_json(expected) != raw:
+        raise ValueError("Changed or incompatible registration")
+    return expected
+
+
+def _founding_result(command, path, moment):
+    policy = parse_policy(DEFAULT_POLICY)
+    created = False
+    if command == "claim" and moment.date() < policy.prelaunch_free_until:
+        created = _publish_founding(
+            path, _founding_body(policy, moment, "fnd-" + secrets.token_hex(16))
+        )
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return ("CLOSED" if command == "claim" else "MISSING"), None
+    record = _read_founding(path, policy, moment)
+    if moment >= datetime.fromisoformat(record["expires_at"]):
+        return "EXPIRED", record
+    return ("RECORDED" if created else "CURRENT"), record
+
+
+def founding_record(command, filename, now):
+    """Inspect local registration only. No commercial gate consumes this file."""
+    try:
+        override = filename or os.environ.get("FACTORY_FOUNDING_SEAT")
+        path = (
+            Path(override).expanduser()
+            if override
+            else Path.home() / ".factoryline" / "founding-seat.json"
+        )
+        state, record = _founding_result(command, path, _commercial_gate_utc(now))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        RuntimeError,
+    ):
+        state, record = "INVALID", None
+    ok = state in ("RECORDED", "CURRENT") or (
+        command == "status" and state in ("EXPIRED", "MISSING")
+    )
+    detail = f" Expires {record['expires_at']}." if record else ""
+    message = f"Local founding registration {state}.{detail} No paid access granted."
+    return {
+        "state": state,
+        "receipt": record,
+        "authority": "none",
+        "message": message,
+    }, 0 if ok else 2

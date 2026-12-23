@@ -11,7 +11,7 @@ import secrets
 import socket
 import threading
 import webbrowser
-from functools import lru_cache
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -23,7 +23,6 @@ from .continuation import ContinuationError, continue_assembly, discover_feature
 from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
-from .failure_guidance import explain_failure
 from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
@@ -37,8 +36,10 @@ from .live_activity import (
     viewer_template,
 )
 from .meter import MeterLog, live_snapshot
+from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
+    explain_failure,
     _candidate_approval,
     _prioritized_slices,
     compile_product_text,
@@ -90,8 +91,7 @@ from .studio_evidence import (
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
 from .prd_grill import _parse_prd
-from .repo_coordination import _review_marker
-from .repo_coordination import _staged_review_pin
+from .repo_coordination import _review_marker, _staged_review_pin
 from .revenueforge import RevenueForgeError
 from collections import Counter
 from contextlib import nullcontext
@@ -1049,8 +1049,7 @@ def _guided_response(
     if any(q.get("return_to") for q in grill["questions"]):
         if ready := _independent_slice(response["source_text"]):
             response["ready_slice"] = ready
-    handoff = _guided_approved_handoff(root, core)
-    if handoff is not None:
+    if (handoff := _guided_approved_handoff(root, core)) is not None:
         response["agent_handoff"] = handoff
     return response
 
@@ -2121,8 +2120,7 @@ def _first_product_mission(
 def _product_spec_draft(root: Path, graph: dict, mission: dict) -> dict[str, Any]:
     """Project the existing mission intent packet into editable SpecLine Markdown."""
     feature = mission["id"]
-    packet = mission.get("task_packet")
-    if packet is None:
+    if (packet := mission.get("task_packet")) is None:
         context = mission["context_packet"]
         packet = {
             "packet_sha256": mission["mission_sha256"],
@@ -3694,9 +3692,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             identity = activity_identity(self.studio_root)
             identity["assisted"] = getattr(self, "assistant", None) is not None
             binding = _guided_digest(_guided_canonical(identity))
+            self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
             self._serve_html(lambda token: _activity_html(token, binding))
             return True
-        routes = {
+        handler = {
             "/api/live/reporting": self._serve_reporting,
             "/api/live/reporting/summary": self._serve_reporting,
             "/api/live/stream": self._serve_live_stream,
@@ -3704,8 +3703,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/brick-router": self._serve_router_or_fixes,
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
-        }
-        handler = routes.get(self.path)
+            "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
+        }.get(self.path)
         if handler is None:
             return False
         handler()
@@ -3795,11 +3794,12 @@ class _AssistedActivityHandler(_ActivityHandler):
 
     def _snapshot(self, root):
         frame = super()._snapshot(root)
-        command = frame["active_by_brick"].get("factory", {})
-        busy = command.get("action") in ("scan", "check")
+        busy = frame["active_by_brick"].get("factory", {}).get("action") in (
+            "scan",
+            "check",
+        )
         frame["assistant"] = self.assistant.status(foreground=busy)
-        ops_fn = getattr(self.assistant, "ops_status", None)
-        if callable(ops_fn):
+        if callable(ops_fn := getattr(self.assistant, "ops_status", None)):
             frame["ops"] = ops_fn()
         return frame
 
@@ -3807,6 +3807,8 @@ class _AssistedActivityHandler(_ActivityHandler):
         self.close_connection = True
         if self.path == "/api/live/ops":
             return self._post_ops()
+        if self.path == "/api/live/optimize-cpu":
+            return _live_cpu(self, apply=True)
         if self.path != "/api/live/recheck":
             return super().do_POST()
         if not (
@@ -3827,6 +3829,7 @@ class _LiveServer(ThreadingHTTPServer):
     """One process owns a Live port, including on Windows."""
 
     allow_reuse_address = os.name != "nt"
+    idle_seconds = 10 * 60  # Until its page is opened.
 
     def server_bind(self):
         if os.name == "nt":
@@ -3888,7 +3891,7 @@ def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
     verify_after = monotonic() + 10
-    while monotonic() - server.last_view < 600:
+    while monotonic() - server.last_view < server.idle_seconds:
         server.handle_request()
         if monotonic() >= verify_after:
             if _viewer_outdated():

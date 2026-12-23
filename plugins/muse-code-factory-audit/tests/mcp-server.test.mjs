@@ -23,6 +23,63 @@ test('Muse advertises the installed edition and six distinct local operations', 
   assert.match(list.tools.find(t => t.name === 'cf_pr_review_brief').description, /coverage/i);
 });
 
+// Run a script against the audit module with its own state folder.
+function auditScript(script) {
+  const state = mkdtempSync(path.join(os.tmpdir(), 'cf-muse-race-'));
+  try {
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', timeout: 20_000,
+      env: { ...process.env, MUSE_PLUGIN_DATA_DIR: state,
+        AUDIT: new URL('../hooks/audit.mjs', import.meta.url).href },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  } finally { rmSync(state, { recursive: true, force: true }); }
+}
+
+test('a key swapped in after the check is never used', () => {
+  const result = auditScript(`
+    import fs from 'node:fs'; import path from 'node:path'; import { createHmac } from 'node:crypto';
+    import { syncBuiltinESMExports } from 'node:module';
+    const dir = path.join(process.env.MUSE_PLUGIN_DATA_DIR, 'cf-build-audit');
+    const key = path.join(dir, 'receipt-key.bin'), checked = Buffer.alloc(32, 1);
+    fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(key, checked);
+    const lstat = fs.lstatSync; let swapped = false;
+    fs.lstatSync = (target, ...rest) => {
+      const info = lstat(target, ...rest);
+      if (target === key && !swapped) {
+        swapped = true; fs.renameSync(key, key + '.old'); fs.writeFileSync(key, Buffer.alloc(32, 2));
+      }
+      return info;
+    };
+    syncBuiltinESMExports();
+    const { receiptMac } = await import(process.env.AUDIT);
+    console.log(JSON.stringify([receiptMac('x'), createHmac('sha256', checked).update('x').digest('hex'), swapped]));
+  `);
+  assert.equal(result[0], result[1]);
+  assert.equal(result[2], true);
+});
+
+test('a bounded read refuses folders, large files and files that grow', () => {
+  const result = auditScript(`
+    import fs from 'node:fs'; import path from 'node:path'; import { syncBuiltinESMExports } from 'node:module';
+    const file = path.join(process.env.MUSE_PLUGIN_DATA_DIR, 'data.txt'); fs.writeFileSync(file, 'four');
+    const fstat = fs.fstatSync; let grow = false;
+    fs.fstatSync = (...args) => { const info = fstat(...args); if (grow) fs.appendFileSync(file, '!'); return info; };
+    syncBuiltinESMExports();
+    const { readBoundedFile, receiptMac } = await import(process.env.AUDIT);
+    const refused = (...args) => { try { readBoundedFile(...args); return false; } catch { return true; } };
+    const kept = readBoundedFile(file, 4).toString();
+    const out = [kept, refused(file, 3), refused(path.dirname(file), 1e6), refused(file, 4, () => false)];
+    const key = path.join(process.env.MUSE_PLUGIN_DATA_DIR, 'cf-build-audit', 'receipt-key.bin');
+    fs.mkdirSync(path.dirname(key), { recursive: true }); fs.writeFileSync(key, Buffer.alloc(64));
+    let message; try { receiptMac('x'); } catch (error) { message = error.message; }
+    out.push(message); grow = true;
+    console.log(JSON.stringify([...out, refused(file, 1e6)]));
+  `);
+  assert.deepEqual(result, ['four', true, true, true, 'Invalid local audit key', true]);
+});
+
 test('ping bypasses queued tool work and closed input drains replies', () => {
   const input = [
     { jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'cf_readiness', arguments:{workspace:'relative'}} },

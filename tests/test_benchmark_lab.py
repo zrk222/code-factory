@@ -5259,6 +5259,17 @@ def test_swe_review_separates_diagnosis_and_location():
     assert (
         functional(cases, keys, first, [clean, hit])["metrics"]["exact_line_hits"] == 1
     )
+    # A repaired control can retain the original patch coordinates.
+    flagged = dict(hit, packet="two")
+    for lines in ({}, {"f.py": [9]}):
+        cases[1]["deleted_lines"] = lines
+        for other, expected in ((near, 0), (hit, 1)):
+            metrics = functional(cases, keys, [hit, flagged], [other, flagged])[
+                "metrics"
+            ]
+            assert metrics["controls_both_present"] == 1
+            assert metrics["exact_line_hits"] == expected
+            assert metrics["exact_line_rate"] == expected
     for bad in ([hit], first + [hit], [clean, dict(hit, verdict="ABSENT")]):
         with pytest.raises(ValueError):
             predictions(bad, keys)
@@ -5459,9 +5470,20 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
     expected = json.loads((root / "witness_receipt.json").read_bytes())
     reviews = [root / "witness-A.jsonl", root / "witness-B.jsonl"]
     ticket = root / "witness-join.jsonl"
-    assert (
-        panel.replay_review(rows, ticket, expected["join_sha256"], reviews) == expected
+    # Keep the historical receipt immutable. Only the scorer and receipt
+    # digests can differ when the same witnesses run through the fixed scorer.
+    replay = panel.replay_review(rows, ticket, expected["join_sha256"], reviews)
+    for report, digest in (
+        (expected, "20500222de03770ce9d12213a36e2cf42f7ee2821a0a8eed9ef7e60da30070b3"),
+        (replay, "aac7468592bfb89ebc8f1710db24937dda6397c6e0e5759aaa911285edd94db1"),
+    ):
+        assert report.pop("receipt_sha256") == digest
+        assert panel.runner.sha(panel.lab.canonical_bytes(report)) == digest
+    assert replay.pop("scorer_sha256") == panel.runner.sha(
+        Path(score.__file__).read_bytes()
     )
+    expected.pop("scorer_sha256")
+    assert replay == expected
     assert expected["isolation"] == "POSSIBLE_CROSS_PACKET_READ"
     assert expected["sensitivity"]["excluded_packets"] == 35
     shuffled = tmp_path / "reordered"
@@ -8472,3 +8494,215 @@ def test_blind_alignment_recomputes_private_receipt_and_stable_panel(tmp_path):
     blob.write_bytes(b"altered\n")
     with pytest.raises(ValueError):
         verify_blind_alignment(receipt, new_pin)
+
+
+def _conditional_fixture(tmp_path, monkeypatch, *, lost=False, split=False):
+    from evals import run_detector_outcomes as gate, score_benchmark as score
+
+    simulate, _, keep, other, *_ = _synthetic_qualification(tmp_path, monkeypatch)
+    monkeypatch.setattr(gate, "run_qualified_blind", lambda *a, **k: None)
+    simulate(keep[int(lost) :] + other[:5], 0, split=split)
+    rows = {
+        arm: {r["packet"]: r for r in score.read_rows(tmp_path / arm)[0]}
+        for arm in "AB"
+    }
+    calls = []
+    journal = tmp_path / "events.jsonl"
+    join = tmp_path / "join.jsonl"
+    args = (join, gate.sha(join.read_bytes()), tmp_path / "local_fixture.py", journal)
+
+    def reviewer(phase, arm, token, prompt):
+        calls.append((phase, arm, token))
+        ident = str(len(calls))
+        response = gate._response(rows[arm][token])
+        if phase == "witness":
+            response["reason"] = (
+                "Independent behavioral analysis "
+                if arm == "A"
+                else "Contract evidence "
+            ) + token
+        if phase == "followup":
+            response["reason"] = (
+                "Input inspection " if arm == "A" else "Branch traced "
+            ) + token
+        return dict(
+            packet=token,
+            request_id=ident,
+            session_id="s" + ident,
+            model="fixture-" + arm,
+            prompt_sha256=gate.sha(prompt),
+            response=response,
+        )
+
+    return gate, args, calls, reviewer
+
+
+def test_conditional_collection_and_scoring_share_fresh_route(tmp_path, monkeypatch):
+    gate, args, calls, reviewer = _conditional_fixture(tmp_path, monkeypatch)
+    digest = gate.collect_conditional(*args, reviewer, cap=840)
+    assert len(calls) == len(set(calls)) == 562
+    assert calls[-1][0] == calls[-2][0] == "followup"
+    assert calls[-1][2] == calls[-2][2]
+    report = gate.conditional_qualification(*args, digest)
+    assert report["recorded_reviews"] == len(calls)
+    assert report["comparison"]["retained"] == 83
+    assert report["metrics"]["exact_line_hits"] == 88
+    assert report["metrics"]["unclear"] == {"original": 1, "gold_repair": 0}
+    assert report["eligible_for_registration"] and not report["eligible_for_dispatch"]
+    assert not report["independent"] and report["provider_calls"] == 0
+    assert report["metrics"]["confirmed_recall"] is None
+    with pytest.raises(ValueError, match="commitment"):
+        gate.conditional_qualification(*args, "0" * 64)
+    journal = args[-1]
+    original = journal.read_bytes()
+    for corrupt in (
+        original + original.splitlines(keepends=True)[-1],
+        b"".join(original.splitlines(keepends=True)[:-2]),
+    ):
+        journal.write_bytes(corrupt)
+        with pytest.raises(ValueError):
+            gate.conditional_qualification(*args, gate.sha(corrupt))
+
+
+@pytest.mark.parametrize("lost,split", [(True, False), (False, True)])
+def test_conditional_does_not_borrow_old_hits_or_hide_flags(
+    tmp_path, monkeypatch, lost, split
+):
+    gate, args, _, reviewer = _conditional_fixture(
+        tmp_path, monkeypatch, lost=lost, split=split
+    )
+    digest = gate.collect_conditional(*args, reviewer, cap=840)
+    report = gate.conditional_qualification(*args, digest)
+    assert report["comparison"]["lost"] == int(lost)
+    assert report["any_control_flags"] == (40 if split else 0)
+    assert not report["eligible_for_registration"]
+
+
+def test_conditional_refuses_short_budget_and_preserves_interrupted_attempt(
+    tmp_path, monkeypatch
+):
+    gate, args, calls, reviewer = _conditional_fixture(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="840"):
+        gate.collect_conditional(*args, reviewer, cap=839)
+    assert not calls and not args[-1].exists()
+
+    def reused_session(*params):
+        return reviewer(*params) | {"session_id": "reused"}
+
+    with pytest.raises(ValueError, match="session"):
+        gate.collect_conditional(*args, reused_session, cap=840)
+    assert len(calls) == 2
+    before = args[-1].read_bytes()
+    with pytest.raises(FileExistsError):
+        gate.collect_conditional(*args, reviewer, cap=840)
+    assert args[-1].read_bytes() == before and len(calls) == 2
+    with pytest.raises(ValueError):
+        gate.conditional_qualification(*args, gate.sha(before))
+
+
+def test_conditional_retains_corroborated_followup_and_pins_profile(
+    tmp_path, monkeypatch
+):
+    gate, args, calls, reviewer = _conditional_fixture(tmp_path, monkeypatch)
+    shared = {}
+
+    def captured(phase, arm, token, prompt):
+        record = reviewer(phase, arm, token, prompt)
+        if arm == "B" and record["response"]["verdict"] == "PRESENT":
+            shared[token] = record["response"]
+        if phase == "followup":
+            record["response"] = dict(
+                shared[token], reason=record["response"]["reason"]
+            )
+        return record
+
+    receipt = tmp_path / "score.json"
+    digest = gate.collect_conditional(*args, captured, cap=840)
+    command = [
+        "score",
+        "--lane",
+        "qualify-conditional",
+        "--key",
+        str(args[0]),
+        "--key-sha256",
+        args[1],
+        "--adapter",
+        str(args[2]),
+        "--journal",
+        str(args[3]),
+        "--capture-sha256",
+        digest,
+        "--out",
+        str(receipt),
+    ]
+    monkeypatch.setattr(sys, "argv", command)
+    assert gate.main() == 0
+    result = json.loads(receipt.read_bytes())
+    assert result["metrics"]["exact_line_hits"] == 89
+    assert result["routed_packets"] == 1 and len(calls) == 562
+    monkeypatch.setattr(sys, "argv", command + ["--launch-sha256", "0" * 64])
+    with pytest.raises(SystemExit):
+        gate.main()
+    args[2].write_text("changed operator")
+    with pytest.raises(ValueError, match="Changed conditional inputs"):
+        gate.conditional_qualification(*args, digest)
+
+
+@pytest.mark.parametrize("field", ["request_id", "model", "prompt_sha256", "packet"])
+def test_conditional_stops_on_unbound_response(tmp_path, monkeypatch, field):
+    gate, args, calls, reviewer = _conditional_fixture(tmp_path, monkeypatch)
+
+    def changed(*params):
+        record = reviewer(*params)
+        if len(calls) == 3:
+            record[field] = "1 " if field == "request_id" else "wrong"
+        return record
+
+    with pytest.raises(ValueError):
+        gate.collect_conditional(*args, changed, cap=840)
+    assert len(calls) == 3
+
+
+def test_first_proof_loaded_module_fast_path_still_checks_realpath(tmp_path):
+    from types import SimpleNamespace
+    from factoryline.adoption import FIRST_PROOF_RUNNER
+
+    runner = ast.parse(FIRST_PROOF_RUNNER)
+    scan = next(
+        n for n in runner.body if isinstance(n, ast.FunctionDef) and n.name == "_scan"
+    )
+    target = str(tmp_path / "app.py")
+    alias = str(tmp_path / "alias.py")
+    paths = []
+
+    def resolve(path):
+        paths.append(path)
+        return target if path == alias else path
+
+    modules = {
+        i: SimpleNamespace(__file__=str(tmp_path / f"dep{i}.py")) for i in range(100)
+    }
+    modules["app"] = SimpleNamespace(__file__=target)
+    loaded = dict(loaded=False)
+    env = dict(
+        target=target,
+        sys=SimpleNamespace(modules=modules),
+        seen=loaded,
+        os=SimpleNamespace(path=SimpleNamespace(realpath=resolve)),
+    )
+    helper = tmp_path / "first_proof_scan.py"
+    helper.write_text(
+        ast.get_source_segment(FIRST_PROOF_RUNNER, scan), encoding="utf-8"
+    )
+    env = runpy.run_path(str(helper), init_globals=env)
+    env["_scan"]()
+    env["_scan"]()
+    assert loaded["loaded"] and paths == [target]
+    loaded["loaded"] = False
+    modules["app"].__file__ = alias
+    env["_scan"]()
+    assert loaded["loaded"] and alias in paths
+    loaded["loaded"] = False
+    modules["app"].__file__ = str(tmp_path / "other" / "app.py")
+    env["_scan"]()
+    assert not loaded["loaded"]

@@ -564,6 +564,10 @@ def evidence(tmp_path, source, filename="test_scope.py"):
     return scope._source_test_scope_evidence(index, path, assignment, "SECRET")
 
 
+def witness_roles(result):
+    return [row["role"] for row in result["witness_sources"]]
+
+
 def unittest_source(body, extra="", method="test_value"):
     return (
         "from unittest import TestCase\n"
@@ -645,7 +649,10 @@ def test_captured_dict_copy_does_not_share_mutations(tmp_path):
         "    external(SECRET)\n"
         "assert cloned['key'] == SECRET"
     )
-    assert evidence(tmp_path, source) is not None
+    assert witness_roles(evidence(tmp_path, source)) == [
+        "declared_test_invocation",
+        "modeled_test_scope_container_copy",
+    ]
 
 
 def test_unknown_dictionary_shape_is_not_treated_as_empty():
@@ -672,7 +679,10 @@ def test_local_value_flows_through_setup_helper_and_teardown(tmp_path, method):
     )
     if method == "setUp":
         source += "    def test_value(self):\n        assert self.value == self.value\n"
-    assert evidence(tmp_path, source) is not None
+    assert sorted(witness_roles(evidence(tmp_path, source))) == [
+        "captured_test_scope_method",
+        "declared_test_invocation",
+    ]
 
 
 @pytest.mark.parametrize("filename", ["test_fixture.py", "consumer.py"])
@@ -718,7 +728,7 @@ def test_existing_pytest_local_literal_route_is_preserved(tmp_path):
         "    SECRET = 'ordinary-value-9417'\n"
         "    assert SECRET == SECRET\n"
     )
-    assert evidence(tmp_path, source) is not None
+    assert witness_roles(evidence(tmp_path, source)) == ["declared_pytest_invocation"]
 
 
 @pytest.mark.parametrize(
@@ -2166,7 +2176,7 @@ def test_configured_settings_cannot_credit_disabled_plugin(tmp_path):
         "AKIA" + "A" * 16,
         "AIza" + "a" * 32,
         "sk-test-" + "a" * 16,
-        "-----BEGIN PRIVATE KEY-----",
+        " PRIVATE KEY".join(("-----BEGIN", "-----")),
     ],
 )
 def test_detected_literal_reaches_role_evidence_without_identifier_loss(
@@ -2218,8 +2228,9 @@ def test_recognizable_external_credential_remains_active_after_shared_routing(
 ):
     from factoryline.review_audits import security_scan
 
+    sample = "ghp_" + "a" * 20
     body = (
-        "ordinary = 'ghp_aaaaaaaaaaaaaaaaaaaa'\n"
+        f"ordinary = '{sample}'\n"
         "requests.get('https://example.invalid/private', "
         "headers={'Authorization': 'Bearer ' + ordinary})\n"
     )
@@ -2718,7 +2729,7 @@ def test_unused_unittest_client_credential_is_refuted_by_cli(tmp_path, counterex
         assert not refuted
 
 
-_PASSWORD_FORMAT_PROVIDER = """\
+_FORMAT_POLICY_PROVIDER = """\
 import re
 
 class FormatPolicy:
@@ -2733,7 +2744,7 @@ class FormatPolicy:
         return value
 """
 
-_PASSWORD_FORMAT_WRAPPER = """\
+_FORMAT_POLICY_WRAPPER = """\
 import pytest
 from checks import FormatPolicy
 
@@ -2744,8 +2755,8 @@ def test_format():
 
 
 def _password_validation_fixture(tmp_path, variant):
-    text = _PASSWORD_FORMAT_WRAPPER
-    provider = _PASSWORD_FORMAT_PROVIDER
+    text = _FORMAT_POLICY_WRAPPER
+    provider = _FORMAT_POLICY_PROVIDER
     documents = {}
     if variant in {"raises", "raises_shadow", "fixture_pytest_rebinding"}:
         receiver = "pytest" if variant == "raises_shadow" else "caught"

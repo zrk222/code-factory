@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: intellij-plugin-${{ github.ref }}
   cancel-in-progress: true
@@ -73,7 +76,7 @@ jobs:
           # responses. Retry only at the CI boundary; a persistent build,
           # package, verifier, or preflight defect still fails the job.
           for attempt in 1 2 3; do
-            if ./gradlew check guardianReleaseGate; then
+            if ./gradlew check guardianReleaseGate --no-configuration-cache; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -177,10 +180,10 @@ jobs:
           # responses; a persistent compatibility defect still fails the job.
           for attempt in 1 2 3; do
             if [ "${{ matrix.product }}" = "DataGrip" ]; then
-              if ./gradlew verifyPlugin -PfactorylineVerificationArchive="$archive" -PfactorylineVerificationProduct=DataGrip -PfactorylineLocalVerificationIde="$RUNNER_TEMP/datagrip"; then
+              if ./gradlew verifyPlugin -PfactorylineVerificationArchive="$archive" -PfactorylineVerificationProduct=DataGrip -PfactorylineLocalVerificationIde="$RUNNER_TEMP/datagrip" --no-configuration-cache; then
                 exit 0
               fi
-            elif ./gradlew verifyPlugin -PfactorylineVerificationArchive="$archive" -PfactorylineVerificationProduct=${{ matrix.product }}; then
+            elif ./gradlew verifyPlugin -PfactorylineVerificationArchive="$archive" -PfactorylineVerificationProduct=${{ matrix.product }} --no-configuration-cache; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then

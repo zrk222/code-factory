@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "Code Factory for LangGraph",
     "shortDescription": "Verify LangGraph resumes",
-    "longDescription": "Compare a resumed LangGraph run with its original checkpoint. Inspect the receipts for missing steps and changed inputs, then decide what to rerun. Requires Code Factory core 0.55.0 and local access to the project. This plugin reads evidence and cannot approve a release.",
+    "longDescription": "Compare a resumed LangGraph run with its original checkpoint. Inspect the receipts for missing steps and changed inputs, then decide what to rerun. Requires Code Factory core 0.56.0 and local access to the project. This plugin reads evidence and cannot approve a release.",
     "developerName": "Code Factory",
     "category": "Productivity",
     "capabilities": [],

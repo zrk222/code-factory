@@ -704,6 +704,27 @@ def test_cleanup_rejects_live_or_unknown_escaped_descendant(
     assert assembly_process._await_cleanup(Child(), unit, terminate=False) is False
 
 
+def test_every_workflow_limits_the_default_token():
+    import yaml
+
+    workflows = sorted(Path(".github/workflows").glob("*.y*ml"))
+    assert workflows
+    for path in workflows:
+        granted = yaml.safe_load(path.read_text(encoding="utf-8"))["permissions"]
+        writes = {name for name, level in granted.items() if level == "write"}
+        # The registry workflow has one job, which signs in with its own identity.
+        assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
+
+
+def test_intellij_retries_do_not_reuse_a_failed_dependency_lookup():
+    # Gradle stores a failed verifier download in its configuration cache, so a
+    # retry that reads the cache fails again without contacting the repository.
+    workflow = Path(".github/workflows/intellij-plugin.yml").read_text(encoding="utf-8")
+    calls = [line for line in workflow.splitlines() if "./gradlew " in line]
+    assert len(calls) == 3
+    assert [line for line in calls if "--no-configuration-cache" not in line] == []
+
+
 def test_observed_posix_descendant_outside_cleanup_group_blocks_receipt(monkeypatch):
     unit = assembly_process._CleanupUnit(pgid=100)
     snapshot = {
@@ -1078,7 +1099,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     )
     assert runtime["run"] == (
         "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin "
-        "-q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
+        "-q -n 3 --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
         "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
         "--cov=factoryline --cov-branch --cov-report="
     )
@@ -1096,10 +1117,10 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}
     assert "strategy" not in macos
     macos_shards = jobs["macos-shards"]
-    assert macos_shards["runs-on"] == "macos-15"
+    assert macos_shards["runs-on"] == "macos-15-intel"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
-    assert macos_shards["strategy"]["fail-fast"] is False
+    assert macos_shards["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+    assert macos_shards["name"] == "macOS Python 3.12 shard ${{ matrix.shard }}/2"
     macos_tests = [
         step
         for step in macos_shards["steps"]
@@ -1115,18 +1136,38 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         macos_tests[0]
     )
     assert checksum_setup["timeout-minutes"] == 3
-    assert checksum_setup["env"]["HOMEBREW_NO_AUTO_UPDATE"] == "1"
     script = checksum_setup["run"]
-    assert script.index("command -v gsha256sum") < script.index("brew install")
-    assert "brew install --force-bottle coreutils" in script
+    assert '[[ "$(uname -m)" == x86_64 ]]' in script
+    assert "brew " not in script
+    assert script.index("command -v gsha256sum") < script.index("curl ")
+    assert (
+        "https://conda.anaconda.org/conda-forge/osx-64/coreutils-9.12-had63097_0.conda"
+        in script
+    )
+    assert "a0e582dc00ea2ea7d7952e18758a4b40bfd941685a751b11109fbb4fcd65e217" in script
+    assert (
+        script.index("shasum -a 256 -c -")
+        < script.index("unzip -p")
+        < script.index("chmod")
+    )
+    assert "bin/sha256sum" in script
     assert '"$checksum" --version' in script
     assert 'echo "$gnubin" >> "$GITHUB_PATH"' not in checksum_setup["run"]
     assert 'ln -s "$checksum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
-    assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
+    assert "if" not in macos_tests[0]
+    assert macos_tests[0]["run"].strip() == (
+        "python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
+    upload = macos_shards["steps"][macos_shards["steps"].index(macos_tests[0]) + 1]
+    assert upload["if"] == "always()"
+    assert upload["with"]["overwrite"] is True
+    assert (
+        upload["with"]["name"] == "pytest-macos-latest-3.12-shard-${{ matrix.shard }}"
+    )
+    assert upload["with"]["path"] == "pytest-results.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
@@ -1183,7 +1224,7 @@ def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
         assert not report.exists()
 
 
-def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
+def _runner_retry(tmp_path, jobs, tip="a" * 40, refusal=None, **run):
     """Run the workflow's own script against fake GitHub responses."""
     import shutil
     import subprocess
@@ -1204,7 +1245,7 @@ def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
         "head_repository": {"id": 1},
         **run,
     }
-    data = json.dumps({"run": event, "jobs": jobs, "tip": tip})
+    data = json.dumps({"run": event, "jobs": jobs, "tip": tip, "refusal": refusal})
     program = f"""
     const input = {data};
     const reruns = [];
@@ -1215,6 +1256,9 @@ def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
     }}}};
     const github = {{paginate: async () => input.jobs, rest: {{actions, repos}}}};
     const core = {{info() {{}}, notice() {{}}}};
+    if (input.refusal) actions.reRunWorkflowFailedJobs = async () => {{
+      throw Object.assign(new Error(input.refusal[1]), {{status: input.refusal[0]}});
+    }};
     const context = {{repo: {{owner: 'o', repo: 'r'}},
       payload: {{workflow_run: input.run, repository: {{id: 1}}}}}};
     (async () => {{ {step["with"]["script"]} }})().then(
@@ -1252,6 +1296,8 @@ def test_runner_retry_skips_deleted_branch_but_propagates_api_failures(tmp_path)
 
 
 def test_runner_retry_reruns_only_jobs_that_never_started(tmp_path):
+    single = _ci_job("macOS Python 3.12 shard 1/1", "cancelled", 0, 0)
+    assert _runner_retry(tmp_path, [single, _MAC_SUMMARY]) == [7]
     passed = _ci_job("macOS Python 3.12 shard 1/2", "success")
     assert _runner_retry(tmp_path, [passed, _UNSERVED, _MAC_SUMMARY]) == [7]
     assert _runner_retry(tmp_path, [_UNSERVED, _MAC_SUMMARY], run_attempt=2) == [7]
@@ -1277,6 +1323,20 @@ def test_runner_retry_leaves_real_failures_and_stale_runs_alone(
     tmp_path, jobs, changes
 ):
     assert _runner_retry(tmp_path, jobs, **changes) == []
+
+
+def test_runner_retry_accepts_only_a_run_that_was_already_restarted(tmp_path):
+    import subprocess
+
+    jobs = [_UNSERVED, _MAC_SUMMARY]
+    running = "This workflow is already running - https://docs.github.com/rest"
+    assert _runner_retry(tmp_path, jobs, refusal=(403, running)) == []
+    for refusal in (
+        (403, "Resource not accessible by integration"),
+        (500, running),
+    ):
+        with pytest.raises(subprocess.CalledProcessError):
+            _runner_retry(tmp_path, jobs, refusal=refusal)
 
 
 def test_runner_retry_never_checks_out_code():
@@ -1546,6 +1606,12 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     steps = {step.get("name"): step for step in shards["steps"]}
     shard = steps["Test shard"]
     command = shard["run"]
+    assert "--dist=worksteal" in command.split()
+    assert "--upgrade pip" not in steps["Install"]["run"]
+    preflight = steps["Preflight scanner source contracts"]
+    assert preflight["if"] == (
+        "matrix.shard == 2" if os == "ubuntu" else "matrix.shard == 1"
+    )
     assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
     seed = {"ubuntu": 27, "windows": 99}[os]
     assert command.split().count(f"--factory-ci-shard-seed={seed}") == 1
@@ -1575,7 +1641,8 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
 
 
 @pytest.mark.parametrize(
-    ("count", "seed"), [(2, ""), (4, ""), (4, "87"), (4, "35"), (2, "27"), (4, "99")]
+    ("count", "seed"),
+    [(2, ""), (4, ""), (4, "87"), (4, "35"), (2, "35"), (2, "27"), (4, "99")],
 )
 def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace
@@ -1847,3 +1914,96 @@ def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
             if "actions/checkout" in uses and "ref" in options:
                 assert options["ref"] in trusted_refs, (name, options["ref"])
     assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
+
+
+def test_first_proof_install_input_selects_only_fixed_commands(tmp_path):
+    import yaml
+
+    workflow = Path(".github/workflows/first-proof-action.yml")
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["first-proof"]["steps"]
+    step = next(s for s in steps if s.get("if") == "inputs.install-command != ''")
+    assert step.get("env") == {"INSTALL_COMMAND": "${{ inputs.install-command }}"}
+    assert "${{" not in step["run"]
+    # Record the exact argv without installing anything or contacting a registry.
+    step["run"] = "python() { printf '<%s>' \"$@\"; }\n" + step["run"]
+    prefix = "python -m pip install "
+    rows = [
+        "--upgrade pytest",
+        '-e ".[test]"',
+        "-r requirements.txt",
+        "pytest && echo unexpected",
+        "pytest\necho unexpected",
+        "$(echo pytest)",
+        "-r ../other.txt",
+    ]
+    results = _run_ci_verdicts(
+        step, [{"INSTALL_COMMAND": prefix + r} for r in rows], tmp_path
+    )
+    assert results[:3] == [
+        (0, "<-I><-m><pip><install><--upgrade><pytest>"),
+        (0, "<-I><-m><pip><install><-e><.[test]>"),
+        (0, "<-I><-m><pip><install><-r><requirements.txt>"),
+    ]
+    assert results[3:] == [(2, "")] * 4
+
+
+@pytest.mark.parametrize(
+    "marker,ok,status,expected",
+    [
+        ("TEST_CAUGHT_BREAK", True, 0, "CAUGHT"),
+        ("HOLLOW_TEST_DETECTED", False, 0, "MISSED"),
+        ("TEST_CAUGHT_BREAK", False, 0, "CHECK_FAILED"),
+        ("TEST_CAUGHT_BREAK", True, 2, "CHECK_FAILED"),
+        ("skip", None, 0, "NOTHING_TO_CHECK"),
+        ("skip", None, 2, "CHECK_FAILED"),
+    ],
+)
+def test_first_proof_action(tmp_path, marker, ok, status, expected):
+    import subprocess
+
+    path = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/first-proof-action.yml"
+    )
+    proof, comment = path.read_text().split("\n  comment:\n")
+    assert "pull-requests: write" not in proof and "GH_TOKEN" not in proof
+    assert "actions/checkout" not in comment and "pull-requests: write" in comment
+    assert "head.repo.full_name == github.repository" in comment
+    script = textwrap.dedent(proof.split("<<'PY'\n")[1].split("\n          PY\n")[0])
+    payload, card, output, summary = [
+        tmp_path / n for n in ("result", "card", "out", "summary")
+    ]
+    data = {
+        "activation": {
+            "schema": "factory.first-proof.v1",
+            "demo": False,
+            "marker": marker,
+        },
+        "proof": {"ok": ok},
+    }
+    if marker == "skip":
+        data = {"schema": "factory.first-proof.skipped.v1"}
+    payload.write_text(json.dumps(data))
+    card.write_text("<!-- factoryline-first-proof -->\nverdict=fake")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+            payload,
+            str(status),
+            card,
+            output,
+            summary,
+        ],
+        check=True,
+    )
+    rows = output.read_text().splitlines()
+    assert rows[0] == f"verdict={expected}"
+    if expected == "CHECK_FAILED":
+        assert len(rows) == 1
+    else:
+        assert (
+            len(rows) == 2
+            and json.loads(rows[1].removeprefix("card=")) == card.read_text()
+        )

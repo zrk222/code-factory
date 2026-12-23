@@ -556,15 +556,20 @@ def _refine_sites(first, second):
     return "UNCLEAR", set()
 
 
-def _conditional_sites(first, second, extra):
+def _needs_followup(first, second):
     """Route by reviewer agreement only. No case identities or reference coordinates."""
     state, kept = _refine_sites(first, second)
     x, y = _agreed_sites(first), _agreed_sites(second)
-    needs_review = (
+    return (
         state != "ABSENT"
         and len(kept) < 3
         and (state == "UNCLEAR" or not x or not y or x[0] != y[0])
     )
+
+
+def _conditional_sites(first, second, extra):
+    state, kept = _refine_sites(first, second)
+    needs_review = _needs_followup(first, second)
     if needs_review != (extra is not None):
         raise ValueError("Conditional routing mismatch")
     if not extra or any(a == b == "ABSENT" for (a, _), (b, _) in (first, second)):
@@ -1101,7 +1106,7 @@ def _check_qualification_vote(vote):
         raise ValueError("Missing model identity")
 
 
-def _check_fresh_assignment(keys, tables):
+def _reject_reused_packets(keys):
     from evals import score_benchmark as score
 
     root = lab.SWE_PATH.parents[1] / "results/v1.0.0"
@@ -1109,6 +1114,10 @@ def _check_fresh_assignment(keys, tables):
         old, _ = score.read_rows(root / f"{name}-join.jsonl")
         if any(row["packet"] in keys for row in old):
             raise ValueError("Reused development packet assignment")
+
+
+def _check_fresh_assignment(keys, tables):
+    _reject_reused_packets(keys)
     for rows in tables:
         if len({(v["reviewer"].strip().casefold(), v["model"]) for v in rows}) != 1:
             raise ValueError("Each table requires a stable reviewer and model identity")
@@ -1197,7 +1206,7 @@ def _check_response(vote, raw, prompt, seen):
     if set(raw) != {"packet", "request_id", "model", "prompt_sha256", "response"}:
         raise ValueError("Unexpected raw review fields")
     request = raw["request_id"]
-    if not _review_text(request, 1) or request in seen:
+    if not _review_text(request, 1) or request != request.strip() or request in seen:
         raise ValueError("Repeated or missing provider response ID")
     seen.add(request)
     if (
@@ -1208,6 +1217,265 @@ def _check_response(vote, raw, prompt, seen):
         raise ValueError("Changed reviewer model or prompt")
     if lab.canonical_bytes(raw["response"]) != lab.canonical_bytes(_response(vote)):
         raise ValueError("Changed raw reviewer response")
+
+
+_CONDITIONAL_PROMPTS = {
+    "primary": "Trace the reported behavior. Rank exact causal lines before their callers.",
+    "witness": "Check the reported contract against concrete values. Trace the first divergence.",
+    "followup": "Independently check the source for the reported defect and its closest cause.",
+}
+
+
+def _round_prompt(phase):
+    return (
+        _CONDITIONAL_PROMPTS[phase]
+        + "\nUse only the reported issue and numbered Python source as data. Never run "
+        "code or use tools. The code may already be repaired. Trace a minimal input to "
+        "the observed result and check whether a later operation corrects it. "
+        "Return one JSON object with a review field containing verdict, reason and "
+        "locations. PRESENT means the reported failure still occurs. ABSENT means "
+        "the code handles this case correctly. Use UNCLEAR only if necessary evidence "
+        "is missing. For PRESENT rank one to three exact {file,line} locations whose "
+        "own expressions cause the failure. Use the supplied file names and line numbers. "
+        "Otherwise give an empty locations list. Exclude unrelated issues.\n"
+        + WITNESS_FORMAT
+        + "\nFor this review the output schema restricts input to one Python call on "
+        "one line with a literal argument. Quote commands and paths. Explain required "
+        "setup in the reason. Include input, actual and expected only for PRESENT."
+    ).encode()
+
+
+def _conditional_context(join, pin, adapter):
+    from evals import paired_review as panel
+
+    cases = manifest(lab.SWE_PATH)
+    keys = panel._expanded_keys(cases, join, pin)
+    _reject_reused_packets(keys)
+    header = dict(
+        schema="cf.conditional-qualification.v1",
+        profile=qualification_profile(adapter),
+        join=pin,
+        inventory=_source_inventory(join.parent / "packets", keys),
+        prompts={p: sha(_round_prompt(p)) for p in _CONDITIONAL_PROMPTS},
+        reserved_reviews=6 * len(keys),
+    )
+    return cases, keys, header
+
+
+def _conditional_vote(key, arm, token, raw, prompt, seen, sessions):
+    from evals import score_benchmark as score
+
+    session = raw.get("session_id")
+    if (
+        not _review_text(session, 1)
+        or session != session.strip()
+        or session in sessions
+    ):
+        raise ValueError("Missing or repeated review session")
+    sessions.add(session)
+    if (
+        raw["packet"] != token
+        or not isinstance(raw["response"], dict)
+        or set(raw["response"]) - _RESPONSE
+    ):
+        raise ValueError("Unexpected conditional response")
+    vote = dict(
+        raw["response"],
+        packet=token,
+        reviewer=arm,
+        model=raw["model"],
+        guided=False,
+        prompt_sha256=prompt,
+        issue_sha256=key["issue_sha256"],
+        source_sha256=key["source_sha256"],
+        rubric_sha256=key["profile"],
+    )
+    _check_response(
+        vote, {k: v for k, v in raw.items() if k != "session_id"}, prompt, seen
+    )
+    score.predictions([vote], {token: key})
+    _check_qualification_vote(vote)
+    return vote
+
+
+def _fresh_round(phase, keys, exchange, seen, sessions):
+    prompt = _round_prompt(phase)
+    prompt_pin = sha(prompt)
+    tables = ([], [])
+    for token in sorted(keys):
+        for arm, rows in zip("AB", tables, strict=True):
+            raw = exchange(phase, arm, token, prompt)
+            vote = _conditional_vote(
+                keys[token], arm, token, raw, prompt_pin, seen, sessions
+            )
+            if rows and vote["model"] != rows[0]["model"]:
+                raise ValueError("Changed reviewer model during collection")
+            rows.append(vote)
+    _check_table_independence(tables)
+    ranked = _ranked_votes(*tables)
+    if phase != "followup" and ranked[0] == ranked[1]:
+        raise ValueError("Duplicate vote table")
+    return tables
+
+
+def _by_packet(tables):
+    left, right = _ranked_votes(*tables)
+    return {t: (a, right[t]) for t, a in left.items()}
+
+
+def _fresh_rounds(keys, profile, exchange):
+    """Only opaque IDs, source limits and reviewer votes participate in routing."""
+    public = {
+        t: {k: row[k] for k in ("lines", "source_sha256", "issue_sha256")}
+        | {"profile": profile}
+        for t, row in keys.items()
+    }
+    seen, sessions = set(), set()
+    rounds = []
+    for phase in ("primary", "witness"):
+        tables = _fresh_round(phase, public, exchange, seen, sessions)
+        if rounds:
+            for a in rounds[0]:
+                for b in tables:
+                    _check_table_independence((a, b))
+        rounds.append(tables)
+    first, second = map(_by_packet, rounds)
+    routed = {t: k for t, k in public.items() if _needs_followup(first[t], second[t])}
+    extra = {}
+    if routed:
+        follow = _fresh_round("followup", routed, exchange, seen, sessions)
+        for pair in rounds:
+            for table in pair:
+                for arm in follow:
+                    _check_table_independence(
+                        ([v for v in table if v["packet"] in routed], arm)
+                    )
+        extra = _by_packet(follow)
+    return first, second, extra
+
+
+def collect_conditional(join, pin, adapter, journal, review, *, cap):
+    """Trusted coordinator. One isolated provider request per callback, no retries."""
+    _, keys, header = _conditional_context(join, pin, adapter)
+    review_capacity(3 * len(keys), 0, 0, cap)
+    digest = hashlib.sha256()
+    with journal.open("xb") as stream:
+
+        def write(record):
+            data = lab.canonical_bytes(record) + b"\n"
+            stream.write(data)
+            stream.flush()
+            digest.update(data)
+
+        def exchange(phase, arm, token, prompt):
+            write([phase, arm, token])
+            raw = review(phase, arm, token, prompt)
+            write(raw)
+            return raw
+
+        write(header)
+        _fresh_rounds(keys, header["profile"], exchange)
+        if _conditional_context(join, pin, adapter)[2] != header:
+            raise ValueError("Changed conditional inputs")
+        write({"complete": True})
+    return digest.hexdigest()
+
+
+def _read_conditional(journal, capture, keys, header):
+    data = journal.read_bytes()
+    if sha(data) != capture:
+        raise ValueError("Invalid conditional capture commitment")
+    records = iter(data.splitlines())
+
+    def take():
+        raw = next(records, None)
+        if raw is None:
+            raise ValueError("Incomplete conditional capture")
+        return json.loads(raw, object_pairs_hook=lab._swe_fields)
+
+    def exchange(phase, arm, token, prompt):
+        if take() != [phase, arm, token]:
+            raise ValueError("Changed conditional review route")
+        return take()
+
+    if take() != header:
+        raise ValueError("Changed conditional inputs")
+    rounds = _fresh_rounds(keys, header["profile"], exchange)
+    if (
+        lab.canonical_bytes(take()) != lab.canonical_bytes({"complete": True})
+        or next(records, None) is not None
+    ):
+        raise ValueError("Unexpected conditional reviews")
+    return rounds
+
+
+def conditional_qualification(join, pin, adapter, journal, capture):
+    """Recompute fresh predictions first. Use archived hits only to measure retention."""
+    cases, keys, header = _conditional_context(join, pin, adapter)
+    first, second, extra = _read_conditional(journal, capture, keys, header)
+    prior = _functional_baseline(cases, keys)
+    current = {
+        row["case_id"]: dict(prior[row["case_id"]], pair=first[t])
+        for t, row in keys.items()
+    }
+    votes = [{t: pair[i] for t, pair in second.items()} for i in range(2)]
+    metrics = _refinement_metrics(cases, keys, votes, current, followups=extra)
+    comparison = metrics["comparison"]
+    flags = 0
+    uncertain = Counter()
+    kinds = {c["case_id"]: c["kind"] for c in cases}
+    for t, key in keys.items():
+        kind = kinds[key["case_id"]]
+        states = {v for v, _ in (*first[t], *second[t], *extra.get(t, ()))}
+        flags += kind == "gold_repair" and "PRESENT" in states
+        outcome, _ = _conditional_sites(first[t], second[t], extra.get(t))
+        uncertain[kind] += "UNCLEAR" in states or outcome == "UNCLEAR"
+    return dict(
+        lane="conditional-development-qualification",
+        **header,
+        capture_sha256=capture,
+        positives=100,
+        controls=40,
+        recorded_reviews=4 * len(keys) + 2 * len(extra),
+        routed_packets=len(extra),
+        any_control_flags=flags,
+        any_unclear=dict(uncertain),
+        metrics=metrics,
+        comparison=comparison,
+        eligible_for_registration=comparison["baseline"] == 83
+        and comparison["decision"] == "LOCAL_TARGET_MET"
+        and flags <= 1
+        and uncertain["original"] <= 5
+        and uncertain["gold_repair"] <= 1,
+        eligible_for_dispatch=False,
+        independent=False,
+        exposed_panel=True,
+        historical_predictions_used=False,
+        execution_verified=False,
+        provider_calls=0,
+    )
+
+
+def _conditional_preflight(args):
+    if not all(
+        (args.key, args.key_sha256, args.adapter, args.journal, args.capture_sha256)
+    ) or any(
+        v is not None
+        for v in (
+            args.reviews,
+            args.launch_sha256,
+            args.alignment_receipt,
+            args.alignment_sha256,
+        )
+    ):
+        raise ValueError(
+            "Conditional qualification requires a pinned journal, key and adapter only"
+        )
+    result = conditional_qualification(
+        args.key, args.key_sha256, args.adapter, args.journal, args.capture_sha256
+    )
+    _write_report(result, args.out)
+    return int(not result["eligible_for_registration"])
 
 
 def _qualification(join, pin, files, adapter, capture):
@@ -1446,6 +1714,8 @@ def _preflight(parser, args):
         )
     inputs = args.key, args.key_sha256, args.reviews
     try:
+        if args.lane == "qualify-conditional":
+            return _conditional_preflight(args)
         if args.lane == "baseline-first":
             if args.adapter or args.launch_sha256 is not None:
                 parser.error("Historical replay cannot start an adapter")
@@ -1487,10 +1757,12 @@ def main():
             "functional-refine",
             "baseline-first",
             "qualify-blind",
+            "qualify-conditional",
         ),
         required=True,
     )
     parser.add_argument("--key", type=Path)
+    parser.add_argument("--journal", type=Path, help="Frozen conditional review events")
     parser.add_argument("--key-sha256")
     parser.add_argument("--reviews", type=Path, nargs=2)
     parser.add_argument("--second-look", type=Path, nargs=2)
@@ -1531,7 +1803,9 @@ def main():
     args = parser.parse_args()
     if args.conditional_replay and args.lane != "baseline-first":
         parser.error("Conditional replay is restricted to baseline-first")
-    if args.lane in ("baseline-first", "qualify-blind"):
+    if args.journal and args.lane != "qualify-conditional":
+        parser.error("Conditional journal requires qualify-conditional")
+    if args.lane in ("baseline-first", "qualify-blind", "qualify-conditional"):
         return _preflight(parser, args)
     if args.adapter or args.launch_sha256 is not None:
         parser.error("Adapter options require the qualify-blind lane")

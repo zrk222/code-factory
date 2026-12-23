@@ -228,6 +228,8 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
 
     assert _python_package_data_check(ROOT)["passed"] is True
     assert {
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
@@ -238,9 +240,48 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
     }.issubset(options["package-data"]["factoryline"])
 
 
+def test_release_workflow_preserves_literal_triggers_without_libyaml():
+    import sys
+
+    from factoryline.release_integrity import _fan_in_context
+
+    workflows = [
+        "on:\n  workflow_dispatch: {}\nconcurrency:\n  cancel-in-progress: false\n",
+        "jobs: [",
+        "jobs: {}\n---\njobs: {}",
+    ]
+    # Exercise PyYAML's real import fallback without modifying the shared loader.
+    probe = """
+import json, sys
+sys.modules["yaml._yaml"] = None
+sys.path.insert(0, sys.argv[1])
+import yaml
+from factoryline.release_integrity import _fan_in_context
+print(json.dumps([yaml.__with_libyaml__, [_fan_in_context(s) for s in json.load(sys.stdin)]]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(ROOT)],
+        input=json.dumps(workflows),
+        text=True,
+        stdout=subprocess.PIPE,
+        timeout=15,
+        check=True,
+    )
+    accelerated, contexts = json.loads(result.stdout)
+    assert accelerated is False
+    assert contexts == json.loads(json.dumps([_fan_in_context(s) for s in workflows]))
+    fallback, malformed, multiple = contexts
+    assert fallback["triggers"] == {"workflow_dispatch": {}}
+    assert fallback["document"]["concurrency"]["cancel-in-progress"] == "false"
+    assert malformed["document"] == {}
+    assert multiple["document"] == {}
+
+
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for asset in (
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "studio_audit.js",
         "mutation_registry.html",
         "mutation_proof.mjs",
@@ -1747,7 +1788,11 @@ def test_muse_prestige_input_matches_the_public_page():
     snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
     plugin = ROOT / "plugins/muse-code-factory-audit/.muse-plugin/plugin.json"
     version = json.loads(plugin.read_bytes())["version"]
-    asset = f"/releases/download/v{__version__}/code-factory-build-audit-{version}.zip"
+    # Core-only releases do not republish the independently versioned Muse ZIP.
+    asset = f"https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-{version}.zip"
+    assert (ROOT / "docs/RELEASE_CHANNELS.md").read_text(encoding="utf-8").count(
+        asset
+    ) == 1
     assert page.read_text(encoding="utf-8").count(asset) == 2
     assert snapshot.read_bytes() == page.read_bytes(), (
         "Refresh the Prestige snapshot from public/meta-connector/index.html"

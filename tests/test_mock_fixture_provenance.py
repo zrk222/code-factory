@@ -1906,7 +1906,7 @@ def test_application133_external_consumer_keeps_secret_unknown(tmp_path, extra_u
     [
         "sk_live_aaaaaaaaaaaaaaaa",
         "AKIA1234567890ABCDEF",
-        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        "ghp_" + "a1" * 18,
     ],
 )
 def test_application133_known_provider_token_remains_reportable(tmp_path, token):
@@ -5882,14 +5882,12 @@ def test_testrole364_captured_unittest_base_is_registration_for_importing_module
         "tests/test_values.py": b"from tests.base import Base\nimport pickle\nclass RoundTrips(Base):\n    def test_roundtrip(self):\n        value = pickle.loads(pickle.dumps('sample'))\n        self.assertEqual(value, 'sample')\n",
     }
     inventory = binding._pickle_role_inventory(sources)
-    assert (
-        binding._pickle_role_test_scope(
-            inventory["trees"]["tests/test_values.py"],
-            {"line": 5, "column": 16},
-            inventory,
-        )
-        is not None
+    scope = binding._pickle_role_test_scope(
+        inventory["trees"]["tests/test_values.py"],
+        {"line": 5, "column": 16},
+        inventory,
     )
+    assert scope.name == "test_roundtrip"
 
 
 @pytest.mark.parametrize("shadow", ["src/django.py", "src/django/test.py"])

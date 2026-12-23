@@ -175,7 +175,8 @@ _PYTEST_BUILTIN_PLUGINS = frozenset(
         "nose pastebin pytester pytester_assertions python python_path recwarn "
         "reports runner setuponly setupplan skipping stepwise subtests terminal "
         "terminalreporter terminalprogress session pytestconfig threadexception tmpdir unittest unraisableexception "
-        "warnings"
+        "warnings config lfplugin nfplugin pytester_assertions python_api aiohttp anyio asyncio "
+        "asyncio_cooperative tornado tornasync trio twisted"
     ).split()
 )
 
@@ -184,9 +185,13 @@ def disables_external_plugin(flag, selection):
     """An absent external plugin leaves pytest's own collection rules in force."""
     if (flag, selection) == ("-p", "no:cacheprovider"):
         return True
-    match = re.fullmatch(r"no:([A-Za-z][A-Za-z0-9_]*)", selection)
+    match = re.fullmatch(r"no:([A-Za-z][A-Za-z0-9_-]*)", selection)
     return (
-        flag == "-p" and match is not None and match[1] not in _PYTEST_BUILTIN_PLUGINS
+        flag == "-p"
+        and match is not None
+        and match[1] not in _PYTEST_BUILTIN_PLUGINS
+        and match[1].replace("-", "_").removeprefix("pytest_")
+        not in _PYTEST_BUILTIN_PLUGINS
     )
 
 

@@ -14,6 +14,7 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -64,6 +65,66 @@ def _deadline_counts(data, coverage):
     if type(done) is type(total) is int and 0 <= done <= total < 2**31:
         return {"audited": done, "total": total}
     return {}
+
+
+def _language_summary(view, rows):
+    from .protocol import worker_coverage_rows
+
+    if coverage := worker_coverage_rows(rows):
+        view["worker_coverage"] = coverage
+
+
+def _daily_policy_counts(lanes):
+    return Counter(
+        r.get("reason_code")
+        for lane in lanes
+        if isinstance(lane, dict)
+        for r in (lane.get("file_policy") or {}).get("files", [])
+        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
+    )
+
+
+def _audit_history(lane):
+    """Expose only the observation recorded at check time, never the report body."""
+    if not isinstance(lane, dict):
+        return None
+    pin = lane.get("receipt_sha256")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return None
+    if (lane.get("state"), lane.get("verdict")) not in (
+        ("PASS", "passed"),
+        ("BLOCK", "failed"),
+    ):
+        return None
+    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
+
+
+def _scan_judged_everything(result: dict[str, Any], rows: list[dict]) -> bool:
+    """A serious finding outranks these two gaps in the audit state.
+
+    Accepting it must not hide that part of the code could not be judged.
+    """
+    database = (result.get("static_security") or {}).get("database_context") or {}
+    return database.get("status", "COMPLETE") in {"COMPLETE", "NOT_APPLICABLE"} and all(
+        row.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE" for row in rows
+    )
+
+
+def reviewed_finding_count(result: dict[str, Any], rows: list[dict], today) -> int:
+    """Count the findings, or 0 unless a current review accepts every one of them."""
+    gate, day = result.get("gate") or {}, today.isoformat()
+    expected = {"decision": "PASS", "reasons": [], "new_counts": {}, "expired": 0}
+    if not gate.get("baseline") or {k: gate.get(k) for k in expected} != expected:
+        return 0
+    if not _scan_judged_everything(result, rows):
+        return 0
+    found = sorted(str(row.get("finding_id")) for row in rows)
+    accepted = sorted(
+        str(row.get("finding_id"))
+        for row in gate.get("accepted_findings", [])
+        if str(row.get("expires", "")) >= day
+    )
+    return len(found) if found == accepted and "None" not in found else 0
 
 
 def bind_meter_cache(env):

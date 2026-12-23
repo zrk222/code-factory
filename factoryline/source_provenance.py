@@ -33,6 +33,24 @@ from .semantic_credential_sensor import _signing_source_span
 from collections import deque
 
 
+def exception_capture_call(statement: ast.stmt) -> ast.Call | None:
+    """Return the call from a plain local assignment, optionally indexing its tuple."""
+    match statement:
+        case ast.Assign(
+            targets=[ast.Name()],
+            value=ast.Subscript(value=call, slice=ast.Constant(value=slot)),
+        ):
+            if type(slot) is not int or slot not in (0, 1, 2):
+                return None
+        case ast.Assign(targets=[ast.Name()], value=call):
+            pass
+        case _:
+            return None
+    if isinstance(call, ast.Call) and not (call.args or call.keywords):
+        return call
+    return None
+
+
 @lru_cache(maxsize=512)
 def _reference_ast_for_bytes(raw: bytes):
     """Read-only reference AST parse cached strictly by immutable source bytes."""
@@ -3391,8 +3409,19 @@ def _symbolic_consumers_possible(snapshots, inventory, contexts, audit, integrit
 
 
 def _secret_named_member(owner, audit):
+    """Skip the workspace graph for ordinary annotations and non-enum fields.
+
+    Class members can supply a bound cookie role or a literal str/Enum member.
+    Leave alias resolution and verification to the graph on every candidate.
+    """
+    enum_shape = len(owner.bases) == 2 and _credential_enum_class(owner, audit)
     return any(
-        isinstance(target, ast.Name) and audit._SECRET_ASSIGNMENT.search(target.id)
+        isinstance(target, ast.Name)
+        and audit._SECRET_ASSIGNMENT.search(target.id)
+        and (
+            getattr(item, "_security_cookie_role_facts", None)
+            or (enum_shape and _credential_enum_literal(item, target, audit))
+        )
         for item in owner.body
         if isinstance(item, (ast.Assign, ast.AnnAssign))
         for target in (item.targets if isinstance(item, ast.Assign) else [item.target])

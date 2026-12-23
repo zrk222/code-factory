@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Read-only access to bounded Muse audit receipts. Scanner text is data only.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,8 +70,7 @@ function readReceipt(workspace) {
   const file = path.join(STATE_DIR, `${createHash('sha256').update(root).digest('hex')}.json`);
   let receipt;
   try {
-    if (statSync(file).size > MAX_RECEIPT_BYTES) throw new Error('oversized');
-    receipt = JSON.parse(readFileSync(file, 'utf8'));
+    receipt = JSON.parse(readBoundedFile(file, MAX_RECEIPT_BYTES).toString('utf8'));
   } catch { return { status: 'unavailable', reason: 'No readable audit receipt exists for this workspace; call cf_audit_run.' }; }
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return { status: 'unavailable', reason: 'Audit receipt is corrupt; rerun the audit.' };
   const invalid = isAuthenticatedReceipt(receipt, root, state);
@@ -178,7 +177,7 @@ function handleMessage(message) {
 
 // Keep ping and discovery responsive while one local worker serializes disk reads
 // and audits. Each request still validates the workspace and its own receipt.
-const { buildAudit, gitState, receiptMac } = isMainThread ? {} : await import('../hooks/audit.mjs');
+const { buildAudit, gitState, readBoundedFile, receiptMac } = isMainThread ? {} : await import('../hooks/audit.mjs');
 let worker;
 const waiting = [];
 function send(reply) {
