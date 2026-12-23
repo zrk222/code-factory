@@ -310,6 +310,7 @@ def _whole_scan(lane):
         and type(lane.get("audited")) is int
         and lane["audited"] > 0
         and lane.get("omitted") == 0
+        and not lane.get("launch_gap")
         and _pattern_status(lane) != "incomplete"
         and not (lane.get("file_policy") or {}).get("gaps")
         and not text.get("omitted_count")
@@ -332,6 +333,28 @@ def _clean_commit(report):
             or (lane.get("lane"), lane.get("state")) in passed
             for lane in lanes
         )
+    )
+
+
+def _challenge_alias(brick, action, target):
+    """Correlate a successful JSON-emitting challenge with its old --json usage error."""
+    if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
+        root, args = target
+        if len(args) == 2 and args[0] == action:
+            return _sha((root, (*args, "--json")))
+    return None
+
+
+def _nothing_checked(report):
+    """An empty selection ran no lane. A missing required control stays a failure."""
+    controls = report.get("security_controls") or {}
+    return (
+        report.get("nothing_selected") is True
+        and report["verdict"] == "BLOCK"
+        and not report["lanes"]
+        and not report.get("snapshot_changed")
+        and not report.get("required_security")
+        and not controls.get("missing_required")
     )
 
 

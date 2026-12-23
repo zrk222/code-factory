@@ -23,6 +23,8 @@ from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
     _last_gates,
+    _challenge_alias,
+    _nothing_checked,
     _supersede_flags,
     _supersede_summary,
     activation_binding,
@@ -871,15 +873,6 @@ def _worker_scope(arguments):
     return ("verify-workers", scope["--root"], scope["--verify-workers"])
 
 
-def _challenge_alias(brick, action, target):
-    """Correlate a successful JSON-emitting challenge with its old --json usage error."""
-    if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
-        root, args = target
-        if len(args) == 2 and args[0] == action:
-            return compat_sha((root, (*args, "--json")))
-    return None
-
-
 def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
@@ -897,12 +890,14 @@ def _successful_retry(row):
         and (
             row.get("action") not in ("check", "scan")
             or row.get("verdict") == "PASS"
+            or (row.get("action") == "check" and row.get("clean_commit") is True)
             or (row.get("action") == "scan" and row.get("verdict") == "STATIC_CLEAN")
         )
     )
 
 
 _SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
+_NOT_RUN_NOTES = ("usage", "empty")
 
 
 def _staged_attempt(row, daily):
@@ -1116,7 +1111,9 @@ class LiveOperation:
         )
         if status != "running":
             note = live_record(self.path.with_suffix(".current")).get("not_run")
-            if (note, exit_code) == ("usage", 2):
+            if note == "empty" and self.path.with_suffix(".daily").exists():
+                note = None  # Watch mode reuses one operation. A real result wins.
+            if note in _NOT_RUN_NOTES and exit_code == 2:
                 self.state["not_run"] = note
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
@@ -1341,7 +1338,7 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
-        **({"not_run": "usage"} if row.get("not_run") == "usage" else {}),
+        **({"not_run": n} if (n := row.get("not_run")) in _NOT_RUN_NOTES else {}),
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
@@ -2310,6 +2307,9 @@ def record_daily_check(
         path = _result_path(root, "check", operation)
         if path is None:
             return
+        if _nothing_checked(report) and not path.exists():
+            write_live_record(path.with_suffix(".current"), {"not_run": "empty"})
+            return
         view = {
             key: report[key]
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
@@ -2939,7 +2939,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             and row["action"] == "first-proof"
         ):
             first_proof = _completed_checkpoint(name, row)
-        if not archived and row["action"] == "check":
+        if not archived and row["action"] == "check" and not _not_run(row):
             daily = _daily_summary(Path(name), row, details=check is None) or {}
             if check is None and not daily.get("external"):
                 check = daily
@@ -3473,7 +3473,8 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        if identity not in successes and (
+        passed = successes.get(identity, (None, {}))[1]
+        if (not passed or passed.get("verdict") == "WARN") and (
             _superseded_attempt(row, scoped_success.get(_status_key(row)))
             or _superseded_by_commit(row, scoped_success.get("clean_commit"))
         ):
@@ -3520,9 +3521,9 @@ def _lost_contact(row):
 
 
 def _not_run(row: dict) -> bool:
-    """The parser refused the command, or a scan stopped before checking anything."""
+    """The command was refused, selected no change, or stopped before checking."""
     key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
-    return row.get("not_run") == "usage" or key == ("scan", "finished", 2, None)
+    return row.get("not_run") in _NOT_RUN_NOTES or key == ("scan", "finished", 2, None)
 
 
 def _needs_review(row: dict) -> bool:
