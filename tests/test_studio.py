@@ -12446,6 +12446,7 @@ def test_live_foundry_modes_and_opt_in_previews(tmp_path):
             page.goto(url)
             expect = api.expect
             floor = page.locator("#foundry-floor")
+            page.wait_for_function("latestLive")
             page.evaluate("""() => {
               clearTimeout(timer);
               const help={brick:'factory',action:'help',exit_code:0,status:'finished'};
@@ -13082,16 +13083,16 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     import sys
     import yaml
     from types import SimpleNamespace
-    from factoryline.studio_evidence import _safe_yaml
+    from factoryline import read_yaml
 
-    assert _safe_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
+    assert read_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
     with pytest.raises(yaml.YAMLError):
-        _safe_yaml("!!python/object/apply:os.getcwd []")
+        read_yaml("!!python/object/apply:os.getcwd []")
     without_c = SimpleNamespace(
         __with_libyaml__=False, SafeLoader="safe", load=lambda raw, Loader: Loader
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
-    assert _safe_yaml(b"steps: []") == "safe"
+    assert read_yaml(b"steps: []") == "safe"
 
 
 _FACTORY_THEME_AUDIT = r"""() => {
@@ -13347,6 +13348,7 @@ def _factory_scene(
                 active_by_brick:op.status==="running"?{[op.brick]:op}:{}});
             }""")
             page.wait_for_timeout(900)
+            page.wait_for_function("latestLive")
             page.evaluate("window.base=latestLive")
             yield page, api.expect
             assert not errors

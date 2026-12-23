@@ -341,11 +341,38 @@ def _application_configuration_hashes(class_profiles):
     return capture(class_profiles)
 
 
+# The verifier refuses a larger capture, so rereading more could not help it.
+MAX_VERIFIER_BYTES = 32 * 1024 * 1024
+
+
+def _with_discarded_sources(workspace, bindings, source_bytes):
+    """Read back scanned sources that the retention budget discarded.
+
+    The capture keeps only bytes whose hash still matches the scanned file.
+    """
+    from . import review_audits as audit
+
+    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
+        return source_bytes
+    restored = dict(source_bytes)
+    for row in bindings:
+        path = workspace / row["path"]
+        if isinstance(restored.get(path), bytes):
+            continue
+        try:
+            restored[path] = audit._security_source_bytes(workspace, row["path"])
+        except (OSError, audit.ReviewAuditError, audit.RuntimeAuditError):
+            continue
+    return restored
+
+
 def _captured_application_source_bytes(
     workspace, findings, bindings, source_bytes, *, capture_all_sources=False
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
+    if capture_all_sources:
+        source_bytes = _with_discarded_sources(workspace, bindings, source_bytes)
     captured = capture(
         workspace,
         findings,
@@ -3457,41 +3484,6 @@ def _run_spawned_scan_chunk(payload):
         audit._SECURITY_ONLY_SCAN.reset(token)
 
 
-_SPAWN_LOCAL_KEYS = frozenset(
-    {
-        "_security_source_context",
-        "_security_launch_configs",
-        "_security_provider_mutation_cache",
-        "_security_provider_batch_index",
-        "_security_source_model",
-    }
-)
-
-
-def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
-    """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
-    if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
-        return None
-    cleaned = []
-    for path, calls, bindings, ctx, _tree in jobs:
-        if ctx.get("_callback_source_trees"):
-            return None
-        kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
-        cleaned.append((path, calls, bindings, kept))
-    bucket_count = max(1, min(workers, len(cleaned)))
-    buckets = [[] for _ in range(bucket_count)]
-    loads = [0] * bucket_count
-    ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
-    for item in ranked:
-        slot = min(range(bucket_count), key=loads.__getitem__)
-        buckets[slot].append(item)
-        loads[slot] += len(retained.get(item[0]) or b"") or 1
-    head = (workspace, dict(retained), *settings)
-    if precomputed is not None:
-        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
-    return [(*head, bucket) for bucket in buckets if bucket]
-
-
 def _merge_spawned_chunks(source_model_out, parts, order=None):
     """Absorb every chunk's settle state, as the fork path does, then merge rows."""
     _batch_absorb(source_model_out, [part[1] for part in parts])
@@ -3501,24 +3493,23 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _spawn_precomputed_fingerprints(source):
-    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
-
-
 def _collect_spawned_parts(pool, chunks):
-    parts = []
-    for part in pool.map(_run_spawned_scan_chunk, chunks):
-        if part is not None:
-            for path, row in part[0]:
-                scan_file_progress(path, row)
-        parts.append(part)
+    """Checkpoint ready chunks immediately, preserving deterministic batch order."""
+    from concurrent.futures import as_completed
+
+    pending = {}
+    parts = [None] * len(chunks)
+    try:
+        for index, chunk in enumerate(chunks):
+            pending[pool.submit(_run_spawned_scan_chunk, chunk)] = index
+        for future in as_completed(pending):
+            part = parts[pending.pop(future)] = future.result()
+            if part is not None:
+                for path, row in part[0]:
+                    scan_file_progress(path, row)
+    finally:
+        for future in pending:
+            future.cancel()
     return parts
 
 
@@ -3531,6 +3522,10 @@ def _spawn_fallback(reason):
 
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
+    from .credential_role_constructor_provider import (
+        _spawn_precomputed_fingerprints,
+        _spawn_scan_chunks,
+    )
     from .worker_budget import persistent_spawn_pool, retire_spawn_pool
     from .worker_budget import spawn_pool_failure
 

@@ -1,3 +1,4 @@
+import factoryline.credential_role_constructor_provider as scan_snapshot_provider
 import factoryline.audit_action_refs as scan_pool
 from factoryline import tree_index
 from types import SimpleNamespace as _Namespace_refactor
@@ -7963,7 +7964,7 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     retained = {path: b"value = 1\n"}
     trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
     source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
-    known = scan_pool._spawn_precomputed_fingerprints(source)
+    known = scan_snapshot_provider._spawn_precomputed_fingerprints(source)
     assert known == {(path, source.inventory[path]): fingerprints[path]}
     calls = []
     original = audit._oracle_tree_fingerprint
@@ -8101,7 +8102,7 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
 
     monkeypatch.setattr(provider, "_own_security_snapshot", record)
     jobs.append((caller, (), {}, {}, None))
-    chunks = scan_pool._spawn_scan_chunks(
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
         jobs, 1, tmp_path, retained, set(), True, {}, tuple(retained)
     )
     # A plain snapshot is transferred by the pool without a second object decoder.
@@ -8112,6 +8113,48 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert [path for path, _ in rows] == [caller]
     assert seen == [set(retained)]
     assert settle is None or settle[0] is True
+
+
+def test_spawned_scan_saves_ready_rows_before_slow_first_chunk(monkeypatch):
+    from concurrent.futures import Future
+
+    class Slow(Future):
+        def result(self, timeout=None):
+            return super().result(timeout=1)
+
+    slow, ready = Slow(), Future()
+    parts = [([("slow", 1)], (True, {})), ([("ready", 2)], None)]
+    ready.set_result(parts[1])
+    completed = []
+
+    class Pool:
+        def submit(self, fn, index):
+            assert fn is scan_pool._run_spawned_scan_chunk
+            return (slow, ready)[index]
+
+    def record(path, row):
+        completed.append((path, row))
+        if path == "ready":
+            slow.set_result(parts[0])
+
+    monkeypatch.setattr(scan_pool, "scan_file_progress", record)
+    assert scan_pool._collect_spawned_parts(Pool(), [0, 1]) == parts
+    assert completed == [("ready", 2), ("slow", 1)]
+
+
+def test_spawned_scan_cancels_unfinished_chunks_on_error(monkeypatch):
+    from concurrent.futures import Future
+
+    waiting, failed = Future(), Future()
+    failed.set_exception(ValueError("bad input"))
+
+    class Pool:
+        def submit(self, fn, item):
+            return item
+
+    with pytest.raises(ValueError, match="bad input"):
+        scan_pool._collect_spawned_parts(Pool(), [waiting, failed])
+    assert waiting.cancelled()
 
 
 def test_spawned_scan_absorbs_chunk_settle_state(monkeypatch):
@@ -8202,7 +8245,7 @@ def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
         p_s2: b"w = 4\n" * 10,
     }
     jobs = [(p, (), {}, {}, None) for p in (p_big1, p_big2, p_s1, p_s2)]
-    chunks = scan_pool._spawn_scan_chunks(
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
         jobs, 2, tmp_path, retained, set(), True, {}, tuple(retained)
     )
     assert len(chunks) == 2

@@ -8693,19 +8693,37 @@ def test_failed_worker_pool_keeps_only_rows_from_earlier_attempts(
     kept.rows, kept.seen, kept.first = {"early.py": early}, {"early.py"}, 1
     kept.resumed = dict(kept.rows)
 
+    from concurrent.futures import Future
+
+    late = Future()
+
     class Pool:
-        def map(self, _run, _chunks):
-            yield [(tmp_path / "pool.py", (None, ["pool"], "audited"))], None
-            if failure == "raised":
-                raise RuntimeError("Shared batch rejected.")
-            yield None
+        def submit(self, _run, index):
+            if index == 2:
+                return late
+            early = Future()
+            early.set_result(
+                ([(tmp_path / "pool.py", (None, ["pool"], "audited"))], None)
+            )
+            return early
+
+    save_row = kept.keep
+
+    def checkpoint(path, row):
+        save_row(path, row)
+        if failure == "raised":
+            late.set_exception(RuntimeError("Shared batch rejected."))
+        else:
+            late.set_result(None)
+
+    from factoryline import credential_role_constructor_provider as snapshot
 
     monkeypatch.setattr(refs, "spawn_scan_workers", lambda *_: 2)
-    monkeypatch.setattr(refs, "_spawn_scan_chunks", lambda *_, **__: [1, 2])
+    monkeypatch.setattr(snapshot, "_spawn_scan_chunks", lambda *_, **__: [1, 2])
     monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
     monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _: None)
     monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
-    stats = {"keep_row": kept.keep, "second_pass": kept}
+    stats = {"keep_row": checkpoint, "second_pass": kept}
     token = worker_budget._SCAN_STATS.set(stats)
     try:
         jobs = [(tmp_path / name,) for name in names[1:]]

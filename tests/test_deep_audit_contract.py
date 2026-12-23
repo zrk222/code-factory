@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import json
+import os
 
 import pytest
 
@@ -18,6 +19,24 @@ from factoryline.enterprise_receipts import (
     EnterpriseReceiptError,
 )
 from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
+from conftest import run_script
+
+
+def _run_workflow_script(source):
+    """Pipe the script to Python in a new process, as the workflow step does."""
+    import subprocess
+    import sys
+
+    return subprocess.run(
+        [sys.executable, "-"],
+        input=source,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        # Windows drops empty variables unless the environment is passed explicitly.
+        env=dict(os.environ),
+    )
 
 
 def test_keyless_review_decodes_lossless_bounded_input():
@@ -45,9 +64,8 @@ def test_keyless_review_decodes_lossless_bounded_input():
         for node in tree.body
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))
     ]
-    scope = {}
-    exec(compile(tree, str(workflow), "exec"), scope)
-    decode = scope["decode_review_packet"]
+    review = run_script(ast.unparse(tree))
+    decode = review.decode_review_packet
     raw = b'{"evidence":"example"}'
     xz = lzma.compress(raw, preset=6)
     assert decode(b64encode(xz)) == decode(b64encode(gzip.compress(raw))) == raw
@@ -75,7 +93,6 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
         == "Bind only the approved candidate to exact role workflows"
     )
     source = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    command = compile(source, str(workflow), "exec")
     plan_path = Path("scripts/deep-audit-keyless-plan.json")
     raw_plan = (repo / plan_path).read_bytes()
     monkeypatch.chdir(tmp_path)
@@ -87,12 +104,14 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
 
     root = Path("control")
     if modified:
-        with pytest.raises(ValueError, match="approved SHA-256"):
-            exec(command, {})
+        refused = _run_workflow_script(source)
+        assert refused.returncode == 1
+        assert "ValueError" in refused.stderr and "approved SHA-256" in refused.stderr
         assert not root.exists()
         return
 
-    exec(command, {})
+    accepted = _run_workflow_script(source)
+    assert accepted.returncode == 0, accepted.stderr
     manifest_bytes = (root / "manifest.json").read_bytes()
     manifest = load_execution_manifest(
         root / "manifest.json", sha256_bytes(manifest_bytes)
@@ -141,11 +160,13 @@ def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
     pins = ":".join((revision, candidate, manifest, binding))
     for invalid in ("", pins + "\n", pins[:-1], pins.replace(revision, "e" * 40)):
         monkeypatch.setenv("LOCAL_PINS", invalid)
-        with pytest.raises(ValueError):
-            exec(source, {})
+        refused = _run_workflow_script(source)
+        assert refused.returncode == 1
+        assert "ValueError" in refused.stderr
         assert not Path("control").exists()
     monkeypatch.setenv("LOCAL_PINS", pins)
-    exec(source, {})
+    accepted = _run_workflow_script(source)
+    assert accepted.returncode == 0, accepted.stderr
     raw = Path("control/authorization-payload.json").read_bytes()
     grant = json.loads(raw)
     assert sha256_bytes(raw) == digest(grant)
@@ -161,13 +182,13 @@ def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
 
 
 def test_keyless_artifact_download_follows_producing_job_on_rerun():
-    import yaml
+    from factoryline import read_yaml
 
     workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
 
     def load(role):
         path = workflows / f"deep-audit-keyless-{role}.yml"
-        return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        return read_yaml(path.read_text(encoding="utf-8"), strings_only=True)
 
     def artifact_step(job, action):
         return next(
@@ -296,8 +317,6 @@ def _keyless_review_bash():
 
 
 def _keyless_review_fixture():
-    from types import ModuleType
-
     import yaml
 
     repo = Path(__file__).resolve().parents[1]
@@ -309,8 +328,7 @@ def _keyless_review_fixture():
         if item.get("name") == "Run the read-only specialty inference"
     )
     source = step["run"].split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    review = ModuleType("family_review")
-    exec(compile(source, str(workflow_path), "exec"), review.__dict__)
+    review = run_script(source)
     plan_path = repo / "scripts/deep-audit-keyless-plan.json"
     plan = json.loads(plan_path.read_bytes())
     jobs = flow["jobs"]
@@ -1467,11 +1485,11 @@ with subprocess.Popen([executable, "-I", "-c", source], env=env, stdout=subproce
     pid, prefix, interpreter = json.loads(raw)
     assert pid == worker.pid and prefix == sys.prefix and interpreter == sys.executable
 """
-    subprocess.run(
+    launched = subprocess.run(
         [str(env_root / "Scripts" / "python.exe"), "-I", "-c", bootstrap, package],
-        check=True,
         timeout=40,
     )
+    assert launched.returncode == 0
 
 
 def test_coordinator_public_cli_status_stop_ndjson(tmp_path):
@@ -3161,19 +3179,19 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
     import factoryline.cli_deep_audit as module
     from factoryline.ops_telemetry import _measure_call, _phase_telemetry
 
-    secret = "private-arguments-output-and-exception"
-    error = RuntimeError(secret)
+    private_text = "private-arguments-output-and-exception"
+    error = RuntimeError(private_text)
     errors, jobs = [], []
 
     def execute(*args):
-        _measure_call("child_launch", lambda: secret)
+        _measure_call("child_launch", lambda: private_text)
         assert "phase_timings" not in args[-1]
         try:
 
             def wait():
                 if fail:
                     raise error
-                return secret
+                return private_text
 
             _measure_call("child_wait", wait)
         finally:
@@ -3187,7 +3205,7 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
 
     monkeypatch.setattr(module, "_coordinator_execute_job", execute)
     with _phase_telemetry(0) as parent:
-        _measure_call("source_read", lambda: secret)
+        _measure_call("source_read", lambda: private_text)
         for _ in range(2):
             job = {}
             thread = threading.Thread(target=worker, args=(job,))
@@ -3208,9 +3226,9 @@ def test_coordinator_phase_recorders_are_job_local_private_and_preserve_errors(
         assert telemetry["status"] == ("incomplete" if fail else "complete")
         assert telemetry["dropped_calls"] == 0
         assert telemetry["dropped_phase_names"] == []
-        assert secret not in json.dumps(telemetry) and str(tmp_path) not in json.dumps(
-            telemetry
-        )
+        assert private_text not in json.dumps(telemetry) and str(
+            tmp_path
+        ) not in json.dumps(telemetry)
         phases = {p["phase"]: p for p in telemetry["phases"]}
         assert set(phases) == {"child_launch", "child_wait", "child_cleanup"}
         assert all(p["calls"] == 1 and p["elapsed_ms"] >= 0 for p in phases.values())

@@ -11,6 +11,7 @@ from factoryline.pytest_readiness import probe_attribute_removal
 from factoryline.pytest_readiness import probe_typecheck_transfer
 from factoryline.pytest_readiness import _challenge_environment_digest
 import pytest
+from conftest import run_script
 
 
 def test_challenge_environment_requires_exact_supervisor_runtime_paths(tmp_path):
@@ -1509,8 +1510,7 @@ def test_mutation_failure_visible_matches_full_frame_identity(tmp_path):
     from factoryline.pytest_readiness import _mutation_failure_visible
 
     path = tmp_path / "case.py"
-    namespace = {}
-    exec(compile("def target():\n    assert False\n", str(path), "exec"), namespace)
+    namespace = vars(run_script("def target():\n    assert False\n", path))
     with pytest.raises(AssertionError) as caught:
         namespace["target"]()
 
@@ -2045,8 +2045,7 @@ def test_challenge_frame_identity_comprehension_lambda_qualname(tmp_path):
         "def make():\n    return [lambda: 7 for item in range(1)][0]\n",
         encoding="utf-8",
     )
-    namespace = {}
-    exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), namespace)
+    namespace = vars(run_script(source.read_text(encoding="utf-8"), source))
     actual_code = namespace["make"]().__code__
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     manifest = {"test_case.py": digest}
@@ -2120,8 +2119,7 @@ def test_challenge_compiled_frame_names_follow_runtime_comprehension_scopes(
         "    return [lambda: 6 for _ in (0,)][0]\n",
         encoding="utf-8",
     )
-    namespace = {}
-    exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), namespace)
+    namespace = vars(run_script(source.read_text(encoding="utf-8"), source))
     functions = [
         namespace["module_values"][0],
         namespace["Container"].values.pop(),

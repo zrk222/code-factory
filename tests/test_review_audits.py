@@ -18207,3 +18207,77 @@ def test_exception_capture_call_only_accepts_a_plain_local_and_valid_tuple_slot(
         "a = f",
     ):
         assert exception_capture_call(ast.parse(invalid).body[0]) is None
+
+
+def _policy_scan_beyond_retention(tmp_path, monkeypatch, **changes):
+    """Run the policy scan with a retention budget the sources cannot fit in."""
+    from functools import partial
+
+    from factoryline import review_audits
+
+    (tmp_path / "app.py").write_text(changes.pop("app", "VALUE = 1\n"))
+    (tmp_path / "other.py").write_text("OTHER = 2\n")
+    monkeypatch.setattr(
+        review_audits,
+        "_oracle_source_inputs",
+        partial(review_audits._oracle_source_inputs, retention_limit=12),
+    )
+    return review_audits.security_scan(
+        tmp_path,
+        cache_enabled=False,
+        security_only=True,
+        defect_policy="source-role-v3",
+    )
+
+
+def test_policy_scan_reaches_a_verdict_beyond_the_source_retention_budget(
+    tmp_path, monkeypatch
+):
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch)
+    decision = report["defect_policy_decision"]
+    assert decision["exit_code"] == 0
+    assert decision["admission"]["state"] == "NO_SUPPORTED_DEFECTS_REVIEW_REQUIRED"
+    assert report["finding_conservation"]["native_rows"] == "VERIFIED"
+
+
+def test_policy_scan_beyond_retention_still_blocks_a_supported_defect(
+    tmp_path, monkeypatch
+):
+    app = (
+        "from flask import Flask, request\napp = Flask(__name__)\n"
+        "@app.route('/run')\ndef run():\n    return str(eval(request.args['q']))\n"
+    )
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch, app=app)
+    decision = report["defect_policy_decision"]
+    assert decision["exit_code"] != 0
+    assert decision["supported_defect_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("fault", "kept"),
+    [("changed", {"other.py"}), ("removed", {"other.py"}), ("over-budget", set())],
+)
+def test_policy_scan_refuses_sources_it_cannot_reread_exactly(
+    tmp_path, monkeypatch, fault, kept
+):
+    from factoryline import audit_action_refs, review_audits
+
+    capture = review_audits._app_source_bytes
+    captures = []
+
+    def interfere(workspace, *args, **kwargs):
+        if fault == "changed":
+            (workspace / "app.py").write_text("VALUE = 9\n")
+        elif fault == "removed":
+            (workspace / "app.py").unlink()
+        else:
+            monkeypatch.setattr(audit_action_refs, "MAX_VERIFIER_BYTES", 12)
+        captured = capture(workspace, *args, **kwargs)
+        captures.append(set(captured))
+        return captured
+
+    monkeypatch.setattr(review_audits, "_app_source_bytes", interfere)
+    report = _policy_scan_beyond_retention(tmp_path, monkeypatch)
+    assert captures == [kept]
+    assert report["defect_policy_decision"]["exit_code"] == 2
+    assert report["defect_policy_decision"]["admission"]["state"] == "BLOCKED"
