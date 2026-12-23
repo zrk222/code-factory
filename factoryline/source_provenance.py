@@ -33,6 +33,21 @@ from .semantic_credential_sensor import _signing_source_span
 from collections import deque
 
 
+def exception_capture_call(statement: ast.stmt) -> ast.Call | None:
+    """Return the call from a plain local assignment, optionally indexing its tuple."""
+    if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+        return None
+    if not isinstance(statement.targets[0], ast.Name):
+        return None
+    value = statement.value
+    if isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant):
+        if type(value.slice.value) is int and value.slice.value in (0, 1, 2):
+            value = value.value
+    if isinstance(value, ast.Call) and not (value.args or value.keywords):
+        return value
+    return None
+
+
 @lru_cache(maxsize=512)
 def _reference_ast_for_bytes(raw: bytes):
     """Read-only reference AST parse cached strictly by immutable source bytes."""
