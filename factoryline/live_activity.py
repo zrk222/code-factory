@@ -29,7 +29,8 @@ from .proof_delta_telemetry import (
 )
 from .telemetry import live_deadline, project_usage
 from .telemetry import _audit_history, _daily_policy_counts, _language_summary
-from .first_lap import reviewed_finding_count
+from .telemetry import reviewed_finding_count
+from .first_lap import _static_findings, _utc_today
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -2173,7 +2174,7 @@ def _scan_scope_verdict(path, result, static_only, valid):
     if scope and scope == pinned and _static_scope_clean(result):
         return "STATIC_CLEAN"
     if scope and scope == pinned and _static_scope_complete(result):
-        if reviewed_finding_count(result):
+        if reviewed_finding_count(result, _static_findings(result), _utc_today()):
             return "STATIC_REVIEWED"
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
@@ -2200,7 +2201,9 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             + len((result.get("file_policy") or {}).get("leads", [])),
         )
         if verdict == "STATIC_REVIEWED":
-            view["accepted"] = reviewed_finding_count(result)
+            view["accepted"] = reviewed_finding_count(
+                result, _static_findings(result), _utc_today()
+            )
         _language_summary(view, result.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)

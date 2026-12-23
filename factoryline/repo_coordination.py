@@ -900,8 +900,6 @@ def _make_scan_shard(shard: Path) -> None:
         return
     shard.mkdir(mode=0o700, parents=True, exist_ok=True)
     shards = [p for p in shard.parent.iterdir() if _SCAN_SHARD_NAME.fullmatch(p.name)]
-    if len(shards) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
-        return
     shards.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     for old in shards[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
         with suppress(OSError):

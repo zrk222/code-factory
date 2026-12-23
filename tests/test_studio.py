@@ -10199,6 +10199,7 @@ def test_live_page_explains_a_rejected_command(tmp_path):
         [
             "const actionName = row => row.action, stageSummary = String;",
             rule("notRun", ";\n"),
+            rule("reviewedRow", ";\n"),
             rule("needsReview", ";\n"),
             rule("reviewedRow", ";\n"),
             rule("outcome", '"Running";'),

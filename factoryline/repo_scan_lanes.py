@@ -28,13 +28,11 @@ from .first_lap import (
     _baseline_entry,
     _baseline_summary,
     _declaration_rename,
-    _enclosing_python_symbol,
     _finding_coordinate,
     _finding_rule,
     _finding_scan_order,
     _legacy_static_finding_id,
     _match_baseline,
-    _normalized_code_span,
     _require_judged_scan,
     _severity_rank,
     _static_findings,
@@ -45,7 +43,12 @@ from .first_lap import (
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import POLYGLOT_SUFFIXES
-from .workspace_advisor import _local_python_reuse, _manifest_paths
+from .workspace_advisor import (
+    _enclosing_python_symbol,
+    _local_python_reuse,
+    _manifest_paths,
+    _normalized_code_span,
+)
 from . import compat_sha as _sha
 from .runtime_audit_common import RuntimeAuditError
 from .runtime_audit_common import require_digest

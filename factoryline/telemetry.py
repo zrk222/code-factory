@@ -99,6 +99,34 @@ def _audit_history(lane):
     return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
 
 
+def _scan_judged_everything(result: dict[str, Any], rows: list[dict]) -> bool:
+    """A serious finding outranks these two gaps in the audit state.
+
+    Accepting it must not hide that part of the code could not be judged.
+    """
+    database = (result.get("static_security") or {}).get("database_context") or {}
+    return database.get("status", "COMPLETE") in {"COMPLETE", "NOT_APPLICABLE"} and all(
+        row.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE" for row in rows
+    )
+
+
+def reviewed_finding_count(result: dict[str, Any], rows: list[dict], today) -> int:
+    """Count the findings, or 0 unless a current review accepts every one of them."""
+    gate, day = result.get("gate") or {}, today.isoformat()
+    expected = {"decision": "PASS", "reasons": [], "new_counts": {}, "expired": 0}
+    if not gate.get("baseline") or {k: gate.get(k) for k in expected} != expected:
+        return 0
+    if not _scan_judged_everything(result, rows):
+        return 0
+    found = sorted(str(row.get("finding_id")) for row in rows)
+    accepted = sorted(
+        str(row.get("finding_id"))
+        for row in gate.get("accepted_findings", [])
+        if str(row.get("expires", "")) >= day
+    )
+    return len(found) if found == accepted and "None" not in found else 0
+
+
 def bind_meter_cache(env):
     """Keep an IDE's redirected TEMP from hiding installed offline ranks."""
     if {"TIKTOKEN_CACHE_DIR", "DATA_GYM_CACHE_DIR"} & env.keys():
