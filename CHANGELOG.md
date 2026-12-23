@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Live session savings** — The Live pane no longer drops a token pair recorded in the same clock tick the session began, which could happen on Windows.
 - **Claude Code hooks** — Claude now hears about an open Live row for any brick at session start and once per change. When a check does not pass, the Stop hook names the verdict and next step. Commands that only read no longer count as edits, `sed -E -i` does, and `2>&1` no longer breaks a check. A check behind `cd` is refused with the command that counts. Reinstalling the Stop hook keeps `--strict`.
 - **Python scans** — After a source edit, workspace scans can reuse clean results for unchanged, self-contained modules. The scanner rebuilds shared context and rejects partial reuse if the workspace changes during verification. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).
 - **Staged checks** — Rechecking unchanged staged files now reuses the authenticated Python analysis, instead of scanning a fresh copy each time. Any change to the captured bytes, settings or scanner forces a new scan. The scan cache also stops adding a folder for every temporary capture, and keeps the 64 newest workspace folders. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).

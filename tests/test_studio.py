@@ -7833,6 +7833,18 @@ def test_claude_live_replays_bursts_after_idle_and_restart(tmp_path, monkeypatch
     assert savings.native_usage(tmp_path, live.client_app("claude")) is None
 
 
+def test_live_pairs_keep_a_pair_from_the_tick_the_session_began(monkeypatch):
+    from datetime import datetime, timezone
+    from factoryline import savings
+
+    started = datetime.now(timezone.utc).timestamp()
+    # Windows can report one clock tick through time.time() as slightly earlier.
+    monkeypatch.setattr(savings.time, "time", lambda: started - 1e-6)
+    pairs = savings.LivePairs(started)
+    pairs.add((8, 9), datetime.fromtimestamp(started, timezone.utc).isoformat())
+    assert pairs.session_pairs()["pairs"] == 1
+
+
 def test_live_meter_separates_lifetime_from_current_session(tmp_path):
     from datetime import datetime, timezone
     from factoryline import savings
