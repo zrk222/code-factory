@@ -4231,6 +4231,15 @@ def test_webmcp_manifest_is_deterministic_read_only_and_progressive() -> None:
     first = webmcp_manifest()
     second = webmcp_manifest()
     assert first == second
+    schemas = {t["name"]: t["inputSchema"] for t in first["live_tools"]}
+    assert schemas["factory.live_status"] == {
+        "type": "object",
+        "properties": {"since": {"type": "string", "maxLength": 64}},
+        "required": [],
+        "additionalProperties": False,
+    }
+    assert schemas["factory.capabilities"]["properties"] == {}
+    assert schemas["factory.findings"]["required"] == ["ticket"]
     assert first["marker"] == "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY"
     assert first["spec_status"] == "draft-community-group-report"
     assert [item["name"] for item in first["tools"]] == [
@@ -4601,7 +4610,10 @@ def test_live_webmcp_read_only_revisions_and_freshness():
         )
     ]
     card = (ROOT / "docs/assets/first-proof-demo-proof-card.json").read_text("utf-8")
-    assert webmcp_manifest()["live_tools"][0]["name"] == "factory.live_status"
+    status = webmcp_manifest()["live_tools"][0]
+    assert status["name"] == "factory.live_status"
+    assert set(status["inputSchema"]["properties"]) == {"since"}
+    assert status["inputSchema"]["required"] == []
     script = (
         r"""
 const assert=require('node:assert/strict');
