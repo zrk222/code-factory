@@ -21,12 +21,18 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
     _HOSTS,
+    _cd_check_rerun,
     _claude_prompt,
     _claude_start,
+    _deny,
     _git_out,
     _runs_checks_directly,
+    _edits_nothing,
+    _failed_check_label,
+    _final_text,
     _host_inputs,
     _host_output,
     _PATCH_FILES,
@@ -211,14 +217,15 @@ _FAILED = re.compile(
     r"|\b(?:BLOCK(?:ED)?|INCOMPLETE|WARN(?:ING)?)\b|(?i:\btimed? out\b|\bno tests ran\b)"
 )
 _MUTATE = re.compile(
-    r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
+    r"\bsed\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
     r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
     r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
-    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge|pull|rebase|cherry-pick"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-(?:base|tree)\b)|pull|rebase|cherry-pick"
     r"|revert|restore|stash\s+(?:pop|apply))\b"
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
+_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
@@ -255,17 +262,6 @@ def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
     return [block for block in content or () if isinstance(block, dict)]
 
 
-def _final_text(rows: list[dict[str, Any]]) -> str:
-    """Join the assistant text written after the last user or tool-result row."""
-    parts: list[str] = []
-    for row in rows:
-        if row.get("type") == "user":
-            parts = []
-        elif row.get("type") == "assistant":
-            parts += [b.get("text", "") for b in _blocks(row) if b["type"] == "text"]
-    return "\n".join(part for part in parts if isinstance(part, str))
-
-
 def _claims(text: str) -> list[str]:
     """Return completion claims outside code and negated sentences."""
     prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
@@ -296,6 +292,7 @@ def _result_text(block: dict[str, Any]) -> str:
 
 def _verification_name(command: str) -> str | None:
     """Accept direct checks only. Never echo raw shell arguments into chat."""
+    command = _STDERR_JOIN.sub("", command)
     if re.search(
         r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
         command,
@@ -334,7 +331,11 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
         if clean and "|" not in command:
             kind = "clean"
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not (passed or error):
+            check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
+    if _edits_nothing(command, _MUTATE):
+        return None
     if _MUTATE.search(text := _shell_text(command)):
         targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(text))
         only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
@@ -559,16 +560,6 @@ _NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
 
-def _deny(reason: str) -> dict[str, Any]:
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }
-
-
 def _live_rerun(command: str, root: str = ".") -> str:
     match = _CF_COMMAND.match(command)
     prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
@@ -606,7 +597,7 @@ def _check_preflight(command: str, root: Path) -> str | None:
 
 def _cf_usage_error(command: str) -> str | None:
     """Parse a scan or check's flags with CF's own parser before it runs."""
-    found = _CF_ARGS.search(command)
+    found = _CF_ARGS.search(re.sub(r"\s\d>{1,2}(?=[&\s/\w])", " >", command))
     if not found or re.search(r"[$`%]", found["args"]):
         return None  # shell expansion: the real arguments are unknown here
     from .cli_first_lap import add_parser
@@ -639,14 +630,19 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
-    own = found["args"] if (found := _CHECK_ARGS.search(invocation)) else ""
-    root_arg = _ROOT_ARG.search(own) or _ROOT_ARG.search(command)
-    marks = (_CD_LEAD.match(command), root_arg)
+    found = _CHECK_ARGS.search(invocation)
+    own = _ROOT_ARG.search(found["args"]) if found else None
+    marks = (_CD_LEAD.match(command), own or _ROOT_ARG.search(command))
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
     if problem := _check_preflight(invocation, where):
         return _deny(
             f"Code Factory: this check would BLOCK before it runs: {problem}. "
             "Fix that, then run the check again."
+        )
+    if rerun := _cd_check_rerun(command):
+        return _deny(
+            "Code Factory: a check after `cd` is not counted, because the gate cannot "
+            f"tell which folder it covered. Run it alone: {rerun}"
         )
     if direct:
         return _deny(
@@ -967,7 +963,6 @@ def run(args: Any) -> dict[str, Any]:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
-        from .runtime_audit_common import RuntimeAuditError
 
         try:
             return execute_proof_agent(
