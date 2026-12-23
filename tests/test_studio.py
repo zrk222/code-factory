@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -7332,7 +7333,6 @@ def test_live_stage_repairs_require_the_same_module_and_stage(tmp_path):
 def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     tmp_path, monkeypatch
 ):
-    import sqlite3
     import time
     from factoryline import savings, live_activity as live
 
@@ -7344,13 +7344,18 @@ def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     monkeypatch.setenv("CODEX_THREAD_ID", session)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
-    with sqlite3.connect(home / "state_5.sqlite") as db:
-        db.execute("CREATE TABLE threads(id, cwd, tokens_used, updated_at)")
-        db.execute(
-            "INSERT INTO threads VALUES(?,?,?,?)",
-            (session, str(tmp_path), 507, int(time.time())),
-        )
-    db.close()
+    cwd, updated = str(tmp_path), int(time.time())
+    db = sqlite3.connect(home / "state_5.sqlite")
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, updated_at INTEGER)"
+            )
+            db.execute(
+                "INSERT INTO threads VALUES(?,?,?,?)", (session, cwd, 507, updated)
+            )
+    finally:
+        db.close()
     with live.app_scope(live.client_app("codex")):
         native = live._usage_views(tmp_path)["native_usage"]
         assert 0 <= time.time() - native.pop("reported_at") < 10

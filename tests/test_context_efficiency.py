@@ -1083,6 +1083,35 @@ def test_database_oracle_missing_or_corrupt_snapshot_falls_back_to_source(
     assert [table["name"] for table in result["tables"]] == ["accounts"]
 
 
+@pytest.mark.parametrize(
+    ("extra", "confirmed"),
+    [(b"", True), (b"import psycopg\n", False), (b"db = other()\n", False)],
+)
+def test_dialect_requires_proven_sqlite_receiver(tmp_path, extra, confirmed):
+    from factoryline import context_efficiency, review_audits
+
+    path = tmp_path / "store.py"
+    raw = (
+        b"import sqlite3\ndb = sqlite3.connect(':memory:')\n"
+        + extra
+        + b"db.execute('CREATE TABLE counts(n INTEGER)')\n"
+        b"db.execute('INSERT INTO counts VALUES(1)')\n"
+    )
+    path.write_bytes(raw)
+    result = context_efficiency.database_workspace_context(
+        tmp_path,
+        {path: raw},
+        review_audits._security_source_bytes,
+        [{"path": "store.py", "state": "read", "retained": True}],
+    )
+    if confirmed:
+        assert result["status"] == "COMPLETE", result["gaps"]
+        assert result["dialect"] == "sqlite"
+        assert result["queries"][0]["source"]["kind"] == "sqlite_execute"
+    else:
+        assert "database_dialect_confirmation_required" in result["gaps"]
+
+
 def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
     from factoryline import intent_quality, review_audits
 

@@ -2572,12 +2572,13 @@ def _database_workspace_context(
             "source_manifest": [],
         }
     else:
+        candidates = set()
+        if not (paths or released or config or gaps or config_binding):
+            candidates = iq._sqlite_only_sources(selected)
+        dialect = config.get("dialect", "sqlite" if candidates else "postgres")
+        order = config.get("migration_order")
         if oracle_snapshots is None and not released:
-            result = iq.database_structure(
-                selected,
-                config.get("dialect", "postgres"),
-                migration_order=config.get("migration_order"),
-            )
+            result = iq.database_structure(selected, dialect, migration_order=order)
         else:
             trees = streamed.trees | {
                 path.relative_to(root).as_posix(): tree
@@ -2586,14 +2587,10 @@ def _database_workspace_context(
                 and getattr(tree, "_oracle_source_sha256", None)
                 == hashlib.sha256(raw).hexdigest()
             }
-            result = iq._database_structure(
-                selected,
-                config.get("dialect", "postgres"),
-                config.get("migration_order"),
-                trees,
-                released,
-            )
-        if "dialect" not in config:
+            result = iq._database_structure(selected, dialect, order, trees, released)
+        if "dialect" not in config and not iq._sqlite_projection_confirmed(
+            result, candidates
+        ):
             gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:

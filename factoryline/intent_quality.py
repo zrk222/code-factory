@@ -3751,6 +3751,30 @@ def _db_streamed_sources(root, inventory, read_source, snapshots):
     return streamed, None if inventory is None else rows
 
 
+def _sqlite_only_sources(sources):
+    """Conservative candidate set. The projection must still prove each driver."""
+    files = set()
+    for path, raw in sources.items():
+        if any(name in raw for name in _DB_SIGNALS if name != b"sqlite3"):
+            return set()
+        if b"sqlite3" in raw:
+            files.add(path)
+    return files
+
+
+def _sqlite_projection_confirmed(result, candidates):
+    if not candidates or result.get("status") != "COMPLETE":
+        return False
+    queries = [item["source"] for item in result["queries"]]
+    return (
+        result["dialect"] == "sqlite"
+        and not result["operations"]
+        and not result["tables"]
+        and all(source["kind"] == "sqlite_execute" for source in queries)
+        and {source["path"] for source in queries} == candidates
+    )
+
+
 def _database_structure(
     sources, dialect, migration_order, python_trees=None, streamed=None
 ):
