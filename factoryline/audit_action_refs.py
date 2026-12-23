@@ -5,9 +5,11 @@ import weakref
 import hashlib
 
 import ast
+import gc
+import sys
 import re
 import json
-from .worker_budget import _SCAN_STATS, scan_file_progress
+from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -3414,6 +3416,23 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
 
 
 def _run_spawned_scan_chunk(payload):
+    """Spawn starts a fresh interpreter without the parent's scan GC budget."""
+    previous = gc.get_threshold()
+    tune = (
+        sys.implementation.name == "cpython"
+        and sys.version_info < (3, 14)
+        and previous == (700, 10, 10)
+    )
+    try:
+        if tune:
+            gc.set_threshold(20000, 50, 50)
+        return run_scan_child(_scan_chunk, payload)
+    finally:
+        if tune:
+            gc.set_threshold(*previous)
+
+
+def _scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
     from .credential_role_constructor_provider import (

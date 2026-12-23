@@ -8144,6 +8144,37 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert settle is None or settle[0] is True
 
 
+@pytest.mark.parametrize("threshold", [(700, 10, 10), (1234, 15, 20)])
+def test_spawn_scan_budget_restores_gc_after_failure(monkeypatch, threshold):
+    import gc
+    import sys
+
+    original = gc.get_threshold()
+    hooks = gc.callbacks.copy()
+    observed = []
+
+    def fail(*_):
+        observed.append(gc.get_threshold())
+        raise ValueError("interrupted parse")
+
+    monkeypatch.setattr(scan_pool, "_spawn_snapshots", fail)
+    try:
+        gc.set_threshold(*threshold)
+        configured = gc.get_threshold()
+        with pytest.raises(ValueError, match="interrupted parse"):
+            scan_pool._run_spawned_scan_chunk((None, {}, (), True, {}, None, []))
+        assert gc.get_threshold() == configured
+        assert gc.callbacks == hooks
+        tune = (
+            sys.implementation.name == "cpython"
+            and sys.version_info < (3, 14)
+            and configured == (700, 10, 10)
+        )
+        assert observed == [(20000, 50, 50) if tune else configured]
+    finally:
+        gc.set_threshold(*original)
+
+
 def test_spawned_scan_saves_ready_rows_before_slow_first_chunk(monkeypatch):
     from concurrent.futures import Future
 
