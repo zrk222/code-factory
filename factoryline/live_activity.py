@@ -25,6 +25,12 @@ from .proof_delta_telemetry import (
     _last_gates,
     _parse_time,
     _snapshot_key,
+    _challenge_alias,
+    _external_result,  # noqa: F401 - used by the external check recorder
+    _nothing_checked,
+    _NOT_RUN_NOTES,
+    _not_run,
+    _clean_rerun,
     _supersede_flags,
     _supersede_summary,
     _superseded_by_commit,
@@ -867,15 +873,6 @@ def _worker_scope(arguments):
     return ("verify-workers", scope["--root"], scope["--verify-workers"])
 
 
-def _challenge_alias(brick, action, target):
-    """Correlate a successful JSON-emitting challenge with its old --json usage error."""
-    if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
-        root, args = target
-        if len(args) == 2 and args[0] == action:
-            return compat_sha((root, (*args, "--json")))
-    return None
-
-
 def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
@@ -897,11 +894,14 @@ def _successful_retry(row):
             row.get("action") not in ("check", "scan")
             or row.get("verdict") == "PASS"
             or (row.get("action") == "scan" and row.get("verdict") in _STATIC_VERDICTS)
+            or (row.get("action") == "check" and _clean_rerun(row))
         )
     )
 
 
-_SUPERSEDE_FLAGS = "no_findings clean_commit timeout_snapshot clean_snapshot".split()
+_SUPERSEDE_FLAGS = (
+    "no_findings clean_commit clean_rerun timeout_snapshot clean_snapshot".split()
+)
 
 
 def _staged_attempt(row, daily):
@@ -1131,7 +1131,9 @@ class LiveOperation:
         )
         if status != "running":
             note = live_record(self.path.with_suffix(".current")).get("not_run")
-            if (note, exit_code) == ("usage", 2):
+            if note == "empty" and self.path.with_suffix(".daily").exists():
+                note = None  # Watch mode reuses one operation. A real result wins.
+            if note in _NOT_RUN_NOTES and exit_code == 2:
                 self.state["not_run"] = note
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
@@ -1366,7 +1368,7 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
-        **({"not_run": "usage"} if row.get("not_run") == "usage" else {}),
+        **({"not_run": n} if (n := row.get("not_run")) in _NOT_RUN_NOTES else {}),
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
@@ -2320,6 +2322,9 @@ def record_daily_check(
         path = _result_path(root, "check", operation)
         if path is None:
             return
+        if _nothing_checked(report) and not path.exists():
+            write_live_record(path.with_suffix(".current"), {"not_run": "empty"})
+            return
         view = {
             key: report[key]
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
@@ -2385,7 +2390,8 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
     if data.get("external") is True:
-        return dict(view, external=True, review={})
+        clean = data.get("clean_rerun") is True
+        return dict(view, external=True, review={}, clean_rerun=clean)
     if data["verdict"] == "PASS" and row.get("exit_code") == 0:
         view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
@@ -2949,7 +2955,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             and row["action"] == "first-proof"
         ):
             first_proof = _completed_checkpoint(name, row)
-        if not archived and row["action"] == "check":
+        if not archived and row["action"] == "check" and not _not_run(row):
             daily = _daily_summary(Path(name), row, details=check is None) or {}
             if check is None and not daily.get("external"):
                 check = daily
@@ -3478,7 +3484,8 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        if identity not in successes and (
+        passed = successes.get(identity, (None, {}))[1]
+        if (not passed or passed.get("verdict") == "WARN") and (
             _superseded_attempt(row, scoped_success.get(_status_key(row)))
             or _superseded_by_commit(row, scoped_success)
         ):
@@ -3522,12 +3529,6 @@ def _lost_contact(row):
         and row.get("exit_code") in (None, 0)
         and row.get("verdict") not in ("INCOMPLETE", "BLOCK")
     )
-
-
-def _not_run(row: dict) -> bool:
-    """The parser refused the command, or a scan stopped before checking anything."""
-    key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
-    return row.get("not_run") == "usage" or key == ("scan", "finished", 2, None)
 
 
 def _needs_review(row: dict) -> bool:

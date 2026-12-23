@@ -20,6 +20,7 @@ from factoryline.app_builder import (
     studio_journey_plan,
     studio_journey_status,
 )
+from factoryline.proof_delta_telemetry import _nothing_checked, _whole_scan
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
@@ -6936,6 +6937,47 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     )
 
 
+def test_live_check_of_another_folder_settles_only_its_own_block(tmp_path, monkeypatch):
+    import argparse
+    from factoryline import compat_sha, cli_first_lap, live_activity as live
+
+    workspace, project = tmp_path / "viewer", tmp_path / "other"
+    project.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    # The viewer's own timeout must not be excused by a check of another folder.
+    _finish_check(workspace, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    directory = live.live_directory(workspace, create=True)
+    args = argparse.Namespace(root=project, json=True)
+
+    def attempt(verdict, lanes, base="main", **extra):
+        argv = ["check", "--root", str(project), "--since", base]
+        target = live.retry_target(workspace, "factory", "check", argv)
+        op = live.LiveOperation(directory, "factory", "check", "claude", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        monkeypatch.setattr(sys, "argv", ["factory", *argv])
+        report = dict(schema="factory.check.v1", scope="pr", verdict=verdict)
+        report |= dict(lanes=lanes, elapsed_ms=5, actions=[], release_approval=False)
+        report |= extra
+        report["receipt_sha256"] = compat_sha(report)
+        op.record(status="finished", exit_code=cli_first_lap._emit_check(args, report))
+        return live.live_view_snapshot(workspace)
+
+    def blocks(view):
+        found = [r for r in view["issue_history"] if r.get("verdict") == "BLOCK"]
+        return [bool(r["resolved"]) for r in found]
+
+    assert blocks(attempt(*_FOUND)) == [False]
+    assert blocks(attempt("WARN", [_scan_lane()], base="other")) == [False]
+    assert blocks(attempt("WARN", [_scan_lane(omitted=1)])) == [False]
+    view = attempt("BLOCK", [], nothing_selected=True)
+    assert blocks(view) == [False] and view["operations"][0]["not_run"] == "empty"
+    view = attempt("WARN", [_scan_lane()])
+    assert blocks(view) == [True] and view["daily_check"]["verdict"] == "INCOMPLETE"
+    timeout = view["issue_history"][-1]
+    assert not timeout["resolved"] and not timeout.get("superseded")
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 
@@ -10218,7 +10260,6 @@ def test_live_page_explains_a_rejected_command(tmp_path):
             rule("notRun", ";\n"),
             rule("reviewedRow", ";\n"),
             rule("needsReview", ";\n"),
-            rule("reviewedRow", ";\n"),
             rule("outcome", '"Running";'),
             rule("completedRow", ";\n"),
             rule("limitedScan", ";\n"),
@@ -11394,6 +11435,160 @@ def test_live_rerun_of_one_commit_keeps_another_commits_failure(
     assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
     _finish_check(tmp_path, "WARN", [_scan_lane()], **fields)
     assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+
+
+_FOUND = ("BLOCK", [_scan_lane(static_findings=1)])
+
+
+def test_live_clean_rerun_of_the_same_check_resolves_its_block(tmp_path):
+    same = dict(scope="pr", target="same")
+    _finish_check(tmp_path, *_FOUND, **same)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], **same)
+    old = view["issue_history"][0]
+    assert old["resolved"] and old["retry_receipt_sha256"]
+    # The files the scan cannot read keep the latest check at WARN.
+    assert view["focus"]["situation"] == "GAPS"
+    assert view["daily_check"]["verdict"] == "WARN"
+    # A block that comes back is a new open issue.
+    view = _finish_check(tmp_path, *_FOUND, **same)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "target,lanes,extra",
+    [
+        ("other", [_scan_lane()], {}),
+        ("same", [], {}),
+        ("same", [_scan_lane(complete=False)], {}),
+        ("same", [_scan_lane(omitted=1)], {}),
+        ("same", [_scan_lane(launch_gap=True)], {}),
+        ("same", [_scan_lane(leads=1)], {}),
+        ("same", [_scan_lane(static_findings=1)], {}),
+        ("same", [_scan_lane(file_policy={"gaps": [{}]})], {}),
+        ("same", [_scan_lane(), {"lane": "first-proof", "state": "SKIPPED"}], {}),
+        ("same", [_scan_lane()], dict(snapshot_changed=True)),
+        ("same", [_scan_lane()], dict(scope="staged")),
+    ],
+)
+def test_live_block_stays_open_without_a_complete_clean_rerun(
+    tmp_path, target, lanes, extra
+):
+    _finish_check(tmp_path, *_FOUND, scope="pr", target="same")
+    extra = {"scope": "pr", **extra}
+    view = _finish_check(tmp_path, "WARN", lanes, target=target, **extra)
+    assert not view["issue_history"][-1]["resolved"]
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_clean_rerun_keeps_its_block_resolved_after_rotation(
+    tmp_path, monkeypatch
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    same = dict(scope="pr", target="same")
+
+    def rotate():
+        directory = live.live_directory(tmp_path, create=True)
+        for _ in range(4):
+            live.LiveOperation(directory, "forge", "qa", "claude").record(
+                status="finished", exit_code=0
+            )
+        return live.live_view_snapshot(tmp_path)["focus"]["situation"]
+
+    _finish_check(tmp_path, *_FOUND, **same)
+    assert rotate() == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **{**same, "target": "other"})
+    assert rotate() == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **same)
+    assert rotate() == "IDLE"
+
+
+def test_live_check_with_nothing_selected_is_not_run(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    report, view = _checked(tmp_path, "--since", "HEAD")
+    # The command still fails for scripts and hooks. Only the pane calls it not run.
+    assert report["verdict"] == "BLOCK" and not report["lanes"]
+    (row,) = view["operations"]
+    assert row["exit_code"] == 2 and row["not_run"] == "empty"
+    assert view["focus"]["situation"] == "IDLE" and view["daily_check"] is None
+    assert not view["issue_history"] and view["failed_commands"] == 0
+
+
+def test_only_an_empty_selection_counts_as_nothing_checked():
+    empty = {"nothing_selected": True, "verdict": "BLOCK", "lanes": []}
+    assert _nothing_checked(empty) is True
+    assert _nothing_checked({**empty, "nothing_selected": False}) is False
+    assert _nothing_checked({**empty, "verdict": "INCOMPLETE"}) is False
+    assert _nothing_checked({**empty, "lanes": [_scan_lane()]}) is False
+    assert _nothing_checked({**empty, "snapshot_changed": True}) is False
+    assert _nothing_checked({**empty, "required_security": ["red_team"]}) is False
+
+
+def test_only_a_whole_scan_can_clear_a_block():
+    assert _whole_scan(_scan_lane()) is True
+    assert _whole_scan(_scan_lane(launch_gap=True)) is False
+    assert _whole_scan(_scan_lane(omitted=1)) is False
+    assert _whole_scan(_scan_lane(static_findings=1)) is False
+
+
+def test_live_empty_selection_never_clears_an_open_block(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    _finish_check(tmp_path, *_FOUND, scope="pr", target=["--since", "HEAD"])
+    _, view = _checked(tmp_path, "--since", "HEAD")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0]["resolved"]
+
+
+@pytest.mark.parametrize("order", [("empty", "found"), ("found", "empty")])
+def test_live_watch_never_hides_a_block_behind_an_empty_selection(tmp_path, order):
+    """Watch mode records every round on one operation."""
+    from factoryline import live_activity as live
+
+    _finish_check(tmp_path, *_FOUND)
+    source = live.live_directory(tmp_path)
+    (saved,) = source.glob("*.daily")
+    receipt = live.live_record(saved)["receipt_sha256"]
+    op = live.LiveOperation(source, "factory", "check", "claude", target="watch")
+    common = dict(scope="staged", task=None, elapsed_ms=1, receipt_sha256=receipt)
+    reports = {
+        "empty": dict(common, verdict="BLOCK", lanes=[], nothing_selected=True),
+        "found": dict(common, verdict="BLOCK", lanes=_FOUND[1]),
+    }
+    for name in order:
+        live.record_daily_check(tmp_path, reports[name], operation=op.path)
+    # The pane can hold the note open, so a stale one may survive a real result.
+    live.write_live_record(op.path.with_suffix(".current"), {"not_run": "empty"})
+    op.record(status="finished", exit_code=2)
+    row = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert "not_run" not in row and live._needs_review(row)
+
+
+def test_live_empty_selection_keeps_the_last_check_result(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    before = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    _, view = _checked(tmp_path, "--since", "HEAD")
+    assert view["operations"][0]["not_run"] == "empty"
+    assert view["daily_check"] == before["daily_check"]
+    assert view["focus"]["situation"] == before["focus"]["situation"] == "GAPS"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"nothing_selected": False},
+        {"required_security": ["dependencies"]},
+        {"security_controls": {"missing_required": ["red_team"]}},
+        {"lanes": [_scan_lane()]},
+        {"snapshot_changed": True},
+    ],
+)
+def test_live_other_blocks_are_never_called_not_run(tmp_path, changes):
+    report = {"nothing_selected": True, "lanes": [], **changes}
+    lanes = report.pop("lanes")
+    view = _finish_check(tmp_path, "BLOCK", lanes, scope="pr", **report)
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert "not_run" not in view["operations"][0]
 
 
 def test_live_overlapping_clean_check_does_not_supersede():

@@ -3895,6 +3895,7 @@
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
       : row.not_run==="usage" ? "Not run (this version does not accept that command or option; see its terminal)"
+      : row.not_run==="empty" ? "Not run (no changes selected; stage a file or choose another base)"
       : notRun(row) ? "Not run (stopped before checking; see its terminal)"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
@@ -3938,7 +3939,7 @@
       const failed=outcome({...row,resolved:false});
       const event=[names[row.brick],actionName(row),failed,row.started_at].filter(Boolean).join(" · ");
       paragraph(event);
-      const next=row.resolved ? "Matched retry passed"+(row.retry_started_at?" · "+row.retry_started_at:"")
+      const next=row.resolved ? "A later matching run cleared this"+(row.retry_started_at?" · "+row.retry_started_at:"")
         : recoveryHint(row,latestLive?.daily_check);
       paragraph(next);
       if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
@@ -4932,7 +4933,7 @@
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
     // Exit 2 with no recorded result: the scan stopped before checking anything.
     const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
-      || row.not_run==="usage";
+      || row.not_run==="usage" || row.not_run==="empty";
     const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {

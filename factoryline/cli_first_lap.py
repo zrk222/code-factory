@@ -672,6 +672,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         )
     launch = (scan.get("fast_checks") or {}).get("launch") or {}
     if launch.get("state") in ("INCOMPLETE", "ERROR") or launch.get("omitted_count"):
+        row["launch_gap"] = True
         gaps.append("Review Launch Check coverage and errors with factory scan --json.")
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular changed paths.")
@@ -1880,6 +1881,7 @@ def _empty_check(args, root, deadline, report, snapshot, rules):
             report["required_security"],
         )
     ):
+        report["nothing_selected"] = True
         raise ValueError(
             "No changes selected. Stage a file or choose another --since base."
         )
