@@ -933,6 +933,7 @@ _POLICY_TEXT = {
     "duplicate_id": "An HTML ID is repeated. Give each element a unique ID.",
     "duplicate_attribute": "An HTML attribute is repeated. Keep one intended value.",
     "frame_title": "Give the inline frame a descriptive title.",
+    "credential": "Remove and rotate this credential. Documents are public text.",
     "open_fence": "Close the Markdown code block with the matching fence.",
     "sensitive_field": "Review a populated sensitive field. Remove or mask it before sharing the export.",
     "duplicate_transaction": "Repeated transaction ID in the same account and currency. Check for duplicate imports.",
@@ -1031,18 +1032,18 @@ def _policy_yaml(text):
                 if isinstance(node, yaml.SequenceNode):
                     todo.extend(node.value)
                 elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml)
+                    yield from _policy_yaml_items(node, todo, yaml.ScalarNode)
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, yaml):
+def _policy_yaml_items(node, todo, scalar_type):
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, yaml.ScalarNode) or key.value in keys:
+        if not isinstance(key, scalar_type) or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, yaml.ScalarNode) and (
+        if isinstance(value, scalar_type) and (
             rule := _policy_option(key.value, value.value)
         ):
             yield rule, key.start_mark.line + 1
@@ -1349,10 +1350,19 @@ def _json_policy(text, suffix, row):
     return "json", rules
 
 
+_DOCUMENT_CREDENTIAL = re.compile(
+    r"(?<![0-9A-Za-z])(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE(?![0-9A-Za-z]))"
+    r"[0-9A-Z]{16}(?![0-9A-Za-z])"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+)
+
+
 def _markdown_policy(text):
     """Track CommonMark backtick and tilde fences without interpreting code."""
     opened = None
     for number, line in enumerate(text.splitlines(), 1):
+        if _DOCUMENT_CREDENTIAL.search(line):
+            yield "credential", number
         match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if not match:
             continue

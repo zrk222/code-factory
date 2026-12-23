@@ -576,6 +576,51 @@ def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
     assert _yaml_reader_findings(tmp_path, sibling) == []
 
 
+def test_yaml_policy_reader_does_not_expose_the_loader_module(tmp_path):
+    import inspect
+
+    from factoryline.security_sensors import fast_checks
+
+    source = "\n".join(
+        inspect.getsource(reader)
+        for reader in (fast_checks._policy_yaml, fast_checks._policy_yaml_items)
+    )
+    assert _yaml_reader_findings(tmp_path, source) == []
+    assert _yaml_reader_findings(tmp_path, source + "\nunknown(yaml)\n") == [4, 5]
+
+
+def test_yaml_provider_index_shared_but_loader_verdicts_stay_independent(
+    tmp_path, monkeypatch
+):
+    from factoryline import finite_capture
+
+    contexts = []
+    original = finite_capture.finite_provider_mutation_index
+
+    def counted(*args, **kwargs):
+        if kwargs.get("argument_predicate") is not None:
+            contexts.append(frozenset(args[1].items()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(finite_capture, "finite_provider_mutation_index", counted)
+    reads = "isinstance(loader, yaml.SafeLoader)\ngetattr(yaml, '__with_libyaml__', False)\n"
+    assert _yaml_reader_findings(tmp_path, reads * 16) == []
+    assert contexts and len(contexts) == len(set(contexts))
+
+    # Each loader still gets its own decision, even with shared mutation facts.
+    assert _yaml_reader_findings(tmp_path, "yaml.SafeLoader = replacement\n") == [5]
+    assert _yaml_reader_findings(tmp_path, "yaml.CSafeLoader = replacement\n") == [4]
+
+    # A later sibling or a new snapshot can invalidate an earlier benign read.
+    patch = tmp_path / "patch.py"
+    patch.write_text("import yaml\nfrom unsafe import *\n" + reads, encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("import builtins\nbuiltins.getattr = wrapper\n", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) != []
+    patch.write_text("", encoding="utf-8")
+    assert _yaml_reader_findings(tmp_path, reads) == []
+
+
 @pytest.mark.parametrize(
     "sibling",
     [
@@ -638,6 +683,35 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
     assert _yaml_reader_findings(tmp_path, sibling)
 
 
+def test_yaml_builtin_checks_run_once_however_many_reads(tmp_path, monkeypatch):
+    """Each source is read once per builtin, not once per YAML reference."""
+    from collections import Counter
+
+    from factoryline import semantic_credential_sensor as sensor
+
+    calls = Counter()
+
+    def counted(name):
+        original = getattr(sensor, name)
+
+        def measured(*args):
+            calls[name] += 1
+            return original(*args)
+
+        monkeypatch.setattr(sensor, name, measured)
+
+    counted("_module_may_shadow_builtin")
+    counted("source_replaces_builtin")
+    counted("sha256")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n" * 40
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+    few = dict(calls)
+    calls.clear()
+    assert _yaml_reader_findings(tmp_path, sibling * 4) == []
+    assert dict(calls) == few
+    assert few["_module_may_shadow_builtin"] <= 2
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
@@ -679,3 +753,47 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
 def test_source_replaces_builtin_reads_writes_not_mentions(source, expected):
     """A write to the builtin counts; a call or a mention does not."""
     assert source_replaces_builtin(source, "getattr") is expected
+
+
+def test_yaml_builtin_proof_reads_each_module_and_source_once(tmp_path, monkeypatch):
+    from factoryline import semantic_credential_sensor as sensor
+
+    (tmp_path / "loader.py").write_text(
+        "import yaml\n\ndef read(raw):\n"
+        "    return yaml.load(raw, Loader=yaml.SafeLoader)\n",
+        encoding="utf-8",
+    )
+    reads = "".join(
+        f"def check_{index}(value):\n    return isinstance(value, yaml.YAMLError)\n"
+        for index in range(12)
+    )
+    (tmp_path / "sibling.py").write_text("import yaml\n" + reads, encoding="utf-8")
+    walks, scans = [], []
+    shadow, replaced = sensor._module_may_shadow_builtin, sensor._scan_replaces_builtin
+    monkeypatch.setattr(
+        sensor,
+        "_module_may_shadow_builtin",
+        lambda module, name: walks.append((id(module), name)) or shadow(module, name),
+    )
+    monkeypatch.setattr(
+        sensor,
+        "_scan_replaces_builtin",
+        lambda owner, name: scans.append(name) or replaced(owner, name),
+    )
+    result = security_scan(tmp_path, cache_enabled=False)
+
+    assert not [r for r in result["findings"] if r["code"] == "SECURITY_UNSAFE_YAML"]
+    assert walks and len(walks) == len(set(walks))
+    assert len(scans) < 12
+
+
+def test_yaml_builtin_proof_reuses_a_rejection(tmp_path):
+    """Many reads share one answer, so a replaced builtin must fail all of them."""
+    reads = "isinstance(value, yaml)\n" * 12
+    assert _yaml_reader_findings(tmp_path, reads) == []
+    (tmp_path / "patch.py").write_text(
+        "import builtins\nbuiltins.isinstance = wrapper\n", encoding="utf-8"
+    )
+    assert _yaml_reader_findings(tmp_path, reads)
+    (tmp_path / "patch.py").unlink()
+    assert _yaml_reader_findings(tmp_path, "from helpers import *\n" + reads)

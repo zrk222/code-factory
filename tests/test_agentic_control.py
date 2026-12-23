@@ -3975,35 +3975,58 @@ def _post_bash(tmp_path, capsys, monkeypatch, command, stdout, **inputs) -> dict
     return _hook(capsys, monkeypatch, "claude-post-tool", event)
 
 
+_STAMP_PASS = {"stdout": '{"verdict":"PASS"}', "exit_code": 0}
+
+
 @pytest.mark.parametrize(
-    "response",
+    ("tool", "response", "expect_stamp"),
     [
-        {"stdout": '{"verdict":"PASS"}', "exit_code": 2},
-        {"stdout": '{"verdict":"PASS"}', "exitCode": 1},
-        {"stdout": '{"verdict":"PASS"}', "is_error": True},
-        {"stdout": '{"verdict":"PASS","gate":{"decision":"FAIL"}}'},
-        {"stdout": '{"verdict":"PASS","state":"ERROR"}'},
-        {"stdout": '{"verdict":"PASS","status":"FAILED"}'},
-        {"stdout": '{"verdict":"PASS","passed":false}'},
-        {"stdout": '{"verdict":"PASS"}', "stderr": "Traceback (most recent call last)"},
-        {"stdout": '{"verdict":"FAIL"}'},
-        {"stdout": '{"verdict":"ERROR"}'},
-        {"stdout": '{"verdict":"NO_CHANGES"}'},
-        {"stdout": "Starting scan..."},
-        {"stdout": "3 passed"},
-        {"stdout": "", "stderr": '{"verdict":"PASS"}'},
+        ("Read", _STAMP_PASS, False),
+        ("Bash", _STAMP_PASS, True),
+        *(
+            ("Bash", response, False)
+            for response in [
+                {"stdout": '{"verdict":"PASS"}', "exit_code": 2},
+                {"stdout": '{"verdict":"PASS"}', "exitCode": 1},
+                {"stdout": '{"verdict":"PASS"}', "is_error": True},
+                {"stdout": '{"verdict":"PASS","gate":{"decision":"FAIL"}}'},
+                {"stdout": '{"verdict":"PASS","state":"ERROR"}'},
+                {"stdout": '{"verdict":"PASS","status":"FAILED"}'},
+                {"stdout": '{"verdict":"PASS","passed":false}'},
+                {
+                    "stdout": '{"verdict":"PASS"}',
+                    "stderr": "Traceback (most recent call last)",
+                },
+                {"stdout": '{"verdict":"FAIL"}'},
+                {"stdout": '{"verdict":"ERROR"}'},
+                {"stdout": '{"verdict":"NO_CHANGES"}'},
+                {"stdout": "Starting scan..."},
+                {"stdout": "3 passed"},
+                {"stdout": "", "stderr": '{"verdict":"PASS"}'},
+            ]
+        ),
     ],
 )
-def test_claude_stamp_needs_positive_evidence_and_successful_exit(response):
+def test_claude_stamp_needs_positive_evidence_and_successful_exit(
+    tool, response, expect_stamp, monkeypatch, tmp_path
+):
     from factoryline.cli_agent import _claude_post_tool
 
+    monkeypatch.delenv("FACTORY_CLAUDE_HOOKS", raising=False)
     event = dict(
         hook_event_name="PostToolUse",
-        tool_name="Bash",
+        cwd=str(tmp_path),
+        tool_name=tool,
         tool_input={"command": "factory check --json"},
         tool_response=response,
     )
-    assert _claude_post_tool(event) == {}
+    result = _claude_post_tool(event)
+    if expect_stamp:
+        assert result["systemMessage"].startswith(
+            "\u2705 [CF VERIFIED] factory check passed"
+        )
+    else:
+        assert result == {}
 
 
 @pytest.mark.parametrize(
@@ -4462,6 +4485,14 @@ def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> N
     first = _route_cf_command(f"factory check --since {side}; factory check", repo)
     assert first == refused  # the leading command is judged, not the chained one
     assert _route_cf_command("git status", repo) == {}
+    assert _route_cf_command("pytest -q tests/test_smoke.py", repo) == {}
+    # Only the first command may decide a direct invocation's preflight.
+    mixed = _route_cf_command(
+        f"factory check --since {side} && factory check --json", repo
+    )
+    assert mixed == refused
+    chained = _route_cf_command(f"git status && factory check --since {side}", repo)
+    assert chained == refused
 
 
 def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
