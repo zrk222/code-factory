@@ -358,10 +358,22 @@ def _nothing_checked(report):
     )
 
 
-def _external_result(report):
+_NOT_RUN_NOTES = ("usage", "empty")
+
+
+def _not_run_view(note, checked, exit_code):
+    """Watch mode reuses one operation, so a real result outranks an empty selection."""
+    if exit_code != 2 or note not in _NOT_RUN_NOTES or (checked and note == "empty"):
+        return {}
+    return {"not_run": note}
+
+
+def _external_record(report, checked):
     """Only the same command may use this. It never vouches for the viewer's folder."""
+    if _nothing_checked(report) and not checked:
+        return ".current", {"not_run": "empty"}
     keys = ("scope", "verdict", "elapsed_ms", "receipt_sha256")
-    return {
+    return ".daily", {
         **{key: report[key] for key in keys},
         "external": True,
         "lanes": len(report["lanes"]),

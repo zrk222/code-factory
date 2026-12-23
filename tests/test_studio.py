@@ -20,7 +20,11 @@ from factoryline.app_builder import (
     studio_journey_plan,
     studio_journey_status,
 )
-from factoryline.proof_delta_telemetry import _nothing_checked, _whole_scan
+from factoryline.proof_delta_telemetry import (
+    _not_run_view,
+    _nothing_checked,
+    _whole_scan,
+)
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
@@ -11110,6 +11114,14 @@ def test_only_an_empty_selection_counts_as_nothing_checked():
     assert _nothing_checked({**empty, "lanes": [_scan_lane()]}) is False
     assert _nothing_checked({**empty, "snapshot_changed": True}) is False
     assert _nothing_checked({**empty, "required_security": ["red_team"]}) is False
+
+
+def test_a_real_result_outranks_an_empty_selection():
+    assert _not_run_view("empty", False, 2) == {"not_run": "empty"}
+    assert _not_run_view("usage", True, 2) == {"not_run": "usage"}
+    assert _not_run_view("empty", True, 2) == {}
+    assert _not_run_view("empty", False, 0) == {}
+    assert _not_run_view("PRIVATE_TEXT", False, 2) == {}
 
 
 def test_only_a_whole_scan_can_clear_a_block():
