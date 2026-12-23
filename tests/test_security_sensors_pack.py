@@ -634,6 +634,22 @@ def test_file_policy_validates_png_containers_and_citation_yaml(tmp_path):
     assert report["gaps"] == 6
 
 
+def test_file_policy_parses_nested_gitignore_and_keeps_invalid_patterns(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    (tmp_path / "app").mkdir()
+    files = {
+        "app/.gitignore": "node_modules/\n!keep.log\n",
+        ".gitignore": "[z-a]\n",
+    }
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content.encode())
+    rows = [{"path": name, "bytes": len(raw)} for name, raw in files.items()]
+    report = check_file_policy(tmp_path, rows, 2)
+    assert report["gaps"] == 1
+    assert report["counts"] == {"gitignore": 1, "invalid": 1}
+
+
 def test_document_policy_is_structural_bounded_and_value_free(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

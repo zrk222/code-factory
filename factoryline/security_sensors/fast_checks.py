@@ -675,6 +675,12 @@ def _env_exposure(rel, line, name, ignored, staged, tracked):
     ]
 
 
+def _ignore_rules(text):
+    if text is None:
+        raise ValueError("unreadable ignore rules")
+    return filter(None, map(_ignore_rule, text.splitlines()))
+
+
 def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
     """Git's ignore check for one path, with nested .gitignore files."""
     rules_by_folder: dict[str, list] = {}
@@ -687,12 +693,11 @@ def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
                 text = captured.get(path.relative_to(root).as_posix(), "")
             else:
                 text = _launch_text(path) if path.exists() else ""
-            if text is None:
+            try:
+                rules_by_folder[folder] = list(_ignore_rules(text))
+            except (ValueError, re.error):
                 unreadable.add(f"{folder}/.gitignore".lstrip("/"))
-            lines = (text or "").splitlines()
-            rules_by_folder[folder] = [
-                rule for rule in map(_ignore_rule, lines) if rule
-            ]
+                rules_by_folder[folder] = []
         return rules_by_folder[folder]
 
     def ignored(rel: str) -> bool:
@@ -1121,19 +1126,9 @@ _PRIVATE_FIELDS = frozenset(
     "bankaccount bankaccountnumber accountnumber routingnumber iban cardnumber "
     "creditcardnumber cvv cvc password privatekey accesstoken apikey".split()
 )
-_RECORD_FIELDS = _PRIVATE_FIELDS | {
-    "account",
-    "accountid",
-    "currency",
-    "transactionid",
-    "journalid",
-    "debit",
-    "credit",
-    "gross",
-    "fee",
-    "net",
-    "amount",
-}
+_RECORD_FIELDS = _PRIVATE_FIELDS.union(
+    "account accountid currency transactionid journalid debit credit gross fee net amount".split()
+)
 _CREDENTIAL_FIELDS = {"password", "privatekey", "accesstoken", "apikey"}
 _MASKED = re.compile(r"(?:[*•xX#]{3,}(?:[ -]?\d{1,4})?)")
 _AMOUNT_SET = {"gross", "fee", "net"}
@@ -1419,6 +1414,12 @@ def _html_policy(text):
     return signals
 
 
+def _policy_toml(text):
+    if parser := _toml_parser():
+        return "toml", _policy_mapping(parser.loads(text))
+    return "missing_parser", ()
+
+
 def _policy_checks(text, language, suffix, row):
     if suffix in {".html", ".htm"}:
         return "html", _html_policy(text)
@@ -1428,11 +1429,11 @@ def _policy_checks(text, language, suffix, row):
         return _table_policy(text, suffix, row)
     if suffix in {".json", ".ipynb"}:
         return _json_policy(text, suffix, row)
+    if suffix == ".gitignore":
+        row["rules_checked"] = sum(1 for _ in _ignore_rules(text))
+        return "gitignore", ()
     if suffix == ".toml":
-        parser = _toml_parser()
-        if not parser:
-            return "missing_parser", ()
-        return "toml", _policy_mapping(parser.loads(text))
+        return _policy_toml(text)
     if suffix in {".yaml", ".yml", ".cff"}:
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
@@ -1592,7 +1593,7 @@ def _policy_inspect(root, row, leads):
         kind, signals = _policy_format(raw, row["path"], row)
     except UnicodeError:
         kind, signals = "encoding", ()
-    except (ValueError, RecursionError, OverflowError) as exc:
+    except (ValueError, RecursionError, OverflowError, re.error) as exc:
         code = _policy_parse_reason(exc)
         row.update(handling="invalid", reason_code=code, reason=_POLICY_REASONS[code])
         if isinstance(getattr(exc, "lineno", None), int):
