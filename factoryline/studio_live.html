@@ -3977,7 +3977,7 @@
       return [...(latestLive?.operations || []),...(latestLive?.issue_history || [])].some(next =>
         next.brick===row.brick && next.action===row.action && next.target_sha256===row.target_sha256 &&
         next.status==="finished" && Date.parse(next.started_at)>Date.parse(row.started_at) &&
-        (row.verdict==="INCOMPLETE" ? !!next.verdict && next.verdict!=="INCOMPLETE"
+        (row.verdict==="INCOMPLETE" ? !!next.verdict && !["INCOMPLETE","NO_CHANGES"].includes(next.verdict)
           : next.verdict===row.verdict && next.observations===row.observations));
     }
     function commandLine(name, row) {
@@ -3996,7 +3996,7 @@
           : "Tokens unknown");
       }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
-      parts.push(ranAt(row.started_at),newer ? "Newer result above" : "");
+      parts.push(ranAt(row.started_at),newer ? "Newer result recorded" : "");
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
         ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");

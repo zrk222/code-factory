@@ -4937,7 +4937,7 @@ def _assert_live_pending_checks(page, expect):
         latest_by_brick:{factory:old},issue_history:[repaired,old],resolved_commands:1};
       paint(afterFix);
     }""")
-    expect(card).to_contain_text("scan resolved")
+    expect(card).to_contain_text("Scan resolved")
     expect(page.locator("#attention-count")).to_have_text("0")
     expect(page.locator("#attention-summary")).to_contain_text(
         "1 earlier issue still open"
@@ -12516,11 +12516,35 @@ def test_live_history_folds_only_attempts_that_a_later_run_settled(tmp_path):
         expect(shown.nth(7)).to_contain_text("Blocked")
         # The same result found again says so. A different one stays its own issue.
         notes = page.locator("#operations li.run").evaluate_all(
-            "all => all.map(e => e.textContent.includes('Newer result above'))"
+            "all => all.map(e => e.textContent.includes('Newer result recorded'))"
         )
         assert notes == [False, False, True, False, *[True] * 10, False, False]
         # Folding tidies the list. It never settles an issue.
         assert page.evaluate("latestLive.issue_history.length") == len(rows)
+
+
+def test_live_history_never_folds_an_open_check_for_a_run_that_checked_nothing(
+    tmp_path,
+):
+    def check(minute, verdict, scope="a"):
+        return {
+            "brick": "factory",
+            "action": "check",
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": 0 if verdict == "NO_CHANGES" else 2,
+            "elapsed_ms": 900,
+            "target_sha256": scope * 64,
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [check(minute, "NO_CHANGES") for minute in range(40, 30, -1)]
+    rows.append(check(20, "INCOMPLETE"))
+    with _factory_scene(tmp_path, operations=rows) as (page, expect):
+        shown = page.locator("#operations li.run:not([hidden])")
+        expect(shown).to_have_count(7)
+        expect(shown.last.locator(".run-state")).to_have_text("Incomplete")
+        expect(shown.last).not_to_contain_text("Newer result")
 
 
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
