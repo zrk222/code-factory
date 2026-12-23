@@ -908,9 +908,8 @@ def _dispatch_security_scan_jobs(
 def _snapshot_reuse(files, snapshots, workspace, retained):
     """Only a complete parse can support reuse of previously finished rows."""
     start = (_SCAN_STATS.get() or {}).get("reuse_rows")
-    if start and len(snapshots) == len(files):
-        return start(workspace, retained)
-    return None
+    ready = start and len(snapshots) == len(files)
+    return start(workspace, retained) if ready else None
 
 
 def _consume_security_snapshots(

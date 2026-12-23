@@ -1535,35 +1535,6 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
     return accepted, matched, expired, fresh
 
 
-def _scan_judged_everything(result: dict[str, Any], rows: list[dict]) -> bool:
-    """A serious finding outranks these two gaps in the audit state.
-
-    Accepting it must not hide that part of the code could not be judged.
-    """
-    database = (result.get("static_security") or {}).get("database_context") or {}
-    return database.get("status", "COMPLETE") in {"COMPLETE", "NOT_APPLICABLE"} and all(
-        row.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE" for row in rows
-    )
-
-
-def reviewed_finding_count(result: dict[str, Any], today=None) -> int:
-    """Count the findings, or 0 unless a current review accepts every one of them."""
-    gate, day = result.get("gate") or {}, (today or _utc_today()).isoformat()
-    expected = {"decision": "PASS", "reasons": [], "new_counts": {}, "expired": 0}
-    if not gate.get("baseline") or {k: gate.get(k) for k in expected} != expected:
-        return 0
-    rows = _static_findings(result)
-    if not _scan_judged_everything(result, rows):
-        return 0
-    found = sorted(str(row.get("finding_id")) for row in rows)
-    accepted = sorted(
-        str(row.get("finding_id"))
-        for row in gate.get("accepted_findings", [])
-        if str(row.get("expires", "")) >= day
-    )
-    return len(found) if found == accepted and "None" not in found else 0
-
-
 def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
     if baseline is None:
         return None
