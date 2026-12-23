@@ -614,11 +614,10 @@ def record_cli_check(root, report):
             != compat_sha({k: v for k, v in report.items() if k != "receipt_sha256"})
         ):
             return
-        summary = {
-            key: report[key]
-            for key in ("scope", "verdict", "elapsed_ms", "receipt_sha256")
-        }
-        summary.update(external=True, lanes=len(report["lanes"]))
+        if live._nothing_checked(report) and not path.exists():
+            path, summary = path.with_suffix(".current"), {"not_run": "empty"}
+        else:
+            summary = live._external_result(report)
         live.write_live_record(path, summary)
     except (OSError, ValueError, KeyError, TypeError):
         return

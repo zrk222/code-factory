@@ -358,6 +358,17 @@ def _nothing_checked(report):
     )
 
 
+def _external_result(report):
+    """Only the same command may use this. It never vouches for the viewer's folder."""
+    keys = ("scope", "verdict", "elapsed_ms", "receipt_sha256")
+    return {
+        **{key: report[key] for key in keys},
+        "external": True,
+        "lanes": len(report["lanes"]),
+        "clean_rerun": report["verdict"] == "WARN" and _clean_commit(report),
+    }
+
+
 def _supersede_flags(report):
     if report["verdict"] in ("INCOMPLETE", "BLOCK"):
         return {"no_findings": _found_nothing(report)}

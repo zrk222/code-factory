@@ -6921,6 +6921,47 @@ def test_live_external_check_retry_requires_matching_invocation(tmp_path, monkey
     )
 
 
+def test_live_check_of_another_folder_settles_only_its_own_block(tmp_path, monkeypatch):
+    import argparse
+    from factoryline import compat_sha, cli_first_lap, live_activity as live
+
+    workspace, project = tmp_path / "viewer", tmp_path / "other"
+    project.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    # The viewer's own timeout must not be excused by a check of another folder.
+    _finish_check(workspace, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    directory = live.live_directory(workspace, create=True)
+    args = argparse.Namespace(root=project, json=True)
+
+    def attempt(verdict, lanes, base="main", **extra):
+        argv = ["check", "--root", str(project), "--since", base]
+        target = live.retry_target(workspace, "factory", "check", argv)
+        op = live.LiveOperation(directory, "factory", "check", "claude", target=target)
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        monkeypatch.setattr(sys, "argv", ["factory", *argv])
+        report = dict(schema="factory.check.v1", scope="pr", verdict=verdict)
+        report |= dict(lanes=lanes, elapsed_ms=5, actions=[], release_approval=False)
+        report |= extra
+        report["receipt_sha256"] = compat_sha(report)
+        op.record(status="finished", exit_code=cli_first_lap._emit_check(args, report))
+        return live.live_view_snapshot(workspace)
+
+    def blocks(view):
+        found = [r for r in view["issue_history"] if r.get("verdict") == "BLOCK"]
+        return [bool(r["resolved"]) for r in found]
+
+    assert blocks(attempt(*_FOUND)) == [False]
+    assert blocks(attempt("WARN", [_scan_lane()], base="other")) == [False]
+    assert blocks(attempt("WARN", [_scan_lane(omitted=1)])) == [False]
+    view = attempt("BLOCK", [], nothing_selected=True)
+    assert blocks(view) == [False] and view["operations"][0]["not_run"] == "empty"
+    view = attempt("WARN", [_scan_lane()])
+    assert blocks(view) == [True] and view["daily_check"]["verdict"] == "INCOMPLETE"
+    timeout = view["issue_history"][-1]
+    assert not timeout["resolved"] and not timeout.get("superseded")
+
+
 def test_live_daily_receipt_is_operation_scoped_and_redacted(tmp_path, monkeypatch):
     from factoryline import live_activity as live
 

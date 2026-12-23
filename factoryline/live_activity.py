@@ -24,6 +24,7 @@ from .proof_delta_telemetry import (
     _failure_to_keep,
     _last_gates,
     _challenge_alias,
+    _external_result,  # noqa: F401 - used by the external check recorder
     _nothing_checked,
     _supersede_flags,
     _supersede_summary,
@@ -882,6 +883,10 @@ def _matchable(row):
     return row.get("action") not in _SCOPED_ACTIONS or _weekly_digest(pin)
 
 
+def _clean_rerun(row):
+    return row.get("clean_commit") is True or row.get("clean_rerun") is True
+
+
 def _successful_retry(row):
     return (
         row.get("status") == "finished"
@@ -890,13 +895,13 @@ def _successful_retry(row):
         and (
             row.get("action") not in ("check", "scan")
             or row.get("verdict") == "PASS"
-            or (row.get("action") == "check" and row.get("clean_commit") is True)
+            or (row.get("action") == "check" and _clean_rerun(row))
             or (row.get("action") == "scan" and row.get("verdict") == "STATIC_CLEAN")
         )
     )
 
 
-_SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
+_SUPERSEDE_FLAGS = ("no_findings", "clean_commit", "clean_rerun")
 _NOT_RUN_NOTES = ("usage", "empty")
 
 
@@ -2375,7 +2380,8 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
     if data.get("external") is True:
-        return dict(view, external=True, review={})
+        clean = data.get("clean_rerun") is True
+        return dict(view, external=True, review={}, clean_rerun=clean)
     if data["verdict"] == "PASS" and row.get("exit_code") == 0:
         view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
