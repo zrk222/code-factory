@@ -1873,22 +1873,27 @@ def _staged_ts_blobs(root, deadline, paths, scope):
 
 
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
-_AGENT_FOLDERS = frozenset("agents commands hooks prompts rules skills".split())
-_AGENT_FILES = frozenset(
-    "agent agents claude claude.local copilot-instructions gemini skill".split()
+_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
+_DOCUMENT_FILES = frozenset(
+    "authors changelog code_of_conduct contributing history license notice readme "
+    "roadmap security support".split()
 )
+_AGENT_FOLDERS = frozenset(
+    "agents chatmodes commands hooks instructions modes output-styles prompts rules "
+    "skills workflows".split()
+)
+_AGENT_FILES = frozenset("agent agents claude codex gemini qwen skill".split())
 
 
-def _instructs_an_agent(path):
-    """Text checks cannot review a file that directs an agent."""
+def _is_plain_document(path):
+    """Recognize documentation. Any other Markdown may be directing an agent."""
     item = Path(path.lower())
-    return (
-        item.stem in _AGENT_FILES
-        or item.stem.endswith((".instructions", ".prompt"))
-        or any(
-            part.startswith(".") or part in _AGENT_FOLDERS for part in item.parts[:-1]
-        )
-    )
+    folders = item.parts[:-1]
+    if any(part.startswith(".") or part in _AGENT_FOLDERS for part in folders):
+        return False
+    if "." in item.stem or item.stem in _AGENT_FILES:
+        return False
+    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
 
 
 def discharge_checked_markdown(other, paths, row, policy):
@@ -1905,7 +1910,7 @@ def discharge_checked_markdown(other, paths, row, policy):
         and not structure.get("leads")
         and not row["omitted"]
     )
-    if policy == "block" or not complete or any(map(_instructs_an_agent, names)):
+    if policy == "block" or not complete or not all(map(_is_plain_document, names)):
         return other
     return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
 

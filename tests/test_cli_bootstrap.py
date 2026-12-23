@@ -4145,8 +4145,20 @@ def test_daily_check_database_note_never_hides_other_scan_problems(
         "db.execute('CREATE TABLE users (id INTEGER, email TEXT)')",
         "db.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER, email TEXT)')",
         "db.executescript('CREATE TABLE users (id INTEGER, email TEXT);')",
+        "db.executescript('CREATE /* c */ TABLE users (id INTEGER);')",
+        "db.executescript('CREATE -- c\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE ' 'TABLE users (id INTEGER);')",
     ],
-    ids=["create", "create-if-not-exists", "executescript"],
+    ids=[
+        "create",
+        "create-if-not-exists",
+        "executescript",
+        "block-comment",
+        "line-comment",
+        "escaped-newline",
+        "split-literal",
+    ],
 )
 def test_staged_check_warns_on_a_table_the_same_file_never_creates(
     tmp_path, monkeypatch, capsys, setup
@@ -5468,7 +5480,7 @@ def _markdown_row(checked=1, **changes):
     "paths, row, policy, expected",
     [
         (["docs/guide.md"], _markdown_row(), "warn", []),
-        (["README.md", "a/b.markdown"], _markdown_row(2), "observe", []),
+        (["README.md", "docs/b.markdown"], _markdown_row(2), "observe", []),
         (["docs/guide.md", "app.css"], _markdown_row(), "warn", [".css"]),
         (["docs/guide.md"], _markdown_row(), "block", [".md"]),
         (["docs/guide.md"], _markdown_row(omitted=1), "warn", [".md"]),
@@ -5482,6 +5494,14 @@ def _markdown_row(checked=1, **changes):
         ([".github/guide.md"], _markdown_row(), "warn", [".md"]),
         (["docs/style.instructions.md"], _markdown_row(), "warn", [".md"]),
         (["docs/guide.md", "SKILL.md"], _markdown_row(2), "warn", [".md"]),
+        (["AGENTS.override.md"], _markdown_row(), "warn", [".md"]),
+        (["CODEX.md"], _markdown_row(), "warn", [".md"]),
+        (["plugin/reviewer.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/reviewer.agent.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/x.chatmode.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/instructions/build.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/output-styles/a.md"], _markdown_row(), "warn", [".md"]),
+        (["src/pkg/README.md", "CHANGELOG.md"], _markdown_row(2), "warn", []),
     ],
 )
 def test_checked_markdown_needs_no_language_check(paths, row, policy, expected):
@@ -5495,9 +5515,13 @@ def test_checked_markdown_needs_no_language_check(paths, row, policy, expected):
 @pytest.mark.parametrize(
     "name, text, verdict",
     [
-        ("guide.md", "# Guide\n", "PASS"),
-        ("guide.md", "```sh\nfactory check\n", "WARN"),
-        ("guide.md", "<<<<<<< ours\n", "BLOCK"),
+        ("README.md", "# Guide\n", "PASS"),
+        ("README.md", "key: AKIA" + "Q7" * 8 + "\n", "WARN"),
+        ("README.md", "-----BEGIN RSA " + "PRIVATE KEY-----\n", "WARN"),
+        ("README.md", "key: AKIAIOSFODNN7EXAMPLE\n", "PASS"),
+        ("guide.md", "# Unrecognised document\n", "WARN"),
+        ("README.md", "```sh\nfactory check\n", "WARN"),
+        ("README.md", "<<<<<<< ours\n", "BLOCK"),
         ("CLAUDE.md", "# Rules\n", "WARN"),
         ("page.css", "a{color:red}\n", "WARN"),
     ],
