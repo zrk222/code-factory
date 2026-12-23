@@ -240,23 +240,41 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
     }.issubset(options["package-data"]["factoryline"])
 
 
-def test_release_workflow_preserves_literal_triggers_without_libyaml(monkeypatch):
-    import yaml
+def test_release_workflow_preserves_literal_triggers_without_libyaml():
+    import sys
 
     from factoryline.release_integrity import _fan_in_context
 
-    workflow = (
-        "on:\n  workflow_dispatch: {}\nconcurrency:\n  cancel-in-progress: false\n"
+    workflows = [
+        "on:\n  workflow_dispatch: {}\nconcurrency:\n  cancel-in-progress: false\n",
+        "jobs: [",
+        "jobs: {}\n---\njobs: {}",
+    ]
+    # Exercise PyYAML's real import fallback without modifying the shared loader.
+    probe = """
+import json, sys
+sys.modules["yaml._yaml"] = None
+sys.path.insert(0, sys.argv[1])
+import yaml
+from factoryline.release_integrity import _fan_in_context
+print(json.dumps([yaml.__with_libyaml__, [_fan_in_context(s) for s in json.load(sys.stdin)]]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, str(ROOT)],
+        input=json.dumps(workflows),
+        text=True,
+        stdout=subprocess.PIPE,
+        timeout=15,
+        check=True,
     )
-    native = _fan_in_context(workflow)
-    monkeypatch.setattr(yaml, "__with_libyaml__", False)
-    monkeypatch.delattr(yaml, "CBaseLoader", raising=False)
-    fallback = _fan_in_context(workflow)
-    assert fallback == native
+    accelerated, contexts = json.loads(result.stdout)
+    assert accelerated is False
+    assert contexts == json.loads(json.dumps([_fan_in_context(s) for s in workflows]))
+    fallback, malformed, multiple = contexts
     assert fallback["triggers"] == {"workflow_dispatch": {}}
     assert fallback["document"]["concurrency"]["cancel-in-progress"] == "false"
-    assert _fan_in_context("jobs: [")["document"] == {}
-    assert _fan_in_context("jobs: {}\n---\njobs: {}")["document"] == {}
+    assert malformed["document"] == {}
+    assert multiple["document"] == {}
 
 
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:
