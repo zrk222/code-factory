@@ -308,7 +308,9 @@ def database_note(scan: dict) -> dict | None:
     gaps = database.get("gaps")
     # Any other cause rewrites the summary. A visible schema makes a missing table real.
     sole_cause = _security_scan_action_summary("INCOMPLETE")
-    has_schema = database.get("tables") or database.get("operations")
+    has_schema = (database.get("tables") or database.get("operations")) or any(
+        query.get("local_schema_miss") for query in database.get("queries") or []
+    )
     if (
         scan["state"] == "BLOCKED"
         or {security["state"], database.get("status")} != {"INCOMPLETE"}

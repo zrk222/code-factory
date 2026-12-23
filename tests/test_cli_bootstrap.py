@@ -4140,6 +4140,32 @@ def test_daily_check_database_note_never_hides_other_scan_problems(
 
 
 @pytest.mark.parametrize(
+    "setup",
+    [
+        "db.execute('CREATE TABLE users (id INTEGER, email TEXT)')",
+        "db.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER, email TEXT)')",
+        "db.executescript('CREATE TABLE users (id INTEGER, email TEXT);')",
+    ],
+    ids=["create", "create-if-not-exists", "executescript"],
+)
+def test_staged_check_warns_on_a_table_the_same_file_never_creates(
+    tmp_path, monkeypatch, capsys, setup
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    source = f"import sqlite3\n\ndb = sqlite3.connect('app.db')\n{setup}\n"
+    source += "db.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(source, encoding="utf8")
+    git("add", "value.py")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+@pytest.mark.parametrize(
     "extra",
     [
         {

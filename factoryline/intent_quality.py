@@ -3755,6 +3755,7 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     )
     _db_migration_order_gaps(inputs, operations, normalized_order, gaps)
     _db_validate_references(tables, queries, gaps)
+    _db_mark_local_schema_misses(inputs, queries, gaps)
     result = {
         "status": "INCOMPLETE" if gaps else "COMPLETE",
         "schema_evolution": {
@@ -3784,6 +3785,27 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     serialized = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
     _db_cache_write(cache_key, serialized)
     return json.loads(serialized)
+
+
+_DB_CREATES_TABLE = re.compile(rb"\bCREATE\s+(?:\w+\s+){0,2}TABLE\b", re.IGNORECASE)
+
+
+def _db_mark_local_schema_misses(inputs, queries, gaps):
+    """Flag a query that cannot match a schema created by its own Python file."""
+    creators = {
+        path
+        for path, raw, _, kind in inputs
+        if kind == "python" and _DB_CREATES_TABLE.search(raw)
+    }
+    unresolved = {
+        gap.partition(":")[2] for gap in gaps if gap.startswith("query_table_")
+    }
+    for query in queries:
+        missing = unresolved.intersection(query["tables"])
+        if missing - set(query.get("scoped_tables", {})) and (
+            query.get("source", {}).get("path") in creators
+        ):
+            query["local_schema_miss"] = True
 
 
 def _db_migration_order_gaps(inputs, operations, normalized_order, gaps):
