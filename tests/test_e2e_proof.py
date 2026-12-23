@@ -568,7 +568,7 @@ def test_swift_native_trial_leaves_xctest_discovery_to_swiftpm(tmp_path, monkeyp
     assert result["observation"] == "incomplete"
 
 
-def test_maven_fixture_retries_only_transient_dependency_transfers():
+def test_maven_fixture_retries_only_transient_dependency_transfers(tmp_path):
     import shutil
     import subprocess
 
@@ -578,7 +578,7 @@ def test_maven_fixture_retries_only_transient_dependency_transfers():
     script = Path(__file__).with_name("qualify_native_first_proof.mjs").as_uri()
     source = """
 import assert from 'node:assert/strict';
-const { warmMaven } = await import(process.argv[1]);
+const { warmMaven } = await import(process.argv[2]);
 const transfer = Error('Could not transfer artifact from central: status code: 429');
 const waits = [];
 const pause = async (ms) => { waits.push(ms); };
@@ -592,14 +592,19 @@ assert.equal(calls, 3);
 calls = 0;
 await assert.rejects(warmMaven('.', () => { calls++; throw Error('TestShipping failed'); }, pause), /TestShipping failed/);
 assert.equal(calls, 1);
+console.log('warmup checks finished');
 """
+    # Some Windows launchers drop a multi-line --eval script and still exit 0.
+    program = tmp_path / "warmup.mjs"
+    program.write_text(source, encoding="utf-8")
     result = subprocess.run(
-        [node, "--input-type=module", "--eval", source, script],
+        [node, str(program), script],
         capture_output=True,
         text=True,
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
+    assert "warmup checks finished" in result.stdout
 
 
 def test_java_native_trial_uses_bounded_disposable_maven_cache(tmp_path, monkeypatch):

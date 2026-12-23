@@ -415,7 +415,7 @@ def test_core_proof_review_binds_brick_and_auditability_contracts():
 def test_cryptography_runtime_pins_cover_ci_and_entitlements():
     import shlex
 
-    import yaml
+    from factoryline import read_yaml
 
     if sys.version_info >= (3, 11):
         import tomllib
@@ -447,8 +447,8 @@ def test_cryptography_runtime_pins_cover_ci_and_entitlements():
         ("ci.yml", "candidate-quality-work"),
         ("security-sensors.yml", "test"),
     ):
-        workflow = yaml.load(
-            (ROOT / ".github/workflows" / filename).read_bytes(), Loader=yaml.BaseLoader
+        workflow = read_yaml(
+            (ROOT / ".github/workflows" / filename).read_bytes(), strings_only=True
         )
         pins = [
             token
@@ -2807,6 +2807,7 @@ const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(da
   assert.ok(body.endsWith(fence+'suggestion\\nresponse = requests.get(url, timeout=10)\\n'+fence));
   assert.doesNotMatch(JSON.stringify(writes), /injected replacement|test-value-not-for-comments/);
   await execute(post);assert.equal(reviews.length,1);
+  console.log('publisher checks finished');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """,
         encoding="utf-8",
@@ -2814,4 +2815,14 @@ const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(da
     (tmp_path / "scripts.json").write_text(
         json.dumps([s["with"]["script"] for s in (first, last)]), encoding="utf-8"
     )
-    subprocess.run([node, str(program)], cwd=tmp_path, check=True, timeout=30)
+    result = subprocess.run(
+        [node, str(program)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    # A script that stops early also exits 0, so require its last line.
+    assert "publisher checks finished" in result.stdout

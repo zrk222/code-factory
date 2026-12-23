@@ -638,7 +638,7 @@ class _VisualApp(BaseHTTPRequestHandler):
 
 def test_visual_route_does_not_follow_redirects(monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import Mock
+    from unittest.mock import Mock, call
     import factoryline.full_stack_ux_harness as harness
 
     pytest.importorskip("playwright.sync_api")
@@ -648,9 +648,9 @@ def test_visual_route_does_not_follow_redirects(monkeypatch):
     route.fetch.return_value.status = 302
     route.fetch.return_value.headers = {"location": "/fixture-next"}
     harness._visual_route(route, target, 2.0)
-    route.fetch.assert_called_once_with(max_redirects=0, timeout=1000)
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.fulfill.assert_not_called()
+    assert route.fetch.call_args_list == [call(max_redirects=0, timeout=1000)]
+    assert route.abort.call_args_list == [call("blockedbyclient")]
+    assert route.fulfill.call_args_list == []
 
 
 def test_visual_replay_reports_unavailable_optional_dependencies(monkeypatch, tmp_path):

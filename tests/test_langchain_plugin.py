@@ -1926,7 +1926,9 @@ ROOT_huggingface_surface = Path(__file__).resolve().parents[1]
 SPACE = ROOT_huggingface_surface / "deploy" / "huggingface"
 
 
-def test_playground_accepts_safe_comparisons_and_separates_link_failures() -> None:
+def test_playground_accepts_safe_comparisons_and_separates_link_failures(
+    tmp_path: Path,
+) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is required to exercise the playground script")
@@ -1948,7 +1950,7 @@ const context = vm.createContext({
   document: { getElementById: element }, TypeError, AbortSignal, URL,
   TextDecoder, fetch: async () => { throw new TypeError("offline"); },
 });
-vm.runInContext(readFileSync(process.argv[1], "utf8"), context);
+vm.runInContext(readFileSync(process.argv[2], "utf8"), context);
 
 async function check() {
   const snippet = element("snippet");
@@ -1987,14 +1989,23 @@ async function check() {
   await submit();
   assert.match(status(), /Both versions passed/);
   assert.equal(element("strong-proof").textContent, "assert imported(4) is True");
+  console.log("playground checks finished");
 }
 check().catch((error) => { console.error(error); process.exitCode = 1; });
 """
-    subprocess.run(
-        [node, "-e", script, str(SPACE / "proof.js")],
-        check=True,
+    # Some Windows launchers drop a multi-line -e script and still exit 0.
+    program = tmp_path / "playground.cjs"
+    program.write_text(script, encoding="utf-8")
+    result = subprocess.run(
+        [node, str(program), str(SPACE / "proof.js")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
         timeout=15,
     )
+    assert result.returncode == 0, result.stderr
+    # A script that stops early also exits 0, so require its last line.
+    assert "playground checks finished" in result.stdout
 
 
 def test_preview_separates_candidate_regressions_from_accuracy_and_review() -> None:

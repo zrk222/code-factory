@@ -7,6 +7,7 @@ and keeps the per-session hook ledger that ``cli_agent`` reads.
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 import os
 import re
@@ -757,20 +758,42 @@ _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can rea
 _STOP_QUIET_SECONDS = 600
 
 
+def _link_identity(link):
+    st = link.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@lru_cache(maxsize=1024)
+def _worktree_location(link, identity):
+    """Cache Git admin pointers only. Never cache a decision or a Live record."""
+    raw = link.read_text(encoding="utf-8").strip()
+    target = link.parent / raw
+    if target.name != ".git" or "\0" in raw or _link_identity(link) != identity:
+        raise ValueError("invalid or changing Git worktree link")
+    return target.resolve().parent
+
+
 def _sibling_roots(folder: Path) -> list[Path]:
-    """This repository's worktrees, read from Git's own files, nearest first."""
+    """Read the current inventory on every call, nearest worktree first."""
     root = _repo_root(folder) or folder
     git = root / ".git"
+    if git.is_file():
+        link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        if not link:
+            raise ValueError("invalid Git worktree pointer")
+        git = (root / link).resolve().parent.parent
+    others = []
     try:
-        if git.is_file():
-            link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
-            git = (root / link).resolve().parent.parent
-        links = sorted((git / "worktrees").glob("*/gitdir"))
-        # A link may be relative to the folder that holds it.
-        targets = [(p.parent / p.read_text(encoding="utf-8").strip()) for p in links]
-        others = [target.resolve().parent for target in targets]
-    except OSError:
-        others = []
+        entries = sorted((git / "worktrees").iterdir())
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        pointer = entry / "gitdir"
+        try:
+            identity = _link_identity(pointer)
+        except FileNotFoundError:
+            continue
+        others.append(_worktree_location(pointer, identity))
     return list(dict.fromkeys([root, git.parent, *others]))
 
 
@@ -813,10 +836,20 @@ def _open_failure(
         if not os.environ.get("T3CODE_THREAD_ID"):
             label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
     with live.app_scope(label):
-        return next(
-            filter(None, (_first_open(live, r, own) for r in _sibling_roots(folder))),
-            None,
-        )
+        here = _repo_root(folder) or folder
+        if found := _first_open(live, here, own):
+            return found
+        try:
+            siblings = _sibling_roots(here)
+        except (OSError, ValueError) as exc:
+            return (
+                f"{here}:unreadable",
+                f"in {here}, unreadable worktree metadata ({type(exc).__name__})",
+            )
+        for other in siblings:
+            if other != here and (found := _first_open(live, other, own)):
+                return found
+    return None
 
 
 def _failure_stop(

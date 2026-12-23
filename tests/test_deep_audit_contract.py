@@ -45,13 +45,13 @@ def test_keyless_review_decodes_lossless_bounded_input():
     import gzip
     import lzma
 
-    import yaml
+    from factoryline import read_yaml
 
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github/workflows/deep-audit-keyless-reviewer.yml"
     )
-    flow = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)
     script = next(
         step["run"]
         for step in flow["jobs"]["analyze"]["steps"]
@@ -81,11 +81,11 @@ def test_keyless_review_decodes_lossless_bounded_input():
 def test_keyless_coordinator_seals_exact_eight_lane_plan(
     tmp_path, monkeypatch, modified
 ):
-    import yaml
+    from factoryline import read_yaml
 
     repo = Path(__file__).resolve().parents[1]
     workflow = repo / ".github/workflows/deep-audit-keyless-coordinator.yml"
-    flow = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)
     step = next(
         item
         for item in flow["jobs"]["authorize"]["steps"]
@@ -136,13 +136,13 @@ def test_keyless_coordinator_seals_exact_eight_lane_plan(
 def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
     tmp_path, monkeypatch
 ):
-    import yaml
+    from factoryline import read_yaml
 
     workflow = (
         Path(__file__).parents[1]
         / ".github/workflows/deep-audit-keyless-coordinator.yml"
     )
-    job = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["authorize"]
+    job = read_yaml(workflow.read_bytes(), strings_only=True)["jobs"]["authorize"]
     for guard in (
         "github.ref == 'refs/heads/main' && github.ref_protected",
         "github.actor == github.repository_owner && github.triggering_actor == github.actor",
@@ -244,15 +244,13 @@ def test_keyless_review_job_isolates_model_and_propagates_failure(
     import os
     import subprocess
 
-    import yaml
+    from factoryline import read_yaml
 
     workflow = (
         Path(__file__).resolve().parents[1]
         / ".github/workflows/deep-audit-keyless-reviewer.yml"
     )
-    jobs = yaml.load(workflow.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)[
-        "jobs"
-    ]
+    jobs = read_yaml(workflow.read_text(encoding="utf-8"), strings_only=True)["jobs"]
     steps = jobs["analyze" if family else "assemble"]["steps"]
     step = next(
         s for s in steps if s.get("name") == "Run the read-only specialty inference"
@@ -317,11 +315,11 @@ def _keyless_review_bash():
 
 
 def _keyless_review_fixture():
-    import yaml
+    from factoryline import read_yaml
 
     repo = Path(__file__).resolve().parents[1]
     workflow_path = repo / ".github/workflows/deep-audit-keyless-reviewer.yml"
-    flow = yaml.load(workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+    flow = read_yaml(workflow_path.read_text(encoding="utf-8"), strings_only=True)
     step = next(
         item
         for item in flow["jobs"]["analyze"]["steps"]
