@@ -21,6 +21,7 @@ from .repo_coordination import (
     _check_snapshot,
     _index_changes,
     _staged_blob_digests,
+    _staged_work_units,
     _remaining,
 )
 from .cli_foundations import _check_options
@@ -1480,12 +1481,8 @@ def _daily_scan_lane(args, root, deadline, report, snapshot):
             if is_sha256_hex(packet.get("sha256"))
         }
         if len(blobs) == len(packets) and sorted(blobs) == snapshot["paths"]:
-            cache.update(
-                snapshot={**snapshot, "paths": snapshot["paths"].copy()},
-                scan=scan,
-                identity=identity,
-                blobs=blobs,
-            )
+            saved = {**snapshot, "paths": snapshot["paths"].copy()}
+            cache.update(snapshot=saved, scan=scan, identity=identity, blobs=blobs)
     return scan
 
 
@@ -1816,7 +1813,7 @@ def _daily_inputs(args, root, deadline, report):
     pool = getattr(args, "_watch_pool", None)
     identity = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        rows = [] if identity else None
+        rows = []
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
         from .cli_quality import _review_security_evidence
@@ -1824,7 +1821,6 @@ def _daily_inputs(args, root, deadline, report):
         _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
         if identity:
-            # Validate the index while the same worker still hashes the scanner.
             cache = args._warm
             matched = cache.get("snapshot") == snapshot
             report["reused_scan"] = False
@@ -1833,7 +1829,7 @@ def _daily_inputs(args, root, deadline, report):
             scanner = identity.result(timeout=_remaining(deadline))
             report["scanner_sha256"] = scanner
             report["reused_scan"] = matched and cache["identity"] == scanner
-        return snapshot, rules
+        return snapshot, rules, [] if report.get("reused_scan") else rows
     finally:
         if identity:
             identity.cancel()
@@ -1913,10 +1909,10 @@ _DAILY_DEFAULT_LIMIT = 90
 
 
 def _daily_check(args, root, deadline, report, *, preparing=False):
-    snapshot, rules = _daily_inputs(args, root, deadline, report)
+    snapshot, rules, rows = _daily_inputs(args, root, deadline, report)
     if args.budget is None and not args.since:
-        # Extend the original clock once. No new Git reads or second scan.
-        budget = min(_DAILY_DEFAULT_LIMIT, 10 * max(1, len(snapshot["paths"])))
+        units = _staged_work_units(root, deadline, snapshot["paths"], rows)
+        budget = min(_DAILY_DEFAULT_LIMIT, 10 * units)
         deadline += budget - report["budget_seconds"]
         report["budget_seconds"] = budget
     report["required_security"] = sorted(

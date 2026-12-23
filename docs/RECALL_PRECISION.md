@@ -951,7 +951,7 @@ comparisons for an incomplete evaluation until the retained inputs reconcile.
 
 ## Current exposed development replay
 
-The registered 161-case replay recovered **137 strict fix-hunk matches**, including
+The exposed development replay at candidate `37bcd299` recovered **137/161 strict fix-hunk matches (85.1%)**, including
 **136 distinct evidence sets**. OpenGrep contributed 130 and verified CodeQL
 evidence contributed seven more. The replay gained seven cases over the pinned
 130-hit baseline, with zero lost hits, zero timeouts and two unscored cases.
@@ -961,7 +961,7 @@ The observer linked all seven recoveries to earlier miss records. Comparing the
 two fingerprinted scorer receipts took 161 ms median across eight local trials.
 The observer leaves credit with the paired scorer. Both pinned OpenGrep versions
 matched all 526 annotated findings. This replay measures a known development
-cohort. [Readback and fingerprints](evidence/recall-exposed-137-20261204.json).
+cohort. Held-out Q15 used a different detector and cohort. Its v4 reject-only rule reached 33/60 cases with 172/180 model-labelled lines correct. Combined development precision remains unmeasured for this candidate (ruleset SHA-256 `4deb62605ff70fc38d6a91c80983606f8929e3fb83ba7fdb0c31bb03414d40fe`). See the [paired metrics](RECALL_EVIDENCE.md#paired-recall-and-precision-results) and [readback and fingerprints](evidence/recall-exposed-137-20261204.json).
 
 A separate paired OpenGrep evaluation passed on the same exposed cohort. Strict
 pattern matches rose from **123 to 130 of 161** against the rules from PR #520,
