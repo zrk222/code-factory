@@ -3787,7 +3787,7 @@ def _database_structure(sources, dialect, migration_order, python_trees=None):
     return json.loads(serialized)
 
 
-_DB_CREATES_TABLE = re.compile(r"\bCREATE\s+(?:\w+\s+){0,2}TABLE\b", re.IGNORECASE)
+_DB_CREATES_TABLE = re.compile(r"\bCREATE\s+(?:\w+\s+){0,4}TABLE\b", re.IGNORECASE)
 _DB_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
 
 

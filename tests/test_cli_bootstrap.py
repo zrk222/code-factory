@@ -4149,6 +4149,7 @@ def test_daily_check_database_note_never_hides_other_scan_problems(
         "db.executescript('CREATE -- c\\nTABLE users (id INTEGER);')",
         "db.executescript('CREATE\\nTABLE users (id INTEGER);')",
         "db.executescript('CREATE ' 'TABLE users (id INTEGER);')",
+        "db.executescript('CREATE OR REPLACE TEMPORARY TABLE users (id INTEGER);')",
     ],
     ids=[
         "create",
@@ -4158,6 +4159,7 @@ def test_daily_check_database_note_never_hides_other_scan_problems(
         "line-comment",
         "escaped-newline",
         "split-literal",
+        "three-modifiers",
     ],
 )
 def test_staged_check_warns_on_a_table_the_same_file_never_creates(
@@ -5501,6 +5503,14 @@ def _markdown_row(checked=1, **changes):
         (["docs/x.chatmode.md"], _markdown_row(), "warn", [".md"]),
         (["docs/instructions/build.md"], _markdown_row(), "warn", [".md"]),
         (["docs/output-styles/a.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/copilot-instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/system_prompt.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/agent/review.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/memory-bank/activeContext.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/steering/x.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/ai/CONVENTIONS.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/llm-notes.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/maintainers/email.md"], _markdown_row(), "warn", []),
         (["src/pkg/README.md", "CHANGELOG.md"], _markdown_row(2), "warn", []),
     ],
 )
@@ -5538,6 +5548,26 @@ def test_staged_check_passes_python_with_checked_markdown(
     git("add", name)
     result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
     assert result["verdict"] == verdict
+
+
+@pytest.mark.parametrize(
+    "template, reported",
+    [
+        ("{key}", True),
+        ("_{key}_", True),
+        ("AWS_{key}", True),
+        ("{key}_", True),
+        ("x{key}", False),
+        ("_AKIAIOSFODNN7EXAMPLE_", False),
+        ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", True),
+        ("-----BEGIN PGP PUBLIC KEY BLOCK-----", False),
+    ],
+)
+def test_markdown_policy_reports_credentials(template, reported):
+    from factoryline.security_sensors.fast_checks import _markdown_policy
+
+    text = template.format(key="AKIA" + "ABCD1234" + "EFGH5678")
+    assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(

@@ -1878,20 +1878,22 @@ _DOCUMENT_FILES = frozenset(
     "authors changelog code_of_conduct contributing history license notice readme "
     "roadmap security support".split()
 )
-_AGENT_FOLDERS = frozenset(
-    "agents chatmodes commands hooks instructions modes output-styles prompts rules "
-    "skills workflows".split()
+_AGENT_WORDS = frozenset(
+    """
+    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
+    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
+    qwen rule rules skill skills steering style styles workflow workflows
+    """.split()
 )
-_AGENT_FILES = frozenset("agent agents claude codex gemini qwen skill".split())
 
 
 def _is_plain_document(path):
     """Recognize documentation. Any other Markdown may be directing an agent."""
     item = Path(path.lower())
     folders = item.parts[:-1]
-    if any(part.startswith(".") or part in _AGENT_FOLDERS for part in folders):
+    if "." in item.stem or any(part.startswith(".") for part in folders):
         return False
-    if "." in item.stem or item.stem in _AGENT_FILES:
+    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
         return False
     return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
 

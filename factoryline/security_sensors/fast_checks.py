@@ -1351,8 +1351,9 @@ def _json_policy(text, suffix, row):
 
 
 _DOCUMENT_CREDENTIAL = re.compile(
-    r"\b(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE\b)[0-9A-Z]{16}\b"
-    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"(?<![0-9A-Za-z])(?:AKIA|ASIA)(?![0-9A-Z]{9}EXAMPLE(?![0-9A-Za-z]))"
+    r"[0-9A-Z]{16}(?![0-9A-Za-z])"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 )
 
 
