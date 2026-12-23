@@ -5053,6 +5053,19 @@ def _assert_live_summary_shortcuts(page, expect):
     page.locator('[data-show="open"]').click()
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
+    expect(page.locator("#foundry-now-cooking")).to_contain_text("3 open issues")
+    page.evaluate("""() => {
+      const gap = {...trailFixture.issue_history[0], action:"scan", exit_code:0,
+        observations:1, verdict:"INCOMPLETE", target_sha256:"f".repeat(64)};
+      paint({...trailFixture, issue_history:[...trailFixture.issue_history,gap]});
+    }""")
+    expect(page.locator("#foundry-now-cooking")).to_contain_text(
+        "3 failed checks · 1 coverage gap"
+    )
+    expect(page.locator("#issue-scope")).to_have_text(
+        "2 bricks · 3 failed checks · 1 coverage gap"
+    )
+    page.evaluate("() => paint(trailFixture)")
     top, bottom = page.evaluate("""() => [document.getElementById('operations-title')
         .getBoundingClientRect().top, document.querySelector('header.bar').getBoundingClientRect().bottom]""")
     assert top >= bottom

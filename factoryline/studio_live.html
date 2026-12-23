@@ -4967,8 +4967,18 @@
         return result;
       }
       if (!["attention","open","resolved"].includes(activeFilter)) return rows;
-      const failures = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
-      return issues.concat(failures);
+      return issueRows(live,issues);
+    }
+    function issueRows(live,issues) {
+      const failed = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
+      return issues.concat(failed);
+    }
+    function issueSummary(groups,fallback=0) {
+      const count=groups.length || fallback;
+      const gaps=groups.filter(limitedScan).length;
+      if (!gaps) return count+(count===1?" open issue":" open issues");
+      const failed=count-gaps;
+      return failed+(failed===1?" failed check":" failed checks")+" · "+gaps+(gaps===1?" coverage gap":" coverage gaps");
     }
     function groupAttempts(rows) {
       const groups = new Map();
@@ -4999,14 +5009,7 @@
       scope.hidden = !open || !display.length;
       if (!scope.hidden) {
         const count = new Set(display.map(row => row.brick)).size;
-        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
-          + (display.length === 1 ? " open issue" : " open issues");
-        const limits = display.filter(limitedScan).length;
-        if (limits) {
-          const failed=display.length-limits;
-          scope.textContent = count+(count===1?" brick":" bricks")+" · "+failed+(failed===1?" failed check":" failed checks")+
-            " · "+limits+(limits===1?" coverage gap":" coverage gaps");
-        }
+        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + issueSummary(display);
         const unknown = display.filter(missingScope).length;
         if (unknown) scope.textContent += " ("+unknown+" without original scope)";
       }
@@ -5154,6 +5157,10 @@
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
+      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || [])
+        .filter(row=>needsReview(row) && !row.resolved && !row.history_only));
+      attentionCount.dataset.summary=issueSummary(openGroups,attention);
+      attentionCount.dataset.hasGap=String(openGroups.some(limitedScan));
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
         if (attention > Number(attentionCount.textContent || 0)) announce(label);
@@ -7122,7 +7129,7 @@
       const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
       if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
       noteFinishedWork(data,stopped);
-      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
+      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,attentionCount.dataset.summary,waiting,paused,failures>0,
         transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
       if (line===lastLine) return paintScene();
       lastLine=line;
@@ -7137,12 +7144,12 @@
         waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
-      const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
+      const advice=stopped?"Live updates stopped.":alert?attentionCount.dataset.summary:
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
         !check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
         currentCheck?"Check the evidence before continuing.":scopeData?.state==="changed"?"Changes since the last check.":"No current proof.";
       pilotNode("foundry-status-pill").textContent=label;
-      pilotNode("foundry-now-cooking").textContent=busy ?
+      pilotNode("foundry-now-cooking").textContent=busy && !(alert && attentionCount.dataset.hasGap==="true") ?
         (action.slice(0,2).join(" + ")||"Checking staged changes")+(action.length>2?" + "+(action.length-2)+" more":"")+(alert?" · "+advice:"") : advice;
       floor.dataset.line=busy||glimpse?"run":"still";
       const transfer=pilotNode("foundry-handoff-chip");
