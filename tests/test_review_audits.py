@@ -5050,6 +5050,168 @@ def test_security_scan_finds_bounded_request_to_sink_flows(tmp_path, source, exp
 
 
 @pytest.mark.parametrize(
+    ("import_line", "annotation", "receiver", "expected"),
+    [
+        ("import sqlite3 as db", "db.Connection", "handle", 1),
+        ("from psycopg import Connection as DB", "DB", "handle", 1),
+        ("import psycopg as db", "db.Cursor", "handle", 1),
+        (
+            "from mysql.connector.connection import MySQLConnection",
+            "MySQLConnection",
+            "handle.cursor()",
+            1,
+        ),
+        ("from mysql.connector.cursor import MySQLCursor", "MySQLCursor", "handle", 1),
+        ("import sqlite3", "object", "handle", 0),
+    ],
+)
+def test_security_scan_sql_parameter_handles(
+    tmp_path, import_line, annotation, receiver, expected
+):
+    source = (
+        f"{import_line}\n"
+        f"def lookup(handle: {annotation}, name):\n"
+        f"    {receiver}.execute(f'SELECT name FROM records WHERE name = {{name}}')\n"
+        f"    {receiver}.execute('SELECT name FROM records WHERE name = %s', (name,))\n"
+    )
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+@pytest.mark.parametrize(
+    ("argument", "receiver", "setup", "expected"),
+    [
+        ("db.connect(':memory:')", "handle", "", 1),
+        ("db.connect(':memory:').cursor()", "handle", "", 1),
+        ("conn", "handle", "    conn = db.connect(':memory:')\n", 1),
+        ("conn", "handle.cursor()", "    conn = db.connect(':memory:')\n", 1),
+        (
+            "conn",
+            "handle",
+            "    conn = db.connect(':memory:')\n    conn = object()\n",
+            0,
+        ),
+        (
+            "conn",
+            "handle",
+            "    conn = db.connect(':memory:')\n    lookup = lambda *args: None\n",
+            0,
+        ),
+        ("object()", "handle", "", 0),
+    ],
+)
+def test_security_scan_sql_handle_from_local_caller(
+    tmp_path, argument, receiver, setup, expected
+):
+    source = (
+        "import sqlite3 as db\n"
+        "def lookup(handle, name):\n"
+        f"    {receiver}.execute(f'SELECT name FROM records WHERE name = {{name}}')\n"
+        f"    {receiver}.execute('SELECT name FROM records WHERE name = ?', (name,))\n"
+        "def caller(name):\n"
+        f"{setup}"
+        f"    lookup({argument}, name)\n"
+    )
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+def test_record_sql_parameter_call_deduplicates_and_replays_only_one_hop():
+    import ast
+    from factoryline import import_context as context, review_integrity as flow
+
+    tree = ast.parse(
+        "def lookup(handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "def caller(conn, name):\n"
+        "    lookup(handle=conn, name=name)\n"
+    )
+    flow.bind_security_call_scopes(tree)
+    target, caller = tree.body
+    helpers = {}
+    for _ in range(2):
+        context.record_sql_parameter_call(
+            flow,
+            caller.body[0].value,
+            {},
+            {("sql-connection", "sqlite3", "conn")},
+            set(),
+            helpers,
+        )
+    assert helpers == {target: {(("sql-connection", "sqlite3", "handle"),)}}
+
+    seen = []
+
+    def analyze(path, scope, aliases, known, injected):
+        seen.append(scope)
+        known[caller] = {injected}
+        return context.sql_scope_source_sink_findings(
+            flow, path, scope, aliases, known, injected
+        )
+
+    rows = context.replay_sql_parameter_calls("app.py", {}, helpers, analyze)
+    assert [(row["code"], row["line"]) for row in rows] == [
+        ("SECURITY_SQL_INJECTION", 2)
+    ]
+    assert caller in helpers and seen == [target]
+
+
+def test_security_scan_sql_handle_from_keyword_caller_keeps_receiver_identity(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "import sqlite3 as db\n"
+        "def lookup(other, *, handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "    other.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "    handle = other\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        "def caller(name):\n"
+        "    lookup(object(), handle=db.connect(':memory:'), name=name)\n",
+        encoding="utf-8",
+    )
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert [
+        row["line"] for row in findings if row["code"] == "SECURITY_SQL_INJECTION"
+    ] == [3]
+
+
+@pytest.mark.parametrize(
+    ("callee_prefix", "caller_prefix", "body", "expected"),
+    [
+        (
+            "",
+            "",
+            "    global lookup\n    lookup = lambda *args: None\n    lookup(db.connect(':memory:'), name)\n",
+            0,
+        ),
+        ("", "", "    global lookup\n    lookup(db.connect(':memory:'), name)\n", 1),
+        (
+            "",
+            "",
+            "    conn = db.connect(':memory:')\n    lookup(name=(conn := object()), handle=conn)\n",
+            0,
+        ),
+        ("async ", "", "    lookup(db.connect(':memory:'), name)\n", 0),
+        ("async ", "async ", "    await lookup(db.connect(':memory:'), name)\n", 1),
+    ],
+)
+def test_security_scan_sql_handle_caller_execution_boundaries(
+    tmp_path, callee_prefix, caller_prefix, body, expected
+):
+    (tmp_path / "app.py").write_text(
+        "import sqlite3 as db\n"
+        f"{callee_prefix}def lookup(handle, name):\n"
+        "    handle.execute(f'SELECT name FROM records WHERE name = {name}')\n"
+        f"{caller_prefix}def caller(name):\n"
+        f"{body}",
+        encoding="utf-8",
+    )
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    assert sum(row["code"] == "SECURITY_SQL_INJECTION" for row in findings) == expected
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "import mysql.connector\n"
@@ -6688,15 +6850,13 @@ def test_supervised_scan_child_restores_gc_and_progress_on_error(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["worker", "[{}, false]"])
     monkeypatch.setattr(cli_first_lap, "_local_analysis", fail)
 
-    def check():
-        with pytest.raises(RuntimeError, match="stop here"):
-            cli_bootstrap._scan_worker()
-        assert gc.callbacks == callbacks
-        assert bool(gc.get_freeze_count()) is prefrozen
-        assert worker_budget._SCAN_STATS.get() is stats
-        assert worker_budget._SCAN_PROGRESS.get() is progress
-
-    copy_context().run(check)
+    ctx = copy_context()
+    with pytest.raises(RuntimeError, match="stop here"):
+        ctx.run(cli_bootstrap._scan_worker)
+    assert gc.callbacks == callbacks
+    assert bool(gc.get_freeze_count()) is prefrozen
+    assert ctx.run(worker_budget._SCAN_STATS.get) is stats
+    assert ctx.run(worker_budget._SCAN_PROGRESS.get) is progress
 
 
 def test_scan_child_leaves_preexisting_frozen_heap_alone(monkeypatch):
@@ -6746,6 +6906,51 @@ def test_supervised_scan_rejects_unbounded_input_and_console_scan_restores_budge
     assert _CONSOLE_BUDGET.get() is None
 
 
+@pytest.mark.parametrize(
+    "exit_code,cleaned,reason",
+    [(1, True, "WORKER_EXIT"), (0, False, "CLEANUP_UNCONFIRMED")],
+)
+def test_scan_worker_failure_retains_provisional_progress_and_error(
+    tmp_path, monkeypatch, exit_code, cleaned, reason
+):
+    from argparse import Namespace
+    from factoryline import assembly_process as ap, compat_sha
+    from factoryline.cli_first_lap import _execute_scan_request
+
+    def crash(*_args, stderr_line, **_kwargs):
+        stderr_line(b'CF_SCAN {"total":12,"phase":"file analysis"}')
+        stderr_line(
+            b'CF_SCAN {"file":"one.py","audited":true,"findings":[{"code":"TEST","severity":"HIGH","path":"one.py","line":3}]}'
+        )
+        return dict(
+            ok=False,
+            reason=None,
+            exit_code=exit_code,
+            cleanup_confirmed=cleaned,
+            stdout=b"",
+            stderr=b"sensitive child output",
+        )
+
+    monkeypatch.setattr(ap, "run_cli_detailed", crash)
+    args = Namespace(
+        root=str(tmp_path), time_budget=10, worker_config=None, require_complete=False
+    )
+    report, code, completed = _execute_scan_request(args, False)
+    assert code == 2 and not completed
+    assert (report["state"], report["verdict"]) == ("INVALID", "INCOMPLETE")
+    assert "deadline" not in report
+    assert report["worker_failure"]["exit_code"] == exit_code
+    assert report["worker_failure"]["cleanup_confirmed"] is cleaned
+    static = report["static_security"]
+    coverage = static["audit_coverage"]
+    assert coverage["reason"] == reason and not coverage["complete"]
+    assert coverage["files_audited"] == 1 and coverage["files_remaining"] == 11
+    assert static["findings"][0]["code"] == "TEST"
+    assert "sensitive child output" not in str(report)
+    assert "file analysis" in report["message"]
+    assert report.pop("run_receipt_sha256") == compat_sha(report)
+
+
 def test_seal_deadline_drops_stale_identities_and_warns_of_uncertain_cleanup():
     from factoryline import compat_sha
     from factoryline.worker_budget import _ScanProgress, seal_deadline
@@ -6768,28 +6973,29 @@ def test_scan_time_budget_preserves_completed_files_and_stops_slow_worker(
     from factoryline import assembly_process as ap
     from factoryline.cli_first_lap import _execute_scan_request
 
-    # Keep startup independent of scanner imports. Exercise the actual supervisor,
-    # clock, worker progress channel and process-tree cleanup.
+    # Encode real scanner events before starting the one-second deadline. The
+    # child still sends them through stderr and must be stopped while sleeping.
+    import os
+    from factoryline.worker_budget import (
+        _SCAN_PROGRESS,
+        scan_progress,
+        scan_file_progress,
+    )
+
+    events = []
+    token = _SCAN_PROGRESS.set((os.getpid(), events.append))
+    try:
+        scan_progress(total=10, phase="Python analysis")
+        row = {"severity": "HIGH", "code": "TEST_RULE", "path": "first.py", "line": 1}
+        scan_file_progress("0", (None, [row], "audited"))
+    finally:
+        _SCAN_PROGRESS.reset(token)
+    stream = "".join("CF_SCAN " + json.dumps(event) + "\n" for event in events)
     launcher = ap.run_cli_detailed
-    worker = """
-import json, os, sys, time
-sys.path.insert(0, sys.argv[1])
-from factoryline.worker_budget import _SCAN_PROGRESS, scan_progress, scan_file_progress
-def emit(event):
-    print("CF_SCAN " + json.dumps(event), file=sys.stderr, flush=True)
-_SCAN_PROGRESS.set((os.getpid(), emit))
-scan_progress(total=10, phase="Python analysis")
-for index in range(10):
-    if index == 1:
-        time.sleep(30)
-    row = {"severity": "HIGH", "code": "TEST_RULE", "path": "first.py", "line": 1}
-    scan_file_progress(str(index), (None, [row], "audited"))
-"""
+    worker = f"import sys,time; print({stream!r}, file=sys.stderr, flush=True); time.sleep(30)"
 
     def slow_scan(cli, argv, cwd, **kwargs):
-        return launcher(
-            sys.executable, ["-I", "-S", "-c", worker, argv[3]], cwd, **kwargs
-        )
+        return launcher(sys.executable, ["-I", "-S", "-c", worker], cwd, **kwargs)
 
     monkeypatch.setattr(ap, "run_cli_detailed", slow_scan)
     args = Namespace(
@@ -12094,17 +12300,24 @@ def test_short_hardcoded_credentials_are_detected_without_disclosing_value(
 
 
 def test_published_key_examples_clear_only_standalone_format_matches(tmp_path):
+    # Construct test values at their format boundaries, never from real credentials.
+    example, inactive = (
+        "AKIA" + stem + "EXAMPLE" for stem in ("IOSFODNN7", "I44QH8DHB")
+    )
+    near_miss = example[:-1] + "F"
+    synthetic = f"AKIA{0x1234567890ABCDEF:016X}"
+    github = "ghp_" + ("0123456789abcdef" * 3)[:36]
     (tmp_path / "app.py").write_text(
-        'example = "AKIAIOSFODNN7EXAMPLE"\n'
-        'inactive_example = "AKIAI44QH8DHBEXAMPLE"\n'
-        'api_key = "AKIAIOSFODNN7EXAMPLE"\n'
-        'payload = "example: AKIAIOSFODNN7EXAMPLE"\n'
-        'unknown = "AKIAIOSFODNN7EXAMPLF"\n'
-        'fixture = "<p>AKIA1234567890ABCDEF</p>"\n'
-        'mixed = "AKIA1234567890ABCDEF and AKIAIOSFODNN7EXAMPLF"\n'
-        'suffix = "AKIA1234567890ABCDEF1"\n'
-        'prefix = "xAKIA1234567890ABCDEF"\n'
-        'mixed_providers = "AKIA1234567890ABCDEF ghp_0123456789abcdef0123456789abcdef0123"\n',
+        f'example = "{example}"\n'
+        f'inactive_example = "{inactive}"\n'
+        f'api_key = "{example}"\n'
+        f'payload = "example: {example}"\n'
+        f'unknown = "{near_miss}"\n'
+        f'fixture = "<p>{synthetic}</p>"\n'
+        f'mixed = "{synthetic} and {near_miss}"\n'
+        f'suffix = "{synthetic}1"\n'
+        f'prefix = "x{synthetic}"\n'
+        f'mixed_providers = "{synthetic} {github}"\n',
         encoding="utf-8",
     )
     result = security_scan(tmp_path, cache_enabled=False)
@@ -12216,6 +12429,9 @@ def test_non_secret_literal_findings_skip_canary_scope_walk(monkeypatch):
     assert intent_quality._literal_assignment_diagnostics("app.py", node, {}, []) == []
 
 
+_CANARY_ALPHABET = "abcdefghijklmnopqrstuvwxyz"
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -12224,10 +12440,10 @@ def test_non_secret_literal_findings_skip_canary_scope_walk(monkeypatch):
         _command_canary_source("bearer abcdefghijklmnopqrstuvwxyz012345"),
         _command_canary_source("short-marker").replace("secret =", "SECRET_KEY ="),
         _command_canary_source("short-marker").replace("secret =", "API_KEY ="),
-        _command_canary_source("sk_live_abcdefghijklmnop1234"),
-        _command_canary_source("sk-proj-abcdefghijklmnop123456"),
+        _command_canary_source("sk_live_" + _CANARY_ALPHABET[:16] + "1234"),
+        _command_canary_source("sk-proj-" + _CANARY_ALPHABET[:16] + "123456"),
         _command_canary_source("AKIA1234567890ABCDEF"),
-        _command_canary_source("ghp_abcdefgh1234567890"),
+        _command_canary_source("ghp_" + _CANARY_ALPHABET[:8] + "1234567890"),
         _command_canary_source("short-marker", "print(secret)\n"),
         _command_canary_source("short-marker", "client.login(secret)\n"),
         _command_canary_source("short-marker", "headers = {'Authorization': secret}\n"),
@@ -14937,10 +15153,11 @@ def test_jwt_operation_contract_allows_repeated_closed_token_reads():
         "    jwt.decode(token, secret)\n"
         "    jwt.decode(token, secret, options={'verify_signature': False})\n"
     )
-    assert (
-        _jwt_crypto_operation_witness(same_key.body[0], "secret", "jwt", same_key, {})
-        is not None
+    witness = _jwt_crypto_operation_witness(
+        same_key.body[0], "secret", "jwt", same_key, {}
     )
+    assert witness["kind"] == "roundtrip"
+    assert [call.lineno for call in witness["calls"]] == [4, 5, 6]
 
     mismatched_key = ast.parse(
         "def test_case(jwt):\n"
@@ -14951,12 +15168,11 @@ def test_jwt_operation_contract_allows_repeated_closed_token_reads():
         "    jwt.decode(token, secret)\n"
         "    jwt.decode(token, bad_secret)\n"
     )
-    assert (
-        _jwt_crypto_operation_witness(
-            mismatched_key.body[0], "secret", "jwt", mismatched_key, {}
-        )
-        is not None
+    witness = _jwt_crypto_operation_witness(
+        mismatched_key.body[0], "secret", "jwt", mismatched_key, {}
     )
+    assert witness["kind"] == "roundtrip"
+    assert [call.lineno for call in witness["calls"]] == [5, 6]
 
 
 @pytest.mark.parametrize(

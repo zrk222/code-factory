@@ -4966,11 +4966,37 @@ def test_local_detector_requires_complete_receipts_and_preserves_scope():
         summarize(cases, [*rows, rows[0]])
 
 
-def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path):
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_history_probe_timeout_records_phase_and_cleanup(
+    tmp_path, monkeypatch, cleanup
+):
+    from types import SimpleNamespace
+    from scripts import dogfood_batch_scan as batch
+
+    (tmp_path / "test_a.py").write_text("def test_a(): pass", encoding="utf-8")
+    window = SimpleNamespace(git=lambda *args: b"", snapshot=lambda head: tmp_path)
+    args = SimpleNamespace(
+        trust_tests=True,
+        test="test_a.py::test_a",
+        python=Path(sys.executable),
+        budget=30,
+    )
+    child = dict(reason="stage timed out", cleanup_confirmed=cleanup)
+    monkeypatch.setattr(batch, "_spawn_check_child", lambda *args: child)
+    row = batch._attempt(tmp_path, ("parent", "head"), "test_a.py", args, window)
+    assert row["state"] == "TIMEOUT"
+    assert row["phase"] == "first-proof" and row["cleanup_confirmed"] is cleanup
+    assert "survivors" not in row
+
+
+def test_batch_history_exact_revisions_and_hollow_boundary(tmp_path, monkeypatch):
     import subprocess
     import sys
     from scripts import dogfood_batch_scan as batch
 
+    # The disposable pricing project uses only pytest builtins. Unrelated
+    # installed plugins otherwise consume the per-commit proof budget.
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
     root = tmp_path / "toy"
     root.mkdir()
 
@@ -5461,6 +5487,1063 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
         )
 
 
+def test_blind_dispatch_rejects_missing_and_reused_baseline_votes(tmp_path):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    key = root / "witness-join.jsonl"
+    pin = score.read_rows(key)[1]
+    adapter = tmp_path / "must-not-start.py"
+    adapter.write_text("raise SystemExit(87)", encoding="utf-8")
+    for files in ([], [root / f"witness-{arm}.jsonl" for arm in "AB"]):
+        with pytest.raises(ValueError, match="qualification"):
+            panel.run_qualified_blind(
+                key, pin, files, adapter, panel.sha(adapter.read_bytes())
+            )
+
+
+def test_baseline_first_replays_the_original_before_adding_witnesses():
+    from evals import run_detector_outcomes as panel
+
+    result = panel.baseline_first()
+    comparison = result["metrics"]["comparison"]
+    assert comparison["baseline"] == 83 and comparison["baseline_controls"] == 2
+    assert (comparison["retained"], comparison["added"], comparison["lost"]) == (
+        83,
+        2,
+        0,
+    )
+    assert comparison["candidate_controls"] == 1
+    assert result["positives"] == 100 and result["controls"] == 40
+    assert not result["eligible_for_dispatch"] and not result["independent"]
+    assert result["provider_calls"] == 0
+
+
+def test_conditional_review_preserves_verified_sites_and_uses_only_agreement():
+    from evals import run_detector_outcomes as panel
+
+    def pair(*lines):
+        vote = ("PRESENT", [("app.py", n) for n in lines])
+        return vote, vote
+
+    absent = (("ABSENT", []),) * 2
+    unclear = (("UNCLEAR", []),) * 2
+    first, second = pair(7), pair(12)
+    assert panel._conditional_sites(first, second, pair(19, 23)) == (
+        "PRESENT",
+        {("app.py", 7), ("app.py", 12), ("app.py", 19)},
+    )
+    split = pair(19)[0], pair(20)[0]
+    assert panel._conditional_sites(unclear, unclear, split) == ("UNCLEAR", set())
+    assert panel._conditional_sites(first, absent, pair(19)) == ("UNCLEAR", set())
+    assert panel._conditional_sites(unclear, unclear, pair(19)) == (
+        "PRESENT",
+        {("app.py", 19)},
+    )
+    for a, b, extra in (
+        (first, first, pair(19)),
+        (first, second, None),
+        (absent, absent, first),
+        (pair(3, 4, 5), second, first),
+    ):
+        with pytest.raises(ValueError, match="routing"):
+            panel._conditional_sites(a, b, extra)
+
+
+def test_conditional_review_rejects_unpinned_or_guided_votes(tmp_path):
+    from evals import run_detector_outcomes as panel
+
+    changed = tmp_path / "prediction-freeze.json"
+    changed.write_text("{}")
+    with pytest.raises(ValueError, match="conditional capture"):
+        panel.baseline_first(conditional=changed)
+    with pytest.raises(ValueError, match="guided"):
+        panel.baseline_first(join=changed, conditional=changed)
+
+
+def test_review_budget_accounts_for_spent_calls_and_unfinished_pairs():
+    from evals import run_detector_outcomes as panel
+
+    assert panel.review_capacity(140, 106, 109, 283) == 174
+    for args in [
+        (140, 106, 109, 273),
+        (140, 0, 0, 279),
+        (140, 281, 281, 300),
+        (1, 2, 1, 3),
+        (1, True, 1, 2),
+        (0, 0, 0, 10),
+    ]:
+        with pytest.raises(ValueError):
+            panel.review_capacity(*args)
+
+
+def _synthetic_qualification(tmp_path, monkeypatch):
+    """Synthetic gate boundaries. No provider, hidden tasks or accuracy credit."""
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    rows, _ = score.read_rows(root / "witness-join.jsonl")
+    join = tmp_path / "join.jsonl"
+    for i, row in enumerate(rows):
+        row["packet"] = f"{i + 100:024x}"
+    join.write_bytes(b"".join(panel.lab.canonical_bytes(row) + b"\n" for row in rows))
+    pin = panel.sha(join.read_bytes())
+    cases = panel.manifest(panel.lab.SWE_PATH)
+    lookup = {c["case_id"]: c for c in cases}
+    prior = panel._functional_baseline(cases, {r["packet"]: r for r in rows})
+    keep = [k for k in prior if prior[k]["hit"]]
+    other = [k for k in prior if not prior[k]["hit"] and not prior[k]["control"]]
+    repairs = [k for k in prior if prior[k]["control"]]
+    adapter = tmp_path / "local_fixture.py"
+    calls = tmp_path / "calls"
+    ledger = tmp_path / "ledger"
+    monkeypatch.setattr(panel, "LAUNCHES", ledger)
+    monkeypatch.setattr(panel, "_source_inventory", lambda directory, keys: "f" * 64)
+    adapter.write_text(
+        "import hashlib, pathlib, sys, json\n"
+        "request = pathlib.Path('request.json').read_bytes()\n"
+        "assert sys.argv[1:] == ['--run-frozen', hashlib.sha256(request).hexdigest()]\n"
+        "q = json.loads(request)['qualification']\n"
+        "assert len(q['panel_sha256']) == 64 and len(q['prompt_sha256']) == 64\n"
+        "assert [r['model'] for r in q['reviewers']] == ['fixture-A', 'fixture-B']\n"
+        f"with pathlib.Path({str(calls)!r}).open('a') as f: f.write('x')\n"
+        "print(json.dumps(dict(request_sha256=sys.argv[2], status='ACCEPTED')))\n",
+        encoding="utf-8",
+    )
+    trusted = panel.sha(adapter.read_bytes())
+    profile = panel.qualification_profile(adapter)
+    files = [tmp_path / arm for arm in "AB"]
+    (tmp_path / "prompt.txt").write_text(
+        "Synthetic issue only.\n" + panel.WITNESS_FORMAT, encoding="utf-8"
+    )
+    prompt = panel.sha((tmp_path / "prompt.txt").read_bytes())
+    receipt = tmp_path / "coordinates.json"
+    raw = b"before\n"
+    blob = panel.sha(raw)
+    (tmp_path / blob).write_bytes(raw)
+    source = tmp_path / "inputs.jsonl"
+    source.write_bytes(
+        panel.lab.canonical_bytes(
+            dict(
+                case_id="task",
+                sources={"x.py": blob},
+                patch="--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-before\n+after\n",
+            )
+        )
+        + b"\n"
+    )
+    aligned = panel.lab.preflight_coordinates(source, panel.sha(source.read_bytes()))
+    receipt.write_bytes(panel.lab.canonical_bytes(aligned) + b"\n")
+    options = dict(alignment=panel.sha(receipt.read_bytes()), alignment_receipt=receipt)
+
+    def dispatch(pin_code=trusted, **overrides):
+        return panel.run_qualified_blind(
+            join, pin, files, adapter, pin_code, **(options | overrides)
+        )
+
+    def simulate(
+        hits, flags, guided=False, unclear=(), *, copy=False, split=False, **overrides
+    ):
+        selected = set(hits + repairs[:flags])
+        for f in files:
+            with f.open("wb") as stream:
+                for k in rows:
+                    ident = k["case_id"]
+                    locations = []
+                    # A one-sided lead keeps the two tables distinct without
+                    # adding a shared hit or a control flag.
+                    if (
+                        ident in selected
+                        or (f.name == "B" and ident == other[-1])
+                        or (split and f.name == "A" and ident in repairs)
+                    ):
+                        targets = lookup[ident]["deleted_lines"]
+                        name = next(iter(targets or k["lines"]))
+                        locations.append(
+                            dict(file=name, line=targets[name][0] if targets else 1)
+                        )
+                    vote = dict(
+                        packet=k["packet"],
+                        reviewer=f.name,
+                        guided=guided,
+                        verdict="PRESENT" if locations else "ABSENT",
+                        locations=locations,
+                        issue_sha256=k["issue_sha256"],
+                        source_sha256=k["source_sha256"],
+                        rubric_sha256=profile,
+                        reason=f"Unit fixture reviewer checked {k['packet']}"
+                        if copy or f.name == "A"
+                        else f"Separate look at {k['packet']}",
+                        model=f"fixture-{f.name}",
+                        prompt_sha256=prompt,
+                    )
+                    if ident in unclear:
+                        vote.update(verdict="UNCLEAR", locations=[])
+                    if vote["verdict"] == "PRESENT":
+                        vote.update(
+                            input="total(amount=50)",
+                            expected="returns 50",
+                            actual="returns 49",
+                        )
+                    stream.write(panel.lab.canonical_bytes(vote) + b"\n")
+            records = [
+                dict(
+                    request_id=f"{f.name}-{v['packet']}",
+                    model=v["model"],
+                    packet=v["packet"],
+                    prompt_sha256=prompt,
+                    response=panel._response(v),
+                )
+                for v in score.read_rows(f)[0]
+            ]
+            (tmp_path / f"raw-{f.name}.jsonl").write_bytes(
+                b"".join(panel.lab.canonical_bytes(r) + b"\n" for r in records)
+            )
+        options["capture"] = panel._capture_pin(
+            pin,
+            profile,
+            "f" * 64,
+            prompt,
+            [panel.sha(f.read_bytes()) for f in files],
+            [panel.sha((tmp_path / f"raw-{arm}.jsonl").read_bytes()) for arm in "AB"],
+        )
+
+        return dispatch(**overrides)
+
+    return simulate, dispatch, keep, other, repairs, calls, adapter, files
+
+
+@pytest.mark.parametrize("extra", ["map.txt", "other", "nested/empty"])
+def test_blind_packet_inventory_rejects_stray_entries(tmp_path, extra):
+    from evals import run_detector_outcomes as panel
+
+    token = "1" * 24
+    base = tmp_path / token
+    base.mkdir()
+    (base / "issue.txt").write_bytes(b"issue")
+    (base / "a.py.txt").write_bytes(b"source")
+    key = dict(
+        packet=token,
+        lines={"a.py": 1},
+        issue_sha256=panel.sha(b"issue"),
+        source_sha256=panel.sha(
+            panel.lab.canonical_bytes({"a.py": panel.sha(b"source")})
+        ),
+    )
+    keys = {token: key}
+    assert len(panel._source_inventory(tmp_path, keys)) == 64
+    if extra == "map.txt":
+        (tmp_path / extra).write_text("answer", encoding="utf-8")
+    elif extra == "other":
+        (tmp_path / extra).mkdir()
+    else:
+        (base / extra).mkdir(parents=True)
+    with pytest.raises(ValueError, match="packet"):
+        panel._source_inventory(tmp_path, keys)
+
+
+def test_blind_response_rejects_undeclared_raw_fields():
+    from evals import run_detector_outcomes as panel
+
+    vote = dict(
+        model="fixture",
+        prompt_sha256="p",
+        verdict="ABSENT",
+        locations=[],
+        reason="no issue",
+    )
+    raw = dict(
+        packet="1" * 24,
+        request_id="request",
+        model="fixture",
+        prompt_sha256="p",
+        response=panel._response(vote),
+    )
+    panel._check_response(vote, raw, "p", set())
+    for field, value in (("guided", True), ("hints", ["answer"])):
+        with pytest.raises(ValueError, match="Unexpected raw review fields"):
+            panel._check_response(vote, {**raw, field: value}, "p", set())
+
+
+def test_qualification_rejects_hints_inside_locations():
+    from evals import run_detector_outcomes as panel
+
+    vote = dict.fromkeys(panel._BINDINGS | panel._RESPONSE, "bound")
+    vote.update(verdict="PRESENT", guided=False, input="f(1)", expected="2")
+    site = dict(file="a.py", line=1)
+    panel._check_qualification_vote(dict(vote, locations=[site]))
+    for extra in (dict(hint="line from map"), dict(guided=True)):
+        with pytest.raises(ValueError, match="location"):
+            panel._check_qualification_vote(dict(vote, locations=[site | extra]))
+
+
+def test_blind_fresh_assignment_rejects_normalized_copies(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    vote = dict(
+        packet="1" * 24,
+        reviewer="A",
+        model="a",
+        verdict="ABSENT",
+        reason="No defect found",
+    )
+    second = dict(vote, reviewer="B", model="b", reason="ＮＯ  defect, found.")
+    with pytest.raises(ValueError, match="Copied reviewer table"):
+        panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
+    second["reason"] = "The input is handled correctly"
+    panel._check_fresh_assignment({vote["packet"]: {}}, [[vote], [second]])
+
+
+def test_lightly_edited_copies_are_rejected_but_historical_pairs_are_not():
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    for name in ("functional", "witness"):
+        first, second = (
+            score.read_rows(root / f"{name}-{arm}.jsonl")[0] for arm in "AB"
+        )
+        # Independent reviewers sometimes describe the same line in similar words.
+        panel._check_table_independence([first, second])
+        for suffix in ("", " x", " (second reviewer)"):
+            copied = [dict(v, reason=v["reason"] + suffix) for v in reversed(first)]
+            # Changing one vote does not make the rest of the table independent.
+            changed = "ABSENT" if copied[0]["verdict"] != "ABSENT" else "UNCLEAR"
+            copied[0] = dict(copied[0], verdict=changed, reason="Another view entirely")
+            with pytest.raises(ValueError, match="Copied reviewer table"):
+                panel._check_table_independence([first, copied])
+
+
+def _public_votes(name, arm):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    root = panel.lab.SWE_PATH.parents[1] / "results/v1.0.0"
+    return score.read_rows(root / f"{name}-{arm}.jsonl")[0]
+
+
+def _replace_words(text, seed):
+    import random
+
+    words = text.split()
+    chosen = random.Random(seed).sample(range(len(words)), round(len(words) * 0.3))
+    return " ".join("thing" if i in chosen else w for i, w in enumerate(words))
+
+
+def _swap_halves(text, seed):
+    words = text.split()
+    return " ".join(words[len(words) // 2 :] + words[: len(words) // 2])
+
+
+def _append_sentence(text, seed):
+    return (
+        text + " I checked this carefully against the supplied source and issue text."
+    )
+
+
+@pytest.mark.parametrize("edit", [_replace_words, _swap_halves, _append_sentence])
+@pytest.mark.parametrize("name", ["functional", "witness"])
+def test_reworded_reviewer_tables_are_rejected(name, edit):
+    from evals import run_detector_outcomes as panel
+
+    first = _public_votes(name, "A")
+    for seed in range(5):
+        copied = [dict(v, reason=edit(v["reason"], seed)) for v in first]
+        with pytest.raises(ValueError, match="Copied reviewer table"):
+            panel._check_table_independence([first, copied])
+
+
+@pytest.mark.parametrize("name", ["functional", "witness"])
+def test_terse_and_detailed_reviewers_are_not_copies(name):
+    from evals import run_detector_outcomes as panel
+
+    detailed = _public_votes(name, "B")
+    terse = [dict(v, reason="Correct.") for v in detailed]
+    assert panel._check_table_independence([terse, detailed]) is None
+    reasons = [v["reason"] for v in detailed]
+    long = [
+        dict(v, reason=" ".join(reasons[i - 8 : i] or reasons[-8:]))
+        for i, v in enumerate(detailed)
+    ]
+    assert panel._check_table_independence([terse, long]) is None
+
+
+def test_a_few_identical_reasons_do_not_reject_an_honest_pair(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    tables = [
+        [dict(v, model=arm, reviewer=arm) for v in _public_votes("functional", arm)]
+        for arm in "AB"
+    ]
+    second = {v["packet"]: v for v in tables[1]}
+    same = [
+        v
+        for v in tables[0]
+        if (v["verdict"], v["reason"].casefold())
+        == (second[v["packet"]]["verdict"], second[v["packet"]]["reason"].casefold())
+    ]
+    assert same, "The public pair should contain an identical reason"
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    assert (
+        panel._check_fresh_assignment({v["packet"]: {} for v in tables[0]}, tables)
+        is None
+    )
+
+
+def test_blind_gate_applies_the_table_independence_check(monkeypatch):
+    from evals import run_detector_outcomes as panel, score_benchmark as score
+
+    monkeypatch.setattr(score, "read_rows", lambda path: ([], ""))
+    monkeypatch.setattr(panel, "_check_qualification_vote", lambda vote: None)
+    vote = dict(packet="1" * 24, reviewer="A", model="a", verdict="ABSENT")
+    first = dict(vote, reason="The boundary is handled correctly")
+    second = dict(first, reviewer="B", reason=first["reason"] + " x")
+    with pytest.raises(ValueError, match="Copied reviewer table"):
+        panel._check_fresh_assignment({vote["packet"]: {}}, [[first], [second]])
+
+
+def test_blind_dispatch_replays_all_cases_before_any_spend(tmp_path, monkeypatch):
+    from evals import score_benchmark as score, run_detector_outcomes as panel
+
+    simulate, dispatch, keep, other, repairs, calls, adapter, files = (
+        _synthetic_qualification(tmp_path, monkeypatch)
+    )
+    for hits, flags, guided in [
+        (keep[1:] + other[:10], 0, False),
+        (keep + other[:4], 0, False),
+        (keep + other[:5], 2, False),
+        (keep + other[:5], 1, True),
+    ]:
+        reason = "unguided" if guided else "Blind qualification failed"
+        with pytest.raises(ValueError, match=reason):
+            simulate(hits, flags, guided)
+        assert not calls.exists()
+    for unclear in (other[8:14], repairs[2:4]):
+        with pytest.raises(ValueError, match="Blind qualification failed"):
+            simulate(keep + other[:7], 1, unclear=unclear)
+        assert not calls.exists()
+    with pytest.raises(ValueError, match="Copied"):
+        simulate(keep + other[:7], 1, copy=True)
+    with pytest.raises(ValueError, match="qualification failed"):
+        simulate(keep + other[:7], 0, split=True)
+    assert not calls.exists()
+    result = simulate(keep + other[:5], 1)
+    assert result["comparison"]["candidate"] == 88
+    assert calls.read_bytes() == b"x" and result["comparison"]["retained"] == 83
+    assert result["launch"]["status"] == "ACCEPTED"
+    with pytest.raises(ValueError, match="already consumed"):
+        dispatch()
+    with pytest.raises(ValueError, match="adapter"):
+        dispatch("0" * 64)
+    raw = tmp_path / "raw-B.jsonl"
+    data = raw.read_bytes()
+    raw.write_bytes(data[:-1])
+    with pytest.raises(ValueError, match="capture"):
+        dispatch()
+    raw.write_bytes(data)
+    for path in files:
+        votes, _ = score.read_rows(path)
+        votes[-1]["reviewer"] = "switched" + path.name
+        path.write_bytes(
+            b"".join(panel.lab.canonical_bytes(row) + b"\n" for row in votes)
+        )
+    with pytest.raises(ValueError, match="reviewer"):
+        dispatch()
+    adapter.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="qualification"):
+        dispatch()
+    assert calls.read_bytes() == b"x"
+
+
+def test_reviewer_prompt_must_state_the_witness_format(tmp_path, monkeypatch):
+    from evals import run_detector_outcomes as panel
+
+    simulate, _, keep, other, _, calls, *_ = _synthetic_qualification(
+        tmp_path, monkeypatch
+    )
+    prompt = tmp_path / "prompt.txt"
+    for text in ("Review the issue.", panel.WITNESS_FORMAT[:-40]):
+        prompt.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="witness format"):
+            simulate(keep + other[:7], 1)
+    assert not calls.exists()
+    # Wrapping the lines does not change the instructions.
+    panel._check_prompt(("Task\n" + panel.WITNESS_FORMAT.replace(" ", "\r\n")).encode())
+
+
+def test_documented_witness_format_matches_the_gate_and_its_examples():
+    from evals import run_detector_outcomes as panel
+
+    guide = Path(panel.__file__).parents[1] / "docs" / "RECALL_PRECISION.md"
+    documented = " ".join(guide.read_text(encoding="utf-8").split())
+    assert " ".join(panel.WITNESS_FORMAT.split()) in documented
+    result = dict(actual="returns 1", expected="returns 2")
+    accepted = ("fn(x=0)", "args={'limit': 0}", "a=1; run(a)", "fn()")
+    for example in accepted:
+        assert example in panel.WITNESS_FORMAT
+        panel._check_qualification_witness(dict(result, input=example))
+    panel._check_qualification_witness(dict(result, input="c=Cache(0); get(c, 'a')"))
+    fixtures = (
+        "import os; os.f(1)",
+        "a=Foo(); run(a)",
+        "a=1; a=2; run(a)",
+        "c=Cache(0); c.get('a')",
+        "a=1; run(a) == 2",
+        "a=1; r=run(a)",
+        "a=1; print(run(a))",
+    )
+    for example in ("fn([])", "./tool --all", "todo.add(1)", *fixtures):
+        with pytest.raises(ValueError, match="concrete functional witness"):
+            panel._check_qualification_witness(dict(result, input=example))
+    for example in ("fn([])", "todo", "c.get('a')"):
+        assert example in panel.WITNESS_FORMAT
+
+
+# Every sentence of the prompt, with inputs that follow it and inputs that break it.
+_WITNESS_RULES = (
+    (
+        "Prefer one call or plain assignment with literal values as the input, such as fn(x=0) or args={'limit': 0}.",
+        ["fn(x=0)", "args={'limit': 0}"],
+        ["x: int = 1", "x += 1"],
+    ),
+    (
+        "A call to a name or attribute without arguments, such as fn(), is accepted.",
+        ["fn()", "a.run()"],
+        ["make(1)()"],
+    ),
+    (
+        "Any other single statement needs at least one literal number, string, True, False or None.",
+        ["fn(1)", "fn('x')", "fn(True)", "fn(False)", "fn(None)"],
+        ["fn(Size)"],
+    ),
+    (
+        "Write Field(size=1), not Field(size=Size).",
+        ["Field(size=1)"],
+        ["Field(size=Size)"],
+    ),
+    (
+        "Empty containers do not count, as in fn([]).",
+        ["fn([0])"],
+        ["fn([])", "args={}"],
+    ),
+    ("Never use ... as a value.", [], ["fn(...)", "fn(1, ...)"]),
+    (
+        "Write a command as quoted arguments, such as main(['--all']), not tool all.",
+        [
+            "main(['--all'])",
+            "main(['cut', '-d', '|', '-f', '1'])",
+            "main(['log', '-1', '$5'])",
+        ],
+        ["tool all"],
+    ),
+    (
+        "Write a path as a whole string, such as load('C:/a/b.py'), not /a/b.py.",
+        ["load('C:/a/b.py')", "p='C:/a/b.py'; load(p)", "load('/a/b.py')"],
+        ["/a/b.py"],
+    ),
+    (
+        "Never put a space before a drive letter, as in run('cd C:/a; ls').",
+        ["run('C:/a')", "run(['cd', 'C:/a'])"],
+        ["run('cd C:/a; ls')", "p=' C:/a'; run(p)"],
+    ),
+    (
+        "Only when one statement is not enough, use a fixture such as a=1; run(a).",
+        ["a=1; run(a)"],
+        [],
+    ),
+    (
+        "A fixture has two to six statements, separated by semicolons or new lines, without imports.",
+        ["a=1\nrun(a)", "a=1; b=a; c=b; d=c; e=d; run(e)"],
+        ["a=1; b=a; c=b; d=c; e=d; f=e; run(f)", "import os; run(1)"],
+    ),
+    (
+        "It has at most 20 values, counting every literal, container and variable use.",
+        [
+            "a=Make(k=-1); b=Make(k=a); c=Make(k=b); d=Make(k=c); e=Make(k=d); run(e, "
+            + ", ".join(f"v{i}=-{i}" for i in range(14))
+            + ")",
+            "a=[" + ", ".join(["[-1]"] * 9) + "]; run(a)",
+            "a={" + ", ".join(f"-{i}: -1" for i in range(9)) + "}; run(a)",
+        ],
+        ["a=[" + "1, " * 130 + "]; run(a)"],
+    ),
+    (
+        "Every step before the last assigns one new plain name, without annotations.",
+        ["a=1; b=2; run(a, b)"],
+        [
+            "a: int = 1; run(a)",
+            "a, b = 1, 2; run(a, b)",
+            "a=1; a=2; run(a)",
+            "a=b=1; run(a, b)",
+        ],
+    ),
+    (
+        "Write b=put(a, 'k'), not put(a, 'k') on its own.",
+        ["a=Make(1); b=put(a, 'k'); run(b)"],
+        ["a=Make(1); put(a, 'k'); run(a)"],
+    ),
+    (
+        "Use every variable.",
+        ["a=1; b=2; run(a, b)"],
+        ["a=1; b=2; run(a)", "a=1; run(b)"],
+    ),
+    ("Give each setup call an argument.", ["a=Make(1); run(a)"], ["a=Make(); run(a)"]),
+    (
+        "End with one plain call on its own, without a comparison, assignment or wrapping call.",
+        ["a=1; run(a)"],
+        ["a=1; run(a) == 2", "a=1; r=run(a)", "a=1; print(run(a))"],
+    ),
+    (
+        "Fixture calls use plain names without dots.",
+        ["a=1; run(a)"],
+        ["a=1; mod.sub.run(a)"],
+    ),
+    (
+        "Write norm(q), not Quat.norm(q).",
+        ["q=Quat(1); norm(q)"],
+        ["q=Quat(1); Quat.norm(q)"],
+    ),
+    (
+        "Write array([1]), not np.array([1]).",
+        ["x=array([1]); run(x)"],
+        ["x=np.array([1]); run(x)"],
+    ),
+    (
+        "Write get(c, 'a') instead of c.get('a').",
+        ["c=Cache(1); get(c, 'a')"],
+        ["c=Cache(1); c.get('a')"],
+    ),
+    ("Do not call a variable.", ["f=Make(1); call(f)"], ["f=Make(1); f(f)"]),
+    ("Write call(f, 2), not f(2).", ["f=Make(1); call(f, 2)"], ["f=Make(1); f(2)"]),
+    (
+        "Do not call eval, exec, open, compile, input, system or __import__ in a fixture.",
+        [],
+        [
+            f"a=1; {name}(a)"
+            for name in "eval exec open compile input system __import__".split()
+        ],
+    ),
+    (
+        "Fixture arguments and assigned values are numbers, plain strings, True, False, None, "
+        "your variables, or lists, tuples and dicts of these.",
+        ["a=[1, ('x', None)]; run(a, {'k': a}, True, False)"],
+        ["a=f'x'; run(a)"],
+    ),
+    (
+        "An assigned value may also be one call.",
+        ["a=Make(1); run(a)"],
+        ["a=Make(1) + 1; run(a)"],
+    ),
+    (
+        "Nested calls, sets, operators, indexing, attributes, class names and * or ** unpacking are rejected.",
+        [],
+        [
+            "a=1; run(Make(a))",
+            "a={1}; run(a)",
+            "a=1; b=a+1; run(b)",
+            "a=[1]; run(a[0])",
+            "a=Make(1); run(a.x)",
+            "a=1; run(a, int)",
+            "a=[1]; run(*a)",
+            "a={'x': 1}; run(**a)",
+        ],
+    ),
+    (
+        "Give a nested value its own step.",
+        ["h=Half(2); run(h)"],
+        ["a=1; run(a, Half(2))"],
+    ),
+    (
+        "Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).",
+        ["h=Half(2); e=Eq(1, h); run(e)"],
+        ["e=Eq(1, Half(2)); run(e)"],
+    ),
+    (
+        "A single statement has none of these fixture limits, so np.sum(np.array([1])) is accepted on its own.",
+        ["np.sum(np.array([1]))"],
+        [],
+    ),
+    (
+        "Keep the input within 2,048 characters and put explanations in the reason.",
+        ["fn('" + "x" * 2042 + "')"],
+        ["fn('" + "x" * 2043 + "')", "it fails when the list is empty"],
+    ),
+    (
+        "Use only printable characters and new lines between steps.",
+        ["a=1\nrun(a)"],
+        ["a=1;\trun(a)", "a=1\r\nrun(a)"],
+    ),
+    (
+        r"Inside strings, write escapes such as \t, \n or \xa0, never the character itself.",
+        [r"fn('a\tb\n\xa0')"],
+        ["fn('a\tb')", "fn('a\xa0b')", "fn('a\nb')"],
+    ),
+    (
+        "Outside quotes, never use the words todo, tbd, placeholder, hypothetical or assuming, even as real names.",
+        ["fn('todo')", "fn(todo_list=1)"],
+        [
+            "Todo.create(title='a')",
+            "fn(tbd=1)",
+            "placeholder(1)",
+            "hypothetical(1)",
+            "assuming(1)",
+        ],
+    ),
+    (
+        "Never use a string that is only 'placeholder' or a stand-in such as '<value>', '<name>' or '<string>', "
+        "even as real data.",
+        ["escape('<b>')", "fn('a placeholder here')"],
+        [
+            "Input({'placeholder': 'x'})",
+            "fn('<value>')",
+            "fn('<name>')",
+            "fn('<string>')",
+        ],
+    ),
+)
+# These sentences cover other fields, and their own tests exercise them.
+_OTHER_RULES = (
+    "For every PRESENT verdict, give input, actual and expected.",
+    "Leave all three fields out of ABSENT and UNCLEAR verdicts.",
+    "The actual and expected results must differ.",
+    "Quote both results when they differ only in case or whitespace.",
+    """Use a quote mark that the result does not contain, such as "Symbol('X')".""",
+    "Each location contains only file and line.",
+)
+
+
+def test_every_sentence_of_the_witness_format_has_checked_examples():
+    """Adding, changing or removing a sentence must come with matching examples."""
+    from evals import run_detector_outcomes as panel
+
+    stated = re.split(r"(?<=\.)\s+(?=[A-Z])", " ".join(panel.WITNESS_FORMAT.split()))
+    rules = [rule for rule, *_ in _WITNESS_RULES] + list(_OTHER_RULES)
+    assert sorted(stated) == sorted(rules)
+
+
+@pytest.mark.parametrize(
+    "rule, accepted, rejected", _WITNESS_RULES, ids=range(len(_WITNESS_RULES))
+)
+def test_gate_follows_each_stated_witness_rule(rule, accepted, rejected):
+    for example in accepted:
+        assert _accepts(example), (rule, example)
+    for example in rejected:
+        assert not _accepts(example), (rule, example)
+
+
+def test_stated_result_rules_match_the_gate():
+    from evals import run_detector_outcomes as panel
+
+    def check(actual, expected):
+        panel._check_qualification_witness(
+            dict(input="fn(1)", actual=actual, expected=expected)
+        )
+
+    check("'Foo'", "'foo'")
+    check("'a  b'", "'a b'")
+    check("\"Symbol('X')\"", "\"Symbol('x')\"")
+    check("returns 1", "returns 2")
+    for same in (("Foo", "foo"), ("returns a  b", "returns a b"), ("1", "1")):
+        with pytest.raises(ValueError, match="Identical"):
+            check(*same)
+
+
+_LITERALS = "1 -1 1.5 2j 'x' '' b'x' True False None [1] (1,2) {'k':1} {'k':[(1,None)]}"
+_EMPTY = "[] () {}"
+_NOT_VALUES = (
+    *"{1} f'x' ~1 1+1 1<2 [1][0] 'x'.upper() Size m.Size Make(1) Make()".split(),
+    *"m.make(1) [*[1]] {**{'k':1}} ...".split(),
+    "lambda: 1",
+    "not True",
+    "1 if True else 2",
+    "[i for i in [1]]",
+)
+
+
+def _accepts(example):
+    from evals import run_detector_outcomes as panel
+
+    try:
+        panel._check_qualification_witness(
+            dict(input=example, actual="1", expected="2")
+        )
+    except ValueError:
+        return False
+    return True
+
+
+def test_gate_agrees_with_the_stated_values_in_every_fixture_position():
+    """The prompt lists every permitted value, so the gate must allow only those."""
+    places = ("a=1; run(a, {})", "a=1; run(a, x={})", "a=Make({}); run(a)")
+    setup = "a={}; run(a)"
+    allowed = f"{_LITERALS} {_EMPTY}".split()
+    for value in allowed:
+        for place in (*places, setup):
+            assert _accepts(place.replace("{}", value)), (place, value)
+    for value in _NOT_VALUES:
+        for place in places:
+            assert not _accepts(place.replace("{}", value)), (place, value)
+        # "An assigned value may also be one call", with a plain name and argument.
+        assert _accepts(setup.replace("{}", value)) == (value == "Make(1)"), value
+
+
+def test_gate_agrees_with_the_stated_rule_for_a_single_statement():
+    places = ("args={}", "fn({})", "fn(x={})", "mod.fn({})")
+    for place in places:
+        for value in _LITERALS.split():
+            assert _accepts(place.replace("{}", value)), (place, value)
+        for value in f"{_EMPTY} Size m.Size Make(Size) ...".split():
+            assert not _accepts(place.replace("{}", value)), (place, value)
+    assert _accepts("fn()") and _accepts("mod.fn()")
+
+
+def test_blind_packet_rejects_hints_and_requires_concrete_witness(tmp_path):
+    from evals import run_detector_outcomes as r
+
+    token = "1" * 24
+    base = tmp_path / token
+    base.mkdir()
+    (base / "issue.txt").write_bytes(b"issue")
+    (base / "a.py.txt").write_bytes(b"y = 1")
+    key = dict(
+        packet=token,
+        lines={"a.py": 1},
+        issue_sha256=r.sha(b"issue"),
+        source_sha256=r.sha(r.lab.canonical_bytes({"a.py": r.sha(b"y = 1")})),
+    )
+    assert len(r._source_inventory(tmp_path, {token: key})) == 64
+    (base / "map.txt").write_bytes(b"answer coordinates")
+    with pytest.raises(ValueError, match="packet"):
+        r._source_inventory(tmp_path, {token: key})
+    with pytest.raises(ValueError, match="witness"):
+        r._check_qualification_vote(dict(verdict="PRESENT", guided=False))
+    a, b = tmp_path / "a.py", tmp_path / "b.py"
+    a.write_bytes(b"print(1)\r\n")
+    b.write_bytes(b"print(1)\n")
+    assert r.qualification_profile(a) == r.qualification_profile(b)
+
+
+def test_dispatch_checks_output_and_alignment_before_consuming_panel(
+    tmp_path, monkeypatch
+):
+    simulate, dispatch, keep, other, _, calls, *_ = _synthetic_qualification(
+        tmp_path, monkeypatch
+    )
+    with pytest.raises(OSError):
+        simulate(keep + other[:7], 1, out=tmp_path / "absent" / "receipt.json")
+    with pytest.raises(ValueError):
+        dispatch(alignment="0" * 64)
+    assert not calls.exists()
+    out = tmp_path / "receipt.json"
+    result = dispatch(out=out)
+    assert json.loads(out.read_bytes()) == result and calls.read_bytes() == b"x"
+
+
+def test_busy_cleanup_keeps_timeout_and_blocks_rewrapped_panel(tmp_path, monkeypatch):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+
+    @contextmanager
+    def busy(**kwargs):
+        yield str(tmp_path)
+        raise PermissionError("file still in use")
+
+    monkeypatch.setattr(runner.tempfile, "TemporaryDirectory", busy)
+    monkeypatch.setattr(
+        assembly_process,
+        "run_cli_detailed",
+        lambda *a, **kw: dict(
+            reason="stage timed out", cleanup_confirmed=False, ok=False
+        ),
+    )
+    result = runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    assert result["status"] == "TIMEOUT" and result["cleanup_confirmed"] is False
+    assert json.loads((tmp_path / ("e" * 64) / "result.json").read_bytes()) == result
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(
+            dict(report, capture_sha256="f" * 64),
+            b"fixture",
+            "b" * 64,
+            1,
+            {"1" * 64},
+        )
+
+
+@pytest.mark.parametrize(
+    "error", [OSError, ValueError, RuntimeError, KeyboardInterrupt]
+)
+def test_interrupted_handoff_records_an_unknown_outcome(tmp_path, monkeypatch, error):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+
+    def interrupt(*args, **kwargs):
+        raise error("stopped")
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", interrupt)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+    if error is OSError:
+        runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    else:
+        with pytest.raises(error, match="stopped"):
+            runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    attempt = tmp_path / ("e" * 64)
+    assert json.loads((attempt / "result.json").read_bytes()) == dict(
+        request_sha256=runner.sha((attempt / "request.json").read_bytes()),
+        status="INTERRUPTED",
+        cleanup_confirmed=False,
+    )
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_unconfirmed_cleanup_keeps_a_valid_acknowledgement(tmp_path, monkeypatch, busy):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path / "ledger")
+
+    @contextmanager
+    def workspace(**kwargs):
+        yield str(tmp_path)
+        if busy:
+            raise PermissionError("file still in use")
+
+    def accept(executable, args, **kwargs):
+        ack = dict(status="ACCEPTED", request_sha256=args[-1])
+        return dict(
+            reason="",
+            exit_code=0,
+            ok=busy,
+            cleanup_confirmed=busy,
+            stdout=json.dumps(ack).encode(),
+        )
+
+    monkeypatch.setattr(runner.tempfile, "TemporaryDirectory", workspace)
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", accept)
+    report = dict(capture_sha256="e" * 64, panel_sha256="c" * 64)
+    result = runner._launch_once(report, b"fixture", "a" * 64, 1, {"1" * 64})
+    assert result["status"] == "ACCEPTED" and result["cleanup_confirmed"] is False
+    saved = tmp_path / "ledger" / ("e" * 64) / "result.json"
+    assert json.loads(saved.read_bytes()) == result
+
+
+@pytest.mark.parametrize(
+    "change,status",
+    [
+        ({}, "ACCEPTED"),
+        (dict(cleanup_confirmed=False, ok=False), "ACCEPTED"),
+        (dict(exit_code=3, ok=False), "FAILED"),
+        (dict(exit_code=None, ok=False), "FAILED"),
+        (dict(reason="output limit exceeded", ok=False), "FAILED"),
+        (dict(reason="stage timed out", ok=False), "TIMEOUT"),
+    ],
+)
+def test_acknowledgement_counts_only_after_a_clean_exit(change, status):
+    from evals.run_detector_outcomes import _adapter_status
+
+    ack = json.dumps(dict(status="ACCEPTED", request_sha256="a" * 64)).encode()
+    child = dict(ok=True, reason=None, exit_code=0, cleanup_confirmed=True, stdout=ack)
+    assert _adapter_status(child | change, "a" * 64) == status
+
+
+def test_overlapping_panels_cannot_launch_and_release_unused_claims(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as runner
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+    sent = []
+
+    def handoff(code, request, digest, budget):
+        sent.append(json.loads(request))
+        return dict(request_sha256=digest, status="ACCEPTED", cleanup_confirmed=True)
+
+    monkeypatch.setattr(runner, "_run_handoff", handoff)
+
+    def launch(capture, claims):
+        report = dict(capture_sha256=capture * 64, panel_sha256=capture * 64)
+        return runner._launch_once(report, b"x", "a" * 64, 1, claims)
+
+    one, two, three = ("1" * 64, "2" * 64, "3" * 64)
+    launch("a", {two, three})
+    for capture, claims in (("b", {one, two}), ("c", {two}), ("a", {one})):
+        with pytest.raises(ValueError, match="already consumed"):
+            launch(capture, claims)
+    with pytest.raises(ValueError):
+        launch("d", set())
+    assert len(sent) == 1 and two not in json.dumps(sent)
+    launch("b", {one})
+    assert len(sent) == 2
+
+    write = Path.write_bytes
+
+    def full(path, data):
+        if path.name == "request.json":
+            raise OSError("disk full")
+        return write(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", full)
+        with pytest.raises(OSError, match="disk full"):
+            launch("e", {"5" * 64})
+    assert len(sent) == 2
+    launch("e", {"5" * 64})
+    assert len(sent) == 3
+
+
+def test_adapter_timeout_consumes_the_attempt_without_claiming_success(
+    tmp_path, monkeypatch
+):
+    from evals import run_detector_outcomes as runner
+    from factoryline import assembly_process
+
+    monkeypatch.setattr(runner, "LAUNCHES", tmp_path)
+
+    def interrupt(executable, args, *, cwd, timeout, **kwargs):
+        assert timeout <= 60 and args[:3] == ["-I", "-B", "-"]
+        assert kwargs["stdin_bytes"] == b"pinned"
+        assert [path.name for path in cwd.iterdir()] == ["request.json"]
+        return dict(reason="stage timed out", cleanup_confirmed=False, ok=False)
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", interrupt)
+    report = dict(
+        capture_sha256="e" * 64,
+        profile_sha256="d" * 64,
+        adapter_sha256=runner.sha(b"pinned"),
+        panel_sha256="c" * 64,
+    )
+    status = runner._launch_once(report, b"pinned", "a" * 64, 30, {"1" * 64})
+    assert status["status"] == "TIMEOUT" and status["cleanup_confirmed"] is False
+    with pytest.raises(ValueError, match="already consumed"):
+        runner._launch_once(report, b"pinned", "a" * 64, 30, {"1" * 64})
+
+
+def test_handoff_streams_the_reviewed_snapshot_without_a_source_file():
+    from evals import run_detector_outcomes as runner
+
+    request = b"{}"
+    source = (
+        b"import json, pathlib, sys\n"
+        b"assert sys.argv[0] == '-' and sys.flags.isolated\n"
+        b"assert list(pathlib.Path.cwd().iterdir()) == [pathlib.Path.cwd()/'request.json']\n"
+        b"print(json.dumps(dict(status='ACCEPTED', request_sha256=sys.argv[-1])))\n"
+    )
+    # Use more than a pipe buffer to exercise concurrent writing and draining.
+    result = runner._run_handoff(
+        b"# padding\n" * 16000 + source, request, runner.sha(request), 5
+    )
+    assert result["status"] == "ACCEPTED" and result["cleanup_confirmed"]
+
+
 def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
     from evals import run_detector_outcomes as v4
     from evals import score_benchmark as score
@@ -5480,6 +6563,14 @@ def test_functional_comparison_stays_bound_to_prior_public_receipt(tmp_path):
     row = v4._compare_hits(frozen, set(keep + extra[:8]), 0)
     assert row["candidate"] == 90 and row["lost"] == 1 and row["added"] == 8
     assert row["decision"] == "REGRESSION"
+    # At 87 the original set is intact but the additional hits are insufficient.
+    below = v4._compare_hits(frozen, hits | set(extra[:4]), 0)
+    assert below["decision"] == "BELOW_TARGET"
+    assert below["required_hits"] == 88 and below["hits_short"] == 1
+    threshold = hits | set(extra[:5])
+    qualified = v4._compare_hits(frozen, threshold, 1)
+    assert qualified["decision"] == "LOCAL_TARGET_MET" and qualified["hits_short"] == 0
+    assert v4._compare_hits(frozen, threshold, 2)["decision"] == "BELOW_TARGET"
     assert (
         v4._compare_hits(frozen, hits | set(extra[:7]), 2)["decision"] == "BELOW_TARGET"
     )
@@ -6264,6 +7355,21 @@ def test_reported_failure_contract_keeps_unverified_lead():
         )["admission"]
         == "UNCLEAR"
     )
+
+
+def test_counterexample_distinguishes_quoted_case_sensitive_results():
+    from factoryline.counterexample import has_concrete_counterexample
+
+    finding = _v4_finding()
+    for result, accepted in (
+        ("actual: 'ab'; expected: 'AB'", True),
+        ("actual: 'ab'; expected: 'ab'", False),
+        ("actual: 'a  b'; expected: 'a b'", True),
+        ("actual: 'ab'; expected: \"ab\"", False),
+        ("actual: True; expected: TRUE", False),
+    ):
+        finding["counterexample"]["actual_vs_expected"] = result
+        assert has_concrete_counterexample(finding) is accepted
 
 
 def test_functional_v4_requires_two_concrete_source_bound_witnesses():
@@ -7303,3 +8409,66 @@ def test_review_counterexample_rejects_duplicate_source_and_recovers(tmp_path):
         review_counterexample(tmp_path, args)["packet_sha256"]
         != packet["packet_sha256"]
     )
+
+
+def test_blind_alignment_recomputes_private_receipt_and_stable_panel(tmp_path):
+    from evals.build_dataset import (
+        canonical_bytes,
+        preflight_coordinates,
+        verify_blind_alignment,
+    )
+
+    source = b"before\n"
+    digest = hashlib.sha256(source).hexdigest()
+    blob = tmp_path / digest
+    blob.write_bytes(source)
+    manifest = tmp_path / "inputs.jsonl"
+    receipt = tmp_path / "targets.json"
+    task = dict(
+        case_id="opaque-1",
+        patch="--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-before\n+after\n",
+        sources={"a.py": digest},
+    )
+
+    def prepare(raw):
+        manifest.write_bytes(raw)
+        report = preflight_coordinates(manifest, hashlib.sha256(raw).hexdigest())
+        receipt.write_bytes(canonical_bytes(report) + b"\n")
+        return hashlib.sha256(receipt.read_bytes()).hexdigest()
+
+    pin = prepare(json.dumps(task).encode() + b"\n")
+    panel = verify_blind_alignment(receipt, pin)
+    assert panel[1] == {digest}
+    unused = hashlib.sha256(b"unused\n").hexdigest()
+    (tmp_path / unused).write_bytes(b"unused\n")
+    for change in (
+        dict(patch="index 1234\n" + task["patch"]),
+        dict(patch=task["patch"].replace("+1 @@", "+1 @@ def f")),
+        dict(patch=task["patch"].replace("+after", "+other")),
+        dict(sources=task["sources"] | {"unused.py": unused}),
+    ):
+        edited = prepare(json.dumps(task | change).encode() + b"\n")
+        assert edited != pin and verify_blind_alignment(receipt, edited) == panel
+        both = [task, task | change | dict(case_id="again")]
+        repeated = prepare(b"".join(json.dumps(t).encode() + b"\n" for t in both))
+        with pytest.raises(ValueError, match="Duplicate"):
+            verify_blind_alignment(receipt, repeated)
+    task["case_id"] = "fresh-opaque-id"
+    new_pin = prepare(json.dumps(task, separators=(",", ":")).encode() + b"\n")
+    assert pin != new_pin
+    assert verify_blind_alignment(receipt, new_pin) == panel
+    with pytest.raises(ValueError):
+        verify_blind_alignment(receipt, pin)
+
+    report = json.loads(receipt.read_bytes())
+    report["targets"] = {}
+    receipt.write_bytes(canonical_bytes(report) + b"\n")
+    with pytest.raises(ValueError):
+        verify_blind_alignment(
+            receipt, hashlib.sha256(receipt.read_bytes()).hexdigest()
+        )
+
+    new_pin = prepare(json.dumps(task).encode() + b"\n")
+    blob.write_bytes(b"altered\n")
+    with pytest.raises(ValueError):
+        verify_blind_alignment(receipt, new_pin)

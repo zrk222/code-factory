@@ -8523,3 +8523,29 @@ def test_bounded_fast_ast_walk_limits_frontier_and_honors_instrumentation(monkey
     monkeypatch.setattr(ast, "walk", lambda node: iter([node, node]))
     assert fast_ast_nodes(tree, limit=1) is None
     assert fast_ast_nodes(tree, limit=2) == [tree, tree]
+
+
+def test_scan_cache_permission_denied_stops_after_one_exclusive_create(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_coordination as repo
+
+    attempts = []
+
+    def denied(path, flags, mode):
+        attempts.append((path, flags, mode))
+        raise PermissionError("sandbox denied this cache")
+
+    def unbounded(*args, **kwargs):
+        pytest.fail("mkstemp retries access denied on Windows")
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
+    with monkeypatch.context() as guard:
+        guard.setattr(repo.tempfile, "mkstemp", unbounded)
+        guard.setattr(repo.os, "open", denied)
+        repo._write_scan_cache("b" * 64, b"{}", {})
+    assert len(attempts) == 1
+    path, flags, mode = attempts[0]
+    assert path.parent == tmp_path and path.name.startswith(".scan-")
+    assert flags & repo.os.O_EXCL and flags & repo.os.O_CREAT and mode == 0o600
+    assert not list(tmp_path.iterdir())

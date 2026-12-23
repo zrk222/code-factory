@@ -8,18 +8,21 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
+import argparse
 import ast
+import contextlib
+import ctypes
+import io
+import sys
 import copy
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
-import io
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
-import tokenize
 from typing import Any, Iterable
 from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
@@ -30,6 +33,11 @@ from datetime import date
 from datetime import timedelta
 from itertools import islice
 from urllib.parse import quote
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module.
+    resource = None
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1599,87 +1607,6 @@ def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
     }
 
 
-def _find_enclosing_symbol(
-    node: ast.AST, line: int, prefix: str
-) -> tuple[int, int, str] | None:
-    best: tuple[int, int, str] | None = None
-    for child in ast.iter_child_nodes(node):
-        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        start = getattr(child, "lineno", 0)
-        end = getattr(child, "end_lineno", None) or start
-        if not (start <= line <= end):
-            continue
-        full = f"{prefix}.{child.name}" if prefix else child.name
-        candidate = (end - start, start, full)
-        nested = _find_enclosing_symbol(child, line, full)
-        winner = (
-            nested if nested is not None and nested[0] <= candidate[0] else candidate
-        )
-        if best is None or winner[0] <= best[0]:
-            best = winner
-    return best
-
-
-def _enclosing_python_symbol(
-    source: str,
-    line: int,
-    tree_cache: dict[str, ast.AST | None] | None = None,
-    path: str = "",
-) -> str:
-    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
-    if not source or line <= 0:
-        return "<module>"
-    tree: ast.AST | None
-    if tree_cache is not None and path in tree_cache:
-        tree = tree_cache[path]
-    else:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            tree = None
-        if tree_cache is not None:
-            tree_cache[path] = tree
-    if tree is None:
-        return "<module>"
-    best = _find_enclosing_symbol(tree, line, "")
-    return best[2] if best is not None else "<module>"
-
-
-def _normalized_code_span(
-    source: str, line: int, end_line: int, *, is_python: bool
-) -> str:
-    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
-    lines = source.splitlines()
-    if not lines or line <= 0:
-        return ""
-    start_idx = max(0, min(line - 1, len(lines) - 1))
-    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
-    snippet = "\n".join(lines[start_idx : end_idx + 1])
-    if is_python:
-        ignored = {
-            tokenize.COMMENT,
-            tokenize.NL,
-            tokenize.NEWLINE,
-            tokenize.INDENT,
-            tokenize.DEDENT,
-            tokenize.ENCODING,
-            tokenize.ENDMARKER,
-        }
-        try:
-            tokens = [
-                tok.string
-                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
-                if tok.type not in ignored and tok.string
-            ]
-            if tokens:
-                return " ".join(tokens)
-        except (tokenize.TokenError, IndentationError):
-            pass
-    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
-    return " ".join(cleaned.split())
-
-
 def _waivable_signing_role(row):
     """Return the scanner-bound role eligible for normal risk acceptance."""
     facts = row.get("facts") or {}
@@ -1995,3 +1922,49 @@ def staged_language_gaps(other, paths, row, scan, compiler):
             + ". Run the matching language checks."
         ]
     return []
+
+
+# The daily worker runs in an isolated interpreter. The parent supplies only the
+# pinned package path. Per-request state must never spill into the next reply.
+def _worker_peak_bytes() -> int | None:
+    try:
+        if sys.platform == "win32":
+            counters = (ctypes.c_uint32 * 20)()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
+            ):
+                return ctypes.c_size_t.from_buffer(counters, 8).value
+        elif resource is not None:
+            size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return size if sys.platform == "darwin" else size * 1024
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def _staged_reply(parser, run_scan, root: str) -> dict:
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = parser.parse_args(["scan", "--root", root, "--json", "--staged"])
+            rc = int(run_scan(args) or 0)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err.write(f"{type(exc).__name__}: {exc}\n")
+    return {
+        "exit_code": rc,
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "peak": _worker_peak_bytes(),
+    }
+
+
+def _serve_staged_scan(add_scan_parser, run_scan) -> None:
+    parser = argparse.ArgumentParser()
+    add_scan_parser(parser.add_subparsers(dest="cmd"))
+    output = sys.stdout
+    for line in sys.stdin:
+        reply = _staged_reply(parser, run_scan, json.loads(line)["root"])
+        print(json.dumps(reply), file=output, flush=True)

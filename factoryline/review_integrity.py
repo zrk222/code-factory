@@ -8,6 +8,9 @@ import re
 import ast
 from contextlib import nullcontext
 from .import_context import (
+    record_sql_parameter_call,
+    replay_sql_parameter_calls,
+    sql_scope_source_sink_findings,
     _security_observable_scopes,
     _security_structural_oversized,
     _security_loop_block_findings as _security_loop_block_findings,
@@ -89,7 +92,6 @@ from .captured_security_audit import (
     _native_input_inventory_epoch as _captured_input_inventory_epoch,
 )
 from .audit_action_refs import _with_captured_operand_proof
-from .audit_action_refs import sqlite_parameter_bindings
 from .finite_capture import security_literal_branch_blocks
 from .primitive_observation_binding import (
     bind_fixed_program_workspace as bind_workspace,
@@ -3578,6 +3580,11 @@ def _security_source_sink_findings_bound(relative, tree, nodes, aliases):
         findings.extend(
             _security_scope_source_sink_findings(relative, scope, aliases, helpers)
         )
+    findings.extend(
+        replay_sql_parameter_calls(
+            relative, aliases, helpers, _security_scope_source_sink_findings
+        )
+    )
     findings.extend(audit_log_source_findings(relative, tree, nodes, aliases))
     unique = {}
     for finding in findings:
@@ -3680,19 +3687,11 @@ def _security_helper_call(node, kind, aliases, helpers):
     return driver if role == kind and _security_call_unshadowed(node, name) else None
 
 
-def _security_scope_source_sink_findings(relative, scope, aliases, helpers):
-    connections, cursors = sqlite_parameter_bindings(
-        scope, _security_module_scope(scope), aliases, _security_scope_request_aliases
-    )
-    states = (
-        _SecurityFlowState(bound=getattr(scope, "_security_parameter_names", ())),
-        set(),
-        set(getattr(scope, "_security_parameter_names", ())),
-        connections,
-        cursors,
-    )
-    return _security_analyze_source_sink_block(
-        relative, scope.body, scope, aliases, *states, helpers
+def _security_scope_source_sink_findings(
+    relative, scope, aliases, helpers, injected=()
+):
+    return sql_scope_source_sink_findings(
+        sys.modules[__name__], relative, scope, aliases, helpers, injected
     )
 
 
@@ -4080,6 +4079,9 @@ def _security_statement_call_findings(
     supported = requests.supported_view()
     for call in scoped_calls:
         canonical = security_call_name(call, aliases)
+        record_sql_parameter_call(
+            sys.modules[__name__], call, aliases, connections, cursors, helpers
+        )
         if supported is not None:
             security_forward_helper_sources(relative, call, aliases, supported, helpers)
         primitive = audit._security_call_finding(canonical, relative, call)

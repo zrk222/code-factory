@@ -900,8 +900,6 @@ def _make_scan_shard(shard: Path) -> None:
         return
     shard.mkdir(mode=0o700, parents=True, exist_ok=True)
     shards = [p for p in shard.parent.iterdir() if _SCAN_SHARD_NAME.fullmatch(p.name)]
-    if len(shards) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
-        return
     shards.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     for old in shards[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
         with suppress(OSError):
@@ -944,9 +942,8 @@ def _read_scan_cache(disk_cache_key):
         ):
             return None
         payload = doc["payload"]
-        return (
-            payload if doc.get("payload_sha256") == ascii_compat_sha(payload) else None
-        )
+        valid = doc.get("payload_sha256") == ascii_compat_sha(payload)
+        return payload if valid else None
     except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
         return None
 
@@ -986,13 +983,16 @@ def _write_scan_cache(disk_cache_key, encoded_payload, payload_copy):
         if len(raw) > _STATIC_SCAN_DISK_MAX_BYTES:
             return
         dest = cache_dir / f"cf-scan-{disk_cache_key}.json"
-        fd, tmp_name = tempfile.mkstemp(dir=cache_dir, prefix=".scan-", suffix=".tmp")
+        # Windows mkstemp can retry a sandbox denial for minutes.
+        tmp_name = cache_dir / f".scan-{os.urandom(16).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp_name, flags, 0o600)
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
             os.replace(tmp_name, dest)
         except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
+            tmp_name.unlink(missing_ok=True)
             raise
         _static_scan_disk_prune(cache_dir)
     except OSError:

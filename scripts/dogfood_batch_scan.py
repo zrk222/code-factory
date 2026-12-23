@@ -23,6 +23,7 @@ from factoryline import adoption as cf, compat_sha as digest  # noqa: E402
 from factoryline.assembly_process import _spawn_check_child, run_cli_detailed  # noqa: E402
 from factoryline.cli_assurance import _Window  # noqa: E402
 from factoryline.cli_first_lap import _check_digest  # noqa: E402
+from factoryline.repo_coordination import CheckDeadline  # noqa: E402
 
 PROJECTS = ("litellm", "pydantic-ai", "langgraph", "hono", "ai")
 SAFE = re.compile(r"[\w./ -]+")
@@ -163,6 +164,12 @@ def _run_probe(root, deadline, args):
     child = _spawn_check_child(
         root, deadline, "first-proof", flags, PACKAGE, run_cli_detailed
     )
+    if child["reason"] == "stage timed out":
+        return dict(
+            state="TIMEOUT",
+            phase="first-proof",
+            cleanup_confirmed=child["cleanup_confirmed"] is True,
+        )
     if child["reason"] or not child["cleanup_confirmed"]:
         raise ValueError("proof interrupted")
     code = child["exit_code"]
@@ -196,6 +203,8 @@ def _measure(window, head, probe, args):
         return dict(record, state="MISSING_PROBE")
     binding = hashlib.sha256((root / probe).read_bytes()).hexdigest()
     trial = _run_probe(root, window.deadline, args)
+    if trial.get("state") == "TIMEOUT":
+        return dict(record, **trial)
     if trial["line"] is None:
         return dict(
             record, state="UNVERIFIED_LOCATION", proof_sha256=trial["proof_sha256"]
@@ -241,8 +250,8 @@ def _attempt(root, pair, probe, args, window):
                 changed_files=len(paths),
                 paths_sha256=digest(paths),
             )
-    except (subprocess.TimeoutExpired, TimeoutError):
-        result = dict(state="TIMEOUT")
+    except (CheckDeadline, subprocess.TimeoutExpired, TimeoutError):
+        result = dict(state="TIMEOUT", phase="history")
     except (
         OSError,
         ValueError,
@@ -359,6 +368,16 @@ def _report(rows, top):
     lines.extend(["", "## Coverage", "", *(f"- {k} — {v}" for k, v in counts.items())])
     unavailable = [r["repo"] for r in rows if r["state"] == "UNAVAILABLE"]
     lines.extend(f"- UNAVAILABLE — {repo}" for repo in unavailable)
+    for row in rows:
+        if row["state"] == "TIMEOUT":
+            suffix = (
+                " (cleanup unconfirmed)"
+                if row.get("cleanup_confirmed") is False
+                else ""
+            )
+            lines.append(
+                f"- TIMEOUT — {row['repo']} {row['commit'][:12]} · {row['phase']}{suffix}"
+            )
     lines.extend(
         f"- Repaired — {r['repo']} {r['before'][:12]} → {r['after'][:12]}"
         for r in repaired.values()

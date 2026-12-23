@@ -2606,37 +2606,8 @@ def _security_scan_context(audit, security_only, evidence, configuration=None):
     return audit._security_only_scan_context(enabled)
 
 
-def sqlite_parameter_bindings(scope, module, aliases, resolve_imports):
-    """Recognize explicitly imported SQLite types at a top-level function signature."""
-    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return set(), set()
-    if module is None or scope not in module.body:
-        return set(), set()
-    imports = resolve_imports(module, aliases, scope)
-    annotations = {
-        "sqlite3.Connection": set(),
-        "sqlite3.Cursor": set(),
-    }
-    arguments = scope.args
-    for arg in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
-        annotation = arg.annotation
-        if isinstance(annotation, ast.Name):
-            name = imports.get(annotation.id)
-        elif isinstance(annotation, ast.Attribute) and isinstance(
-            annotation.value, ast.Name
-        ):
-            name = f"{imports.get(annotation.value.id)}.{annotation.attr}"
-        else:
-            continue
-        if name in annotations:
-            annotations[name].add(arg.arg)
-    return (
-        {
-            ("sql-connection", "sqlite3", name)
-            for name in annotations["sqlite3.Connection"]
-        },
-        {("sql-cursor", "sqlite3", name) for name in annotations["sqlite3.Cursor"]},
-    )
+# Retain the existing import for consumers of the SQL binding helper.
+sqlite_parameter_bindings = import_context.sqlite_parameter_bindings
 
 
 def _prepare_security_scan_transaction(

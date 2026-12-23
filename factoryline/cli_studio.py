@@ -719,7 +719,7 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
             "-B",
             "-c",
             "import sys;sys.path.insert(0,sys.argv.pop(1));"
-            "from factoryline.cli_bootstrap import main;sys.exit(main())",
+            "from factoryline.cli_bootstrap import live_child;sys.exit(live_child())",
             str(Path(__file__).resolve().parents[1]),
             *selector,
             *arguments,

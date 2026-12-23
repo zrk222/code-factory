@@ -4057,6 +4057,29 @@ def test_strict_stop_gate_requires_a_cf_check_after_the_last_code_edit(
     assert _strict_stop(tmp_path, capsys, monkeypatch, docs) == {}
 
 
+@pytest.mark.parametrize(
+    ("report", "verified"),
+    [
+        ({"verdict": "PASS", "lanes": [{"full_scan_state": "INCOMPLETE"}]}, True),
+        ({"verdict": "WARN", "lanes": [{"full_scan_state": "INCOMPLETE"}]}, False),
+        ({"verdict": "BLOCKED"}, False),
+        ({"verdict": "PASS", "gate": {"decision": "BLOCK"}}, False),
+    ],
+)
+def test_strict_stop_gate_reads_the_verdict_of_a_json_check(
+    tmp_path, capsys, monkeypatch, report, verified
+) -> None:
+    transcript = _session(
+        tmp_path / "a.jsonl",
+        _prompt("speed it up"),
+        *_tool("t1", "Edit", file_path="app.py"),
+        *_tool("t2", "Bash", json.dumps(report), command="factory check --json"),
+        _said("Here is a summary of the change."),
+    )
+    result = _strict_stop(tmp_path, capsys, monkeypatch, transcript)
+    assert (result.get("decision") != "block") is verified
+
+
 def _pushed_repo(root: Path) -> Path:
     """A clean git repository whose only commit is already on a remote branch."""
     root.mkdir()
@@ -4205,6 +4228,13 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
     assert _route_cf_command("python -m factoryline.cli check") == {}
     assert _route_cf_command('echo "$(factory check)"')["hookSpecificOutput"]
     assert _route_cf_command('echo "text; factory check --bogus"') == {}
+    # Quoted heredoc text is data, unless the command it feeds would run it.
+    note = "cat > note.md <<'EOF'\nFactory mode is new.\nEOF\n"
+    assert _route_cf_command(note + "ls") == {}
+    assert _route_cf_command(note + "factory check")["hookSpecificOutput"]
+    for runs in ("bash <<'EOF'", "cat <<'EOF' | sh", "cat <<EOF"):
+        script = runs + "\n$(factory check)\nfactory check\nEOF"
+        assert _route_cf_command(script)["hookSpecificOutput"]
 
 
 def test_cf_check_problem_needs_a_passing_cf_check_after_the_last_edit(
@@ -4248,6 +4278,7 @@ def test_verification_name_sees_through_timeout_and_factory_live() -> None:
 def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass() -> None:
     event = {
         "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
         "cwd": str(Path("work") / "demo"),
         "tool_input": {"command": "factory scan --json"},
         "tool_response": {"stdout": '{"verdict": "PASS"}', "stderr": ""},
@@ -4307,7 +4338,8 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
 
     def edit(command: str) -> bool:
         use = {"name": "Bash", "input": {"command": command}}
-        return _code_edit(_tool_event(use, {}), root)
+        event = _tool_event(use, {})
+        return event is not None and _code_edit(event, root)
 
     assert not edit(f"echo hi > {scratch}")
     assert not edit(f'git log --oneline >> "{scratch}"')
@@ -4316,6 +4348,23 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
     assert edit("echo hi > $S/out.json")
     assert edit(f"cp a b > {scratch}")
     assert edit(f"echo a > {scratch}; echo b > {(root / 'x.py').as_posix()}")
+
+    folder = (tmp_path / "scratch").as_posix()
+    log = "pytest -q > $S/run.log"
+    assert not edit(f"S={folder}; {log}")
+    assert not edit(f"cd app && S={folder} && pytest > ${{S}}/run.log 2>&1")
+    assert edit(f"S={root.as_posix()}; {log}")
+    assert edit(f"S=src; {log}")
+    assert edit(f"S={folder}; S=src; {log}")  # reassigned: which one is unknown
+    assert edit(f"S={folder}; for S in src; do {log}; done")
+    assert edit(f"S={folder} {log}")  # the shell expands $S before this applies
+    body = "<<'EOF'\nx > app.py\nrm app.py\nEOF"
+    assert not edit(f"S={folder}; cat > $S/notes.txt {body}")
+    assert not edit(f"gh pr create --body-file - {body}")
+    assert edit(f"cat > app.py {body}")
+    assert edit(f"bash {body}")
+    assert edit("py - <<'EOF'\nPath('app.py').write_text('x')\nEOF")
+    assert edit(f"cat > {folder}/notes.txt {body}\nrm app.py")
 
 
 def _git_repo(repo: Path):
@@ -4364,6 +4413,9 @@ def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> N
     refused = _route_cf_command(f"factory check --since {side}", repo)
     reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
     assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+    first = _route_cf_command(f"factory check --since {side}; factory check", repo)
+    assert first == refused  # the leading command is judged, not the chained one
+    assert _route_cf_command("git status", repo) == {}
 
 
 def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
@@ -4484,6 +4536,61 @@ def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
         ide_playbook._claude_prompt(dict(event, hook_event_name="Stop"))
 
 
+def test_claude_prompt_restores_a_pane_no_page_is_showing(
+    tmp_path, monkeypatch
+) -> None:
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from factoryline import ide_playbook
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    pulse: dict = {"page_seconds": None}
+
+    class Viewer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps(pulse).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Viewer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/activity"
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ide_playbook, "_attach_live", lambda root: url)
+    event = dict(hook_event_name="UserPromptSubmit", session_id="s", cwd=str(repo))
+
+    def prompt(minutes_later: int = 0) -> str:
+        for state in (tmp_path / "tmp" / "factoryline-live").glob("*.txt"):
+            then = state.stat().st_mtime - minutes_later * 60
+            os.utime(state, (then, then))
+        reply = ide_playbook._claude_prompt(event)
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    try:
+        assert f"is running at {url}" in prompt()
+        assert prompt() == ""  # just announced: give the pane time to open
+        lost = prompt(minutes_later=6)
+        assert url in lost and "no page is showing it" in lost
+        assert prompt() == ""  # reminded once, not on every prompt
+        pulse["page_seconds"] = 3
+        assert prompt(minutes_later=6) == ""  # a connected page needs nothing
+        pulse["page_seconds"] = 600
+        assert "no page is showing it" in prompt(minutes_later=6)
+        pulse.clear()  # an older viewer cannot say, so do not guess
+        assert prompt(minutes_later=6) == ""
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:
     reply = _hook(capsys, monkeypatch, "claude-prompt", event)
     return reply["hookSpecificOutput"]["additionalContext"]
@@ -4503,6 +4610,7 @@ def test_verified_detail_names_scope_lanes_and_time() -> None:
     assert verified_detail('{"verdict": "PASS"}') == ""
     event = {
         "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
         "cwd": str(Path("work") / "demo"),
         "tool_input": {"command": "factory check --json"},
         "tool_response": {"stdout": json.dumps(report), "stderr": ""},
@@ -6431,3 +6539,142 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
     assert set(junie) == {"PostToolUse", "Stop"}
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_ide_workflow_audit_stamp(host, wrapped, host_repo):
+    repo, _ = host_repo
+    command = "factory audit workflows --json"
+    if wrapped:
+        command = f"factory-live --root . --host {host} -- {command}"
+    event = dict(
+        hook_event_name="PostToolUse",
+        cwd=str(repo),
+        tool_name="Bash",
+        tool_input={"command": command},
+        session_id="audit-verified",
+        tool_response={
+            "stdout": json.dumps(
+                {
+                    "schema": "factory.workflow-audit.receipt.v1",
+                    "state": "PASS",
+                    "checks": 2,
+                    "errors": [],
+                }
+            ),
+            "exit_code": 0,
+        },
+    )
+    run = (
+        _claude_post_tool
+        if host == "claude"
+        else lambda raw: _host(host, "post-tool", raw)
+    )
+    reply = run(event)
+    assert "✅ [CF VERIFIED] factory audit workflows" in reply["systemMessage"]
+    assert reply["systemMessage"] in reply["hookSpecificOutput"]["additionalContext"]
+    event["tool_input"]["run_in_background"] = True
+    assert run(event) == {}
+    event["tool_input"].pop("run_in_background")
+    event["tool_response"]["exit_code"] = 1
+    assert run(event) == {}
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+@pytest.mark.parametrize(
+    "command,report",
+    [
+        ("factory audit workflows --json", {"state": "PASS"}),
+        (
+            "factory audit workflows --json",
+            {"schema": "factory.security-audit.v1", "state": "CLEAN"},
+        ),
+        (
+            "factory audit workflows --json",
+            {
+                "schema": "factory.workflow-audit.receipt.v1",
+                "state": "PASS",
+                "errors": ["stale candidate"],
+            },
+        ),
+        (
+            "factory audit workflows --json",
+            {"schema": "factory.workflow-audit.receipt.v1", "state": "INCOMPLETE"},
+        ),
+        (
+            "echo factory audit workflows --json",
+            {"schema": "factory.workflow-audit.receipt.v1", "state": "PASS"},
+        ),
+        (
+            "factory audit workflows --json --dry-run",
+            {"schema": "factory.workflow-audit.receipt.v1", "state": "PASS"},
+        ),
+    ],
+)
+def test_ide_workflow_audit_rejects_unverified_output(host, command, report, host_repo):
+    repo, _ = host_repo
+    event = dict(
+        hook_event_name="PostToolUse",
+        cwd=str(repo),
+        tool_name="Bash",
+        tool_input={"command": command},
+        tool_response={"exit_code": 0, "stdout": json.dumps(report)},
+    )
+    result = (
+        _claude_post_tool(event)
+        if host == "claude"
+        else _host(host, "post-tool", event)
+    )
+    assert result == {}
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_complete_audit_text_and_incomplete_security_coverage(host, host_repo):
+    from factoryline.cli_agent import _claude_post_tool
+
+    def post(command, text):
+        event = dict(
+            hook_event_name="PostToolUse",
+            cwd=str(host_repo),
+            session_id="audit-text",
+            tool_name="Bash",
+            tool_input={"command": command},
+            tool_response={"stdout": text, "exit_code": 0},
+        )
+        return (
+            _claude_post_tool(event)
+            if host == "claude"
+            else _host(host, "post-tool", event)
+        )
+
+    text = (
+        "Security evals: PASS (17/17 adversarial rules caught)\r\n"
+        "All adversarial fixtures were caught and safe controls remained clean."
+    )
+    assert "CF VERIFIED" in post("factory audit evals", text)["systemMessage"]
+    assert not post("factory audit evals", text.replace("17/17", "16/17"))
+    assert not post("factory audit evals", text + "\nINCOMPLETE")
+    report = dict(
+        schema="factory.security-audit.v1",
+        state="CLEAN",
+        findings=[],
+        audit_coverage=dict(complete=True, files_audited=2, files_discovered=2),
+    )
+    assert (
+        "CF VERIFIED"
+        in post("factory audit security --json", json.dumps(report))["systemMessage"]
+    )
+    for change in (
+        {"complete": False},
+        {"analysis_gaps": ["missing"]},
+        {
+            "audit_coverage": {
+                "complete": True,
+                "files_discovered": 2,
+                "files_audited": 1,
+            }
+        },
+        {"leads": [1]},
+    ):
+        assert not post("factory audit security --json", json.dumps(report | change))

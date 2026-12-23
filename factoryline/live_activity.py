@@ -19,6 +19,14 @@ from collections import Counter, deque
 import os
 import re
 from .worker_budget import strip_retry_budget
+from .proof_delta_telemetry import (
+    _daily_milestone,
+    _failure_to_keep,
+    _last_gates,
+    _supersede_flags,
+    _supersede_summary,
+    activation_binding,
+)
 from .telemetry import live_deadline, project_usage
 from .telemetry import _audit_history, _daily_policy_counts, _language_summary
 from .first_lap import reviewed_finding_count
@@ -342,7 +350,6 @@ def activity_snapshot(
 
 def linked_first_proof(directory: Path):
     """Read both records once so the exporter and Live verify identical bytes."""
-    from .proof_delta_telemetry import activation_binding
     from .journey_proof import E2EProofError, validate_e2e_proof_receipt
 
     try:
@@ -833,17 +840,19 @@ def live_input_file(root, brick, args):
 
 
 _PRESTIGE_INPUTS = {"audit", "critique", "challenge", "render-audit", "verify-tokens"}
+# One action name covers different work, so a retry must match the recorded scope.
+_SCOPED_ACTIONS = ("scan", "check", "command")
 
 
 def retry_target(root, brick, action, arguments):
     """Keep coverage options in the retry hash. A longer timeout changes no checks."""
     if brick == "prestige" and action in _PRESTIGE_INPUTS and len(arguments) > 1:
         return (str(root.resolve()), tuple(arguments))
-    if brick != "factory":
+    if brick != "factory" and action != "command":
         return None
     if action == "verify-workers":
         return (str(root.resolve()), _worker_scope(arguments))
-    if action not in ("scan", "check") and tuple(arguments[:2]) not in (
+    if action not in _SCOPED_ACTIONS and tuple(arguments[:2]) not in (
         ("audit", "data"),
         ("audit", "workflows"),
     ):
@@ -881,9 +890,8 @@ def _retry_key(row):
 
 
 def _matchable(row):
-    return row.get("action") not in ("check", "scan") or _weekly_digest(
-        row.get("target_sha256")
-    )
+    pin = row.get("target_sha256")
+    return row.get("action") not in _SCOPED_ACTIONS or _weekly_digest(pin)
 
 
 _STATIC_VERDICTS = ("STATIC_CLEAN", "STATIC_REVIEWED")
@@ -900,6 +908,9 @@ def _successful_retry(row):
             or (row.get("action") == "scan" and row.get("verdict") in _STATIC_VERDICTS)
         )
     )
+
+
+_SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
 
 
 def _staged_attempt(row, daily):
@@ -925,6 +936,7 @@ def _staged_attempt(row, daily):
 def _bind_display_check(row, summary):
     row["verdict"] = summary["verdict"]
     row["receipt_sha256"] = summary["receipt_sha256"]
+    row.update({k: True for k in _SUPERSEDE_FLAGS if summary.get(k)})
     if link := summary.get("proposal_sha256"):
         row["target_sha256"] = link
     if attempt := _staged_attempt(row, summary):
@@ -936,6 +948,8 @@ def _retire_operation(old, row):
     if row.get("action") == "check" and (summary := _daily_summary(old, row)):
         _bind_display_check(row, summary)
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
+    if row.get("clean_commit"):
+        _drop_superseded(old.parent, row)
     _rotate_attention(old, row, marker)
     if alias := _alternate_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
@@ -946,9 +960,21 @@ def _retire_operation(old, row):
     old.with_suffix(".daily").unlink(missing_ok=True)
 
 
+def _drop_superseded(directory, clean):
+    """A retired clean check must not turn the failures it superseded red again."""
+    start = _parse_time(clean.get("started_at"))
+    for marker in directory.glob("attention-*.json"):
+        prior = live_record(marker)
+        ended = _parse_time(prior.get("heartbeat_at"))
+        if prior.get("no_findings") is True and start and ended and start >= ended:
+            marker.unlink(missing_ok=True)
+
+
 def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
-        existing = live_record(marker)
+        existing = _failure_to_keep(live_record(marker), row)
+        if existing is None:
+            return
         if (
             existing
             and _notice(row)
@@ -1097,6 +1123,9 @@ class LiveOperation:
             exit_code=exit_code,
         )
         if status != "running":
+            note = live_record(self.path.with_suffix(".current")).get("not_run")
+            if (note, exit_code) == ("usage", 2):
+                self.state["not_run"] = note
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
                 view = _scan_summary(live_record(self.path.with_suffix(".daily")))
@@ -1330,9 +1359,15 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
+        **({"not_run": "usage"} if row.get("not_run") == "usage" else {}),
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
+            else {}
+        ),
+        **(
+            {"no_findings": True}
+            if action == "check" and row.get("no_findings") is True
             else {}
         ),
         "brick": row["brick"],
@@ -2063,32 +2098,6 @@ def _review_summary(review):
     )
 
 
-def _daily_milestone(report):
-    """Keep only a bounded result from the local check, never incident details."""
-    if report["verdict"] == "BLOCK":
-        if any(
-            row.get("lane") == "assembly"
-            and (row.get("build") or {}).get("status") == "waiting_for_human"
-            for row in report["lanes"]
-        ):
-            return "checkpoint"
-        return "blocked"
-    if report["verdict"] != "PASS":
-        return "review"
-    proof = report.get("regression") or {}
-    if proof.get("state") == "VERIFIED" and all(
-        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
-        for key in (
-            "patch_sha256",
-            "proof_sha256",
-            "rehearsal_sha256",
-            "contract_sha256",
-        )
-    ):
-        return "repair"
-    return "passed"
-
-
 def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
     """Bind a readback to the running command. Nested scans never own a check."""
     direct = _DIRECT.get() if operation is None else None
@@ -2314,6 +2323,7 @@ def record_daily_check(
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
+        view.update(_supersede_flags(report))
         _daily_lanes(view, report["lanes"])
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
@@ -2376,6 +2386,7 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     _policy_gap_summary(view, data.get("policy_gaps"))
     _expand_policy_gaps(view)
     _daily_binding(view, data, row)
+    _supersede_summary(view, data)
     if details and view.get("receipt_bound") and data.get("review_index"):
         from .security_sensors.fast_checks import _POLICY_REASONS
         from .webmcp import read_review
@@ -3096,32 +3107,6 @@ def operations_panel(root: Path, *, local=False) -> dict:
     }
 
 
-def _last_gates(operations):
-    """Do not let an older failure take over after the recent list rolls over."""
-    gates = {}
-    actions = {
-        "architecture",
-        "audit",
-        "check",
-        "scan",
-        "verify-workers",
-        "qa",
-        "strict",
-        "challenge",
-        "verify",
-        "gate",
-    }
-    for row in operations:
-        # A check with nothing staged is no gate, so it cannot replace one.
-        if row.get("verdict") == "NO_CHANGES":
-            continue
-        if row["action"] in actions and row["status"] == "finished":
-            prior = gates.get(row["brick"])
-            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
-                gates[row["brick"]] = row
-    return gates
-
-
 def _jev_counts(report):
     if (
         report["schema"] != "factory.jev-experimental-trial.v1"
@@ -3322,6 +3307,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         target = retry_target(workspace, "factory", "check", ["check", "--staged"])
         if latest.get("target_sha256") == compat_sha(target):
             latest["retry_staged"] = True
+    ran = [row for row in operations if not _not_run(row)]
     return {
         **summary,
         "session_savings": session,
@@ -3330,13 +3316,11 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         "jev": _jev_advisory(workspace),
         "workflow_label": workflow_label,
         "operations": operations[:24],
-        "last_gate_by_brick": _last_gates(operations),
+        "last_gate_by_brick": _last_gates(ran),
         "weekly": _weekly_view(workspace, window, locate=_live_directory_at),
         "redteam": {
             "wired": _wired_reports(workspace, window),
-            "latest": next(
-                (row for row in operations if row["brick"] == "redteam"), None
-            ),
+            "latest": next((row for row in ran if row["brick"] == "redteam"), None),
             "brief": _bridge_report(workspace, locate=_live_directory_at),
         },
         "issue_history": [
@@ -3346,7 +3330,7 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
         ],
         "failed_commands": sum(
             row["status"] == "finished" and row["exit_code"] not in (None, 0)
-            for row in operations
+            for row in ran
         ),
         **_usage_views(workspace),
         "local_usage": _live_local_usage(workspace),
@@ -3423,10 +3407,21 @@ def _superseded_attempt(row, newer):
     return False
 
 
+def _superseded_by_commit(row, newer):
+    """History, never a pass: this failure found nothing and later work came back clean."""
+    ended = _parse_time(row["heartbeat_at"])
+    if not (row.get("no_findings") and newer and ended and newer >= ended):
+        return False
+    row.update(history_only=True, superseded=True, resolved=False)
+    return True
+
+
 def _remember_retry(row, successes, superseding):
     started = _parse_time(row["started_at"])
     if not started:
         return
+    if row.get("clean_commit"):
+        superseding.setdefault("clean_commit", started)
     if row.get("staged_attempt") == "review":
         superseding.setdefault(_status_key(row), started)
     elif _successful_retry(row):
@@ -3481,8 +3476,9 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        if identity not in successes and _superseded_attempt(
-            row, scoped_success.get(_status_key(row))
+        if identity not in successes and (
+            _superseded_attempt(row, scoped_success.get(_status_key(row)))
+            or _superseded_by_commit(row, scoped_success.get("clean_commit"))
         ):
             continue
         _remember_display_scope(row, scoped_success, formats)
@@ -3527,9 +3523,9 @@ def _lost_contact(row):
 
 
 def _not_run(row: dict) -> bool:
-    """Exit 2 with no recorded result: the scan stopped before checking anything."""
+    """The parser refused the command, or a scan stopped before checking anything."""
     key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
-    return key == ("scan", "finished", 2, None)
+    return row.get("not_run") == "usage" or key == ("scan", "finished", 2, None)
 
 
 def _needs_review(row: dict) -> bool:
@@ -3659,7 +3655,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
 def _pulse_color(path, row):
     if row["status"] == "running":
         return "running"
-    if row["status"] != "finished" or row["exit_code"] is None:
+    if row["status"] != "finished" or row["exit_code"] is None or row.get("not_run"):
         return "unknown"
     if row["exit_code"]:
         return "red"
