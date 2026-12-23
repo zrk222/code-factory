@@ -192,6 +192,98 @@ def _lazy_import(module: str, symbol: str):
     return getattr(import_module(relative, __package__), symbol)
 
 
+def add_intake_parsers(sub, always_json: str) -> None:
+    """Register intake previews, plan handoff and source-bound decision commands."""
+    intake = sub.add_parser(
+        "intake",
+        help="resolve framework, intent, and acceptance evidence before mission creation",
+    )
+    intake_sub = intake.add_subparsers(dest="intake_cmd", required=True)
+    intake_plan = intake_sub.add_parser(
+        "plan",
+        allow_abbrev=False,
+        help="preview Intake Grill or hand an explicitly approved Codex plan to CF",
+    )
+    intake_plan.add_argument("prd")
+    intake_plan.add_argument("--root", default=".")
+    intake_plan.add_argument(
+        "--packet", help="workspace JSON draft or - for standard input"
+    )
+    intake_plan.add_argument(
+        "--approved-by", help="named human who confirmed this exact packet"
+    )
+    intake_plan.add_argument(
+        "--approve-sha256", help="reviewed packet digest, required to record"
+    )
+    intake_plan.add_argument("--json", action="store_true", help=always_json)
+    intake_grill = intake_sub.add_parser(
+        "grill", help="write a source-bound framework and intent decision worksheet"
+    )
+    intake_grill.add_argument("prd")
+    intake_grill.add_argument("--root", default=".")
+    intake_grill.add_argument("--project")
+    intake_grill.add_argument("--out")
+    intake_grill.add_argument("--force", action="store_true")
+    intake_grill.add_argument("--json", action="store_true")
+    intake_confirm = intake_sub.add_parser(
+        "confirm", help="bind named human framework, intent, and acceptance decisions"
+    )
+    intake_confirm.add_argument("intake")
+    intake_confirm.add_argument("--root", default=".")
+    intake_confirm.add_argument("--framework", required=True)
+    intake_confirm.add_argument("--intent", required=True)
+    intake_confirm.add_argument("--acceptance", required=True)
+    intake_confirm.add_argument(
+        "--external-effects", required=True, choices=("local_only", "human_controlled")
+    )
+    intake_confirm.add_argument("--approved-by", required=True)
+    intake_confirm.add_argument("--rationale", required=True)
+    intake_confirm.add_argument("--re-evaluate-when")
+    intake_confirm.add_argument("--out")
+    intake_confirm.add_argument("--force", action="store_true")
+    intake_confirm.add_argument("--json", action="store_true")
+    intake_verify = intake_sub.add_parser(
+        "verify", help="verify an intake worksheet or confirmation"
+    )
+    intake_verify.add_argument("receipt")
+    intake_verify.add_argument("--root", default=".")
+    intake_verify.add_argument("--confirmation", action="store_true")
+    intake_verify.add_argument("--json", action="store_true")
+    intake_read = intake_sub.add_parser(
+        "status", help="read local intake confirmation status"
+    )
+    intake_read.add_argument("--root", default=".")
+    intake_read.add_argument("--prd")
+    intake_read.add_argument("--json", action="store_true", help=always_json)
+    intake_parameters = intake_sub.add_parser(
+        "parameters",
+        aliases=("params",),
+        help="seal or verify bounded intake operating parameters",
+    )
+    intake_parameters_sub = intake_parameters.add_subparsers(
+        dest="intake_parameters_cmd", required=True
+    )
+    intake_parameters_seal = intake_parameters_sub.add_parser(
+        "seal", help="seal a confirmation-bound intake parameter envelope"
+    )
+    intake_parameters_seal.add_argument("request")
+    intake_parameters_seal.add_argument("--root", default=".")
+    intake_parameters_seal.add_argument("--out")
+    intake_parameters_seal.add_argument("--force", action="store_true")
+    intake_parameters_seal.add_argument("--json", action="store_true")
+    intake_parameters_verify = intake_parameters_sub.add_parser(
+        "verify", help="verify a sealed intake parameter envelope"
+    )
+    intake_parameters_verify.add_argument("receipt")
+    intake_parameters_verify.add_argument("--root", default=".")
+    intake_parameters_verify.add_argument("--json", action="store_true")
+    intake_parameters_read = intake_parameters_sub.add_parser(
+        "status", help="read intake parameter envelope status"
+    )
+    intake_parameters_read.add_argument("--root", default=".")
+    intake_parameters_read.add_argument("--json", action="store_true")
+
+
 def add_prd_intent_parsers(sub) -> None:
     """Register explicit PRD compilation and signed sealing commands."""
     draft = sub.add_parser("intent", help="compile named PRD assertions")
@@ -338,6 +430,10 @@ def _workflow_action_08(a):
 
 
 def _workflow_action_09(a):
+    if a.cmd == "intake" and a.intake_cmd == "plan":
+        return _lazy_import("plan_proof_review", "codex_intake")(
+            Path(a.root), Path(a.prd), a.packet, a.approved_by, a.approve_sha256
+        )
     if a.cmd == "intake":
         result = _lazy_import("intake_grill", "intake_status")(
             Path(a.root), Path(a.prd) if a.prd else None

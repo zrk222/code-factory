@@ -141,7 +141,6 @@ def _validator_has_tagged_artifact(job: Any, artifact_name: str) -> bool:
 
 def _fan_in_context(workflow: str) -> dict[str, Any]:
     try:
-        # libyaml parses the 50KB publish workflow ~15x faster with identical output.
         document = read_yaml(workflow, strings_only=True)
     except yaml.YAMLError:
         document = None
@@ -731,6 +730,8 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "builtin_packs/**/*.json",
         "builtin_packs/**/*.yaml",
         "data/*.json",
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",

@@ -38,6 +38,7 @@ from .ide_playbook import (
     _HOST_SHELLS,
     _host_reply,
     _host_hooks_plan,
+    _install_codex_plan_skill,
     _ledger,
     _ledger_add,
     _ledger_events,
@@ -137,7 +138,9 @@ def add_parser(sub: Any) -> None:
     host_hook.add_argument("--host", choices=_HOSTS, required=True)
     host_hook.add_argument("--event", choices=("post-tool", "stop"))
     host_hook.add_argument(
-        "--install", action="store_true", help="add both hooks to the host's settings"
+        "--install",
+        action="store_true",
+        help="add both hooks and, for Codex, the Plan Mode intake skill",
     )
     host_hook.add_argument("--root", default=".")
     host_hook.add_argument(
@@ -943,6 +946,9 @@ def _install_settings(plan: tuple) -> dict[str, Any]:
     from .mcp_setup import write_editor_settings
 
     target, original, config, editor, report = plan
+    if report.get("host") == "codex":
+        report["plan_skill"] = _install_codex_plan_skill(target.parent.parent)
+        report["updated"] |= report["plan_skill"]["updated"]
     if config is not None:
         target.parent.mkdir(parents=True, exist_ok=True)
         write_editor_settings(target, original, config, editor)

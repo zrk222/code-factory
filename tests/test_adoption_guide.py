@@ -800,6 +800,188 @@ def _confirmation_intake_admission(tmp_path: Path) -> dict:
     )
 
 
+def _codex_packet(tmp_path):
+    source = _prd(tmp_path)
+    return {
+        "schema": "factory.codex_intake.v1",
+        "source": {"path": source.name, "sha256": _sha(source)},
+        "plan_id": "receipt",
+        "items": [
+            {
+                "id": "submit",
+                "paths": ["submit.py"],
+                "test_paths": ["tests/test_submit.py"],
+                "review_tier": "standard",
+            }
+        ],
+        "answers": {
+            "framework": "python-service",
+            "intent": "A reviewer can create a local receipt from a valid request.",
+            "acceptance": "The CLI writes a visible receipt under .factory for a valid request.",
+            "external_effects": "local_only",
+            "forbidden": "Do not replace an existing receipt.",
+            "negative_case": "Submitting a duplicate ID must return an error.",
+            "pr_review": "An independent reviewer checks the duplicate receipt test.",
+            "rationale": "The existing surface is the local Python CLI.",
+        },
+    }
+
+
+def _plan_cli(root, capsys, *args, error=False):
+    status = main(["intake", "plan", "PRD.md", "--root", str(root), "--json", *args])
+    captured = capsys.readouterr()
+    assert status == (1 if error else 0), captured
+    return json.loads(captured.err if error else captured.out)
+
+
+def test_codex_intake_preview_is_scoped_read_only_and_matches_mcp(tmp_path, capsys):
+    from factoryline.mcp import _intake_status
+
+    packet = _codex_packet(tmp_path)
+    preview = _plan_cli(tmp_path, capsys)
+    assert (
+        preview
+        == _intake_status(tmp_path, {"prd_path": "PRD.md"})["status"]["plan_mode"]
+    )
+    assert preview["source"] == packet["source"]
+    assert preview["questions"][0]["choices"] == ["python-service"]
+    assert preview["status"] == "needs_decisions"
+    assert not (tmp_path / ".factory").exists()
+    assert "REQ-1" not in json.dumps(preview)
+    assert "plan_mode" not in intake_status(tmp_path)
+
+
+def test_codex_intake_hands_one_plan_to_product_and_proof(tmp_path, capsys):
+    from factoryline.plan_proof_review import (
+        PlanProofReviewError,
+        review_plan_proof,
+        validate_agent_plan,
+    )
+
+    packet = _codex_packet(tmp_path)
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    args = ["--packet", path.name]
+    preview = _plan_cli(tmp_path, capsys, *args)
+    assert preview["status"] == "needs_approval" and preview["packet_sha256"] == _sha(
+        path
+    )
+    assert not (tmp_path / ".factory").exists()
+    args += ["--approved-by", "release-owner", "--approve-sha256", _sha(path)]
+    result = _plan_cli(tmp_path, capsys, *args)
+    assert result["status"] == "recorded" and not any(result["authority"].values())
+    assert _plan_cli(tmp_path, capsys, *args) == result
+    plan = validate_agent_plan(tmp_path / result["plan"])
+    assert (
+        plan["provider"] == "codex"
+        and plan["approval"]["approved_by"] == "release-owner"
+    )
+    assert plan["items"][0]["test_paths"] == ["tests/test_submit.py"]
+    assert _sha(tmp_path / result["plan"]) == result["plan_sha256"]
+    confirmation = tmp_path / result["confirmation"]
+    assert verify_intake_confirmation(tmp_path, confirmation)["valid"]
+    graph = compile_product_prd(tmp_path / "PRD.md", tmp_path, intake_path=confirmation)
+    assert graph["intake"]["framework"] == "python-service"
+    assert "PRODUCT_INTAKE_CONFIRMATION_BOUND" in graph["markers"]
+    plan_path = tmp_path / result["plan"]
+    changed = ["submit.py", "tests/test_submit.py"]
+    review = review_plan_proof(tmp_path, plan_path, changed=changed)
+    assert review["alignment"]["unplanned_changed_paths"] == []
+    assert review["plan"]["plan_id"] == packet["plan_id"]
+    binding = json.loads((tmp_path / result["handoff"]).read_text(encoding="utf-8"))
+    assert binding["packet_sha256"] == _sha(path)
+    assert binding["answers"]["forbidden"] == packet["answers"]["forbidden"]
+    assert binding["plan_sha256"] == result["plan_sha256"]
+    scoped = _plan_cli(tmp_path, capsys)
+    assert scoped["status"] == "confirmed" and not scoped["questions"]
+    assert packet["answers"]["intent"] not in json.dumps(scoped)
+    assert not (tmp_path / ".factory/missions").exists()
+    original = plan_path.read_bytes()
+    plan_path.write_bytes(original.replace(b'"submit.py"', b'"other.py"'))
+    with pytest.raises(PlanProofReviewError, match="handoff"):
+        review_plan_proof(tmp_path, plan_path, changed=changed)
+    plan_path.write_bytes(original)
+    (tmp_path / "PRD.md").write_text(PRD + "\n", encoding="utf-8")
+    assert _plan_cli(tmp_path, capsys)["status"] == "needs_decisions"
+    with pytest.raises(PlanProofReviewError, match="handoff"):
+        review_plan_proof(tmp_path, plan_path, changed=changed)
+
+
+def test_codex_intake_stdin_rejects_duplicate_keys_and_source_gaps(
+    tmp_path, capsys, monkeypatch
+):
+    import io
+    import sys
+
+    packet = _codex_packet(tmp_path)
+    raw = json.dumps(packet).encode()
+
+    def preview(data, error=False):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+        return _plan_cli(tmp_path, capsys, "--packet", "-", error=error)
+
+    assert preview(raw)["status"] == "needs_approval"
+    preview(b'{"answers":{},' + raw[1:], error=True)
+    preview(b" " * 65537, error=True)
+    prd = tmp_path / "PRD.md"
+    prd.write_text(PRD.split("## Acceptance")[0], encoding="utf-8")
+    packet["source"]["sha256"] = _sha(prd)
+    assert _plan_cli(tmp_path, capsys)["status"] == "needs_input"
+    preview(json.dumps(packet).encode(), error=True)
+    assert not (tmp_path / ".factory").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "approval",
+        "drift",
+        "source",
+        "items",
+        "effects",
+        "nested",
+        "outside",
+        "reserved",
+        "tier",
+        "tests",
+    ],
+)
+def test_codex_intake_rejects_stale_or_unsafe_handoffs_before_writes(
+    tmp_path, capsys, fault
+):
+    packet = _codex_packet(tmp_path)
+    path = tmp_path / "packet.json"
+    if fault == "items":
+        packet["items"][0]["paths"] = ["../outside.py"]
+    if fault == "reserved":
+        packet["items"][0]["paths"] = [".Factory/ops.json"]
+    if fault == "tier":
+        packet["items"][0]["review_tier"] = []
+    if fault == "tests":
+        packet["items"][0]["test_paths"] = []
+    if fault == "effects":
+        packet["answers"]["external_effects"] = "deploy"
+    if fault == "nested":
+        packet["answers"]["approved_by"] = "self"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    digest = _sha(path)
+    if fault == "drift":
+        path.write_bytes(path.read_bytes() + b" ")
+    if fault == "source":
+        (tmp_path / "PRD.md").write_text(PRD + "\n", encoding="utf-8")
+    args = [
+        "--packet",
+        "../packet.json" if fault == "outside" else path.name,
+        "--approved-by",
+        "owner",
+    ]
+    if fault != "approval":
+        args.extend(["--approve-sha256", digest])
+    _plan_cli(tmp_path, capsys, *args, error=True)
+    # An attempted approval can leave operational telemetry, never plan evidence.
+    assert {p.name for p in (tmp_path / ".factory").glob("*")} <= {"ops"}
+
+
 def test_intake_is_source_bound_idempotent_and_has_no_execution_authority(
     tmp_path: Path,
 ):
