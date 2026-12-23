@@ -9,12 +9,10 @@ authority.  The module records only bounded hashes and declared facts.
 from __future__ import annotations
 
 import argparse
-import ast
 import contextlib
 import ctypes
 import io
 import sys
-import copy
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -26,13 +24,19 @@ import tempfile
 from typing import Any, Iterable
 from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
-from . import compat_sha as _finding_sha
 from . import file_sha256 as _file_sha
 from . import CodedMessageError
+from .proof_delta_telemetry import (
+    _declaration_rename as _declaration_rename,
+    _enclosing_python_symbol as _enclosing_python_symbol,
+    _finding_coordinate as _finding_coordinate,
+    _finding_scan_order as _finding_scan_order,
+    _legacy_static_finding_id as _legacy_static_finding_id,
+    _normalized_code_span as _normalized_code_span,
+)
 from datetime import date
 from datetime import timedelta
 from itertools import islice
-from urllib.parse import quote
 
 try:
     import resource
@@ -1613,119 +1617,6 @@ def write_scan_sarif(root: Path, relative: str, document: dict[str, Any]) -> Pat
     path = _scan_baseline_file(root, relative, "SARIF output")
     _atomic_text(path, json.dumps(document, indent=2, sort_keys=True), overwrite=True)
     return path
-
-
-def _legacy_static_finding_id(row: dict[str, Any]) -> str:
-    """Compute legacy line-dependent SHA-256 matching prior ``_sarif_result`` hash."""
-
-    severity = row.get("severity", "INFO")
-    severity = severity if isinstance(severity, str) and len(severity) <= 32 else "INFO"
-    rule = row.get("code") or row.get("rule_id") or "FINDING"
-    rule = (
-        rule
-        if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", rule)
-        else "FINDING"
-    )
-    msg = row.get("message") or row.get("summary") or row.get("remediation")
-    msg_text = msg if isinstance(msg, str) and msg else "Review finding evidence."
-    result: dict[str, Any] = {
-        "ruleId": rule,
-        "level": {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning"}.get(
-            severity.upper(), "note"
-        ),
-        "message": {
-            "text": "".join(c if c.isprintable() else " " for c in msg_text)[:2048]
-            or "Review finding evidence."
-        },
-        "properties": {"originalSeverity": severity},
-    }
-    path, line = row.get("path"), row.get("line")
-    if isinstance(path, str) and path and type(line) is int and line > 0:
-        result["locations"] = [
-            {
-                "physicalLocation": {
-                    "artifactLocation": {"uri": quote(path, safe="/")},
-                    "region": {"startLine": line},
-                }
-            }
-        ]
-    return sha256(
-        json.dumps(result, sort_keys=True, ensure_ascii=True).encode()
-    ).hexdigest()
-
-
-def _finding_coordinate(row: dict[str, Any], name: str, default: int = 0) -> int:
-    value = row.get(name)
-    return int(value or default) if isinstance(value, int) else default
-
-
-def _finding_scan_order(row: dict[str, Any]) -> tuple[str, int, int, str]:
-    return (
-        str(row.get("path") or ""),
-        _finding_coordinate(row, "line"),
-        _finding_coordinate(row, "column"),
-        str(row.get("code") or row.get("rule_id") or ""),
-    )
-
-
-def _declaration_rename(row, tree, role_pattern):
-    """Bind only a standalone literal declaration, optionally returned directly."""
-    line = _finding_coordinate(row, "line")
-    scope = next(
-        (
-            node
-            for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.lineno <= line <= node.end_lineno
-        ),
-        tree,
-    )
-    if len(scope.body) > 2:
-        return None
-    match scope.body:
-        case [
-            ast.Assign(
-                targets=[ast.Name(id=name)], value=ast.Constant() as value
-            ) as assignment,
-            *rest,
-        ]:
-            pass
-        case _:
-            return None
-    roles = role_pattern.findall(name.lower())
-    if (
-        assignment.lineno != line
-        or assignment.end_lineno != line
-        or row.get("facts") != {"name": name}
-        or len(roles) != 1
-        or not _simple_declaration_use(scope, name, rest)
-    ):
-        return None
-    header = copy.copy(scope)
-    header.body = []
-    return _finding_sha(
-        [
-            "factory.declaration-rename.v1",
-            row["path"],
-            row["code"],
-            row.get("message"),
-            roles,
-            ast.dump(header),
-            ast.dump(value),
-            bool(rest),
-        ]
-    )
-
-
-def _simple_declaration_use(scope, name, rest):
-    if any(isinstance(node, ast.arg) and node.arg == name for node in ast.walk(scope)):
-        return False
-    match rest:
-        case []:
-            return True
-        case [ast.Return(value=ast.Name(id=returned))]:
-            return returned == name
-    return False
 
 
 # TypeScript 5.9.3. SHA-256 over sorted filename:sha256 lines (LF), pinned from

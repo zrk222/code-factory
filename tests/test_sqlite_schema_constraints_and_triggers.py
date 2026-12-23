@@ -9,6 +9,7 @@ import pytest
 
 from factoryline.import_context import _db_python_context_export_stable
 from factoryline.intent_quality import _database_structure, database_structure
+from conftest import run_script
 
 
 def graph(sql):
@@ -251,7 +252,7 @@ def source_with(argument):
 
 def test_pure_parameters_keep_valid_query_and_scoped_schema():
     source = source_with("1")
-    exec(source, {})
+    run_script(source)
     result = project(source)
     assert result["status"] == "COMPLETE", result["gaps"]
     assert len(result["queries"]) == 1
@@ -269,7 +270,7 @@ def test_pure_parameters_keep_valid_query_and_scoped_schema():
 def test_effectful_argument_cannot_leave_stale_outer_query(argument, error):
     source = source_with(argument)
     with pytest.raises(error):
-        exec(source, {})
+        run_script(source)
     result = project(source)
     assert result["status"] == "INCOMPLETE"
     assert not [query for query in result["queries"] if query["source"]["line"] == 4]
@@ -292,7 +293,7 @@ def test_unknown_argument_callback_does_not_preserve_prior_schema():
         "    db.execute('SELECT value FROM things WHERE 1 = ?', (mutate(),))\n"
     )
     with pytest.raises(sqlite3.OperationalError):
-        exec(source, {})
+        run_script(source)
     result = project(source)
     assert result["status"] == "INCOMPLETE"
     assert not any(query["operation"] == "select" for query in result["queries"])
@@ -307,7 +308,7 @@ def test_rebound_receiver_is_not_replaced_with_post_argument_connection():
         "    first.execute('SELECT value FROM things WHERE 1 = ?', ((first := second, 1)[1],))\n"
     )
     # Python captured first.execute before the argument rebound first to second.
-    exec(source, {})
+    run_script(source)
     result = project(source)
     assert result["status"] == "INCOMPLETE"
     assert not any(query["operation"] == "select" for query in result["queries"])

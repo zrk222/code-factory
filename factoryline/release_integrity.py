@@ -141,7 +141,6 @@ def _validator_has_tagged_artifact(job: Any, artifact_name: str) -> bool:
 
 def _fan_in_context(workflow: str) -> dict[str, Any]:
     try:
-        # libyaml parses the 50KB publish workflow ~15x faster with identical output.
         document = read_yaml(workflow, strings_only=True)
     except yaml.YAMLError:
         document = None
@@ -573,6 +572,18 @@ def _openvsx_dependency_passes(validate: str, publish: str) -> bool:
     )
 
 
+def _blank_exception_refused(gate: str) -> bool:
+    """A reason without a version must stop, never fall back to an older release."""
+    return bool(
+        re.search(
+            r'elif \[\[ -z "\$EXCEPTION_VERSION" \]\]; then\n'
+            r'\s+echo "A cadence exception must name its exact version\." >&2\n'
+            r"\s+exit 1\n",
+            gate,
+        )
+    )
+
+
 def _openvsx_preflight_passes(workflow: str, validate: str, publish: str) -> bool:
     exception_guard = validate.find("Validate one-time cadence exception request")
     preflight_step = validate.find("Require the sealed candidate preflight")
@@ -583,8 +594,8 @@ def _openvsx_preflight_passes(workflow: str, validate: str, publish: str) -> boo
         and "cadence_exception_reason:" in workflow
         and 0 <= exception_guard < preflight_step
         and 'test "$PUBLISH" = true' in exception_gate
-        and 'test "$RELEASE_REF" = vscode-v1.1.4+build.1' in exception_gate
-        and "require('./package.json').version\")\" = 1.1.4" in exception_gate
+        and _blank_exception_refused(exception_gate)
+        and "1.1.4" not in workflow
         and 'test "${#EXCEPTION_REASON}" -ge 12 && test "${#EXCEPTION_REASON}" -le 500'
         in exception_gate
         and (
@@ -719,6 +730,8 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "builtin_packs/**/*.json",
         "builtin_packs/**/*.yaml",
         "data/*.json",
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",
@@ -726,6 +739,7 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "mutation_proof.mjs",
         "studio_live.html",
         "studio_integrations.html",
+        "antigravity_live.html",
         "appforge_gallery.html",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",

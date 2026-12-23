@@ -900,13 +900,12 @@ def _make_scan_shard(shard: Path) -> None:
         return
     shard.mkdir(mode=0o700, parents=True, exist_ok=True)
     shards = [p for p in shard.parent.iterdir() if _SCAN_SHARD_NAME.fullmatch(p.name)]
-    if len(shards) <= _STATIC_SCAN_DISK_MAX_ENTRIES:
-        return
     shards.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     for old in shards[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
         with suppress(OSError):
             if old != shard and not is_workspace_link(old):
-                (old / "observations.bin").unlink(missing_ok=True)
+                for item in old.glob("observations*"):
+                    item.unlink()
                 old.rmdir()
 
 
@@ -919,8 +918,7 @@ def _static_scan_cache_dir() -> Path | None:
 
 
 def _read_scan_cache(disk_cache_key):
-    cache_dir = _static_scan_cache_dir()
-    if cache_dir is None:
+    if (cache_dir := _static_scan_cache_dir()) is None:
         return None
     entry_path = cache_dir / f"cf-scan-{disk_cache_key}.json"
     try:

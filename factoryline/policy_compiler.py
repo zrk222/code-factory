@@ -14,8 +14,21 @@ from typing import Any
 import hashlib
 import json
 import os
+import re
 import sys
 from . import CodedMessageError
+from .meter import (
+    WIN_BELOW_NORMAL,
+    WIN_IDLE,
+    faster_power_scheme,
+    parse_power_schemes,
+    run_local_command,
+    run_powercfg,
+    win32_priority_class,
+    win32_set_below_normal,
+    win32_terminate_pid,
+    windows_processes,
+)
 
 try:
     import tomllib as _tomllib
@@ -567,18 +580,419 @@ def _print_onboard_plan(plan: dict[str, Any]) -> None:
         print(f"    {label}: {command}")
 
 
-def run_doctor_fix_cli(root: Path, *, fix: bool, apply: bool, as_json: bool) -> int:
-    """Render, or with --apply create, the `factory doctor --fix` plan."""
-    if apply and not fix:
-        print("doctor: --apply needs --fix", file=sys.stderr)
-        return 2
+CPU_OPTIMIZATION_SCHEMA = "factory.doctor-cpu.v1"
+_CPU_STATE_REL = Path(".factory") / "cpu-opt-state.json"
+_CF_WORKER_CMD_RE = re.compile(
+    r"multiprocessing\.spawn|factoryline\.cli_|-m\s+(?:factoryline|pytest)|execnet|"
+    r"import sys;exec\(eval\(sys\.stdin\.readline\(\)\)\)",
+    re.IGNORECASE,
+)
+_ORPHAN_PLAYWRIGHT_RE = re.compile(r"playwright\\driver\\node\.exe", re.IGNORECASE)
+
+
+def cpu_power_advisory(
+    *, platform: str | None = None, runner=None
+) -> dict[str, Any] | None:
+    """Return a non-mutating 1-line Windows power-plan advisory if a faster plan exists."""
+    if (sys.platform if platform is None else platform) != "win32":
+        return None
+    exec_runner = run_local_command if runner is None else runner
+    rc_act, out_act, _ = exec_runner(["powercfg", "/getactivescheme"], 5.0)
+    rc_lst, out_lst, _ = exec_runner(["powercfg", "/list"], 5.0)
+    if rc_act != 0 or rc_lst != 0:
+        return None
+    active = parse_power_schemes(out_act)
+    if not active:
+        return None
+    active_guid, active_name = active[0]
+    target = faster_power_scheme(parse_power_schemes(out_lst), active_guid)
+    return (
+        None
+        if target is None
+        else {
+            "active_power_plan": active_name,
+            "available_power_plan": target[1],
+            "command": "factory doctor --optimize-cpu --apply",
+        }
+    )
+
+
+def _save_cpu_state(root: Path | None, before: tuple, target: tuple) -> None:
+    if root is None:
+        return
+    path = root / _CPU_STATE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    names = ("previous_guid", "previous_name", "applied_guid", "applied_name")
+    state = dict(zip(names, (*before, *target), strict=True))
+    path.write_text(
+        json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def _power_plan_step(apply: bool, runner, root: Path | None, warnings) -> dict:
+    active_text = run_powercfg(runner, warnings, "/getactivescheme") or ""
+    list_text = run_powercfg(runner, warnings, "/list") or ""
+    before = next(iter(parse_power_schemes(active_text)), (None, None))
+    target = faster_power_scheme(parse_power_schemes(list_text), before[0])
+    result = {
+        "power_plan_before": {"guid": before[0], "name": before[1]},
+        "power_plan_after_guid": before[0],
+        "revert_command": None,
+    }
+    if target is None:
+        return result | {"actions": []}
+    status = "planned"
+    if apply:
+        done = run_powercfg(runner, warnings, "/setactive", target[0]) is not None
+        status = "applied" if done else "failed"
+        if done:
+            result["power_plan_after_guid"] = target[0]
+        if done and before[0]:
+            result["revert_command"] = f"powercfg /setactive {before[0]}"
+            _save_cpu_state(root, before, target)
+    action = {
+        "id": "windows_power_plan",
+        "status": status,
+        "from": before[1] or before[0],
+        "to": target[1],
+        "target_guid": target[0],
+    }
+    return result | {"actions": [action]}
+
+
+def _is_headless_orphan(row: dict[str, Any], live: set[int]) -> bool:
+    driver = row["name"] == "node.exe" and _ORPHAN_PLAYWRIGHT_RE.search(row["command"])
+    headless = row["name"] == "chrome-headless-shell.exe" or bool(driver)
+    return headless and row["parent"] not in live
+
+
+def _worker_step(
+    apply: bool, runner, warnings, get_priority, set_below_normal, terminate_pid
+) -> dict:
+    rows = [row for row in windows_processes(runner, warnings) if row["pid"]]
+    live = {row["pid"] for row in rows}
+    orphans = [row["pid"] for row in rows if _is_headless_orphan(row, live)]
+    busy = [
+        row["pid"]
+        for row in rows
+        if row["name"] == "python.exe"
+        and row["pid"] != os.getpid()
+        and _CF_WORKER_CMD_RE.search(row["command"])
+        and get_priority(row["pid"]) not in (WIN_BELOW_NORMAL, WIN_IDLE)
+    ]
+    lowered = [pid for pid in busy if apply and set_below_normal(pid)]
+    reaped = [pid for pid in orphans if apply and terminate_pid(pid)]
+    status = "applied" if apply else "planned"
+    actions: list[dict[str, Any]] = []
+    if busy:
+        actions.append(
+            {
+                "id": "deprioritize_cf_python_workers",
+                "status": status,
+                "candidate_pids": busy,
+                "applied_pids": lowered,
+                "priority": "BelowNormal",
+            }
+        )
+    if orphans:
+        actions.append(
+            {
+                "id": "reap_dead_parent_headless_orphans",
+                "status": status,
+                "candidate_pids": orphans,
+                "reaped_pids": reaped,
+            }
+        )
+    workers = {
+        "deprioritize_candidates": busy,
+        "deprioritized_pids": lowered,
+        "orphan_candidates": orphans,
+        "reaped_orphan_pids": reaped,
+    }
+    return {"workers": workers, "actions": actions}
+
+
+def _cpu_action_summary(plan: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for action in plan.get("actions") or []:
+        if action["id"] == "windows_power_plan":
+            parts.append(str(action.get("to") or "High performance"))
+            continue
+        lowering = action["id"] == "deprioritize_cf_python_workers"
+        done = action.get("applied_pids" if lowering else "reaped_pids")
+        count = len(done or action.get("candidate_pids") or [])
+        noun = ("worker" if lowering else "orphan") + ("s" if count != 1 else "")
+        parts.append(f"{count} {noun} {'-> BelowNormal' if lowering else 'reaped'}")
+    return " · ".join(parts) if parts else "Windows CPU optimized"
+
+
+def _other_platform_cpu(plat: str, workers: int) -> dict[str, Any]:
     try:
-        plan = build_onboard_plan(root, apply=apply)
-    except (OSError, PolicyCompileError) as exc:
-        print(f"doctor --fix refused: {exc}", file=sys.stderr)
-        return 2
-    if as_json:
-        print(json.dumps(plan, indent=2, sort_keys=True))
+        load = [round(value, 2) for value in os.getloadavg()]
+    except (AttributeError, OSError):
+        load = None
+    return {
+        "platform_remediation_supported": False,
+        "load_avg": load,
+        "actions": [],
+        "warnings": [],
+        "guidance": f"Windows powercfg/priority remediation is not applicable on {plat}; "
+        f"cap parallel test/scan workers to {workers} to avoid oversubscription.",
+    }
+
+
+def build_cpu_optimization_plan(
+    *,
+    apply: bool = False,
+    platform: str | None = None,
+    runner=None,
+    root: Path | None = None,
+    get_priority=win32_priority_class,
+    set_below_normal=win32_set_below_normal,
+    terminate_pid=win32_terminate_pid,
+) -> dict[str, Any]:
+    """Inspect CPU/worker pressure and, on Windows with apply=True, apply safe non-admin remediations."""
+    plat = platform or sys.platform
+    logical = os.cpu_count() or 1
+    plan: dict[str, Any] = {
+        "schema": CPU_OPTIMIZATION_SCHEMA,
+        "mode": "applied" if apply else "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": plat,
+        "cpu_logical_count": logical,
+        "recommended_max_workers": max(2, logical // 3),
+        "limits": [
+            "Non-admin user-level remediations only. Power plan changes can be reverted.",
+            "Never modifies registry Run keys, Windows Defender exclusions, or unrelated user applications.",
+            "Dry-run by default; pass --apply to execute planned actions.",
+        ],
+        "ok": True,
+    }
+    if plat == "win32":
+        run, warnings = runner or run_local_command, []
+        power = _power_plan_step(apply, run, root, warnings)
+        workers = _worker_step(
+            apply, run, warnings, get_priority, set_below_normal, terminate_pid
+        )
+        plan |= {"platform_remediation_supported": True, "warnings": warnings}
+        plan |= power | workers | {"actions": power["actions"] + workers["actions"]}
     else:
-        _print_onboard_plan(plan)
+        plan |= _other_platform_cpu(plat, plan["recommended_max_workers"])
+    return plan | {"summary": _cpu_action_summary(plan)}
+
+
+def _saved_power_plan(path: Path) -> dict[str, Any] | None:
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    guid = str(saved.get("previous_guid")) if isinstance(saved, dict) else ""
+    return (
+        saved
+        if re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", guid)
+        else None
+    )
+
+
+def revert_cpu_optimization(
+    root: Path, *, platform: str | None = None, runner=None
+) -> dict[str, Any]:
+    """Restore the previous Windows power plan saved by `factory doctor --optimize-cpu --apply`."""
+    plat = platform or sys.platform
+    result = {
+        "schema": CPU_OPTIMIZATION_SCHEMA,
+        "mode": "reverted",
+        "ok": False,
+        "platform": plat,
+    }
+    if plat != "win32":
+        return result | {
+            "message": f"Power-plan revert is only supported on Windows (current: {plat})."
+        }
+    saved = _saved_power_plan(root / _CPU_STATE_REL)
+    if saved is None:
+        return result | {
+            "message": "No saved power-plan state found in .factory/cpu-opt-state.json."
+        }
+    warnings: list[str] = []
+    run, guid = runner or run_local_command, saved["previous_guid"]
+    if run_powercfg(run, warnings, "/setactive", guid) is None:
+        return result | {"message": warnings[0]}
+    (root / _CPU_STATE_REL).unlink(missing_ok=True)
+    return result | {
+        "ok": True,
+        "restored_guid": guid,
+        "restored_name": saved.get("previous_name"),
+    }
+
+
+def _cpu_action_line(action: dict[str, Any]) -> str:
+    if action["id"] == "windows_power_plan":
+        text = f"Power plan: {action.get('from')} -> {action.get('to')}"
+    elif action["id"] == "deprioritize_cf_python_workers":
+        pids = action.get("applied_pids") or action.get("candidate_pids") or []
+        text = f"CF/pytest workers: {len(pids)} -> BelowNormal"
+    else:
+        pids = action.get("reaped_pids") or action.get("candidate_pids") or []
+        text = f"Dead-parent headless orphans: {len(pids)}"
+    return f"  - [{action['status']}] {text}"
+
+
+def _print_cpu_optimization_plan(plan: dict[str, Any]) -> None:
+    print(
+        f"factory doctor --optimize-cpu ({plan['mode']}) · {plan['platform']} "
+        f"· {plan['cpu_logical_count']} logical CPUs · recommended max workers: {plan['recommended_max_workers']}"
+    )
+    if not plan.get("platform_remediation_supported"):
+        print(f"  {plan.get('guidance', 'No platform remediation available.')}")
+        return
+    before = plan.get("power_plan_before") or {}
+    actions = plan.get("actions") or []
+    lines = [
+        f"  Power plan : {before.get('name') or before.get('guid') or 'unknown'}",
+        *map(_cpu_action_line, actions),
+    ]
+    if not actions:
+        lines.append(
+            "  Status     : already optimal (no safe CPU remediations needed)."
+        )
+    if plan.get("revert_command"):
+        lines.append(
+            f"  Revert     : factory doctor --optimize-cpu --revert  ({plan['revert_command']})"
+        )
+    lines += [f"  Warning    : {warning}" for warning in plan.get("warnings") or []]
+    if plan["mode"] == "dry_run" and actions:
+        lines.append("  Next step  : factory doctor --optimize-cpu --apply")
+    print("\n".join(lines))
+
+
+def _print_cpu_revert(result: dict[str, Any]) -> None:
+    name = result.get("restored_name") or result.get("restored_guid")
+    print(
+        f"Restored Windows power plan: {name}"
+        if result["ok"]
+        else f"doctor --optimize-cpu --revert: {result['message']}"
+    )
+
+
+def _emit(payload: dict[str, Any], as_json: bool, render) -> None:
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        render(payload)
+
+
+def _doctor_fix_error(fix: bool, apply: bool, cpu: bool, revert: bool) -> str | None:
+    if revert and not cpu:
+        return "doctor: --revert needs --optimize-cpu"
+    if apply and not (fix or cpu):
+        return "doctor: --apply needs --fix or --optimize-cpu"
+    if revert and apply:
+        return "doctor: use --apply or --revert, not both"
+    return None
+
+
+def run_doctor_fix_cli(
+    root: Path,
+    *,
+    fix: bool,
+    apply: bool,
+    as_json: bool,
+    optimize_cpu: bool = False,
+    revert: bool = False,
+) -> int:
+    """Render, or with --apply/--revert execute, `factory doctor --fix` / `--optimize-cpu`."""
+    if problem := _doctor_fix_error(fix, apply, optimize_cpu, revert):
+        print(problem, file=sys.stderr)
+        return 2
+    if revert:
+        result = revert_cpu_optimization(root)
+        _emit(result, as_json, _print_cpu_revert)
+        return 0 if result["ok"] else 2
+    steps: list[tuple[str, dict[str, Any], Any]] = []
+    if fix:
+        try:
+            onboard = build_onboard_plan(root, apply=apply)
+        except (OSError, PolicyCompileError) as exc:
+            print(f"doctor --fix refused: {exc}", file=sys.stderr)
+            return 2
+        steps.append(("onboard", onboard, _print_onboard_plan))
+    if optimize_cpu:
+        plan = build_cpu_optimization_plan(apply=apply, root=root)
+        steps.append(("cpu_optimization", plan, _print_cpu_optimization_plan))
+    if as_json and len(steps) > 1:
+        _emit({name: payload for name, payload, _render in steps}, True, None)
+        return 0
+    for _name, payload, render in steps:
+        _emit(payload, as_json, render)
     return 0
+
+
+def run_doctor_fix_args(args: Any) -> int:
+    """Dispatch parsed `factory doctor` remediation arguments."""
+    return run_doctor_fix_cli(
+        Path(args.root),
+        fix=args.fix,
+        apply=args.apply,
+        as_json=args.json,
+        optimize_cpu=args.optimize_cpu,
+        revert=args.revert,
+    )
+
+
+def _apply_cpu_plan(root: Path | None) -> dict[str, Any]:
+    plan = build_cpu_optimization_plan(apply=True, root=root)
+    failed = any(a.get("status") == "failed" for a in plan.get("actions", []))
+    completed = bool(plan.get("ok")) and not failed
+    return {**plan, "completed": completed, "needs_optimization": not completed}
+
+
+def cpu_panel_state(root: Path, *, apply: bool = False) -> dict[str, Any]:
+    """CPU row for the Antigravity pane: a cheap check, or one clicked apply."""
+    if apply:
+        plan = _apply_cpu_plan(root)
+        return {
+            key: plan.get(key)
+            for key in ("completed", "needs_optimization", "summary", "warnings")
+        }
+    advisory = cpu_power_advisory()
+    summary = f"Switch to {advisory['available_power_plan']}" if advisory else ""
+    return {"needs_optimization": advisory is not None, "summary": summary}
+
+
+def _trusted_cpu_post(handler: Any) -> bool:
+    headers = handler.headers
+    return bool(
+        handler._has_local_host()
+        and headers.get_all("Origin") == ["http://" + headers["Host"]]
+        and headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+        and headers.get_all("Content-Length") == ["0"]
+        and "Transfer-Encoding" not in headers
+        and handler._has_valid_token()
+    )
+
+
+def live_cpu_optimize_response(handler: Any, *, apply: bool) -> None:
+    """Serve loopback-authenticated GET/POST `/api/live/optimize-cpu` for CF Live."""
+    assisted = getattr(handler, "assistant", None) is not None
+    if apply:
+        if not _trusted_cpu_post(handler):
+            handler._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        plan = _apply_cpu_plan(getattr(handler, "studio_root", None))
+        handler._json(200, {**plan, "assisted": assisted})
+        return
+    same = handler.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+    if not (handler._has_local_host() and handler._has_valid_token() and same):
+        handler._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        return
+    plan = build_cpu_optimization_plan(apply=False)
+    supported = plan.get("platform_remediation_supported") and plan.get("actions")
+    handler._json(
+        200,
+        {
+            **plan,
+            "assisted": assisted,
+            "needs_optimization": bool(assisted and supported),
+        },
+    )

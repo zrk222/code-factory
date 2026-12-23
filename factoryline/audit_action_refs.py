@@ -7,7 +7,7 @@ import hashlib
 import ast
 import re
 import json
-from .worker_budget import scan_file_progress
+from .worker_budget import _SCAN_STATS, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -46,7 +46,7 @@ from .agent_contract import (
 )
 from . import import_context
 from .import_context import binding_walker_epoch
-from .import_context import prepared_security_snapshot_batch
+from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
 from contextlib import ExitStack
@@ -342,10 +342,20 @@ def _application_configuration_hashes(class_profiles):
 
 
 def _captured_application_source_bytes(
-    workspace, findings, bindings, source_bytes, *, capture_all_sources=False
+    workspace,
+    findings,
+    bindings,
+    source_bytes,
+    *,
+    capture_all_sources=False,
+    read_source=None,
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
+    if capture_all_sources and read_source is not None:
+        source_bytes = with_discarded_sources(
+            workspace, bindings, source_bytes, read_source
+        )
     captured = capture(
         workspace,
         findings,
@@ -801,8 +811,10 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
         )
         if bound:
             captured[path] = raw
-    if not captured:
-        return {}, False
+    kept = (_SCAN_STATS.get() or {}).get("second_pass")
+    native = kept.checked(captured) if kept else {}
+    if native.keys() == captured.keys():
+        return native, False
 
     from . import review_audits as audit
 
@@ -812,12 +824,15 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
     mutations = {}
     try:
         with audit._security_snapshot_analysis_batch({"source": model}):
-            native = {
-                path: _regenerate_native_findings(
-                    path, raw, source_model=model, provider_mutation_cache=mutations
+            for path in [name for name in captured if name not in native]:
+                native[path] = _regenerate_native_findings(
+                    path,
+                    captured[path],
+                    source_model=model,
+                    provider_mutation_cache=mutations,
                 )
-                for path, raw in captured.items()
-            }
+                if kept:
+                    kept.keep_check(path, native[path])
     except Exception:
         return {}, True
     return native, False
@@ -3452,41 +3467,6 @@ def _run_spawned_scan_chunk(payload):
         audit._SECURITY_ONLY_SCAN.reset(token)
 
 
-_SPAWN_LOCAL_KEYS = frozenset(
-    {
-        "_security_source_context",
-        "_security_launch_configs",
-        "_security_provider_mutation_cache",
-        "_security_provider_batch_index",
-        "_security_source_model",
-    }
-)
-
-
-def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
-    """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
-    if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
-        return None
-    cleaned = []
-    for path, calls, bindings, ctx, _tree in jobs:
-        if ctx.get("_callback_source_trees"):
-            return None
-        kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
-        cleaned.append((path, calls, bindings, kept))
-    bucket_count = max(1, min(workers, len(cleaned)))
-    buckets = [[] for _ in range(bucket_count)]
-    loads = [0] * bucket_count
-    ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
-    for item in ranked:
-        slot = min(range(bucket_count), key=loads.__getitem__)
-        buckets[slot].append(item)
-        loads[slot] += len(retained.get(item[0]) or b"") or 1
-    head = (workspace, dict(retained), *settings)
-    if precomputed is not None:
-        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
-    return [(*head, bucket) for bucket in buckets if bucket]
-
-
 def _merge_spawned_chunks(source_model_out, parts, order=None):
     """Absorb every chunk's settle state, as the fork path does, then merge rows."""
     _batch_absorb(source_model_out, [part[1] for part in parts])
@@ -3496,29 +3476,39 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _spawn_precomputed_fingerprints(source):
-    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
-
-
 def _collect_spawned_parts(pool, chunks):
-    parts = []
-    for part in pool.map(_run_spawned_scan_chunk, chunks):
-        if part is not None:
-            for path, row in part[0]:
-                scan_file_progress(path, row)
-        parts.append(part)
+    """Checkpoint ready chunks immediately, preserving deterministic batch order."""
+    from concurrent.futures import as_completed
+
+    pending = {}
+    parts = [None] * len(chunks)
+    try:
+        for index, chunk in enumerate(chunks):
+            pending[pool.submit(_run_spawned_scan_chunk, chunk)] = index
+        for future in as_completed(pending):
+            part = parts[pending.pop(future)] = future.result()
+            if part is not None:
+                for path, row in part[0]:
+                    scan_file_progress(path, row)
+    finally:
+        for future in pending:
+            future.cancel()
     return parts
+
+
+def _spawn_fallback(reason):
+    """Scan serially. The serial rows must replace any the failed pool returned."""
+    if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+        kept.forget(resumed=False)
+    return note_scan_dispatch(fallback=reason)
 
 
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
+    from .credential_role_constructor_provider import (
+        _spawn_precomputed_fingerprints,
+        _spawn_scan_chunks,
+    )
     from .worker_budget import persistent_spawn_pool, retire_spawn_pool
     from .worker_budget import spawn_pool_failure
 
@@ -3542,9 +3532,9 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
         parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
     except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
-        return note_scan_dispatch(fallback=spawn_pool_failure())
+        return _spawn_fallback(spawn_pool_failure())
     if any(part is None for part in parts):
-        return note_scan_dispatch(fallback="worker could not verify the full snapshot")
+        return _spawn_fallback("worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
@@ -3577,6 +3567,8 @@ def _batch_absorb(source_model_out, states):
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget()
             raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
         if item is not None:
             current.index.validated.update(item[1])

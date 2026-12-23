@@ -8,7 +8,7 @@ Give an agent the verdict first and fetch details when needed. In a three-report
 
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
-`factoryline-code-factory==0.55.0` and starts the existing
+`factoryline-code-factory==0.56.0` and starts the existing
 local stdio adapter through `uvx`:
 
 **Use it to give an AI coding client read-only facts about declared intent,
@@ -16,7 +16,7 @@ test challenges, Graph Ops, and review evidence—without handing that client
 write or release authority.**
 
 ```text
-uvx --from factoryline-code-factory==0.55.0 factory mcp serve
+uvx --from factoryline-code-factory==0.56.0 factory mcp serve
 ```
 
 Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
@@ -63,7 +63,7 @@ service, add write authority, or access credentials.
 
 [See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
 `code-factory-build-audit` plugin has its own version. Edition **2.0.2**
-uses Code Factory 0.55.0 for local review. Installing it leaves the core CLI version unchanged.
+uses Code Factory 0.56.0 for local review. Installing it leaves the core CLI version unchanged.
 
 From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
 then `muse plugins install plugins/muse-code-factory-audit --scope user`.
@@ -214,8 +214,8 @@ supported by current evidence.
 ## Release boundary
 
 The publisher normally calls `mcp-registry.yml` from protected main after
-a successful release. The v0.55.0 listing is held for Friday, December 25, 2026.
-For that update or to recover a missed listing, run
+a successful release. The separate Friday exception applied to v0.55.0 only.
+To recover a missed listing, run
 **Official MCP Registry** from main with the latest stable release tag and
 its full commit SHA. This only updates discovery metadata. It verifies the
 tag, main ancestry and the published wheel digest across GitHub and PyPI.

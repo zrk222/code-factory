@@ -6,8 +6,10 @@ import copy
 import hashlib
 import io
 import json
+import runpy
 import struct
 import subprocess
+import tempfile
 import textwrap
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -43,11 +45,21 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
 
 
 def _snippet(marker, workflow=WORKFLOW):
+    assert workflow.resolve().parent == WORKFLOW.parent
     text = workflow.read_text(encoding="utf-8")
     section = text.split(marker, 1)[1]
-    return textwrap.dedent(
+    source = textwrap.dedent(
         section.split("<<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     )
+
+    def run_step():
+        # Execute the checked-in step as a script, with the test's patched API.
+        with tempfile.TemporaryDirectory() as tmp:
+            step = Path(tmp) / "workflow_step.py"
+            step.write_text(source, encoding="utf-8")
+            runpy.run_path(str(step), run_name="__main__")
+
+    return run_step
 
 
 @pytest.mark.parametrize(
@@ -82,8 +94,10 @@ def test_publish_reuses_only_matching_signed_python_profile(
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
-    code = _snippet("- name: Require attested clean-runner evidence for this commit")
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_step = _snippet(
+        "- name: Require attested clean-runner evidence for this commit"
+    )
+    run_step()
     assert output.read_text() == f"release_tests_verified={str(eligible).lower()}\n"
 
 
@@ -139,18 +153,24 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.54.1", "zrk222", "v0.54.1", "true", True),
         ("v0.54.2", "zrk222", "v0.54.2", "true", True),
         ("v0.55.0", "zrk222", "v0.55.0", "true", True),
+        ("v0.56.0", "zrk222", "v0.56.0", "true", True),
         ("v0.54.1", "zrk222", "v0.54.1", "false", False),
         ("v0.54.2", "zrk222", "v0.54.2", "false", False),
         ("v0.55.0", "zrk222", "v0.55.0", "false", False),
+        ("v0.56.0", "zrk222", "v0.56.0", "false", False),
         ("v0.54.1", "other-user", "v0.54.1", "true", False),
         ("v0.54.2", "other-user", "v0.54.2", "true", False),
         ("v0.55.0", "other-user", "v0.55.0", "true", False),
+        ("v0.56.0", "other-user", "v0.56.0", "true", False),
         ("v0.54.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "", "true", False),
         ("v0.55.0", "zrk222", "", "true", False),
+        ("v0.56.0", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.55.0", "zrk222", "v0.54.2", "true", False),
+        ("v0.56.0", "zrk222", "v0.54.2", "true", False),
         ("v0.55.1", "zrk222", "v0.55.0", "true", False),
+        ("v0.56.1", "zrk222", "v0.56.0", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -196,15 +216,15 @@ def test_publish_guard_limits_exact_historical_approvals(
         "GITHUB_ACTOR": actor,
     }.items():
         monkeypatch.setenv(key, value)
-    code = _snippet(
+    run_step = _snippet(
         "- name: Enforce cadence using actual GitHub publication timestamps"
     )
     if accepted:
-        exec(compile(code, str(WORKFLOW), "exec"), {})
+        run_step()
         assert (tmp_path / "output").read_text() == f"exception_tag={tag}\n"
     else:
         with pytest.raises(SystemExit):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_step()
 
 
 def test_publish_0495_protected_exception_round_trips_exact_source_run(
@@ -227,10 +247,10 @@ def test_publish_0495_protected_exception_round_trips_exact_source_run(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "a" * 40)
-    code = _snippet(
+    run_step = _snippet(
         "- name: Require sealed release candidate preflight before external publication"
     )
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_step()
     path = Path(".factory/core-cadence-exception.json")
     result = candidate._cadence_exception_payload(
         tmp_path,
@@ -305,14 +325,14 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "CORE_ONLY": "true",
     }.items():
         monkeypatch.setenv(key, value)
-    code = _snippet(
+    run_step = _snippet(
         "- name: Enforce cadence using actual GitHub publication timestamps"
     )
     if accepted:
-        exec(compile(code, str(WORKFLOW), "exec"), {})
+        run_step()
     else:
         with pytest.raises(SystemExit):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_step()
 
 
 @pytest.mark.parametrize(
@@ -334,6 +354,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.54.1",
         "0.54.2",
         "0.55.0",
+        "0.56.0",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -357,10 +378,10 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "c" * 40)
-    code = _snippet(
+    run_step = _snippet(
         "- name: Require sealed release candidate preflight before external publication"
     )
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_step()
     path = Path(".factory/core-cadence-exception.json")
     value = json.loads(path.read_text(encoding="utf-8"))
     result = candidate._cadence_exception_payload(
@@ -379,7 +400,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         assert record["scope"] == ["core 0.50.1"]
         monkeypatch.setenv("CORE_ONLY", "false")
         with pytest.raises(SystemExit, match="core-only"):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_step()
     elif version in {
         "0.52.5",
         "0.52.6",
@@ -394,6 +415,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.54.1",
         "0.54.2",
         "0.55.0",
+        "0.56.0",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -409,6 +431,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.54.1": "Approve the v0.54.1 core-only exception",
             "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
             "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
+            "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]
@@ -445,7 +468,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
 ):
     workflow = WORKFLOW.with_name(workflow_name + ".yml")
     marker = "- name: Require the sealed candidate preflight"
-    code = _snippet(marker, workflow)
+    run_step = _snippet(marker, workflow)
     monkeypatch.chdir(tmp_path)
     Path(".factory").mkdir()
     Path("contract.json").write_text(json.dumps({"approved_by": "zrk222"}))
@@ -469,7 +492,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "d" * 40)
-    exec(compile(code, str(workflow), "exec"), {})
+    run_step()
     result = candidate._cadence_exception_payload(
         tmp_path,
         Path(".factory/release-cadence-exception.json"),
@@ -613,7 +636,7 @@ def reuse_api(tmp_path, monkeypatch):
 
 
 def test_exact_green_validation_run_can_be_reused(reuse_api, tmp_path):
-    exec(_snippet("- name: Verify exact prior validation producers before reuse"), {})
+    _snippet("- name: Verify exact prior validation producers before reuse")()
     outputs = dict(
         line.split("=", 1) for line in (tmp_path / "outputs").read_text().splitlines()
     )
@@ -728,9 +751,7 @@ def test_reuse_rejects_unbound_or_incomplete_producers(reuse_api, fault):
         target = target[key]
     target[route[-1]] = copy.deepcopy(replacement)
     with pytest.raises(SystemExit):
-        exec(
-            _snippet("- name: Verify exact prior validation producers before reuse"), {}
-        )
+        _snippet("- name: Verify exact prior validation producers before reuse")()
 
 
 @pytest.mark.parametrize("run_id", ["", "0", "1;exit", "../1", "-1", "123\n456"])
@@ -742,9 +763,7 @@ def test_reuse_rejects_invalid_run_id_before_api(reuse_api, monkeypatch, run_id)
         lambda *args, **kwargs: pytest.fail("API must not run"),
     )
     with pytest.raises(SystemExit):
-        exec(
-            _snippet("- name: Verify exact prior validation producers before reuse"), {}
-        )
+        _snippet("- name: Verify exact prior validation producers before reuse")()
 
 
 def test_ci_and_release_share_the_pinned_recall_gate():
@@ -1014,14 +1033,14 @@ def test_recovery_checks_actual_bytes_and_isolated_tooling(
             return rows
 
         monkeypatch.setattr(zipfile.ZipFile, "infolist", oversized)
-    code = _snippet(
+    run_step = _snippet(
         "- name: Bind recovered artifact bytes and installed tooling before preflight"
     )
     if fault is not None:
         with pytest.raises(SystemExit):
-            exec(code, {})
+            run_step()
     else:
-        exec(code, {})
+        run_step()
         receipt = json.loads(
             (workspace / "release-bundle/release-recovery.json").read_text()
         )

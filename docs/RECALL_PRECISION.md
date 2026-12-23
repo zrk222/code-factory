@@ -217,6 +217,55 @@ have seen other packets. This exposed development result cannot authorize
 a blind run or establish independent recall or false-positive rates.
 
 
+## Qualify conditional review on fresh responses
+
+Use this path to test whether new reviewers can reproduce the conditional
+strategy on the exposed development panel. The original 83 hits are a
+retention check after prediction. No historical vote enters the new decision.
+
+The trusted coordinator calls
+`collect_conditional(join, pin, adapter, journal, review, cap=840)` from
+`evals.run_detector_outcomes`. It requires a fresh randomized assignment and
+a verified packet inventory. Reserve up to 840 individual requests before
+starting. Two pairs review all 140 packets. A third pair reviews only the
+routed packets, so the total is 560 plus two requests per routed packet.
+A numerical cap cannot guarantee provider capacity.
+
+The callback `review(phase, arm, token, prompt)` runs one isolated request.
+Deliver only the prompt bytes, issue and numbered source to the model.
+Return the packet token, unique `request_id` and `session_id`, model,
+`prompt_sha256` and original `response` object. The adapter must enforce
+isolation, prevent repeat claims and disable internal retries. It must
+record provider usage separately. The coordinator writes an attempt before
+calling the adapter. Any failure leaves an incomplete journal. Preserve it.
+
+The collector and scorer share `_needs_followup`. The third pair reviews
+a case only when fewer than three exact locations were retained, the verdict
+is not ABSENT, and either the verdict is UNCLEAR or the first two pairs lack
+the same agreed top location. A unanimous ABSENT pair vetoes promotion.
+A follow-up can add only exact locations shared by both reviewers.
+
+Freeze the SHA-256 returned by the collector separately before scoring.
+It covers the ordered canonical JSON lines, including the profile, prompt
+digests, inventory, join, request order, raw responses and completion record.
+The scorer rechecks all bindings and derives the route again.
+
+```sh
+python -m evals.run_detector_outcomes --lane qualify-conditional \
+  --key run/join.jsonl --key-sha256 "$JOIN_SHA256" --adapter adapter.py \
+  --journal run/events.jsonl --capture-sha256 "$CAPTURE_SHA256" --out score.json
+```
+
+Registration requires at least 88/100 exact hits retaining all 83 original
+hits. At most one of the 40 controls may receive any PRESENT vote across
+all rounds. Count distinct cases with any UNCLEAR vote or final abstention,
+up to five originals and one control. The report separates these conservative
+counts from the combined verdict. A successful exit permits consideration
+for registration only. This command cannot launch an adapter, sign a protocol
+or issue a held-out score. A two-review authorization cannot cover this design.
+
+## Qualify a single pair separately
+
 For a new candidate, generate fresh packet IDs and use the issue and source
 only. Keep prior votes, navigation hints, fixes and the join key away from
 the reviewers. Each of two reviewers must return a complete table with a

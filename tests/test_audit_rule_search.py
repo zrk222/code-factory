@@ -66,7 +66,8 @@ from factoryline.proof_review_workflow import (
 )
 from test_adoption_guide import _intake
 from factoryline.contract import sha_of
-from factoryline.deep_audit_io import bound_bytes, source_language
+from factoryline.deep_audit_contract import _adapter_sources
+from factoryline.deep_audit_io import LIMIT, bound_bytes, source_language
 from factoryline.deep_audit_loop import deep_scan_projection
 from factoryline.domain_ontology import domain_ontology_template
 from factoryline.enterprise_receipts import dsse_pae
@@ -4774,6 +4775,28 @@ def test_source_language_classification_does_not_promote_unknown_formats():
     assert source_language("worker.py", b"print('ok')") == "python"
     assert source_language("launch.sh", b"#!/bin/sh\ntrue") == "shell"
     assert source_language("payload.bin", b"\x00\x01") == "unknown"
+
+
+def test_unknown_suffix_is_web_only_when_the_content_is_an_html_page():
+    assert source_language("page.ui", b"\n<!DOCTYPE html>\n<html>") == "web"
+    assert source_language("form.ui", b'<?xml version="1.0"?><ui>') == "unknown"
+    assert source_language("note.bin", b"see <!doctype html>") == "unknown"
+    assert source_language("app.py", b"<!doctype html>") == "python"
+
+
+def test_adapter_sources_accept_every_inventoried_size_and_still_bind_the_hash(
+    tmp_path,
+):
+    video = tmp_path / "demo.mp4"
+    video.write_bytes(b"v" * (LIMIT + 1))
+    row = {"path": "demo.mp4", "sha256": sha256(video.read_bytes()).hexdigest()}
+
+    _adapter_sources(tmp_path, {"files": [row]})
+
+    video.write_bytes(b"w" * (LIMIT + 1))
+    with pytest.raises(ValueError) as drift:
+        _adapter_sources(tmp_path, {"files": [row]})
+    assert drift.value.code == "E_REPORT_DRIFT"
 
 
 def test_bound_bytes_requires_matching_hash_and_workspace_containment(tmp_path):

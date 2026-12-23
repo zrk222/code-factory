@@ -108,10 +108,11 @@ def scan_progress(**event):
 
 
 def scan_file_progress(path, row):
-    """Relay a completed file to the supervisor without changing its analysis result."""
+    """Keep and relay a completed file without changing its analysis result."""
+    if keep := (_SCAN_STATS.get() or {}).get("keep_row"):
+        keep(path, row)
     if _SCAN_PROGRESS.get() is not None:
-        _, findings, outcome = row
-        scan_progress(file=str(path), findings=findings, audited=outcome == "audited")
+        scan_progress(file=str(path), findings=row[1], audited=row[2] == "audited")
     return row
 
 
@@ -128,8 +129,8 @@ class _ScanProgress:
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
-        if "phase" in event:
-            self.stats["phase"] = event["phase"]
+        known = ("phase", "kept", "python_files_reused")
+        self.stats.update((k, event[k]) for k in known if k in event)
         if self.finished is not None:
             return True
         if "total" in event:
@@ -263,7 +264,10 @@ def seal_deadline(result, stats, digest):
         action = "Inspect the worker failure before retrying."
     else:
         stop = f"BUDGET · stopped at {deadline['seconds']:g}s"
-        action = "Rerun on a subfolder or increase --time-budget SECONDS."
+        again = "on a subfolder"
+        if kept := stats.get("kept"):
+            again = f"unchanged to continue after {kept} finished file(s),"
+        action = f"Rerun {again} or increase --time-budget SECONDS."
     result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
     if not deadline["cleanup_confirmed"]:
         result["message"] += " Worker cleanup could not be confirmed."
@@ -572,9 +576,7 @@ def optimal_worker_count(
     profile = cpu_kernel_profile()
     base = int(profile.get(kind, profile["io_bound"]))
     workers = max(1, min(cap, base, _positive_env_int(env_var) or cap))
-    if items is not None:
-        return 0 if items <= 0 else min(workers, items)
-    return workers
+    return workers if items is None else min(workers, items)
 
 
 def shared_resource_budget(

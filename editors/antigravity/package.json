@@ -1,0 +1,19 @@
+{
+  "name": "code-factory-antigravity-panel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Builds the Code Factory side pane for Antigravity into one HTML file.",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/core": "2.6.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
+    "esbuild": "0.28.2",
+    "zod": "4.6.7"
+  }
+}

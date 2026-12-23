@@ -62,6 +62,12 @@ def add_parser(sub: Any) -> None:
     profile.add_argument("--root", default=".")
     profile.add_argument("--json", action="store_true")
 
+    current = sub.add_parser(
+        "status", help="show local activity, Assembly progress and the next action"
+    )
+    current.add_argument("--root", default=".")
+    current.add_argument("--json", action="store_true")
+
 
 def _run_ontology(args: Any) -> int:
     from .domain_ontology import (
@@ -104,6 +110,64 @@ def _run_ontology(args: Any) -> int:
     return code
 
 
+# Live already ranks these first; the daily action cannot see them.
+_URGENT_STEPS = {
+    "ASK_HUMAN": "A build is waiting for your decision",
+    "REVIEW_FAILURE": "Review the last failed run",
+    "REVIEW_ASSEMBLY": "Review the stopped build",
+    "CHECK_RUN_STATE": "Check a run that stopped early",
+    "INSPECT_LAST_CHECK": "Inspect the gaps in the last check",
+}
+
+
+def workspace_status(root: Path) -> dict[str, Any]:
+    """Join the save audit, Assembly and next action. Reads only; approves nothing."""
+    live = import_module(".live_activity", __package__)
+    audit = import_module(".receipt_index", __package__)
+    control = import_module(".mission_control_status", __package__)
+    return {
+        "schema": "factory.status.v1",
+        "root": str(root),
+        "activity": live.workspace_focus(root),
+        "auto_audit": audit.auto_audit_status(root),
+        "assembly": live._assembly_view(root) or {"available": False, "status": "NONE"},
+        "daily_action": control.read_daily_action(root),
+        "authority": "read only; status is not a check, approval or release decision",
+    }
+
+
+def _run_status(args: Any) -> int:
+    root = Path(args.root)
+    if not root.is_dir():
+        print(f"factory status: {root} is not a folder.", file=sys.stderr)
+        return 2
+    view = workspace_status(root.resolve())
+    if args.json:
+        print(json.dumps(view, indent=2, sort_keys=True))
+        return 0
+    assembly, action = view["assembly"], view["daily_action"]
+    step = action["primary_action"]
+    build = str(assembly.get("status") or "unknown").replace("_", " ").lower()
+    if assembly.get("feature"):
+        build = f"{assembly['feature']} {build}"
+    evidence = (
+        action["evidence_state"].removeprefix("evidence_").replace("_", " ").lower()
+    )
+    audit = action["audit_state"].replace("_", " ").lower()
+    print(f"Code Factory: {root.resolve().name}")
+    print(f"activity : {view['activity']['situation'].replace('_', ' ').lower()}")
+    print(f"save audit: {view['auto_audit']['state'].lower()}")
+    print(f"assembly : {build}")
+    print(f"evidence : {evidence}; audit {audit}")
+    urgent = _URGENT_STEPS.get(view["activity"]["next_action"])
+    print(f"next     : {urgent or step['label']}")
+    if urgent:
+        print("run      : factory live --attach --root .")
+    elif step.get("command"):
+        print(f"run      : {step['command']}")
+    return 0
+
+
 def _run_mission(args: Any) -> int:
     from .mission_control_status import mission_control_profile, mission_control_status
 
@@ -126,6 +190,98 @@ def _lazy_import(module: str, symbol: str):
     """Load workflow implementation symbols only when their command runs."""
     relative = f".{module}" if module else "."
     return getattr(import_module(relative, __package__), symbol)
+
+
+def add_intake_parsers(sub, always_json: str) -> None:
+    """Register intake previews, plan handoff and source-bound decision commands."""
+    intake = sub.add_parser(
+        "intake",
+        help="resolve framework, intent, and acceptance evidence before mission creation",
+    )
+    intake_sub = intake.add_subparsers(dest="intake_cmd", required=True)
+    intake_plan = intake_sub.add_parser(
+        "plan",
+        allow_abbrev=False,
+        help="preview Intake Grill or hand an explicitly approved Codex plan to CF",
+    )
+    intake_plan.add_argument("prd")
+    intake_plan.add_argument("--root", default=".")
+    intake_plan.add_argument(
+        "--packet", help="workspace JSON draft or - for standard input"
+    )
+    intake_plan.add_argument(
+        "--approved-by", help="named human who confirmed this exact packet"
+    )
+    intake_plan.add_argument(
+        "--approve-sha256", help="reviewed packet digest, required to record"
+    )
+    intake_plan.add_argument("--json", action="store_true", help=always_json)
+    intake_grill = intake_sub.add_parser(
+        "grill", help="write a source-bound framework and intent decision worksheet"
+    )
+    intake_grill.add_argument("prd")
+    intake_grill.add_argument("--root", default=".")
+    intake_grill.add_argument("--project")
+    intake_grill.add_argument("--out")
+    intake_grill.add_argument("--force", action="store_true")
+    intake_grill.add_argument("--json", action="store_true")
+    intake_confirm = intake_sub.add_parser(
+        "confirm", help="bind named human framework, intent, and acceptance decisions"
+    )
+    intake_confirm.add_argument("intake")
+    intake_confirm.add_argument("--root", default=".")
+    intake_confirm.add_argument("--framework", required=True)
+    intake_confirm.add_argument("--intent", required=True)
+    intake_confirm.add_argument("--acceptance", required=True)
+    intake_confirm.add_argument(
+        "--external-effects", required=True, choices=("local_only", "human_controlled")
+    )
+    intake_confirm.add_argument("--approved-by", required=True)
+    intake_confirm.add_argument("--rationale", required=True)
+    intake_confirm.add_argument("--re-evaluate-when")
+    intake_confirm.add_argument("--out")
+    intake_confirm.add_argument("--force", action="store_true")
+    intake_confirm.add_argument("--json", action="store_true")
+    intake_verify = intake_sub.add_parser(
+        "verify", help="verify an intake worksheet or confirmation"
+    )
+    intake_verify.add_argument("receipt")
+    intake_verify.add_argument("--root", default=".")
+    intake_verify.add_argument("--confirmation", action="store_true")
+    intake_verify.add_argument("--json", action="store_true")
+    intake_read = intake_sub.add_parser(
+        "status", help="read local intake confirmation status"
+    )
+    intake_read.add_argument("--root", default=".")
+    intake_read.add_argument("--prd")
+    intake_read.add_argument("--json", action="store_true", help=always_json)
+    intake_parameters = intake_sub.add_parser(
+        "parameters",
+        aliases=("params",),
+        help="seal or verify bounded intake operating parameters",
+    )
+    intake_parameters_sub = intake_parameters.add_subparsers(
+        dest="intake_parameters_cmd", required=True
+    )
+    intake_parameters_seal = intake_parameters_sub.add_parser(
+        "seal", help="seal a confirmation-bound intake parameter envelope"
+    )
+    intake_parameters_seal.add_argument("request")
+    intake_parameters_seal.add_argument("--root", default=".")
+    intake_parameters_seal.add_argument("--out")
+    intake_parameters_seal.add_argument("--force", action="store_true")
+    intake_parameters_seal.add_argument("--json", action="store_true")
+    intake_parameters_verify = intake_parameters_sub.add_parser(
+        "verify", help="verify a sealed intake parameter envelope"
+    )
+    intake_parameters_verify.add_argument("receipt")
+    intake_parameters_verify.add_argument("--root", default=".")
+    intake_parameters_verify.add_argument("--json", action="store_true")
+    intake_parameters_read = intake_parameters_sub.add_parser(
+        "status", help="read intake parameter envelope status"
+    )
+    intake_parameters_read.add_argument("--root", default=".")
+    intake_parameters_read.add_argument("--json", action="store_true")
 
 
 def add_prd_intent_parsers(sub) -> None:
@@ -274,6 +430,10 @@ def _workflow_action_08(a):
 
 
 def _workflow_action_09(a):
+    if a.cmd == "intake" and a.intake_cmd == "plan":
+        return _lazy_import("plan_proof_review", "codex_intake")(
+            Path(a.root), Path(a.prd), a.packet, a.approved_by, a.approve_sha256
+        )
     if a.cmd == "intake":
         result = _lazy_import("intake_grill", "intake_status")(
             Path(a.root), Path(a.prd) if a.prd else None
@@ -1089,4 +1249,6 @@ def run_workflow_family(a):
 
 def run(args: Any) -> int:
     """Dispatch domain commands with lazy imports."""
+    if args.cmd == "status":
+        return _run_status(args)
     return _run_ontology(args) if args.cmd == "ontology" else _run_mission(args)

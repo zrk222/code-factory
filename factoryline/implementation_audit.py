@@ -688,6 +688,27 @@ def _concrete_contract_method(node):
     nodes = list(_contract_body_nodes(body))
     if any(_placeholder_statement(n) for n in nodes):
         return False
+    # A validator may have no return, assignment, or call statement: its
+    # entire contract is to reject an invalid receiver/argument state.
+    if len(body) == 1 and isinstance(guard := body[0], ast.If):
+        parameters = [arg.arg for arg in node.args.posonlyargs + node.args.args]
+        condition = guard.test
+        if isinstance(condition, ast.Attribute):
+            receiver = condition.value
+        else:
+            receiver = condition
+            parameters = parameters[1:]
+        if (
+            isinstance(receiver, ast.Name)
+            and receiver.id in parameters
+            and not guard.orelse
+            and len(guard.body) == 1
+            and isinstance(rejection := guard.body[0], ast.Raise)
+            and isinstance(rejection.exc, ast.Call)
+            and isinstance(rejection.exc.func, ast.Name)
+            and rejection.exc.func.id in {"AssertionError", "ValueError", "TypeError"}
+        ):
+            return True
     return any(
         isinstance(n, (ast.Return, ast.Assign, ast.AnnAssign))
         or (isinstance(n, ast.Expr) and isinstance(n.value, (ast.Call, ast.Await)))

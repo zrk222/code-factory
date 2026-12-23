@@ -487,10 +487,7 @@ def _doctor_text(
     failed = _doctor_failures(checks)
     if failed or live["ok"]:
         _print_doctor_summary(failed)
-    print(f"checked in {elapsed:.2f}s")
-    print(
-        "Native coverage needs a signed worker plan. Run factory adopt --verify-workers."
-    )
+    _lazy_import("mcp_setup", "print_doctor_notes")(elapsed)
     return int(bool(failed) or (strict and not live["ok"]))
 
 
@@ -506,6 +503,7 @@ def _doctor(
         report = _doctor_report(checks, live, record)
     if as_json:
         report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
+        report |= _lazy_import("mcp_setup", "doctor_notes")()
         print(json.dumps(report, indent=2))
         return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)
@@ -1674,7 +1672,7 @@ def _build_parser(
     prd_grill.add_argument("--confirm", action="store_true")
     prd_grill.add_argument("--force", action="store_true")
     prd_grill.add_argument("--json", action="store_true")
-    from .cli_domain import add_prd_intent_parsers
+    from .cli_domain import add_intake_parsers, add_prd_intent_parsers
 
     add_prd_intent_parsers(prd_sub)
     prd_verify = prd_sub.add_parser(
@@ -1683,77 +1681,7 @@ def _build_parser(
     prd_verify.add_argument("receipt")
     prd_verify.add_argument("--json", action="store_true")
 
-    intake = sub.add_parser(
-        "intake",
-        help="resolve framework, intent, and acceptance evidence before mission creation",
-    )
-    intake_sub = intake.add_subparsers(dest="intake_cmd", required=True)
-    intake_grill = intake_sub.add_parser(
-        "grill", help="write a source-bound framework and intent decision worksheet"
-    )
-    intake_grill.add_argument("prd")
-    intake_grill.add_argument("--root", default=".")
-    intake_grill.add_argument("--project")
-    intake_grill.add_argument("--out")
-    intake_grill.add_argument("--force", action="store_true")
-    intake_grill.add_argument("--json", action="store_true")
-    intake_confirm = intake_sub.add_parser(
-        "confirm", help="bind named human framework, intent, and acceptance decisions"
-    )
-    intake_confirm.add_argument("intake")
-    intake_confirm.add_argument("--root", default=".")
-    intake_confirm.add_argument("--framework", required=True)
-    intake_confirm.add_argument("--intent", required=True)
-    intake_confirm.add_argument("--acceptance", required=True)
-    intake_confirm.add_argument(
-        "--external-effects", required=True, choices=("local_only", "human_controlled")
-    )
-    intake_confirm.add_argument("--approved-by", required=True)
-    intake_confirm.add_argument("--rationale", required=True)
-    intake_confirm.add_argument("--re-evaluate-when")
-    intake_confirm.add_argument("--out")
-    intake_confirm.add_argument("--force", action="store_true")
-    intake_confirm.add_argument("--json", action="store_true")
-    intake_verify = intake_sub.add_parser(
-        "verify", help="verify an intake worksheet or confirmation"
-    )
-    intake_verify.add_argument("receipt")
-    intake_verify.add_argument("--root", default=".")
-    intake_verify.add_argument("--confirmation", action="store_true")
-    intake_verify.add_argument("--json", action="store_true")
-    intake_read = intake_sub.add_parser(
-        "status", help="read local intake confirmation status"
-    )
-    intake_read.add_argument("--root", default=".")
-    intake_read.add_argument("--prd")
-    intake_read.add_argument("--json", action="store_true", help=_ALWAYS_JSON)
-    intake_parameters = intake_sub.add_parser(
-        "parameters",
-        aliases=("params",),
-        help="seal or verify bounded intake operating parameters",
-    )
-    intake_parameters_sub = intake_parameters.add_subparsers(
-        dest="intake_parameters_cmd", required=True
-    )
-    intake_parameters_seal = intake_parameters_sub.add_parser(
-        "seal", help="seal a confirmation-bound intake parameter envelope"
-    )
-    intake_parameters_seal.add_argument("request")
-    intake_parameters_seal.add_argument("--root", default=".")
-    intake_parameters_seal.add_argument("--out")
-    intake_parameters_seal.add_argument("--force", action="store_true")
-    intake_parameters_seal.add_argument("--json", action="store_true")
-    intake_parameters_verify = intake_parameters_sub.add_parser(
-        "verify", help="verify a sealed intake parameter envelope"
-    )
-    intake_parameters_verify.add_argument("receipt")
-    intake_parameters_verify.add_argument("--root", default=".")
-    intake_parameters_verify.add_argument("--json", action="store_true")
-    intake_parameters_read = intake_parameters_sub.add_parser(
-        "status", help="read intake parameter envelope status"
-    )
-    intake_parameters_read.add_argument("--root", default=".")
-    intake_parameters_read.add_argument("--json", action="store_true")
+    add_intake_parsers(sub, _ALWAYS_JSON)
 
     mission = sub.add_parser(
         "mission", help="create or verify a supervised, passport-bound value mission"
@@ -2287,7 +2215,7 @@ _DIRECT_ROUTES = {
             "cli_coordination",
             "operations-control lifecycle service-boundary repair-loop repo-coordinate",
         ),
-        ("cli_domain", "ontology mission-control"),
+        ("cli_domain", "ontology mission-control status"),
         ("cli_deep_audit", "deep-audit runtime-audit senior"),
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),
@@ -2424,10 +2352,8 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "home":
         return _home(Path(a.root), a.json, a.schedule)
     if a.cmd == "doctor":
-        if a.fix or a.apply:
-            return _lazy_import("policy_compiler", "run_doctor_fix_cli")(
-                Path(a.root), fix=a.fix, apply=a.apply, as_json=a.json
-            )
+        if a.fix or a.apply or a.optimize_cpu:
+            return _lazy_import("policy_compiler", "run_doctor_fix_args")(a)
         return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
     return _UNHANDLED
 

@@ -112,6 +112,41 @@ try {
     [path.join("tests", "case.md"), 1],
   ]);
   assert.match(matches[1].preview, /is asserted here/);
+  // A file that is swapped or grows after the size check must not add unchecked text.
+  const raceApi = require("node:fs/promises") as { open: typeof fs.open; stat: typeof fs.stat };
+  const plain = { open: raceApi.open, stat: raceApi.stat };
+  const target = path.join(requirementRoot, "tests", "case.md");
+  const checkedText = "first line\nREQ-TRACE-7 is asserted here\n";
+  const changes = {
+    swap: async () => { await fs.rename(target, `${target}.old`); await fs.writeFile(target, `REQ-TRACE-7 ${"x".repeat(2_000_001)}`); },
+    grow: async () => { await fs.appendFile(target, "REQ-TRACE-7 late\n"); },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    let changed = 0;
+    const once = async () => { if (!changed++) await change(); };
+    raceApi.stat = (async (file: string) => {
+      const info = await plain.stat(file);
+      if (file === target) await once();
+      return info;
+    }) as typeof fs.stat;
+    raceApi.open = (async (file: string, ...rest: []) => {
+      const handle = await plain.open(file, ...rest);
+      if (file !== target) return handle;
+      const stat = handle.stat.bind(handle);
+      handle.stat = (async () => { const info = await stat(); await once(); return info; }) as typeof handle.stat;
+      return handle;
+    }) as typeof fs.open;
+    try {
+      const held = await findRequirementEvidence(requirementRoot, "REQ-TRACE-7");
+      assert.equal(changed, 1, name);
+      const previews = held.filter(({ file }) => file === target).map(({ preview }) => preview);
+      assert.deepEqual(previews, name === "swap" ? [matches[1].preview] : [], name);
+    } finally {
+      Object.assign(raceApi, plain);
+      await fs.rm(`${target}.old`, { force: true });
+      await fs.writeFile(target, checkedText);
+    }
+  }
   const draftId = testProofId("tests/case.md", "test sensitive behavior");
   const draftPath = await createUnapprovedRequirementProofDraft(requirementRoot, draftId, "tests/case.md");
   assert.equal((await readTestProofManifest(requirementRoot, draftId)).id, draftId);

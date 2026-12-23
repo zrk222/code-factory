@@ -32,6 +32,8 @@ DIRECT_KIND = "FullStackUXHarness"
 LEGACY_FEATURE = "full-stack-ux-harness-v1"
 MAX_BYTES = 1_048_576
 MAX_ITEMS = 64
+MAX_YAML_DEPTH = 100
+_YAML_SPECIAL_KEYS = ("tag:yaml.org,2002:merge", "tag:yaml.org,2002:value")
 SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-fA-F]{64}$")
 
 MOBILE_CATEGORIES = (
@@ -123,12 +125,54 @@ _UniqueKeyConstructor.add_constructor(
 )
 
 
+def _yaml_events(raw):
+    if yaml.__with_libyaml__:
+        return yaml.parse(raw, Loader=yaml.CSafeLoader)
+    return yaml.parse(raw, Loader=yaml.SafeLoader)
+
+
+def _require_bounded_depth(events) -> None:
+    """Refuse nesting that could exhaust the stack of the recursive YAML reader."""
+    depth = 0
+    for event in events:
+        if isinstance(event, yaml.CollectionStartEvent):
+            depth += 1
+        elif isinstance(event, yaml.CollectionEndEvent):
+            depth -= 1
+        if depth > MAX_YAML_DEPTH:
+            raise yaml.YAMLError("YAML is nested too deeply")
+
+
+def _refuse_special_keys(root) -> None:
+    """Refuse merges before building data, which expands nested ones exponentially."""
+    pending, seen = [root], set()
+    while pending:
+        node = pending.pop()
+        if id(node) in seen or not isinstance(node, yaml.CollectionNode):
+            continue
+        seen.add(id(node))
+        if isinstance(node, yaml.SequenceNode):
+            pending.extend(node.value)
+            continue
+        for key, child in node.value:
+            if key.tag in _YAML_SPECIAL_KEYS:
+                raise yaml.constructor.ConstructorError(
+                    None,
+                    None,
+                    f"could not determine a constructor for the tag {key.tag!r}",
+                    key.start_mark,
+                )
+            pending.extend((key, child))
+
+
 def read_unique_yaml(raw: str | bytes) -> Any:
     """Parse with the safe loader, then build the data without duplicate keys."""
+    _require_bounded_depth(_yaml_events(raw))
     if yaml.__with_libyaml__:
         node = yaml.compose(raw, Loader=yaml.CSafeLoader)
     else:
         node = yaml.compose(raw, Loader=yaml.SafeLoader)
+    _refuse_special_keys(node)
     return None if node is None else _UniqueKeyConstructor().construct_document(node)
 
 

@@ -4954,6 +4954,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.55.0",
             "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
         ),
+        (
+            "0.56.0",
+            "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

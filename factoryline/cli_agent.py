@@ -21,14 +21,27 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
-    _HOSTS,
     _cd_check_rerun,
+    _blocks,
     _claude_prompt,
     _claude_start,
+    _deny,
+    _git_out,
+    _runs_checks_directly,
     _edits_nothing,
+    _REDIRECT,
+    _shell_text,
+    _without_heredocs,
+    _HOSTS,
+    _failure_guard,
+    _failure_text,  # noqa: F401 - read by the runtime gate
+    _open_failure,  # noqa: F401 - read by the runtime gate
+    _open_failure_stop,
     _failed_check_label,
+    _final_text,
     _host_inputs,
     _host_output,
     _PATCH_FILES,
@@ -36,15 +49,13 @@ from .ide_playbook import (
     _HOST_SHELLS,
     _host_reply,
     _host_hooks_plan,
+    _install_codex_plan_skill,
     _ledger,
     _ledger_add,
     _ledger_events,
-    _REDIRECT,
     _repo_root,
-    _shell_text,
     _stop_gate_plan,
     _verified_detail,
-    _without_heredocs,
 )
 
 COMMAND_GROUP = "agent"
@@ -53,10 +64,7 @@ OWNER = "agent-governance"
 
 def add_parser(sub: Any) -> None:
     """Register the agent command family without loading verifier engines."""
-    agent = sub.add_parser(
-        "agent",
-        help="validate secret-free Core-5 agent contracts and verifier receipts",
-    )
+    agent = sub.add_parser("agent", help="validate agent contracts and receipts")
     commands = agent.add_subparsers(dest="agent_cmd", required=True)
     command = commands.add_parser
     contract = command("contract", help="validate a hash-bound Core-5 contract")
@@ -65,16 +73,13 @@ def add_parser(sub: Any) -> None:
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
-    control = command("control", help="show the agent access policy as JSON")
+    control = command("control", help="show agent access policy")
     control.add_argument("--root", default=".")
-    control.add_argument(
-        "--json",
-        action="store_true",
-        help="accepted for compatibility; output is always JSON",
-    )
+    compat = "accepted for compatibility; output is always JSON"
+    control.add_argument("--json", action="store_true", help=compat)
     plan = command("plan", help="prepare a routing plan for human approval")
     plan.add_argument(
-        "request", help="JSON request with intent, workflows, recipes, and task ids"
+        "request", help="JSON with intent, workflows, recipes and task IDs"
     )
     plan.add_argument("--out", help="write the sealed plan to a workspace path")
     route = command("route", help="seal a read-only model routing decision")
@@ -90,28 +95,20 @@ def add_parser(sub: Any) -> None:
     card_audit.add_argument("card", help="local JSON Agent Card file")
     drift = command("drift", help="compare previous and current access policies")
     drift.add_argument("baseline", nargs="?")
-    drift.add_argument(
-        "--current", help="current projection JSON; defaults to the live projection"
-    )
+    drift.add_argument("--current", help="projection JSON (default: live projection)")
     drift.add_argument("--root", default=".")
     drift.add_argument("--out", help="write the hash-bound drift receipt")
     drift.add_argument("--verify", help="verify an existing drift receipt")
-    extended = command(
-        "extended", help="verify evidence for lanes 7 and 8 in Receipt v2"
-    )
+    extended = command("extended", help="verify Receipt v2 lanes 7 and 8")
     extended.add_argument("feature")
     extended.add_argument("--root", default=".")
-    extended.add_argument(
-        "--evidence", help="JSON evidence object for the two extended lanes"
-    )
+    extended.add_argument("--evidence", help="JSON evidence for both extended lanes")
     extended.add_argument("--extended-assurance", action="store_true")
     extended.add_argument("--required-lane", action="append", default=[])
     extended.add_argument("--tenant-id", default="local")
     extended.add_argument("--run-id", default="extended-assurance")
     extended.add_argument("--timestamp")
-    extended.add_argument(
-        "--verify", help="verify an existing Receipt v2 payload instead of building one"
-    )
+    extended.add_argument("--verify", help="verify an existing Receipt v2 payload")
     prove = command("prove", help="run an approved, signed six-lane proof plan")
     required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
     for name in (*required.split(), "mission-root", "owner", "confirmation"):
@@ -123,27 +120,19 @@ def add_parser(sub: Any) -> None:
             parser.add_argument("--json", action="store_true")
     command("claude-start", help="link Claude Code to local checks")
     command("claude-prompt", help="keep the Live pane attached before each prompt")
-    command(
-        "claude-pre-tool",
-        help="route commands through Live and check setup before editing",
-    )
+    command("claude-pre-tool", help="route via Live and check setup before editing")
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
-    host_hook = command(
-        "host-hook",
-        help="run the Code Factory hooks for Codex, Cursor, Copilot or Junie",
-    )
+    host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
     host_hook.add_argument("--host", choices=_HOSTS, required=True)
     host_hook.add_argument("--event", choices=("post-tool", "stop"))
     host_hook.add_argument(
-        "--install", action="store_true", help="add both hooks to the host's settings"
+        "--install",
+        action="store_true",
+        help="add both hooks and, for Codex, the Plan Mode intake skill",
     )
     host_hook.add_argument("--root", default=".")
-    host_hook.add_argument(
-        "--user", action="store_true", help="install for every project of this user"
-    )
-    stop_gate = command(
-        "stop-gate", help="require evidence for completion claims after edits"
-    )
+    host_hook.add_argument("--user", action="store_true", help="install for this user")
+    stop_gate = command("stop-gate", help="require proof of completion after edits")
     stop_gate.add_argument(
         "--install",
         action="store_true",
@@ -251,24 +240,6 @@ def _read_session(path: object) -> list[dict[str, Any]]:
     return rows
 
 
-def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
-    content = (row.get("message") or {}).get("content")
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return [block for block in content or () if isinstance(block, dict)]
-
-
-def _final_text(rows: list[dict[str, Any]]) -> str:
-    """Join the assistant text written after the last user or tool-result row."""
-    parts: list[str] = []
-    for row in rows:
-        if row.get("type") == "user":
-            parts = []
-        elif row.get("type") == "assistant":
-            parts += [b.get("text", "") for b in _blocks(row) if b["type"] == "text"]
-    return "\n".join(part for part in parts if isinstance(part, str))
-
-
 def _claims(text: str) -> list[str]:
     """Return completion claims outside code and negated sentences."""
     prose = re.sub(r"```.*?```|`[^`\n]*`", " ", text, flags=re.DOTALL)
@@ -333,6 +304,12 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     check_name = _verification_name(command)
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
+        if (
+            not error
+            and check_name == "factory check"
+            and output.strip() in (_unchanged_message(False), _unchanged_message(True))
+        ):
+            return None
         passed = _check_passed(check_name, output) and not error
         clean = not (passed or error) and _found_nothing(check_name, output)
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
@@ -459,7 +436,7 @@ def _cf_check_problem(events: list[tuple], root: Path) -> str | None:
     last = events[edits[-1]]
     checks = [e for e in events[edits[-1] + 1 :] if _cf_check(e) or e[0] == "clean"]
     if not checks:
-        return f"no Code Factory check ran after your last code edit ({last[1]})"
+        return f"{_NO_CF_CHECK} ({last[1]})"
     if checks[-1][0] == "clean" and not _repo_untouched(last, root):
         return f"the last Code Factory check found nothing to check, not your edit ({last[1]})"
     if checks[-1][0] != "clean" and not checks[-1][2]:
@@ -473,6 +450,8 @@ def _cf_check(event: tuple) -> bool:
 
 def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
+    if stop := _open_failure_stop(event, "claude"):
+        return stop
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
         return {}
     latest = event.get("last_assistant_message")
@@ -531,8 +510,8 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse routes CF commands through factory-live and gates the first code edit
-# on strict doctor. PostToolUse reports a pass. Neither starts a paid check.
+# PreToolUse routes CF commands, holds back shipping while a failure is open and
+# gates the first code edit. Neither hook starts a paid check or approves a release.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -564,32 +543,14 @@ _CF_ARGS = re.compile(
 )
 _DOCTOR_TIMEOUT = 45
 _DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
+_NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
-
-
-def _deny(reason: str) -> dict[str, Any]:
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }
 
 
 def _live_rerun(command: str, root: str = ".") -> str:
     match = _CF_COMMAND.match(command)
     prefix = _LIVE_PREFIX.replace(" . ", f" {root} ")
     return (match["lead"].lstrip() + prefix + command[match.end("lead") :]).strip()
-
-
-def _git_out(root: Path, *args: str) -> bytes:
-    done = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, timeout=10, check=False
-    )
-    if done.returncode:
-        raise ValueError(f"git {args[0]} exited {done.returncode}")
-    return done.stdout
 
 
 def _check_preflight(command: str, root: Path) -> str | None:
@@ -656,7 +617,9 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
             f"Run `factory {sub} --help` "
             "for its options, then retry with valid ones."
         )
-    marks = (_CD_LEAD.match(command), _ROOT_ARG.search(command))
+    found = _CHECK_ARGS.search(invocation)
+    own = _ROOT_ARG.search(found["args"]) if found else None
+    marks = (_CD_LEAD.match(command), own or _ROOT_ARG.search(command))
     where = Path(cwd, *(mark[1].strip("\"'") for mark in marks if mark))
     if problem := _check_preflight(invocation, where):
         return _deny(
@@ -774,16 +737,40 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
+    """Refuse direct tests and linters until CF has checked the latest code edit."""
+    if not _runs_checks_directly(command):
+        return {}
+    problem, root = "", Path(str(event.get("cwd") or ".")).resolve()
+    with contextlib.suppress(OSError):
+        events = _session_events(_read_session(event.get("transcript_path")))
+        problem = _cf_check_problem(events, root) or ""
+    if not problem.startswith(_NO_CF_CHECK):
+        return {}
+    return _deny(
+        f"Code Factory: {problem}. Run `{_LIVE_PREFIX}factory check --json` first; on a "
+        "commit, `--since BASE --trust-tests` runs the tests. Direct runs work after it."
+    )
+
+
 def _claude_pre_tool(event: object) -> dict[str, Any]:
     if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
         raise ValueError("expected a Claude Code PreToolUse event")
-    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
     name = event.get("tool_name")
+    guard = _failure_guard(event, name in _SHELL_TOOLS)
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
+        return guard
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
-        return _route_cf_command(command, str(event.get("cwd") or "."))
-    return _doctor_gate(event) if name in _EDIT_TOOLS else {}
+        routed = _route_cf_command(command, str(event.get("cwd") or "."))
+        return (
+            routed
+            or _cf_check_first(event, command)
+            or guard
+            or _repeat_guard(event, _verification_name(command))
+        )
+    return (_doctor_gate(event) if name in _EDIT_TOOLS else {}) or guard
 
 
 def _claude_post_tool(event: object) -> dict[str, Any]:
@@ -793,21 +780,19 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     inputs = event.get("tool_input") or {}
     command = str(inputs.get("command") or "")
     name = _verification_name(command)
-    if (
-        event.get("tool_name") not in _SHELL_TOOLS
-        or not name
-        or name.split()[0] not in _CF_CHECK_TOOLS
-    ):
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or event.get("tool_name") not in _SHELL_TOOLS or not name:
         return {}
-    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
+    if _host_output(event.get("tool_response"), _FAILED)[0]:
+        return {}
+    _remember_run(event, name, _check_passed)
+    if name.split()[0] not in _CF_CHECK_TOOLS:
         return {}
     if inputs.get("run_in_background") or "|" in command:
         return {}
     response = event.get("tool_response")
     output = response
     if isinstance(response, dict):
-        if _FAILED.search(str(response.get("stderr") or "")):
-            return {}
         output = response.get("stdout")
     if not _check_passed(name, str(output or ""), response):
         return {}
@@ -820,11 +805,8 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
 
 
 # --- Codex, Cursor, Copilot and Junie hooks -------------------------------
-# Each host sends its own payload. After every tool call a per-session ledger
-# records code edits and CF checks, so the stop hook needs no host transcript.
-# The rules match Claude's: the first code edit of a session engages CF (strict
-# doctor, cached as for Claude), a passing CF check shows CF VERIFIED, and a
-# turn that edited code ends only after a CF check passed after the last edit.
+# After every tool call a per-session ledger records code edits and CF checks, so
+# the stop hook needs no host transcript. The rules match Claude's.
 def _host_events(raw: dict[str, Any]) -> list[tuple]:
     """Classify one host tool call with the rules the Claude stop gate uses."""
     inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
@@ -874,8 +856,9 @@ def _host_stop(host: str, raw: dict, events: list[tuple], root: Path, ledger: Pa
     problem = _cf_check_problem(events, root)
     if not problem:
         edited = any(_code_edit(event, root) for event in events)
-        checks = [event[1] for event in events if _cf_check(event)]
-        stamp = edited and checks and f"\u2705 [CF VERIFIED] {checks[-1]} passed"
+        checks = [e for e in events if _cf_check(e) or e[0] == "clean"]
+        passed = edited and checks and checks[-1][0] == "verify" and checks[-1][2]
+        stamp = passed and f"\u2705 [CF VERIFIED] {checks[-1][1]} passed"
         return _host_reply(
             host, "stop", f"{stamp} after the last code edit." if stamp else ""
         )
@@ -897,17 +880,20 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
     if not isinstance(raw, dict):
         raise ValueError(f"expected one {args.host} hook event as a JSON object")
-    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
     roots = raw.get("workspace_roots")
     folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
+    if args.event == "stop":
+        if stop := _open_failure_stop({**raw, "cwd": folder}, args.host):
+            return stop
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
     root = _repo_root(Path(str(folder)).resolve())
     if root is None:
         return {}
     session = (
         raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
     )
-    ledger = _ledger(args.host, str(session or root))
+    ledger = _ledger(args.host, f"{os.path.normcase(root)}\0{session or ''}")
     events = _ledger_events(ledger)
     if args.event == "stop":
         return _host_stop(args.host, raw, events, root, ledger)
@@ -931,6 +917,9 @@ def _install_settings(plan: tuple) -> dict[str, Any]:
     from .mcp_setup import write_editor_settings
 
     target, original, config, editor, report = plan
+    if report.get("host") == "codex":
+        report["plan_skill"] = _install_codex_plan_skill(target.parent.parent)
+        report["updated"] |= report["plan_skill"]["updated"]
     if config is not None:
         target.parent.mkdir(parents=True, exist_ok=True)
         write_editor_settings(target, original, config, editor)

@@ -8,6 +8,10 @@ result safe to invoke from an IDE action or a read-only MCP tool.
 
 from __future__ import annotations
 
+import tokenize
+import re
+import io
+import ast
 from hashlib import sha256
 import json
 import os
@@ -59,6 +63,42 @@ _MANIFESTS = {
     "Cargo.toml": "rust",
     "*.sln": "dotnet",
 }
+
+
+def _manifest_paths(root: Path) -> list[str]:
+    names = (
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements.lock",
+        "poetry.lock",
+        "uv.lock",
+        "Pipfile.lock",
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "go.mod",
+        "go.sum",
+        "Cargo.toml",
+        "Cargo.lock",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "Gemfile.lock",
+    )
+    ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
+    found: list[str] = []
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(
+            name
+            for name in dirnames
+            if name not in ignored and not (Path(directory) / name).is_symlink()
+        )
+        for name in sorted(filenames):
+            path = Path(directory) / name
+            if name in names and not path.is_symlink():
+                found.append(path.relative_to(root).as_posix())
+    return sorted(found)
 
 
 class WorkspaceAdvisorError(CodedError):
@@ -587,3 +627,116 @@ def _workspace_inventory(
         "inventory_sha256": _sha(rows),
         "scope": "relative file names and byte sizes only; source contents were not read",
     }
+
+
+def _local_python_reuse(saved, reused, matches_test):
+    """Reuse only clean, self-contained rows inside a fresh project analysis."""
+    flagged = {row["path"] for row in saved["findings"]}
+    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
+
+    def lookup(relative, data, tree, patterns):
+        binding = clean.get(relative)
+        if (
+            not binding
+            or data is None
+            or sha256(data).hexdigest() != binding["sha256"]
+            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
+            or Path(relative).name == "conftest.py"
+            or matches_test(relative, patterns["python_files"])
+        ):
+            return None
+        # Even import-free classes can inherit a contract from another module's
+        # override. Calls can depend on workspace-wide provider mutations.
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
+            ):
+                return None
+            if getattr(node, "decorator_list", None):
+                return None
+        reused.append(relative)
+        return binding, [], "audited"
+
+    return lookup
+
+
+def _find_enclosing_symbol(
+    node: ast.AST, line: int, prefix: str
+) -> tuple[int, int, str] | None:
+    best: tuple[int, int, str] | None = None
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        start = getattr(child, "lineno", 0)
+        end = getattr(child, "end_lineno", None) or start
+        if not (start <= line <= end):
+            continue
+        full = f"{prefix}.{child.name}" if prefix else child.name
+        candidate = (end - start, start, full)
+        nested = _find_enclosing_symbol(child, line, full)
+        winner = (
+            nested if nested is not None and nested[0] <= candidate[0] else candidate
+        )
+        if best is None or winner[0] <= best[0]:
+            best = winner
+    return best
+
+
+def _enclosing_python_symbol(
+    source: str,
+    line: int,
+    tree_cache: dict[str, ast.AST | None] | None = None,
+    path: str = "",
+) -> str:
+    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
+    if not source or line <= 0:
+        return "<module>"
+    tree: ast.AST | None
+    if tree_cache is not None and path in tree_cache:
+        tree = tree_cache[path]
+    else:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree_cache is not None:
+            tree_cache[path] = tree
+    if tree is None:
+        return "<module>"
+    best = _find_enclosing_symbol(tree, line, "")
+    return best[2] if best is not None else "<module>"
+
+
+def _normalized_code_span(
+    source: str, line: int, end_line: int, *, is_python: bool
+) -> str:
+    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
+    lines = source.splitlines()
+    if not lines or line <= 0:
+        return ""
+    start_idx = max(0, min(line - 1, len(lines) - 1))
+    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
+    snippet = "\n".join(lines[start_idx : end_idx + 1])
+    if is_python:
+        ignored = {
+            tokenize.COMMENT,
+            tokenize.NL,
+            tokenize.NEWLINE,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+            tokenize.ENCODING,
+            tokenize.ENDMARKER,
+        }
+        try:
+            tokens = [
+                tok.string
+                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
+                if tok.type not in ignored and tok.string
+            ]
+            if tokens:
+                return " ".join(tokens)
+        except (tokenize.TokenError, IndentationError):
+            pass
+    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
+    return " ".join(cleaned.split())

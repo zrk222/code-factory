@@ -23,11 +23,24 @@ from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
     _last_gates,
+    _parse_time,
+    _snapshot_key,
+    _challenge_alias,
+    _external_record,  # noqa: F401 - used by the external check recorder
+    _not_run_view,
+    _nothing_checked,
+    _NOT_RUN_NOTES,
+    _not_run,
+    _clean_rerun,
     _supersede_flags,
     _supersede_summary,
+    _superseded_by_commit,
     activation_binding,
 )
 from .telemetry import live_deadline, project_usage
+from .telemetry import _audit_history, _daily_policy_counts, _language_summary
+from .telemetry import reviewed_finding_count
+from .first_lap import _static_findings, _utc_today
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -45,16 +58,6 @@ from decimal import Decimal
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
 ACTIVITY_RELATIVE_PATH = Path(".factory") / "live-activity.json"
 STALE_AFTER_SECONDS = 8.0
-
-
-def _parse_time(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 _APP = ContextVar("factory_live_app", default=None)
@@ -871,15 +874,6 @@ def _worker_scope(arguments):
     return ("verify-workers", scope["--root"], scope["--verify-workers"])
 
 
-def _challenge_alias(brick, action, target):
-    """Correlate a successful JSON-emitting challenge with its old --json usage error."""
-    if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
-        root, args = target
-        if len(args) == 2 and args[0] == action:
-            return compat_sha((root, (*args, "--json")))
-    return None
-
-
 def _retry_key(row):
     return row.get("brick"), row.get("action"), row.get("target_sha256")
 
@@ -887,6 +881,9 @@ def _retry_key(row):
 def _matchable(row):
     pin = row.get("target_sha256")
     return row.get("action") not in _SCOPED_ACTIONS or _weekly_digest(pin)
+
+
+_STATIC_VERDICTS = ("STATIC_CLEAN", "STATIC_REVIEWED")
 
 
 def _successful_retry(row):
@@ -897,12 +894,15 @@ def _successful_retry(row):
         and (
             row.get("action") not in ("check", "scan")
             or row.get("verdict") == "PASS"
-            or (row.get("action") == "scan" and row.get("verdict") == "STATIC_CLEAN")
+            or (row.get("action") == "scan" and row.get("verdict") in _STATIC_VERDICTS)
+            or (row.get("action") == "check" and _clean_rerun(row))
         )
     )
 
 
-_SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
+_SUPERSEDE_FLAGS = (
+    "no_findings clean_commit clean_rerun timeout_snapshot clean_snapshot".split()
+)
 
 
 def _staged_attempt(row, daily):
@@ -928,7 +928,7 @@ def _staged_attempt(row, daily):
 def _bind_display_check(row, summary):
     row["verdict"] = summary["verdict"]
     row["receipt_sha256"] = summary["receipt_sha256"]
-    row.update({k: True for k in _SUPERSEDE_FLAGS if summary.get(k)})
+    row.update({k: summary[k] for k in _SUPERSEDE_FLAGS if summary.get(k)})
     if link := summary.get("proposal_sha256"):
         row["target_sha256"] = link
     if attempt := _staged_attempt(row, summary):
@@ -942,7 +942,8 @@ def _retire_operation(old, row):
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
     if row.get("clean_commit"):
         _drop_superseded(old.parent, row)
-    _rotate_attention(old, row, marker)
+    if not _answered(old.parent, row):
+        _rotate_attention(old, row, marker)
     if alias := _alternate_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
         if _retry_applicable(live_record(previous), row):
@@ -950,6 +951,21 @@ def _retire_operation(old, row):
     old.unlink(missing_ok=True)
     old.with_suffix(".current").unlink(missing_ok=True)
     old.with_suffix(".daily").unlink(missing_ok=True)
+
+
+def _answered(directory, row):
+    """A timeout needs no lasting marker once its own rerun finished cleanly."""
+    pin = _snapshot_key(row, "timeout_snapshot")
+    ended = _parse_time(row.get("heartbeat_at"))
+    for path in _operation_paths(directory) if pin and ended else ():
+        rerun = live_record(path)
+        if rerun.get("action") != "check" or rerun.get("status") != "finished":
+            continue
+        clean = {**rerun, **(_daily_summary(path, rerun) or {})}
+        start = _parse_time(rerun.get("started_at"))
+        if _snapshot_key(clean, "clean_snapshot") == pin and start and start >= ended:
+            return True
+    return False
 
 
 def _drop_superseded(directory, clean):
@@ -1116,8 +1132,8 @@ class LiveOperation:
         )
         if status != "running":
             note = live_record(self.path.with_suffix(".current")).get("not_run")
-            if (note, exit_code) == ("usage", 2):
-                self.state["not_run"] = note
+            checked = self.path.with_suffix(".daily").exists()
+            self.state.update(_not_run_view(note, checked, exit_code))
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
                 view = _scan_summary(live_record(self.path.with_suffix(".daily")))
@@ -1291,7 +1307,7 @@ def _display_operation(filename, identity, window):
 
 def _scan_summary(row):
     verdict = row.get("verdict")
-    if verdict not in ("PASS", "INCOMPLETE", "BLOCK", "STATIC_CLEAN"):
+    if verdict not in ("PASS", "INCOMPLETE", "BLOCK", *_STATIC_VERDICTS):
         return {}
     pin = row.get("receipt_sha256")
     count = row.get("observations")
@@ -1305,12 +1321,22 @@ def _scan_summary(row):
     )
     _language_summary(view, row.get("worker_coverage"))
     _policy_gap_summary(view, row.get("policy_gaps"))
-    if verdict == "STATIC_CLEAN":
-        if view["observations"] != 0 or view.get("policy_gaps"):
-            view["verdict"] = "INCOMPLETE"
-        else:
-            view["full_scan_verdict"] = "INCOMPLETE"
+    if verdict in _STATIC_VERDICTS:
+        view.update(_static_summary(row, view))
     return view
+
+
+def _static_summary(row, view):
+    """Recheck the recorded counts. An unchecked file or finding voids the verdict."""
+    count, accepted = view["observations"], row.get("accepted")
+    unchecked = view.get("policy_gaps", {}).keys() - {"tool_cache"}
+    if row["verdict"] == "STATIC_CLEAN":
+        if count != 0 or unchecked:
+            return {"verdict": "INCOMPLETE"}
+        return {"full_scan_verdict": "INCOMPLETE"}
+    if not count or type(accepted) is not int or accepted != count or unchecked:
+        return {"verdict": "BLOCK"}
+    return {"full_scan_verdict": "INCOMPLETE", "accepted": accepted}
 
 
 def _operation_fields(row):
@@ -1341,7 +1367,7 @@ def _operation_fields(row):
             else {}
         ),
         **(_scan_summary(row) if action == "scan" else {}),
-        **({"not_run": "usage"} if row.get("not_run") == "usage" else {}),
+        **({"not_run": n} if (n := row.get("not_run")) in _NOT_RUN_NOTES else {}),
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
@@ -2103,16 +2129,26 @@ def _result_path(root: Path, action: str, operation: Path | None = None) -> Path
 def _static_scope_clean(result):
     """A completed local source check has no authority over deep verification."""
     audit = result.get("static_security", {})
+    return (
+        result.get("state") == "INCOMPLETE"
+        and audit.get("state") == "CLEAN"
+        and audit.get("findings") == []
+        and _static_scope_complete(result)
+    )
+
+
+def _static_scope_complete(result):
+    """Every selected file was checked. The findings are judged separately."""
+    audit = result.get("static_security", {})
     coverage = audit.get("audit_coverage", {})
     policy = result.get("file_policy", {})
     return (
         result.get("schema") == "factory.repo-scan.v1"
-        and result.get("state") == result.get("verdict") == "INCOMPLETE"
+        and result.get("state") == result.get("verdict")
         and result.get("deep_audit") is None
         and not result.get("source_partition")
         and not result.get("static_security_error")
-        and audit.get("state") == "CLEAN"
-        and audit.get("findings") == []
+        and not audit.get("regressions")
         and coverage.get("complete") is True
         and coverage.get("inventory_complete") is True
         and 0 < coverage.get("files_audited", 0) == coverage.get("files_discovered")
@@ -2147,6 +2183,9 @@ def _scan_scope_verdict(path, result, static_only, valid):
     pinned = scope and live_record(path.with_suffix(".json")).get("static_scope_sha256")
     if scope and scope == pinned and _static_scope_clean(result):
         return "STATIC_CLEAN"
+    if scope and scope == pinned and _static_scope_complete(result):
+        if reviewed_finding_count(result, _static_findings(result), _utc_today()):
+            return "STATIC_REVIEWED"
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
 
@@ -2171,6 +2210,10 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             + len((result.get("text_integrity") or {}).get("findings", []))
             + len((result.get("file_policy") or {}).get("leads", [])),
         )
+        if verdict == "STATIC_REVIEWED":
+            view["accepted"] = reviewed_finding_count(
+                result, _static_findings(result), _utc_today()
+            )
         _language_summary(view, result.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)
@@ -2180,13 +2223,6 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             record_context(path.parent, result, view)
     except (OSError, ValueError, TypeError, AttributeError):
         return
-
-
-def _language_summary(view, rows):
-    from .protocol import worker_coverage_rows
-
-    if coverage := worker_coverage_rows(rows):
-        view["worker_coverage"] = coverage
 
 
 def _policy_gap_summary(view, counts):
@@ -2213,31 +2249,6 @@ def _expand_policy_gaps(view):
         view["file_limits"] = [
             {"count": n, "reason": _POLICY_REASONS[code]} for code, n in reasons.items()
         ]
-
-
-def _daily_policy_counts(lanes):
-    return Counter(
-        r.get("reason_code")
-        for lane in lanes
-        if isinstance(lane, dict)
-        for r in (lane.get("file_policy") or {}).get("files", [])
-        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
-    )
-
-
-def _audit_history(lane):
-    """Expose only the observation recorded at check time, never the report body."""
-    if not isinstance(lane, dict):
-        return None
-    pin = lane.get("receipt_sha256")
-    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
-        return None
-    if (lane.get("state"), lane.get("verdict")) not in (
-        ("PASS", "passed"),
-        ("BLOCK", "failed"),
-    ):
-        return None
-    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
 
 
 def _daily_lanes(view, lanes):
@@ -2310,6 +2321,9 @@ def record_daily_check(
         path = _result_path(root, "check", operation)
         if path is None:
             return
+        if _nothing_checked(report) and not path.exists():
+            write_live_record(path.with_suffix(".current"), {"not_run": "empty"})
+            return
         view = {
             key: report[key]
             for key in ("scope", "task", "verdict", "elapsed_ms", "receipt_sha256")
@@ -2375,7 +2389,8 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
         for k in ("scope", "task", "verdict", "elapsed_ms", "lanes", "receipt_sha256")
     }
     if data.get("external") is True:
-        return dict(view, external=True, review={})
+        clean = data.get("clean_rerun") is True
+        return dict(view, external=True, review={}, clean_rerun=clean)
     if data["verdict"] == "PASS" and row.get("exit_code") == 0:
         view["milestone"] = "repair" if data.get("milestone") == "repair" else "passed"
     elif data["verdict"] == "BLOCK" and data.get("milestone") == "checkpoint":
@@ -2939,7 +2954,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             and row["action"] == "first-proof"
         ):
             first_proof = _completed_checkpoint(name, row)
-        if not archived and row["action"] == "check":
+        if not archived and row["action"] == "check" and not _not_run(row):
             daily = _daily_summary(Path(name), row, details=check is None) or {}
             if check is None and not daily.get("external"):
                 check = daily
@@ -3039,6 +3054,8 @@ def _brick_line(brick, activity):
         return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
             "action"
         ]
+    if row.get("verdict") == "STATIC_REVIEWED":
+        return "REVIEWED", row["action"]
     return ("RESOLVED" if row.get("recovered") else "COMPLETE"), row["action"]
 
 
@@ -3404,21 +3421,14 @@ def _superseded_attempt(row, newer):
     return False
 
 
-def _superseded_by_commit(row, newer):
-    """History, never a pass: this failure found nothing and later work came back clean."""
-    ended = _parse_time(row["heartbeat_at"])
-    if not (row.get("no_findings") and newer and ended and newer >= ended):
-        return False
-    row.update(history_only=True, superseded=True, resolved=False)
-    return True
-
-
 def _remember_retry(row, successes, superseding):
     started = _parse_time(row["started_at"])
     if not started:
         return
     if row.get("clean_commit"):
         superseding.setdefault("clean_commit", started)
+    if pin := _snapshot_key(row, "clean_snapshot"):
+        superseding.setdefault(pin, started)
     if row.get("staged_attempt") == "review":
         superseding.setdefault(_status_key(row), started)
     elif _successful_retry(row):
@@ -3473,9 +3483,10 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        if identity not in successes and (
+        passed = successes.get(identity, (None, {}))[1]
+        if (not passed or passed.get("verdict") == "WARN") and (
             _superseded_attempt(row, scoped_success.get(_status_key(row)))
-            or _superseded_by_commit(row, scoped_success.get("clean_commit"))
+            or _superseded_by_commit(row, scoped_success)
         ):
             continue
         _remember_display_scope(row, scoped_success, formats)
@@ -3517,12 +3528,6 @@ def _lost_contact(row):
         and row.get("exit_code") in (None, 0)
         and row.get("verdict") not in ("INCOMPLETE", "BLOCK")
     )
-
-
-def _not_run(row: dict) -> bool:
-    """The parser refused the command, or a scan stopped before checking anything."""
-    key = row.get("action"), row["status"], row.get("exit_code"), row.get("verdict")
-    return row.get("not_run") == "usage" or key == ("scan", "finished", 2, None)
 
 
 def _needs_review(row: dict) -> bool:
@@ -3660,7 +3665,7 @@ def _pulse_color(path, row):
     verdict = (report or {}).get("verdict")
     if verdict == "BLOCK":
         return "red"
-    if verdict in ("WARN", "INCOMPLETE", "STATIC_CLEAN"):
+    if verdict in ("WARN", "INCOMPLETE", *_STATIC_VERDICTS):
         return "amber"
     if verdict == "PASS" and (row["action"] == "scan" or report.get("receipt_bound")):
         return "green"

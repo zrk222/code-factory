@@ -715,6 +715,26 @@ def test_summarize_identity_call_reports_captured_opaque_argument_escape(tmp_pat
     assert result.escapes == ("backend",)
 
 
+def test_captured_top_level_helper_avoids_full_tree_walk(tmp_path, monkeypatch):
+    path, tree, index = _captured_identity_source(
+        tmp_path, "class Other:\n    pass\n\ndef operation():\n    return 1\n"
+    )
+    assert index.validate(path)
+    helper = tree.body[-1]
+    walks = []
+    walk = ast.walk
+
+    def observe(root):
+        walks.append(root)
+        return walk(root)
+
+    monkeypatch.setattr(ast, "walk", observe)
+    assert identity.captured_function_valid(helper, path, index)
+    assert not walks
+    tree.body.pop()
+    assert not identity.captured_function_valid(helper, path, index)
+
+
 def test_captured_function_valid_rejects_ast_outside_captured_snapshot(tmp_path):
     path, tree, index = _captured_identity_source(
         tmp_path, "def operation():\n    return 1\n"

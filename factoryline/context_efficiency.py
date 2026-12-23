@@ -19,7 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
-from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity
+from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity, scan_file_progress
 from copy import deepcopy
 from datetime import datetime, timezone
 from math import ceil
@@ -888,6 +888,7 @@ def _dispatch_security_scan_jobs(
         scan_snapshot is audit._security_scan_file_snapshot
         and getattr(audit._security_scan_tree, "__module__", None)
         == "factoryline.review_audits"
+        and not (_SCAN_STATS.get() or {}).get("serial_rows")
     ):
         spawned = map_scan_jobs_spawned(
             jobs,
@@ -904,12 +905,11 @@ def _dispatch_security_scan_jobs(
     return map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
 
 
-def _snapshot_reuse(files, snapshots):
-    """Only a complete parse can support reuse of previously clean rows."""
-    stats = _SCAN_STATS.get()
-    if stats and len(snapshots) == len(files):
-        return stats.get("reuse_local")
-    return None
+def _snapshot_reuse(files, snapshots, workspace, retained):
+    """Only a complete parse can support reuse of previously finished rows."""
+    start = (_SCAN_STATS.get() or {}).get("reuse_rows")
+    complete = len(snapshots) == len(files)
+    return start(workspace, retained) if start and complete else None
 
 
 def _consume_security_snapshots(
@@ -937,8 +937,7 @@ def _consume_security_snapshots(
         return scan_snapshot(workspace, path, calls, bindings, context, *args)
 
     security_only = audit._SECURITY_ONLY_SCAN.get() is True
-    provider_mutations = {}
-    provider_batch_index = {}
+    provider_mutations, provider_batch_index = {}, {}
     scopes = scoped_reads or {}
     try:
         with prepared_security_snapshot_batch(
@@ -947,7 +946,7 @@ def _consume_security_snapshots(
             rows, state = {}, ({}, {})
             if not security_only:
                 state = oracle.source_callback_snapshot_state(snapshots, fingerprints)
-            reuse = _snapshot_reuse(files, snapshots)
+            reuse = _snapshot_reuse(files, snapshots, workspace, retained)
             model = source_model_out or {}
             jobs = []
             for path in files:
@@ -957,7 +956,7 @@ def _consume_security_snapshots(
                 if reuse and (
                     row := reuse(relative, retained.get(path), tree, test_file_patterns)
                 ):
-                    rows[path] = row
+                    rows[path] = scan_file_progress(path, row)
                     continue
                 scope = scopes.get(relative, scopes.get("", {}))
                 calls = set(tenant_read_calls) | set(scope.get("calls", ()))

@@ -237,11 +237,16 @@ def _issue_text(value: object, maximum: int = 32768) -> str:
     return value
 
 
+def _issue_key(issue: str) -> str:
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,30}-[1-9][0-9]{0,12}", issue):
+        raise IssueIntegrationError("ISSUE_IDENTIFIER_INVALID: use a project issue key")
+    return issue
+
+
 def _issue_target(provider: str, issue: str, site: str) -> str:
     if provider not in {"linear", "jira"}:
         raise IssueIntegrationError("ISSUE_PROVIDER_UNSUPPORTED")
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,30}-[1-9][0-9]{0,12}", issue):
-        raise IssueIntegrationError("ISSUE_IDENTIFIER_INVALID: use a project issue key")
+    _issue_key(issue)
     if provider == "linear":
         if site:
             raise IssueIntegrationError("ISSUE_SITE_INVALID: Linear uses its fixed API")
@@ -309,6 +314,7 @@ def _issue_request(
     provider, issue, site, method, suffix="", payload=None, *, token=None
 ):
     base = _issue_target(provider, issue, site)
+    issue = _issue_key(issue)  # Only a checked key may become part of the URL.
     url = base if provider == "linear" else f"{base}/rest/api/3/issue/{issue}{suffix}"
     data = canonical_json(payload) if payload is not None else None
     request = urllib.request.Request(
@@ -988,8 +994,9 @@ def _linear_callback_handler(session, connection, complete, outcome):
     from http.server import BaseHTTPRequestHandler
 
     class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass  # Authorization codes and state must never enter an access log.
+        def log_message(self, *_args) -> None:
+            """Discard request and error messages before formatting OAuth parameters."""
+            return None
 
         def do_GET(self):
             valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]

@@ -1308,7 +1308,8 @@ _STAGED_SCAN_WORKER = _StagedScanWorker()
 atexit.register(_STAGED_SCAN_WORKER.close)
 
 
-_SCAN_GC = (
+_CHILD_LAUNCH = "import sys;sys.path.insert(0,sys.argv.pop(1));"
+_SCAN_LAUNCH = _CHILD_LAUNCH + (
     "import gc;"
     "sys.implementation.name=='cpython' and sys.version_info<(3,14) "
     "and gc.get_threshold()==(700,10,10) and gc.set_threshold(20000,50,50);"
@@ -1327,13 +1328,11 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         child = _STAGED_SCAN_WORKER.run_staged(root, package, deadline)
         if child is not None:
             return child
-    launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
-    if command == "scan" and flags == ("--static-only",):
-        # Only the disposable CPython scanner retains a workspace of syntax
-        # trees. Avoid repeated full-heap collections while they are still live.
-        launch += _SCAN_GC
+    launch = _CHILD_LAUNCH
     if command == "scan":
-        # Commit pins are private to the isolated check child.
+        # Only disposable offline scans retain the syntax snapshot.
+        if flags == ("--static-only",) or flags[:1] == ("--staged",):
+            launch = _SCAN_LAUNCH
         launch += "from factoryline.cli_first_lap import _offline_scan_child;sys.exit(_offline_scan_child())"
     else:
         launch += "from factoryline.cli_bootstrap import main;sys.exit(main())"
@@ -1354,6 +1353,3 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
-
-
-_SCAN_LAUNCH = "import sys;sys.path.insert(0,sys.argv.pop(1));" + _SCAN_GC

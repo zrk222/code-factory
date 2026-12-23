@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 import json
 import sys
 from collections import Counter
@@ -420,6 +421,10 @@ def _dispatch_mcp(args: Any) -> int:
         return _run_mcp_request(args)
     if args.mcp_cmd == "serve-http":
         return _run_mcp_http(args)
+    if args.mcp_cmd == "hook":
+        return import_module(".agui", __package__).run_antigravity_hook(
+            args.event, sys.stdin.buffer, sys.stdout, sys.stderr
+        )
     return _run_mcp_stdio(args)
 
 
@@ -468,6 +473,7 @@ def _run_mcp_install(args: Any) -> int:
         args.confirmation,
         t3_home=args.t3_home,
         t3_project_id=args.t3_project_id,
+        global_install=args.global_install,
     )
     print(
         json.dumps(payload, indent=2, sort_keys=True)

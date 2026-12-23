@@ -1379,10 +1379,16 @@ def _trace(frame, event, arg):
     lines.add(frame.f_lineno)
     return _local
 def _scan():
-    for mod in list(sys.modules.values()):
-        path = getattr(mod, "__file__", None)
-        if path and os.path.realpath(path) == target:
+    if seen["loaded"]:
+        return
+    paths = [getattr(mod, "__file__", None) for mod in list(sys.modules.values())]
+    # The usual import uses the exact absolute path. Confirm it once before
+    # resolving every dependency. Keep the fallback for aliases and symlinks.
+    if any(type(path) is str and path == target for path in paths):
+        if os.path.realpath(target) == target:
             seen["loaded"] = True
+            return
+    seen["loaded"] = any(path and os.path.realpath(path) == target for path in paths)
 class _Check:
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
@@ -1493,15 +1499,19 @@ def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
 
 
 def _first_proof_resolve_module(
-    bases: list[Path], dotted: str
+    bases: list[Path], dotted: str, cache: dict | None = None
 ) -> tuple[Path, Path] | None:
+    """Test files share most imports, so one run looks each path up once."""
+    known = {} if cache is None else cache.setdefault("first-proof-paths", {})
     parts = dotted.split(".")
     for base in bases:
         for path in (
             base.joinpath(*parts).with_suffix(".py"),
             base.joinpath(*parts, "__init__.py"),
         ):
-            if path.is_file():
+            if path not in known:
+                known[path] = path.is_file()
+            if known[path]:
                 return (
                     path,
                     base.parent
@@ -1525,19 +1535,19 @@ def _import_records(tree: Any) -> list[list[Any]]:
 
 
 def _resolve_imports(
-    records: list[list[Any]], root: Path, test_path: Path
+    records: list[list[Any]], root: Path, test_path: Path, cache: dict | None = None
 ) -> dict[str, tuple[Path, str, Path]]:
     """Map names a test can call to (module file, function, import root)."""
     bases = _first_proof_bases(root, test_path)
     names: dict[str, tuple[Path, str, Path]] = {}
     for record in records:
         if record[0] == "from":
-            found = _first_proof_resolve_module(bases, record[1])
+            found = _first_proof_resolve_module(bases, record[1], cache)
             for bound, name in record[2] if found else []:
                 names[bound] = (found[0], name, found[1])
             continue
         for dotted, bound in record[1]:
-            found = _first_proof_resolve_module(bases, dotted)
+            found = _first_proof_resolve_module(bases, dotted, cache)
             if found is not None:
                 names[bound + ".*"] = (found[0], "*", found[1])
     return names
@@ -1768,7 +1778,7 @@ def _first_proof_test_candidates(
     facts = _proof_test_facts(test_path, cache)
     if facts is None:
         return []
-    names = _resolve_imports(facts["imports"], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
     if changed is not None:
         names = _changed_imports(root, names, changed)
     if not names:
@@ -1950,7 +1960,7 @@ def _first_proof_skip_reasons(
     facts = _proof_test_facts(test_path, cache)
     if facts is None:
         return []
-    names = _resolve_imports(facts["imports"], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
     return [
         _first_proof_skip_reason(
             [hit for record in calls if (hit := _record_target(record, names))], cache
@@ -2324,6 +2334,12 @@ def _first_proof_pair(
         destination / f"first-proof-{index}.manifest.json", manifest
     )
     proof = verify_e2e_proof(workspace, manifest_path, parallel=True)
+    late = {
+        "E2E_POSITIVE_TIMEOUT": "timed_out",
+        "E2E_NEGATIVE_TIMEOUT": "inconclusive_mutation_timeout",
+    }.get(proof["marker"])
+    if late:
+        return {"outcome": late}, proof
     negative = _first_proof_marker(markers["negative"]) or {}
     if proof["marker"] not in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
         return {"outcome": "test_failed_on_your_code"}, proof
@@ -2395,6 +2411,20 @@ def _first_proof_not_runnable(
         hint = "the project folder holding these tests is too large to copy for a first proof"
     elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
         hint = "the tests found do not execute a supported semantic mutation site in the target module"
+    elif "timed_out" in reasons:
+        late = sum(row["outcome"] == "timed_out" for row in tried)
+        hint = (
+            f"{late} of {len(tried)} candidate tests ran out of time"
+            f" ({FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds each). Close other heavy"
+            " programs and try again. If it happens again, check for a test that waits"
+            " or loops"
+        )
+    elif "inconclusive_mutation_timeout" in reasons:
+        hint = (
+            "a test passed on your code, but the copy broken on purpose never finished"
+            f" within {FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds, so it proves nothing"
+            " either way"
+        )
     elif "inconclusive_mutation_error" in reasons:
         hint = "the mutation caused an error without a failed test assertion"
     else:

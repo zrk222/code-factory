@@ -51,6 +51,9 @@
       border: 1px solid rgba(94, 242, 190, 0.42);
       box-shadow: 0 0 24px rgba(94, 242, 190, 0.18);
     }
+    #cf-home { position:relative; }
+    #cf-home::after { content:""; position:absolute; inset:-11px; }
+    #cf-home:hover { filter:brightness(1.08); }
     .brand-mark svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 1.9; }
     .subtitle { margin-top: 4px; color: var(--muted); font-size: .92rem; }
     .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
@@ -505,6 +508,8 @@
     }
     .timeline li.run {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;align-items:center;padding:14px 0;overflow-wrap:anywhere}
     .run strong {font-size:.98rem;line-height:1.5}
+    .run>strong {display:inline-block}
+    .run>strong::first-letter {text-transform:uppercase}
     .run .run-state {font-size:.82rem;font-weight:700;color:var(--muted);border-radius:8px;padding:4px 9px;background:var(--panel-2);background:color-mix(in srgb,currentColor 8%,var(--panel))}
     .run[data-tone="good"] .run-state {color:var(--accent)}
     .run[data-tone="active"] .run-state {color:var(--cyan)}
@@ -527,7 +532,9 @@
     .replay-actions .recheck {background:var(--accent);color:var(--bg)}
     .timeline .tip,#brick-remedy:not([hidden]) {grid-column:1/-1;font-size:.94rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5;padding:8px 10px;border-radius:7px;background:var(--panel-2)}
     .tip::before,#brick-remedy::before {content:"Next  ";font-weight:750}
-    @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:8rem;text-align:center}}
+    @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:11rem;text-align:center}}
+    /* The header already names the host, so a finished result keeps the room for its own name. */
+    @media(max-width:480px){.handoff-banner[data-active="false"] :is([data-host],svg:has(+ [data-host])){display:none}}
     #operations-title {scroll-margin-top:96px}
     #issue-scope:not([hidden]) {display:block;font-weight:700;margin-bottom:4px}
     #operations-title:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
@@ -575,8 +582,26 @@
     html[data-theme-switching="true"] *, html[data-theme-switching="true"] *::before {
       transition: none !important;
     }
-    #reconnect[hidden], #copy-fallback[hidden] { display: none; }
+    #reconnect[hidden], #copy-fallback[hidden], #optimize-cpu[hidden] { display: none; }
     #reconnect { color: var(--warm); border-color: rgba(255, 203, 107, 0.45); }
+    #optimize-cpu {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      min-height: 36px; padding: 4px 10px; font-size: .8rem; font-weight: 600;
+      color: var(--accent); border-color: rgba(94, 242, 190, 0.38); background: var(--panel);
+      max-width: 260px; overflow: hidden; white-space: nowrap;
+      transition: opacity 240ms ease, max-width 240ms ease, padding 240ms ease, background-color 150ms ease, border-color 150ms ease;
+    }
+    #optimize-cpu:hover:not(:disabled) { background-color: var(--panel-2); border-color: var(--accent); }
+    #optimize-cpu:disabled { opacity: .72; cursor: progress; }
+    #optimize-cpu[data-state="done"] {
+      background: rgba(16, 48, 39, 0.72); border-color: var(--accent); color: var(--accent); cursor: default; opacity: 1;
+    }
+    #optimize-cpu[data-state="fading"] {
+      opacity: 0; max-width: 0; padding-inline: 0; border-width: 0; pointer-events: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #optimize-cpu { transition: none; }
+    }
     #copy-fallback { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -1820,8 +1845,8 @@
     html .bar #check-settings {display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;font-size:.8rem}
     html:not([data-cf-mode="factory"]) .bar :is(#check-settings,#foundry-mode-switch) {display:none}
     @media(max-width:1240px) {
-      .bar #check-settings span,.bar .controls #appforge-gallery span {display:none}
-      html .bar .controls #check-settings {min-width:32px;padding:4px}
+      .bar #check-settings span,.bar .controls #appforge-gallery span,.bar .controls #optimize-cpu span {display:none}
+      html .bar .controls :is(#check-settings,#optimize-cpu) {min-width:32px;padding:4px}
     }
     @media(max-width:700px) {
       html[data-cf-mode="factory"] .bar .brand {flex:1 0 calc(100% - 135px)}
@@ -2381,9 +2406,10 @@
     <p id="announcer" class="sr-only" aria-live="polite"></p>
     <header class="bar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
-        </div>
+        <a id="cf-home" class="brand-mark" href="/activity" title="Back to the main Factory view">
+          <span class="sr-only">Factory home</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 20 6.5v11L12 22 4 17.5v-11L12 2Z M4 6.5 12 11l8-4.5 M12 11v11"/></svg>
+        </a>
         <div>
           <h1>Code Factory Live<span id="workflow-label"></span></h1>
           <p class="subtitle">Follow six assembly bricks and RED-TEAM reporting.</p>
@@ -2416,6 +2442,9 @@
             <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
           </svg><span>AppForge</span>
         </a>
+        <button id="optimize-cpu" type="button" hidden title="Optimize Windows CPU power plan and background CF workers" aria-label="Optimize Windows CPU">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg><span>Optimize CPU</span>
+        </button>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
@@ -3014,7 +3043,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 16h2v32h-2z"/><path class="m-b" d="M14 30l6-4h54l-6 4z"/><path class="m-c" d="M68 30l6-4v25l-6 4z"/><path class="m-a" d="M14 30h54v25h-54z"/><path class="m-e" d="M14 30V17l18 13V17l18 13V17l18 13z"/><path class="m-d" d="M20 41h11v14H20z"/><circle class="m-g" cx="50" cy="42" r="8.5"/><path class="m-i motion" d="M50 36.5v11M44.5 42h11M46 38l8 8m0-8l-8 8"/><circle class="m-l" cx="82" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Code Factory</span><span class="kbd">1</span></span>
-            <span class="brick-description">Scan, proof, and orchestrate</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Scan and prove</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="factory" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3026,7 +3055,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 20h2v32h-2z"/><path class="m-b" d="M12 38l6-4h60l-6 4z"/><path class="m-c" d="M72 38l6-4v17l-6 4z"/><path class="m-a" d="M12 38h60v17h-60z"/><path class="m-e" d="M12 43h60v5H12z"/><path class="m-b" d="M22 13h40v29H22z"/><path class="m-d" d="M17 8h50v6H17zM52 14h5v17h-5z"/><path class="m-i motion" d="M27 22h22M27 29h18"/><path class="m-c" d="M27 35h28v2H27z"/><circle class="m-l" cx="84" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">SpecLine</span><span class="kbd">2</span></span>
-            <span class="brick-description">Define and verify intent</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Define intent</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="specline" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3038,7 +3067,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 24h2v32h-2z"/><path class="m-b" d="M12 10l6-4h16l-6 4z"/><path class="m-c" d="M28 10l6-4v45l-6 4z"/><path class="m-a" d="M12 10h16v45h-16z"/><path class="m-b" d="M12 10l6-4h50l-6 4z"/><path class="m-a" d="M12 10h50v11H12z"/><path class="m-e" d="M28 13h30v5H28z"/><path class="m-d" d="M36 47h36v8H36zM41 42h26v5H41z"/><path class="m-i" d="M46 40h16"/><g class="motion"><path class="m-c" d="M51 21h6v5h-6z"/><path class="m-d" d="M44 25h20v10H44z"/><path class="m-h" d="M44 32h20v3H44z"/></g><circle class="m-l" cx="82" cy="22" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">ForgeLine</span><span class="kbd">3</span></span>
-            <span class="brick-description">Build and challenge code</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Build and review</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="forge" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3050,7 +3079,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM47 16h2v32h-2z"/><path class="m-b" d="M10 14l6-4h30l-6 4z"/><path class="m-c" d="M40 14l6-4v41l-6 4z"/><path class="m-a" d="M10 14h30v41h-30z"/><path class="m-e" d="M10 47h30v5H10z"/><path class="m-g" d="M15 19h20v20H15z"/><path class="m-i" d="M19 25h5m3 0h5M19 30h5m3 0h5M19 35h5m3 0h5" /><path class="m-c" d="M44 24h34l5 5H44zM44 35h34l5 5H44zM44 46h34l5 5H44z"/><path class="m-d" d="M44 29h39v3H44zM44 40h39v3H44zM44 51h39v3H44z"/><circle class="m-l motion" cx="60" cy="33" r="3.6"/><circle class="m-l" cx="48" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">HSF</span><span class="kbd">4</span></span>
-            <span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Decision tables</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="hsf" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3062,7 +3091,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 18h2v32h-2z"/><path class="m-b" d="M12 14l6-4h56l-6 4z"/><path class="m-c" d="M68 14l6-4v41l-6 4z"/><path class="m-a" d="M12 14h56v41h-56z"/><path class="m-e" d="M12 14h56v6H12z"/><path class="m-g" d="M19 24h42v27H19z"/><path class="m-c" d="M24 29h14v17H24zM42 29h14v3H42zM42 35h14v3H42zM42 41h9v3h-9z"/><path class="m-d" d="M34 5h12v9H34z"/><circle class="m-b" cx="40" cy="10" r="2.6"/><path class="m-i motion" d="M20 27h40"/><circle class="m-l" cx="84" cy="16" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Prestige</span><span class="kbd">5</span></span>
-            <span class="brick-description">Audit design evidence</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Design evidence</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="prestige" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3074,7 +3103,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 16h2v32h-2z"/><path class="m-b" d="M10 38l6-4h46l-6 4z"/><path class="m-c" d="M56 38l6-4v17l-6 4z"/><path class="m-a" d="M10 38h46v17h-46z"/><path class="m-e" d="M10 45h46v5H10z"/><path class="m-a" d="M13 10h40v25H13zM29 35h8v3h-8z"/><path class="m-g" d="M16 13h34v18H16z"/><path class="m-i" d="M20 18h12M20 23h18"/><g class="motion"><path class="m-d" d="M58 24h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H58a3 3 0 0 1-3-3V27a3 3 0 0 1 3-3z"/><path class="m-b" d="M58 28h18v19H58z"/><path class="m-e" d="M61 31h12v5H61zM61 38h12v2H61z"/></g><circle class="m-l" cx="84" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
-            <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
+            <span class="brick-description">App delivery</span><span class="brick-state">Idle</span>
           </button>
         </div>
         <div class="brick-slot">
@@ -3843,17 +3872,30 @@
         "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
+    const sentence = text => text[0].toUpperCase()+text.slice(1);
+    const verdictWords = verdict => ({BLOCK:"Blocked",WARN:"Warnings"})[verdict]
+      || sentence(verdict.replaceAll("_"," ").toLowerCase());
+    // Today needs only the time. Anything older also needs its day.
+    const ranAt = value => {
+      const at=new Date(value ?? NaN);
+      if (Number.isNaN(at.getTime())) return "";
+      const time=at.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+      return at.toDateString()===new Date().toDateString() ? time
+        : at.toLocaleDateString([],{month:"short",day:"numeric"})+", "+time;
+    };
     const outcome = row => row.resolved ? "Resolved"
       : row.superseded ? row.verdict + " · superseded"
       : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
-      : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
+      : reviewedRow(row) ? "Findings reviewed"
+      : row.verdict && row.verdict !== "PASS" ? verdictWords(row.verdict)
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
       : row.not_run==="usage" ? "Not run (this version does not accept that command or option; see its terminal)"
+      : row.not_run==="empty" ? "Not run (no changes selected; stage a file or choose another base)"
       : notRun(row) ? "Not run (stopped before checking; see its terminal)"
       : row.status === "finished" ? row.exit_code === 0 ? "Complete" : "Exit " + row.exit_code
       : row.status === "stale" ? "No recent heartbeat" : row.status === "interrupted" ? "Interrupted" : "Running";
@@ -3868,6 +3910,7 @@
       return item;
     }
     function resultTone(row) {
+      if (reviewedRow(row)) return "review";
       if (row.resolved || row.recovered) return "good";
       if (row.history_only || ["interrupted","stale"].includes(row.status)) return "history";
       if (row.status==="running") return "active";
@@ -3896,7 +3939,7 @@
       const failed=outcome({...row,resolved:false});
       const event=[names[row.brick],actionName(row),failed,row.started_at].filter(Boolean).join(" · ");
       paragraph(event);
-      const next=row.resolved ? "Matched retry passed"+(row.retry_started_at?" · "+row.retry_started_at:"")
+      const next=row.resolved ? "A later matching run cleared this"+(row.retry_started_at?" · "+row.retry_started_at:"")
         : recoveryHint(row,latestLive?.daily_check);
       paragraph(next);
       if (!row.receipt_sha256) paragraph("No original receipt available. This is a local activity record.");
@@ -3978,10 +4021,21 @@
       details.append(tools);
       paintInspection(button,item);
     }
+    // A newer run of the same scope that finished, or found the same thing again. The issue itself stays open.
+    function newerResult(row) {
+      if (!["INCOMPLETE","BLOCK"].includes(row.verdict) || !row.target_sha256) return false;
+      return [...(latestLive?.operations || []),...(latestLive?.issue_history || [])].some(next =>
+        next.brick===row.brick && next.action===row.action && next.target_sha256===row.target_sha256 &&
+        next.status==="finished" && Date.parse(next.started_at)>Date.parse(row.started_at) &&
+        (row.verdict==="INCOMPLETE" ? !!next.verdict && !["INCOMPLETE","NO_CHANGES"].includes(next.verdict)
+          : next.verdict===row.verdict && next.observations===row.observations));
+    }
     function commandLine(name, row) {
-      const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
+      const item=line(name, recoveredRow(row) ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
+      const newer=newerResult(row);
+      item.dataset.quiet=newer || row.verdict==="NO_CHANGES";
       const meta=document.createElement("span");
       meta.className="run-meta";
       const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
@@ -3992,7 +4046,9 @@
           : "Tokens unknown");
       }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
+      parts.push(ranAt(row.started_at),newer ? "Newer result recorded" : "");
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
+      if (reviewedRow(row)) parts.push(countFormat.format(row.accepted)+" accepted by review · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
         ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");
       if (row.worker_coverage?.length) {
@@ -4045,7 +4101,7 @@
       const folding=list===work || (activeFilter==="all" && !searchQuery);
       let older=0;
       for (const [index,item] of Array.from(list.children).entries()) {
-        const past=folding && index>=6 && item.dataset.tone==="good" && !item.querySelector("details[open]");
+        const past=folding && index>=6 && (item.dataset.tone==="good" || item.dataset.quiet==="true") && !item.querySelector("details[open]");
         if(past) older++;
         item.hidden=!!past && !expanded;
       }
@@ -4255,6 +4311,7 @@
           const node = document.createElement("span");
           node.className = "handoff-node";
           node.dataset.role = i ? "to" : "from";
+          if (brick === "host") node.dataset.host = "";
           node.textContent = brick === "host" ? last.dispatch : names[brick] + " \u00b7 " + (i ? last.to_stage : last.from_stage);
           return node;
         });
@@ -4305,7 +4362,7 @@
       for (const item of recent || []) {
         const card = slots.get(item.brick)?.querySelector(".brick");
         if (!card || card.dataset.running === "true") continue;
-        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
+        card.style.setProperty("--result", reviewedRow(item) ? "var(--warm)" : item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
         flash(card, "result-flash");
       }
     }
@@ -4868,12 +4925,15 @@
       if(status.textContent!==note) status.textContent=note;
     }
     const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS" || row.verdict==="STATIC_CLEAN");
+    // A person accepted every finding. Done, but never shown as clean or passed.
+    const reviewedRow = row => row.verdict==="STATIC_REVIEWED" && row.status==="finished" && row.exit_code===0;
+    const recoveredRow = row => row.recovered && !reviewedRow(row);
     const limitedScan = row => row?.action==="scan" && row.status==="finished" && row.exit_code===0 &&
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
     // Exit 2 with no recorded result: the scan stopped before checking anything.
     const notRun = row => row.action==="scan" && row.status==="finished" && row.exit_code===2 && row.verdict==null
-      || row.not_run==="usage";
+      || row.not_run==="usage" || row.not_run==="empty";
     const needsReview = row => row.status!=="running" && !notRun(row) && (row.status!=="finished" || row.exit_code!==0 || ["INCOMPLETE","BLOCK"].includes(row.verdict));
     let lastTimeline;
     function matchesFilter(row) {
@@ -4984,6 +5044,7 @@
       // Separate the last completed gate from open work. Neither a probe nor
       // an overlapping run can replace a failure, even on another target.
       const proof = [...(latestLive.operations || []),...(latestLive.last_gate_by_brick?.[issue.brick]?[latestLive.last_gate_by_brick[issue.brick]]:[])].filter(row => row.brick === issue.brick && !notRun(row) &&
+        row.verdict !== "NO_CHANGES" &&
         ["architecture","audit","check","scan","verify-workers","qa","strict","challenge","verify","gate"].includes(row.action))
         .sort((a,b) => Date.parse(b.heartbeat_at) - Date.parse(a.heartbeat_at))[0];
       if (!proof || !(Date.parse(proof.started_at) > Date.parse(issue.heartbeat_at))) return;
@@ -5067,7 +5128,8 @@
         if (recent && !review) earlierBricks.add(brick);
         if (review) reviews++;
         const currentError = needsAttention && !historyOnly && !recent && !review;
-        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
+        const accepted = !newerStage && !historyOnly && reviewedRow(recent || latest || {});
+        const state = working ? "running" : historyOnly ? "idle" : review || accepted ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
         card.dataset.openError = String(currentError);
         if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
@@ -5088,9 +5150,9 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
-          : recent ? (review ? "Scan limited" : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
+          : recent ? (review ? "Scan limited" : reviewedRow(recent) ? outcome(recent) : sentence(actionName(recent)) + (recent.recovered ? " resolved" : " complete"))
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
-          : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
+          : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
@@ -5793,7 +5855,7 @@
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
-          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
+          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN","STATIC_REVIEWED"].includes(command.verdict) ? "limited"
           : notRun(command) ? "unmeasured" : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;
@@ -7754,6 +7816,7 @@
       ticket=null;
       if (name==="factory.proof.verify") return verifyLocalCard(input.card);
       if (name==="factory.prepare") {
+        if (frame.attention.length && input.kind!=="recheck") return {state:"BLOCKED"};
         if (!frame.check_sha256) return {state:"UNAVAILABLE"};
         return {kind:input.kind,receipt:frame.check_sha256,human_required:true};
       }
@@ -7769,7 +7832,8 @@
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
       const result={...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
-        checkpoint_sha256:frame.checkpoint_sha256,...data};
+        checkpoint_sha256:frame.checkpoint_sha256,...data,
+        ...(frame.attention?.length?{required_next:"FIX_OPEN_FAILURE"}:{})};
       const receipt=await prepareReadReceipt(name,result);
       if (signal?.aborted) {revokeDetails();throw signal.reason;}
       if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
@@ -8294,6 +8358,19 @@
           applySettings();
         })
       );
+      const home = document.getElementById("cf-home");
+      home.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!opsDrawer.hidden) toggleOpsDrawer(false);
+        if (!routerDrawer.hidden) toggleRouterDrawer(false);
+        setLaunchOpen(false);
+        if (sourceTile) backSummary.click();
+        document.querySelector('[data-cf-set-mode="factory"]').click();
+        if (!detail.hidden) document.getElementById("back-bricks").click();
+        home.focus({preventScroll:true});
+        scrollTo({top:0, behavior:reducedMotion.matches ? "auto" : "smooth"});
+      });
       document.querySelectorAll("[data-cf-set-pace]").forEach((btn) =>
         btn.addEventListener("click", () => {
           state.pace = btn.dataset.cfSetPace;
@@ -8373,6 +8450,76 @@
         if (el) pipeline.observe(el, {childList:true, characterData:true, subtree:id==="running-count", attributeFilter:["hidden","data-state"]});
       }
       syncPipelineBar();
+      const optimizeCpuBtn = document.getElementById("optimize-cpu");
+      if (optimizeCpuBtn) {
+        let cpuCooldownUntil = 0;
+        let cpuBusy = false;
+        const cpuLabel = optimizeCpuBtn.querySelector("span");
+        const checkCpuOptimization = async () => {
+          if (cpuBusy || !token || document.hidden || Date.now() < cpuCooldownUntil) return;
+          try {
+            const res = await fetch("/api/live/optimize-cpu", {
+              headers: { "X-Factory-Studio-Token": token },
+              signal: pollSignal(),
+            });
+            if (!res.ok) { optimizeCpuBtn.hidden = true; return; }
+            const data = await res.json();
+            if (!data.needs_optimization) { optimizeCpuBtn.hidden = true; return; }
+            delete optimizeCpuBtn.dataset.state;
+            optimizeCpuBtn.disabled = false;
+            if (cpuLabel) cpuLabel.textContent = "Optimize CPU";
+            optimizeCpuBtn.title = "Optimize Windows CPU: " + (data.summary || "apply safe remediations");
+            optimizeCpuBtn.hidden = false;
+          } catch {
+            optimizeCpuBtn.hidden = true;
+          }
+        };
+        optimizeCpuBtn.addEventListener("click", async () => {
+          if (optimizeCpuBtn.disabled || cpuBusy) return;
+          cpuBusy = true;
+          optimizeCpuBtn.disabled = true;
+          if (cpuLabel) cpuLabel.textContent = "Optimizing…";
+          try {
+            const res = await fetch("/api/live/optimize-cpu", {
+              method: "POST",
+              headers: { "X-Factory-Studio-Token": token },
+              signal: pollSignal(),
+            });
+            const data = res.ok ? await res.json() : null;
+            if (!res.ok || !data || !data.completed) throw new Error();
+            const msg = data.summary ? `Optimized · ${data.summary}` : "Windows CPU optimized";
+            optimizeCpuBtn.dataset.state = "done";
+            if (cpuLabel) cpuLabel.textContent = "✓ Optimized";
+            optimizeCpuBtn.title = msg;
+            announce(msg);
+            cpuCooldownUntil = Date.now() + 300_000;
+            const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            setTimeout(() => {
+              if (!reduced) {
+                optimizeCpuBtn.dataset.state = "fading";
+                setTimeout(() => {
+                  optimizeCpuBtn.hidden = true;
+                  delete optimizeCpuBtn.dataset.state;
+                  optimizeCpuBtn.disabled = false;
+                  cpuBusy = false;
+                }, 260);
+              } else {
+                optimizeCpuBtn.hidden = true;
+                delete optimizeCpuBtn.dataset.state;
+                optimizeCpuBtn.disabled = false;
+                cpuBusy = false;
+              }
+            }, reduced ? 400 : 1500);
+          } catch {
+            cpuBusy = false;
+            optimizeCpuBtn.disabled = false;
+            if (cpuLabel) cpuLabel.textContent = "Optimize CPU";
+            announce("Could not optimize CPU. Ensure assisted mode is active.");
+          }
+        });
+        checkCpuOptimization();
+        setInterval(() => { if (!paused) checkCpuOptimization(); }, 60_000);
+      }
     })();
   </script>
 </body>

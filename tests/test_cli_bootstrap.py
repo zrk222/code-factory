@@ -3,6 +3,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +12,14 @@ import pytest
 from factoryline.audit_action_refs import (
     _security_scan_action_summary,
     database_note,
+    record_database_note,
 )
+from factoryline.cli_domain import add_intake_parsers, workspace_status
+from factoryline.failure_guidance import (
+    only_untraced_database_gaps,
+    print_database_notes,
+)
+from factoryline.telemetry import reviewed_finding_count
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -3021,6 +3029,7 @@ def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, c
         blocked = _daily_verdict(tmp_path, capsys, flag)
         assert blocked["verdict"] == "BLOCK" and not blocked["lanes"]
         assert "No changes selected" in blocked["actions"][-1]
+        assert "nothing_selected" not in blocked
     git("add", "-A")
     index = daily._check_snapshot(tmp_path, time.monotonic() + 10, None, False)
     assert index["paths"] == ["value.py"]
@@ -3105,6 +3114,103 @@ def test_daily_check_index_policy_and_stale_snapshot(tmp_path, monkeypatch, caps
 
     monkeypatch.setattr(daily, "_check_child", moved)
     assert "snapshot changed" in _daily_verdict(tmp_path, capsys)["actions"][-1]
+
+
+def test_an_empty_range_is_marked_only_for_a_plain_request(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    who = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    git(*who, "commit", "-qm", "start")
+    for flags in ((), ("--trust-tests",)):
+        blocked = _daily_verdict(tmp_path, capsys, "--since", "HEAD", *flags)
+        assert blocked["verdict"] == "BLOCK" and blocked["nothing_selected"] is True
+    strict = _daily_verdict(tmp_path, capsys, "--since", "HEAD", "--strict")
+    assert "nothing_selected" not in strict
+
+
+@pytest.mark.parametrize("command", ["release", "pr-pack", "attest", "launch"])
+def test_the_runtime_refuses_delivery_on_an_open_failure(command, monkeypatch, capsys):
+    from factoryline import cli_agent, cli_bootstrap
+
+    ran = []
+    monkeypatch.setattr(cli_bootstrap, "_start_command", lambda v: ran.append(v) or 0)
+    found = [("id", "`factory check` ended BLOCK")]
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: (found or [None])[0])
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_STOP_GATE", "off")
+    assert cli_bootstrap._run_command([command, "x"]) == 2 and not ran
+    assert "still open" in capsys.readouterr().err
+    # Work that finds or fixes the cause always runs.
+    for other in (["doctor"], ["release", "integrity"], [command, "--help"]):
+        assert cli_bootstrap._run_command(other) == 0
+    found.clear()
+    assert cli_bootstrap._run_command([command, "x"]) == 0
+
+
+def test_a_failed_delivery_command_can_be_rerun(monkeypatch, tmp_path):
+    from factoryline import ide_playbook, live_activity as live
+
+    row = {
+        "brick": "factory",
+        "action": "pr-pack",
+        "host": "claude",
+        "status": "finished",
+        "exit_code": 1,
+        "started_at": "2026-12-23T10:00:00Z",
+        "target_sha256": None,
+    }
+    monkeypatch.setattr(live, "live_directory", lambda *_: tmp_path)
+    monkeypatch.setattr(live, "_workspace_operations", lambda _: ([row], None))
+    (tmp_path / ".factory" / f"live{live._scope()[0]}").mkdir(parents=True)
+    assert ide_playbook._first_open(live, tmp_path)
+    assert ide_playbook._first_open(live, tmp_path, "pr-pack") is None
+    assert ide_playbook._first_open(live, tmp_path, "release")
+
+
+def test_the_runtime_does_not_repeat_an_agents_finished_check(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_agent, cli_bootstrap, failure_guidance
+
+    (tmp_path / "repo").mkdir()
+    _, git, _ = _daily_fixture(tmp_path / "repo", monkeypatch)
+    git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    ran, code, found = [], [0], []
+    monkeypatch.setattr(
+        cli_bootstrap, "_start_command", lambda v: ran.append(v) or code[0]
+    )
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: (found or [None])[0])
+    monkeypatch.setattr(failure_guidance.tempfile, "gettempdir", lambda: str(tmp_path))
+    check = ["check", "--root", str(tmp_path / "repo"), "--json"]
+
+    def runs():
+        before = len(ran)
+        assert cli_bootstrap._run_command(check) in (0, 2)
+        return len(ran) - before
+
+    assert runs() == 1 and runs() == 1  # a person in a terminal is never refused
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert runs() == 1 and runs() == 1  # started by a test, so never skipped
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    code[0] = 2
+    assert runs() == 1  # a failed check has no answer yet
+    code[0] = 0
+    assert runs() == 1 and capsys.readouterr().out == ""
+    assert runs() == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "UNCHANGED"
+    assert cli_bootstrap._run_command([*check, "--feature", "x"]) == 0
+    assert "--feature" in ran[-1]  # it may read evidence that Git does not track
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    assert runs() == 1  # another session needs its own answer
+    assert runs() == 0
+    capsys.readouterr()
+    found.append(("id", "open"))
+    assert runs() == 1  # an open failure can always be rerun
+    found.clear()
+    (tmp_path / "repo" / "value.py").write_text("value = 9\n", encoding="utf-8")
+    assert runs() == 1
 
 
 def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
@@ -3372,6 +3478,7 @@ def test_daily_check_index_conflicts_and_language_policy():
         scan = dict(fast_checks=dict(launch=launch))
         gaps = daily._check_scan_actions(row, scan, ["value.py"], "observe")
         assert any("Launch Check" in gap and "factory scan" in gap for gap in gaps)
+        assert row.pop("launch_gap") is True
     for state in ("OK", "SKIPPED"):
         assert not daily._check_scan_actions(
             row,
@@ -3379,6 +3486,7 @@ def test_daily_check_index_conflicts_and_language_policy():
             ["value.py"],
             "observe",
         )
+    assert "launch_gap" not in row
     assert daily._check_scan_actions(row, {}, ["value.py"], "warn")
     for ext in ("js", "ts", "go", "java", "php", "kt", "swift", "rs"):
         gaps = daily._check_scan_actions(row, {}, ["component." + ext], "observe")
@@ -4257,9 +4365,8 @@ def test_staged_check_warns_when_more_than_database_details_is_unknown(
     assert any("static coverage" in action for action in widened["actions"])
 
 
-def test_database_note_reports_total_when_the_listing_is_cut():
-    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
-    scan = {
+def _unresolved_database_scan(gaps):
+    return {
         "state": "INCOMPLETE",
         "static_security": {
             "state": "INCOMPLETE",
@@ -4269,6 +4376,105 @@ def test_database_note_reports_total_when_the_listing_is_cut():
             "database_context": {"status": "INCOMPLETE", "gaps": gaps},
         },
     }
+
+
+def test_record_database_note_never_hides_findings_or_blocking_policy():
+    gaps = ["query_table_unresolved:orders"]
+    scan = _unresolved_database_scan(gaps)
+    for policy, findings in [("block", 0), ("warn", 1)]:
+        row = {"static_state": "INCOMPLETE", "static_findings": findings}
+        assert not record_database_note(row, scan, policy)
+        assert "database_note" not in row
+    row = {"static_state": "INCOMPLETE", "static_findings": 0}
+    assert record_database_note(row, scan, "warn")
+    assert row["database_note"] == {"total": 1, "gaps": gaps}
+
+
+def test_only_untraced_database_gaps_preserves_local_schema_misses():
+    unresolved = {"gaps": ["query_table_unresolved:orders"]}
+    assert only_untraced_database_gaps(unresolved)
+    assert not only_untraced_database_gaps({})
+    assert not only_untraced_database_gaps({**unresolved, "tables": ["customers"]})
+    assert not only_untraced_database_gaps(
+        {**unresolved, "queries": [{"local_schema_miss": True}]}
+    )
+
+
+def test_print_database_notes_escapes_embedded_newlines(capsys):
+    note = {"total": 25, "gaps": ["orders\nprivate"]}
+    print_database_notes({"lanes": [{}, {"database_note": note}]})
+    assert capsys.readouterr().out == (
+        "  Database details not verified: 25 (note only)\n    orders\\nprivate\n"
+    )
+
+
+def test_add_intake_parsers_requires_explicit_approval_options():
+    parser = argparse.ArgumentParser()
+    add_intake_parsers(parser.add_subparsers(), "Report JSON")
+    command = ["intake", "plan", "brief.md", "--packet", "-"]
+    preview = parser.parse_args(command)
+    assert (preview.intake_cmd, preview.packet) == ("plan", "-")
+    assert preview.approved_by is preview.approve_sha256 is None
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args([*command, "--approved-b", "reviewer"])
+    assert error.value.code == 2
+    approved = parser.parse_args(
+        [*command, "--approved-by", "reviewer", "--approve-sha256", "a" * 64]
+    )
+    assert (approved.approved_by, approved.approve_sha256) == ("reviewer", "a" * 64)
+
+
+def test_with_discarded_sources_restores_only_missing_files_at_limit(
+    tmp_path, monkeypatch
+):
+    from factoryline import import_context
+
+    monkeypatch.setattr(import_context, "MAX_VERIFIER_BYTES", 3)
+    bindings = [{"path": f"{name}.py", "bytes": 1} for name in "abc"]
+    kept = {tmp_path / "a.py": b"a"}
+    reads = []
+
+    def read_source(root, relative):
+        assert root == tmp_path
+        reads.append(relative)
+        if relative == "c.py":
+            raise OSError("unavailable")
+        return b"b"
+
+    restore = import_context.with_discarded_sources
+    assert restore(tmp_path, bindings, kept, read_source) == {
+        **kept,
+        tmp_path / "b.py": b"b",
+    }
+    assert kept == {tmp_path / "a.py": b"a"}
+    bindings[-1]["bytes"] += 1
+    assert restore(tmp_path, bindings, kept, read_source) == kept
+    assert reads == ["b.py", "c.py"]
+
+
+def test_reviewed_finding_count_requires_complete_current_exact_review():
+    result = {
+        "gate": {
+            "decision": "PASS",
+            "reasons": [],
+            "new_counts": {},
+            "expired": 0,
+            "baseline": True,
+            "accepted_findings": [{"finding_id": "f", "expires": "2026-12-23"}],
+        }
+    }
+    rows = [{"finding_id": "f"}]
+    today = date(2026, 12, 23)
+    assert reviewed_finding_count(result, rows, today) == 1
+    assert reviewed_finding_count(result, rows, date(2026, 12, 24)) == 0
+    assert reviewed_finding_count(result, [{"finding_id": "other"}], today) == 0
+    result["static_security"] = {"database_context": {"status": "INCOMPLETE"}}
+    assert reviewed_finding_count(result, rows, today) == 0
+
+
+def test_database_note_reports_total_when_the_listing_is_cut():
+    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
+    scan = _unresolved_database_scan(gaps)
     assert database_note(scan) == {"total": 30, "gaps": gaps[:20]}
     scan["static_security"]["database_context"]["gaps"] = []
     assert database_note(scan) is None
@@ -6883,3 +7089,65 @@ def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, caps
     out = capsys.readouterr().out
     assert "CARRIED by #9" in out and "BUNDLE_NEEDS_MERGE_COMMIT" in out
     assert "next: #9" in out and "one CI run can cover: #2 #3" in out
+
+
+def _tree(root):
+    return {p: p.stat().st_mtime_ns for p in sorted(root.rglob("*"))}
+
+
+def test_workspace_status_joins_the_read_only_views(tmp_path):
+    view = workspace_status(tmp_path)
+    assert isinstance(view, dict)
+    assert view.get("schema") == "factory.status.v1"
+    assert view.get("root") == str(tmp_path)
+    assert view.get("assembly") == {"available": False, "status": "NONE"}
+    assert str(view.get("authority")).startswith("read only")
+    assert (view.get("daily_action") or {}).get("execution") == "NOT_RUN"
+
+
+def test_status_reports_a_workspace_without_writing_to_it(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    before = _tree(tmp_path)
+    assert main(["status", "--root", str(tmp_path), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["schema"] == "factory.status.v1"
+    assert view["auto_audit"]["state"] == "OFF"
+    assert view["assembly"] == {"available": False, "status": "NONE"}
+    assert view["daily_action"]["execution"] == "NOT_RUN"
+    assert main(["status", "--root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "assembly : none" in text and "next     : " in text
+    assert _tree(tmp_path) == before
+
+
+def test_status_names_the_build_and_an_unreadable_state(tmp_path, monkeypatch, capsys):
+    from factoryline import live_activity, mission_control_status
+    from factoryline.cli_bootstrap import main
+
+    def broken(*_args):
+        raise OSError("private detail")
+
+    monkeypatch.setattr(mission_control_status, "mission_control_status", broken)
+    monkeypatch.setattr(
+        live_activity,
+        "_assembly_view",
+        lambda _root: {"feature": "checkout", "status": "waiting_for_human"},
+    )
+    assert main(["status", "--root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "assembly : checkout waiting for human" in text
+    assert "next     : A build is waiting for your decision" in text
+    assert "run      : factory live --attach" in text
+    assert "evidence : incomplete; audit incomplete" in text
+    assert "private detail" not in text
+
+
+def test_status_rejects_a_missing_folder(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    missing = tmp_path / "absent"
+    assert main(["status", "--root", str(missing)]) == 2
+    assert "is not a folder" in capsys.readouterr().err
+    assert not missing.exists()

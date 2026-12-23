@@ -77,6 +77,7 @@ from factoryline.product_missions import (
     compile_product_text,
 )
 from factoryline.prd_grill import grill_prd, verify_prd_grill
+import subprocess
 import sys
 from factoryline.reality_check import (
     RealityCheckError,
@@ -798,6 +799,188 @@ def _confirmation_intake_admission(tmp_path: Path) -> dict:
         "Python CLI is the declared first delivery surface.",
         "The delivery surface changes or the acceptance scenario changes.",
     )
+
+
+def _codex_packet(tmp_path):
+    source = _prd(tmp_path)
+    return {
+        "schema": "factory.codex_intake.v1",
+        "source": {"path": source.name, "sha256": _sha(source)},
+        "plan_id": "receipt",
+        "items": [
+            {
+                "id": "submit",
+                "paths": ["submit.py"],
+                "test_paths": ["tests/test_submit.py"],
+                "review_tier": "standard",
+            }
+        ],
+        "answers": {
+            "framework": "python-service",
+            "intent": "A reviewer can create a local receipt from a valid request.",
+            "acceptance": "The CLI writes a visible receipt under .factory for a valid request.",
+            "external_effects": "local_only",
+            "forbidden": "Do not replace an existing receipt.",
+            "negative_case": "Submitting a duplicate ID must return an error.",
+            "pr_review": "An independent reviewer checks the duplicate receipt test.",
+            "rationale": "The existing surface is the local Python CLI.",
+        },
+    }
+
+
+def _plan_cli(root, capsys, *args, error=False):
+    status = main(["intake", "plan", "PRD.md", "--root", str(root), "--json", *args])
+    captured = capsys.readouterr()
+    assert status == (1 if error else 0), captured
+    return json.loads(captured.err if error else captured.out)
+
+
+def test_codex_intake_preview_is_scoped_read_only_and_matches_mcp(tmp_path, capsys):
+    from factoryline.mcp import _intake_status
+
+    packet = _codex_packet(tmp_path)
+    preview = _plan_cli(tmp_path, capsys)
+    assert (
+        preview
+        == _intake_status(tmp_path, {"prd_path": "PRD.md"})["status"]["plan_mode"]
+    )
+    assert preview["source"] == packet["source"]
+    assert preview["questions"][0]["choices"] == ["python-service"]
+    assert preview["status"] == "needs_decisions"
+    assert not (tmp_path / ".factory").exists()
+    assert "REQ-1" not in json.dumps(preview)
+    assert "plan_mode" not in intake_status(tmp_path)
+
+
+def test_codex_intake_hands_one_plan_to_product_and_proof(tmp_path, capsys):
+    from factoryline.plan_proof_review import (
+        PlanProofReviewError,
+        review_plan_proof,
+        validate_agent_plan,
+    )
+
+    packet = _codex_packet(tmp_path)
+    path = tmp_path / "answers.json"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    args = ["--packet", path.name]
+    preview = _plan_cli(tmp_path, capsys, *args)
+    assert preview["status"] == "needs_approval" and preview["packet_sha256"] == _sha(
+        path
+    )
+    assert not (tmp_path / ".factory").exists()
+    args += ["--approved-by", "release-owner", "--approve-sha256", _sha(path)]
+    result = _plan_cli(tmp_path, capsys, *args)
+    assert result["status"] == "recorded" and not any(result["authority"].values())
+    assert _plan_cli(tmp_path, capsys, *args) == result
+    plan = validate_agent_plan(tmp_path / result["plan"])
+    assert (
+        plan["provider"] == "codex"
+        and plan["approval"]["approved_by"] == "release-owner"
+    )
+    assert plan["items"][0]["test_paths"] == ["tests/test_submit.py"]
+    assert _sha(tmp_path / result["plan"]) == result["plan_sha256"]
+    confirmation = tmp_path / result["confirmation"]
+    assert verify_intake_confirmation(tmp_path, confirmation)["valid"]
+    graph = compile_product_prd(tmp_path / "PRD.md", tmp_path, intake_path=confirmation)
+    assert graph["intake"]["framework"] == "python-service"
+    assert "PRODUCT_INTAKE_CONFIRMATION_BOUND" in graph["markers"]
+    plan_path = tmp_path / result["plan"]
+    changed = ["submit.py", "tests/test_submit.py"]
+    review = review_plan_proof(tmp_path, plan_path, changed=changed)
+    assert review["alignment"]["unplanned_changed_paths"] == []
+    assert review["plan"]["plan_id"] == packet["plan_id"]
+    binding = json.loads((tmp_path / result["handoff"]).read_text(encoding="utf-8"))
+    assert binding["packet_sha256"] == _sha(path)
+    assert binding["answers"]["forbidden"] == packet["answers"]["forbidden"]
+    assert binding["plan_sha256"] == result["plan_sha256"]
+    scoped = _plan_cli(tmp_path, capsys)
+    assert scoped["status"] == "confirmed" and not scoped["questions"]
+    assert packet["answers"]["intent"] not in json.dumps(scoped)
+    assert not (tmp_path / ".factory/missions").exists()
+    original = plan_path.read_bytes()
+    plan_path.write_bytes(original.replace(b'"submit.py"', b'"other.py"'))
+    with pytest.raises(PlanProofReviewError, match="handoff"):
+        review_plan_proof(tmp_path, plan_path, changed=changed)
+    plan_path.write_bytes(original)
+    (tmp_path / "PRD.md").write_text(PRD + "\n", encoding="utf-8")
+    assert _plan_cli(tmp_path, capsys)["status"] == "needs_decisions"
+    with pytest.raises(PlanProofReviewError, match="handoff"):
+        review_plan_proof(tmp_path, plan_path, changed=changed)
+
+
+def test_codex_intake_stdin_rejects_duplicate_keys_and_source_gaps(
+    tmp_path, capsys, monkeypatch
+):
+    import io
+    import sys
+
+    packet = _codex_packet(tmp_path)
+    raw = json.dumps(packet).encode()
+
+    def preview(data, error=False):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+        return _plan_cli(tmp_path, capsys, "--packet", "-", error=error)
+
+    assert preview(raw)["status"] == "needs_approval"
+    preview(b'{"answers":{},' + raw[1:], error=True)
+    preview(b" " * 65537, error=True)
+    prd = tmp_path / "PRD.md"
+    prd.write_text(PRD.split("## Acceptance")[0], encoding="utf-8")
+    packet["source"]["sha256"] = _sha(prd)
+    assert _plan_cli(tmp_path, capsys)["status"] == "needs_input"
+    preview(json.dumps(packet).encode(), error=True)
+    assert not (tmp_path / ".factory").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "approval",
+        "drift",
+        "source",
+        "items",
+        "effects",
+        "nested",
+        "outside",
+        "reserved",
+        "tier",
+        "tests",
+    ],
+)
+def test_codex_intake_rejects_stale_or_unsafe_handoffs_before_writes(
+    tmp_path, capsys, fault
+):
+    packet = _codex_packet(tmp_path)
+    path = tmp_path / "packet.json"
+    if fault == "items":
+        packet["items"][0]["paths"] = ["../outside.py"]
+    if fault == "reserved":
+        packet["items"][0]["paths"] = [".Factory/ops.json"]
+    if fault == "tier":
+        packet["items"][0]["review_tier"] = []
+    if fault == "tests":
+        packet["items"][0]["test_paths"] = []
+    if fault == "effects":
+        packet["answers"]["external_effects"] = "deploy"
+    if fault == "nested":
+        packet["answers"]["approved_by"] = "self"
+    path.write_text(json.dumps(packet), encoding="utf-8")
+    digest = _sha(path)
+    if fault == "drift":
+        path.write_bytes(path.read_bytes() + b" ")
+    if fault == "source":
+        (tmp_path / "PRD.md").write_text(PRD + "\n", encoding="utf-8")
+    args = [
+        "--packet",
+        "../packet.json" if fault == "outside" else path.name,
+        "--approved-by",
+        "owner",
+    ]
+    if fault != "approval":
+        args.extend(["--approve-sha256", digest])
+    _plan_cli(tmp_path, capsys, *args, error=True)
+    # An attempted approval can leave operational telemetry, never plan evidence.
+    assert {p.name for p in (tmp_path / ".factory").glob("*")} <= {"ops"}
 
 
 def test_intake_is_source_bound_idempotent_and_has_no_execution_authority(
@@ -2692,3 +2875,293 @@ def test_named_non_applicable_rule_is_preserved_in_receipt(tmp_path: Path) -> No
     )
     assert receipt["marker"] == "APP_REVIEW_READY"
     assert receipt["not_applicable_rules"][0]["rule"] == CONDITIONAL[0]
+
+
+def test_doctor_optimize_cpu_windows_dry_run_apply_and_revert(tmp_path: Path) -> None:
+    from factoryline.policy_compiler import (
+        build_cpu_optimization_plan,
+        cpu_power_advisory,
+        revert_cpu_optimization,
+    )
+
+    balanced = "381b4222-f694-41f0-9685-ff5bb260df2e"
+    ultimate = "f7dd0412-b48a-44a0-be33-e6efb4ad1f40"
+    calls: list[list[str]] = []
+    priorities: dict[int, int] = {4101: 0x20, 4102: 0x20, 4103: 0x20}
+    terminated: list[int] = []
+
+    def fake_runner(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+        calls.append(cmd)
+        if cmd[:2] == ["powercfg", "/getactivescheme"]:
+            return 0, f"Power Scheme GUID: {balanced}  (Balanced)\n", ""
+        if cmd[:2] == ["powercfg", "/list"]:
+            return (
+                0,
+                f"Power Scheme GUID: {balanced}  (Balanced) *\n"
+                f"Power Scheme GUID: {ultimate}  (Ultimate Performance)\n",
+                "",
+            )
+        if cmd[:2] == ["powercfg", "/setactive"]:
+            return 0, "", ""
+        if cmd[0] == "powershell":
+            procs = [
+                {
+                    "ProcessId": 100,
+                    "ParentProcessId": 1,
+                    "Name": "cmd.exe",
+                    "CommandLine": "cmd",
+                },
+                {
+                    "ProcessId": 4101,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": "python -m factoryline.cli_bootstrap scan",
+                },
+                {
+                    "ProcessId": 4102,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": 'python -u -c "import sys;exec(eval(sys.stdin.readline()))"',
+                },
+                {
+                    "ProcessId": 4103,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": "python -m pytest -n auto",
+                },
+                {
+                    "ProcessId": 9901,
+                    "ParentProcessId": 999999,
+                    "Name": "chrome-headless-shell.exe",
+                    "CommandLine": "chrome-headless-shell",
+                },
+            ]
+            return 0, json.dumps(procs), ""
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    def fake_set(pid: int) -> bool:
+        priorities[pid] = 0x4000
+        return True
+
+    def fake_term(pid: int) -> bool:
+        terminated.append(pid)
+        return True
+
+    adv = cpu_power_advisory(platform="win32", runner=fake_runner)
+    assert adv is not None and adv["available_power_plan"] == "Ultimate Performance"
+
+    dry = build_cpu_optimization_plan(
+        apply=False,
+        platform="win32",
+        runner=fake_runner,
+        root=tmp_path,
+        get_priority=lambda pid: priorities.get(pid),
+        set_below_normal=fake_set,
+        terminate_pid=fake_term,
+    )
+    assert dry["schema"] == "factory.doctor-cpu.v1"
+    assert dry["mode"] == "dry_run"
+    assert dry["workers"]["deprioritize_candidates"] == [4101, 4102, 4103]
+    assert dry["workers"]["orphan_candidates"] == [9901]
+    assert all(a["status"] == "planned" for a in dry["actions"])
+    assert not any(c[:2] == ["powercfg", "/setactive"] for c in calls)
+
+    calls.clear()
+    applied = build_cpu_optimization_plan(
+        apply=True,
+        platform="win32",
+        runner=fake_runner,
+        root=tmp_path,
+        get_priority=lambda pid: priorities.get(pid),
+        set_below_normal=fake_set,
+        terminate_pid=fake_term,
+    )
+    assert applied["mode"] == "applied"
+    assert applied["power_plan_after_guid"] == ultimate
+    assert applied["revert_command"] == f"powercfg /setactive {balanced}"
+    assert applied["workers"]["deprioritized_pids"] == [4101, 4102, 4103]
+    assert terminated == [9901]
+    assert (tmp_path / ".factory" / "cpu-opt-state.json").is_file()
+    assert ["powercfg", "/setactive", ultimate] in calls
+
+    reverted = revert_cpu_optimization(tmp_path, platform="win32", runner=fake_runner)
+    assert reverted["ok"] is True
+    assert reverted["restored_guid"] == balanced
+    assert not (tmp_path / ".factory" / "cpu-opt-state.json").exists()
+
+
+def test_doctor_optimize_cpu_non_windows_fallback() -> None:
+    from factoryline.policy_compiler import build_cpu_optimization_plan
+
+    plan = build_cpu_optimization_plan(apply=True, platform="linux")
+    assert plan["schema"] == "factory.doctor-cpu.v1"
+    assert plan["platform_remediation_supported"] is False
+    assert plan["recommended_max_workers"] >= 2
+    assert plan["actions"] == []
+    assert plan["ok"] is True
+
+
+def test_doctor_optimize_cpu_cli_dispatch_and_apply_guard(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline import cli
+
+    fake_plan = {
+        "schema": "factory.doctor-cpu.v1",
+        "mode": "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": "win32",
+        "cpu_logical_count": 16,
+        "recommended_max_workers": 5,
+        "platform_remediation_supported": True,
+        "actions": [],
+        "warnings": [],
+        "ok": True,
+    }
+    monkeypatch.setattr(
+        "factoryline.policy_compiler.build_cpu_optimization_plan",
+        lambda *, apply=False, root=None: {
+            **fake_plan,
+            "mode": "applied" if apply else "dry_run",
+        },
+    )
+    assert (
+        cli.main(["doctor", "--optimize-cpu", "--json", "--root", str(tmp_path)]) == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["schema"] == "factory.doctor-cpu.v1"
+    assert out["mode"] == "dry_run"
+
+    assert cli.main(["doctor", "--apply", "--root", str(tmp_path)]) == 2
+    assert "--apply needs --fix or --optimize-cpu" in capsys.readouterr().err
+
+
+def test_run_local_command_reports_exit_code_output_and_missing_program() -> None:
+    from factoryline.meter import run_local_command
+
+    script = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+    code, out, err = run_local_command([sys.executable, "-c", script])
+    assert (code, out.strip(), err.strip()) == (3, "out", "err")
+    code, out, err = run_local_command(["factory-no-such-program"])
+    assert (code, out) == (1, "") and err
+
+
+def test_win32_process_helpers_change_only_the_given_process() -> None:
+    from factoryline import meter
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+    try:
+        if sys.platform != "win32":
+            assert meter.win32_priority_class(child.pid) is None
+            assert meter.win32_set_below_normal(child.pid) is False
+            assert meter.win32_terminate_pid(child.pid) is False
+            return
+        assert meter.win32_set_below_normal(child.pid) is True
+        assert meter.win32_priority_class(child.pid) == meter.WIN_BELOW_NORMAL
+        assert meter.win32_terminate_pid(child.pid) is True
+        assert child.wait(timeout=10) == 1
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def test_parse_power_schemes_and_faster_power_scheme_pick_the_best_plan() -> None:
+    from factoryline.meter import faster_power_scheme, parse_power_schemes
+
+    balanced, high, ultimate = (f"{n * 8}-0000-0000-0000-{n * 12}" for n in "abc")
+    listing = "".join(
+        f"Power Scheme GUID: {guid.upper()}  ({name})\n"
+        for guid, name in (
+            (balanced, "Balanced"),
+            (high, "High performance"),
+            (ultimate, "Ultimate Performance"),
+        )
+    )
+    schemes = parse_power_schemes(listing)
+    assert [guid for guid, _name in schemes] == [balanced, high, ultimate]
+    assert faster_power_scheme(schemes, balanced) == (ultimate, "Ultimate Performance")
+    assert faster_power_scheme(schemes, ultimate) is None
+    assert faster_power_scheme(schemes[:2], None) == (high, "High performance")
+    assert faster_power_scheme(schemes[:1], None) is None
+
+
+def test_run_powercfg_and_windows_processes_warn_instead_of_raising() -> None:
+    from factoryline.meter import run_powercfg, windows_processes
+
+    warnings: list[str] = []
+    assert run_powercfg(lambda *_: (0, "ok", ""), warnings, "/list") == "ok"
+    assert warnings == []
+    assert run_powercfg(lambda *_: (1, "", " denied "), warnings, "/list") is None
+    assert warnings.pop() == "powercfg /list failed: denied"
+
+    row = '{"ProcessId": 7, "ParentProcessId": null, "Name": "Python.EXE"}'
+    assert windows_processes(lambda *_: (0, row, ""), warnings) == [
+        {"pid": 7, "parent": 0, "name": "python.exe", "command": ""}
+    ]
+    assert windows_processes(lambda *_: (0, "", ""), warnings) == []
+    assert warnings == []
+    assert windows_processes(lambda *_: (1, "", "denied"), warnings) == []
+    assert windows_processes(lambda *_: (0, "{broken", ""), warnings) == []
+    assert "inspection failed: denied" in warnings[0]
+    assert "parse error" in warnings[1]
+
+
+def test_run_doctor_fix_args_passes_every_option_through(monkeypatch) -> None:
+    from argparse import Namespace
+
+    from factoryline import policy_compiler
+
+    seen = {}
+
+    def fake_cli(root, **options):
+        seen.update(options, root=root)
+        return 7
+
+    monkeypatch.setattr(policy_compiler, "run_doctor_fix_cli", fake_cli)
+    args = Namespace(
+        root="w", fix=False, apply=True, json=True, optimize_cpu=True, revert=False
+    )
+    assert policy_compiler.run_doctor_fix_args(args) == 7
+    assert seen == {
+        "root": Path("w"),
+        "fix": False,
+        "apply": True,
+        "as_json": True,
+        "optimize_cpu": True,
+        "revert": False,
+    }
+
+
+def test_live_cpu_optimize_response_refuses_untrusted_requests(monkeypatch) -> None:
+    from factoryline import policy_compiler
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("an untrusted request must not reach the CPU plan")
+
+    monkeypatch.setattr(policy_compiler, "_trusted_cpu_post", lambda _handler: False)
+    monkeypatch.setattr(policy_compiler, "_apply_cpu_plan", unexpected)
+    monkeypatch.setattr(policy_compiler, "build_cpu_optimization_plan", unexpected)
+
+    class Handler:
+        assistant = object()
+        headers = {"Sec-Fetch-Site": "cross-site"}
+
+        def __init__(self):
+            self.refused = []
+
+        def _has_local_host(self):
+            return True
+
+        _has_valid_token = _has_local_host
+
+        def _reject_post(self, status, code, _message):
+            self.refused.append((status, code))
+
+        _error = _reject_post
+
+    handler = Handler()
+    policy_compiler.live_cpu_optimize_response(handler, apply=True)
+    policy_compiler.live_cpu_optimize_response(handler, apply=False)
+    assert handler.refused == [(403, "REFUSED"), (403, "TOKEN_REQUIRED")]
