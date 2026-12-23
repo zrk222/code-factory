@@ -297,7 +297,7 @@ def _found_nothing(report):
     ):
         return False
     if report.get("nothing_selected") is True:
-        return not lanes  # The range was empty, so no policy was chosen either.
+        return _nothing_checked(report)
     if report.get("policy") not in ("observe", "warn"):
         return False
     if report["verdict"] == "INCOMPLETE":
@@ -359,6 +359,7 @@ def _nothing_checked(report):
         report.get("nothing_selected") is True
         and report["verdict"] == "BLOCK"
         and not report["lanes"]
+        and not report.get("task")
         and not report.get("snapshot_changed")
         and not report.get("required_security")
         and not controls.get("missing_required")

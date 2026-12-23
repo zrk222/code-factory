@@ -11603,6 +11603,17 @@ def test_live_other_blocks_are_never_called_not_run(tmp_path, changes):
     assert "not_run" not in view["operations"][0]
 
 
+def test_live_empty_task_stays_blocked_after_an_unrelated_clean_check(tmp_path):
+    view = _finish_check(
+        tmp_path, "BLOCK", [], scope="pr", task="fix", nothing_selected=True
+    )
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert "not_run" not in view["operations"][0]
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr", target="other")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0].get("superseded")
+
+
 @pytest.mark.parametrize(
     "extra,superseded",
     [
@@ -11613,10 +11624,15 @@ def test_live_other_blocks_are_never_called_not_run(tmp_path, changes):
     ],
 )
 def test_live_an_empty_range_moves_to_history_after_a_clean_check(
-    tmp_path, extra, superseded
+    tmp_path, extra, superseded, monkeypatch
 ):
+    from factoryline import live_activity as live
+
     empty = {"nothing_selected": True, "scope": "pr", **extra}
-    red = _finish_check(tmp_path, "BLOCK", [], **empty)
+    # Earlier viewers stored an empty selection as a failed check.
+    with monkeypatch.context() as older:
+        older.setattr(live, "_nothing_checked", lambda _report: False)
+        red = _finish_check(tmp_path, "BLOCK", [], **empty)
     assert red["focus"]["situation"] == "ATTENTION"
     view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
     assert bool(view["issue_history"][0].get("superseded")) is superseded
