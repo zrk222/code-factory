@@ -69,13 +69,11 @@ def _text_kind(name: str) -> str | None:
 
 def _check_workflow(text: str) -> None:
     """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
-    yaml = _yaml_module()
     for _ in _policy_yaml(text):
         pass
-    root = yaml.compose(text, Loader=yaml.SafeLoader)
-    if not isinstance(root, yaml.MappingNode) or not {"on", "jobs"} <= {
-        key.value for key, _ in root.value
-    }:
+    root = next(iter(_yaml_documents(text)), None)
+    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
+    if not {"on", "jobs"} <= set(keys):
         raise ValueError("workflow needs on and jobs")
 
 
@@ -1038,40 +1036,38 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _yaml_module():
+def _yaml_documents(text):
+    """Parse without building objects, so tags and templates run nothing."""
     import yaml
 
-    return yaml
-
-
-def _policy_yaml(text):
-    yaml = _yaml_module()
     try:
-        for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
-            todo = [root]
-            seen = set()
-            while todo:
-                node = todo.pop()
-                if node is None or id(node) in seen:
-                    continue
-                seen.add(id(node))
-                if isinstance(node, yaml.SequenceNode):
-                    todo.extend(node.value)
-                elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml)
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, yaml):
+def _policy_yaml(text):
+    for root in _yaml_documents(text):
+        todo = [root]
+        seen = set()
+        while todo:
+            node = todo.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if node.id == "sequence":
+                todo.extend(node.value)
+            elif node.id == "mapping":
+                yield from _policy_yaml_items(node, todo)
+
+
+def _policy_yaml_items(node, todo):
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, yaml.ScalarNode) or key.value in keys:
+        if key.id != "scalar" or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, yaml.ScalarNode) and (
-            rule := _policy_option(key.value, value.value)
-        ):
+        if value.id == "scalar" and (rule := _policy_option(key.value, value.value)):
             yield rule, key.start_mark.line + 1
         todo.append(value)
 
