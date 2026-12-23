@@ -100,6 +100,8 @@ Use `--test path/to/test_file.py::test_name` to target a test that calls a local
 - **Full evidence** — `factory check --require-complete` also blocks an incomplete full
   scan. The existing `--strict` requires the requested lanes. Staged analysis alone
   rarely supplies full evidence. Use a clean revision for the PR gate.
+- **Database note** — A PASS can list database details the scan could not trace, such as a
+  table created outside the changed files. They are unverified. Read the note before relying on them.
 - **Setup** — `factory doctor` returns 1 for a missing or incompatible companion or
   failed workflow or provenance check. `--strict` also requires Live readiness.
   Run `factory adopt --verify-workers` to inspect the signed plan. A local policy
