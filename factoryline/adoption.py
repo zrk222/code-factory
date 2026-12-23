@@ -1379,10 +1379,16 @@ def _trace(frame, event, arg):
     lines.add(frame.f_lineno)
     return _local
 def _scan():
-    for mod in list(sys.modules.values()):
-        path = getattr(mod, "__file__", None)
-        if path and os.path.realpath(path) == target:
+    if seen["loaded"]:
+        return
+    paths = [getattr(mod, "__file__", None) for mod in list(sys.modules.values())]
+    # The usual import uses the exact absolute path. Confirm it once before
+    # resolving every dependency. Keep the fallback for aliases and symlinks.
+    if any(type(path) is str and path == target for path in paths):
+        if os.path.realpath(target) == target:
             seen["loaded"] = True
+            return
+    seen["loaded"] = any(path and os.path.realpath(path) == target for path in paths)
 class _Check:
     @pytest.hookimpl(tryfirst=True)
     def pytest_runtest_makereport(self, item, call):
