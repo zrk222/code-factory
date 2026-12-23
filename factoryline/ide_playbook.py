@@ -364,7 +364,9 @@ def _shell_text(command: str) -> str:
 _READERS = r"(?:cat|cd|grep|head|ls|rg|tail|wc|git\s+(?:diff|grep|log|show|status))"
 _READ_ONLY = re.compile(rf"\s*{_READERS}(?:\s[^;&|`$()<>\n]*)?")
 _QUOTED = re.compile(r"\x27[^\x27\n]*\x27|\x22[^\x22\n]*\x22")
-_WRITE_OPTION = re.compile(r"(?:^|[\s\x27\x22])-(?:O|-o)")  # git grep -O, --output
+_WRITE_OPTION = re.compile(
+    r"(?:^|[\s\x27\x22])-(?:[A-Za-z]*O|-o(?!ne|nly))"
+)  # git grep -O, --output
 
 
 def _edits_nothing(command: str, mutate: re.Pattern) -> bool:
@@ -428,9 +430,9 @@ def _open_work(root: Path, session: str) -> str:
     from . import live_activity as live
 
     label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
-    if live.live_app() or os.environ.get("T3CODE_THREAD_ID"):
-        label = live.client_app("claude")  # the recorder uses this host's own label
     try:
+        if live.live_app() or os.environ.get("T3CODE_THREAD_ID"):
+            label = live.client_app("claude")  # the recorder uses this host's label
         with live.app_scope(label if session else "claude"):
             focus = live.workspace_focus(root)
         state, brick = focus["situation"], str(focus["focus_brick"])
@@ -486,7 +488,7 @@ def _has_strict_stop_hook(stop: list) -> bool:
         _managed_stop_hook(hook) and "--strict" in hook["command"]
         for group in stop
         if isinstance(group, dict) and not group.get("matcher")
-        for hook in group.get("hooks") or ()
+        for hook in (group["hooks"] if isinstance(group.get("hooks"), list) else ())
     )
 
 

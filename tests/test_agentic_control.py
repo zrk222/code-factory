@@ -4473,6 +4473,9 @@ def test_reading_commands_are_not_edits(command) -> None:
         "cat a \\' > b.py \\'x",
         "grep \"it's\" f && rm f.py && grep 'x' g",
         "git grep -O'sed -i s/a/b/' foo",
+        "git grep -nO'sed -i s/a/b/' foo",
+        "git grep -IO'rm -f' x",
+        "git log --output='rm -f x'",
         "git merge-file a.py base.py theirs.py",
         "git merge-index git-merge-one-file -a",
     ],
@@ -4568,7 +4571,21 @@ def test_installing_the_stop_gate_never_loosens_a_strict_hook(
         assert hook["command"].endswith(" agent stop-gate --strict")
     else:  # the flag must reach main(), not the interpreter's own arguments
         assert hook["command"].endswith("main(['agent', 'stop-gate', '--strict']))\"")
-    assert ide_playbook._has_strict_stop_hook([group])
+    assert ide_playbook._has_strict_stop_hook([{"hooks": 5}, group])
+
+
+def test_an_invalid_live_label_never_breaks_the_session_start(tmp_path, monkeypatch):
+    from factoryline import ide_playbook
+
+    monkeypatch.setenv("FACTORY_LIVE_APP", "bad name")
+    assert ide_playbook._open_work(tmp_path, "session") == ""
+
+
+def test_a_read_only_log_with_quoted_edit_words_is_not_an_edit():
+    from factoryline import cli_agent, ide_playbook
+
+    command = "git log --oneline --grep 'git merge '"
+    assert ide_playbook._edits_nothing(command, cli_agent._MUTATE)
 
 
 def test_claude_hears_about_an_open_live_row_once_per_change(
