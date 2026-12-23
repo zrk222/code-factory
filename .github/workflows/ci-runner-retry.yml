@@ -50,5 +50,11 @@ jobs:
             }
             const { data: branch } = await github.rest.repos.getBranch({ owner, repo, branch: run.head_branch });
             if (branch.commit.sha !== run.head_sha) return core.info('No retry. The branch has a newer commit.');
-            await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
+            try {
+              await github.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: run.id });
+            } catch (error) {
+              // Someone restarted the run while this job waited for a runner.
+              if (error.status !== 403 || !error.message.includes('already running')) throw error;
+              return core.info('No retry. The run was already restarted.');
+            }
             core.notice(`Retrying jobs that no runner picked up: ${neverStarted.map(job => job.name).join(', ')}`);
