@@ -4516,20 +4516,19 @@ def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
     assert events == ["assemble", "verify"] * 2
 
 
-def test_daily_check_agent_requires_a_mapped_intent(tmp_path, monkeypatch, capsys):
-    from factoryline import cli_first_lap as daily
-
+def test_daily_check_agent_requires_a_mapped_intent(tmp_path, capsys):
     assert _daily_verdict(tmp_path, capsys, "--run-bricks")["verdict"] == "BLOCK"
-    snapshot = {
-        "head": "a" * 40,
-        "base": "b" * 40,
-        "paths": ["file.py"],
-        "change_sha256": "0" * 64,
-    }
-    monkeypatch.setattr(daily, "_daily_inputs", lambda *_: (snapshot, {}))
+    _git(tmp_path, "init", "-q")
+    source = tmp_path / "file.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    base = _commit(tmp_path, "base")
+    source.write_text("value = 2\n", encoding="utf-8")
+    head = _commit(tmp_path, "unmapped change")
     result = _daily_verdict(
         tmp_path, capsys, "--since", "HEAD~1", "--agent", "--trust-tests"
     )
+    assert result["snapshot"]["base"] == base and result["snapshot"]["head"] == head
+    assert result["snapshot"]["paths"] == ["file.py"]
     assert result["verdict"] == "BLOCK" and "--feature" in result["actions"][0]
 
 
