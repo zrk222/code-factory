@@ -5,6 +5,7 @@ import json
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -4492,11 +4493,12 @@ def test_live_session_alerts_never_mix_sessions_or_change_savings(tmp_path):
                 "30 in · 4 out · US$0.012"
             )
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
-            # Read in the same step: a live frame can repaint the line right after.
-            assert "Model family unavailable" in page.evaluate(
-                "() => { clearTimeout(timer); sessionUsage = {}; showRecentModels();"
-                " return document.getElementById('meter-models').textContent; }"
+            # Drop a reply that is already on its way, or it restores the old models.
+            page.evaluate(
+                "poll = () => {}; ++checkGeneration; clearTimeout(timer);"
+                "sessionUsage = {}; showRecentModels()"
             )
+            expect(models).to_contain_text("Model family unavailable")
             usd.fill("0.10")
             for source, scope in (
                 ("codex", "Thread total"),
@@ -5710,6 +5712,7 @@ def test_live_phone_auto_rewards_receipt_and_real_progress(tmp_path):
     job.start()
     for brick in ("specline", "forge"):
         job.stage_started(brick, "verify")
+        # Long stages keep the estimate valid however slowly this test runs.
         job.stage_finished(brick, "verify", "ok", wall_ms=600000)
     job.stage_started("prestige", "design")
     payload = live.live_view_snapshot(tmp_path)
@@ -6329,7 +6332,10 @@ def test_live_scope_updates_without_waiting_for_another_command(
                 assert page.evaluate(
                     """async () => {
                       const native = window.fetch, current = scopeData, tag = scopeTag;
-                      let calls = 0, stale = true;
+                      let calls = 0, stale = true, late;
+                      // Hold live frames, which would restart the refresh being tested.
+                      const show = paint;
+                      paint = frame => { late = frame; };
                       window.fetch = (url, opts) => {
                         if (url !== "/api/live/context") return native(url, opts);
                         ++calls;
@@ -6349,7 +6355,11 @@ def test_live_scope_updates_without_waiting_for_another_command(
                         stale = false;
                         await refreshScope(true);
                         return [...rejected, calls, scopeData?.state];
-                      } finally { window.fetch = native; }
+                      } finally {
+                        window.fetch = native;
+                        paint = show;
+                        if (late) paint(late);
+                      }
                     }"""
                 ) == [2, None, "unverified", None, 2, "match"]
                 # A quiet authenticated stream must keep the read-only view
@@ -9835,7 +9845,7 @@ def test_live_page_explains_a_rejected_command(tmp_path):
     page = Path(live.__file__).with_name("studio_live.html").read_text("utf-8")
 
     def rule(name, end):
-        start = page.index(f"const {name} = ")
+        start = page.index(f"const {name} = row =>")
         return page[start : page.index(end, start) + len(end)]
 
     source = "\n".join(
@@ -11740,7 +11750,119 @@ def test_live_factory_floor_ships_without_external_resources():
     assert not re.search(r"fetch\(|XMLHttp|new Image|import\(|\beval\b|Worker", scene)
 
 
-def _assert_balanced_and_senior_views(page, floor, expect):
+def _assert_factory_floor_starts_empty(page, expect):
+    floor = page.locator("#foundry-floor")
+    scene = page.locator(".foundry-scene")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    expect(floor).to_have_attribute("data-empty", "true")
+    expect(page.locator("#hud-streak")).to_have_text("Streak 0")
+    assert not page.locator("#foundry-stage-pills [title]").count()
+    expect(scene).not_to_have_attribute("data-render", "pending", timeout=20000)
+    # A machine without WebGL2 keeps the drawn line instead of a blank stage.
+    render = scene.get_attribute("data-render")
+    assert render in ("webgl", "flat")
+    expect(
+        page.locator("canvas" if render == "webgl" else ".foundry-flat")
+    ).to_be_visible()
+    expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
+    expect(page.locator("#hud-badges")).to_contain_text("Badges 0/4")
+    for stage in stages.all():
+        expect(stage).to_contain_text("Level 0")
+    return render
+
+
+def _assert_factory_unsealed(page, expect):
+    floor = page.locator("#foundry-floor")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    expect(floor).to_have_attribute("data-sealed", "false")
+    expect(page.locator("#hud-seal")).to_be_hidden()
+    expect(stages.nth(3)).to_have_attribute("data-lit", "idle")
+    assert floor.get_attribute("data-just-sealed") is None
+
+
+def _assert_factory_floor_follows_a_run(page, expect, render, motion):
+    floor = page.locator("#foundry-floor")
+    scene = page.locator(".foundry-scene")
+    stages = page.locator("#foundry-stage-pills [data-stage]")
+    # Let a poll in flight finish, then supply each frame directly.
+    page.evaluate("poll = () => {}")
+    page.wait_for_timeout(900)
+    page.evaluate("""() => {
+      const op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+      window.week={checks:7,passes:3,streak:2,repairs:0,boss_wins:0,days:[0,0,0,0,0,0,3]};
+      window.base=latestLive;
+      paint({...base,active_by_brick:{factory:op},operations:[op],weekly:week,
+        proof_outcomes:{...base.proof_outcomes,caught:1}});
+    }""")
+    expect(floor).to_have_attribute("data-cooking", "true")
+    for stage, level in zip(stages.all(), (3, 2, 1, 0)):
+        expect(stage).to_contain_text(f"Level {level}")
+    expect(page.locator("#hud-streak")).to_have_text("Streak 2")
+    expect(stages.nth(2)).to_have_attribute("aria-current", "step")
+    stages.nth(0).click()
+    expect(page.locator("#stage-tip")).to_contain_text(
+        "Level 3 · 7 checks run in the last 7 days. Level 4 at 15."
+    )
+    stages.nth(0).click()
+    if render == "webgl":
+        expect(scene).to_have_attribute(
+            "data-motion", "still" if motion == "reduce" else "running"
+        )
+    if render == "webgl" and motion != "reduce":
+        page.locator("#foundry-style-enterprise").click()
+        expect(scene).to_have_attribute("data-motion", "still")
+        page.locator("#foundry-style-solo").click()
+
+
+def _assert_factory_seal_needs_a_matching_receipt(page, expect, motion):
+    floor = page.locator("#foundry-floor")
+    _assert_factory_unsealed(page, expect)
+    # PASS from an earlier change is history. It must not light the vault.
+    page.evaluate("""() => {
+      window.passed={verdict:"PASS",scope:"staged",receipt_bound:true,receipt_sha256:"a".repeat(64),
+        milestone:"passed",lanes:1,elapsed_ms:5};
+      scopeData={state:"changed",receipt:"a".repeat(64)}; scopePoll=performance.now();
+      paint({...base,weekly:week,daily_check:passed});
+    }""")
+    expect(page.locator("#foundry-status-pill")).to_have_text("Last check")
+    _assert_factory_unsealed(page, expect)
+    page.evaluate("""() => {
+      const pin="b".repeat(64);
+      scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+      paint({...base,weekly:week,daily_check:{...passed,receipt_sha256:pin}});
+    }""")
+    expect(floor).to_have_attribute("data-sealed", "true")
+    expect(page.locator("#hud-seal")).to_have_text("Proof sealed · bbbbbbbb")
+    assert (floor.get_attribute("data-just-sealed") == "true") is (
+        motion == "no-preference"
+    )
+
+
+def _assert_factory_blocker_comes_first(page, expect, motion):
+    floor = page.locator("#foundry-floor")
+    page.evaluate("""() => {
+      const failed={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+        started_at:"2026-01-01T00:00:00Z"};
+      paint({...base,weekly:week,operations:[failed],issue_history:[failed],latest_by_brick:{factory:failed},
+        daily_check:{...passed,verdict:"BLOCK"},
+        focus:{situation:"ATTENTION",focus_brick:"factory",next_action:"REVIEW_FAILURE"}});
+    }""")
+    _assert_factory_unsealed(page, expect)
+    expect(floor).to_have_attribute("data-alert", "true")
+    expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+    # The blocker sits directly under the scene, ahead of every score.
+    assert page.evaluate("""() => {
+      const top=id=>document.getElementById(id).getBoundingClientRect().top;
+      return top("foundry-stage-pills")<top("focus-step") && top("focus-step")<top("summary") &&
+        document.documentElement.scrollWidth<=innerWidth;
+    }""")
+    if motion == "reduce":
+        assert floor.evaluate("""el => !el.getAnimations({subtree:true})
+            .some(a => a.playState==="running" && a.animationName)""")
+
+
+def _assert_other_modes_hide_the_factory_floor(page, expect):
+    floor = page.locator("#foundry-floor")
     page.locator('[data-cf-set-mode="balanced"]').click()
     for hidden in (".foundry-stage-wrap", "#game-hud", "canvas"):
         expect(page.locator(hidden)).to_be_hidden()
@@ -11806,105 +11928,19 @@ def test_live_factory_floor_is_truthful_and_scoped_to_its_mode(tmp_path, motion)
             )
             page.route("**/*", respond)
             page.goto("http://studio.test/activity?view=guided&panel=1")
-            floor = page.locator("#foundry-floor")
-            scene = page.locator(".foundry-scene")
-            stages = page.locator("#foundry-stage-pills [data-stage]")
-            expect(floor).to_have_attribute("data-empty", "true")
-            expect(page.locator("#hud-streak")).to_have_text("Streak 0")
-            assert not page.locator("#foundry-stage-pills [title]").count()
-            # A machine without WebGL2 keeps the drawn line instead of a blank stage.
-            render = scene.get_attribute("data-render")
-            assert render in ("webgl", "flat")
-            expect(
-                page.locator("canvas" if render == "webgl" else ".foundry-flat")
-            ).to_be_visible()
-            expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
-            expect(page.locator("#hud-badges")).to_contain_text("Badges 0/4")
-            for stage in stages.all():
-                expect(stage).to_contain_text("Level 0")
-
-            # Let a poll in flight finish, then supply each frame directly.
-            page.evaluate("poll = () => {}")
-            page.wait_for_timeout(900)
-            page.evaluate("""() => {
-              const op={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
-              window.week={checks:7,passes:3,streak:2,repairs:0,boss_wins:0,days:[0,0,0,0,0,0,3]};
-              window.base=latestLive;
-              paint({...base,active_by_brick:{factory:op},operations:[op],weekly:week,
-                proof_outcomes:{...base.proof_outcomes,caught:1}});
-            }""")
-            expect(floor).to_have_attribute("data-cooking", "true")
-            for stage, level in zip(stages.all(), (3, 2, 1, 0)):
-                expect(stage).to_contain_text(f"Level {level}")
-            expect(page.locator("#hud-streak")).to_have_text("Streak 2")
-            expect(stages.nth(2)).to_have_attribute("aria-current", "step")
-            stages.nth(0).click()
-            expect(page.locator("#stage-tip")).to_contain_text(
-                "Level 3 · 7 checks run in the last 7 days. Level 4 at 15."
-            )
-            stages.nth(0).click()
-            if render == "webgl":
-                expect(scene).to_have_attribute(
-                    "data-motion", "still" if motion == "reduce" else "running"
-                )
-            if render == "webgl" and motion != "reduce":
-                page.locator("#foundry-style-enterprise").click()
-                expect(scene).to_have_attribute("data-motion", "still")
-                page.locator("#foundry-style-solo").click()
-
-            def assert_unsealed():
-                expect(floor).to_have_attribute("data-sealed", "false")
-                expect(page.locator("#hud-seal")).to_be_hidden()
-                expect(stages.nth(3)).to_have_attribute("data-lit", "idle")
-                assert floor.get_attribute("data-just-sealed") is None
-
-            assert_unsealed()
-            # PASS from an earlier change is history. It must not light the vault.
-            page.evaluate("""() => {
-              window.passed={verdict:"PASS",scope:"staged",receipt_bound:true,receipt_sha256:"a".repeat(64),
-                milestone:"passed",lanes:1,elapsed_ms:5};
-              scopeData={state:"changed",receipt:"a".repeat(64)}; scopePoll=performance.now();
-              paint({...base,weekly:week,daily_check:passed});
-            }""")
-            expect(page.locator("#foundry-status-pill")).to_have_text("Last check")
-            assert_unsealed()
-            page.evaluate("""() => {
-              const pin="b".repeat(64);
-              scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
-              paint({...base,weekly:week,daily_check:{...passed,receipt_sha256:pin}});
-            }""")
-            expect(floor).to_have_attribute("data-sealed", "true")
-            expect(page.locator("#hud-seal")).to_have_text("Proof sealed · bbbbbbbb")
-            assert (floor.get_attribute("data-just-sealed") == "true") is (
-                motion == "no-preference"
-            )
-            page.evaluate("""() => {
-              const failed={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
-                started_at:"2026-01-01T00:00:00Z"};
-              paint({...base,weekly:week,operations:[failed],issue_history:[failed],latest_by_brick:{factory:failed},
-                daily_check:{...passed,verdict:"BLOCK"},
-                focus:{situation:"ATTENTION",focus_brick:"factory",next_action:"REVIEW_FAILURE"}});
-            }""")
-            assert_unsealed()
-            expect(floor).to_have_attribute("data-alert", "true")
-            expect(page.locator("#foundry-jump")).to_have_text("Review issues")
-            # The blocker sits directly under the scene, ahead of every score.
-            assert page.evaluate("""() => {
-              const top=id=>document.getElementById(id).getBoundingClientRect().top;
-              return top("foundry-stage-pills")<top("focus-step") && top("focus-step")<top("summary") &&
-                document.documentElement.scrollWidth<=innerWidth;
-            }""")
-            if motion == "reduce":
-                assert floor.evaluate("""el => !el.getAnimations({subtree:true})
-                    .some(a => a.playState==="running" && a.animationName)""")
-
-            _assert_balanced_and_senior_views(page, floor, expect)
+            render = _assert_factory_floor_starts_empty(page, expect)
+            _assert_factory_floor_follows_a_run(page, expect, render, motion)
+            _assert_factory_seal_needs_a_matching_receipt(page, expect, motion)
+            _assert_factory_blocker_comes_first(page, expect, motion)
+            _assert_other_modes_hide_the_factory_floor(page, expect)
 
             # Senior never starts the renderer when it is the saved mode.
             page.reload()
             expect(page.locator("html")).to_have_attribute("data-cf-mode", "senior")
             expect(page.locator("#senior-verdict")).not_to_have_text("Loading")
-            expect(scene).to_have_attribute("data-render", "pending")
+            expect(page.locator(".foundry-scene")).to_have_attribute(
+                "data-render", "pending"
+            )
             assert all(url.startswith("http://studio.test/") for url in urls)
             assert not errors
 
@@ -12301,6 +12337,763 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
     assert _safe_yaml(b"steps: []") == "safe"
+
+
+_FACTORY_THEME_AUDIT = r"""() => {
+  const pen=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+  const rgba=c=>{pen.clearRect(0,0,1,1);pen.fillStyle=c;pen.fillRect(0,0,1,1);
+    const d=pen.getImageData(0,0,1,1).data;return [d[0],d[1],d[2],d[3]/255]};
+  const over=(a,b)=>[0,1,2].map(i=>a[i]*a[3]+b[i]*(1-a[3])).concat(1);
+  const light=c=>{const [r,g,b]=c.slice(0,3).map(v=>(v/=255)<=.03928?v/12.92:((v+.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b};
+  const name=e=>e.id||e.className||e.tagName, small=[], faint=[], targets=[];
+  for(const e of document.querySelectorAll("main *")){
+    if(e.closest("svg,.sr-only,option")||!e.checkVisibility({visibilityProperty:true}))continue;
+    const style=getComputedStyle(e), box=e.getBoundingClientRect();
+    if(box.width<2||box.height<2)continue;
+    if(e.matches("button,summary,a[href]")){
+      // Count the area that answers a tap, which can be larger than the drawn control.
+      e.scrollIntoView({block:"center"});
+      const r=e.getBoundingClientRect(), x=r.x+r.width/2, y=r.y+r.height/2;
+      const hit=at=>{const found=document.elementFromPoint(x,at);return found&&(e===found||e.contains(found))};
+      let height=0;
+      for(const step of [-1,1]) for(let at=step<0?y:y+1;hit(at)&&height<60;at+=step)height++;
+      if(height<44&&!e.disabled)targets.push([name(e),height]);
+    }
+    if(![...e.childNodes].some(n=>n.nodeType===3&&n.data.trim()))continue;
+    if(parseFloat(style.fontSize)<12)small.push([name(e),style.fontSize]);
+    if(e.closest(":disabled"))continue;
+    const layers=[];
+    for(let n=e;n;n=n.parentElement){const c=rgba(getComputedStyle(n).backgroundColor);if(c[3])layers.push(c);if(c[3]===1)break}
+    const back=layers.reverse().reduce((under,c)=>over(c,under),[255,255,255,1]);
+    const [hi,lo]=[light(over(rgba(style.color),back)),light(back)].sort((a,b)=>b-a);
+    const ratio=(hi+.05)/(lo+.05);
+    if(ratio<4.5)faint.push([name(e),e.textContent.trim().slice(0,24),+ratio.toFixed(2)]);
+  }
+  return {small,faint,targets,wide:document.documentElement.scrollWidth-innerWidth};
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_live_factory_theme_covers_every_panel_and_no_other_mode(tmp_path, theme):
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = live_view_snapshot(tmp_path)
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    # Every panel the page can show, not only the ones open on first load.
+    surfaces = (
+        "header.bar",
+        "#foundry-floor",
+        ".pipeline-wrap",
+        "#auto-audit",
+        ".panel-coach .pilot",
+        "#scoreboard",
+        "#last-check",
+        "#bridge",
+        ".proof-outcomes",
+        "#token-lab",
+        ".panel:has(#operations)",
+        "#ops-drawer",
+        "#launch-drawer",
+        "#router-drawer",
+        "footer.bar",
+    )
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 450, "height": 900})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.route("**/*", respond)
+            # Loopback is a secure context, as in the real viewer.
+            page.goto(f"http://127.0.0.1/activity?view=guided&theme={theme}")
+            api.expect(page.locator("#foundry-status-pill")).to_have_text("Ready")
+            # :has() on the page root or main restyles every element on each repaint.
+            assert not page.evaluate("""() => {
+              const found=[], read=rules => { for (const rule of rules) {
+                if (/(^|[\\s,&])(html|main|body|&)(\\[[^\\]]*\\])*:has\\(/.test(rule.selectorText || "")) found.push(rule.selectorText);
+                if (rule.cssRules) read(rule.cssRules);
+              }};
+              [...document.styleSheets].forEach(sheet => read(sheet.cssRules));
+              return found;
+            }""")
+            page.evaluate("poll = () => {}")
+            page.wait_for_timeout(900)
+            # One recorded failure and one live command, with every drawer open.
+            page.evaluate("""() => {
+              const live={brick:"factory",action:"proof",status:"running",elapsed_ms:9};
+              const failed={brick:"forge",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+                started_at:"2026-01-01T00:00:00Z"};
+              window.busy={...latestLive,active_by_brick:{factory:live},latest_by_brick:{forge:failed},
+                operations:[live,failed],issue_history:[failed]};
+              // A reply that was already on its way must not replace this state on a slow computer.
+              const show=paint;
+              paint=()=>show(busy);
+              paint();
+              for(const id of ["ops-drawer","launch-drawer","router-drawer","last-check"])
+                document.getElementById(id).hidden=false;
+              document.querySelectorAll("main details").forEach(d=>{d.open=true});
+              document.getElementById("factory-tools").click();
+              for(const id of ["scope-lenses","review-lenses"]){
+                document.getElementById(id).hidden=false;
+                document.getElementById(id).replaceChildren(...["checked","attention","limited","unmeasured"].map(state=>
+                  Object.assign(document.createElement("span"),{textContent:"Security " + state})));
+                for(const lens of document.getElementById(id).children)lens.dataset.state=lens.textContent.slice(9);
+              }
+            }""")
+            finish = """selectors => selectors.map(selector => {
+              const style=getComputedStyle(document.querySelector(selector));
+              return [selector,style.backgroundImage.split("gradient(").length>3 && style.boxShadow!=="none"];
+            })"""
+            assert [
+                s for s, plated in page.evaluate(finish, surfaces) if not plated
+            ] == []
+            machines = page.locator(".brick .machine")
+            assert machines.count() == 7
+            assert len(set(machines.evaluate_all("m => m.map(e => e.innerHTML)"))) == 7
+            for machine in machines.all():
+                api.expect(machine).to_be_visible()
+
+            # A lamp is lit only by a real state: idle, blocked and passed differ.
+            lamp = """() => ["specline","forge"].map(brick => {
+              const state=document.querySelector(`[data-brick="${brick}"] .brick-state`);
+              return getComputedStyle(state,"::before").backgroundColor;
+            })"""
+            idle, blocked = page.evaluate(lamp)
+            _, passed = page.evaluate(f"""() => {{
+              document.querySelector('[data-brick="forge"]').dataset.state="complete";
+              return ({lamp})();
+            }}""")
+            assert len({idle, blocked, passed}) == 3
+            page.evaluate("paint()")
+
+            for width in (360, 450, 768, 1280):
+                page.set_viewport_size({"width": width, "height": 900})
+                found = page.evaluate(_FACTORY_THEME_AUDIT)
+                assert found["wide"] <= 0, width
+                assert found["small"] == [], width
+                assert found["faint"] == [], width
+                if width <= 768:
+                    assert found["targets"] == [], width
+
+            page.set_viewport_size({"width": 450, "height": 900})
+            moving = """() => document.querySelector("main").getAnimations({subtree:true})
+              .filter(a => a.playState === "running").map(a => a.animationName || "transition")"""
+            assert "working-glow" in page.evaluate(moving)
+            page.locator("#foundry-style-enterprise").click()
+            page.wait_for_timeout(500)
+            assert page.evaluate(moving) == []
+
+            for mode in ("balanced", "senior"):
+                page.locator(f'[data-cf-set-mode="{mode}"]').click()
+                assert page.evaluate("""() =>
+                  !getComputedStyle(document.documentElement).getPropertyValue("--fx-steel")
+                  && [...document.querySelectorAll(".machine")].every(m => !m.checkVisibility())
+                """)
+            assert not errors
+
+
+# Records what the page really draws: each part's position, its lamp colour and the camera.
+_FACTORY_SCENE_PROBE = """(() => {
+  const gl=WebGL2RenderingContext.prototype, names=new WeakMap(), wrap=(name,fn)=>{
+    const real=gl[name]; gl[name]=function(...a){ const out=real.apply(this,a); fn.call(this,a,out); return out; }; };
+  let shadow=false, open=null, vertices=null;
+  const probe=window.probe={frames:0,parts:[],lamps:[],camera:null,hold:false};
+  wrap("getUniformLocation",(a,at)=>{ if (at) names.set(at,a[1]); });
+  wrap("bufferData",a=>{ if (a[2]===gl.STATIC_DRAW) vertices=a[1]; });
+  wrap("bindFramebuffer",a=>{
+    shadow=!!a[1];
+    if (!shadow || !vertices) return;
+    const frame=open={parts:[],lamps:[]};
+    // The scene draws one frame in one task, so the frame is whole when that task ends.
+    queueMicrotask(()=>{ if (frame.camera) { Object.assign(probe,frame); probe.frames++; } });
+  });
+  wrap("uniformMatrix4fv",a=>{
+    const name=names.get(a[0]);
+    if (name==="uModel" && open) (shadow?open.parts:open.lamps).push({m:[...a[2]]});
+    if (name==="uCam" && !shadow && open && !open.camera) open.camera=[...a[2]];
+  });
+  wrap("uniform3fv",a=>{ if (names.get(a[0])==="uLamp" && !shadow && open?.lamps.length) open.lamps.at(-1).lamp=[...a[1]]; });
+  wrap("drawArrays",a=>{ if (shadow && open?.parts.length) open.parts.at(-1).range=a.slice(1); });
+  const sync=gl.getSyncParameter;
+  gl.getSyncParameter=function(...a){ return probe.hold ? gl.UNSIGNALED : sync.apply(this,a); };
+  const near=(p,x,y,z)=>[x,y,z].every((v,i)=>v===null || Math.abs(p.m[12+i]-v)<.02);
+  const at={gears:[-5.18,1.95,1],scanner:[-1.6,1.42,0],press:[1.6,null,0],needle:[2.22,2.5,1.085]};
+  probe.read=()=>{
+    const out={};
+    for (const [name,spot] of Object.entries(at)) out[name]=probe.parts.filter(p=>near(p,...spot) && (name!=="press" || p.m[13]>.5)).map(p=>p.m);
+    out.wheel=probe.parts.filter(p=>p.m[12]>4 && p.m[14]>.8 && Math.abs(p.m[13]-1.4)<.02).map(p=>p.m);
+    out.boxes=probe.parts.filter(p=>Math.abs(p.m[13]-.705)<.005 && p.m[14]===0).map(p=>p.m[12]);
+    return out;
+  };
+  const stations=[-4.8,-1.6,1.6,4.8], same=(m,x)=>m[13]===0 && m[14]===0 && m[0]===1 && Math.abs(m[12]-x)<.001;
+  probe.stationLamps=()=>stations.map(x=>probe.lamps.filter(p=>p.lamp && same(p.m,x)).at(-1).lamp);
+  // Project every vertex of the four machines and the shield above the vault.
+  probe.bounds=()=>stations.map((x,i)=>{
+    const c=probe.camera, box=[1e9,1e9,-1e9,-1e9], view=document.querySelector(".foundry-scene canvas").getBoundingClientRect();
+    const parts=probe.parts.filter(p=>same(p.m,x) || (i===3 && p.m[13]>3.3 && Math.abs(p.m[12]-x)<.01));
+    for (const {m,range} of parts) for (let v=range[0];v<range[0]+range[1];v++) {
+      const [a,b,d]=vertices.subarray(v*12,v*12+3), w=[0,1,2].map(k=>m[k]*a+m[4+k]*b+m[8+k]*d+m[12+k]);
+      const q=[0,1,3].map(k=>c[k]*w[0]+c[4+k]*w[1]+c[8+k]*w[2]+c[12+k]);
+      const sx=view.left+(q[0]/q[2]+1)/2*view.width, sy=view.top+(1-q[1]/q[2])/2*view.height;
+      box[0]=Math.min(box[0],sx); box[1]=Math.min(box[1],sy); box[2]=Math.max(box[2],sx); box[3]=Math.max(box[3],sy);
+    }
+    return box;
+  });
+})()"""
+
+
+@contextmanager
+def _factory_scene(
+    tmp_path, width=450, height=900, before="", view="guided", **changes
+):
+    """Open the Factory page on a local fixture and record what its canvas draws."""
+    from factoryline.live_activity import live_view_snapshot
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    frame = {**live_view_snapshot(tmp_path), **changes}
+
+    def respond(route):
+        if "/activity" in route.request.url:
+            route.fulfill(body=_activity_html("fixture"), content_type="text/html")
+        else:
+            live = route.request.url.endswith("/api/live")
+            route.fulfill(json=frame if live else {})
+
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": width, "height": height})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.add_init_script(_FACTORY_SCENE_PROBE + ";" + before)
+            page.route("**/*", respond)
+            page.goto(f"http://studio.test/activity?view={view}")
+            api.expect(page.locator("#hud-streak")).to_have_text("Streak 0")
+            page.evaluate("""() => {
+              poll=()=>{};
+              window.command=(action,status,brick="factory",ms=400)=>({brick,action,status,elapsed_ms:ms,exit_code:0,
+                started_at:new Date().toISOString()});
+              window.report=(op,extra={})=>paint({...base,...extra,operations:[op,...base.operations],
+                active_by_brick:op.status==="running"?{[op.brick]:op}:{}});
+            }""")
+            page.wait_for_timeout(900)
+            page.evaluate("window.base=latestLive")
+            yield page, api.expect
+            assert not errors
+
+
+def _needs_webgl(page, expect):
+    scene = page.locator(".foundry-scene")
+    expect(scene).not_to_have_attribute("data-render", "pending", timeout=20000)
+    if scene.get_attribute("data-render") != "webgl":
+        pytest.skip("The scene requires WebGL2")
+    return scene
+
+
+def test_live_factory_gives_every_recorded_action_a_station(tmp_path):
+    from factoryline.live_activity import OPERATIONS
+    from factoryline.protocol import ASSEMBLY_STAGE_KEYS
+
+    extra = ("agent-contract", "intake", "intent", "expand", "cdte")
+    work = [("factory", name) for name in sorted(OPERATIONS)]
+    work += [*ASSEMBLY_STAGE_KEYS, *(("factoryline", name) for name in extra)]
+    work.append(("factoryline", "continuation-release-checkpoint"))
+    with _factory_scene(tmp_path) as (page, _):
+        found = page.evaluate(
+            """work => work.map(([module,action]) =>
+                stationFor({brick:brickOf(module),action}))""",
+            work,
+        )
+    stations = dict(zip(work, found))
+    assert not [k for k, v in stations.items() if v not in _FACTORY_STATIONS]
+    expected = {
+        "init": "parse",
+        "scan": "security",
+        "redteam-jobs": "security",
+        "build": "proof",
+        "compile": "proof",
+        "assemble": "proof",
+        "verify": "proof",
+        "evidence": "seal",
+    }
+    for action, station in expected.items():
+        assert stations["factory", action] == station
+
+
+_FACTORY_STATIONS = ("parse", "security", "proof", "seal")
+
+
+def _sample_scene(page):
+    """Read the drawn parts of every frame for a few seconds."""
+    return page.evaluate("""async () => {
+      const frames=[], from=performance.now();
+      for (let seen=probe.frames; performance.now()-from<4000 || frames.length<8; await new Promise(requestAnimationFrame)) {
+        if (probe.frames===seen) continue;
+        seen=probe.frames;
+        frames.push(probe.read());
+      }
+      return frames;
+    }""")
+
+
+def _assert_every_machine_moves(frames):
+    for name in ("gears", "scanner", "press", "needle", "wheel", "boxes"):
+        assert len({json.dumps(f[name]) for f in frames}) > 3, name
+
+
+def _assert_whole_line_in_view(page):
+    view = page.evaluate("""() => {
+      const rect=q=>document.querySelector(q).getBoundingClientRect();
+      const box=rect(".foundry-scene canvas"), hud=rect("#game-hud"), pills=rect("#foundry-stage-pills");
+      return {bounds:probe.bounds(),edge:[box.left,hud.bottom,box.right,pills.top]};
+    }""")
+    left, top, right, bottom = view["edge"]
+    for x0, y0, x1, y1 in view["bounds"]:
+        assert x0 >= left and x1 <= right and y0 >= top and y1 <= bottom, view
+
+
+@pytest.mark.parametrize(
+    "action,station", [("build", 2), ("scan", 1), ("command", None)]
+)
+def test_live_factory_runs_every_machine_for_any_work(tmp_path, action, station):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate("action => report(command(action,'running'))", action)
+        expect(scene).to_have_attribute("data-motion", "running")
+        frames = _sample_scene(page)
+        _assert_every_machine_moves(frames)
+        # Parts ride from before the hopper into the vault.
+        boxes = [x for frame in frames for x in frame["boxes"]]
+        assert min(boxes) < -4.8 and max(boxes) > 3.2
+        _assert_whole_line_in_view(page)
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.wait_for_timeout(3000)
+        _assert_whole_line_in_view(page)
+        # Working is amber. No machine may look passed, and the working one stands out.
+        lamps = page.evaluate("probe.stationLamps()")
+        assert all(red > green for red, green, _ in lamps)
+        if station is not None:
+            rest = [max(c) for i, c in enumerate(lamps) if i != station]
+            assert max(lamps[station]) > 1.8 * max(rest)
+        floor = page.locator("#foundry-floor")
+        expect(floor).to_have_attribute("data-sealed", "false")
+        assert not page.locator('#foundry-stage-pills [data-lit="done"]').count()
+
+        page.evaluate("paint(base)")
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        drawn = page.evaluate("probe.frames")
+        page.wait_for_timeout(500)
+        assert page.evaluate("probe.frames") == drawn
+
+
+_CANVAS_CHANGES = """async () => {
+  const canvas=document.querySelector(".foundry-scene canvas"), copy=document.createElement("canvas");
+  copy.width=canvas.width; copy.height=canvas.height;
+  const pen=copy.getContext("2d",{willReadFrequently:true}), changes=[];
+  const next=()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  for (let k=0,last=null; k<7; k++) {
+    // Read in the same frame that drew the picture, before the browser clears it.
+    const drawn=probe.frames;
+    while (probe.frames===drawn) await next();
+    pen.drawImage(canvas,0,0);
+    const now=pen.getImageData(0,0,copy.width,copy.height).data;
+    if (last) {
+      const columns=[0,0,0,0];
+      for (let i=0;i<now.length;i+=4)
+        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])>40)
+          columns[Math.floor((i/4%copy.width)*4/copy.width)]++;
+      changes.push(columns);
+    }
+    last=now;
+    await new Promise(done=>setTimeout(done,500));
+  }
+  return changes;
+}"""
+
+
+def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
+    failed = {
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "verdict": "INCOMPLETE",
+        "exit_code": 2,
+        "elapsed_ms": 90000,
+        "resolved": False,
+        "target_sha256": "a" * 64,
+        "started_at": "2026-01-01T00:00:00+00:00",
+    }
+    with _factory_scene(
+        tmp_path,
+        operations=[failed],
+        latest_by_brick={"factory": failed},
+        issue_history=[failed],
+    ) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        page.evaluate("report(command('check','running'))")
+        expect(scene).to_have_attribute("data-motion", "running")
+        # Work in progress leads. The open issue stays in the same line and in red.
+        expect(pill).to_have_text("Working")
+        expect(page.locator("#foundry-now-cooking")).to_contain_text("1 open issue")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-alert", "true")
+        expect(page.locator("#foundry-jump")).to_have_text("Review issues")
+        page.wait_for_timeout(1500)
+        changes = page.evaluate(_CANVAS_CHANGES)
+        # Each quarter of the picture holds one machine, the vault last.
+        for machine in zip(*changes):
+            assert sorted(machine)[2] > 150, changes
+        page.evaluate("paint(base)")
+        expect(pill).to_have_text("Needs attention")
+
+
+def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
+    old = {
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "elapsed_ms": 400,
+        "exit_code": 0,
+        "started_at": "2026-01-01T00:00:00+00:00",
+    }
+    with _factory_scene(tmp_path, operations=[old]) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        floor = page.locator("#foundry-floor")
+        # Opening the page does not replay earlier work.
+        expect(floor).to_have_attribute("data-line", "still")
+        expect(scene).to_have_attribute("data-motion", "still")
+        # Read the page and every drawn frame until the line stops.
+        words, frames, lasted = page.evaluate("""async () => {
+          const pin="b".repeat(64), floor=document.querySelector("#foundry-floor"), from=performance.now();
+          scopePending=false; scopeData={state:"match",receipt:pin}; scopePoll=performance.now();
+          window.done=command("check","finished");
+          window.pass={daily_check:{verdict:"PASS",scope:"staged",receipt_bound:true,
+            receipt_sha256:pin,milestone:"passed",lanes:1,elapsed_ms:5}};
+          report(done,pass);
+          const words=[floor.dataset.line,floor.dataset.cooking,
+            document.querySelector("#foundry-status-pill").textContent,document.querySelector("#hud-seal").hidden];
+          const frames=[];
+          for (let seen=probe.frames; floor.dataset.line==="run"; await new Promise(requestAnimationFrame)) {
+            if (probe.frames===seen) continue;
+            seen=probe.frames;
+            frames.push({...probe.read(),lamps:probe.stationLamps()});
+          }
+          return [words,frames,performance.now()-from];
+        }""")
+        # The words stay true, and the vault waits for the line to stop.
+        assert words == ["run", "false", "Check passed", True]
+        assert 2900 < lasted < 8000
+        assert all(red > green for red, green, _ in frames[-1]["lamps"])
+        _assert_every_machine_moves(frames)
+        expect(floor).to_have_attribute("data-line", "still", timeout=4000)
+        expect(page.locator("#hud-seal")).to_be_visible()
+        # The same record in a later frame is history.
+        page.evaluate("report(done,pass)")
+        expect(floor).to_have_attribute("data-line", "still")
+        expect(scene).to_have_attribute("data-motion", "still", timeout=12000)
+
+
+@pytest.mark.parametrize(
+    "status,exit_code", [("finished", 2), ("interrupted", None)], ids=["fail", "stop"]
+)
+def test_live_factory_never_runs_the_line_for_a_command_that_failed(
+    tmp_path, status, exit_code
+):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        floor = page.locator("#foundry-floor")
+        # A quick pass may still be on show when the failure arrives.
+        page.evaluate("report(command('verify','finished'))")
+        expect(floor).to_have_attribute("data-line", "run")
+        page.evaluate(
+            """([status,code]) => {
+              const op={...command("check",status),exit_code:code,verdict:code===2?"BLOCK":null,
+                started_at:new Date(Date.now()+1000).toISOString()};
+              report(op,{latest_by_brick:{factory:op},issue_history:[op],daily_check:{verdict:"BLOCK",
+                scope:"staged",milestone:"checkpoint",lanes:1,elapsed_ms:5}});
+            }""",
+            [status, exit_code],
+        )
+        expect(floor).to_have_attribute("data-alert", "true")
+        assert floor.get_attribute("data-line") == "still"
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        pill = page.locator("#foundry-status-pill")
+        expect(pill).to_have_text("Needs attention")
+        # A waiting checkpoint must not repaint the failure as a pause.
+        expect(floor).to_have_attribute("data-waiting", "true")
+        assert pill.evaluate("""node => {
+          const probe=document.createElement("i");
+          probe.style.color="var(--danger)";
+          node.append(probe);
+          return getComputedStyle(probe).color===getComputedStyle(node).color;
+        }""")
+
+
+def test_live_factory_never_runs_the_line_for_a_command_that_never_ran(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        floor = page.locator("#foundry-floor")
+        for action, reason in (("command", "usage"), ("scan", None)):
+            page.evaluate(
+                """([action,reason]) => report({...command(action,"finished"),
+                  exit_code:2,...(reason && {not_run:reason})})""",
+                [action, reason],
+            )
+            assert floor.get_attribute("data-line") == "still", action
+        page.evaluate("report(command('verify','finished'))")
+        expect(floor).to_have_attribute("data-line", "run")
+
+
+def test_live_factory_other_settings_keep_the_line_still(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate("report(command('build','running'))")
+        expect(scene).to_have_attribute("data-motion", "running")
+        page.locator("#foundry-style-enterprise").click()
+        expect(scene).to_have_attribute("data-motion", "still")
+        expect(page.locator("#foundry-status-pill")).to_have_text("Working")
+        # Calm still shows the work through the lamps.
+        assert max(page.evaluate("probe.stationLamps()")[2]) > 1
+        page.locator("#foundry-style-solo").click()
+        expect(scene).to_have_attribute("data-motion", "running")
+        page.evaluate("""report(command('build','running'),{focus:{situation:"RUNNING",
+          focus_brick:"factory",next_action:"WAIT_FOR_RESULT"}})""")
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
+        page.locator("#pause").click()
+        expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+        expect(page.locator("#focus-step")).to_contain_text("Build was in progress")
+        page.locator("#pause").click()
+        expect(page.locator("#focus-step")).to_contain_text("Build in progress")
+        for mode in ("balanced", "senior"):
+            page.locator(f'[data-cf-set-mode="{mode}"]').click()
+            page.wait_for_timeout(400)
+            drawn = page.evaluate("probe.frames")
+            page.evaluate("report(command('scan','running'))")
+            page.wait_for_timeout(500)
+            assert page.evaluate("probe.frames") == drawn
+
+
+def test_live_factory_keeps_the_drawn_line_until_a_frame_is_finished(tmp_path):
+    with _factory_scene(tmp_path, before="probe.hold=true") as (page, expect):
+        page.evaluate("report(command('scan','running'))")
+        scene = page.locator(".foundry-scene")
+        if scene.get_attribute("data-render") == "flat":
+            pytest.skip("The scene requires WebGL2")
+        page.wait_for_function("probe.frames>0", timeout=20000)
+        expect(scene).to_have_attribute("data-render", "pending")
+        expect(page.locator(".foundry-scene canvas")).to_be_hidden()
+        expect(page.locator(".foundry-flat")).to_be_visible()
+        page.evaluate("probe.hold=false")
+        expect(scene).to_have_attribute("data-render", "webgl")
+        expect(page.locator(".foundry-scene canvas")).to_be_visible()
+        expect(page.locator(".foundry-flat")).to_be_hidden()
+
+
+def test_live_factory_drawn_line_runs_without_webgl(tmp_path):
+    block = "HTMLCanvasElement.prototype.getContext=()=>null"
+    with _factory_scene(tmp_path, before=block) as (page, expect):
+        expect(page.locator(".foundry-scene")).to_have_attribute("data-render", "flat")
+        page.evaluate("report(command('build','running'))")
+        moving = """() => ["gear-cw","laser","press","shield-core","ingot-2"].filter(name =>
+          document.querySelector(".foundry-"+name).getAnimations().some(a => a.playState==="running"))"""
+        assert len(page.evaluate(moving)) == 5
+        page.evaluate("paint(base)")
+        assert not page.evaluate(moving)
+
+
+_FACTORY_STRIP_STATES = """() => {
+  const row=(brick,action,more)=>({brick,action,host:"claude",status:"finished",exit_code:1,elapsed_ms:95290,
+    receipt_sha256:"d".repeat(64),target_sha256:"c".repeat(64),started_at:"2026-01-01T00:00:00Z",...more});
+  const failed=(r,more={})=>paint({...base,operations:[r],issue_history:[r],latest_by_brick:{[r.brick]:r},
+    focus:{situation:"ATTENTION",focus_brick:r.brick,next_action:"REVIEW_FAILURE"},...more});
+  const gate=row("factory","architecture",{exit_code:0,started_at:"2026-01-01T00:00:03Z",heartbeat_at:"2026-01-01T00:00:04Z"});
+  const op=row("factory","scan",{status:"running",exit_code:null});
+  window.strip={
+    timeout:()=>failed(row("factory","scan",{exit_code:5,verdict:"INCOMPLETE",observations:0,
+      deadline:{phase:"Python import context",seconds:90,audited:0,total:476}})),
+    blocked:()=>failed(row("factory","check",{exit_code:2,verdict:"BLOCK"})),
+    forge:()=>failed(row("forge","verify-test-mutations")),
+    stopped:()=>failed(row("factory","deep-audit",{status:"interrupted",exit_code:null}),
+      {focus:{situation:"INTERRUPTED",focus_brick:"factory",next_action:"CHECK_RUN_STATE"}}),
+    earlier:()=>{ const old=row("factory","verify-workers",{exit_code:2,heartbeat_at:"2026-01-01T00:00:02Z",receipt_sha256:undefined,target_sha256:undefined});
+      failed(old,{operations:[gate,old]}); },
+    running:()=>paint({...base,operations:[op],active_by_brick:{factory:op},
+      focus:{situation:"RUNNING",focus_brick:"factory",next_action:"WAIT_FOR_RESULT"}}),
+    waiting:()=>paint({...base,assembly:{available:true,status:"waiting_for_human",feature:"checkout"},
+      focus:{situation:"CHECKPOINT",focus_brick:"factory",next_action:"ASK_HUMAN"}})
+  };
+}"""
+
+_FACTORY_STRIP_READING = """async state => {
+  strip[state]();
+  // Buttons ease between colours, so read the colour they settle on.
+  await Promise.all(document.querySelector("#focus-step").getAnimations().map(a => a.finished));
+  const step=document.querySelector("#focus-step"), box=step.getBoundingClientRect(), lead=step.querySelector("strong");
+  return {state,height:box.height,name:step.getAttribute("aria-label"),text:step.textContent,
+    lead:lead.textContent,cut:lead.scrollWidth>lead.clientWidth,attention:step.dataset.attention,
+    paint:getComputedStyle(step).borderTopColor+getComputedStyle(step).backgroundColor+getComputedStyle(step).borderLeftColor,
+    size:Math.min(...[...step.children].map(el=>parseFloat(getComputedStyle(el).fontSize))),
+    wide:document.documentElement.scrollWidth-innerWidth};
+}"""
+
+
+def _assert_one_row_strip(page):
+    names = page.evaluate("Object.keys(strip)")
+    seen = {n: page.evaluate(_FACTORY_STRIP_READING, n) for n in names}
+    for state in seen.values():
+        assert 43.9 <= state["height"] <= 44.1, state
+        assert not state["cut"] and state["size"] >= 12 and state["wide"] <= 0, state
+        assert state["name"].startswith(state["lead"]), state
+    assert seen["timeout"]["lead"] == "Scan timed out"
+    assert "0 of 476 files" in seen["timeout"]["text"]
+    assert "Timed out after 90s during Python import context" in seen["timeout"]["name"]
+    assert "blocked" in seen["blocked"]["lead"]
+    assert "exit 1" in seen["forge"]["text"]
+    # A failure stays red. Work in progress is not.
+    for state in ("timeout", "blocked", "forge", "stopped"):
+        assert seen[state]["attention"] == "true"
+        assert seen[state]["paint"] != seen["running"]["paint"]
+    assert seen["running"]["lead"] == "Scan in progress"
+
+
+@pytest.mark.parametrize("mode", ["factory", "balanced", "senior"])
+def test_live_next_action_is_one_row_and_opens_the_whole_reason(tmp_path, mode):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate(
+            f"""document.querySelector('[data-cf-set-mode="{mode}"]').click()"""
+        )
+        for width in (360, 410, 450, 1280):
+            page.set_viewport_size({"width": width, "height": 591})
+            _assert_one_row_strip(page)
+        page.set_viewport_size({"width": 410, "height": 591})
+        page.evaluate("strip.timeout()")
+        page.locator("#focus-step").click()
+        detail = page.locator("#brick-detail")
+        expect(detail).to_be_visible()
+        for words in (
+            "Timed out after 90s during Python import context",
+            "0 of 476 Python files checked",
+            "Retry the same scope after fixing the slow step",
+        ):
+            expect(detail).to_contain_text(words)
+        page.evaluate("strip.waiting()")
+        page.locator("#focus-step").click()
+        expect(detail).to_contain_text("Review the human checkpoint before resuming")
+
+
+def test_live_factory_panel_is_short_below_the_scene(tmp_path):
+    read = """() => {
+      const box=q=>document.querySelector(q).getBoundingClientRect();
+      const rows=[...document.querySelectorAll(".brick-slot")].map(el=>el.querySelector(".brick").getBoundingClientRect());
+      const gaps=rows.flatMap((r,i)=>i && r.top>=rows[i-1].bottom-1 ? [r.top-Math.max(...rows.slice(0,i).map(b=>b.bottom))] : []);
+      const cards=[...document.querySelectorAll("#summary .stat-card:not(.stat-tokens)")];
+      return {summary:box("#summary").height,cards:cards.map(el=>el.getBoundingClientRect().height),
+        labels:cards.map(el=>el.querySelector(".stat-jump").getBoundingClientRect().height),
+        clipped:cards.some(el=>el.scrollWidth>el.clientWidth),gaps,wide:document.documentElement.scrollWidth-innerWidth,
+        pipeline:box(".pipeline-wrap").height,route:document.querySelector(".lane").hasAttribute("data-route")};
+    }"""
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, _):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        for width in (360, 410, 450):
+            page.set_viewport_size({"width": width, "height": 591})
+            for state in ("timeout", "running"):
+                page.evaluate("name => strip[name]()", state)
+                page.wait_for_timeout(150)
+                seen = page.evaluate(read)
+                assert max(seen["cards"]) <= 52 and seen["summary"] <= 145, seen
+                assert max(seen["labels"]) < 24 and not seen["clipped"], seen
+                assert max(seen["gaps"]) <= 22 and seen["pipeline"] <= 440, seen
+                assert seen["wide"] <= 0
+
+
+def test_live_factory_failed_scan_page_is_short_and_keeps_every_detail(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate("strip.timeout()")
+        remedy, more = page.locator("#brick-remedy"), page.locator("#brick-why")
+        facts = "Timed out after 90s during Python import context."
+        action = "Retry the same scope after fixing the slow step."
+        expect(remedy).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollHeight") <= 2200
+        # The strip has the facts, so this panel leads with the action and opens the rest.
+        assert action in remedy.inner_text() and facts not in remedy.inner_text()
+        more.press("Enter")
+        expect(more).to_have_attribute("aria-expanded", "true")
+        assert action in remedy.inner_text() and facts in remedy.inner_text()
+        page.evaluate("strip.timeout()")
+        assert facts in remedy.inner_text()
+        more.press("Enter")
+        assert facts not in remedy.inner_text()
+        # The state of a brick stays inside the brick.
+        for width in (360, 410, 450):
+            page.set_viewport_size({"width": width, "height": 591})
+            assert not page.evaluate("""() => [...document.querySelectorAll(".brick")].filter(brick => {
+              const words=document.createRange(), box=brick.getBoundingClientRect();
+              words.selectNodeContents(brick.querySelector(".brick-state"));
+              return [...words.getClientRects()].some(r => r.right>box.right-3 || r.bottom>box.bottom-3);
+            }).map(brick => brick.dataset.brick)""")
+
+
+def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        page.evaluate("""() => {
+          const old={brick:"factory",action:"scan",status:"finished",exit_code:2,
+            verdict:"INCOMPLETE",started_at:"2026-01-01T00:00:00Z",history_only:true};
+          const show=paint;
+          paint=() => show({...latestLive,issue_history:[old]});
+          paint();
+        }""")
+        expect(page.locator("#prior-checks")).to_have_text("1 earlier run unverified")
+        for width in (360, 410, 450, 768, 1280):
+            page.set_viewport_size({"width": width, "height": 900})
+            tile = page.evaluate("""() => {
+              const card=document.getElementById("attention-card"), box=card.getBoundingClientRect();
+              const rows=["#attention-count",".stat-label","#prior-checks"].map(q => card.querySelector(q).getBoundingClientRect());
+              const prior=document.getElementById("prior-checks");
+              card.scrollIntoView({block:"center"});
+              const at=prior.getBoundingClientRect();
+              let tap=0;
+              while (tap<60 && document.elementFromPoint(at.x+at.width/2, at.y+tap+.5)===prior) tap++;
+              // Narrow tiles draw a short label in place of the full text.
+              const words=getComputedStyle(prior), short=getComputedStyle(prior,"::before");
+              const drawn=words.fontSize!=="0px" || (short.display!=="none" && parseFloat(short.fontSize)>=12);
+              return {height:box.height, tap, drawn,
+                inside:rows.every(r => r.top>=box.top && r.bottom<=box.bottom && r.left>=box.left-1 && r.right<=box.right+1),
+                stacked:rows.every((r,i) => !i || r.top>=rows[i-1].bottom-1)};
+            }""")
+            assert tile["inside"] and tile["stacked"] and tile["drawn"], (width, tile)
+            assert tile["height"] <= 110, (width, tile)
+            assert tile["tap"] >= 44 or width > 880, (width, tile)
+
+
+def test_live_factory_failure_keeps_the_whole_line_in_view(tmp_path):
+    with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        scene = _needs_webgl(page, expect)
+        page.evaluate(_FACTORY_STRIP_STATES)
+        page.evaluate("strip.timeout()")
+        for width, height in ((410, 591), (360, 800), (1280, 900)):
+            page.set_viewport_size({"width": width, "height": height})
+            page.wait_for_timeout(2500)
+            expect(scene).to_have_attribute("data-motion", "still", timeout=9000)
+            _assert_whole_line_in_view(page)
+        # The failed station is red and the brightest lamp on the line.
+        lamps = page.evaluate("probe.stationLamps()")
+        assert lamps[1][0] > 2 * lamps[1][1]
+        assert max(lamps[1]) == max(max(lamp) for lamp in lamps)
 
 
 def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):

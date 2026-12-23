@@ -197,8 +197,15 @@
       background: var(--accent); box-shadow: 0 0 8px var(--accent);
       animation: dot-pulse 1.2s ease-in-out infinite;
     }
-    #focus-step { display:block; text-align:left; white-space:normal; margin:0 0 12px;
-      width:100%; padding:10px 14px; border-left:4px solid var(--accent); }
+    /* One row in every state. The full message is the accessible name and opens in the brick panel. */
+    #focus-step { display:flex; align-items:center; gap:8px; height:44px; min-height:0; text-align:left; margin:0 0 12px;
+      width:100%; padding:0 12px; border-left:4px solid var(--accent); font-size:.95rem; }
+    html:not([data-cf-mode="factory"]) #brick-why { display:none; }
+    #focus-step>strong { flex:none; max-width:100%; font-weight:700; white-space:nowrap; }
+    #focus-step>span { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+    #focus-step>span::before { content:"· "; }
+    #focus-step>em { flex:none; margin-left:auto; color:var(--accent); font-size:.85rem; font-style:normal; font-weight:650; text-decoration:underline; text-underline-offset:3px; }
+    @media(max-width:430px) { #focus-step { gap:6px; padding-inline:9px; font-size:.87rem; } #focus-step>em { font-size:.8rem; } }
     #focus-step[hidden] { display:none; }
     #focus-step[data-attention="true"] { border-left-color:var(--danger); }
     .pipeline-header .live-flow-tag {
@@ -810,7 +817,7 @@
     @keyframes route-pulse {from{stroke-dashoffset:64;opacity:1}to{stroke-dashoffset:0;opacity:1}}
     [data-paused="true"] #route-map .pulse {animation-play-state:paused!important}
     [data-paused="true"] .brick-link path {animation-play-state:paused!important}
-    main:has(#foundry-floor[data-tone-mode="enterprise"]) :is(#route-map .pulse,.brick-link path,.conduit-flow,.handoff-arrow) {animation:none!important}
+    [data-cf-motion="calm"] main :is(#route-map .pulse,.brick-link path,.conduit-flow,.handoff-arrow) {animation:none!important}
     @media(prefers-reduced-motion:reduce){#route-map .pulse{animation:none!important}}
     .pilot {margin:14px 0;border:1px solid var(--border);border-radius:16px;background:var(--panel);box-shadow:0 4px 18px #3148820a;overflow:hidden}
     .pilot-head,.pilot-actions,.week-line,.modes {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -1248,11 +1255,12 @@
       animation: foundry-seal-burst 950ms cubic-bezier(.16, 1, .3, 1) 1 !important;
     }
     .foundry-station-node { transition: opacity 220ms ease, filter 220ms ease; }
-    .foundry-floor[data-cooking="true"] .foundry-station-node { opacity: .52; }
+    .foundry-floor[data-cooking="true"]:not([data-station="other"]) .foundry-station-node { opacity: .52; }
     .foundry-floor[data-cooking="true"][data-station="parse"] .foundry-station-node[data-station-node="1"],
     .foundry-floor[data-cooking="true"][data-station="security"] .foundry-station-node[data-station-node="2"],
     .foundry-floor[data-cooking="true"][data-station="proof"] .foundry-station-node[data-station-node="3"],
     .foundry-floor[data-cooking="true"][data-station="multi"] .foundry-station-node:is([data-station-node="2"],[data-station-node="3"]),
+    .foundry-floor[data-cooking="true"][data-station="seal"] .foundry-station-node[data-station-node="4"],
     .foundry-floor[data-just-sealed="true"] .foundry-station-node[data-station-node="4"] {
       opacity: 1;
       filter: drop-shadow(0 0 8px var(--fc-core-a));
@@ -1261,42 +1269,42 @@
       transform-box: fill-box;
       transform-origin: center;
     }
-    /* Exact station-bound kinematics: only animate what CF is actually executing */
-    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-cw {
+    /* Any CF work runs the whole line. The highlighted station is the one doing it. */
+    .foundry-floor[data-line="run"] .foundry-gear-cw {
       animation: foundry-spin-cw calc(2.6s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="parse"],[data-station="security"],[data-station="proof"],[data-station="multi"]) .foundry-gear-ccw {
+    .foundry-floor[data-line="run"] .foundry-gear-ccw {
       animation: foundry-spin-ccw calc(1.9s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-belt-ticks {
+    .foundry-floor[data-line="run"] .foundry-belt-ticks {
       animation: foundry-ticks calc(0.8s * var(--foundry-tempo)) linear infinite;
     }
     .foundry-ingot {
       opacity: .22;
       transform: translateX(0px);
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-1 {
+    .foundry-floor[data-line="run"] .foundry-ingot-1 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-2 {
+    .foundry-floor[data-line="run"] .foundry-ingot-2 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-1.46s * var(--foundry-tempo)) infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-ingot-3 {
+    .foundry-floor[data-line="run"] .foundry-ingot-3 {
       opacity: .92;
       animation: foundry-ingot-ride calc(4.4s * var(--foundry-tempo)) linear calc(-2.93s * var(--foundry-tempo)) infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-laser {
+    .foundry-floor[data-line="run"] .foundry-laser {
       animation: foundry-laser-scan calc(1.3s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"]:is([data-station="proof"],[data-station="multi"]) .foundry-press {
+    .foundry-floor[data-line="run"] .foundry-press {
       animation: foundry-press-stamp calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-floor[data-cooking="true"]:is([data-station="security"],[data-station="multi"]) .foundry-core-glow {
       animation: foundry-core-pulse calc(1.4s * var(--foundry-tempo)) ease-in-out infinite;
     }
-    .foundry-floor[data-cooking="true"] .foundry-shield-core {
+    .foundry-floor[data-line="run"] .foundry-shield-core {
       animation: foundry-shield-float calc(2.2s * var(--foundry-tempo)) ease-in-out infinite;
     }
     .foundry-spark { opacity: 0; }
@@ -1305,13 +1313,13 @@
     }
     .foundry-floor[data-cooking="true"] .foundry-spark-2 { animation-delay: -0.6s; }
     .foundry-floor[data-cooking="true"] .foundry-spark-3 { animation-delay: -1.2s; }
-    .foundry-floor[data-alert="true"] .foundry-conveyor-belt,
-    .foundry-floor[data-alert="true"] .foundry-belt-ticks,
-    .foundry-floor[data-alert="true"] .foundry-ingot {
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-conveyor-belt,
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-belt-ticks,
+    .foundry-floor[data-alert="true"]:not([data-line="run"]) .foundry-ingot {
       animation: none !important;
     }
-    .foundry-floor[data-cooking="false"]:not([data-just-sealed="true"]) .foundry-scene *,
-    .foundry-floor[data-cooking="false"] .foundry-conveyor-belt,
+    .foundry-floor:not([data-line="run"],[data-just-sealed="true"]) .foundry-scene *,
+    .foundry-floor:not([data-line="run"]) .foundry-conveyor-belt,
     .foundry-floor[data-paused="true"] .foundry-scene *,
     .foundry-floor[data-paused="true"] .foundry-conveyor-belt {
       animation: none !important;
@@ -1846,6 +1854,8 @@
     .foundry-scene canvas {display:none}
     .foundry-scene[data-render="webgl"] canvas {display:block;position:absolute;inset:0;width:100%;height:100%}
     .foundry-scene[data-render="webgl"] .foundry-flat {display:none}
+    /* The canvas needs its size to draw, but stays hidden behind the drawn line until a frame is finished. */
+    [data-cf-mode="factory"] .foundry-scene[data-render="pending"] canvas {display:block;visibility:hidden;position:absolute;inset:0;width:100%;height:100%}
     .game-hud,.stage-level {display:none}
     [data-cf-mode="factory"] #foundry-floor {
       --plate:color-mix(in srgb,var(--panel) 94%,transparent);
@@ -1853,7 +1863,6 @@
       grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(clamp(150px,30vh,320px),auto) auto;
       box-shadow:0 12px 30px -18px rgba(4,14,24,.55);
     }
-    [data-cf-mode="factory"] #foundry-floor:has([data-render="flat"]) {grid-template-rows:auto auto 120px auto}
     [data-cf-mode="factory"] #foundry-floor[data-alert="true"] {border-color:var(--danger)}
     [data-cf-mode="factory"] #foundry-floor>* {grid-column:1;min-width:0}
     [data-cf-mode="factory"] .foundry-stage-wrap {grid-row:1/5;max-width:none;border:0;border-radius:11px 11px 0 0}
@@ -1867,7 +1876,7 @@
     [data-cf-mode="factory"] [data-waiting="true"] .foundry-top {border-left-color:var(--warm)}
     [data-cf-mode="factory"] [data-sealed="true"] .foundry-top {border-left-color:var(--accent)}
     [data-cf-mode="factory"] [data-alert="true"] .foundry-top {border-color:var(--danger)}
-    [data-cf-mode="factory"] [data-waiting="true"] .foundry-status-pill {color:var(--warm)}
+    [data-cf-mode="factory"] :is([data-waiting="true"]:not([data-alert="true"]),[data-cooking="true"]) .foundry-status-pill {color:var(--warm)}
     [data-cf-mode="factory"] .game-hud {grid-row:2;z-index:1;display:flex;flex-wrap:wrap;gap:6px;margin:6px 8px 0;pointer-events:none}
     .game-hud>* {
       pointer-events:auto;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:3px 10px;font-size:.82rem;font-weight:650;
@@ -1942,6 +1951,405 @@
     @media(max-width:880px) {#theme-toggle .mode-text {display:none}}
     [data-panel=true] #theme-toggle .mode-text {display:none}
     @media(pointer:coarse) {main :is(.pilot,.brief,.filters) :is(button,summary,a),.history-toggle {min-height:44px}}
+    /* Factory material system: painted plates, push keys, dark readouts, signal lamps and one belt.
+       Every rule is nested under the mode, so Balanced and Senior cannot pick up any of it. */
+    html:not([data-cf-mode="factory"]) .machine {display:none}
+    html[data-cf-mode="factory"]:not(#fx#fx) {
+      --bg:#0a1118; --surface:#121c26; --panel:#1e2a36; --panel-2:#293745; --muted:#adc0d0;
+      --border:rgba(158,188,210,.2); --border-strong:rgba(158,188,210,.44);
+      --fx-hi:rgba(255,255,255,.14); --fx-lo:rgba(0,0,0,.4); --fx-edge:#060b10; --fx-seam:rgba(0,0,0,.34);
+      --fx-livery:#3f84aa; --fx-shell:#d5dee6; --fx-top:#f6f9fb; --fx-side:#8fa2b1; --fx-dark:#18222c;
+      /* Readouts are dark glass in both themes, so their inks never change. */
+      --fx-screen:#0b141b; --fx-ink:#eaf3f8; --fx-off:#a9bbc9; --fx-unlit:#4a5966;
+      --fx-ok:#5ef2be; --fx-busy:#62d0f5; --fx-warn:#ffcb6b; --fx-bad:#ff93a6;
+      --fx-label:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow","Liberation Sans Narrow",system-ui,sans-serif;
+      --fx-digits:ui-monospace,SFMono-Regular,Consolas,monospace;
+      --fx-hazard:repeating-linear-gradient(-45deg,#f3b01f 0 7px,#161d24 7px 14px);
+      --fx-bolt:radial-gradient(circle at 38% 32%,#eef4f8 0 9%,#8797a5 36%,#3f4c58 60%,transparent 70%);
+      --fx-bolts:var(--fx-bolt) 2px 2px/7px 7px no-repeat,var(--fx-bolt) calc(100% - 2px) 2px/7px 7px no-repeat,
+        var(--fx-bolt) 2px calc(100% - 2px)/7px 7px no-repeat,var(--fx-bolt) calc(100% - 2px) calc(100% - 2px)/7px 7px no-repeat;
+      --fx-steel:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,0) 46px,rgba(0,0,0,.09));
+      --fx-key:linear-gradient(180deg,rgba(255,255,255,.1),rgba(255,255,255,.02) 55%,rgba(0,0,0,.12));
+      --fx-relief:inset 0 1px 0 var(--fx-hi),inset 0 -2px 0 var(--fx-seam),0 2px 0 var(--fx-edge),0 9px 14px -10px #000a;
+      --fx-tread:linear-gradient(#7c8d9b,#3b4854) 0 0/100% 2px no-repeat,linear-gradient(#4d5b67,#1c252d) 0 100%/100% 2px no-repeat,
+        repeating-linear-gradient(90deg,#34414d 0 8px,#121a21 8px 10px);
+      --fx-tread-down:linear-gradient(90deg,#7c8d9b,#3b4854) 0 0/2px 100% no-repeat,linear-gradient(90deg,#4d5b67,#1c252d) 100% 0/2px 100% no-repeat,
+        repeating-linear-gradient(180deg,#34414d 0 8px,#121a21 8px 10px);
+      &[data-theme="light"] {
+        --bg:#b9c5cf; --surface:#f6f9fb; --panel:#e6ecf1; --panel-2:#d6dfe7; --muted:#3d5061;
+        --border:rgba(24,44,64,.2); --border-strong:rgba(24,44,64,.44);
+        --accent:#035f47; --cyan:#07587a; --warm:#784300; --violet:#5538ad; --danger:#a51a39;
+        --fx-hi:rgba(255,255,255,.95); --fx-lo:rgba(24,44,64,.3); --fx-edge:#74879a; --fx-seam:rgba(24,44,64,.16);
+        --fx-livery:#2f7399; --fx-shell:#fbfdfe; --fx-top:#ffffff; --fx-side:#a9bac8;
+        --fx-steel:linear-gradient(180deg,rgba(255,255,255,.6),rgba(255,255,255,.1) 46px,rgba(24,44,64,.05));
+        --fx-key:linear-gradient(180deg,rgba(255,255,255,.75),rgba(255,255,255,.12) 55%,rgba(24,44,64,.08));
+        --fx-relief:inset 0 1px 0 var(--fx-hi),inset 0 -2px 0 var(--fx-seam),0 2px 0 var(--fx-edge),0 9px 14px -10px #1b2f4280;
+      }
+
+      /* Wall: riveted sheets with a seam every 168 px. */
+      body {background:linear-gradient(90deg,var(--fx-seam) 0 2px,var(--fx-hi) 2px 3px,transparent 3px) 0 0/168px 100%,
+        linear-gradient(180deg,var(--fx-seam) 0 2px,transparent 2px) 0 0/100% 232px,var(--bg)}
+      body::before {display:none}
+
+      /* Plates */
+      header.bar,footer.bar,#foundry-floor,.pipeline-wrap,#auto-audit,.pilot,.panel,#ops-drawer,#launch-drawer,#router-drawer {
+        border:1px solid var(--fx-edge);border-radius:8px;background:var(--fx-bolts),var(--fx-steel),var(--panel);box-shadow:var(--fx-relief);
+      }
+      #foundry-floor[data-alert="true"] {border-color:var(--danger)}
+      #last-check {border-inline-start:6px solid var(--check-color,var(--border-strong))}
+      #bridge {border-left:6px solid var(--cyan)}
+      #bridge[data-phase="active"] {border-left-color:var(--accent)}
+      #bridge[data-phase="review"] {border-left-color:var(--danger)}
+      .pipeline-wrap {background:var(--fx-hazard) 50% 0/148px 5px no-repeat,var(--fx-bolts),var(--fx-steel),var(--panel)}
+      main {padding-top:0}
+      header.bar {margin:0 0 2px;padding:7px 12px;border-top:0;border-radius:0 0 8px 8px;-webkit-backdrop-filter:none;backdrop-filter:none}
+      footer.bar {margin-top:8px;padding:10px 14px}
+      :is(.stat-card:not(.stat-tokens),.ops-health-card,.launch-card,.launch-honesty-box,.launch-verdict,.router-chip,.fix-card,.replay-body,
+        #panel-coach-label,#session-alerts,#agent-summary,#fleet-snapshot,#polyglot-list li,.retry-pair div) {
+        border-radius:6px;background:var(--fx-key),var(--panel-2);box-shadow:inset 0 1px 0 var(--fx-hi),0 1px 0 var(--fx-edge);
+      }
+
+      /* Enamel name plates */
+      :is(.panel h2,#audit-heading,#pipeline-title,.panel-head h2,.pilot-head>strong,.handoff-tag) {
+        width:fit-content;max-width:100%;padding:2px 13px;border:1px solid var(--fx-edge);border-radius:3px;
+        color:#f1f6f9;background:radial-gradient(circle,#8797a5 0 1.5px,transparent 2px) 0 50%/10px 10px no-repeat,
+          radial-gradient(circle,#8797a5 0 1.5px,transparent 2px) 100% 50%/10px 10px no-repeat,#1a2530;
+        box-shadow:inset 0 0 0 1px rgba(255,255,255,.13),0 1px 0 var(--fx-hi);
+        font-family:var(--fx-label);font-weight:650;letter-spacing:.055em;line-height:1.5;text-transform:uppercase;
+      }
+      .handoff-tag {font-size:.8rem}
+      .pilot-head>strong svg {color:var(--fx-ok)}
+      #check-title {padding:0;border:0;color:var(--check-color,var(--text));background:none;box-shadow:none}
+      h1 {font-family:var(--fx-label);font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+      .brand h1 {font-size:1.1rem;white-space:nowrap}
+      :is(.bar button,.pipe-key-btn) {font-family:var(--fx-label);font-stretch:88%;letter-spacing:.01em}
+      #workflow-label {letter-spacing:.01em;white-space:normal;text-transform:none}
+      .brand-mark {border:1px solid var(--fx-edge);border-radius:6px;background:linear-gradient(160deg,#ffcd55,#eda50f);box-shadow:inset 0 1px 0 #fff9,inset 0 -2px 0 #0003,0 2px 0 var(--fx-edge)}
+      .brand-mark svg {stroke:#1b242c;stroke-width:2.1}
+
+      /* Push keys. Transparent key colours keep the key inside a selector slot flat. */
+      main :where(button:not(.stat-jump,.brick,.report-toggle,#meter-open,#focus-step,[data-stage])),#appforge-gallery,.brief a:not(.primary),#open-live a {
+        border:1px solid var(--fx-edge);border-radius:6px;color:var(--key-ink,var(--text));background:var(--fx-key),var(--key,var(--panel-2));
+        box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);text-decoration:none;
+      }
+      main button:hover:not(:disabled,.stat-jump,.brick,.report-toggle,#meter-open) {--key:color-mix(in srgb,var(--accent) 16%,var(--panel-2))}
+      main button:active:not(:disabled,.stat-jump,.brick,.report-toggle,#meter-open,[data-stage]) {transform:translateY(1px);box-shadow:inset 0 2px 3px var(--fx-lo)}
+      main button:disabled:not(.brick) {--key-ink:var(--muted);--key:transparent;box-shadow:inset 0 1px 3px var(--fx-lo)}
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch) {
+        border:1px solid var(--fx-edge);border-radius:8px;padding:2px;gap:2px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo);
+      }
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch) button {--key-ink:var(--muted);border-color:transparent;border-radius:5px;background:none;box-shadow:none}
+      :is(.cf-mode-pill,#foundry-mode-switch,.modes,.ops-mode-switch,.filters,#audit-paths) button[aria-pressed="true"] {
+        --key-ink:var(--text);border-color:var(--fx-edge);background:var(--fx-key),color-mix(in srgb,var(--accent) 20%,var(--panel-2));
+        box-shadow:inset 0 1px 0 var(--fx-hi),inset 0 -3px 0 var(--accent);
+      }
+      .brief a.primary,main :is(#pilot-check,#audit-start:not(:disabled),.recheck),#review-scope:not([hidden])+.pilot-actions #pilot-next {
+        --key:#07684e;--key-ink:#fff;color:#fff;border:1px solid #02392a;border-radius:6px;background:linear-gradient(180deg,#ffffff1a,#fff0 60%),#07684e;box-shadow:inset 0 1px 0 #fff5,0 2px 0 #02392a;
+      }
+      #appforge-gallery {gap:6px;color:var(--cyan)}
+      #appforge-gallery::before {display:none}
+      .brief a:not(.primary) {padding:4px 12px;font-size:.88rem}
+      #brick-why {float:right;position:relative;min-height:44px;margin:-28px 0 -16px 8px;border:0;background:none;box-shadow:none;color:var(--accent);font-size:max(12px,.8rem);text-decoration:underline;text-underline-offset:3px}
+      #brick-evidence[hidden]+#brick-why {margin-top:-6px}
+      #brick-why[aria-expanded="false"]+#brick-remedy>span {display:none}
+      #reconnect {--key-ink:var(--warm)}
+      :is(button,summary,input,textarea,a):focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+      :is(.search,textarea) {border:1px solid var(--fx-edge);border-radius:5px;background:var(--surface);box-shadow:inset 0 2px 3px var(--fx-lo)}
+      ::placeholder {color:var(--muted);opacity:1}
+
+      /* Readouts: dark glass with fixed inks. Status words inside keep their tone. */
+      :is(#token-savings,.stat-value,.brick-state,.run-state,.pill:not(#appforge-gallery),.pipeline-live-pill,.ops-badge,#audit-state,#agent-status,.ops-metric,
+        .stage-level,.launch-tag,#scope-lenses span,#review-lenses span,#week-chart,.launch-card-preview,.fix-card pre,code,.kbd) {
+        --text:var(--fx-ink);--muted:var(--fx-off);--accent:var(--fx-ok);--cyan:var(--fx-busy);--warm:var(--fx-warn);--danger:var(--fx-bad);
+        --panel:#16212b;--panel-2:#16212b;--surface:#0b141b;--border:rgba(160,190,210,.24);--border-strong:rgba(160,190,210,.44);
+        border:1px solid var(--fx-edge);border-radius:4px;background:var(--fx-screen);box-shadow:inset 0 1px 3px #000,0 1px 0 var(--fx-hi);
+      }
+      :is(.brick-state,.pill,.pipeline-live-pill:not([data-working="true"],[data-tone]),.stage-level,.launch-tag,.kbd) {color:var(--fx-off)}
+      :is(code,.launch-card-preview,.fix-card pre,.ops-metric,#week-chart) {color:var(--fx-ink)}
+      :is(#scope-lenses,#review-lenses) span:not([data-state="checked"],[data-state="attention"],[data-state="limited"]) {color:var(--fx-off)}
+      #review-lenses [data-state="limited"] {color:var(--fx-warn)}
+      code {padding-inline:5px}
+      .ops-metric {width:fit-content;padding:1px 10px;font-family:var(--fx-digits)}
+      .kbd {font-family:var(--fx-digits)}
+      #review-meta {font-family:var(--fx-digits)}
+
+      /* Lamps: dark until a recorded state lights them. */
+      :is(.brick-state,.run-state,.ops-badge,#audit-state,.pill:not(#appforge-gallery),.pipeline-live-pill)::before {
+        content:"";display:inline-block;flex:none;width:8px;height:8px;margin:0 7px 0 3px;border-radius:50%;vertical-align:0;
+        background:radial-gradient(circle at 36% 30%,rgba(255,255,255,.7),transparent 48%) var(--lamp,var(--fx-unlit));box-shadow:0 0 0 2px #2b3843;
+      }
+      .brick-state,.ops-badge,.pill,.pipeline-live-pill {gap:0}
+      .brick[data-state="review"] {--lamp:var(--fx-warn)}
+      .brick[data-state="error"] {--lamp:var(--fx-bad)}
+      .brick:is([data-state="running"],[data-state="complete"]) {--lamp:var(--fx-ok)}
+      .brick[data-state="complete"] .brick-state::before {box-shadow:0 0 0 2px #2b3843,0 0 0 3px var(--fx-ok)}
+      .brick:not([data-state="idle"]) .brick-state {color:var(--lamp,var(--fx-off))}
+      .run[data-tone] .run-state,.ops-badge,#audit-state[data-tone]:not([data-tone=""]) {--lamp:currentColor}
+      .pipeline-live-pill[data-working="true"] {--lamp:var(--fx-ok)}
+      .pipeline-live-pill[data-tone="warn"] {--lamp:var(--fx-bad)}
+      #connection.pill {border-radius:6px;--ink:var(--fx-warn);--lamp:var(--fx-warn);color:var(--ink);font-family:var(--fx-label);font-weight:650;letter-spacing:.03em}
+      #connection[data-state="active"] {--ink:var(--fx-ok);--lamp:var(--fx-ok)}
+      #connection[data-state="offline"] {--ink:var(--fx-bad);--lamp:var(--fx-bad)}
+      #bridge-status[data-state="active"] {--lamp:var(--fx-ok);color:var(--fx-ok)}
+      .brief[data-phase="review"] .pill {--lamp:var(--fx-bad);color:var(--fx-bad)}
+
+      /* Floor console */
+      .foundry-top,.game-hud>* {border-radius:6px;background:var(--fx-key),color-mix(in srgb,var(--panel) 95%,transparent);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge)}
+      .foundry-stage-pills {gap:2px;background:var(--fx-edge);border-top:2px solid var(--fx-edge)}
+      .foundry-stage-pills button {background:var(--fx-key),var(--panel-2);font-family:var(--fx-label);letter-spacing:.03em}
+      .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:var(--fx-key),color-mix(in srgb,var(--accent) 14%,var(--panel-2))}
+      .stage-level {width:fit-content;margin:2px auto 0;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0}
+      .stage-pips i[data-lit="true"] {background:var(--fx-ok);border-color:var(--fx-ok)}
+      #focus-step {
+        padding:0 12px 0 20px;border:1px solid var(--fx-edge);border-radius:6px;color:var(--text);
+        background:linear-gradient(var(--accent),var(--accent)) 0 0/9px 100% no-repeat,var(--fx-key),var(--panel-2);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);
+      }
+      #focus-step[data-attention="true"] {border-color:var(--danger);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--danger) 10%,var(--panel-2))}
+
+      /* A human checkpoint is a pause, not a failure. */
+      #foundry-floor[data-waiting="true"]:not([data-alert="true"]) #focus-step[data-attention="true"] {border-color:var(--warm);background:var(--fx-hazard) 0 0/11px 100% no-repeat,var(--fx-key),color-mix(in srgb,var(--warm) 10%,var(--panel-2))}
+
+      /* Counters */
+      #foundry-floor #summary .stat-card:not(.stat-tokens) {padding:7px 4px 5px;border:1px solid var(--fx-edge)}
+      #foundry-floor #summary .stat-card[data-alert="true"] {border-color:var(--danger);background:var(--fx-key),color-mix(in srgb,var(--danger) 16%,var(--panel-2))}
+      #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {
+        min-width:2.6em;padding:0 8px;text-align:center;font-family:var(--fx-digits);font-size:1.3rem;line-height:1.35;letter-spacing:.02em;
+      }
+      #foundry-floor #summary :is(.stat-running,.stat-resolved) .stat-value {color:var(--fx-ok)}
+      #foundry-floor #summary .stat-complete .stat-value {color:var(--fx-busy)}
+      #foundry-floor #summary .stat-attention .stat-value {color:var(--fx-ink)}
+      #foundry-floor #summary .stat-attention[data-alert="true"] .stat-value {color:var(--fx-bad)}
+      #foundry-floor #summary .stat-label,#foundry-floor #summary .stat-jump {color:var(--text);font-family:var(--fx-label);letter-spacing:.02em}
+      #foundry-floor #token-savings {padding:5px 9px 4px;color:var(--text);background:var(--fx-screen);border:1px solid var(--fx-edge);box-shadow:inset 0 1px 4px #000,0 1px 0 var(--fx-hi)}
+
+      /* Machines on one belt */
+      .glyph:not(.machine) {display:none}
+      .glyph {height:54px;margin-bottom:4px}
+      .machine {stroke:#0a1118;stroke-width:.9;color:var(--lamp,#7fa9c2)}
+      .m-a {fill:var(--fx-shell)} .m-b {fill:var(--fx-top)} .m-c {fill:var(--fx-side)} .m-d {fill:#1c2731} .m-e {fill:var(--fx-livery)}
+      .m-g {fill:#0b141b} .m-l {fill:var(--lamp,var(--fx-unlit))} .m-i {fill:none;stroke:currentColor;stroke-width:2}
+      .m-h {fill:#f3b01f}
+      .brick {
+        border-radius:7px;background:linear-gradient(var(--fx-dark),var(--fx-dark)) 0 100%/100% 4px no-repeat,var(--fx-key),var(--status-surface);
+        box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge);
+      }
+      .brick[aria-pressed="true"]:not(:focus-visible) {outline-color:var(--text)}
+      .brick[data-state="idle"] {--status-ink:var(--muted);--status-edge:var(--fx-edge);--status-surface:var(--panel-2)}
+      .brick-title {font-family:var(--fx-label);font-weight:650;letter-spacing:.02em}
+      .lane {padding-bottom:2px}
+      .brick-slot {--belt-reach:-10px;padding-bottom:12px}
+      .brick-slot::after {content:"";position:absolute;z-index:-1;left:0;right:var(--belt-reach);bottom:0;height:12px;background:var(--fx-tread)}
+      .brick-slot:has([data-hot="true"])::after {box-shadow:0 0 0 1px var(--fx-ok)}
+      .brick-slot:last-child {--belt-reach:0px}
+      .brick-link {top:auto;bottom:-1px;transform:none}
+      .brick-link path {stroke:#dfe8ee;stroke-width:2.6}
+      .brick-link[data-hot="true"] path {stroke:var(--fx-ok);filter:none}
+      #report-switch {margin-top:-6px}
+      .handoff-banner {border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      .handoff-banner[data-active="true"] {border-color:var(--accent)}
+      :is(.handoff-node,.handoff) {border:1px solid var(--border-strong);border-radius:4px;background:var(--fx-key),var(--panel-2)}
+
+      /* A finished handoff is history, so it is drawn neutral instead of in the live or passed colour. */
+      .handoff-banner:not([data-active="true"]) .handoff-node {border-color:var(--border-strong);color:var(--text)}
+      .handoff-banner:not([data-active="true"]) .conduit-flow {stroke:var(--muted)}
+      .handoff-banner:not([data-active="true"]) .conduit-head {fill:var(--muted)}
+      .lane:has(.brick[data-state="error"]) #route-map[data-live="false"] {color:var(--muted)}
+
+      /* Logs, trail and week */
+      .timeline:not(:empty) {padding:2px 10px;border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      .trail {border:1px solid var(--fx-edge);border-radius:6px;background:var(--surface);box-shadow:inset 0 2px 4px var(--fx-lo)}
+      #weekly {background:none}
+      :is(#weekly,#project-impact) {padding-inline:14px}
+      #week-chart {padding:8px 8px 4px}
+      #panel-nav {border-top:2px solid var(--fx-edge);background:var(--fx-steel),var(--panel);box-shadow:inset 0 1px 0 var(--fx-hi),0 -5px 14px -6px #0007}
+
+      /* Reading size: nothing under 12 px in this mode. */
+      :is(.bar button,.bar .pill,.ops-badge,.stat-label,#foundry-floor #summary .stat-jump,#prior-checks,.stage-level,.brick-state,.brick-description,.handoff-node,.handoff-chain,
+        .kbd,#meter-table,#meter-table :is(thead,tbody th),.meter-foot,#brief-event,#meter-open,.pipeline-live-pill,.pipe-key-btn,#report-switch,#workflow-label,
+        #audit-state,#audit-steps li,#week-chart span,#week-recovery code,#agent-status,.launch-tag,.fix-card pre,#pro-inspect,.pilot-copy p,.pilot-actions .chip,.ops-strip,
+        .trail .award,#review-meta,#review-extra,#scope-lenses span,#studio-result,#studio-state,.pilot-head strong,.ops-health-card strong,
+        .brick-title,.launch-card-where,.launch-card-preview,.router-chip,#meter-warning,#ops-events-wrap,.brick-description[data-file]) {
+        font-size:max(12px,.8rem);
+      }
+
+      #foundry-floor {grid-template-rows:auto auto minmax(clamp(138px,28vh,320px),auto) auto}
+
+      /* One small gap between brick rows, always the same, so machines never jump when a transfer changes.
+         The belt runs in it and the transfer line is drawn over the belt. */
+      @media(max-width:1130px) {
+        .lane {--route-lift:13;--route-tip:5;row-gap:14px;padding-bottom:9px}
+        .lane[data-route] {padding-top:19px;row-gap:14px}
+        .brick-slot {padding-bottom:0}
+        .brick-slot::after {top:100%;bottom:auto;height:8px}
+      }
+      /* The panel stays narrow in a wide window, so its counters keep the four-column row. */
+      &[data-panel="true"] #foundry-floor #summary {grid-template-columns:repeat(4,minmax(0,1fr))}
+      &[data-panel="true"] #foundry-floor #token-savings {grid-column:1/-1}
+      @media(max-width:880px) {
+        .foundry-top {padding-block:0}
+        /* Counters: number above name, one short row. */
+        #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin-top:6px}
+        #foundry-floor #summary {gap:5px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:50px;padding:2px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;font-size:1.15rem;line-height:1.35}
+        #foundry-floor #summary .stat-label {gap:0;line-height:1.4;order:2}
+        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.4;white-space:nowrap}
+        #foundry-floor #summary .stat-label .stat-jump::before {display:none}
+        /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
+        #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
+        #foundry-floor #attention-card {overflow:visible}
+        #foundry-floor #summary #prior-checks::before {content:"+" attr(data-count) " old";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
+        #foundry-floor #token-savings {padding:2px 8px}
+        #meter-table {line-height:1.35}
+        #meter-table :is(td,th) {padding-block:0}
+        #foundry-floor #token-savings .meter-foot {line-height:1.35}
+        #summary #token-savings #meter-open {min-height:20px}
+        #foundry-floor {padding-bottom:7px}
+        .pipeline-wrap {padding:7px 8px 8px}
+        .pipeline-title-group {flex-wrap:wrap;gap:3px 8px;min-width:0;max-width:100%}
+        #work-signal {flex:1 1 130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4}
+        .handoff-banner {margin-bottom:0;padding:2px 6px}
+        .handoff-chain {flex-wrap:nowrap;min-width:0}
+        .handoff-chain .handoff-node {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--fx-label);font-stretch:85%}
+        .handoff-banner .handoff-node {padding:1px 6px}
+        .handoff-banner .handoff-tag {padding-inline:8px;letter-spacing:.02em}
+      }
+      /* Three machines a row: picture beside the name, one line of purpose, then the state. */
+      &[data-panel="true"] .brick {min-height:0;padding-block:4px 8px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) {display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;gap:1px 5px;padding-inline:5px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {grid-area:1/1;width:30px;height:21px}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-head {grid-area:1/2}
+      &[data-panel="true"] .brick .brick-title {line-height:1.25;letter-spacing:0;font-stretch:75%}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {display:block;grid-area:2/1/3/3;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {grid-area:3/1/4/3;justify-self:start;max-width:100%;margin:0;padding:0 4px;white-space:normal;line-height:1.35;font-family:var(--fx-label);font-stretch:80%;letter-spacing:0}
+      &[data-panel="true"] .brick-state::before {margin:0 5px 0 1px}
+      &[data-panel="true"] .brick[data-brick="redteam"] .brick-state {grid-area:1/3/3/4;align-self:center;margin:0}
+      @media(max-width:400px) {
+        .brand h1 {font-size:.84rem;letter-spacing:0}
+        #pipeline-title {padding-inline:8px;font-size:.95rem;font-stretch:75%;letter-spacing:0;white-space:nowrap}
+        .pipeline-live-pill {white-space:nowrap}
+      }
+      @media(max-width:1130px) {
+        .brick-slot {--belt-reach:-8px}
+        .brick-slot:nth-child(3n+1) {--belt-reach:0px}
+      }
+      &[data-panel="true"] .brick .glyph {width:40px;height:27px;margin:0}
+      &[data-panel="true"] .brick[data-brick="redteam"] {grid-template-columns:40px minmax(0,1fr) auto}
+      &[data-panel="true"] .brick-slot {--belt-reach:-6px}
+      &[data-panel="true"] .brick-slot:is(:nth-child(3n+1),:last-child) {--belt-reach:0px}
+      @media(min-width:881px) {.bar .controls :is(button,#appforge-gallery) {padding-inline:6px}}
+      @media(max-width:880px),(pointer:coarse) {
+        /* Header and HUD keys are drawn at 36 px and answer a 44 px tap, so the next action stays high on the page. */
+        header.bar {row-gap:8px}
+        .bar button,#appforge-gallery,.game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
+        .live-flow-tag {row-gap:8px}
+        #foundry-mode-switch {overflow:visible}
+        :is(.bar button,.game-hud button,.pipe-key-btn)::before,#appforge-gallery::after {content:"";position:absolute;inset:-5px 0}
+        #prior-checks::after {inset:0 0 -24px}
+        #meter-open {position:relative}
+        #meter-open::after {content:"";position:absolute;inset:-13px -4px -11px}
+        :is(#foundry-jump,.pilot button,.filters .chip,.brief :is(a,button),.history-toggle,.panel-head button,
+          .actions button,#auto-audit button,#ops-strip button,main summary,.timeline button,.trail-body button:not(.award),#studio-proof,.cf-support a,#panel-nav button,.search:not(textarea)) {min-height:44px}
+      }
+      @media(min-width:521px) and (max-width:900px) {
+        &:not([data-panel="true"]) .brick {grid-template-columns:58px minmax(0,1fr)}
+        &:not([data-panel="true"]) .brick[data-brick="redteam"] {grid-template-columns:58px minmax(0,1fr) auto}
+        .brick .glyph {height:38px;margin:0}
+      }
+      @media(max-width:520px) {
+        header.bar {padding:4px 5px 5px;gap:8px 3px}
+        .brand h1 {font-size:.95rem}
+        :is(.cf-mode-pill,#foundry-mode-switch) {padding:0;gap:1px}
+        .bar :is(button,.pill) {font-stretch:75%;letter-spacing:0}
+        .bar .controls button:is([data-cf-set-mode],#foundry-style-solo,#foundry-style-enterprise,#factory-tools,#pause,#check-settings) {padding-inline:4px}
+        .bar .controls :is(#appforge-gallery,#theme-toggle,#check-settings) {width:34px;min-width:34px;padding:3px}
+        &:not([data-panel="true"]) .brick-slot {padding:0 0 0 17px}
+        &:not([data-panel="true"]) .lane:not([data-route]) {row-gap:6px}
+        &:not([data-panel="true"]) .lane {padding-bottom:2px}
+        &:not([data-panel="true"]) .lane[data-route] {--belt-drop:-14px}
+        &:not([data-panel="true"]) .brick {grid-template-columns:54px minmax(0,1fr) auto}
+        &:not([data-panel="true"]) .brick .glyph {height:38px;margin:0}
+        &:not([data-panel="true"]) .brick-slot::after {top:0;right:auto;bottom:var(--belt-drop,-6px);width:12px;height:auto;background:var(--fx-tread-down)}
+        &:not([data-panel="true"]) .brick-slot:last-child::after {bottom:0}
+        &:not([data-panel="true"]) #report-switch {margin-top:0}
+      }
+      /* Shorter page. A 44 px tap row may reach over the plain text or padding beside it, never over another control. */
+      @media(max-width:880px) {
+        :is(#auto-audit,.pilot,.panel,.grid-2,.pipeline-wrap,footer.bar,.panel-coach) {margin-block:4px}
+        #foundry-floor {margin-bottom:4px}
+        .grid-2 .panel {margin-block:0}
+        &[data-panel="true"] main {padding-bottom:calc(58px + env(safe-area-inset-bottom, 0px))}
+        :is(.panel,#auto-audit) {padding:5px 9px 4px}
+        .panel :is(h2,#proof-heading) {margin-bottom:3px}
+        :is(.run summary,#audit-launch>summary,.access-note>summary) {position:relative;margin:-10px 0 -9px;padding:12px 0;line-height:20px}
+        :is(.run details,#audit-launch,.access-note)[open]>summary {margin-bottom:0}
+        .timeline li.run {padding-block:5px 6px;row-gap:1px}
+        .timeline li:not(.run,[hidden]) {display:block;padding:5px 0;line-height:1.45}
+        .timeline li:not(.run)>*+* {margin-inline-start:8px}
+        .timeline li:last-child {padding-bottom:2px;border-bottom:0}
+        .timeline:not(:empty) {padding-block:0 2px;margin-top:3px}
+        #brick-detail .panel-head {gap:8px 6px}
+        #brick-detail-title {margin:0}
+        #brick-detail .panel-head :is(#back-bricks,.copy-cmd) {position:relative;min-height:36px;margin:0}
+        #brick-detail .panel-head :is(#back-bricks,.copy-cmd)::after {content:"";position:absolute;inset:-6px 0}
+        #brick-remedy:not([hidden]) {margin-block:3px;padding:4px 9px;line-height:1.4;font-size:.88rem}
+        #bridge-title {display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;width:auto;padding-inline:9px;font-size:.88rem;font-stretch:75%;letter-spacing:0}
+        #bridge-title .pill {min-height:0;padding:0 6px;font-size:max(12px,.8rem)}
+        #bridge .actions :is(button,a) {padding-inline:8px;font-size:.82rem;white-space:nowrap}
+        #bridge .actions .primary {min-height:44px;padding-block:4px}
+        #bridge .details {line-height:1.4}
+        #weekly>summary {padding-block:3px;line-height:1.4}
+        #week-head {display:inline;margin:0 0 0 6px}
+        :is(#proof-count,#proof-next):not([hidden]) {display:inline;line-height:1.4;font-size:.86rem}
+        #project-impact {margin-block:1px}
+        #token-lab {padding-block:0}
+        #token-lab>summary {line-height:28px}
+        .panel :is(h2,#proof-heading) {padding-block:1px}
+        .timeline li:not(.run) {font-size:.88rem}
+        .timeline li:not(.run) strong {font-size:inherit}
+        .proof-outcomes {padding-bottom:3px}
+        footer.bar {padding:4px 12px 3px;gap:0}
+        footer.bar p {font-size:max(12px,.76rem);line-height:1.4}
+        .cf-support {gap:0 10px;font-size:max(12px,.78rem)}
+        .cf-support a {font-size:inherit}
+      }
+      @media(max-width:520px) {
+        /* Tool keys on one row each: narrow label face, drawn at 36 px and answering a 44 px tap. */
+        :is(.filters .chip,#brick-detail .panel-head button,#bridge .actions :is(button,a)) {
+          position:relative;min-height:36px;padding:2px 6px;font-family:var(--fx-label);font-size:.8rem;font-stretch:75%;letter-spacing:.01em;white-space:nowrap;
+        }
+        :is(.filters .chip,#brick-detail .panel-head button,#bridge .actions :is(button,a))::after {content:"";position:absolute;inset:-6px 0}
+        #bridge .actions .primary {min-height:36px;padding-block:2px}
+        #bridge .actions {gap:9px 5px;margin-block:4px}
+        #brick-detail-title {padding-inline:8px;font-size:.8rem;font-stretch:75%;letter-spacing:0}
+        #brick-detail .panel-head {column-gap:4px}
+        #brick-detail .panel-head button {padding-inline:5px}
+        footer.bar p {font-family:var(--fx-label);font-stretch:75%;letter-spacing:.01em}
+        #brick-detail .copy-cmd {margin-inline-start:auto}
+        .filters {gap:9px 4px;margin-block:0}
+        .panel-head:has(.filters) {row-gap:7px}
+        .filters .chip {flex:1 1 auto}
+        #op-search {flex:1 1 100%}
+        .trail {margin-top:4px}
+        .trail>summary {padding-block:0}
+        .foundry-top {margin-top:5px}
+      }
+      /* The narrowest panes: the name and the state of a brick each keep to the fewest lines. */
+      @media(max-width:400px) {
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) {grid-template-columns:24px minmax(0,1fr);column-gap:4px}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {width:26px;height:18px}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-title {white-space:nowrap}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {padding:0 2px;font-size:12px;font-stretch:75%}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state::before {margin-right:4px}
+      }
+      /* Calm means still: no pulse, sweep or key travel anywhere on the page. */
+      &[data-cf-motion="calm"] {
+        main *,main *::before,main *::after {animation:none!important;transition:none!important}
+      }
+      @media(prefers-reduced-motion:reduce) {
+        main *,main *::before,main *::after {animation:none!important;transition:none!important}
+      }
+    }
   </style>
 </head>
 <body data-unbound>
@@ -2585,6 +2993,7 @@
               <path d="M25 17 48 7l23 10v28L48 57 25 45Z M25 17l23 12 23-12M48 29v28"/>
               <circle class="ink motion" cx="48" cy="29" r="7" fill="#17382e"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 16h2v32h-2z"/><path class="m-b" d="M14 30l6-4h54l-6 4z"/><path class="m-c" d="M68 30l6-4v25l-6 4z"/><path class="m-a" d="M14 30h54v25h-54z"/><path class="m-e" d="M14 30V17l18 13V17l18 13V17l18 13z"/><path class="m-d" d="M20 41h11v14H20z"/><circle class="m-g" cx="50" cy="42" r="8.5"/><path class="m-i motion" d="M50 36.5v11M44.5 42h11M46 38l8 8m0-8l-8 8"/><circle class="m-l" cx="82" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Code Factory</span><span class="kbd">1</span></span>
             <span class="brick-description">Scan, proof, and orchestrate</span><span class="brick-state">Idle</span>
           </button>
@@ -2596,6 +3005,7 @@
               <path d="M31 50h-7V11h35v8M32 18h40v37H32Z M41 28h22m-22 8h22m-22 8h11"/>
               <path class="ink motion" d="m55 45 4 4 8-9"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 20h2v32h-2z"/><path class="m-b" d="M12 38l6-4h60l-6 4z"/><path class="m-c" d="M72 38l6-4v17l-6 4z"/><path class="m-a" d="M12 38h60v17h-60z"/><path class="m-e" d="M12 43h60v5H12z"/><path class="m-b" d="M22 13h40v29H22z"/><path class="m-d" d="M17 8h50v6H17zM52 14h5v17h-5z"/><path class="m-i motion" d="M27 22h22M27 29h18"/><path class="m-c" d="M27 35h28v2H27z"/><circle class="m-l" cx="84" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">SpecLine</span><span class="kbd">2</span></span>
             <span class="brick-description">Define and verify intent</span><span class="brick-state">Idle</span>
           </button>
@@ -2607,6 +3017,7 @@
               <path d="M22 48h52l-12 9H34Z M31 47l-4-7h42l-4 7"/>
               <g class="motion ink"><path d="m42 20 8-8 18 10-8 8Z M47 24 34 37"/><path d="m54 34 2 3m7-5 5 4"/></g>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 24h2v32h-2z"/><path class="m-b" d="M12 10l6-4h16l-6 4z"/><path class="m-c" d="M28 10l6-4v45l-6 4z"/><path class="m-a" d="M12 10h16v45h-16z"/><path class="m-b" d="M12 10l6-4h50l-6 4z"/><path class="m-a" d="M12 10h50v11H12z"/><path class="m-e" d="M28 13h30v5H28z"/><path class="m-d" d="M36 47h36v8H36zM41 42h26v5H41z"/><path class="m-i" d="M46 40h16"/><g class="motion"><path class="m-c" d="M51 21h6v5h-6z"/><path class="m-d" d="M44 25h20v10H44z"/><path class="m-h" d="M44 32h20v3H44z"/></g><circle class="m-l" cx="82" cy="22" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">ForgeLine</span><span class="kbd">3</span></span>
             <span class="brick-description">Build and challenge code</span><span class="brick-state">Idle</span>
           </button>
@@ -2618,6 +3029,7 @@
               <path d="M18 27h12v11H18zM42 25l8 8-8 8-8-8zM30 33h4m16 0h8V17h10m-10 16v15h10M68 12h10v10H68zM68 43h10v10H68z"/>
               <circle class="ink motion" cx="57" cy="33" r="2.7" fill="currentColor"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM47 16h2v32h-2z"/><path class="m-b" d="M10 14l6-4h30l-6 4z"/><path class="m-c" d="M40 14l6-4v41l-6 4z"/><path class="m-a" d="M10 14h30v41h-30z"/><path class="m-e" d="M10 47h30v5H10z"/><path class="m-g" d="M15 19h20v20H15z"/><path class="m-i" d="M19 25h5m3 0h5M19 30h5m3 0h5M19 35h5m3 0h5" /><path class="m-c" d="M44 24h34l5 5H44zM44 35h34l5 5H44zM44 46h34l5 5H44z"/><path class="m-d" d="M44 29h39v3H44zM44 40h39v3H44zM44 51h39v3H44z"/><circle class="m-l motion" cx="60" cy="33" r="3.6"/><circle class="m-l" cx="48" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">HSF</span><span class="kbd">4</span></span>
             <span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
           </button>
@@ -2629,6 +3041,7 @@
               <path d="M20 14h56v37H20Z M20 23h56M27 19h2m4 0h2 M30 32h19v13H30z m25 0h11m-11 6h11m-11 6h8"/>
               <path class="ink motion" d="M24 28h48"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 18h2v32h-2z"/><path class="m-b" d="M12 14l6-4h56l-6 4z"/><path class="m-c" d="M68 14l6-4v41l-6 4z"/><path class="m-a" d="M12 14h56v41h-56z"/><path class="m-e" d="M12 14h56v6H12z"/><path class="m-g" d="M19 24h42v27H19z"/><path class="m-c" d="M24 29h14v17H24zM42 29h14v3H42zM42 35h14v3H42zM42 41h9v3h-9z"/><path class="m-d" d="M34 5h12v9H34z"/><circle class="m-b" cx="40" cy="10" r="2.6"/><path class="m-i motion" d="M20 27h40"/><circle class="m-l" cx="84" cy="16" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Prestige</span><span class="kbd">5</span></span>
             <span class="brick-description">Audit design evidence</span><span class="brick-state">Idle</span>
           </button>
@@ -2640,6 +3053,7 @@
               <path d="M16 13h52v35H16Z M16 21h52M24 28h20v12H24zM31 54h22"/>
               <g class="motion ink"><rect x="59" y="24" width="21" height="32" rx="5" fill="#172c38"/><path d="M65 32h9m-9 6h9m-7 13h5"/></g>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 16h2v32h-2z"/><path class="m-b" d="M10 38l6-4h46l-6 4z"/><path class="m-c" d="M56 38l6-4v17l-6 4z"/><path class="m-a" d="M10 38h46v17h-46z"/><path class="m-e" d="M10 45h46v5H10z"/><path class="m-a" d="M13 10h40v25H13zM29 35h8v3h-8z"/><path class="m-g" d="M16 13h34v18H16z"/><path class="m-i" d="M20 18h12M20 23h18"/><g class="motion"><path class="m-d" d="M58 24h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H58a3 3 0 0 1-3-3V27a3 3 0 0 1 3-3z"/><path class="m-b" d="M58 28h18v19H58z"/><path class="m-e" d="M61 31h12v5H61zM61 38h12v2H61z"/></g><circle class="m-l" cx="84" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
             <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
           </button>
@@ -2651,6 +3065,7 @@
               <path d="M40 23h16m-16 7h16m-16 7h9" opacity=".7"/>
               <path class="ink motion" d="M32 20h32" stroke-width="3"/>
             </svg>
+            <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM87 20h2v32h-2z"/><path class="m-b" d="M10 16l6-4h11l-6 4zM65 16l6-4h11l-6 4z"/><path class="m-c" d="M21 16l6-4v39l-6 4zM76 16l6-4v39l-6 4z"/><path class="m-a" d="M10 16h11v39h-11zM65 16h11v39h-11z"/><path class="m-e" d="M10 22h11v5H10zM65 22h11v5H65z"/><path class="m-b" d="M43 6l19 7v14q0 16-19 25-19-9-19-25V13z"/><path class="m-d" d="M43 11l14 5v11q0 12-14 19-14-7-14-19V16z"/><path class="m-i motion" d="M31 20h24"/><circle class="m-l" cx="88" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">RED-TEAM</span><span class="kbd">7</span></span>
             <span class="brick-description">Security reports</span><span class="brick-state">Idle</span>
           </button>
@@ -2753,6 +3168,7 @@
         </div>
         <input id="copy-fallback" class="search" type="text" readonly aria-label="Command to copy" hidden>
         <p id="brick-evidence" class="details" hidden></p>
+        <button type="button" id="brick-why" aria-controls="brick-remedy" aria-expanded="false" hidden>Full message</button>
         <p id="brick-remedy" class="details" hidden></p>
         <button type="button" class="chip" id="brick-retry" hidden>Recheck staged files</button>
         <ul id="brick-work" class="timeline"></ul>
@@ -2964,18 +3380,21 @@
       new IntersectionObserver(([entry]) => { headerBar.dataset.stuck = String(!entry.isIntersecting); })
         .observe(document.getElementById("top-sentinel"));
     }
+    // Factory Calm shows no one-shot effects, and must not save them up for later.
+    const still = () => reducedMotion.matches || (document.documentElement.dataset.cfMode === "factory"
+      && document.getElementById("foundry-floor").dataset.toneMode === "enterprise");
     function setCount(element, value, label = String(value)) {
       if (element.textContent === label) return;
       // Keep the numeric value current even when snapshots arrive mid-animation.
       const changed = element.textContent !== "—";
       element.textContent = label;
-      if (changed && !reducedMotion.matches && !element.classList.contains("bump")) {
+      if (changed && !still() && !element.classList.contains("bump")) {
         element.classList.add("bump");
         element.addEventListener("animationend", () => element.classList.remove("bump"), {once:true});
       }
     }
     function flash(element, name) {
-      if (reducedMotion.matches) return;
+      if (still()) return;
       element.classList.remove(name);
       // SVG has no offsetWidth. Flush the previous pulse before a fast replay.
       element.getBoundingClientRect();
@@ -3174,6 +3593,7 @@
       replay.disabled = paused;
       document.querySelector("main").dataset.paused = String(paused);
       paintFoundryFloor();
+      if (latestLive) paintFocus(latestLive);
       pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
       if (paused) {
         clearTimeout(timer);
@@ -3197,6 +3617,7 @@
       }
       selectBrick(focusStep.dataset.brick);
       paintDetail(...lastPaint);
+      showRemedyFacts(!remedyMore.hidden);
       const title = document.getElementById("brick-detail-title");
       title.tabIndex = -1;
       title.focus();
@@ -3300,9 +3721,48 @@
       if (!message) { delete focusStep.dataset.brick; return focus; }
       focusStep.dataset.brick = focus.focus_brick;
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const label = names[focus.focus_brick] + " · " + (earlier ? "Earlier issue · "+actionName(row)+" · View open history" : message) + "  →";
-      if (focusStep.textContent !== label) focusStep.textContent = label;
+      const [lead, rest] = earlier ? ["Earlier issue", actionName(row)] : focusLead(focus, row, data);
+      const full = names[focus.focus_brick] + " · " + (earlier ? actionName(row)+" · View open history" : message);
+      const name = lead + " · " + rest + ". " + full;
+      focusReason = earlier ? null : {brick:focus.focus_brick, text:full};
+      if (focusStep.getAttribute("aria-label") !== name) {
+        const parts = [["strong",lead],["span",rest],["em",earlier ? "History" : "Details"]].map(([tag,text]) => {
+          const part = document.createElement(tag);
+          part.textContent = text;
+          return part;
+        });
+        focusStep.setAttribute("aria-label", name);
+        focusStep.title = full;
+        focusStep.replaceChildren(...parts);
+      }
       return earlier ? null : focus;
+    }
+    /* The strip leads with the outcome. Everything after it may be cut, because Details shows the whole message. */
+    let focusReason = null;
+    function focusLead(focus, row, data) {
+      const doing = op => {
+        const text = (focus.focus_brick === "factory" ? "" : names[focus.focus_brick] + " ") + (op ? actionName(op).replaceAll("-"," ") : "work");
+        return text[0].toUpperCase() + text.slice(1);
+      };
+      const known = {
+        ASK_HUMAN:["Your decision is needed","Review before resuming"],
+        REVIEW_ASSEMBLY:["Assembly stopped","Inspect the last stage"],
+        CHECK_RUN_STATE:[doing(row) + " stopped","No heartbeat. Check the process"],
+        INSPECT_LAST_CHECK:["Last check has gaps","Review before continuing"]
+      }[focus.next_action];
+      if (known) return known;
+      if (focus.situation === "RETRYING") return ["Rechecking the repair","Open until it passes"];
+      if (focus.next_action === "WAIT_FOR_RESULT")
+        return [doing(data.active_by_brick[focus.focus_brick]) + (paused ? " was in progress" : " in progress"),
+          paused ? "Resume updates to follow it" : "Follow the active check"];
+      if (!row) return ["Operation failed","Inspect it"];
+      const task = recoveryHint(row, data.daily_check);
+      if (row.action === "scan" && row.exit_code === 5) {
+        const total = row.deadline?.total;
+        return [doing(row) + " timed out", total == null ? task : row.deadline.audited + " of " + total + " files"];
+      }
+      const outcome = {BLOCK:"blocked",INCOMPLETE:"incomplete",WARN:"has warnings"}[row.verdict];
+      return outcome ? [doing(row) + " " + outcome, task] : [doing(row) + " failed","exit " + (row.exit_code ?? "unknown") + " · " + task];
     }
     function recovery(row, daily) {
       if (!row) return "Inspect the failed operation";
@@ -3602,13 +4062,33 @@
       svg.append(track, flow, head);
       return svg;
     }
+    const remedyMore=document.getElementById("brick-why");
+    function showRemedyFacts(open) {
+      remedyMore.setAttribute("aria-expanded",String(open));
+      remedyMore.textContent=open?"Less":"Full message";
+    }
+    remedyMore.addEventListener("click",()=>showRemedyFacts(remedyMore.getAttribute("aria-expanded")!=="true"));
+    function writeRemedy(text) {
+      const remedy=pilotNode("brick-remedy");
+      if (remedy.textContent===text) return;
+      const [,facts,next]=/^(Timed out after .*(?:remaining|unknown)\. )(.+)$/.exec(text) || [];
+      if (!facts) { remedy.textContent=text; return; }
+      const detail=document.createElement("span");
+      detail.textContent=facts;
+      remedy.replaceChildren(detail,next);
+    }
     let lastDetail;
     function paintDetail(rows, live, issues = [], latest = {}, active = {}) {
       if (!selected) return;
       const issue=latest[selected];
       const remedy=pilotNode("brick-remedy");
       remedy.hidden=!issue || issue.history_only || issue.resolved || earlierBricks.has(selected) || !needsReview(issue);
-      if (!remedy.hidden) remedy.textContent=recoveryHint(issue,latestLive?.daily_check);
+      if (!remedy.hidden) writeRemedy(recoveryHint(issue,latestLive?.daily_check));
+      else if (focusReason?.brick===selected && !focusStep.hidden) {
+        remedy.hidden=false;
+        writeRemedy(focusReason.text);
+      }
+      remedyMore.hidden=remedy.hidden || !remedy.childElementCount;
       paintRetry();
       const current = currentStage(live);
       const working = current && brickOf(current.module) === selected;
@@ -3675,7 +4155,12 @@
     const routeMap = document.getElementById("route-map");
     const lane = routeMap.parentElement;
     const slots = new Map(cards.map(card => [card.dataset.brick, card.parentElement]));
-    function idleBridge(x, end, y) {
+    // Balanced and Senior set neither value and keep the original clearances.
+    const routeSpace = () => {
+      const css = getComputedStyle(lane);
+      return {lift:Number(css.getPropertyValue("--route-lift")) || 19, tip:Number(css.getPropertyValue("--route-tip")) || 6};
+    };
+    function idleBridge(x, end, y, {lift, tip}) {
       const between = cards.filter(card => {
         const slot=card.parentElement;
         const center=slot.offsetLeft+slot.offsetWidth/2;
@@ -3686,9 +4171,10 @@
       const exit = x + dir * slots.get(routeMap.dataset.from).offsetWidth / 2;
       const enter = end - dir * slots.get(routeMap.dataset.to).offsetWidth / 2;
       // Cross only the top lip of idle cards. Clear both live endpoints at any column width.
-      return `M${x} ${y-2} C${x} ${y-23} ${exit-dir*12} ${y-17} ${exit} ${y-6}` +
+      const high = y-lift-4*lift/19, low = y-lift+2*lift/19;
+      return `M${x} ${y-2} C${x} ${high} ${exit-dir*12} ${low} ${exit} ${y-tip}` +
         ` Q${exit+dir*9} ${y+2} ${exit+dir*20} ${y+2} H${enter-dir*20}` +
-        ` Q${enter-dir*9} ${y+2} ${enter} ${y-6} C${enter+dir*12} ${y-17} ${end} ${y-23} ${end} ${y-6}`;
+        ` Q${enter-dir*9} ${y+2} ${enter} ${y-tip} C${enter+dir*12} ${low} ${end} ${high} ${end} ${y-tip}`;
     }
     function traceRoute() {
       const anchor = key => {
@@ -3700,11 +4186,12 @@
       if (!from || !to) return;
       const [x, y] = from, [end, bottom] = to;
       const rail = x + end > lane.clientWidth ? lane.clientWidth + 6 : -6;
-      const startY = y < 0 ? y : y - 2, endY = bottom < 0 ? bottom : bottom - 6;
-      const hostRail = slots.get("factory").offsetTop - 19;
-      const startRail = y < 0 ? hostRail : y - 19, endRail = bottom < 0 ? hostRail : bottom - 19;
+      const space = routeSpace(), {lift, tip} = space;
+      const startY = y < 0 ? y : y - 2, endY = bottom < 0 ? bottom : bottom - tip;
+      const hostRail = slots.get("factory").offsetTop - lift;
+      const startRail = y < 0 ? hostRail : y - lift, endRail = bottom < 0 ? hostRail : bottom - lift;
       const turn = startRail === endRail ? "" : " H" + rail + " V" + endRail;
-      const bridge = y===bottom && y>=0 && idleBridge(x,end,y);
+      const bridge = y===bottom && y>=0 && idleBridge(x,end,y,space);
       const d = bridge || "M" + x + " " + startY + " V" + startRail + turn + " H" + end + " V" + endY;
       if (routeMap.querySelector(".wire").getAttribute("d") === d) return;
       routeMap.dataset.bridge=String(!!bridge);
@@ -4600,6 +5087,7 @@
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
+      prior.dataset.count = earlier;
       attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
       markRecovery(latestLive?.issue_history || [],live,attention,retained);
       attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
@@ -6053,7 +6541,7 @@
       light:{back:[.83,.885,.92],sky:[.5,.57,.63],ground:[.23,.27,.31],key:[1.42,1.36,1.26],floor:[.36,.42,.47],line:[.02,.36,.3],hall:[.74,.8,.85],reflect:.55,solid:.8,
         off:[.12,.15,.19],run:[1.35,.55,.03],good:[.01,.68,.4],bad:[1.25,.04,.1],wait:[1.2,.6,.02],rest:[.03,.3,.46],strip:[1.1,1.12,1.1]}
     };
-    function createFoundryScene(canvas, onLost) {
+    function createFoundryScene(canvas, onLost, onReady) {
       const M=sceneMath, options={antialias:true,alpha:false,powerPreference:"low-power"};
       let gl=canvas.getContext("webgl2",{...options,failIfMajorPerformanceCaveat:true}), slow=false;
       if (!gl) { gl=canvas.getContext("webgl2",options); slow=!!gl; }
@@ -6093,16 +6581,20 @@
       const sunDir=M.norm([-.5,1.15,.78]);
       const sunView=M.mul(M.flat(9.6,6.2,1,34),M.look(sunDir.map((v,i)=>v*16+[-.6,.6,-.4][i]),[-.6,.6,-.4]));
 
-      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0;
-      let pointer=[0,0], lean=[0,0], lost=false, lamps=null;
+      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0, stir=0;
+      let pointer=[0,0], lean=[0,0], lost=false, lamps=null, ready=false, fence=null;
+      // While work runs, every machine turns. drive is 1 at the station doing the work and lower at the others.
+      let line=0, drive=[0,0,0,0], phase=[0,0,0,0];
       const ease=t=>t*t*(3-2*t), clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
       function goal(width,height) {
         const {top,bottom}=state.inset, safeH=Math.max(60,height-top-bottom), aspect=width/safeH, wide=clamp((aspect-1.5)/3,0,1);
-        const spots=sealClock>=0?[3]:state.focus, near=aspect<3.2 && spots.length && spots.length<4;
+        // The whole line stays in the picture. The camera only turns toward the active or failed station.
+        const at=state.mode==="run"?[...state.active]:state.focus, pull=at.length?at.reduce((sum,i)=>sum+STATION_X[i],0)/at.length/STATION_X[3]:0;
+        const spots=sealClock>=0?[3]:[], near=aspect<3.2 && spots.length && spots.length<4;
         const low=near?STATION_X[Math.min(...spots)]-1.55:-6.6, high=near?STATION_X[Math.max(...spots)]+1.55:6.35;
         const box=[]; for (const x of [low,high]) for (const y of [0,near?3.15:3.35]) for (const z of [-1.3,1.35]) box.push([x,y,z]);
         if (high>4.8) for (const x of [4.15,5.45]) box.push([x,4.25,-.2]);
-        const target=[(low+high)/2,1.25,0], yaw=near?.46-.12*wide:.66-.42*wide, pitch=near?.33:.44-.1*wide;
+        const target=[(low+high)/2,1.25,0], yaw=near?.46-.12*wide:.66-.42*wide+pull*.09, pitch=near?.33:.44-.1*wide;
         const room=[-.95,.95,-1+2*bottom/height+.03,1-2*top/height-.02];
         const bounds=d=>{
           const cam=M.mul(M.lens(.56,width/height,.5,90,0,0),M.look(eyeOf([...target,yaw,pitch,d]),target)), xs=[],ys=[];
@@ -6120,32 +6612,33 @@
       function pose() {
         const draw=[], add=(name,m,lamp,tint,pips)=>draw.push({range:mesh.parts[name],m,lamp,tint,pips});
         const theme=SCENE_THEMES[state.dark?"dark":"light"], {move,turnX,turnY,turnZ,size,chain}=M, base=x=>move(x,0,0);
-        const period=state.turbo?1.25:2.1, cycle=clock/period, beat=cycle%1, travel=Math.floor(cycle)+ease(Math.min(1,beat/.52));
-        const working=i=>state.mode==="run" && state.active.has(i), dwell=beat<.52?0:Math.sin((beat-.52)/.48*Math.PI);
+        const run=state.mode==="run", beat=line%1, travel=Math.floor(line)+ease(Math.min(1,beat/.52));
+        const dwell=beat<.52?0:Math.sin((beat-.52)/.48*Math.PI);
         const pip=state.dark?[.36,1,.75]:[.02,.62,.42];
-        const turning=(i,v)=>working(i)?v:0;
         add("hall",M.unit(),theme.strip.map(v=>v*(state.mode==="stop"?.25:1)),[...theme.hall,1]);
         add("streak",move(0,-.8,0),[0,0,0],[...(state.dark?[1,.66,.2]:[.95,.45,.02]),0],Math.min(7,state.streak));
         [6.5,7.4,8.3,9.2].forEach((x,i)=>add("medal",move(x,3.5,-3.32),[0,0,0],state.badges[i]?[1.35,.98,.4,1]:[.3,.34,.4,1]));
         add("belt",M.unit(),[0,0,0]);
-        add("slats",move(state.mode==="run"?(travel*PART_GAP)%.4:0,0,0),[0,0,0]);
+        add("slats",move(run?(travel*PART_GAP)%.4:0,0,0),[0,0,0]);
         STATION_X.forEach((x,i)=>add("s"+i,base(x),lamps[i],[...pip,0],state.levels[i] ?? 0));
-        const spin=turning(0,clock*1.6);
+        const spin=phase[0]*1.6;
         add("gearA",chain(move(-5.18,1.95,1.0),turnZ(spin)),[0,0,0]);
         add("gearB",chain(move(-4.62,1.9,1.0),turnZ(-spin*1.4+.16)),[0,0,0]);
         add("gearB",chain(move(-4.18,2.06,1.0),turnZ(spin*1.4+.1)),[0,0,0]);
-        add("sensor",chain(move(-1.6,1.42,0),turnX(turning(1,clock*2.2)+.5)),lamps[1]);
-        const pressed=working(2)?dwell:0;
+        add("sensor",chain(move(-1.6,1.42,0),turnX(phase[1]*2.2+.5)),lamps[1]);
+        // Away from its own work the press makes a shallow stroke on every second part.
+        const pressed=run?dwell*(Math.floor(line)%2?drive[2]:1)*(.45+.55*drive[2]):0;
         add("ram",move(1.6,1.72-pressed*.56,0),lamps[2]);
         add("needle",chain(move(2.22,2.5,1.085),turnZ(2.1-pressed*3.4)),[0,0,0]);
-        const swing=(1-closed)*1.25;
+        // The vault works in plain view: its door takes each part in and its shield sways. It never closes before a pass.
+        const swing=(1-closed)*(1.25-stir*(.35-.35*Math.cos(phase[3]*2.2)));
         const hinge=chain(move(4.8-.82,1.4,.78),turnY(-swing),move(.82,0,0));
-        add("door",hinge,[0,0,0]); add("wheel",chain(hinge,move(0,0,.24),turnZ(closed*3.6)),[0,0,0]);
+        add("door",hinge,[0,0,0]); add("wheel",chain(hinge,move(0,0,.24),turnZ(closed*3.6+phase[3]*1.5)),[0,0,0]);
         const burst=sealClock>=0?clamp(sealClock/SEAL_SECONDS,0,1):1, bounce=burst<1?Math.sin(Math.min(1,burst*2.2)*Math.PI)*.16:0;
-        const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
+        const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+stir*.5*Math.sin(phase[3]*1.6)+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
         add("shield",shield,[0,0,0],state.sealed?(state.dark?[.18,1.15,.72,1]:[.05,.78,.5,1]):[.62,.68,.74,1]);
         if (state.sealed) add("check",shield,state.dark?[1.6,1.9,1.75]:[1.7,1.8,1.75]);
-        const run=state.mode==="run", tilt=run?Math.sin(clock*1.5):0;
+        const tilt=run?Math.sin(clock*1.5):0;
         const arm=chain(move(3.2,0,-1.75),turnY(run?.25+.7*Math.sin(clock*.75):.35));
         add("armBase",arm,[0,0,0]);
         const lower=chain(arm,move(0,.46,0),turnX(.42+tilt*.12)), upper=chain(lower,move(0,1,0),turnX(1.05-tilt*.18)), hand=chain(upper,move(0,1,0),turnX(.95));
@@ -6154,7 +6647,7 @@
         add("gate",chain(move(3.2,.92,.95),turnX((1-barrier)*1.35)),[0,0,0]);
         const parts=[];
         if (run) {
-          const last=state.active.size?STATION_X[Math.max(...state.active)]:STATION_X[0];
+          const last=STATION_X[3]-.8;
           for (let k=0;;k++) {
             const x=STATION_X[0]-2*PART_GAP+k*PART_GAP+(travel%1)*PART_GAP;
             const s=Math.min(clamp((x+8.05)/.5,0,1),clamp(1-(x-last)/.8,0,1));
@@ -6164,7 +6657,7 @@
         } else if (state.mode==="alert") parts.push([STATION_X[state.trouble[0] ?? 0]-1.15,1,theme.bad]);
         else if (state.mode==="wait") parts.push([2.45,1,theme.wait]);
         for (const [x,s,glow] of parts) add("part",chain(move(x,.705,0),size(s)),glow);
-        return {draw,theme,dwell,parts,burst};
+        return {draw,theme,pressed,parts,burst};
       }
       function flashes(view,theme,shown) {
         const out=[], right=[view[0],view[4],view[8]], up=[view[1],view[5],view[9]];
@@ -6177,13 +6670,14 @@
           glow(mast[i],.7,top(c),state.dark?.9:.6);
           quad([STATION_X[i],.03,0],[2.05,0,0],[0,0,2.05],3,top(c),state.dark?.85:.75); });
         for (const [x,s,c] of shown.parts) glow([x,1.02,0],.62*s,top(c),state.dark?.42:.24);
-        if (state.mode==="run" && state.active.has(1)) {
-          const x=-1.6+(state.animate?Math.sin(clock*2.4)*.32:0);
-          quad([x,1.42,0],[0,0,.86],[0,.72,0],1,top(state.dark?[.35,1,.85]:[0,.5,.45]),state.dark?.6:.5);
+        const run=state.mode==="run", share=i=>.35+.65*drive[i];
+        if (run) {
+          const x=-1.6+(state.animate?Math.sin(phase[1]*2.4)*.32:0);
+          quad([x,1.42,0],[0,0,.86],[0,.72,0],1,top(state.dark?[.35,1,.85]:[0,.5,.45]),(state.dark?.6:.5)*share(1));
         }
-        if (state.mode==="run" && state.active.has(2) && shown.dwell>.55) glow([1.6,1.2,.45],.7*shown.dwell,top(theme.run),.8);
+        if (run && shown.pressed>.4) glow([1.6,1.2,.45],.7*shown.pressed,top(theme.run),.8*share(2));
         if (state.sealed) glow([4.8,3.4,-.45],1.25,top(theme.good),state.dark?.55:.34);
-        if (state.mode==="run" && state.active.has(0)) for (let i=0;i<5;i++) { const t=(clock*.8+i/5)%1; glow([-4.9+Math.sin(i*5)*.3,3.15+t*.7,-.1+Math.cos(i*7)*.3],.09,top(theme.run),(1-t)*.8); }
+        if (run) for (let i=0;i<5;i++) { const t=(phase[0]*.8+i/5)%1; glow([-4.9+Math.sin(i*5)*.3,3.15+t*.7,-.1+Math.cos(i*7)*.3],.09,top(theme.run),(1-t)*.8*share(0)); }
         if (shown.burst<1) {
           const t=sealClock, fade=1-shown.burst, color=[[.12,.85,.58],[.25,.68,.95],[1,.75,.25],[.7,.52,1]];
           quad([4.8,3.4,-.1],right.map(v=>v*(.5+t*2.2)),up.map(v=>v*(.5+t*2.2)),3,top(theme.good),fade*.9);
@@ -6240,9 +6734,9 @@
         }
       }
       function lampGoals() {
-        const theme=SCENE_THEMES[state.dark?"dark":"light"];
+        const theme=SCENE_THEMES[state.dark?"dark":"light"], calmer=(state.active.size?.5:.95)/Math.max(...theme.run);
         return STATION_X.map((_,i)=>state.mode==="stop"?theme.off:state.trouble.includes(i)||(state.mode==="alert" && !state.trouble.length)?theme.bad:
-          state.mode==="alert"?theme.off:state.mode==="run"?(state.active.has(i)?theme.run:theme.off):i===3 && state.mode==="wait"?theme.wait:i===3 && state.sealed?theme.good:theme.rest);
+          state.mode==="alert"?theme.off:state.mode==="run"?(state.active.has(i)?theme.run:theme.run.map(v=>v*calmer)):i===3 && state.mode==="wait"?theme.wait:i===3 && state.sealed?theme.good:theme.rest);
       }
       function advance(step) {
         // Frame-rate independent easing. A still scene lands on its goal in one frame.
@@ -6252,16 +6746,29 @@
         camera=camera?camera.map((v,i)=>follow(v,aim[i],2.6)):aim;
         lamps=lamps?lamps.map((c,i)=>c.map((v,k)=>follow(v,lights[i][k],6))):lights;
         closed=follow(closed,state.sealed?1:0,3.4); lifted=follow(lifted,state.sealed?1:0,4); barrier=follow(barrier,state.mode==="wait"?1:0,4);
+        stir=follow(stir,!still && state.mode==="run"?1:0,4);
         lean=lean.map((v,i)=>follow(v,still?0:pointer[i],5));
-        if (state.mode==="run") clock+=still?0:step;
+        if (state.mode==="run") {
+          drive=drive.map((v,i)=>follow(v,state.active.has(i)?1:.6,3));
+          if (!still) {
+            clock+=step; line+=step/(state.turbo?1.25:2.1);
+            phase=phase.map((v,i)=>v+step*(.4+.6*drive[i]));
+          }
+        }
         if (sealClock>=0) { sealClock+=step; if (still || sealClock>=SEAL_SECONDS) sealClock=-1; }
         return camera.some((v,i)=>v!==aim[i]) || lamps.some((c,i)=>c.some((v,k)=>v!==lights[i][k])) || closed!==Number(state.sealed) ||
-          barrier!==Number(state.mode==="wait") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
+          barrier!==Number(state.mode==="wait") || stir!==Number(!still && state.mode==="run") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
       }
       function tick(now) {
         frame=0;
         // A stage without a size has no camera. Drawing resumes when it is shown again.
         if (!visible || lost || !state || document.hidden || !canvas.clientWidth || !canvas.clientHeight) return;
+        if (!ready) {
+          // Shaders can take seconds on a busy computer. Keep the drawn line up until the first frame is finished.
+          if (!fence) { advance(.016); draw(false); fence=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0); gl.flush(); }
+          if (gl.getSyncParameter(fence,gl.SYNC_STATUS)!==gl.SIGNALED) { frame=requestAnimationFrame(tick); return; }
+          gl.deleteSync(fence); ready=true; before=0; onReady();
+        }
         const wait=slow?120:sealClock>=0?0:28;
         if (now-before<wait) { frame=requestAnimationFrame(tick); return; }
         const moving=advance(Math.min(.1,before?(now-before)/1000:.016)); before=now;
@@ -6293,6 +6800,7 @@
     function setFoundryStyle(mode) {
       const quiet = mode==="enterprise";
       floor.dataset.toneMode = quiet ? "enterprise" : "solo";
+      document.documentElement.dataset.cfMotion = quiet ? "calm" : "moving";
       solo.setAttribute("aria-pressed", String(!quiet));
       calm.setAttribute("aria-pressed", String(quiet));
       paintScene();
@@ -6342,15 +6850,14 @@
       flame.setAttribute("aria-label","Build streak "+(run ?? "not reported")+". Distinct changes passed in a row, last 7 days. Open the week.");
       badges.querySelectorAll(".hud-medals i").forEach((medal,i)=>{ medal.dataset.earned=String(earned[i]); });
       pilotNode("hud-badges-text").textContent="Badges "+total+"/"+earned.length;
-      badges.setAttribute("aria-label","Badges "+total+" of "+earned.length+" earned. "+
+      badges.setAttribute("aria-label","Badges "+total+"/"+earned.length+" earned. "+
         awardNodes.map((node,i)=>node.textContent+(earned[i]?" earned":" locked")).join(", ")+". Open the proof trail.");
     }
     pilotNode("hud-streak").onclick=()=>{ weekly.open=true; showEvidence(weekly.querySelector("summary")); };
     pilotNode("hud-badges").onclick=()=>{ trail.open=true; showEvidence(trail.querySelector("summary")); };
     function startScene() {
-      foundryScene=createFoundryScene(sceneCanvas,()=>{ foundryScene=null; sceneBox.dataset.render="flat"; });
-      sceneBox.dataset.render=foundryScene?"webgl":"flat";
-      if (!foundryScene) return;
+      foundryScene=createFoundryScene(sceneCanvas,()=>{ foundryScene=null; sceneBox.dataset.render="flat"; },()=>{ sceneBox.dataset.render="webgl"; });
+      if (!foundryScene) { sceneBox.dataset.render="flat"; return; }
       sceneBox.parentElement.addEventListener("pointermove",event=>{
         const box=sceneBox.getBoundingClientRect();
         foundryScene?.lookAt((event.clientX-box.left)/box.width*2-1,(event.clientY-box.top)/box.height*2-1);
@@ -6420,10 +6927,44 @@
       else if (floor.dataset.cooking==="true") showEvidence(document.querySelector(".brick[data-running=true]") || pilotNode("operations-title"));
       else showEvidence(pilotNext.disabled ? pilotNode("pilot-title") : pilotNext);
     };
+    /* Every action and assembly stage that Live records, at the machine that does that kind of work. */
+    const STATION_WORK={
+      parse:"adopt init new next doctor status help version efficiency architect intake intent tasks expand cdte agent-contract",
+      security:"scan check audit deep-audit render-audit critique review guard controls architecture gate arch-gate validate strict qa score states harness-check verify-tokens",
+      proof:"build compile assemble continue advance fill smoke challenge demo replay first-proof verify verify-tests verify-test-mutations verify-workers",
+      seal:"evidence dossier handoff submission-assurance ship continuation-release-checkpoint"
+    };
+    const STATION_OF=new Map(Object.entries(STATION_WORK).flatMap(([station,actions])=>actions.split(" ").map(action=>[action,station])));
     function stationFor(op) {
       if (op.preparing || op.brick==="specline") return "parse";
-      if (op.brick==="redteam" || /scan|audit|check|policy/.test(op.action)) return "security";
-      return op.brick!=="factory" || /proof|verify|test/.test(op.action) ? "proof" : "other";
+      if (op.brick==="redteam" || op.action?.startsWith("redteam-")) return "security";
+      if (STATION_OF.has(op.action)) return STATION_OF.get(op.action);
+      if (/scan|audit|check|policy/.test(op.action)) return "security";
+      // Live records a command it cannot name as "command". The line runs, but no station claims it.
+      return /proof|verify|test/.test(op.action) || (op.brick!=="factory" && op.action!=="command") ? "proof" : "other";
+    }
+    /* A command can start and finish between two frames. Show the line running briefly so that it is seen. */
+    const GLIMPSE_MS=3000;
+    let seenWork, glimpse=null, glimpseTimer;
+    function finishedUnseen(data) {
+      const past=seenWork, key=op=>[op.brick,op.action,op.started_at].join(" ");
+      const rows=(data.operations||[]).filter(op=>Number.isFinite(Date.parse(op.started_at)));
+      const ended=rows.filter(op=>op.status==="finished" || op.status==="interrupted");
+      seenWork={ended:new Set(ended.map(key)),live:new Set(rows.filter(op=>op.status==="running").map(key)),
+        newest:Math.max(past?.newest ?? -Infinity,...rows.map(op=>Date.parse(op.started_at)))};
+      if (!past) return [];
+      return ended.filter(op=>!past.ended.has(key(op)) && !notRun(op) &&
+        (past.live.has(key(op)) ? op.elapsed_ms<GLIMPSE_MS : Date.parse(op.started_at)>=past.newest));
+    }
+    function noteFinishedWork(data,stopped) {
+      if (stopped) { seenWork=undefined; glimpse=null; clearTimeout(glimpseTimer); return; }
+      const ended=finishedUnseen(data);
+      if (!ended.length) return;
+      // A failed or interrupted command stops the line at once. Only good work is shown running.
+      if (ended.some(needsReview)) { glimpse=null; clearTimeout(glimpseTimer); return; }
+      glimpse=[...new Set([...(glimpse||[]),...ended.map(stationFor)])];
+      clearTimeout(glimpseTimer);
+      glimpseTimer=setTimeout(()=>{ glimpse=null; paintFoundryFloor(); },GLIMPSE_MS);
     }
     function paintFoundryFloor() {
       const data=latestLive;
@@ -6437,6 +6978,9 @@
       if (keyJobs && !ops.has("redteam")) ops.set("redteam",{brick:"redteam",action:"redteam-jobs"});
       const stopped=paused || failures>0 || document.hidden;
       const work=stopped ? [] : [...ops.values()];
+      // An assembly command only waits for its current stage, so the stage shows where the work is.
+      const acting=owner && owner!=="factory" ? work.filter(op=>op.brick!=="factory" || !/^(assemble|continue)$/.test(op.action)) : work;
+      noteFinishedWork(data,stopped);
       const busy=!stopped && (work.length>0 || workPending(data));
       const issues=Number(attentionCount.textContent)||0;
       const waiting=data.assembly?.status==="waiting_for_human" || check?.milestone==="checkpoint";
@@ -6452,18 +6996,19 @@
       const trouble=stopped || !issues ? [] : [...new Set(cards.filter(card=>card.dataset.openError==="true").map(card=>
         STAGE_KEYS.indexOf(stationFor({brick:card.dataset.brick,action:data.latest_by_brick?.[card.dataset.brick]?.action || ""}))))].filter(i=>i>=0);
       const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
-        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble]);
+        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
       if (line===lastLine) return paintScene();
       lastLine=line;
       pilotNode("pro-summary").textContent=detail;
       pilotNode("pro-receipt").hidden=stopped || !pinOK(check?.receipt_sha256);
-      const stations=new Set(work.map(stationFor));
-      const station=stations.size>1?"multi":[...stations][0] || (busy?"security":"idle");
+      const stations=new Set(acting.map(stationFor));
+      if (busy && !stations.size) stations.add("security");
+      const station=stations.size>1?"multi":[...stations][0] || "idle";
       const alert=!stopped && issues>0;
       Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
-        pace:work.length>1?"turbo":"normal",station,sealed:String(!!sealed),waiting:String(!stopped && waiting)});
-      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":alert?"Needs attention":
-        busy?"Working":waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
+        pace:acting.length>1?"turbo":"normal",station,line:busy||glimpse?"run":"still",sealed:String(!!sealed),waiting:String(!stopped && waiting)});
+      const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":busy?"Working":alert?"Needs attention":
+        waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
       const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
@@ -6486,12 +7031,12 @@
         lastTransfer=last.started_at;
       }
       if (!transition) delete floor.dataset.handoff;
-      const busyStations=new Set(work.map(op=>STAGE_KEYS.indexOf(stationFor(op))).filter(i=>i>=0));
-      sceneInput={mode:stopped?"stop":busy?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed,turbo:work.length>1,active:busyStations,trouble,
-        focus:[...new Set([...(busy?busyStations:[]),...trouble,...(waiting && !busy && !trouble.length?[2,3]:[])])]};
+      const busyStations=new Set((busy?[...stations]:glimpse||[]).map(name=>STAGE_KEYS.indexOf(name)).filter(i=>i>=0));
+      sceneInput={mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
+        focus:trouble.length?trouble:waiting?[2,3]:[]};
       paintScene();
       if (!pin) { delete floor.dataset.justSealed; sealBanner.hidden=true; }
-      if (pin && lastReceipt!==undefined && lastReceipt!==pin) {
+      if (pin && !glimpse && lastReceipt!==undefined && lastReceipt!==pin) {
         // A new current receipt passed. Announce it once; motion settings decide only how it looks.
         sealBanner.textContent="Proof sealed · "+pin.slice(0,8);
         sealBanner.hidden=false;
@@ -6503,9 +7048,9 @@
         clearTimeout(sealTimer);
         sealTimer=setTimeout(()=>{ delete floor.dataset.justSealed; sealBanner.hidden=true; },SEAL_SECONDS*1000+1400);
       }
-      if (pin || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
+      if ((pin && !glimpse) || lastReceipt===undefined) lastReceipt=pin || check?.receipt_sha256 || null;
       for (const item of steps) {
-        const lit=item.dataset.stage==="seal" ? (sealed?"done":"idle") : stations.has(item.dataset.stage)?"active":"idle";
+        const lit=stations.has(item.dataset.stage)?"active":item.dataset.stage==="seal" && sealed?"done":"idle";
         item.dataset.lit=lit;
         if (lit==="active") item.setAttribute("aria-current","step");
         else item.removeAttribute("aria-current");
