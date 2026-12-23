@@ -27,7 +27,6 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
-from .ide_playbook import _failure_text, _open_failure, ide_playbook
 from .mcp_setup import tool_definitions as _build_tool_definitions
 
 
@@ -1085,9 +1084,15 @@ def _combine_status(root: Path, arguments: object) -> dict[str, object]:
     }
 
 
+def _rules() -> Any:
+    from . import ide_playbook  # loaded on the first call, not at server start
+
+    return ide_playbook
+
+
 def _ide_playbook(root: Path, arguments: object) -> dict[str, object]:
     _require_empty(arguments, "factory.ide_playbook")
-    return ide_playbook()
+    return _rules().ide_playbook()
 
 
 def _revenue_memory_shape(arguments: object) -> dict[str, object]:
@@ -2803,10 +2808,10 @@ _DECISION_TOOLS = frozenset(
 def _tools_call(root: Path, params: object) -> dict[str, object]:
     """Put this session's open failure first, whichever tool the client asked for."""
     name = params.get("name") if isinstance(params, dict) else None
-    if not (found := _open_failure(root, "", "terminal")):
+    if not (found := _rules()._open_failure(root, "", "terminal")):
         return _tool_call(root, params)
     # Name the folder, never the full local path.
-    text = _failure_text((found[0], re.sub(r" in .*[\\/]", " in ", found[1])))
+    text = _rules()._failure_text((found[0], re.sub(r" in .*[\\/]", " in ", found[1])))
     if name in _DECISION_TOOLS:
         return _content(
             {

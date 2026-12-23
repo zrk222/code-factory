@@ -7041,6 +7041,22 @@ def test_code_state_sees_new_files_above_the_current_folder(checked) -> None:
         ("npm --workspace x publish", True),
         ("git commit -m x # it's done\ngit push origin 'HEAD'", True),
         ("timeout 60 git push", True),
+        ("timeout -k 5 60 git push", True),
+        ("timeout -s KILL 60 git push", True),
+        ("sudo -u me git push", True),
+        ("env -u X git push", True),
+        ("time -p git push", True),
+        ("xargs -n 1 git push", True),
+        ("uv run twine upload dist/x", True),
+        ("uv run --with twine twine upload dist/x", True),
+        ('echo "$(git push)"', True),
+        ("gh pr create -h main", True),
+        ("gh api -f title=x repos/o/r/pulls", True),
+        ("echo '$(git push)'", False),
+        ("sudo echo git push", False),
+        ("uv run pytest tests", False),
+        ("npm publish -h", False),
+        ("gh api repos/o/r/pulls -q .title", False),
         ("GIT_TRACE=1 git push", True),
         ("if true; then git push; fi", True),
         ("python -m twine upload dist/x", True),
@@ -7107,3 +7123,31 @@ def test_a_host_that_never_says_it_was_refused_still_gets_out(
     monkeypatch.setattr(ide_playbook, "_STOP_QUIET_SECONDS", -1)
     reply = _host(host, "stop", stop)
     assert reply.get("decision") or reply.get("followup_message")
+
+
+def test_code_state_sees_the_staging_area_and_a_moved_base(checked) -> None:
+    from factoryline.failure_guidance import _run_identity
+
+    def git(*args):
+        who = ("-c", "user.name=T", "-c", "user.email=t@example.invalid")
+        subprocess.run(["git", *who, *args], cwd=checked.repo, check=True)
+
+    def identity():
+        command = "factory check --since base"
+        return _run_identity(
+            {"cwd": str(checked.repo), "tool_input": {"command": command}}
+        )
+
+    assert identity() is None  # an unknown base has no comparable answer
+    git("branch", "base")
+    seen = [identity()[2]]
+    (checked.repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "-N", "new.py")
+    seen.append(identity()[2])
+    git("add", "new.py")
+    seen.append(identity()[2])
+    git("commit", "-qm", "next")
+    seen.append(identity()[2])
+    git("branch", "-f", "base", "HEAD")
+    seen.append(identity()[2])
+    assert len(set(seen)) == len(seen)

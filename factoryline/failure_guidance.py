@@ -829,6 +829,14 @@ def _ledger_add(ledger: Path, events: list[tuple]) -> None:
             stream.writelines(json.dumps(list(event)) + "\n" for event in events)
 
 
+def _failure_text(found: tuple[str, str]) -> str:
+    return (
+        f"Code Factory: {found[1]} and is still open. Fix its cause, then rerun the "
+        "same command there until it passes. Do this before any other work. Never "
+        "raise a limit, hide the result or edit the record to clear it."
+    )
+
+
 def _deny(reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
@@ -842,6 +850,7 @@ def _deny(reason: str) -> dict[str, Any]:
 # --- No repeated checks ----------------------------------------------------
 _REPEAT_SECONDS = 60 * 60  # tools and services outside Git can change in time
 _RUN_ROOT = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|\x27[^\x27]+\x27|[^\s\"\x27]+)")
+_RUN_SINCE = re.compile(r"--since(?:=|\s+)[\"\x27]?([^\s\"\x27]+)")
 _CF_ANSWERED = re.compile(r"^WARN\b|\"verdict\":\s*\"WARN\"", re.MULTILINE)
 _PROVED_LINE = re.compile(r"^\s*first-proof\s+TEST_CAUGHT_BREAK\s+(\S+::\S+)\s*$", re.M)
 _TEST_ID = re.compile(r"[\w./-]+\.py::[\w:]+(?:\[[^\]\s]*\])?")
@@ -868,9 +877,10 @@ def _code_state(folders: list[Path]) -> str | None:
         others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
         head = _git_bytes(root, "rev-parse", "HEAD")
         changes = _git_bytes(root, "diff", "HEAD", "--binary")
-        if others is None or head is None or changes is None:
+        staged = _git_bytes(root, "diff", "--cached", "--binary")
+        if None in (others, head, changes, staged):
             return None
-        for part in (top.encode(), head, changes, others):
+        for part in (top.encode(), head, changes, staged, others):
             digest.update(f"{len(part)}\0".encode() + part)
         for name in filter(None, others.decode("utf-8", "replace").split("\0")):
             try:
@@ -887,8 +897,16 @@ def _run_identity(event: dict[str, Any]) -> tuple[Path, str, str] | None:
     command = " ".join(str(event["tool_input"]["command"]).split())
     named = [folder / m.strip('"\x27') for m in _RUN_ROOT.findall(command)]
     state = _code_state(list(dict.fromkeys([folder, *(p.resolve() for p in named)])))
-    if state is None:
+    # A base such as origin/main can move while the command stays the same.
+    bases = [
+        _git_bytes(
+            (named or [folder])[0], "rev-parse", "--verify", f"{base}^{{commit}}"
+        )
+        for base in _RUN_SINCE.findall(command)
+    ]
+    if state is None or None in bases:
         return None
+    state = hashlib.sha256(b"\0".join([state.encode(), *bases])).hexdigest()
     key = hashlib.sha256(f"{folder}\0{command}".encode()).hexdigest()[:24]
     return _ledger("claude-runs", str(event.get("session_id") or folder)), key, state
 

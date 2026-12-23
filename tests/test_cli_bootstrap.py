@@ -3141,6 +3141,26 @@ def test_the_runtime_refuses_delivery_on_an_open_failure(command, monkeypatch, c
     assert cli_bootstrap._run_command([command, "x"]) == 0
 
 
+def test_a_failed_delivery_command_can_be_rerun(monkeypatch, tmp_path):
+    from factoryline import ide_playbook, live_activity as live
+
+    row = {
+        "brick": "factory",
+        "action": "pr-pack",
+        "host": "claude",
+        "status": "finished",
+        "exit_code": 1,
+        "started_at": "2026-12-23T10:00:00Z",
+        "target_sha256": None,
+    }
+    monkeypatch.setattr(live, "live_directory", lambda *_: tmp_path)
+    monkeypatch.setattr(live, "_workspace_operations", lambda _: ([row], None))
+    (tmp_path / ".factory" / f"live{live._scope()[0]}").mkdir(parents=True)
+    assert ide_playbook._first_open(live, tmp_path)
+    assert ide_playbook._first_open(live, tmp_path, "pr-pack") is None
+    assert ide_playbook._first_open(live, tmp_path, "release")
+
+
 def test_the_runtime_does_not_repeat_an_agents_finished_check(
     tmp_path, monkeypatch, capsys
 ):
@@ -3164,12 +3184,20 @@ def test_the_runtime_does_not_repeat_an_agents_finished_check(
 
     assert runs() == 1 and runs() == 1  # a person in a terminal is never refused
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    assert runs() == 1 and runs() == 1  # started by a test, so never skipped
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
     code[0] = 2
     assert runs() == 1  # a failed check has no answer yet
     code[0] = 0
     assert runs() == 1 and capsys.readouterr().out == ""
     assert runs() == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "UNCHANGED"
+    assert cli_bootstrap._run_command([*check, "--feature", "x"]) == 0
+    assert "--feature" in ran[-1]  # it may read evidence that Git does not track
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    assert runs() == 1  # another session needs its own answer
+    assert runs() == 0
+    capsys.readouterr()
     found.append(("id", "open"))
     assert runs() == 1  # an open failure can always be rerun
     found.clear()

@@ -5181,10 +5181,10 @@ def test_detail_rejects_unknown_values(tmp_path, name, detail):
 
 
 def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
-    from factoryline import mcp
+    from factoryline import ide_playbook, mcp
 
     found = ("id", "`factory check` in C:\\Users\\me\\repo ended BLOCK")
-    monkeypatch.setattr(mcp, "_open_failure", lambda *_: found)
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: found)
     monkeypatch.setattr(mcp, "_tool_call", lambda *_: mcp._content({"ok": True}))
     for name in sorted(mcp._DECISION_TOOLS):
         (only,) = mcp._tools_call(tmp_path, {"name": name})["content"]
@@ -5193,5 +5193,5 @@ def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
     plain, note = mcp._tools_call(tmp_path, {"name": "factory.status"})["content"]
     assert json.loads(plain["text"]) == {"ok": True}
     assert "still open" in note["text"] and "Users" not in note["text"]
-    monkeypatch.setattr(mcp, "_open_failure", lambda *_: None)
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
     assert len(mcp._tools_call(tmp_path, {"name": "verify_claim"})["content"]) == 1

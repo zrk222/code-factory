@@ -157,22 +157,34 @@ _AGENT_ENV = (
 )
 
 
+# Any other option may read evidence that Git does not track.
+_PLAIN_CHECK = frozenset(
+    "--root --since --staged --json --trust-tests --python --budget".split()
+)
+
+
+def _repeatable(values, flags):
+    """An agent's own plain check, never one that a test or another check started."""
+    return (
+        values[:1] == ["check"]
+        and {f.partition("=")[0] for f in flags if f[:2] == "--"} <= _PLAIN_CHECK
+        and "PYTEST_CURRENT_TEST" not in os.environ
+        and any(map(os.environ.get, _AGENT_ENV))
+    )
+
+
 def _gated(values, run):
     """Refuse delivery on an open failure and an agent's repeat of a finished check."""
     flags = set(values)
     if {"-h", "--help"} & flags or values[:2] == ["release", "integrity"]:
         return run()
-    repeats = (
-        values[:1] == ["check"]
-        and "--watch" not in flags
-        and any(map(os.environ.get, _AGENT_ENV))
-    )
+    repeats = _repeatable(values, flags)
     if not repeats and not _DELIVERS.intersection(values[:1]):
         return run()
-    from . import cli_agent as rules
-
+    rules = _agent_rules()
     root = _root_from_argv(values, Path.cwd()).resolve()
-    found = rules._open_failure(root, "", "terminal")
+    own = "" if repeats else values[0]
+    found = rules._open_failure(root, "", "terminal", own)
     if not repeats:
         if not found:
             return run()
@@ -181,7 +193,7 @@ def _gated(values, run):
         return 2
     event = {
         "cwd": str(root),
-        "session_id": f"runtime {root}",
+        "session_id": " ".join(["runtime", *(os.getenv(k, "") for k in _AGENT_ENV)]),
         "tool_input": {"command": " ".join(["factory", *values])},
     }
     if not found and rules._repeat_guard(event, "factory check"):
@@ -273,13 +285,17 @@ def _run_live_surface(values: list[str]) -> int:
 _TOOL_HOOKS = {("agent", "claude-pre-tool"), ("agent", "claude-post-tool")}
 
 
+def _agent_rules():
+    from . import cli_agent  # hooks and the runtime gate decide with the same code
+
+    return cli_agent
+
+
 def _run_tool_hook(name: str) -> int:
     """Answer a hook that runs on every tool call: no full CLI, no receipt per call."""
-    from .cli_agent import run
-
     apply_launch_default_mode()
     try:
-        result = run(SimpleNamespace(agent_cmd=name))
+        result = _agent_rules().run(SimpleNamespace(agent_cmd=name))
     except (OSError, ValueError) as exc:
         print(f"factory agent {name}: {exc}", file=sys.stderr)
         return 1

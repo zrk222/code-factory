@@ -19,7 +19,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import _deny, _ledger, _ledger_add, _ledger_events
+from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
+from .failure_guidance import _ledger_events
 
 SUPPORTED_JOURNEYS = ("solo", "team", "enterprise")
 
@@ -704,9 +705,8 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
 
 
 # --- Open failures come first -----------------------------------------------
-# A failure Code Factory captured must be fixed before the agent moves on. This
-# rule has no setting: the *_HOOKS=off and FACTORY_STOP_GATE=off switches pause
-# the other hooks, never this one.
+# A captured failure must be fixed before the agent moves on. This rule has no
+# setting: *_HOOKS=off and FACTORY_STOP_GATE=off pause the other hooks only.
 _SHELL_TOKEN = re.compile(
     r"(?P<sep>&&|\|\||\$\(|[\n;&|()`])|(?P<comment>(?<!\S)#[^\n]*)"
     r"|(?P<word>(?:\\.|\x22(?:\\.|[^\x22\\])*\x22|\x27[^\x27]*\x27|[^\s;&|()`\x22\x27\\])+)"
@@ -717,18 +717,21 @@ _HEREDOC_BODY = re.compile(
     re.MULTILINE,
 )
 _LEAD_WORDS = frozenset(
-    "{ ! then do else time sudo env exec command nohup rtk proxy npx uvx run".split()
+    "{ ! then do else time timeout sudo env exec command nohup xargs rtk proxy npx uvx"
+    " run".split()
 )
+_LEAD_VALUES = frozenset("-u -g -C -I -k --user --unset --with --python".split())
+_LEAD_DATA = re.compile(r"-.*|[\d.]+[smhd]?|[A-Z]{3,}|\{\}", re.DOTALL)
+_SUBSTITUTED = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+_GH_FIELDS = re.compile(r"\s(?:-[fF]|--(?:raw-)?field|--input)[\s=]")
 _SHELL_PROGRAMS = frozenset("bash sh zsh dash pwsh powershell cmd eval iex".split())
 _PACKAGE_TOOLS = frozenset("npm pnpm yarn uv poetry cargo vsce ovsx".split())
 _VALUE_FLAGS = frozenset(
     "-C -c --git-dir --work-tree --namespace -R --repo --workspace -w --prefix --filter"
     " -F --dir --registry --tag --config --context -H --host".split()
 )
-_GH_SHIPS = frozenset(
-    "pr create,pr merge,pr ready,release create,release upload,release edit,workflow run".split(
-        ","
-    )
+_GH_SHIPS = re.compile(
+    r"pr (?:create|merge|ready)|release (?:create|upload|edit)|workflow run"
 )
 _GH_API_SHIPS = re.compile(r"/(?:pulls|merges|releases|dispatches|git/refs)\b")
 _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
@@ -742,6 +745,10 @@ def _ships(command: str) -> bool:
     words: list[str] = []
     for token in _SHELL_TOKEN.finditer(text + "\n"):
         if token.lastgroup == "word":
+            for quoted in _QUOTED_PART.finditer(token[0]):
+                inner = _SUBSTITUTED.findall(quoted[1] or "")
+                if any(_ships(part) for pair in inner for part in pair if part):
+                    return True
             words.append(_QUOTED_PART.sub(lambda m: m[1] or m[2] or "", token[0]))
         elif token.lastgroup == "sep":
             if _words_ship(words):
@@ -752,14 +759,22 @@ def _ships(command: str) -> bool:
 
 def _words_ship(words: list[str]) -> bool:
     """Read one simple command, past assignments and wrappers, in command position."""
-    while words and (words[0] in _LEAD_WORDS or re.match(r"\w+=", words[0])):
-        words = words[1:]
-    if words[:1] == ["timeout"]:
-        return _words_ship(words[2:])
-    if not words or {"--help", "-h", "--dry-run"} & set(words):
+    led = False
+    while words:
+        if words[0] in ("uv", "poetry") and words[1:2] == ["run"]:
+            words = words[1:]
+        wrapper = words[0] in _LEAD_WORDS
+        skipped = led and _LEAD_DATA.fullmatch(words[0])
+        if not (wrapper or skipped or re.match(r"\w+=", words[0])):
+            break
+        words = words[2 if led and words[0] in _LEAD_VALUES else 1 :]
+        led = led or wrapper
+    if not words or {"--help", "--dry-run"} & set(words):
         return False
     tool = re.split(r"[\\/]", words[0])[-1].lower()
     tool, rest = re.sub(r"\.(?:exe|cmd)$", "", tool), words[1:]
+    if "-h" in rest and tool != "gh":  # gh pr create -h names the head branch
+        return False
     if tool in _SHELL_PROGRAMS:
         inline = r"(?i)-\w*c|-command|/c"
         at = next((i for i, w in enumerate(rest) if re.fullmatch(inline, w)), -1)
@@ -769,13 +784,14 @@ def _words_ship(words: list[str]) -> bool:
     pairs = zip(["", *rest], rest)
     verbs = [w for before, w in pairs if w[:1] != "-" and before not in _VALUE_FLAGS]
     first, two = " ".join(verbs[:1]), " ".join(verbs[:2])
+    call = " ".join(rest)
     if tool == "gh" and first == "api":
-        method = re.search(r"(?:-X|--method)[ =]?(\w+)", " ".join(rest))
-        writes = method and method[1].upper() != "GET"
-        return bool(writes and _GH_API_SHIPS.search(" ".join(rest)))
-    return (
+        method = re.search(r"(?:-X|--method)[ =]?(\w+)", call)
+        writes = method[1].upper() != "GET" if method else _GH_FIELDS.search(call)
+        return bool(writes and _GH_API_SHIPS.search(call))
+    return bool(
         (tool == "git" and (first == "push" or two == "subtree push"))
-        or (tool == "gh" and two in _GH_SHIPS)
+        or (tool == "gh" and _GH_SHIPS.fullmatch(two))
         or (tool in _PACKAGE_TOOLS and (first == "publish" or two == "npm publish"))
         or (tool == "twine" and first == "upload")
         or (tool == "docker" and (first == "push" or two == "image push"))
@@ -799,12 +815,12 @@ def _sibling_roots(folder: Path) -> list[Path]:
     return list(dict.fromkeys([root, git.parent, *others]))
 
 
-def _first_open(live: Any, root: Path) -> tuple[str, str] | None:
+def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
     """The newest failure in one folder that no later result has answered.
 
-    A rerun of the same command answers it once it stops failing. So does a later
-    complete check of committed work with no findings. Live asks more of a check
-    before it turns green, but WARN is not a failure to repair.
+    A rerun of the same command answers it once it stops failing (WARN is enough).
+    So does a later complete check of committed work with no findings. ``own`` names
+    the command being rerun, so its earlier failure does not refuse it.
     """
     if not (root / ".factory" / f"live{live._scope()[0]}").exists():
         return None
@@ -816,7 +832,7 @@ def _first_open(live: Any, root: Path) -> tuple[str, str] | None:
         return f"{root}:unreadable", f"in {root}, {problem}"
     answered = set()
     for row in rows:  # newest start first
-        if row["status"] == "running" or live._not_run(row):
+        if row["status"] == "running" or live._not_run(row) or row["action"] == own:
             continue
         key = live._retry_key(row)
         if not live._needs_review(row):
@@ -832,7 +848,9 @@ def _first_open(live: Any, root: Path) -> tuple[str, str] | None:
     return None
 
 
-def _open_failure(folder: Path, session: str, host: str) -> tuple[str, str] | None:
+def _open_failure(
+    folder: Path, session: str, host: str, own: str = ""
+) -> tuple[str, str] | None:
     """This session's first open failure in any worktree of the repository."""
     from . import live_activity as live
 
@@ -842,16 +860,9 @@ def _open_failure(folder: Path, session: str, host: str) -> tuple[str, str] | No
             label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
     with live.app_scope(label):
         return next(
-            filter(None, (_first_open(live, r) for r in _sibling_roots(folder))), None
+            filter(None, (_first_open(live, r, own) for r in _sibling_roots(folder))),
+            None,
         )
-
-
-def _failure_text(found: tuple[str, str]) -> str:
-    return (
-        f"Code Factory: {found[1]} and is still open. Fix its cause, then rerun the "
-        "same command there until it passes. Do this before any other work. Never "
-        "raise a limit, hide the result or edit the record to clear it."
-    )
 
 
 def _failure_stop(
