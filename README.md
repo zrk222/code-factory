@@ -315,7 +315,9 @@ action pinned to a reviewed commit, with `mode: check` and
 installs the CLI, then scans offline without executing project tests.
 The default action still verifies LangGraph receipts.
 
-Staged checks share 10 seconds per changed path, capped at 90 seconds.
+Staged checks allow 10 seconds per changed path or per 128 KiB of staged
+Python, whichever gives more time. The shared default stays capped at
+90 seconds. An explicit `--budget` takes precedence.
 On a clean checkout, `--since BASE` defaults to 90 seconds and scans the
 changed Git blobs. This review can miss interactions with unchanged files.
 Use `--strict` for workspace context. Blocking policies, required security

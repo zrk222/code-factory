@@ -3200,6 +3200,49 @@ def test_staged_budget_scales_with_snapshot_and_respects_explicit_limit(
     assert _daily_verdict(tmp_path, capsys, "--budget", "301")["verdict"] == "BLOCK"
 
 
+def _workload_budget(repo, capsys, *flags):
+    from factoryline.cli_bootstrap import main
+
+    assert main(["check", "--root", str(repo), "--staged", "--json", *flags]) == 0
+    record = json.loads(capsys.readouterr().out)
+    assert record["verdict"] == (
+        "WARN" if "manual.md" in record["snapshot"]["paths"] else "PASS"
+    )
+    return record["budget_seconds"]
+
+
+def test_staged_budget_uses_index_bytes_without_charging_unstaged_changes(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    source = tmp_path / "value.py"
+    unit = 128 * 1024
+    for size, seconds in (
+        (unit, 10),
+        (unit + 1, 20),
+        (6 * unit + 1, 70),
+        (10 * unit, 90),
+    ):
+        source.write_bytes(b"#" * size)
+        git("add", "value.py")
+        source.write_bytes(b"small = True")
+        assert _workload_budget(tmp_path, capsys) == seconds
+    assert _workload_budget(tmp_path, capsys, "--budget", "7") == 7
+    git("add", "value.py")
+    source.write_bytes(b"#" * (10 * unit))
+    assert _workload_budget(tmp_path, capsys) == 10
+
+
+def test_staged_budget_charges_duplicate_python_paths_but_not_large_text(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    for name in ("value.py", "same.py", "manual.md"):
+        (tmp_path / name).write_bytes(b"#" * (2 * 128 * 1024))
+    git("add", "value.py", "same.py", "manual.md")
+    assert _workload_budget(tmp_path, capsys) == 40
+
+
 def test_daily_check_refuses_timeout_and_dirty_pr(tmp_path, monkeypatch, capsys):
     daily, git, _ = _daily_fixture(tmp_path, monkeypatch)
     assert _daily_verdict(tmp_path, capsys, "--budget", "0")["verdict"] == "BLOCK"
@@ -4473,20 +4516,19 @@ def test_daily_check_assembly_reverifies_after_build(tmp_path, monkeypatch):
     assert events == ["assemble", "verify"] * 2
 
 
-def test_daily_check_agent_requires_a_mapped_intent(tmp_path, monkeypatch, capsys):
-    from factoryline import cli_first_lap as daily
-
+def test_daily_check_agent_requires_a_mapped_intent(tmp_path, capsys):
     assert _daily_verdict(tmp_path, capsys, "--run-bricks")["verdict"] == "BLOCK"
-    snapshot = {
-        "head": "a" * 40,
-        "base": "b" * 40,
-        "paths": ["file.py"],
-        "change_sha256": "0" * 64,
-    }
-    monkeypatch.setattr(daily, "_daily_inputs", lambda *_: (snapshot, {}))
+    _git(tmp_path, "init", "-q")
+    source = tmp_path / "file.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    base = _commit(tmp_path, "base")
+    source.write_text("value = 2\n", encoding="utf-8")
+    head = _commit(tmp_path, "unmapped change")
     result = _daily_verdict(
         tmp_path, capsys, "--since", "HEAD~1", "--agent", "--trust-tests"
     )
+    assert result["snapshot"]["base"] == base and result["snapshot"]["head"] == head
+    assert result["snapshot"]["paths"] == ["file.py"]
     assert result["verdict"] == "BLOCK" and "--feature" in result["actions"][0]
 
 

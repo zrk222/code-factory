@@ -1933,7 +1933,7 @@ def _check_options(sub: Any) -> None:
     check.add_argument(
         "--budget",
         type=int,
-        help="set a shared 1-300s deadline (default 10s per staged path up to 90s, 90s PR)",
+        help="set a shared 1-300s deadline (default 10s per staged path or 128 KiB of Python, whichever is greater, up to 90s, 90s PR)",
     )
     check.add_argument(
         "--explain", action="store_true", help="show the per-lane verdict and evidence"
