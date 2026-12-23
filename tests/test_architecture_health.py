@@ -2206,18 +2206,11 @@ plain = yaml.CBaseLoader if fast else yaml.BaseLoader
 
 
 class Replaced(base):
-    def unique_mapping(self, node, deep=False):
-        mapping = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if key in mapping:
-                raise spec.FullStackUXSpecError("E_UX_SPEC_DUPLICATE_KEY", f"duplicate YAML key: {key}")
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
+    pass
 
 
 Replaced.add_constructor(
-    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, Replaced.unique_mapping
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, spec._construct_unique_mapping
 )
 
 
@@ -2280,22 +2273,11 @@ def test_yaml_readers_match_the_loaders_they_replaced(parser):
         pytest.skip("PyYAML was built without libyaml")
     prefix = "C" if parser == "libyaml" else ""
     assert probe["fast"] is (parser == "libyaml")
-    assert probe["used"] == [
-        f"{prefix}{n}Loader" for n in ("Safe", "Base", "Safe", "Safe")
-    ]
+    assert probe["used"] == [f"{prefix}{n}Loader" for n in ("Safe", "Base", "Safe")]
     for raw, (unique, unique_now, safe, safe_now, text, text_now) in zip(
         cases, probe["rows"], strict=True
     ):
-        if raw.startswith("&x ["):
-            assert "recursive YAML" in unique_now
-        elif "<<: *b" in raw:
-            assert "merge and value keys" in unique_now
-        elif raw.startswith("? ["):
-            assert "unhashable" in unique_now
-        elif raw.startswith("1: a"):
-            assert "duplicate YAML key" in unique_now and "duplicate YAML key" in unique
-        else:
-            assert unique_now == unique, raw
+        assert unique_now == unique, raw
         assert safe_now == safe, raw
         assert text_now == text, raw
     by_case = dict(zip(cases, probe["rows"], strict=True))

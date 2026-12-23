@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import ast
+from .runtime_audit_common import RuntimeAuditError
 from . import security_effect_audit as _effects
 from .security_effect_audit import (
     _provider_path_conflicts,
@@ -2777,8 +2778,6 @@ def _full_repository_workspace_cache_load_source(generation):
 
 
 def _workspace_security_configuration(engine, generation, audit):
-    from .runtime_audit_common import RuntimeAuditError
-
     root = generation["root"]
     config_bindings = []
     config_bytes = {}
@@ -2810,7 +2809,6 @@ def _full_repository_workspace_security_context(engine, generation, audit):
         _full_repository_workspace_cache_load_source,
         bind_application_fixture_context,
     )
-    from .runtime_audit_common import RuntimeAuditError
 
     root, files = generation["root"], generation["files"]
     retention_limit = generation.get("source_retention_limit_bytes")
@@ -5344,3 +5342,27 @@ def _db_python_execute_native(
             query=query,
             read_statement=read_statement,
         )
+
+
+# The policy verifier refuses a larger capture, so rereading more cannot help it.
+MAX_VERIFIER_BYTES = 32 * 1024 * 1024
+
+
+def with_discarded_sources(workspace, bindings, source_bytes, read_source):
+    """Read back scanned sources that the retention budget discarded.
+
+    The capture keeps only bytes whose hash still matches the scanned file, so a
+    file that cannot be reread stays missing and the verifier refuses the scan.
+    """
+    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
+        return source_bytes
+    restored = dict(source_bytes)
+    for row in bindings:
+        path = workspace / row["path"]
+        if isinstance(restored.get(path), bytes):
+            continue
+        try:
+            restored[path] = read_source(workspace, row["path"])
+        except (OSError, RuntimeAuditError):
+            continue
+    return restored

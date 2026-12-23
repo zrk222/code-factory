@@ -1,4 +1,6 @@
 from argparse import ArgumentTypeError
+from importlib.util import module_from_spec, spec_from_file_location
+import tempfile
 from collections import deque
 from hashlib import sha256
 import json
@@ -11,8 +13,6 @@ import threading
 import time
 
 import pytest
-from importlib.util import module_from_spec, spec_from_file_location
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))

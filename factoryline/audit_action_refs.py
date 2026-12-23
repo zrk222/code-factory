@@ -46,7 +46,7 @@ from .agent_contract import (
 )
 from . import import_context
 from .import_context import binding_walker_epoch
-from .import_context import prepared_security_snapshot_batch
+from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
 from contextlib import ExitStack
@@ -341,38 +341,21 @@ def _application_configuration_hashes(class_profiles):
     return capture(class_profiles)
 
 
-# The verifier refuses a larger capture, so rereading more could not help it.
-MAX_VERIFIER_BYTES = 32 * 1024 * 1024
-
-
-def _with_discarded_sources(workspace, bindings, source_bytes):
-    """Read back scanned sources that the retention budget discarded.
-
-    The capture keeps only bytes whose hash still matches the scanned file.
-    """
-    from . import review_audits as audit
-
-    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
-        return source_bytes
-    restored = dict(source_bytes)
-    for row in bindings:
-        path = workspace / row["path"]
-        if isinstance(restored.get(path), bytes):
-            continue
-        try:
-            restored[path] = audit._security_source_bytes(workspace, row["path"])
-        except (OSError, audit.ReviewAuditError, audit.RuntimeAuditError):
-            continue
-    return restored
-
-
 def _captured_application_source_bytes(
-    workspace, findings, bindings, source_bytes, *, capture_all_sources=False
+    workspace,
+    findings,
+    bindings,
+    source_bytes,
+    *,
+    capture_all_sources=False,
+    read_source=None,
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
-    if capture_all_sources:
-        source_bytes = _with_discarded_sources(workspace, bindings, source_bytes)
+    if capture_all_sources and read_source is not None:
+        source_bytes = with_discarded_sources(
+            workspace, bindings, source_bytes, read_source
+        )
     captured = capture(
         workspace,
         findings,

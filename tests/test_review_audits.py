@@ -18260,7 +18260,7 @@ def test_policy_scan_beyond_retention_still_blocks_a_supported_defect(
 def test_policy_scan_refuses_sources_it_cannot_reread_exactly(
     tmp_path, monkeypatch, fault, kept
 ):
-    from factoryline import audit_action_refs, review_audits
+    from factoryline import import_context, review_audits
 
     capture = review_audits._app_source_bytes
     captures = []
@@ -18271,7 +18271,7 @@ def test_policy_scan_refuses_sources_it_cannot_reread_exactly(
         elif fault == "removed":
             (workspace / "app.py").unlink()
         else:
-            monkeypatch.setattr(audit_action_refs, "MAX_VERIFIER_BYTES", 12)
+            monkeypatch.setattr(import_context, "MAX_VERIFIER_BYTES", 12)
         captured = capture(workspace, *args, **kwargs)
         captures.append(set(captured))
         return captured
