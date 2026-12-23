@@ -13,10 +13,10 @@ import os
 import tempfile
 
 import yaml
+from . import read_yaml
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 from . import CodedError
-from . import load_plain_yaml
 
 
 SCHEMA = "factory.revenueforge.v1"
@@ -155,7 +155,7 @@ def _read_yaml(root: Path, path: Path) -> dict[str, Any]:
             "REVENUEFORGE_INPUT_TOO_LARGE", "products input exceeds 1 MiB"
         )
     try:
-        value = load_plain_yaml(source.read_text(encoding="utf-8-sig"))
+        value = read_yaml(source.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise RevenueForgeError(
             "REVENUEFORGE_INPUT_INVALID", "products input is not valid YAML"

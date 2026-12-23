@@ -9444,6 +9444,35 @@ def test_live_workflow_retries_bind_the_evidence_paths(tmp_path):
     )
 
 
+def test_live_audit_pass_clears_only_the_same_audit(tmp_path):
+    from factoryline import live_activity as live
+
+    def row(started, code, *arguments):
+        target = live.retry_target(tmp_path, "factory", "audit", ["audit", *arguments])
+        assert target is not None
+        return {
+            "id": f"{started:032x}",
+            "brick": "factory",
+            "action": "audit",
+            "status": "finished",
+            "exit_code": code,
+            "target_sha256": live.compat_sha(target),
+            "started_at": f"2026-12-22T10:0{started}:00Z",
+            "updated_at": f"2026-12-22T10:0{started}:30Z",
+        }
+
+    failed = row(0, 2, "security", "--security-only")
+    others = [
+        row(1, 0, "governance"),
+        row(2, 0, "security"),
+        row(3, 0, "security", "--security-only", "--defect-policy", "source-role-v3"),
+    ]
+    assert all(live._retry_key(other) != live._retry_key(failed) for other in others)
+    same = row(4, 0, "security", "--security-only", "--json")
+    assert live._retry_key(same) == live._retry_key(failed)
+    assert live._successful_retry(same)
+
+
 def test_live_scan_strip_retry_budget_matches_only_a_changed_time_limit(tmp_path):
     from factoryline import live_activity as live
     from factoryline.worker_budget import strip_retry_budget
@@ -12745,16 +12774,16 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     import sys
     import yaml
     from types import SimpleNamespace
-    from factoryline import load_plain_yaml
+    from factoryline import read_yaml
 
-    assert load_plain_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
+    assert read_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
     with pytest.raises(yaml.YAMLError):
-        load_plain_yaml("!!python/object/apply:os.getcwd []")
+        read_yaml("!!python/object/apply:os.getcwd []")
     without_c = SimpleNamespace(
         __with_libyaml__=False, SafeLoader="safe", load=lambda raw, Loader: Loader
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
-    assert load_plain_yaml(b"steps: []") == "safe"
+    assert read_yaml(b"steps: []") == "safe"
 
 
 _FACTORY_THEME_AUDIT = r"""() => {

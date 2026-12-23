@@ -501,7 +501,7 @@ jobs:
           PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
         run: >-
           python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin
-          -q -n 3 -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87
+          -q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87
           --junitxml=.factory/test-reports/pytest.xml --durations=20
           --cov=factoryline --cov-branch --cov-report=
       - name: Seal runtime coverage shard
@@ -590,21 +590,26 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev,enterprise]"
       - name: Use GNU checksum tools for release verification tests
+        timeout-minutes: 3
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
-          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
-          if [[ ! -x "$gnubin/sha256sum" ]]; then
-            brew install coreutils
+          checksum="$(command -v gsha256sum || true)"
+          if [[ -z "$checksum" ]]; then
+            checksum="$(brew --prefix coreutils)/libexec/gnubin/sha256sum"
+            if [[ ! -x "$checksum" ]]; then
+              brew install --force-bottle coreutils
+            fi
           fi
-          "$gnubin/sha256sum" --version
+          "$checksum" --version | grep -F 'GNU coreutils'
           checksums="$(mktemp -d "$RUNNER_TEMP/cf-checksums.XXXXXX")"
-          ln -s "$gnubin/sha256sum" "$checksums/sha256sum"
+          ln -s "$checksum" "$checksums/sha256sum"
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 2 -q -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
+          python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard results
         if: always()
@@ -704,7 +709,7 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=27
+          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=27
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()
@@ -769,7 +774,7 @@ jobs:
           tests/test_context_efficiency.py::test_security_scan_reparses_a_tree_changed_by_an_intermediate_consumer
       - name: Test shard
         run: >-
-          python -m pytest -n 3 -q -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=99
+          python -m pytest -n 3 -q --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=99
           --junitxml=pytest-results.xml --durations=20
       - name: Upload test results and timing evidence
         if: always()

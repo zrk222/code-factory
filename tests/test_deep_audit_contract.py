@@ -182,13 +182,13 @@ def test_keyless_owner_local_grant_is_static_only_and_revision_bound(
 
 
 def test_keyless_artifact_download_follows_producing_job_on_rerun():
-    from factoryline import load_plain_yaml
+    from factoryline import read_yaml
 
     workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
 
     def load(role):
         path = workflows / f"deep-audit-keyless-{role}.yml"
-        return load_plain_yaml(path.read_text(encoding="utf-8"), strings_only=True)
+        return read_yaml(path.read_text(encoding="utf-8"), strings_only=True)
 
     def artifact_step(job, action):
         return next(

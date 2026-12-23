@@ -5782,6 +5782,7 @@ def _scan_security_sources(
             bindings,
             source_bytes,
             capture_all_sources=capture_all_sources,
+            read_source=_security_source_bytes,
         )
         primitive_source_bytes_out.update(captured_application)
         primitive_source_bytes_out.update(

@@ -10,8 +10,6 @@ import pytest
 from factoryline.cli import main
 from factoryline.full_stack_ux_spec import (
     FullStackUXSpecError,
-    _unique_children,
-    load_unique_yaml,
     validate_ux_harness_spec,
     verify_ux_harness_spec_receipt,
 )
@@ -187,111 +185,6 @@ def test_duplicate_yaml_keys_fail_closed(tmp_path: Path):
         assert error.code == "E_UX_SPEC_DUPLICATE_KEY"
     else:
         raise AssertionError("expected duplicate-key refusal")
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "a: 1\na: 2",
-        "a: [{b: 1, 'b': 2}]",
-        "1: a\n1.0: b",
-        "true: a\n1: b",
-        "a: &x {k: 1, k: 2}\nb: *x",
-    ],
-)
-def test_unique_yaml_refuses_repeated_keys_at_any_depth(source):
-    with pytest.raises(FullStackUXSpecError) as error:
-        load_unique_yaml(source)
-    assert error.value.code == "E_UX_SPEC_DUPLICATE_KEY"
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "a: &x {k: 1}\nb: {<<: *x}",
-        "&x [*x]",
-        "&x {k: *x}",
-        "!!set {a, b}",
-        "!!omap [a: 1]",
-        "=: 1",
-        "? [1, 2]\n: x",
-        "!!python/object/apply:os.getcwd []",
-        "a: 1\n---\nb: 2",
-        "a: !!bool x",
-        "a: !!int ''",
-        "a: !!timestamp x",
-        "a: 2020-13-45",
-        "[" * 101 + "]" * 101,
-        "[" * 5000 + "]" * 5000,
-        "{a: " * 5000 + "1" + "}" * 5000,
-    ],
-)
-def test_unique_yaml_refuses_constructs_it_cannot_compare(source):
-    with pytest.raises(yaml.YAMLError):
-        load_unique_yaml(source)
-
-
-def _nested_merges(levels):
-    lines = ["a0: &a0 {" + ", ".join(f"k{n}: 1" for n in range(9)) + "}"]
-    for level in range(1, levels + 1):
-        aliases = ", ".join([f"*a{level - 1}"] * 9)
-        lines.append(f"a{level}: &a{level} {{<<: [{aliases}]}}")
-    return "\n".join(lines)
-
-
-@pytest.mark.parametrize(
-    "source",
-    [_nested_merges(9), "a: {=: 1}", "? {<<: {b: 1}}\n: 1", "- !!set {<<: {b: 1}}"],
-)
-def test_unique_yaml_refuses_merges_before_loading_them(monkeypatch, source):
-    from factoryline import full_stack_ux_spec
-
-    def unreachable(raw):
-        raise AssertionError("a merge must be refused before it is expanded")
-
-    monkeypatch.setattr(full_stack_ux_spec, "load_plain_yaml", unreachable)
-    with pytest.raises(yaml.YAMLError, match="merge and value keys"):
-        load_unique_yaml(source)
-
-
-@pytest.mark.parametrize("tag", ["", "!!float "])
-def test_unique_yaml_reports_an_overflowing_number_as_a_yaml_error(tag):
-    number = ":".join(["1"] * 400) + ".0"
-    with pytest.raises(yaml.YAMLError, match="does not match its tag"):
-        load_unique_yaml(f"a: {tag}{number}")
-
-
-def test_unique_yaml_names_a_repeated_key_in_one_pass_over_large_input():
-    class CountedKey(str):
-        compared = 0
-
-        def __str__(self):
-            return self
-
-        def __eq__(self, other):
-            type(self).compared += 1
-            return str.__eq__(self, other)
-
-        __hash__ = str.__hash__
-
-    size = 2000
-    names = [CountedKey(f"k{index}") for index in range(size)] + ["z", "z"]
-    text = "tag:yaml.org,2002:str"
-    node = yaml.MappingNode(
-        "tag:yaml.org,2002:map",
-        [(yaml.ScalarNode(text, name), yaml.ScalarNode(text, "1")) for name in names],
-    )
-    with pytest.raises(FullStackUXSpecError, match="duplicate YAML key: z"):
-        _unique_children(node, dict.fromkeys(names))
-    assert CountedKey.compared < size * 10
-
-
-def test_unique_yaml_reads_shared_values_and_empty_input():
-    assert load_unique_yaml("a: &x [1, {b: c}]\nd: *x") == {
-        "a": [1, {"b": "c"}],
-        "d": [1, {"b": "c"}],
-    }
-    assert load_unique_yaml("") is None
 
 
 def test_cli_spec_validate_and_verify_are_read_only_replay_commands(

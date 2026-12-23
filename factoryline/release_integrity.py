@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-from . import load_plain_yaml
+from . import read_yaml
 from .release_route_integrity import _needs_include, release_route_checks
 
 
@@ -142,7 +142,7 @@ def _validator_has_tagged_artifact(job: Any, artifact_name: str) -> bool:
 def _fan_in_context(workflow: str) -> dict[str, Any]:
     try:
         # libyaml parses the 50KB publish workflow ~15x faster with identical output.
-        document = load_plain_yaml(workflow, strings_only=True)
+        document = read_yaml(workflow, strings_only=True)
     except yaml.YAMLError:
         document = None
 

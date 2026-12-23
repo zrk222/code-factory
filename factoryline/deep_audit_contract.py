@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import read_yaml
 from . import deep_audit_io as _deep_audit_io
 import base64
 import functools
@@ -33,7 +34,6 @@ from .audit_taxonomy import (
     _ACTION_REFERENCE_TEMPLATES as _ACTION_REFERENCE_TEMPLATES,
     _BENCHMARK_REFERENCE_TEMPLATES as _BENCHMARK_REFERENCE_TEMPLATES,
 )
-from . import load_plain_yaml
 from .deep_audit_io import (
     LIMIT,
     local_file,
@@ -2701,7 +2701,7 @@ def _semgrep_rule_ids(config, *, mode=None):
     import yaml
 
     try:
-        rules = load_plain_yaml(config)["rules"]
+        rules = read_yaml(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
@@ -2748,7 +2748,7 @@ def _semgrep_disable_rule_cached(config, rule_id, mode):
     import yaml
 
     try:
-        document = load_plain_yaml(config)
+        document = read_yaml(config)
         rules = document["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(

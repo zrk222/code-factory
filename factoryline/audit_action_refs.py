@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 
+from .failure_guidance import only_untraced_database_gaps
 from .runtime_audit_common import canonical_bytes
 from .import_context import _declaration_bindings
 from .repo_coordination import (
@@ -27,7 +28,6 @@ from .repo_coordination import (
     _scan_cache_files,
 )
 
-from .audit_taxonomy import _canonical
 from .agent_contract import (
     audit_remediation_packet as audit_remediation_packet,
     _expected_reference as _expected_reference,
@@ -46,12 +46,14 @@ from .agent_contract import (
 )
 from . import import_context
 from .import_context import binding_walker_epoch
-from .import_context import prepared_security_snapshot_batch
+from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
 from contextlib import ExitStack
 from types import MappingProxyType
 import os
+
+_canonical = canonical_bytes
 
 
 def _security_scan_hash(value: Any, *, ensure_ascii: bool) -> str:
@@ -279,6 +281,45 @@ def _security_scan_state(
     return "FINDINGS" if findings else "CLEAN"
 
 
+_DATABASE_NOTE_LIMIT = 20
+
+
+def _database_alone_incomplete(scan, security, database):
+    """Any other cause of an incomplete scan rewrites the state or the summary."""
+    coverage = security["audit_coverage"]
+    return (
+        scan["state"] != "BLOCKED"
+        and {security["state"], database.get("status")} == {"INCOMPLETE"}
+        and security.get("action_summary")
+        == _security_scan_action_summary("INCOMPLETE")
+        and coverage.get("complete") is True
+        and bool(coverage.get("files_audited"))
+    )
+
+
+def database_note(scan: dict) -> dict | None:
+    """List untraced details. A visible schema makes a missing table a real problem."""
+    security = scan["static_security"]
+    database = security.get("database_context") or {}
+    gaps = database.get("gaps")
+    if not gaps or not _database_alone_incomplete(scan, security, database):
+        return None
+    if not only_untraced_database_gaps(database):
+        return None
+    return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
+
+
+def record_database_note(row: dict, scan: dict, policy: str) -> bool:
+    """Attach the note to a scan lane. A blocking policy keeps its required action."""
+    note = database_note(scan) if row["static_state"] == "INCOMPLETE" else None
+    if note and policy != "block" and not row["static_findings"]:
+        row["database_note"] = note
+        return True
+    if note and note["gaps"] == ["database_dialect_confirmation_required"]:
+        row["database_dialect_required"] = True
+    return False
+
+
 def _security_scan_action_summary(state: str) -> str:
     if state == "INCOMPLETE":
         return (
@@ -300,38 +341,21 @@ def _application_configuration_hashes(class_profiles):
     return capture(class_profiles)
 
 
-# The verifier refuses a larger capture, so rereading more could not help it.
-MAX_VERIFIER_BYTES = 32 * 1024 * 1024
-
-
-def _with_discarded_sources(workspace, bindings, source_bytes):
-    """Read back scanned sources that the retention budget discarded.
-
-    The capture keeps only bytes whose hash still matches the scanned file.
-    """
-    from . import review_audits as audit
-
-    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
-        return source_bytes
-    restored = dict(source_bytes)
-    for row in bindings:
-        path = workspace / row["path"]
-        if isinstance(restored.get(path), bytes):
-            continue
-        try:
-            restored[path] = audit._security_source_bytes(workspace, row["path"])
-        except (OSError, audit.ReviewAuditError, audit.RuntimeAuditError):
-            continue
-    return restored
-
-
 def _captured_application_source_bytes(
-    workspace, findings, bindings, source_bytes, *, capture_all_sources=False
+    workspace,
+    findings,
+    bindings,
+    source_bytes,
+    *,
+    capture_all_sources=False,
+    read_source=None,
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
-    if capture_all_sources:
-        source_bytes = _with_discarded_sources(workspace, bindings, source_bytes)
+    if capture_all_sources and read_source is not None:
+        source_bytes = with_discarded_sources(
+            workspace, bindings, source_bytes, read_source
+        )
     captured = capture(
         workspace,
         findings,

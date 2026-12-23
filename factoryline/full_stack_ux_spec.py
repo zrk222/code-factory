@@ -11,7 +11,6 @@ store provider.
 from __future__ import annotations
 
 
-from collections import Counter
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -24,7 +23,6 @@ from . import utc_iso as _now
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_or_bytes_sha as _sha
 from . import CodedMessageError
-from . import load_plain_yaml
 
 
 SPEC_SCHEMA = "factory.full-stack-ux-harness.spec.v1"
@@ -98,108 +96,40 @@ LEGACY_REQUIREMENTS = frozenset(
 )
 
 
-_YAML_SPECIAL_KEYS = {"tag:yaml.org,2002:merge", "tag:yaml.org,2002:value"}
-_YAML_SEQUENCE = "tag:yaml.org,2002:seq"
-# PyYAML raises these, not YAMLError, for a scalar that does not fit its tag.
-_YAML_VALUE_ERRORS = (
-    ArithmeticError,
-    AttributeError,
-    LookupError,
-    RecursionError,
-    TypeError,
-    ValueError,
-)
-MAX_YAML_DEPTH = 100
-
-
 class FullStackUXSpecError(CodedMessageError):
     """Stable fail-closed error for an unavailable or unsafe SSAT source."""
 
 
-def _compose_yaml(raw):
+class _UniqueKeyConstructor(yaml.constructor.SafeConstructor):
+    """Build plain data only and refuse ambiguous duplicate mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeyConstructor, node: yaml.nodes.MappingNode, deep: bool = False
+) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise FullStackUXSpecError(
+                "E_UX_SPEC_DUPLICATE_KEY", f"duplicate YAML key: {key}"
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyConstructor.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
+def read_unique_yaml(raw: str | bytes) -> Any:
+    """Parse with the safe loader, then build the data without duplicate keys."""
     if yaml.__with_libyaml__:
-        return yaml.compose(raw, Loader=yaml.CSafeLoader)
-    return yaml.compose(raw, Loader=yaml.SafeLoader)
-
-
-def load_unique_yaml(raw: str | bytes) -> Any:
-    """Read plain YAML, refusing repeated keys, merges, cycles and special collections."""
-    try:
-        _require_bounded_depth(_yaml_events(raw))
-        node = _compose_yaml(raw)
-        _refuse_special_keys(node)
-        value = load_plain_yaml(raw)
-        _require_unique_keys(node, value, set(), set())
-    except (yaml.YAMLError, FullStackUXSpecError):
-        raise
-    except _YAML_VALUE_ERRORS as exc:
-        raise yaml.YAMLError("YAML value does not match its tag") from exc
-    return value
-
-
-def _yaml_events(raw):
-    if yaml.__with_libyaml__:
-        return yaml.parse(raw, Loader=yaml.CSafeLoader)
-    return yaml.parse(raw, Loader=yaml.SafeLoader)
-
-
-def _require_bounded_depth(events) -> None:
-    """Refuse nesting that could exhaust the stack of the recursive YAML reader."""
-    depth = 0
-    for event in events:
-        if isinstance(event, yaml.CollectionStartEvent):
-            depth += 1
-        elif isinstance(event, yaml.CollectionEndEvent):
-            depth -= 1
-        if depth > MAX_YAML_DEPTH:
-            raise yaml.YAMLError("YAML is nested too deeply")
-
-
-def _refuse_special_keys(root) -> None:
-    """Refuse merges before loading, which would expand nested ones exponentially."""
-    pending, seen = [root], set()
-    while pending:
-        node = pending.pop()
-        if id(node) in seen or not isinstance(node, yaml.CollectionNode):
-            continue
-        seen.add(id(node))
-        if isinstance(node, yaml.SequenceNode):
-            pending.extend(node.value)
-            continue
-        for key, child in node.value:
-            if key.tag in _YAML_SPECIAL_KEYS:
-                raise yaml.YAMLError("YAML merge and value keys are not supported")
-            pending.extend((key, child))
-
-
-def _require_unique_keys(node, value, active: set[int], checked: set[int]) -> None:
-    """Compare the parsed structure with the data; a repeated key loses an entry."""
-    if node is None or isinstance(node, yaml.ScalarNode) or id(node) in checked:
-        return
-    if id(node) in active:
-        raise yaml.YAMLError("recursive YAML is not supported")
-    active.add(id(node))
-    if isinstance(node, yaml.MappingNode) and isinstance(value, dict):
-        children = _unique_children(node, value)
-    elif isinstance(node, yaml.SequenceNode) and node.tag == _YAML_SEQUENCE:
-        children = zip(node.value, value, strict=True)
+        node = yaml.compose(raw, Loader=yaml.CSafeLoader)
     else:
-        raise yaml.YAMLError("unsupported YAML collection")
-    for child, item in children:
-        _require_unique_keys(child, item, active, checked)
-    active.remove(id(node))
-    checked.add(id(node))
-
-
-def _unique_children(node, value):
-    keys = [key for key, _ in node.value]
-    if len(keys) != len(value):
-        counts = Counter(str(key.value) for key in keys)
-        repeated = next((name for name, n in counts.items() if n > 1), "same value")
-        raise FullStackUXSpecError(
-            "E_UX_SPEC_DUPLICATE_KEY", f"duplicate YAML key: {repeated}"
-        )
-    return zip((child for _, child in node.value), value.values(), strict=True)
+        node = yaml.compose(raw, Loader=yaml.SafeLoader)
+    return None if node is None else _UniqueKeyConstructor().construct_document(node)
 
 
 def _text(value: object, field: str, *, limit: int = 512) -> str:
@@ -284,7 +214,7 @@ def _safe_source(root: Path, spec_path: Path) -> tuple[dict[str, Any], Path, byt
             "E_UX_SPEC_INPUT_SIZE", f"specification must contain 1 to {MAX_BYTES} bytes"
         )
     try:
-        value = load_unique_yaml(data.decode("utf-8-sig"))
+        value = read_unique_yaml(data.decode("utf-8-sig"))
     except FullStackUXSpecError:
         raise
     except (UnicodeError, yaml.YAMLError) as exc:
