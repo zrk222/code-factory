@@ -12692,6 +12692,31 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
         expect(pill).to_have_text("Needs attention")
 
 
+@pytest.mark.parametrize(
+    "state,color", [("REVIEWED", 33), ("ATTENTION", 31), ("COMPLETE", 32)]
+)
+def test_terminal_view_never_paints_a_reviewed_scan_green(
+    tmp_path, monkeypatch, capsys, state, color
+):
+    from factoryline import cli_studio, live_activity
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    panel = {"bricks": {"factory": {"state": state}}, "situation": "IDLE"}
+    monkeypatch.setattr(live_activity, "operations_panel", lambda *_a, **_k: panel)
+    monkeypatch.setattr(cli_studio, "_attach_activity", lambda *_a: "url")
+    monkeypatch.setattr(
+        cli_studio, "_panel_lines", lambda *_a: ["title", f"Code Factory {state}"]
+    )
+    monkeypatch.setattr(cli_studio.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli_studio.time, "sleep", stop)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert cli_studio._terminal_view(tmp_path, tmp_path) == 0
+    assert f"\033[{color}mCode Factory {state}\033[0m" in capsys.readouterr().out
+
+
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
     old = {
         "brick": "factory",

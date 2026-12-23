@@ -1221,9 +1221,12 @@ def _terminal_view(root, directory):
             if interactive:
                 if "NO_COLOR" not in os.environ:
                     for index, row in enumerate(panel["bricks"].values(), start=1):
-                        color = {"ATTENTION": 31, "INTERRUPTED": 31, "IDLE": 33}.get(
-                            row["state"], 32
-                        )
+                        color = {
+                            "ATTENTION": 31,
+                            "INTERRUPTED": 31,
+                            "IDLE": 33,
+                            "REVIEWED": 33,
+                        }.get(row["state"], 32)
                         lines[index] = f"\033[{color}m{lines[index]}\033[0m"
                 lines.append("Ctrl+C closes this view. Checks keep running.")
             print(
