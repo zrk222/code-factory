@@ -498,6 +498,22 @@ def add_commercial_parser(sub: Any) -> None:
     )
     doctor.add_argument("--json", action="store_true")
 
+    founding = commercial_sub.add_parser(
+        "founding",
+        help="claim or inspect a founding seat before metering starts",
+    )
+    founding_sub = founding.add_subparsers(required=True, dest="founding_cmd")
+    for name, help_text in (
+        ("claim", "record a founding claim on this machine, once"),
+        ("status", "show the founding claim held on this machine"),
+        ("verify", "re-check the founding claim digest and dates"),
+    ):
+        founding_cmd = founding_sub.add_parser(name, help=help_text)
+        founding_cmd.add_argument(
+            "--seat-file", help="read or write this claim file instead of the default"
+        )
+        founding_cmd.add_argument("--json", action="store_true")
+
     serve = commercial_sub.add_parser(
         "serve",
         help="run the Stripe webhook / entitlement service (operator only)",
@@ -910,6 +926,7 @@ def _dispatch_commercial_cmd(
         "activate": lambda: _commercial_activate(args),
         "refresh": lambda: _commercial_refresh(args),
         "doctor": lambda: _commercial_doctor(args, now),
+        "founding": lambda: _commercial_founding(args),
         "serve": lambda: _commercial_serve(args),
     }
     handler = handlers.get(cmd)
@@ -917,6 +934,13 @@ def _dispatch_commercial_cmd(
         print(f"unknown commercial command {cmd}")
         return 2
     return handler()
+
+
+def _commercial_founding(args: Any) -> int:
+    """Claim or read the local founding seat without loading the gate."""
+    from .founding_seat import run_founding
+
+    return run_founding(args)
 
 
 def run_commercial(args: Any) -> int:
