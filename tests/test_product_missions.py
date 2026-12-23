@@ -5123,8 +5123,11 @@ def test_runtime_authority_rejects_uncertain_permission(failure):
 
 
 def test_runtime_authority_preserves_explicit_owner_boundary():
-    repair_sandbox._require_runtime_authority(None)
-    repair_sandbox._require_runtime_authority(lambda: True)
+    assert repair_sandbox._require_runtime_authority(None) is None
+    assert repair_sandbox._require_runtime_authority(lambda: True) is None
+    with pytest.raises(RepairSandboxError) as refused:
+        repair_sandbox._require_runtime_authority(lambda: False)
+    assert refused.value.code == "REPAIR_RUNTIME_AUTHORITY_LOST"
 
 
 def test_runtime_authority_cleanup_failure_cannot_be_overwritten(tmp_path, monkeypatch):

@@ -1467,11 +1467,11 @@ with subprocess.Popen([executable, "-I", "-c", source], env=env, stdout=subproce
     pid, prefix, interpreter = json.loads(raw)
     assert pid == worker.pid and prefix == sys.prefix and interpreter == sys.executable
 """
-    subprocess.run(
+    launched = subprocess.run(
         [str(env_root / "Scripts" / "python.exe"), "-I", "-c", bootstrap, package],
-        check=True,
         timeout=40,
     )
+    assert launched.returncode == 0
 
 
 def test_coordinator_public_cli_status_stop_ndjson(tmp_path):

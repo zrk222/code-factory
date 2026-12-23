@@ -4023,9 +4023,11 @@ def test_semgrep_negative_challenge_rejects_unrelated_detector_findings_cases(
 def test_semgrep_clean_challenge_has_no_target_finding(kind):
     from factoryline.deep_audit_sarif import _challenge_findings_valid
 
-    _challenge_findings_valid(
-        [], {}, {"engine": "semgrep"}, {"detector_rule_id": "target-rule"}, kind
-    )
+    lane, obligation = {"engine": "semgrep"}, {"detector_rule_id": "target-rule"}
+    assert _challenge_findings_valid([], {}, lane, obligation, kind) is None
+    found = [{"rule_id": "target-rule", "suppressed": False}]
+    with pytest.raises(RuntimeAuditError, match="signed oracle"):
+        _challenge_findings_valid(found, {}, lane, obligation, kind)
 
 
 @pytest.mark.parametrize("missing", [True, False])

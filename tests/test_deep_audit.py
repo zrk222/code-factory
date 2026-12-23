@@ -5943,12 +5943,13 @@ def test_semgrep_challenge_fixture_may_bind_one_obligation_path(tmp_path):
         "clean.py": sha256_bytes((tmp_path / "clean.py").read_bytes()),
     }
 
-    _semgrep_fixture_binding(
+    bound = _semgrep_fixture_binding(
         {"app.py": source["app.py"]},
         {"paths": ["app.py", "clean.py"]},
         tmp_path,
         "app.py",
     )
+    assert bound is None  # A bad binding raises; see the next test.
 
 
 @pytest.mark.parametrize(
@@ -6229,15 +6230,18 @@ def test_codeql_selection_verifier_accepts_baseline_and_exact_target_mutation():
     from factoryline.deep_audit_io import verify_codeql_query_selection, digest
 
     baseline = _codeql_selection_fixture()
-    verify_codeql_query_selection(baseline, baseline=baseline)
+    assert verify_codeql_query_selection(baseline, baseline=baseline) is None
     changed = json.loads(json.dumps(baseline))
     del changed["queries"]["codeql/test/target.ql"]
     del changed["query_ids"]["js/target"]
     changed["query_inventory_sha256"] = digest(changed["queries"])
     changed["suite_sha256"] = "d" * 64
-    verify_codeql_query_selection(
+    accepted = verify_codeql_query_selection(
         changed, baseline=baseline, disabled_rule_id="js/target"
     )
+    assert accepted is None
+    with pytest.raises(RuntimeAuditError):
+        verify_codeql_query_selection(changed, baseline=baseline)
 
 
 @pytest.mark.parametrize(

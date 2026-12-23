@@ -2807,6 +2807,7 @@ const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(da
   assert.ok(body.endsWith(fence+'suggestion\\nresponse = requests.get(url, timeout=10)\\n'+fence));
   assert.doesNotMatch(JSON.stringify(writes), /injected replacement|test-value-not-for-comments/);
   await execute(post);assert.equal(reviews.length,1);
+  console.log('publisher checks finished');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """,
         encoding="utf-8",
@@ -2814,4 +2815,14 @@ const save = data => fs.writeFileSync('cf-input/advisory.json',JSON.stringify(da
     (tmp_path / "scripts.json").write_text(
         json.dumps([s["with"]["script"] for s in (first, last)]), encoding="utf-8"
     )
-    subprocess.run([node, str(program)], cwd=tmp_path, check=True, timeout=30)
+    result = subprocess.run(
+        [node, str(program)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    # A script that stops early also exits 0, so require its last line.
+    assert "publisher checks finished" in result.stdout
