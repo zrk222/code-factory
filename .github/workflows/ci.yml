@@ -571,8 +571,8 @@ jobs:
     name: macOS Python 3.12 shard ${{ matrix.shard }}/2
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
-    # Runner supply limits this job, not test time. Two shards need half the runners.
-    runs-on: macos-15
+    # Use the same Intel pool as native parity. Keep the required check name stable.
+    runs-on: macos-15-intel
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -596,8 +596,12 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
           set -euo pipefail
+          [[ "$(uname -m)" == x86_64 ]]
           checksum="$(command -v gsha256sum || true)"
           if [[ -z "$checksum" ]]; then
+            checksum="/usr/local/opt/coreutils/libexec/gnubin/sha256sum"
+          fi
+          if [[ ! -x "$checksum" ]]; then
             checksum="$(brew --prefix coreutils)/libexec/gnubin/sha256sum"
             if [[ ! -x "$checksum" ]]; then
               brew install --force-bottle coreutils

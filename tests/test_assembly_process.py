@@ -1117,7 +1117,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}
     assert "strategy" not in macos
     macos_shards = jobs["macos-shards"]
-    assert macos_shards["runs-on"] == "macos-15"
+    assert macos_shards["runs-on"] == "macos-15-intel"
     assert macos_shards["timeout-minutes"] == 25
     assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
     assert macos_shards["strategy"]["fail-fast"] is False
@@ -1138,6 +1138,8 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert checksum_setup["timeout-minutes"] == 3
     assert checksum_setup["env"]["HOMEBREW_NO_AUTO_UPDATE"] == "1"
     script = checksum_setup["run"]
+    assert script.index("/usr/local/opt/coreutils/") < script.index("brew --prefix")
+    assert '[[ "$(uname -m)" == x86_64 ]]' in script
     assert script.index("command -v gsha256sum") < script.index("brew install")
     assert "brew install --force-bottle coreutils" in script
     assert '"$checksum" --version' in script
