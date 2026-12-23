@@ -1896,21 +1896,28 @@ def _is_plain_document(path):
     return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
 
 
-def discharge_checked_markdown(other, paths, row, policy):
-    """Credit Markdown only when both text checks read every changed document."""
-    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+def _markdown_fully_checked(row, total):
+    """Both text checks must have read every document and reported nothing."""
     integrity = row.get("text_integrity") or {}
-    text = integrity.get("coverage", {}).get("markdown", {})
     structure = row.get("file_policy") or {}
-    complete = (
-        text.get("checked") == structure.get("counts", {}).get("markdown") == len(names)
-        and not text.get("failed")
-        and not integrity.get("omitted_count")
-        and not structure.get("gaps")
-        and not structure.get("leads")
-        and not row["omitted"]
+    text = integrity.get("coverage", {}).get("markdown", {})
+    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
+    problems = (
+        text.get("failed"),
+        integrity.get("omitted_count"),
+        structure.get("gaps"),
+        structure.get("leads"),
+        row["omitted"],
     )
-    if policy == "block" or not complete or not all(map(_is_plain_document, names)):
+    return counted == {total} and not any(problems)
+
+
+def discharge_checked_markdown(other, paths, row, policy):
+    """Stop asking for a language check on documentation that was fully checked."""
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    if policy == "block" or not _markdown_fully_checked(row, len(names)):
+        return other
+    if not all(map(_is_plain_document, names)):
         return other
     return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
 

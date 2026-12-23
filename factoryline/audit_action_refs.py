@@ -281,46 +281,48 @@ def _security_scan_state(
 
 # Details the reader saw but could not trace. Unread input, limits, parse errors,
 # bad configuration and known mismatches are absent, so they keep their warning.
-_UNTRACED_DATABASE_GAPS = {
-    "database_dialect_confirmation_required",
-    "python_connection_alias_unsupported",
-    "python_connection_escape_schema_unknown",
-    "python_connection_escaped_schema_unproven",
-    "python_connection_method_unsupported",
-    "python_dynamic_or_unwrapped_sql",
-    "python_execute_argument_effect_unproven",
-    "python_execute_comprehension_scope_unsupported",
-    "python_execute_nested_scope_unsupported",
-    "python_execute_receiver_unproven",
-    "python_execute_target_changed_during_arguments",
-    "python_executed_non_query_unsupported",
-    "python_guarded_schema_effect_unknown",
-    "query_table_unresolved",
-}
+_UNTRACED_DATABASE_GAPS = frozenset(
+    """
+    database_dialect_confirmation_required python_connection_alias_unsupported
+    python_connection_escape_schema_unknown
+    python_connection_escaped_schema_unproven python_connection_method_unsupported
+    python_dynamic_or_unwrapped_sql python_execute_argument_effect_unproven
+    python_execute_comprehension_scope_unsupported
+    python_execute_nested_scope_unsupported python_execute_receiver_unproven
+    python_execute_target_changed_during_arguments
+    python_executed_non_query_unsupported python_guarded_schema_effect_unknown
+    query_table_unresolved
+    """.split()
+)
 _DATABASE_NOTE_LIMIT = 20
 
 
-def database_note(scan: dict) -> dict | None:
-    """List untraced database details when they alone keep a scan incomplete."""
-    security = scan["static_security"]
+def _database_alone_incomplete(scan, security, database):
+    """Any other cause of an incomplete scan rewrites the state or the summary."""
     coverage = security["audit_coverage"]
+    return (
+        scan["state"] != "BLOCKED"
+        and {security["state"], database.get("status")} == {"INCOMPLETE"}
+        and security.get("action_summary")
+        == _security_scan_action_summary("INCOMPLETE")
+        and coverage.get("complete") is True
+        and bool(coverage.get("files_audited"))
+    )
+
+
+def database_note(scan: dict) -> dict | None:
+    """List untraced details. A visible schema makes a missing table a real problem."""
+    security = scan["static_security"]
     database = security.get("database_context") or {}
     gaps = database.get("gaps")
-    # Any other cause rewrites the summary. A visible schema makes a missing table real.
-    sole_cause = _security_scan_action_summary("INCOMPLETE")
+    if not gaps or not _database_alone_incomplete(scan, security, database):
+        return None
+    kinds = {gap.partition(":")[0] for gap in gaps}
     has_schema = (database.get("tables") or database.get("operations")) or any(
         query.get("local_schema_miss") for query in database.get("queries") or []
     )
-    if (
-        scan["state"] == "BLOCKED"
-        or {security["state"], database.get("status")} != {"INCOMPLETE"}
-        or security.get("action_summary") != sole_cause
-        or coverage.get("complete") is not True
-        or not coverage.get("files_audited")
-        or not gaps
-        or any(gap.partition(":")[0] not in _UNTRACED_DATABASE_GAPS for gap in gaps)
-        or (has_schema and any(gap.startswith("query_table_") for gap in gaps))
-    ):
+    missing_table = any(kind.startswith("query_table_") for kind in kinds)
+    if kinds - _UNTRACED_DATABASE_GAPS or (has_schema and missing_table):
         return None
     return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
 
