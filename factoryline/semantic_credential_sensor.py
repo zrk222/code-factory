@@ -230,20 +230,25 @@ def _provider_identity_uncertain(
     )
 
 
-def yaml_loader_argument_consumer(node, aliases, parents):
-    """Identify exact, modeled YAML consumer value slots for provider indexing."""
+def _yaml_bound_module(call, parents):
+    """Return the call's module with its security scopes bound."""
     from .review_integrity import bind_security_call_scopes
 
+    module = _yaml_consumer_module(call, parents)
+    if module is not None and not hasattr(module, "_security_scope_kind"):
+        bind_security_call_scopes(module)
+    return module
+
+
+def yaml_loader_argument_consumer(node, aliases, parents):
+    """Identify exact, modeled YAML consumer value slots for provider indexing."""
     call, child = _yaml_consumer_call(node, parents)
     if call is None or _configuration._expanded(call):
         return None
     if not _yaml_consumer_slot_present(call, child):
         return None
-    module = _yaml_consumer_module(call, parents)
-    if module is None:
+    if _yaml_bound_module(call, parents) is None:
         return None
-    if not hasattr(module, "_security_scope_kind"):
-        bind_security_call_scopes(module)
     return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
 
 
@@ -274,8 +279,6 @@ def _scan_replaces_builtin(owner, name):
 
 def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     """Credit a genuine builtin that reads YAML names and keeps the result contained."""
-    from .review_integrity import bind_security_call_scopes
-
     name, call = _yaml_readonly_builtin(node, parents)
     if call is None:
         return False
@@ -285,11 +288,9 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
             return False
         if yaml_loader_argument_consumer(call, aliases, parents) is None:
             return False
-    module = _yaml_consumer_module(call, parents)
+    module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    if not hasattr(module, "_security_scope_kind"):
-        bind_security_call_scopes(module)
     if _module_may_shadow_builtin(module, name) or _scan_replaces_builtin(owner, name):
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
