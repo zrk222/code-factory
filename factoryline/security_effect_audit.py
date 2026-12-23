@@ -1,6 +1,7 @@
 """Security effect contracts, AST traversal and lexical scope helpers."""
 
 import ast
+import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -244,6 +245,107 @@ def _yaml_consumer_binding(call, child, aliases, canonicalize):
     elif len(call.args) <= parameter[1] or call.args[parameter[1]] is not child:
         return None
     return canonical
+
+
+def _yaml_readonly_builtin(node, parents):
+    """Name the builtin that only reads this direct argument, and the read's call."""
+    call = parents.get(id(node))
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or call.keywords
+        or any(isinstance(argument, ast.Starred) for argument in call.args)
+    ):
+        return None, None
+    name, count = call.func.id, len(call.args)
+    if name in {"isinstance", "issubclass"}:
+        return (name, call) if count == 2 and call.args[1] is node else (None, None)
+    if name != "getattr" or count not in {2, 3} or call.args[1] is node:
+        return None, None
+    attribute = call.args[1]
+    constant = isinstance(attribute, ast.Constant) and type(attribute.value) is str
+    return (name, call) if constant else (None, None)
+
+
+def _reflection_reads_names_only(call, parents):
+    """Iterating or searching vars(subject) sees names and cannot rebind one."""
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or call.func.id != "vars"
+        or len(call.args) != 1
+        or call.keywords
+        or isinstance(call.args[0], ast.Starred)
+    ):
+        return False
+    parent = parents.get(id(call))
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return parent.iter is call
+    return (
+        isinstance(parent, ast.Compare)
+        and len(parent.ops) == 1
+        and isinstance(parent.ops[0], (ast.In, ast.NotIn))
+        and parent.comparators[0] is call
+    )
+
+
+def _yaml_getattr_reads_flag(call):
+    """The libyaml flag is a plain value, so reading it exposes no loader."""
+    return call.args[1].value == "__with_libyaml__" and (
+        len(call.args) == 2 or isinstance(call.args[2], ast.Constant)
+    )
+
+
+_BUILTIN_PATCH_CALLS = frozenset(
+    "setattr __setattr__ setitem __setitem__ setdefault patch object".split()
+)
+
+
+def _constant_in(node, values):
+    return isinstance(node, ast.Constant) and node.value in values
+
+
+def _replaces_builtin(node, name):
+    """Match a write that can replace a builtin through a module or namespace."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Subscript):
+        return not isinstance(node.ctx, ast.Load) and _constant_in(node.slice, {name})
+    if isinstance(node, ast.Dict):
+        return any(_constant_in(key, {name}) for key in node.keys)
+    if not isinstance(node, ast.Call):
+        return False
+    if any(keyword.arg == name for keyword in node.keywords):
+        return True
+    called = getattr(node.func, "attr", getattr(node.func, "id", None))
+    targets = {name, f"builtins.{name}"}
+    values = [*node.args, *(keyword.value for keyword in node.keywords)]
+    return called in _BUILTIN_PATCH_CALLS and any(
+        _constant_in(value, targets) for value in values
+    )
+
+
+def source_replaces_builtin(data, name):
+    """Parse only sources whose text can name the builtin as a write target."""
+    word = re.escape(name.encode())
+    if not re.search(rb"\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word), data):
+        return False
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    return any(_replaces_builtin(node, name) for node in ast.walk(tree))
+
+
+def _module_may_shadow_builtin(module, name):
+    """Cover the implicit bindings that the shared identity proof does not read."""
+    return any(
+        isinstance(node, ast.alias)
+        and node.name == "*"
+        or name in (getattr(node, "name", None), getattr(node, "rest", None))
+        or _replaces_builtin(node, name)
+        for node in ast.walk(module)
+    )
 
 
 def yaml_load_call_signature(call):

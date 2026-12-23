@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from factoryline.review_audits import security_scan
 from factoryline.security_sensors.core import (
     RULES,
     compile_patterns,
@@ -535,3 +536,93 @@ def test_scan_streams_each_file_once_and_preserves_cache(tmp_path, monkeypatch):
         == len(paths) - 1
     )
     assert scan_tree(tmp_path, files=iter(()))["files_scanned"] == 0
+
+
+_YAML_LIBYAML_READER = (
+    "import yaml\n"
+    "def read(raw):\n"
+    "    if yaml.__with_libyaml__:\n"
+    "        return yaml.load(raw, Loader=yaml.CSafeLoader)\n"
+    "    return yaml.load(raw, Loader=yaml.SafeLoader)\n"
+)
+
+
+def _yaml_reader_findings(tmp_path, sibling):
+    (tmp_path / "parse.py").write_text(_YAML_LIBYAML_READER, encoding="utf-8")
+    (tmp_path / "sibling.py").write_text("import yaml\n" + sibling, encoding="utf-8")
+    findings = security_scan(tmp_path, cache_enabled=False)["findings"]
+    return [
+        item["line"]
+        for item in findings
+        if item["code"] == "SECURITY_UNSAFE_YAML" and item["path"] == "parse.py"
+    ]
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "flag = getattr(yaml, '__with_libyaml__', False)\n",
+        "assert issubclass(Custom, yaml.CSafeLoader)\n",
+        "assert isinstance(loader, yaml.SafeLoader)\n",
+        "yaml.load(raw, Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "yaml.compose(raw, getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "names = {name for name in vars(other)}\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+    ],
+)
+def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
+    """A builtin that only reads the yaml module cannot change a loader."""
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        "getattr(yaml, 'SafeLoader').add_constructor('tag', handler)\n"
+        "getattr(yaml, 'CSafeLoader').add_constructor('tag', handler)\n",
+        "loader = getattr(yaml, 'SafeLoader')\nloader.add_constructor('t', h)\n",
+        "register(getattr(yaml, 'CSafeLoader', yaml.SafeLoader))\n",
+        "yaml.load(raw, Loader=(L := getattr(yaml, 'SafeLoader')))\n"
+        "L.add_constructor('tag', handler)\n",
+        "getattr(yaml, name)\n",
+        "class U(getattr(yaml, 'SafeLoader')):\n    pass\n"
+        "U.yaml_constructors['tag'] = handler\n",
+        "match patch:\n    case isinstance:\n        pass\nisinstance(1, yaml)\n",
+        "from helpers import *\nisinstance(1, yaml)\n",
+        "__builtins__['isinstance'] = patch\nisinstance(1, yaml)\n",
+        "import sys\nsys.modules[__name__].isinstance = patch\nisinstance(1, yaml)\n",
+        "vars(this_module)['getattr'] = replacement\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "getattr(yaml, '__dict__')['CSafeLoader'] = replacement\n",
+        "issubclass(yaml, Custom)\n",
+        "getattr(yaml, '__with_libyaml__', *extra)\n",
+        "def getattr(module, *rest):\n    module.SafeLoader = replacement\n"
+        "getattr(yaml, '__with_libyaml__', False)\n",
+        "from helpers import patch as issubclass\nissubclass(Custom, yaml)\n",
+        "def check(isinstance):\n    isinstance(loader, yaml)\n",
+        "setattr(yaml, 'SafeLoader', replacement)\n",
+        "yaml.SafeLoader = replacement\n",
+    ],
+)
+def test_yaml_safe_loader_keeps_builtin_escapes_unknown(tmp_path, sibling):
+    """Only a genuine builtin read is credited; its result must not escape."""
+    assert _yaml_reader_findings(tmp_path, sibling)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "import builtins\nbuiltins.getattr = wrapper\n",
+        "import builtins\nsetattr(builtins, 'getattr', wrapper)\n",
+        "import builtins\nbuiltins.__dict__['getattr'] = wrapper\n",
+        "import builtins\nbuiltins.__dict__.update(getattr=wrapper)\n",
+        "import builtins\nbuiltins.getattr, other = wrapper, None\n",
+        "import sibling\nsibling.getattr = wrapper\n",
+        "def test(mocker):\n    mocker.patch('builtins.getattr', wrapper)\n",
+    ],
+)
+def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, patch):
+    """A builtin read earns no credit once any scanned file replaces the builtin."""
+    (tmp_path / "patch.py").write_text(patch, encoding="utf-8")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n"
+    assert _yaml_reader_findings(tmp_path, sibling)
