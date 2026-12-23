@@ -2330,6 +2330,12 @@ def _first_proof_pair(
         destination / f"first-proof-{index}.manifest.json", manifest
     )
     proof = verify_e2e_proof(workspace, manifest_path, parallel=True)
+    late = {
+        "E2E_POSITIVE_TIMEOUT": "timed_out",
+        "E2E_NEGATIVE_TIMEOUT": "inconclusive_mutation_timeout",
+    }.get(proof["marker"])
+    if late:
+        return {"outcome": late}, proof
     negative = _first_proof_marker(markers["negative"]) or {}
     if proof["marker"] not in {"HOLLOW_E2E_TEST", "E2E_PROOF_PASS"}:
         return {"outcome": "test_failed_on_your_code"}, proof
@@ -2401,6 +2407,20 @@ def _first_proof_not_runnable(
         hint = "the project folder holding these tests is too large to copy for a first proof"
     elif reasons <= {"function_not_exercised", "no_executed_semantic_mutation"}:
         hint = "the tests found do not execute a supported semantic mutation site in the target module"
+    elif "timed_out" in reasons:
+        late = sum(row["outcome"] == "timed_out" for row in tried)
+        hint = (
+            f"{late} of {len(tried)} candidate tests ran out of time"
+            f" ({FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds each). Close other heavy"
+            " programs and try again. If it happens again, check for a test that waits"
+            " or loops"
+        )
+    elif "inconclusive_mutation_timeout" in reasons:
+        hint = (
+            "a test passed on your code, but the copy broken on purpose never finished"
+            f" within {FIRST_PROOF_RUN_TIMEOUT_SECONDS} seconds, so it proves nothing"
+            " either way"
+        )
     elif "inconclusive_mutation_error" in reasons:
         hint = "the mutation caused an error without a failed test assertion"
     else:

@@ -4355,6 +4355,46 @@ def test_first_proof_strong_checkout_cannot_hide_a_second_weak_test(tmp_path):
     assert [row["outcome"] for row in result["tried"]] == ["caught", "hollow"]
 
 
+def test_first_proof_says_when_the_tests_ran_out_of_time():
+    """A slow computer is not a failing test, so never send people to fix one."""
+    from factoryline import adoption
+
+    tried = [{"outcome": "timed_out"}, {"outcome": "test_failed_on_your_code"}]
+    message = str(adoption._first_proof_not_runnable(tried, "python"))
+    assert "1 of 2" in message and "ran out of time" in message
+    assert str(adoption.FIRST_PROOF_RUN_TIMEOUT_SECONDS) in message
+    assert "fix them first" not in message
+    # The user's own test passed here. Only the copy broken on purpose never ended.
+    tried = [{"outcome": "inconclusive_mutation_timeout"}]
+    message = str(adoption._first_proof_not_runnable(tried, "python"))
+    assert (
+        "copy broken on purpose never finished" in message
+        and "Close other" not in message
+    )
+
+
+@pytest.mark.parametrize(
+    "marker, outcome",
+    [
+        ("E2E_POSITIVE_TIMEOUT", "timed_out"),
+        ("E2E_NEGATIVE_TIMEOUT", "inconclusive_mutation_timeout"),
+        ("E2E_POSITIVE_FAILED", "test_failed_on_your_code"),
+    ],
+)
+def test_first_proof_pair_names_which_copy_ran_out_of_time(
+    tmp_path, monkeypatch, marker, outcome
+):
+    from factoryline import adoption
+
+    monkeypatch.setattr(adoption, "_first_proof_argv", lambda *_a: ["python"])
+    monkeypatch.setattr(
+        adoption, "verify_e2e_proof", lambda *_a, **_k: {"marker": marker}
+    )
+    setup = {"run_id": "run", "original": tmp_path, "broken": tmp_path}
+    result, _ = adoption._first_proof_pair(tmp_path, tmp_path, setup, 0, {})
+    assert result == {"outcome": outcome}
+
+
 def test_first_proof_repeats_preserve_distinct_functions_and_limit(tmp_path):
     from factoryline import adoption
 
