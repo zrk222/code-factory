@@ -113,13 +113,14 @@ All other release checks and the monthly cap remain in effect.
 ### Core 0.56.0
 
 The owner approved a one-time cadence exception for core v0.56.0 only,
-covering GitHub and PyPI.
+covering GitHub and PyPI. The owner also approved the MCP Registry update,
+which the publisher runs after PyPI.
 Tests, signing and protected publication checks still apply.
 Dispatch `publish.yml` from main for the draft with `release_tag=v0.56.0`,
 `approved_source_sha` set to its full commit, `core_only=true` and
 `cadence_exception_tag=v0.56.0`. Use a fresh build. The automatic tag bridge
-does not pass the exception input. Verify GitHub and PyPI before updating
-any other channel.
+does not pass the exception input. Verify GitHub, PyPI and the registry
+before updating any other channel.
 The wheel retains the v4 review files `confirm.md` and `falsify.md` shipped in 0.52.11.
 
 The core wheel and enterprise extra require cryptography 51.0.1 or later in the 51.x series.

@@ -20,7 +20,7 @@
 - **Live history** — A check that timed out, or was interrupted by a Git change, before recording any finding now moves to history as “superseded, not passed” once a later, complete check of committed work finds no problems. Failed proofs, strict or required checks and anything with findings stay open. Older records without a stored cause also stay open, except a recognized staged scan timeout.
 - **RED-TEAM** — The [offline quick start](docs/START_HERE.md#red-team-quick-start) walks through a synthetic job, including why its report exits with code 5.
 - **Python compatibility** — Janitor preserves the existing UTC receipt format without using a deprecated clock. Tests build complete Python syntax trees and keep Git operations inside disposable repositories.
-- The one-time cadence exception covers core v0.56.0 on GitHub and PyPI. Editor versions stay unchanged.
+- The one-time cadence exception covers core v0.56.0 on GitHub and PyPI. The MCP Registry listing updates after PyPI. Editor versions stay unchanged.
 
 ## 0.55.0 (2026-12-21)
 

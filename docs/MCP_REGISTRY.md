@@ -215,7 +215,7 @@ supported by current evidence.
 
 The publisher normally calls `mcp-registry.yml` from protected main after
 a successful release. The v0.55.0 listing is held for Friday, December 25, 2026.
-If v0.56.0 publishes first, its listing replaces that update.
+The v0.56.0 release updates the listing itself. If it publishes first, it replaces that update.
 For that update or to recover a missed listing, run
 **Official MCP Registry** from main with the latest stable release tag and
 its full commit SHA. This only updates discovery metadata. It verifies the
