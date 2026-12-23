@@ -1,4 +1,6 @@
 from argparse import ArgumentTypeError
+from importlib.util import module_from_spec, spec_from_file_location
+import tempfile
 from collections import deque
 from hashlib import sha256
 import json
@@ -20,6 +22,20 @@ _NODE_STDOUT_QUEUE_SIZE = 8
 _NODE_STDERR_CHUNKS = 16
 _NODE_STDERR_CHUNK_BYTES = 1024
 _NODE_PROTOCOL_LINE_BYTES = 65536
+
+
+def run_script(source, path=None):
+    """Run Python source from a real file and return its module.
+
+    `path` keeps the file for tests that check where the code came from.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        script = Path(folder) / "script.py" if path is None else Path(path)
+        script.write_text(source, encoding="utf-8")
+        spec = spec_from_file_location(script.stem, script)
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
 
 
 def _parse_ci_shard(value):

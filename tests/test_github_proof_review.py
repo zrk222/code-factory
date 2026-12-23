@@ -415,7 +415,7 @@ def test_core_proof_review_binds_brick_and_auditability_contracts():
 def test_cryptography_runtime_pins_cover_ci_and_entitlements():
     import shlex
 
-    import yaml
+    from factoryline import read_yaml
 
     if sys.version_info >= (3, 11):
         import tomllib
@@ -447,8 +447,8 @@ def test_cryptography_runtime_pins_cover_ci_and_entitlements():
         ("ci.yml", "candidate-quality-work"),
         ("security-sensors.yml", "test"),
     ):
-        workflow = yaml.load(
-            (ROOT / ".github/workflows" / filename).read_bytes(), Loader=yaml.BaseLoader
+        workflow = read_yaml(
+            (ROOT / ".github/workflows" / filename).read_bytes(), strings_only=True
         )
         pins = [
             token

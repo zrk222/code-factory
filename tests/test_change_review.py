@@ -86,6 +86,7 @@ from factoryline.product_missions import (
     decide_mission,
     plan_value_slices,
 )
+from conftest import run_script
 
 
 def test_pre_pr_scheduler_declares_each_top_level_function_once():
@@ -1992,9 +1993,9 @@ def test_generated_output_guard_reads_exact_candidate_objects(
     monkeypatch.setattr(subprocess, "check_output", tracked_paths)
     if rejected:
         with pytest.raises(SystemExit, match="Generated evidence must be"):
-            exec(compile(script, "generated-output-guard", "exec"), {})
+            run_script(script)
     else:
-        exec(compile(script, "generated-output-guard", "exec"), {})
+        run_script(script)
     assert commands == [
         ["git", "ls-tree", "-r", "--name-only", "a" * 40, "--", ".factory"]
     ]
