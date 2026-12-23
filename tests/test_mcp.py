@@ -135,6 +135,12 @@ def test_devin_setup_and_native_plugin_are_copy_only_and_workspace_explicit(tmp_
     setup = mcp_connection_config(tmp_path, "devin")
     assert setup["connection"]["args"][-2:] == ["--profile", "devin"]
     assert str(tmp_path.resolve()) in setup["connection"]["args"]
+    assert setup["config"]["mcpServers"]["code-factory"]["args"][-1] == "devin"
+    assert setup["target"].startswith("Devin MCP configuration")
+    antigravity = mcp_connection_config(tmp_path, "antigravity")
+    assert "code-factory" in antigravity["config"]["mcpServers"]
+    assert antigravity["target"].startswith(".agents/plugins/code-factory/")
+    assert not {"agent_profile", "command_line"} & (setup.keys() | antigravity.keys())
     assert not setup["writes"] and before == _files(tmp_path)
     root = Path(__file__).resolve().parents[1]
     plugin = json.loads(
