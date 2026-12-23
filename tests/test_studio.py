@@ -13248,7 +13248,7 @@ def test_live_optimize_cpu_button_and_loopback_endpoints(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(
         "factoryline.policy_compiler.build_cpu_optimization_plan",
-        lambda *, apply=False: fake_applied if apply else fake_dry,
+        lambda *, apply=False, root=None: fake_applied if apply else fake_dry,
     )
 
     class _DummyAssistant:

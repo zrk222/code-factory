@@ -581,9 +581,20 @@
       display: inline-flex; align-items: center; justify-content: center; gap: 5px;
       min-height: 36px; padding: 4px 10px; font-size: .8rem; font-weight: 600;
       color: var(--accent); border-color: rgba(94, 242, 190, 0.38); background: var(--panel);
+      max-width: 260px; overflow: hidden; white-space: nowrap;
+      transition: opacity 240ms ease, max-width 240ms ease, padding 240ms ease, background-color 150ms ease, border-color 150ms ease;
     }
     #optimize-cpu:hover:not(:disabled) { background-color: var(--panel-2); border-color: var(--accent); }
-    #optimize-cpu:disabled { opacity: .65; cursor: progress; }
+    #optimize-cpu:disabled { opacity: .72; cursor: progress; }
+    #optimize-cpu[data-state="done"] {
+      background: rgba(16, 48, 39, 0.72); border-color: var(--accent); color: var(--accent); cursor: default; opacity: 1;
+    }
+    #optimize-cpu[data-state="fading"] {
+      opacity: 0; max-width: 0; padding-inline: 0; border-width: 0; pointer-events: none;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #optimize-cpu { transition: none; }
+    }
     #copy-fallback { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -8383,10 +8394,11 @@
       syncPipelineBar();
       const optimizeCpuBtn = document.getElementById("optimize-cpu");
       if (optimizeCpuBtn) {
-        let cpuOptimized = false;
+        let cpuCooldownUntil = 0;
+        let cpuBusy = false;
         const cpuLabel = optimizeCpuBtn.querySelector("span");
         const checkCpuOptimization = async () => {
-          if (cpuOptimized || !token) return;
+          if (cpuBusy || !token || document.hidden || Date.now() < cpuCooldownUntil) return;
           try {
             const res = await fetch("/api/live/optimize-cpu", {
               headers: { "X-Factory-Studio-Token": token },
@@ -8395,15 +8407,18 @@
             if (!res.ok) { optimizeCpuBtn.hidden = true; return; }
             const data = await res.json();
             if (!data.needs_optimization) { optimizeCpuBtn.hidden = true; return; }
-            const names = (data.actions || []).map((a) => a.id.replace(/_/g, " "));
-            optimizeCpuBtn.title = "Optimize Windows CPU: " + (names.join(", ") || "apply safe remediations");
+            delete optimizeCpuBtn.dataset.state;
+            optimizeCpuBtn.disabled = false;
+            if (cpuLabel) cpuLabel.textContent = "Optimize CPU";
+            optimizeCpuBtn.title = "Optimize Windows CPU: " + (data.summary || "apply safe remediations");
             optimizeCpuBtn.hidden = false;
           } catch {
             optimizeCpuBtn.hidden = true;
           }
         };
         optimizeCpuBtn.addEventListener("click", async () => {
-          if (optimizeCpuBtn.disabled || cpuOptimized) return;
+          if (optimizeCpuBtn.disabled || cpuBusy) return;
+          cpuBusy = true;
           optimizeCpuBtn.disabled = true;
           if (cpuLabel) cpuLabel.textContent = "Optimizing…";
           try {
@@ -8414,16 +8429,38 @@
             });
             const data = res.ok ? await res.json() : null;
             if (!res.ok || !data || !data.completed) throw new Error();
-            cpuOptimized = true;
-            optimizeCpuBtn.hidden = true;
-            announce("Windows CPU optimized.");
+            const msg = data.summary ? `Optimized · ${data.summary}` : "Windows CPU optimized";
+            optimizeCpuBtn.dataset.state = "done";
+            if (cpuLabel) cpuLabel.textContent = "✓ Optimized";
+            optimizeCpuBtn.title = msg;
+            announce(msg);
+            cpuCooldownUntil = Date.now() + 300_000;
+            const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            setTimeout(() => {
+              if (!reduced) {
+                optimizeCpuBtn.dataset.state = "fading";
+                setTimeout(() => {
+                  optimizeCpuBtn.hidden = true;
+                  delete optimizeCpuBtn.dataset.state;
+                  optimizeCpuBtn.disabled = false;
+                  cpuBusy = false;
+                }, 260);
+              } else {
+                optimizeCpuBtn.hidden = true;
+                delete optimizeCpuBtn.dataset.state;
+                optimizeCpuBtn.disabled = false;
+                cpuBusy = false;
+              }
+            }, reduced ? 400 : 1500);
           } catch {
+            cpuBusy = false;
             optimizeCpuBtn.disabled = false;
             if (cpuLabel) cpuLabel.textContent = "Optimize CPU";
             announce("Could not optimize CPU. Ensure assisted mode is active.");
           }
         });
         checkCpuOptimization();
+        setInterval(() => { if (!paused) checkCpuOptimization(); }, 60_000);
       }
     })();
   </script>

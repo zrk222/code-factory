@@ -13,6 +13,7 @@ from typing import Any
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 
 from .failure_guidance import explain_failure
+from .policy_compiler import cpu_power_advisory
 
 
 def _script_alias_suffix(entry, root: Path) -> str:
@@ -1767,6 +1768,11 @@ def _doctor_parser(sub):
         action="store_true",
         help="with --fix or --optimize-cpu, apply the planned safe local changes",
     )
+    s.add_argument(
+        "--revert",
+        action="store_true",
+        help="with --optimize-cpu, restore the previously saved Windows power plan",
+    )
     s.add_argument("--root", default=".", help="workspace root for --fix")
 
 
@@ -1998,6 +2004,9 @@ def _doctor_report(checks: list, live: dict, record=None) -> dict:
             for check, workflow in checks
         ],
     }
+    advisory = cpu_power_advisory()
+    if advisory is not None:
+        report["cpu_advisory"] = advisory
     if record:
         brief = {k: v for k, v in report.items() if k == "ok" or k.endswith("_ok")}
         brief["failed"] = [item.module for item in _doctor_failures(checks)]
