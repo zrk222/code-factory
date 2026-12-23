@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 
+from factoryline.cli_domain import workspace_status
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -6551,8 +6552,6 @@ def _tree(root):
 
 
 def test_workspace_status_joins_the_read_only_views(tmp_path):
-    from factoryline.cli_domain import workspace_status
-
     view = workspace_status(tmp_path)
     assert isinstance(view, dict)
     assert view.get("schema") == "factory.status.v1"
