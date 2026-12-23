@@ -901,6 +901,7 @@ def _check_proof(root, deadline, base, report, args):
         {
             "lane": "first-proof",
             "state": marker,
+            "test": (activation.get("subject") or {}).get("test"),
             "receipt_sha256": activation["receipt_sha256"],
         }
     )
@@ -2206,7 +2207,7 @@ def _print_daily_check(report):
     if missing := report["security_controls"]["missing_required"]:
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
-        print(f"  {lane['lane']}  {lane['state']}")
+        print(f"  {lane['lane']}  {lane['state']}  {lane.get('test') or ''}".rstrip())
         if lane.get("scan_scope") == "committed_changes":
             print("  Changed files only. Use --strict for workspace context.")
         _print_text_integrity(lane.get("text_integrity"))

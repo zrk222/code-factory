@@ -843,28 +843,36 @@ def _deny(reason: str) -> dict[str, Any]:
 _REPEAT_SECONDS = 60 * 60  # tools and services outside Git can change in time
 _RUN_ROOT = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|\x27[^\x27]+\x27|[^\s\"\x27]+)")
 _CF_ANSWERED = re.compile(r"^WARN\b|\"verdict\":\s*\"WARN\"", re.MULTILINE)
-_PROVED_TEST = re.compile(r"[\w./\\-]+\.py::[\w:]+(?:\[[^\]\s\"]*\])?")
-_PYTEST_ONLY = re.compile(
-    r"\s*(?:\S*python[\d.]*(?:\.exe)?\s+-m\s+)?pytest(?P<args>(?:\s+[^\s;&|<>]+)+)\s*"
-)
+_PROVED_LINE = re.compile(r"^\s*first-proof\s+TEST_CAUGHT_BREAK\s+(\S+::\S+)\s*$", re.M)
+_TEST_ID = re.compile(r"[\w./-]+\.py::[\w:]+(?:\[[^\]\s]*\])?")
+_PYTEST = re.compile(r"(?:\S*python[\d.]*(?:\.exe)?\s+-m\s+)?pytest\s+([^;&|<>\n]+)")
+_PLAIN_FLAGS = frozenset("-q -qq -v -vv -x -s -p no:cacheprovider --tb=short".split())
 
 
-def _code_state(roots: list[Path]) -> str | None:
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else done.stdout
+
+
+def _code_state(folders: list[Path]) -> str | None:
     """Digest tracked edits and untracked files, or None when Git cannot say."""
     digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
-    others = ["ls-files", "--others", "--exclude-standard", "-z"]
-    for root in roots:
-        for args in (["rev-parse", "HEAD"], ["diff", "HEAD", "--binary"], others):
-            try:
-                done = subprocess.run(
-                    ["git", *args], cwd=root, capture_output=True, timeout=5
-                )
-            except (OSError, subprocess.SubprocessError):
-                return None
-            if done.returncode:
-                return None
-            digest.update(f"{len(done.stdout)}\0".encode() + done.stdout)
-        for name in filter(None, done.stdout.decode("utf-8", "replace").split("\0")):
+    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
+    if None in tops:
+        return None
+    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
+        root = Path(top)
+        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+        head = _git_bytes(root, "rev-parse", "HEAD")
+        changes = _git_bytes(root, "diff", "HEAD", "--binary")
+        if others is None or head is None or changes is None:
+            return None
+        for part in (top.encode(), head, changes, others):
+            digest.update(f"{len(part)}\0".encode() + part)
+        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
             try:
                 info = (root / name).stat()
             except OSError:
@@ -886,22 +894,33 @@ def _run_identity(event: dict[str, Any]) -> tuple[Path, str, str] | None:
 
 
 def _selected_tests(command: str) -> set[str]:
-    """The exact tests a plain pytest command names, or none if it runs more."""
-    found = _PYTEST_ONLY.fullmatch(command)
-    words = [w for w in found["args"].split() if w[0] != "-"] if found else []
-    names = {w.strip('"\x27').replace("\\", "/") for w in words}
-    return names if all(_PROVED_TEST.fullmatch(n) for n in names) else set()
+    """The tests a plain pytest command names. Any other option may change the run."""
+    found = _PYTEST.fullmatch(command.strip())
+    words = [w.strip('"\x27') for w in found[1].split()] if found else []
+    names = {w.replace("\\", "/") for w in words if w not in _PLAIN_FLAGS}
+    return names if all(_TEST_ID.fullmatch(name) for name in names) else set()
+
+
+def _proved_tests(output: str) -> list[str]:
+    """Tests a check names in its own First Proof lane as caught, never a mention."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        lanes = [lane for lane in report["lanes"] if isinstance(lane, dict)]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return _PROVED_LINE.findall(output)
+    caught = [n for n in lanes if n.get("state") == "TEST_CAUGHT_BREAK"]
+    return [str(n["test"]) for n in caught if n.get("test")]
 
 
 def _repeat_guard(event: dict[str, Any], name: str | None) -> dict[str, Any]:
     """Refuse a check that already has its answer for this exact code."""
     if not name or not (run := _run_identity(event)):
         return {}
-    ledger, key, state = run
+    (ledger, key, state), now = run, time.time()
     fresh = {
         event_name
         for kind, event_name, when in _ledger_events(ledger)
-        if kind == "answered" and time.time() - when < _REPEAT_SECONDS
+        if kind == "answered" and now - when < _REPEAT_SECONDS
     }
     tests = _selected_tests(str(event["tool_input"]["command"]))
     if f"{key}:{state}" in fresh:
@@ -914,7 +933,7 @@ def _repeat_guard(event: dict[str, Any], name: str | None) -> dict[str, Any]:
             "Code Factory: `factory check` already ran these tests on this exact code "
             "and they passed. Use that result."
         )
-    _ledger_add(ledger, [("started", f"{key}:{state}", time.time())])
+    _ledger_add(ledger, [("started", f"{key}:{state}", now)])
     return {}
 
 
@@ -933,7 +952,5 @@ def _remember_run(event: dict[str, Any], name: str | None, passed: Any) -> None:
     begun = [n for k, n, _ in _ledger_events(ledger) if k == "started"]
     if f"{key}:{state}" not in begun:
         return
-    caught = cf and "TEST_CAUGHT_BREAK" in output
-    tests = _PROVED_TEST.findall(output.replace("\\\\", "/")) if caught else []
-    names = [key, *dict.fromkeys(t.replace("\\", "/") for t in tests)]
+    names = [key, *(_proved_tests(output) if cf else ())]
     _ledger_add(ledger, [("answered", f"{n}:{state}", time.time()) for n in names])

@@ -125,11 +125,13 @@ worktree of the repository:
   that needs your decision can reach you.
 
 The rule reads local shell commands. It does not see a push made through an MCP
-connector or another program.
+connector or another program. Cursor, Copilot and Junie give a command no session
+id, so for them a failure from any of that host's sessions in the repository
+counts. For Copilot that includes checks run in a terminal without a host.
 
 **No repeated checks.** Claude Code refuses a check that already finished on the
-same code within the last hour. It also refuses a pytest command that names only
-tests `factory check --json` reports it ran on that code. A failed check, a code
+same code within the last hour. It also refuses a plain pytest command that names
+only the test First Proof ran in `factory check` on that code. A failed check, a code
 change or a run in the background can always be run again.
 `FACTORY_CLAUDE_HOOKS=off` pauses this rule.
 

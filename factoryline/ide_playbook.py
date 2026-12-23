@@ -707,25 +707,79 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
 # A failure Code Factory captured must be fixed before the agent moves on. This
 # rule has no setting: the *_HOOKS=off and FACTORY_STOP_GATE=off switches pause
 # the other hooks, never this one.
-_SHIPS = re.compile(
-    r"\bgit(?:\.exe)?\s+(?:-\S+\s+(?:\S+\s+)??)*?push\b"
-    r"|\bgh(?:\.exe)?\s+(?:pr\s+(?:create|merge|ready)|release\s+(?:create|upload|edit)"
-    r"|workflow\s+run)\b"
-    r"|\b(?:npm|pnpm|yarn|uv|poetry|cargo|vsce|ovsx)\s+publish\b"
-    r"|\btwine\s+upload\b|\bdocker\s+push\b",
-    re.IGNORECASE,
+_SHELL_TOKEN = re.compile(
+    r"(?P<sep>&&|\|\||\$\(|[\n;&|()`])|(?P<comment>(?<!\S)#[^\n]*)"
+    r"|(?P<word>(?:\\.|\x22(?:\\.|[^\x22\\])*\x22|\x27[^\x27]*\x27|[^\s;&|()`\x22\x27\\])+)"
 )
-_SHELL_QUOTED = re.compile(r"\x27[^\x27]*\x27|\x22[^\x22]*\x22")
-_RUNS_QUOTED = re.compile(r"(?:^|\s)(?:-\w*c|-command|eval|iex)\s", re.IGNORECASE)
+_QUOTED_PART = re.compile(r"\x22((?:\\.|[^\x22\\])*)\x22|\x27([^\x27]*)\x27")
+_HEREDOC_BODY = re.compile(
+    r"^([^\n]*<<-?[ \t]*[\x22\x27]?(\w+)[^\n]*\n)(?:.*\n)*?[ \t]*\2[ \t]*$",
+    re.MULTILINE,
+)
+_LEAD_WORDS = frozenset(
+    "{ ! then do else time sudo env exec command nohup rtk proxy npx uvx run".split()
+)
+_SHELL_PROGRAMS = frozenset("bash sh zsh dash pwsh powershell cmd eval iex".split())
+_PACKAGE_TOOLS = frozenset("npm pnpm yarn uv poetry cargo vsce ovsx".split())
+_VALUE_FLAGS = frozenset(
+    "-C -c --git-dir --work-tree --namespace -R --repo --workspace -w --prefix --filter"
+    " -F --dir --registry --tag --config --context -H --host".split()
+)
+_GH_SHIPS = frozenset(
+    "pr create,pr merge,pr ready,release create,release upload,release edit,workflow run".split(
+        ","
+    )
+)
+_GH_API_SHIPS = re.compile(r"/(?:pulls|merges|releases|dispatches|git/refs)\b")
 _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
+_STOP_QUIET_SECONDS = 600
 
 
 def _ships(command: str) -> bool:
     """Whether a command pushes, publishes, or opens or merges a pull request."""
-    text = _shell_text(command)
-    if not _RUNS_QUOTED.search(text):
-        text = _SHELL_QUOTED.sub("x", text)
-    return bool(_SHIPS.search(text))
+    text = re.sub(r"[\\`]\r?\n", " ", _shell_text(command))
+    text = _HEREDOC_BODY.sub(lambda m: m[0] if _RUNS_INPUT.search(m[1]) else m[1], text)
+    words: list[str] = []
+    for token in _SHELL_TOKEN.finditer(text + "\n"):
+        if token.lastgroup == "word":
+            words.append(_QUOTED_PART.sub(lambda m: m[1] or m[2] or "", token[0]))
+        elif token.lastgroup == "sep":
+            if _words_ship(words):
+                return True
+            words = []
+    return False
+
+
+def _words_ship(words: list[str]) -> bool:
+    """Read one simple command, past assignments and wrappers, in command position."""
+    while words and (words[0] in _LEAD_WORDS or re.match(r"\w+=", words[0])):
+        words = words[1:]
+    if words[:1] == ["timeout"]:
+        return _words_ship(words[2:])
+    if not words or {"--help", "-h", "--dry-run"} & set(words):
+        return False
+    tool = re.split(r"[\\/]", words[0])[-1].lower()
+    tool, rest = re.sub(r"\.(?:exe|cmd)$", "", tool), words[1:]
+    if tool in _SHELL_PROGRAMS:
+        inline = r"(?i)-\w*c|-command|/c"
+        at = next((i for i, w in enumerate(rest) if re.fullmatch(inline, w)), -1)
+        return (at >= 0 or tool in ("eval", "iex")) and _ships(" ".join(rest[at + 1 :]))
+    if re.fullmatch(r"py|python[\d.]*", tool) and rest[:1] == ["-m"]:
+        return _words_ship(rest[1:])
+    pairs = zip(["", *rest], rest)
+    verbs = [w for before, w in pairs if w[:1] != "-" and before not in _VALUE_FLAGS]
+    first, two = " ".join(verbs[:1]), " ".join(verbs[:2])
+    if tool == "gh" and first == "api":
+        method = re.search(r"(?:-X|--method)[ =]?(\w+)", " ".join(rest))
+        writes = method and method[1].upper() != "GET"
+        return bool(writes and _GH_API_SHIPS.search(" ".join(rest)))
+    return (
+        (tool == "git" and (first == "push" or two == "subtree push"))
+        or (tool == "gh" and two in _GH_SHIPS)
+        or (tool in _PACKAGE_TOOLS and (first == "publish" or two == "npm publish"))
+        or (tool == "twine" and first == "upload")
+        or (tool == "docker" and (first == "push" or two == "image push"))
+    )
 
 
 def _sibling_roots(folder: Path) -> list[Path]:
@@ -737,7 +791,9 @@ def _sibling_roots(folder: Path) -> list[Path]:
             link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
             git = (root / link).resolve().parent.parent
         links = sorted((git / "worktrees").glob("*/gitdir"))
-        others = [Path(p.read_text(encoding="utf-8").strip()).parent for p in links]
+        # A link may be relative to the folder that holds it.
+        targets = [(p.parent / p.read_text(encoding="utf-8").strip()) for p in links]
+        others = [target.resolve().parent for target in targets]
     except OSError:
         others = []
     return list(dict.fromkeys([root, git.parent, *others]))
@@ -798,23 +854,30 @@ def _failure_text(found: tuple[str, str]) -> str:
     )
 
 
-def _failure_stop(found: tuple[str, str], session: str, host: str, again: bool):
-    """Return (message, refusal) for one attempt to end a turn on an open failure."""
-    ledger = _ledger(f"{host}-open", session)
-    if not again:
-        _ledger_add(ledger, [("turn", "start", False)])
+def _failure_stop(
+    found: tuple[str, str], session: str, host: str, again: bool | None
+) -> tuple[str, str]:
+    """Return (message, refusal) for one attempt to end a turn on an open failure.
+
+    ``again`` is None when the host does not say whether it already refused this
+    stop. Refusals then count until ten quiet minutes pass.
+    """
+    ledger, now = _ledger(f"{host}-open", session), time.time()
     refused = 0
-    for kind, name, _ in reversed(_ledger_events(ledger)):
-        if kind == "turn":
+    for kind, name, when in reversed(_ledger_events(ledger)):
+        if kind == "turn" or (again is None and now - when > _STOP_QUIET_SECONDS):
             break
         refused += name == found[0]
+    if again is False:
+        _ledger_add(ledger, [("turn", "start", now)])
+        refused = 0
     if refused >= _STOP_REFUSALS:
         return (
             f"Code Factory: the turn ended with a failure still open. {found[1]}. "
-            "Pushing, publishing and pull requests stay blocked until it passes.",
+            "Fix it before anything else.",
             "",
         )
-    _ledger_add(ledger, [("refused", found[0], False)])
+    _ledger_add(ledger, [("refused", found[0], now)])
     return "", (
         f"{_failure_text(found)} If the fix needs the user's decision, say exactly "
         "what is needed."
@@ -828,7 +891,8 @@ def _open_failure_stop(event: dict[str, Any], host: str) -> dict[str, Any]:
     folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
     if not (found := _open_failure(folder, session, host)):
         return {}
-    again = event.get("stop_hook_active") is True
+    flag = event.get("stop_hook_active")
+    again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
 
 

@@ -6984,20 +6984,126 @@ def test_an_answer_expires(checked, monkeypatch) -> None:
     assert checked.run("pytest -q tests") == ""
 
 
-def test_tests_that_cf_ran_are_not_run_again_on_their_own(checked) -> None:
-    report = json.dumps(
-        {
-            "verdict": "WARN",
-            "first_proof": {
-                "state": "TEST_CAUGHT_BREAK",
-                "test": "tests/test_app.py::test_x",
-            },
-        }
-    )
+_PROVED = "tests/test_app.py::test_x"
+_PROOF_LANE = {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK", "test": _PROVED}
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        json.dumps({"verdict": "WARN", "lanes": [{"lane": "scan"}, _PROOF_LANE]}),
+        f"WARN  pr check (9 ms).\n  first-proof  TEST_CAUGHT_BREAK  {_PROVED}\n",
+    ],
+)
+def test_the_test_cf_proved_is_not_run_again_on_its_own(checked, report) -> None:
     assert checked.run(_CF_RUN + " --json", report) == ""
-    refused = checked.run("python -m pytest -q tests/test_app.py::test_x")
-    assert "`factory check` already ran these tests" in refused
-    # A wider run still answers something the check did not.
-    assert checked.run("python -m pytest -q tests/test_app.py") == ""
-    both = "pytest tests/test_app.py::test_x tests/test_app.py::test_y"
-    assert checked.run(both) == ""
+    refused = checked.run(f"python -m pytest -q {_PROVED}")
+    assert "already ran these tests" in refused
+    # Wider, different or measured runs still answer something the check did not.
+    for command in (
+        "python -m pytest -q tests/test_app.py",
+        f"pytest {_PROVED} tests/test_app.py::test_y",
+        f"pytest --cov=app {_PROVED}",
+    ):
+        assert checked.run(command) == ""
+
+
+def test_a_test_the_report_only_mentions_still_runs(checked) -> None:
+    lane = {**_PROOF_LANE, "state": "HOLLOW_TEST_DETECTED"}
+    report = {"verdict": "WARN", "lanes": [lane], "actions": [f"See {_PROVED}"]}
+    assert checked.run(_CF_RUN + " --json", json.dumps(report)) == ""
+    assert checked.run(f"pytest {_PROVED}") == ""
+
+
+def test_code_state_sees_new_files_above_the_current_folder(checked) -> None:
+    from factoryline.failure_guidance import _code_state
+
+    inner = checked.repo / "pkg"
+    inner.mkdir()
+    before = _code_state([inner])
+    (checked.repo / "top.py").write_text("x = 1\n", encoding="utf-8")
+    assert before and _code_state([inner]) != before
+    assert _code_state([checked.repo / "missing"]) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "ships"),
+    [
+        ('git -C "C:/My Project" push', True),
+        ('git -c user.name="a b" push', True),
+        ("gh -R o/r pr create", True),
+        ("gh --repo o/r pr merge 1", True),
+        ("gh api -X PUT repos/o/r/pulls/1/merge", True),
+        ('cmd /c "git push"', True),
+        ('& "C:/Program Files/Git/bin/git.exe" push', True),
+        ("git \\\n push", True),
+        ("pnpm -r publish", True),
+        ("npm --workspace x publish", True),
+        ("git commit -m x # it's done\ngit push origin 'HEAD'", True),
+        ("timeout 60 git push", True),
+        ("GIT_TRACE=1 git push", True),
+        ("if true; then git push; fi", True),
+        ("python -m twine upload dist/x", True),
+        ("bash -lc 'cd x && git push'", True),
+        ('git -c a=b commit -m "do not git push"', False),
+        ('grep -c "docker push" x.yml', False),
+        ('sort -c "git push"', False),
+        ('git commit -m "a" # then git push', False),
+        ("echo git push", False),
+        ("git push --help", False),
+        ("git push --dry-run", False),
+        ("git commit -F - <<EOF\ngit push later\nEOF", False),
+        ("git stash push -m x", False),
+        ("gh pr view 5", False),
+        ("gh api repos/o/r/pulls/1", False),
+        ("bash -c 'git status'", False),
+    ],
+)
+def test_ships_reads_commands_and_not_the_text_in_them(command, ships) -> None:
+    from factoryline.ide_playbook import _ships
+
+    assert _ships(command) is ships
+
+
+def test_ships_stays_fast_on_long_commands() -> None:
+    import time
+
+    from factoryline.ide_playbook import _ships
+
+    started = time.perf_counter()
+    for command in ("git " + "-v " * 20000 + "status", "'" * 20001, "a\\" * 20000):
+        assert _ships(command) is False
+    assert time.perf_counter() - started < 5
+
+
+def test_relative_worktree_links_are_found(tmp_path) -> None:
+    from factoryline.ide_playbook import _sibling_roots
+
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    link = repo / ".git" / "worktrees" / "other"
+    link.mkdir(parents=True)
+    other.mkdir()
+    (other / ".git").write_text("gitdir: ../repo/.git/worktrees/other\n")
+    (link / "gitdir").write_text("../../../../other/.git\n")
+    assert _sibling_roots(repo) == [repo, other]
+    assert set(_sibling_roots(other)) == {repo, other}
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_a_host_that_never_says_it_was_refused_still_gets_out(
+    host, host_repo, monkeypatch
+) -> None:
+    from factoryline import ide_playbook
+
+    repo, _ = host_repo
+    found = ("id", "`factory check` ended BLOCK")
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: found)
+    stop = {"cwd": str(repo), "session_id": "s1"}
+    refused = [
+        bool(reply.get("decision") or reply.get("followup_message"))
+        for reply in (_host(host, "stop", stop) for _ in range(5))
+    ]
+    assert refused == [True, True, True, False, False]
+    monkeypatch.setattr(ide_playbook, "_STOP_QUIET_SECONDS", -1)
+    reply = _host(host, "stop", stop)
+    assert reply.get("decision") or reply.get("followup_message")
