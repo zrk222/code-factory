@@ -199,28 +199,35 @@ def _provider_identity_uncertain(
     argument_predicate=None,
     inventory_projector=None,
     inventory_dependencies=(),
+    index_memo=None,
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
 
     from .finite_capture import finite_provider_mutation_index
     from .review_audits import _resolved_ast_name
 
-    nodes = list(ast.walk(tree)) if nodes is None else nodes
-    if parents is None:
-        parents = {
-            id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-        }
-    audit = SimpleNamespace(_resolved_ast_name=_resolved_ast_name)
+    if index_memo is not None:
+        cache, key = index_memo
+        mutations = cache.get(key)
     if mutations is None:
+        nodes = list(ast.walk(tree)) if nodes is None else nodes
+        if parents is None:
+            parents = {
+                id(child): node
+                for node in nodes
+                for child in ast.iter_child_nodes(node)
+            }
         mutations = finite_provider_mutation_index(
             nodes,
             aliases,
-            audit,
+            SimpleNamespace(_resolved_ast_name=_resolved_ast_name),
             parents,
             argument_predicate=argument_predicate,
             inventory_projector=inventory_projector,
             inventory_dependencies=inventory_dependencies,
         )
+        if index_memo is not None:
+            cache[key] = mutations
     return any(
         _provider_path_conflicts(path, attribute, root)
         if selected_paths
@@ -313,8 +320,10 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner, shadows, replaceme
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
-    # Only these two facts are invariant for this proof. Check each argument's
-    # slot, aliases and lexical identity separately, including in sibling files.
+    # Rebinding the module resets this cache. Share mutation facts only for
+    # identical aliases. The selected loader is checked separately each time.
+    cache = getattr(module, "_security_builtin_identity_cache", {})
+    key = ("yaml_provider_mutations", frozenset(aliases.items()))
     shadows, replacements = {}, {}
 
     def argument_escapes(node, local_aliases, parents):
@@ -329,6 +338,7 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         roots=roots,
         selected_paths=True,
         argument_predicate=argument_escapes,
+        index_memo=(cache, key),
     )
 
 

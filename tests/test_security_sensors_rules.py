@@ -597,10 +597,17 @@ def test_yaml_builtin_checks_scale_with_modules_not_calls(tmp_path, monkeypatch)
     reads = "isinstance(loader, yaml.SafeLoader)\ngetattr(yaml, '__with_libyaml__', False)\n"
     assert _yaml_reader_findings(tmp_path, reads) == []
     once = sorted(walks)
+    # The raw and resolved alias maps are distinct. Neither walk scales with
+    # the number of loader branches in the module.
+    assert 1 <= once.count(("sources", "getattr")) <= 2
     assert {("sources", "getattr"), ("module", "isinstance")} <= set(once)
     walks.clear()
     assert _yaml_reader_findings(tmp_path, reads * 16) == []
     assert sorted(walks) == once
+
+    # Each loader still gets its own decision, even with shared mutation facts.
+    assert _yaml_reader_findings(tmp_path, "yaml.SafeLoader = replacement\n") == [5]
+    assert _yaml_reader_findings(tmp_path, "yaml.CSafeLoader = replacement\n") == [4]
 
     # A later sibling or a new snapshot can invalidate an earlier benign read.
     patch = tmp_path / "patch.py"
