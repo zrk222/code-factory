@@ -24,7 +24,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
-from .failure_guidance import nothing_staged
+from .failure_guidance import nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
@@ -611,7 +611,6 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
-    database = security.get("database_context") or {}
     if observer := fast.get("patterns", {}).get("observer"):
         row["pattern_review"] = {
             "authority": "review_only",
@@ -619,14 +618,6 @@ def _check_scan(scan, staged):
             "observations_sha256": compat_sha(observer),
             "ruleset_sha256": observer["ruleset_sha256"],
         }
-    if (
-        scan["state"] != "BLOCKED"
-        and security["state"] == database.get("status") == "INCOMPLETE"
-        and database.get("gaps") == ["database_dialect_confirmation_required"]
-        and row["complete"]
-        and row["audited"]
-    ):
-        row["database_dialect_required"] = True
     return row
 
 
@@ -665,7 +656,10 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    gaps = _check_static_actions(row, scan)
+    from . import audit_action_refs, first_lap
+
+    noted = audit_action_refs.record_database_note(row, scan, policy)
+    gaps = [] if noted else _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
         gaps.append(
@@ -684,10 +678,10 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    from .first_lap import staged_language_gaps
-
-    other = _non_python_suffixes(paths)
-    return gaps + staged_language_gaps(other, paths, row, scan, compiler)
+    other = first_lap.discharge_checked_markdown(
+        _non_python_suffixes(paths), paths, row, policy
+    )
+    return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
 
 
 def _reprove_once(root, deadline, args, activation):
@@ -2110,7 +2104,8 @@ def _static_repair(scan):
         "NO_SOURCES",
     ):
         return "polyglot"
-    if scan.get("static_state") == "CLEAN" and scan.get("complete") is True:
+    static_ok = scan.get("static_state") == "CLEAN" or scan.get("database_note")
+    if static_ok and scan.get("complete") is True:
         policy = scan.get("file_policy", {})
         if policy.get("leads") or policy.get("gaps"):
             return "file_policy"
@@ -2342,6 +2337,8 @@ def _emit_check(args, report):
             f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · {label}"
         )
         print(_paint(summary, "green"))
+    if not args.json:
+        print_database_notes(report)
     return check_exit_code(report["verdict"])
 
 

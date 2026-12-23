@@ -259,6 +259,18 @@ def yaml_loader_argument_consumer(node, aliases, parents):
     return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
 
 
+def _remember_builtin_check(module, check, name):
+    """Keep one answer per bound module, because every YAML reference asks again."""
+    cache = getattr(module, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict):
+        return check(module, name)
+    sources = getattr(module, "_security_source_context", None)
+    known = cache.get((check, name))
+    if known is None or known[0] is not sources:
+        known = cache[(check, name)] = (sources, check(module, name))
+    return known[1]
+
+
 def _scan_replaces_builtin(owner, name):
     """Check every captured source, since any file can patch a shared builtin."""
     context = getattr(owner, "_security_source_context", None)
@@ -284,7 +296,7 @@ def _scan_replaces_builtin(owner, name):
     return False
 
 
-def _yaml_readonly_builtin_use(node, aliases, parents, owner, shadows, replacements):
+def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     """Credit a genuine builtin that reads YAML names and keeps the result contained."""
     name, call = _yaml_readonly_builtin(node, parents)
     if call is None:
@@ -298,14 +310,9 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner, shadows, replaceme
     module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    key = (module, name)
-    if key not in shadows:
-        shadows[key] = _module_may_shadow_builtin(module, name)
-    if shadows[key]:
+    if _remember_builtin_check(module, _module_may_shadow_builtin, name):
         return False
-    if name not in replacements:
-        replacements[name] = _scan_replaces_builtin(owner, name)
-    if replacements[name]:
+    if _remember_builtin_check(owner, _scan_replaces_builtin, name):
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
     names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
@@ -323,13 +330,15 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
     # Rebinding the module resets this cache. Share mutation facts only for
     # identical aliases. The selected loader is checked separately each time.
     cache = getattr(module, "_security_builtin_identity_cache", {})
-    key = ("yaml_provider_mutations", frozenset(aliases.items()))
-    shadows, replacements = {}, {}
+    sources = getattr(module, "_security_source_context", None)
+    entry = cache.get("yaml_provider_mutations")
+    if entry is None or entry[0] is not sources:
+        entry = cache["yaml_provider_mutations"] = (sources, {})
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
         return consumer is None and not _yaml_readonly_builtin_use(
-            node, local_aliases, parents, module, shadows, replacements
+            node, local_aliases, parents, module
         )
 
     return _provider_identity_uncertain(
@@ -338,7 +347,7 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         roots=roots,
         selected_paths=True,
         argument_predicate=argument_escapes,
-        index_memo=(cache, key),
+        index_memo=(entry[1], frozenset(aliases.items())),
     )
 
 

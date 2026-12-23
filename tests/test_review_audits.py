@@ -17023,6 +17023,9 @@ def test_a_missing_tenant_contract_still_fails_the_audit(tmp_path, capsys, sourc
         lambda report, db: db["gaps"].append("database_python_source_unreadable:a.py"),
         lambda report, db: db["gaps"].append("source_size_limit"),
         lambda report, db: db["gaps"].append("a_new_kind:app.py"),
+        lambda report, db: db.update(
+            gaps=["query_table_unresolved:users"], queries=[{"local_schema_miss": True}]
+        ),
         lambda report, db: db.update(gaps=[]),
         lambda report, db: db.update(status="UNSUPPORTED"),
         lambda report, db: db.pop("discovery"),

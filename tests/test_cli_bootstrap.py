@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-
+from factoryline.audit_action_refs import (
+    _security_scan_action_summary,
+    database_note,
+)
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -4018,15 +4021,22 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security = scan["static_security"]
     security.update(
         state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
         database_context={
             "status": "INCOMPLETE",
             "gaps": ["database_dialect_confirmation_required"],
             "source_manifest": [{"path": "private_name.py"}],
         },
     )
-    result = _daily_verdict(tmp_path, capsys, "--staged")
+    noted = _daily_verdict(tmp_path, capsys, "--staged")
+    assert noted["verdict"] == "PASS" and noted["review"]["repair"] is None
+    assert noted["lanes"][0]["database_note"]["gaps"] == [
+        "database_dialect_confirmation_required"
+    ]
+    assert "private_name" not in json.dumps(noted)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--strict")
     live = _review_summary(result["review"])
-    assert result["verdict"] == "WARN" and live["repair"] == "database_dialect"
+    assert result["verdict"] == "BLOCK" and live["repair"] == "database_dialect"
     assert "factory.database.json" in live["next_action"] == result["actions"][0]
     assert "private_name" not in json.dumps(result)
     scan["state"] = "BLOCKED"
@@ -4036,6 +4046,189 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security.update(state="CLEAN", database_context={"status": "COMPLETE", "gaps": []})
     resolved = _daily_verdict(tmp_path, capsys, "--staged")
     assert resolved["verdict"] == "PASS" and resolved["review"]["repair"] is None
+
+
+def _database_gap_scan(tmp_path, monkeypatch, *gaps):
+    _, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    scan["static_security"].update(
+        state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
+        findings=[],
+        database_context={"status": "INCOMPLETE", "gaps": list(gaps)},
+    )
+    return scan
+
+
+_UNTRACED_GAPS = (
+    "python_execute_receiver_unproven:tests/test_store.py",
+    "query_table_unresolved:threads",
+)
+
+
+def test_daily_check_notes_untraced_database_details_without_warning(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    lane = result["lanes"][0]
+    assert result["verdict"] == "PASS" and result["actions"] == []
+    assert lane["database_note"] == {"total": 2, "gaps": list(_UNTRACED_GAPS)}
+    assert lane["static_state"] == "INCOMPLETE"
+    assert result["review"]["lenses"]["security"]["state"] == "limited"
+    assert result["security_controls"]["states"]["static"] == "attention"
+    assert main(["check", "--root", str(tmp_path), "--staged"]) == 0
+    shown = capsys.readouterr().out
+    assert shown.splitlines()[0].startswith("PASS ")
+    assert "Database details not verified: 2" in shown
+    assert all(gap in shown for gap in _UNTRACED_GAPS)
+    for flag in ("--strict", "--require-complete"):
+        blocked = _daily_verdict(tmp_path, capsys, "--staged", flag)
+        assert blocked["verdict"] == "BLOCK", flag
+    scan["text_integrity"] = {"omitted_count": 1}
+    warned = _daily_verdict(tmp_path, capsys, "--staged")
+    assert warned["verdict"] == "WARN" and len(warned["actions"]) == 1
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "database_configuration_invalid",
+        "database_python_source_unreadable:value.py",
+        "database_source_size_limit:schema.sql",
+        "python_parse_error:value.py",
+        "python_resource_context_limit:value.py",
+        "query_column_unresolved:users.emial",
+        "sql_parse_error:schema.sql",
+        "some_future_gap:value.py",
+    ],
+)
+def test_daily_check_still_warns_on_unread_or_mismatched_database_sources(
+    tmp_path, monkeypatch, capsys, gap
+):
+    _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS, gap)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+def test_daily_check_database_note_never_hides_other_scan_problems(
+    tmp_path, monkeypatch, capsys
+):
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    security = scan["static_security"]
+    coverage = security["audit_coverage"]
+    finding = {"severity": "MEDIUM", "code": "QUALITY_X", "path": "value.py", "line": 1}
+    for target, change, verdict in (
+        (security, {"findings": [finding]}, "WARN"),
+        (security, {"action_summary": "Collection could not be verified."}, "WARN"),
+        (security["database_context"], {"tables": [{"name": "users"}]}, "WARN"),
+        (security["database_context"], {"operations": [{"op": "drop_table"}]}, "WARN"),
+        (coverage, {"complete": False}, "WARN"),
+        (coverage, {"files_audited": 0}, "WARN"),
+        (security, {"state": "BLOCKED"}, "BLOCK"),
+        (scan, {"state": "BLOCKED"}, "BLOCK"),
+    ):
+        before = dict(target)
+        target.update(change)
+        result = _daily_verdict(tmp_path, capsys, "--staged")
+        assert result["verdict"] == verdict, change
+        assert "database_note" not in result["lanes"][0]
+        target.clear()
+        target.update(before)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "db.execute('CREATE TABLE users (id INTEGER, email TEXT)')",
+        "db.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER, email TEXT)')",
+        "db.executescript('CREATE TABLE users (id INTEGER, email TEXT);')",
+        "db.executescript('CREATE /* c */ TABLE users (id INTEGER);')",
+        "db.executescript('CREATE -- c\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE\\nTABLE users (id INTEGER);')",
+        "db.executescript('CREATE ' 'TABLE users (id INTEGER);')",
+        "db.executescript('CREATE OR REPLACE TEMPORARY TABLE users (id INTEGER);')",
+    ],
+    ids=[
+        "create",
+        "create-if-not-exists",
+        "executescript",
+        "block-comment",
+        "line-comment",
+        "escaped-newline",
+        "split-literal",
+        "three-modifiers",
+    ],
+)
+def test_staged_check_warns_on_a_table_the_same_file_never_creates(
+    tmp_path, monkeypatch, capsys, setup
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    source = f"import sqlite3\n\ndb = sqlite3.connect('app.db')\n{setup}\n"
+    source += "db.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(source, encoding="utf8")
+    git("add", "value.py")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {
+            "conftest.py": "def pytest_collection_modifyitems(items):\n    items.clear()\n",
+            "test_a.py": "def test_a():\n    assert True\n",
+        },
+        {"schema.sql": "CREATE TABLE users (id INTEGER, email TEXT);\n"},
+    ],
+    ids=["unknown-collection", "table-missing-from-schema"],
+)
+def test_staged_check_warns_when_more_than_database_details_is_unknown(
+    tmp_path, monkeypatch, capsys, extra
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    query = "import sqlite3\n\ndb = sqlite3.connect(':memory:')\ndb.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(query, encoding="utf8")
+    git("add", "value.py")
+    flags = ("--staged", "--budget", "60")
+    alone = _daily_verdict(tmp_path, capsys, *flags)
+    assert alone["verdict"] == "PASS"
+    assert "query_table_unresolved:usres" in alone["lanes"][0]["database_note"]["gaps"]
+    for name, text in extra.items():
+        (tmp_path / name).write_text(text, encoding="utf8")
+        git("add", name)
+    widened = _daily_verdict(tmp_path, capsys, *flags)
+    assert widened["verdict"] == "WARN"
+    assert "database_note" not in widened["lanes"][0]
+    assert any("static coverage" in action for action in widened["actions"])
+
+
+def test_database_note_reports_total_when_the_listing_is_cut():
+    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
+    scan = {
+        "state": "INCOMPLETE",
+        "static_security": {
+            "state": "INCOMPLETE",
+            "action_summary": _security_scan_action_summary("INCOMPLETE"),
+            "audit_coverage": {"files_audited": 1, "complete": True},
+            "findings": [],
+            "database_context": {"status": "INCOMPLETE", "gaps": gaps},
+        },
+    }
+    assert database_note(scan) == {"total": 30, "gaps": gaps[:20]}
+    scan["static_security"]["database_context"]["gaps"] = []
+    assert database_note(scan) is None
 
 
 def test_daily_check_distinguishes_mixed_coverage_from_python_findings():
@@ -5271,6 +5464,110 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
     )
     assert not proc._isolated_ts_source("a.d.ts", b"declare const n: number;")
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
+
+
+def _markdown_row(checked=1, **changes):
+    row = {
+        "omitted": 0,
+        "text_integrity": {
+            "coverage": {"markdown": {"checked": checked, "failed": 0}},
+            "omitted_count": 0,
+        },
+        "file_policy": {"counts": {"markdown": checked}, "gaps": 0, "leads": []},
+    }
+    return {**row, **changes}
+
+
+@pytest.mark.parametrize(
+    "paths, row, policy, expected",
+    [
+        (["docs/guide.md"], _markdown_row(), "warn", []),
+        (["README.md", "docs/b.markdown"], _markdown_row(2), "observe", []),
+        (["docs/guide.md", "app.css"], _markdown_row(), "warn", [".css"]),
+        (["docs/guide.md"], _markdown_row(), "block", [".md"]),
+        (["docs/guide.md"], _markdown_row(omitted=1), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(text_integrity={}), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(file_policy={}), "warn", [".md"]),
+        (["a.md", "b.md"], _markdown_row(1), "warn", [".md"]),
+        (["CLAUDE.md"], _markdown_row(), "warn", [".md"]),
+        (["videos/demo/AGENTS.md"], _markdown_row(), "warn", [".md"]),
+        (["skills/x/notes.md"], _markdown_row(), "warn", [".md"]),
+        (["plugins/x/commands/verify.md"], _markdown_row(), "warn", [".md"]),
+        ([".github/guide.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/style.instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/guide.md", "SKILL.md"], _markdown_row(2), "warn", [".md"]),
+        (["AGENTS.override.md"], _markdown_row(), "warn", [".md"]),
+        (["CODEX.md"], _markdown_row(), "warn", [".md"]),
+        (["plugin/reviewer.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/reviewer.agent.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/x.chatmode.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/instructions/build.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/output-styles/a.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/copilot-instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/system_prompt.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/agent/review.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/memory-bank/activeContext.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/steering/x.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/ai/CONVENTIONS.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/llm-notes.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/maintainers/email.md"], _markdown_row(), "warn", []),
+        (["src/pkg/README.md", "CHANGELOG.md"], _markdown_row(2), "warn", []),
+    ],
+)
+def test_checked_markdown_needs_no_language_check(paths, row, policy, expected):
+    from factoryline.first_lap import discharge_checked_markdown
+
+    other = sorted({Path(path).suffix for path in paths})
+    remaining = discharge_checked_markdown(other, paths, row, policy)
+    assert remaining == expected
+
+
+@pytest.mark.parametrize(
+    "name, text, verdict",
+    [
+        ("README.md", "# Guide\n", "PASS"),
+        ("README.md", "key: AKIA" + "Q7" * 8 + "\n", "WARN"),
+        ("README.md", "-----BEGIN RSA " + "PRIVATE KEY-----\n", "WARN"),
+        ("README.md", "key: AKIAIOSFODNN7EXAMPLE\n", "PASS"),
+        ("guide.md", "# Unrecognised document\n", "WARN"),
+        ("README.md", "```sh\nfactory check\n", "WARN"),
+        ("README.md", "<<<<<<< ours\n", "BLOCK"),
+        ("CLAUDE.md", "# Rules\n", "WARN"),
+        ("page.css", "a{color:red}\n", "WARN"),
+    ],
+)
+def test_staged_check_passes_python_with_checked_markdown(
+    tmp_path, monkeypatch, capsys, name, text, verdict
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    (tmp_path / name).write_text(text, encoding="utf8")
+    git("add", name)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == verdict
+
+
+@pytest.mark.parametrize(
+    "template, reported",
+    [
+        ("{key}", True),
+        ("_{key}_", True),
+        ("AWS_{key}", True),
+        ("{key}_", True),
+        ("x{key}", False),
+        ("_AKIAIOSFODNN7EXAMPLE_", False),
+        ("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----", True),
+        ("-----BEGIN PGP PUBLIC KEY BLOCK-----", False),
+    ],
+)
+def test_markdown_policy_reports_credentials(template, reported):
+    from factoryline.security_sensors.fast_checks import _markdown_policy
+
+    text = template.format(key="AKIA" + "ABCD1234" + "EFGH5678")
+    assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(

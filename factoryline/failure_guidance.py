@@ -730,6 +730,22 @@ _UNTRACED_DATABASE_GAPS = {
 }
 
 
+def only_untraced_database_gaps(database: dict) -> bool:
+    """Both scan entry points must preserve evidence of a local schema mismatch."""
+    kinds = {gap.partition(":")[0] for gap in database.get("gaps") or []}
+    if not kinds or kinds - _UNTRACED_DATABASE_GAPS:
+        return False
+    if "query_table_unresolved" not in kinds:
+        return True
+    return not (
+        database.get("tables")
+        or database.get("operations")
+        or any(
+            query.get("local_schema_miss") for query in database.get("queries") or []
+        )
+    )
+
+
 def untraced_database_details(database: dict) -> list[str]:
     """Return the gaps when every one is an untraced detail, else nothing.
 
@@ -737,13 +753,11 @@ def untraced_database_details(database: dict) -> list[str]:
     """
     gaps = database.get("gaps") or []
     discovery = database.get("discovery") or {}
-    has_schema = database.get("tables") or database.get("operations")
     if (
         database.get("status") != "INCOMPLETE"
         or discovery.get("inventory_complete") is not True
         or discovery.get("python_sources_complete") is not True
-        or any(gap.partition(":")[0] not in _UNTRACED_DATABASE_GAPS for gap in gaps)
-        or (has_schema and any(gap.startswith("query_table_") for gap in gaps))
+        or not only_untraced_database_gaps(database)
     ):
         return []
     return list(gaps)
@@ -770,3 +784,11 @@ def evidence_is_settled(result, collection_authoritative):
         and collection_authoritative(oracle.get("static_pytest_collection"))
         and _every_source_was_read(result)
     )
+
+
+def print_database_notes(report: dict) -> None:
+    """Show unverified database details under a check result."""
+    for note in filter(None, (r.get("database_note") for r in report["lanes"])):
+        print(f"  Database details not verified: {note['total']} (note only)")
+        for gap in note["gaps"]:
+            print(f"    {ascii(gap)[1:-1]}")

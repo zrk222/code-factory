@@ -576,34 +576,23 @@ def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
     assert _yaml_reader_findings(tmp_path, sibling) == []
 
 
-def test_yaml_builtin_checks_scale_with_modules_not_calls(tmp_path, monkeypatch):
-    """Reusing a builtin in one snapshot must not multiply tree and source walks."""
-    from factoryline import semantic_credential_sensor as sensor
+def test_yaml_provider_index_shared_but_loader_verdicts_stay_independent(
+    tmp_path, monkeypatch
+):
+    from factoryline import finite_capture
 
-    walks = []
-    shadow = sensor._module_may_shadow_builtin
-    replaces = sensor._scan_replaces_builtin
+    contexts = []
+    original = finite_capture.finite_provider_mutation_index
 
-    def count_shadow(module, name):
-        walks.append(("module", name))
-        return shadow(module, name)
+    def counted(*args, **kwargs):
+        if kwargs.get("argument_predicate") is not None:
+            contexts.append(frozenset(args[1].items()))
+        return original(*args, **kwargs)
 
-    def count_sources(owner, name):
-        walks.append(("sources", name))
-        return replaces(owner, name)
-
-    monkeypatch.setattr(sensor, "_module_may_shadow_builtin", count_shadow)
-    monkeypatch.setattr(sensor, "_scan_replaces_builtin", count_sources)
+    monkeypatch.setattr(finite_capture, "finite_provider_mutation_index", counted)
     reads = "isinstance(loader, yaml.SafeLoader)\ngetattr(yaml, '__with_libyaml__', False)\n"
-    assert _yaml_reader_findings(tmp_path, reads) == []
-    once = sorted(walks)
-    # The raw and resolved alias maps are distinct. Neither walk scales with
-    # the number of loader branches in the module.
-    assert 1 <= once.count(("sources", "getattr")) <= 2
-    assert {("sources", "getattr"), ("module", "isinstance")} <= set(once)
-    walks.clear()
     assert _yaml_reader_findings(tmp_path, reads * 16) == []
-    assert sorted(walks) == once
+    assert contexts and len(contexts) == len(set(contexts))
 
     # Each loader still gets its own decision, even with shared mutation facts.
     assert _yaml_reader_findings(tmp_path, "yaml.SafeLoader = replacement\n") == [5]
@@ -679,6 +668,35 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
     (tmp_path / "patch.py").write_text(patch, encoding="utf-8")
     sibling = "getattr(yaml, '__with_libyaml__', False)\n"
     assert _yaml_reader_findings(tmp_path, sibling)
+
+
+def test_yaml_builtin_checks_run_once_however_many_reads(tmp_path, monkeypatch):
+    """Each source is read once per builtin, not once per YAML reference."""
+    from collections import Counter
+
+    from factoryline import semantic_credential_sensor as sensor
+
+    calls = Counter()
+
+    def counted(name):
+        original = getattr(sensor, name)
+
+        def measured(*args):
+            calls[name] += 1
+            return original(*args)
+
+        monkeypatch.setattr(sensor, name, measured)
+
+    counted("_module_may_shadow_builtin")
+    counted("source_replaces_builtin")
+    counted("sha256")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n" * 40
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+    few = dict(calls)
+    calls.clear()
+    assert _yaml_reader_findings(tmp_path, sibling * 4) == []
+    assert dict(calls) == few
+    assert few["_module_may_shadow_builtin"] <= 2
 
 
 @pytest.mark.parametrize(

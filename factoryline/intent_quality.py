@@ -3795,6 +3795,7 @@ def _database_structure(
     )
     _db_migration_order_gaps(inputs, operations, normalized_order, gaps)
     _db_validate_references(tables, queries, gaps)
+    _db_mark_local_schema_misses(inputs, queries, gaps)
     result = {
         "status": "INCOMPLETE" if gaps else "COMPLETE",
         "schema_evolution": {
@@ -3824,6 +3825,48 @@ def _database_structure(
     serialized = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
     _db_cache_write(cache_key, serialized)
     return json.loads(serialized)
+
+
+_DB_CREATES_TABLE = re.compile(r"\bCREATE\s+(?:\w+\s+){0,4}TABLE\b", re.IGNORECASE)
+_DB_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
+
+
+def _db_source_creates_table(raw):
+    """Read decoded string literals, so split or escaped SQL cannot hide a schema."""
+    folded = raw.lower()
+    if b"create" not in folded or b"table" not in folded:
+        return False
+    try:
+        nodes = ast.walk(ast.parse(raw))
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    literals = [
+        node.value
+        for node in nodes
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    plain = [_DB_SQL_COMMENT.sub(" ", literal) for literal in literals]
+    return bool(_DB_CREATES_TABLE.search("\n".join([*literals, *plain])))
+
+
+def _db_mark_local_schema_misses(inputs, queries, gaps):
+    """Flag a query that cannot match a schema created by its own Python file."""
+    unresolved = {
+        gap.partition(":")[2] for gap in gaps if gap.startswith("query_table_")
+    }
+    if not unresolved:
+        return
+    creators = {
+        path
+        for path, raw, _, kind in inputs
+        if kind == "python" and _db_source_creates_table(raw)
+    }
+    for query in queries:
+        missing = unresolved.intersection(query["tables"])
+        if missing - set(query.get("scoped_tables", {})) and (
+            query.get("source", {}).get("path") in creators
+        ):
+            query["local_schema_miss"] = True
 
 
 def _db_migration_order_gaps(inputs, operations, normalized_order, gaps):
