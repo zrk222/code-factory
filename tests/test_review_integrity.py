@@ -8637,6 +8637,32 @@ def test_foreign_source_is_silent_only_without_the_name(source, root, silent):
     assert not _foreign_source_silent(module, "other.py", data, "0" * 64, root)
 
 
+def test_absent_ascii_provider_skips_the_boundary_regex(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import import_context
+
+    data = b"import json\n" * 1024
+    digest = hashlib.sha256(data).hexdigest()
+    tree = ast.parse(data)
+    tree._oracle_source_sha256 = digest
+    model = SimpleNamespace(snapshots={"other.py": tree})
+    tree._security_oracle_context = {"_security_source_model": model}
+    searched = []
+    search = import_context.re.search
+
+    def observe(word, source, *args, **kwargs):
+        if source is data:
+            searched.append(word)
+        return search(word, source, *args, **kwargs)
+
+    monkeypatch.setattr(import_context.re, "search", observe)
+    silent = import_context._foreign_source_silent
+    assert silent(tree, "other.py", data, digest, "shlex")
+    assert not searched
+    assert not silent(tree, "other.py", data, digest, "json")
+
+
 def _loop_flow_source(body):
     return f"""
         from flask import request
