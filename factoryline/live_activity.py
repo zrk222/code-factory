@@ -1,11 +1,7 @@
 """Bounded, local-only activity state for Factory Studio live views.
 
-Meter rows are intentionally appended only after a stage has finished.  That is
-right for immutable measurement, but it leaves an operator looking at a quiet
-dashboard while a long-running stage is actually in flight.  This module adds
-an atomic *ephemeral state projection* alongside that ledger.  It is not a
-receipt. Host and stage counters stay separate from paired savings.
-Missing observations remain unknown.
+Live activity is ephemeral. Only completed stages enter the meter.
+Keep host and stage counters separate from paired savings.
 """
 
 from __future__ import annotations
@@ -22,6 +18,7 @@ from .worker_budget import strip_retry_budget
 from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
+    _failure_fields,
     _last_gates,
     _parse_time,
     _snapshot_key,
@@ -34,6 +31,8 @@ from .proof_delta_telemetry import (
     _clean_rerun,
     _supersede_flags,
     _supersede_summary,
+    _rechecked_scope,
+    _recheck_key as _recheck_key,
     _superseded_by_commit,
     activation_binding,
 )
@@ -1302,7 +1301,18 @@ def _display_operation(filename, identity, window):
     row = live_record(Path(filename))
     if not row:
         raise ValueError("Missing or unreadable operation")
-    return _operation_fields(row)
+    if row.get("action") == "check" and row.get("exit_code") == 2:
+        if daily := _daily_summary(Path(filename), row):
+            _bind_display_check(row, daily)
+    view = _operation_fields(row)
+    if view:
+        view.update(
+            _rechecked_scope(
+                row,
+                lambda k: live_record(Path(filename).with_name(f"recheck-{k}.json")),
+            )
+        )
+    return view
 
 
 def _scan_summary(row):
@@ -1354,30 +1364,16 @@ def _operation_fields(row):
         return None
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
     filename = _display_file(row.get("input_file")) if status == "running" else None
+    fields = _scan_summary(row) if action == "scan" else {}
+    if action == "check":
+        fields.update(_failure_fields(row))
+    for key in ("target_sha256", "format_target_sha256", "review_target_sha256"):
+        if _weekly_digest(row.get(key)):
+            fields[key] = row[key]
     return {
-        **{
-            key: row[key]
-            for key in ("target_sha256", "format_target_sha256", "review_target_sha256")
-            if _weekly_digest(row.get(key))
-        },
+        **fields,
         **({"current_file": filename} if filename else {}),
-        **(
-            {"verdict": row["verdict"]}
-            if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
-            else {}
-        ),
-        **(_scan_summary(row) if action == "scan" else {}),
         **({"not_run": n} if (n := row.get("not_run")) in _NOT_RUN_NOTES else {}),
-        **(
-            {"staged_attempt": "scan_timeout"}
-            if action == "check" and row.get("staged_attempt") == "scan_timeout"
-            else {}
-        ),
-        **(
-            {"no_findings": True}
-            if action == "check" and row.get("no_findings") is True
-            else {}
-        ),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
@@ -2172,6 +2168,8 @@ def _static_receipt_current(result):
         or fast.get("launch", {}).get("omitted_count")
     ):
         return False
+    if "staged_scope" in core and fast is not None:
+        core["fast_checks"] = fast
     return pin == compat_sha(core)
 
 
@@ -3476,6 +3474,9 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             active_by_brick.setdefault(brick, row)
             continue
         identity = _retry_key(row)
+        if row.get("rechecked_scope"):
+            row.update(history_only=True, superseded=True, resolved=False)
+            continue
         if _not_run(row):  # Neither a success that resolves a retry nor an issue.
             continue
         if not _needs_review(row):

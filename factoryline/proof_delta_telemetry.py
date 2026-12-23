@@ -468,6 +468,72 @@ def _snapshot_key(row, field):
     return (target, pin) if target and pin else None
 
 
+def _failure_fields(row):
+    fields = {}
+    if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
+        fields["verdict"] = row["verdict"]
+    if row.get("staged_attempt") == "scan_timeout":
+        fields["staged_attempt"] = "scan_timeout"
+    if row.get("no_findings") is True:
+        fields["no_findings"] = True
+    return fields
+
+
+def _recheck_key(row):
+    fields = (
+        "brick",
+        "action",
+        "target_sha256",
+        "host",
+        "started_at",
+        "heartbeat_at",
+        "verdict",
+        "exit_code",
+        "receipt_sha256",
+    )
+    return _sha({k: row.get(k) for k in fields})
+
+
+def _rechecked_scope(row, load):
+    """A narrow recheck can retire an exact historical issue, never issue a pass."""
+    if (
+        row.get("brick") != "factory"
+        or row.get("status") != "finished"
+        or not _DIGEST.fullmatch(str(row.get("receipt_sha256")))
+    ):
+        return {}
+    scopes = {
+        ("scan", "INCOMPLETE", 0): ("staged-files",),
+        ("check", "BLOCK", 2): ("snapshot", "assembly"),
+    }
+    if type(row.get("exit_code")) is not int:
+        return {}
+    allowed = scopes.get(
+        (str(row.get("action")), str(row.get("verdict")), row["exit_code"])
+    )
+    if not allowed:
+        return {}
+    key = _recheck_key(row)
+    payload = load(key).copy()
+    pin = payload.pop("receipt_sha256", None)
+    if (
+        payload.get("schema") == "factory.live-recheck.v1"
+        and payload.get("original") == key
+        and payload.get("scope") in allowed
+        and payload.get("release_approval") is False
+        and _valid_recheck_pins(payload)
+        and pin == _sha(payload)
+    ):
+        return dict(rechecked_scope=payload["scope"], recheck_sha256=pin)
+    return {}
+
+
+def _valid_recheck_pins(payload):
+    return re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", str(payload.get("head"))) and all(
+        _DIGEST.fullmatch(str(payload.get(k))) for k in ("current_check", "evidence")
+    )
+
+
 def _superseded_by_commit(row, clean):
     """History, never a pass: this failure found nothing and later work came back clean."""
     ended = _parse_time(row["heartbeat_at"])

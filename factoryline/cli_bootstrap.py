@@ -261,6 +261,219 @@ def _show_version(as_json: bool) -> int:
     return _emit_version(as_json)
 
 
+def _failed_prerequisite(report):
+    if (
+        report.get("scope") != "pr"
+        or report.get("verdict") != "BLOCK"
+        or report.get("task")
+        or report.get("required_security")
+    ):
+        return None
+    actions = report["actions"]
+    if not report["lanes"] and "snapshot" not in report:
+        if actions == [
+            "Proof needs a clean worktree matching the snapshot and a committed base."
+        ]:
+            return "snapshot"
+    if len(report["lanes"]) == 1 and _assembly_only(report, actions):
+        return "assembly"
+    return None
+
+
+def _assembly_only(report, actions):
+    lane = report["lanes"][0]
+    name = lane.get("feature")
+    return (
+        name
+        and report.get("missions") == [name]
+        and lane["lane"] == "assembly"
+        and lane["state"] == "BLOCK"
+        and actions
+        == [f"Refresh {name} evidence. Run factory verify {name} --strict-release."]
+    )
+
+
+def _captured(scope):
+    if scope["kind"] != "git_index" or any(
+        scope[k]
+        for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
+    ):
+        raise ValueError("Incomplete staged inventory. Run a full check.")
+    return scope["captured"]
+
+
+def _staged_rechecked(result, packets):
+    text = result["text_integrity"]
+    scope = result["staged_scope"]
+    return bool(
+        packets
+        and result["gate"]["decision"] == "PASS"
+        and text["omitted_count"] == 0
+        and text["findings"] == []
+        and not any(
+            scope[k]
+            for k in ("excluded", "excluded_factory_paths", "deleted_or_nonregular")
+        )
+        and scope["captured"] == packets
+    )
+
+
+def _rescan_paths(root, deadline, head, report):
+    from tempfile import TemporaryDirectory
+    from . import cli_first_lap as lap, live_activity as live
+    from .cli_ops import _janitor_capture
+
+    paths = [r["path"] for r in _captured(report["staged_scope"])]
+    raw = lap._check_git(
+        root, deadline, "--literal-pathspecs", "ls-tree", "-r", "-z", head, "--", *paths
+    )
+    rows = []
+    for line in raw.split(b"\0")[:-1]:
+        entry, name = line.split(b"\t", 1)
+        mode, _, oid = entry.split()
+        if mode in (b"100644", b"100755"):
+            rows.append((name.decode(), oid.decode()))
+    if not paths or sorted(paths) != sorted(name for name, _ in rows):
+        raise ValueError("Staged files missing at HEAD.")
+    with TemporaryDirectory(prefix="cf-recheck-") as stage:
+        packets, excluded = _janitor_capture(root, Path(stage), sorted(rows))
+        if excluded or len(packets) != len(paths):
+            raise ValueError("Incomplete capture at HEAD.")
+        scan = lap._check_child(Path(stage), deadline, "scan", "--staged")
+    if not _staged_rechecked(scan, packets) or not live._static_scope_clean(scan):
+        raise ValueError("Staged source recheck found issues or incomplete coverage.")
+    return {
+        "scan": scan["run_receipt_sha256"],
+        "files": len(packets),
+        "full_scan": scan["state"],
+        "unsupported_text": scan["text_integrity"]["unsupported_extensions"],
+    }
+
+
+def _recheck_prerequisite(root, deadline, base, report, scope):
+    from . import cli_first_lap as lap
+
+    snapshot = lap._check_snapshot(root, deadline, base, False)
+    evidence = dict(snapshot=snapshot, lanes=[], actions=[])
+    if scope == "assembly":
+        if snapshot["base"] != report["snapshot"]["base"]:
+            raise ValueError("Assembly base has changed.")
+        rules = lap._check_policy(root, deadline, snapshot)
+        missions = lap._daily_routes(snapshot["paths"], rules, None)
+        args = SimpleNamespace(
+            since=base,
+            physical_matrix=None,
+            billing_policy_sha256=None,
+            run_bricks=False,
+            task=None,
+            agent=False,
+        )
+        if missions != report["missions"] or lap._daily_bricks(
+            args, root, deadline, evidence, missions
+        ):
+            raise ValueError("Assembly prerequisites still blocked or changed.")
+    return evidence
+
+
+def _recheck_operations(directory, host):
+    from . import live_activity as live
+
+    for name, _, archived in live._display_inputs(directory):
+        path = Path(name)
+        row = live.live_record(path)
+        if (
+            row.get("host") != host
+            or row.get("status") != "finished"
+            or row.get("brick") != "factory"
+        ):
+            continue
+        if not archived and row.get("action") == "check":
+            if day := live._daily_summary(path, row):
+                live._bind_display_check(row, day)
+        yield row
+
+
+def _active_recheck(directory, host, target, pin, current):
+    failed, finished = [], []
+    for row in _recheck_operations(directory, host):
+        if row.get("target_sha256") == target and row.get("receipt_sha256") == pin:
+            failed.append(row)
+        if (
+            row.get("receipt_sha256") == current
+            and row.get("clean_commit")
+            and row.get("exit_code") == 0
+        ):
+            finished.append(row["started_at"])
+    if len(failed) != 1 or not finished or max(finished) < failed[0]["heartbeat_at"]:
+        raise ValueError(
+            "Need the original failure and a newer, complete committed check in this workspace and host."
+        )
+    return failed[0]
+
+
+def _recheck_input(root, directory, options, deadline):
+    from . import cli_first_lap as lap, live_activity as live
+
+    old, new, base = options.recheck_receipt
+    prior, current = (live.live_record(Path(p)) for p in (old, new))
+    lap._check_digest(current, "receipt_sha256")
+    if current["scope"] != "pr" or not live._supersede_flags(current).get(
+        "clean_commit"
+    ):
+        raise ValueError("Need a complete, finding-free committed check.")
+    snapshot = current["snapshot"]
+    if lap._check_snapshot(root, deadline, snapshot["base"], False) != snapshot:
+        raise ValueError("Current check does not match clean HEAD.")
+    staged = base == "staged"
+    field = "run_receipt_sha256" if staged else "receipt_sha256"
+    lap._check_digest(prior, field)
+    action = "scan" if staged else "check"
+    argv = [action, "--root", "."] + (["--staged"] if staged else ["--since", base])
+    target = live.compat_sha(live.retry_target(root, "factory", action, argv))
+    row = _active_recheck(
+        directory, options.host, target, prior[field], current["receipt_sha256"]
+    )
+    return prior, current, row
+
+
+def recheck_receipt(root, directory, options):
+    """Revisit only the failed prerequisite or exact staged files. Never grant a full check."""
+    from . import cli_first_lap as lap, live_activity as live
+
+    deadline = time.monotonic() + 90
+    try:
+        prior, current, row = _recheck_input(root, directory, options, deadline)
+        base = options.recheck_receipt[2]
+        snapshot = current["snapshot"]
+        if base == "staged":
+            scope = "staged-files"
+            evidence = _rescan_paths(root, deadline, snapshot["head"], prior)
+        elif scope := _failed_prerequisite(prior):
+            evidence = _recheck_prerequisite(root, deadline, base, prior, scope)
+        else:
+            raise ValueError("Not a prerequisite-only block. Rerun the original check.")
+        if lap._check_snapshot(root, deadline, snapshot["base"], False) != snapshot:
+            raise ValueError("HEAD changed during verification.")
+        key = live._recheck_key(row)
+        result = dict(
+            schema="factory.live-recheck.v1",
+            original=key,
+            scope=scope,
+            head=snapshot["head"],
+            current_check=current["receipt_sha256"],
+            evidence=live.compat_sha(evidence),
+            release_approval=False,
+        )
+        result["receipt_sha256"] = live.compat_sha(result)
+        if not live._rechecked_scope(row, lambda _: result):
+            raise ValueError("Original outcome is ineligible for recheck.")
+        live.write_live_record(directory / f"recheck-{key}.json", result)
+        print(json.dumps(dict(result, details=evidence)))
+        return 0
+    except (KeyError, TypeError, AttributeError, TimeoutError) as error:
+        raise ValueError("Missing, malformed or timed-out recheck evidence.") from error
+
+
 def _run_live_surface(values: list[str]) -> int:
     """Open the Live pane or attach Studio without loading the full CLI."""
     from .cli_studio import attach_studio, run_live
@@ -272,6 +485,7 @@ def _run_live_surface(values: list[str]) -> int:
         panel_selector=_auto_panel,
         shell_host=_terminal_host(),
         launch_policy=apply_launch_default_mode,
+        recheck=recheck_receipt,
     )
 
 

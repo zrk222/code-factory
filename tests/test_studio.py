@@ -11270,6 +11270,177 @@ _NO_FINDING_FAILURES = {
 }
 
 
+def test_live_recheck_receipt_requires_same_host_and_current_head(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        cli_studio,
+        live_activity as live,
+    )
+
+    root = tmp_path.resolve()
+    directory = live.live_directory(root, create=True)
+    old = root / "old.json"
+    current = root / "current.json"
+    base = "a" * 40
+    failed = dict(
+        scope="pr",
+        verdict="BLOCK",
+        lanes=[],
+        actions=[
+            "Proof needs a clean worktree matching the snapshot and a committed base."
+        ],
+    )
+    failed["receipt_sha256"] = live.compat_sha(failed)
+    live.write_live_record(old, failed)
+    target = live.retry_target(
+        root, "factory", "check", ["check", "--root", ".", "--since", base]
+    )
+    row = dict(
+        schema=live.OPERATION_SCHEMA,
+        brick="factory",
+        action="check",
+        host="claude",
+        status="finished",
+        started_at="2025-01-01T00:00:00+00:00",
+        heartbeat_at="2025-01-01T00:00:01+00:00",
+        verdict="BLOCK",
+        exit_code=2,
+        target_sha256=live.compat_sha(target),
+        receipt_sha256=failed["receipt_sha256"],
+    )
+    live.write_live_record(directory / "attention-x.json", row)
+    current_snapshot = dict(
+        base=base, head="c" * 40, paths=["one.py"], change_sha256="d" * 64
+    )
+    report = dict(
+        scope="pr", verdict="WARN", snapshot=current_snapshot, lanes=[_scan_lane()]
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.write_live_record(current, report)
+    live.write_live_record(
+        directory / "operation-0001.json",
+        dict(
+            row,
+            exit_code=0,
+            started_at="2025-01-02T00:00:00+00:00",
+            heartbeat_at="2025-01-02T00:00:01+00:00",
+            receipt_sha256=report["receipt_sha256"],
+            verdict="WARN",
+        ),
+    )
+    monkeypatch.setattr(
+        live, "_daily_summary", lambda *args: dict(report, clean_commit=True)
+    )
+    options, _ = cli_studio._live_options(
+        ["--host", "codex", "--recheck-receipt", str(old), str(current), base]
+    )
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: current_snapshot)
+    with pytest.raises(ValueError, match="workspace and host"):
+        boot.recheck_receipt(root, directory, options)
+    options.host = "claude"
+    monkeypatch.setattr(
+        lap, "_check_snapshot", lambda *_: dict(current_snapshot, head="f" * 40)
+    )
+    with pytest.raises(ValueError, match="clean HEAD"):
+        boot.recheck_receipt(root, directory, options)
+    assert not list(directory.glob("recheck-*.json"))
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: current_snapshot)
+    assert boot.recheck_receipt(root, directory, options) == 0
+    assert len(list(directory.glob("recheck-*.json"))) == 1
+
+
+def test_live_recheck_refuses_other_failures_and_incomplete_coverage():
+    from factoryline.cli_bootstrap import _failed_prerequisite, _staged_rechecked
+
+    dirty = "Proof needs a clean worktree matching the snapshot and a committed base."
+    block = dict(scope="pr", verdict="BLOCK", lanes=[], actions=[dirty])
+    assert _failed_prerequisite(block) == "snapshot"
+    assert not _failed_prerequisite(dict(block, actions=[dirty, "unresolved"]))
+    assert not _failed_prerequisite(dict(block, lanes=[{"lane": "scan"}]))
+    assert not _failed_prerequisite(dict(block, verdict="INCOMPLETE"))
+    assembly = dict(
+        block,
+        missions=["app"],
+        lanes=[dict(lane="assembly", feature="app", state="BLOCK")],
+        actions=["Refresh app evidence. Run factory verify app --strict-release."],
+    )
+    assert _failed_prerequisite(assembly) == "assembly"
+    assert not _failed_prerequisite(dict(assembly, missions=["different"]))
+    assert not _failed_prerequisite(dict(assembly, task="fix"))
+    packets = [{"path": "one.py", "sha256": "b" * 64}]
+    scan = dict(
+        staged_scope=dict(
+            captured=packets,
+            excluded=[],
+            excluded_factory_paths=[],
+            deleted_or_nonregular=[],
+        ),
+        text_integrity=dict(omitted_count=0, findings=[]),
+        gate=dict(decision="PASS"),
+    )
+    assert _staged_rechecked(scan, packets)
+    assert not _staged_rechecked(scan, [])
+    assert not _staged_rechecked(dict(scan, gate={"decision": "BLOCK"}), packets)
+    assert not _staged_rechecked(
+        dict(scan, text_integrity={"omitted_count": 1}), packets
+    )
+    scan["staged_scope"]["excluded"] = ["lost.py"]
+    assert not _staged_rechecked(scan, packets)
+
+
+def test_live_recheck_is_history_only_and_bound_to_original(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.proof_delta_telemetry import _recheck_key
+
+    original = dict(
+        schema=live.OPERATION_SCHEMA,
+        brick="factory",
+        action="check",
+        host="codex",
+        status="finished",
+        started_at="2026-01-01T01:00:00+00:00",
+        heartbeat_at="2026-01-01T01:00:02+00:00",
+        target_sha256="1" * 64,
+        receipt_sha256="2" * 64,
+        verdict="BLOCK",
+        exit_code=2,
+    )
+    path = tmp_path / "attention-a.json"
+    live.write_live_record(path, original)
+
+    def project(i):
+        row = live._display_operation(str(path), i, 0).copy()
+        live._command_activity([row])
+        return row
+
+    assert not project(1).get("history_only")
+    pin = _recheck_key(original)
+    proof = dict(
+        schema="factory.live-recheck.v1",
+        original=pin,
+        scope="snapshot",
+        head="a" * 40,
+        current_check="3" * 64,
+        evidence="4" * 64,
+        release_approval=False,
+    )
+    marker = tmp_path / f"recheck-{pin}.json"
+    live.write_live_record(marker, proof)
+    assert not project(2).get("history_only")
+    live.write_live_record(marker, dict(proof, receipt_sha256=live.compat_sha(proof)))
+    row = project(3)
+    assert row["history_only"] and row["superseded"] and not row["resolved"]
+    assert row["verdict"] == "BLOCK" and not live._successful_retry(row)
+    for i, key in enumerate(
+        ["target_sha256", "host", "receipt_sha256", "started_at"], 4
+    ):
+        live.write_live_record(path, {**original, key: "c" * 64})
+        assert not project(i).get("history_only")
+
+
 @pytest.mark.parametrize("name", _NO_FINDING_FAILURES)
 def test_live_clean_committed_check_supersedes_a_failure_without_findings(
     tmp_path, name

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import shutil
 import os
 import sys
 from contextlib import contextmanager
@@ -116,8 +118,6 @@ def add_parser(sub) -> None:
 
 
 def _decision_sources(root: Path, base: str | None) -> list[Path]:
-    import subprocess
-
     demo = list((root / "examples" / "decision-tables" / "specs").glob("*.yaml"))
     if base is None:
         if not demo:
@@ -366,8 +366,6 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
 
 
 def _run_decisions(root: Path, base: str | None, selected: str | None = None) -> int:
-    import shutil
-    import subprocess
     from .studio_evidence import StudioRequestError, _guided_path
 
     try:
@@ -451,8 +449,6 @@ def _shadow_deltas(
 def _shadow_compile(
     root: Path, source: str, snapshots: tuple[dict, dict], compiler: str
 ) -> tuple[dict, dict]:
-    import shutil
-    import subprocess
     from tempfile import TemporaryDirectory
 
     executable = shutil.which("hsf")
@@ -548,8 +544,6 @@ def _shadow_proof(root: Path, proposal: str, raw: bytes) -> dict:
 
 
 def _run_shadow_decision(root: Path, proposal: str) -> int:
-    import subprocess
-
     from . import canonical_json_bytes, sha256_hex
     from .contract import write_atomic_json
     from .studio_evidence import _guided_path, _guided_write
@@ -627,8 +621,6 @@ def run(a) -> int:
 
 
 def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
-    import subprocess
-
     from .change_review import review_specline_diff
 
     try:
@@ -708,7 +700,6 @@ def _viewer_matches(port, expected) -> bool:
 
 def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
     """Use Live's package for built-ins and Doctor's script order for companions."""
-    import shutil
     from .worker_budget import cli_command
 
     if brick in {"factory", "appforge"}:
@@ -731,7 +722,6 @@ def _live_argv(brick: str, arguments: list[str]) -> list[str] | None:
 
 def _spawn_live(args):
     """Detach the UI from stdin, stdout and the lifetime of the terminal command."""
-    import subprocess
 
     return subprocess.Popen(
         args,
@@ -1035,7 +1025,6 @@ def _live_env(operation):
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
-    import subprocess
     from .live_activity import LiveOperation, live_input_file, retry_target
 
     brick, *arguments = command
@@ -1085,8 +1074,6 @@ def _run_live_operation(
 
 
 def _wait_for_live_operation(child, record) -> int:
-    import subprocess
-
     while True:
         try:
             result = child.wait(timeout=1)
@@ -1120,9 +1107,7 @@ def _live_options(values: list[str]):
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", choices=HOSTS, default="terminal")
-    parser.add_argument(
-        "--app", help="separate activity for this app or workflow inside the workspace"
-    )
+    parser.add_argument("--app", help="separate activity by app or workflow")
     parser.add_argument(
         "--page",
         choices=("activity", "appforge"),
@@ -1131,23 +1116,21 @@ def _live_options(values: list[str]):
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
-        "--terminal",
-        action="store_true",
-        help="show live brick status and the local UI link, once when piped",
+        "--recheck-receipt",
+        nargs=3,
+        metavar=("FAILED", "CURRENT", "BASE"),
+        help="Recheck a blocked prerequisite or previous staged paths at clean HEAD. Use staged as BASE for scans.",
     )
-    mode.add_argument(
-        "--attach", action="store_true", help="start or reuse the local viewer"
-    )
-    mode.add_argument(
-        "--assist",
-        action="store_true",
-        help="trusted local Git workspace only: prewarm offline staged scans and enable recheck in a standalone tab",
-    )
-    mode.add_argument(
-        "--popup",
-        action="store_true",
-        help="open the full Live controls in a phone-sized companion window",
-    )
+    for flag, description in (
+        ("--terminal", "show live brick status and the local UI link, once when piped"),
+        ("--attach", "start or reuse the local viewer"),
+        (
+            "--assist",
+            "trusted local Git workspace only: prewarm offline staged scans and enable recheck in a standalone tab",
+        ),
+        ("--popup", "open the full Live controls in a phone-sized companion window"),
+    ):
+        mode.add_argument(flag, action="store_true", help=description)
     mode.add_argument(
         "--present",
         choices=("popup", "vscode", "cursor", "jetbrains", "junie"),
@@ -1167,8 +1150,8 @@ def _live_options(values: list[str]):
         parser.error("use --popup alone with the local activity page")
     if options.assist and (separator < len(values) or options.page != "activity"):
         parser.error("use --assist alone with the local activity page")
-    if options.terminal and separator < len(values):
-        parser.error("use --terminal for viewing, or -- COMMAND to run a brick")
+    if (options.terminal or options.recheck_receipt) and separator < len(values):
+        parser.error("choose a viewer mode or -- COMMAND to run a brick")
     if separator < len(values) and not command:
         parser.error("supply a brick command after --")
 
@@ -1205,7 +1188,6 @@ def _panel_lines(panel, frame, width):
 
 
 def _terminal_view(root, directory):
-    import shutil
     from .live_activity import operations_panel
 
     interactive = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
@@ -1816,7 +1798,12 @@ def attach_studio(values, panel_selector, shell_host):
 
 
 def run_live(
-    values: list[str], *, panel_selector=None, shell_host=None, launch_policy=None
+    values: list[str],
+    *,
+    panel_selector=None,
+    shell_host=None,
+    launch_policy=None,
+    recheck=None,
 ) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
@@ -1824,6 +1811,7 @@ def run_live(
 
     options, command = _live_options(values)
     options.launch_policy = launch_policy
+    options.recheck = recheck
     if options.usage_stdin:
         return _record_live_usage(options, command)
     _select_live_mode(options, command, shell_host)
@@ -1867,6 +1855,10 @@ def _run_live_scope(options, command):
                 raise
             print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
             return _run_live_operation(root, None, command, options.host)
+        if options.recheck_receipt:
+            if not options.recheck:
+                raise ValueError("Start rechecks with factory-live.")
+            return options.recheck(root, directory, options)
         return _live_target(root, directory, options, command)
     except (OSError, ValueError) as error:
         print(f"Factory Live: {error}", file=sys.stderr)
