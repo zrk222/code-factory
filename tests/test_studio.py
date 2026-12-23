@@ -13219,3 +13219,137 @@ def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):
             assert page.locator("#foundry-floor").evaluate("""el =>
               !el.getAnimations({subtree:true}).some(a =>
                 ["hud-stamp","level-up"].includes(a.animationName))""")
+
+
+def test_live_optimize_cpu_button_and_loopback_endpoints(tmp_path, monkeypatch):
+    from factoryline import studio
+
+    html = studio._activity_html("tok-123", "bind-123")
+    assert 'id="optimize-cpu" type="button" hidden' in html
+    assert "/api/live/optimize-cpu" in html
+    assert "optimizeCpuBtn.hidden = true;" in html
+
+    fake_dry = {
+        "schema": "factory.doctor-cpu.v1",
+        "mode": "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": "win32",
+        "platform_remediation_supported": True,
+        "cpu_logical_count": 16,
+        "recommended_max_workers": 5,
+        "actions": [{"id": "windows_power_plan", "status": "planned"}],
+        "warnings": [],
+        "ok": True,
+    }
+    fake_applied = {
+        **fake_dry,
+        "mode": "applied",
+        "actions": [{"id": "windows_power_plan", "status": "applied"}],
+    }
+    monkeypatch.setattr(
+        "factoryline.policy_compiler.build_cpu_optimization_plan",
+        lambda *, apply=False: fake_applied if apply else fake_dry,
+    )
+
+    class _DummyAssistant:
+        def status(self, foreground=False):
+            return {"active": True}
+
+        def recheck(self):
+            return True
+
+    def _run_server(handler_base, assistant):
+        token = "tok-cpu-test"
+        cls = type(
+            "TestLiveCpuHandler",
+            (handler_base,),
+            {"studio_root": tmp_path, "studio_token": token, "assistant": assistant},
+        )
+        srv = studio._LiveServer(("127.0.0.1", 0), cls)
+        srv.workflow_scope = ""
+        srv.daemon_threads = True
+        srv.last_view = time.monotonic()
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return srv, token, t
+
+    # 1. Read-only viewer: GET reports needs_optimization=False, POST returns 405
+    srv_ro, tok_ro, t_ro = _run_server(studio._ActivityHandler, None)
+    try:
+        c = HTTPConnection("127.0.0.1", srv_ro.server_port, timeout=10)
+        c.request(
+            "GET", "/api/live/optimize-cpu", headers={"X-Factory-Studio-Token": tok_ro}
+        )
+        r = c.getresponse()
+        body = json.loads(r.read())
+        assert r.status == 200
+        assert body["assisted"] is False
+        assert body["needs_optimization"] is False
+        c.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={"X-Factory-Studio-Token": tok_ro},
+        )
+        r2 = c.getresponse()
+        r2.read()
+        assert r2.status == 405
+        c.close()
+    finally:
+        srv_ro.shutdown()
+        srv_ro.server_close()
+        t_ro.join(timeout=3)
+
+    # 2. Assisted viewer: GET reports needs_optimization=True, POST enforces origin/token and completes
+    srv_as, tok_as, t_as = _run_server(
+        studio._AssistedActivityHandler, _DummyAssistant()
+    )
+    try:
+        host = f"127.0.0.1:{srv_as.server_port}"
+        c = HTTPConnection("127.0.0.1", srv_as.server_port, timeout=10)
+        c.request(
+            "GET", "/api/live/optimize-cpu", headers={"X-Factory-Studio-Token": tok_as}
+        )
+        r = c.getresponse()
+        body = json.loads(r.read())
+        assert r.status == 200
+        assert body["assisted"] is True
+        assert body["needs_optimization"] is True
+
+        # Missing Origin / Sec-Fetch-Site must be rejected with 403
+        c.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={"X-Factory-Studio-Token": tok_as},
+        )
+        r_bad = c.getresponse()
+        r_bad.read()
+        assert r_bad.status == 403
+        c.close()
+
+        # Valid same-origin POST succeeds and marks completed=True, needs_optimization=False
+        c2 = HTTPConnection("127.0.0.1", srv_as.server_port, timeout=10)
+        c2.request(
+            "POST",
+            "/api/live/optimize-cpu",
+            body=b"",
+            headers={
+                "Host": host,
+                "Origin": f"http://{host}",
+                "Sec-Fetch-Site": "same-origin",
+                "Content-Length": "0",
+                "X-Factory-Studio-Token": tok_as,
+            },
+        )
+        r_ok = c2.getresponse()
+        ok_body = json.loads(r_ok.read())
+        assert r_ok.status == 200
+        assert ok_body["mode"] == "applied"
+        assert ok_body["completed"] is True
+        assert ok_body["needs_optimization"] is False
+        c2.close()
+    finally:
+        srv_as.shutdown()
+        srv_as.server_close()
+        t_as.join(timeout=3)

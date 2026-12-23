@@ -575,8 +575,15 @@
     html[data-theme-switching="true"] *, html[data-theme-switching="true"] *::before {
       transition: none !important;
     }
-    #reconnect[hidden], #copy-fallback[hidden] { display: none; }
+    #reconnect[hidden], #copy-fallback[hidden], #optimize-cpu[hidden] { display: none; }
     #reconnect { color: var(--warm); border-color: rgba(255, 203, 107, 0.45); }
+    #optimize-cpu {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      min-height: 36px; padding: 4px 10px; font-size: .8rem; font-weight: 600;
+      color: var(--accent); border-color: rgba(94, 242, 190, 0.38); background: var(--panel);
+    }
+    #optimize-cpu:hover:not(:disabled) { background-color: var(--panel-2); border-color: var(--accent); }
+    #optimize-cpu:disabled { opacity: .65; cursor: progress; }
     #copy-fallback { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -1820,8 +1827,8 @@
     html .bar #check-settings {display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:36px;font-size:.8rem}
     html:not([data-cf-mode="factory"]) .bar :is(#check-settings,#foundry-mode-switch) {display:none}
     @media(max-width:1240px) {
-      .bar #check-settings span,.bar .controls #appforge-gallery span {display:none}
-      html .bar .controls #check-settings {min-width:32px;padding:4px}
+      .bar #check-settings span,.bar .controls #appforge-gallery span,.bar .controls #optimize-cpu span {display:none}
+      html .bar .controls :is(#check-settings,#optimize-cpu) {min-width:32px;padding:4px}
     }
     @media(max-width:700px) {
       html[data-cf-mode="factory"] .bar .brand {flex:1 0 calc(100% - 135px)}
@@ -2416,6 +2423,9 @@
             <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
           </svg><span>AppForge</span>
         </a>
+        <button id="optimize-cpu" type="button" hidden title="Optimize Windows CPU power plan and background CF workers" aria-label="Optimize Windows CPU">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg><span>Optimize CPU</span>
+        </button>
         <button id="reconnect" type="button" hidden>Reconnect</button>
         <button id="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
@@ -8371,6 +8381,50 @@
         if (el) pipeline.observe(el, {childList:true, characterData:true, subtree:id==="running-count", attributeFilter:["hidden","data-state"]});
       }
       syncPipelineBar();
+      const optimizeCpuBtn = document.getElementById("optimize-cpu");
+      if (optimizeCpuBtn) {
+        let cpuOptimized = false;
+        const cpuLabel = optimizeCpuBtn.querySelector("span");
+        const checkCpuOptimization = async () => {
+          if (cpuOptimized || !token) return;
+          try {
+            const res = await fetch("/api/live/optimize-cpu", {
+              headers: { "X-Factory-Studio-Token": token },
+              signal: pollSignal(),
+            });
+            if (!res.ok) { optimizeCpuBtn.hidden = true; return; }
+            const data = await res.json();
+            if (!data.needs_optimization) { optimizeCpuBtn.hidden = true; return; }
+            const names = (data.actions || []).map((a) => a.id.replace(/_/g, " "));
+            optimizeCpuBtn.title = "Optimize Windows CPU: " + (names.join(", ") || "apply safe remediations");
+            optimizeCpuBtn.hidden = false;
+          } catch {
+            optimizeCpuBtn.hidden = true;
+          }
+        };
+        optimizeCpuBtn.addEventListener("click", async () => {
+          if (optimizeCpuBtn.disabled || cpuOptimized) return;
+          optimizeCpuBtn.disabled = true;
+          if (cpuLabel) cpuLabel.textContent = "Optimizing…";
+          try {
+            const res = await fetch("/api/live/optimize-cpu", {
+              method: "POST",
+              headers: { "X-Factory-Studio-Token": token },
+              signal: pollSignal(),
+            });
+            const data = res.ok ? await res.json() : null;
+            if (!res.ok || !data || !data.completed) throw new Error();
+            cpuOptimized = true;
+            optimizeCpuBtn.hidden = true;
+            announce("Windows CPU optimized.");
+          } catch {
+            optimizeCpuBtn.disabled = false;
+            if (cpuLabel) cpuLabel.textContent = "Optimize CPU";
+            announce("Could not optimize CPU. Ensure assisted mode is active.");
+          }
+        });
+        checkCpuOptimization();
+      }
     })();
   </script>
 </body>

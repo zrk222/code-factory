@@ -869,3 +869,49 @@ def run_doctor_fix_args(args: Any) -> int:
         as_json=bool(getattr(args, "json", False)),
         optimize_cpu=bool(getattr(args, "optimize_cpu", False)),
     )
+
+
+def live_cpu_optimize_response(handler: Any, *, apply: bool) -> None:
+    """Serve loopback-authenticated GET/POST `/api/live/optimize-cpu` for CF Live."""
+    assisted = getattr(handler, "assistant", None) is not None
+    if apply:
+        if not (
+            handler._has_local_host()
+            and handler.headers.get_all("Origin")
+            == ["http://" + handler.headers["Host"]]
+            and handler.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+            and handler.headers.get_all("Content-Length") == ["0"]
+            and "Transfer-Encoding" not in handler.headers
+            and handler._has_valid_token()
+        ):
+            handler._reject_post(403, "REFUSED", "Use the local assisted tab.")
+            return
+        plan = build_cpu_optimization_plan(apply=True)
+        failed = any(a.get("status") == "failed" for a in plan.get("actions", []))
+        completed = bool(plan.get("ok") and not failed)
+        handler._json(
+            200,
+            {
+                **plan,
+                "assisted": assisted,
+                "completed": completed,
+                "needs_optimization": not completed,
+            },
+        )
+        return
+    same = handler.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
+    if not (handler._has_local_host() and handler._has_valid_token() and same):
+        handler._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        return
+    plan = build_cpu_optimization_plan(apply=False)
+    needs = bool(
+        assisted and plan.get("platform_remediation_supported") and plan.get("actions")
+    )
+    handler._json(
+        200,
+        {
+            **plan,
+            "assisted": assisted,
+            "needs_optimization": needs,
+        },
+    )

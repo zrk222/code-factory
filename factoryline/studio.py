@@ -11,7 +11,7 @@ import secrets
 import socket
 import threading
 import webbrowser
-from functools import lru_cache
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -37,6 +37,7 @@ from .live_activity import (
     viewer_template,
 )
 from .meter import MeterLog, live_snapshot
+from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
     _candidate_approval,
@@ -3696,7 +3697,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             binding = _guided_digest(_guided_canonical(identity))
             self._serve_html(lambda token: _activity_html(token, binding))
             return True
-        routes = {
+        handler = {
             "/api/live/reporting": self._serve_reporting,
             "/api/live/reporting/summary": self._serve_reporting,
             "/api/live/stream": self._serve_live_stream,
@@ -3704,8 +3705,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/brick-router": self._serve_router_or_fixes,
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
-        }
-        handler = routes.get(self.path)
+            "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
+        }.get(self.path)
         if handler is None:
             return False
         handler()
@@ -3765,9 +3766,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             return live.check_live_stage(root, self.headers.get("X-Factory-Stage"))
         if self.path == "/api/live/studio":
             return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
-        return self._package_status(root)
-
-    def _package_status(self, root):
         from .continuation import persisted_intent_view
 
         return live._package_view(root, persisted_intent_view)
@@ -3795,11 +3793,12 @@ class _AssistedActivityHandler(_ActivityHandler):
 
     def _snapshot(self, root):
         frame = super()._snapshot(root)
-        command = frame["active_by_brick"].get("factory", {})
-        busy = command.get("action") in ("scan", "check")
+        busy = frame["active_by_brick"].get("factory", {}).get("action") in (
+            "scan",
+            "check",
+        )
         frame["assistant"] = self.assistant.status(foreground=busy)
-        ops_fn = getattr(self.assistant, "ops_status", None)
-        if callable(ops_fn):
+        if callable(ops_fn := getattr(self.assistant, "ops_status", None)):
             frame["ops"] = ops_fn()
         return frame
 
@@ -3807,6 +3806,8 @@ class _AssistedActivityHandler(_ActivityHandler):
         self.close_connection = True
         if self.path == "/api/live/ops":
             return self._post_ops()
+        if self.path == "/api/live/optimize-cpu":
+            return _live_cpu(self, apply=True)
         if self.path != "/api/live/recheck":
             return super().do_POST()
         if not (
