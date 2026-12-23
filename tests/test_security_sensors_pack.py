@@ -1744,3 +1744,32 @@ def _all_pattern_rules(core):
         if isinstance(rows, list) and rows and isinstance(rows[0], dict)
         if "pattern" in rows[0]
     ]
+
+
+def test_staged_workflow_syntax_is_checked_and_templates_stay_unsupported(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    good = "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo ${{ github.sha }}\n"
+    cases = {
+        "good.yml": good,
+        "tabs.yml": "on: push\njobs:\n\ta: 1\n",
+        "twice.yaml": good + "jobs: {}\n",
+        "empty.yml": "name: nothing runs\n",
+        "list.yml": "- on\n- jobs\n",
+    }
+    for name, text in cases.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    names = [f".github/workflows/{name}" for name in cases]
+    report = check_staged_text(tmp_path, names, len(names))
+    assert report["coverage"]["workflow"] == {"matched": 5, "checked": 5, "failed": 4}
+    assert {Path(row["path"]).name for row in report["findings"]} == set(cases) - {
+        "good.yml"
+    }
+    assert report["unsupported_extensions"] == []
+
+    (tmp_path / "chart.yml").write_text("a: {{ .Values.a }}\n{{- end }}\n")
+    template = check_staged_text(tmp_path, ["chart.yml"], 1)
+    assert template["findings"] == []
+    assert template["unsupported_extensions"] == [".yml"]

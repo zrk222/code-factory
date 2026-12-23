@@ -2923,6 +2923,18 @@ def test_core_0481_exception_is_explicit_and_protected() -> None:
     assert '"${exception_args[@]}"' in preflight["run"]
 
 
+def _run_workflow_python(code: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run an embedded workflow script the way the runner does: python with stdin."""
+    return subprocess.run(
+        [sys.executable, "-"],
+        input=code,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
 @pytest.mark.parametrize(
     ("enabled", "tag", "actor", "admitted"),
     [
@@ -2959,11 +2971,7 @@ def test_actual_cadence_workflow_rejects_unapproved_dispatch(
         "GITHUB_ACTOR": actor,
     }.items():
         monkeypatch.setenv(key, value)
-    if admitted:
-        exec(compile(code, "publish-cadence", "exec"), {})
-    else:
-        with pytest.raises(SystemExit):
-            exec(compile(code, "publish-cadence", "exec"), {})
+    assert (_run_workflow_python(code, tmp_path).returncode == 0) is admitted
 
 
 def _passing_reassessment() -> dict[str, object]:
@@ -3548,8 +3556,12 @@ def test_release_integrity_rejects_late_openvsx_authorization(tmp_path: Path) ->
     ("old", "new"),
     [
         (
-            'test "$RELEASE_REF" = vscode-v1.1.4+build.1 || { echo "The one-time exception is restricted to vscode-v1.1.4+build.1." >&2; exit 1; }',
+            'echo "A cadence exception must name its exact version." >&2\n              exit 1',
             "true",
+        ),
+        (
+            "version = version_opt_in\n",
+            'version = version_opt_in or "1.1.4"\n',
         ),
         (
             'test "$PUBLISH" = true || { echo "A cadence exception is valid only for an explicitly publishing run." >&2; exit 1; }',
@@ -4099,9 +4111,9 @@ def test_failed_or_malformed_receipt_is_rejected(tmp_path):
 @pytest.mark.parametrize(
     ("filename", "tag", "environment"),
     [
-        ("openvsx.yml", "vscode-v1.1.4+build.1", "openvsx"),
-        ("vscode-marketplace.yml", "vscode-v1.1.4+build.1", "vscode-marketplace"),
-        ("jetbrains-marketplace.yml", "jetbrains-v1.1.4", "jetbrains-marketplace"),
+        ("openvsx.yml", "vscode-v1.3.6", "openvsx"),
+        ("vscode-marketplace.yml", "vscode-v1.3.6", "vscode-marketplace"),
+        ("jetbrains-marketplace.yml", "jetbrains-v1.3.6", "jetbrains-marketplace"),
     ],
 )
 def test_editor_exception_receipt_binds_protected_dispatch(
@@ -4154,22 +4166,37 @@ def test_editor_exception_receipt_binds_protected_dispatch(
         "RELEASE_REF": tag,
         "PUBLISH": "true",
         "EXCEPTION_REASON": "Owner authorized this one release",
+        "EXCEPTION_VERSION": "1.3.6",
         "GITHUB_ACTOR": "zrk222",
         "GITHUB_ACTIONS": "true",
         "GITHUB_RUN_ID": "123",
         "GITHUB_RUN_ATTEMPT": "1",
     }.items():
         monkeypatch.setenv(key, value)
-    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "a" * 40)
-    exec(compile(code, filename, "exec"), {})
+    for command in (
+        ["init", "-q"],
+        ["config", "user.name", "release"],
+        ["config", "user.email", "release@example.invalid"],
+        ["commit", "-q", "--allow-empty", "-m", "candidate"],
+    ):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True)
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True
+    ).strip()
+    for blank in ("", "1.1.4"):
+        with monkeypatch.context() as unnamed:
+            unnamed.setenv("EXCEPTION_VERSION", blank)
+            refused = _run_workflow_python(code, tmp_path)
+        assert refused.returncode and "exact version" in refused.stderr
+    assert not (tmp_path / ".factory/release-cadence-exception.json").exists()
+    issued = _run_workflow_python(code, tmp_path)
+    assert issued.returncode == 0, issued.stderr
     receipt = json.loads(
         (tmp_path / ".factory/release-cadence-exception.json").read_text()
     )
     assert receipt["candidate_tag"] == tag
-    assert receipt.get("monthly_cap_exception", False) is (
-        environment != "jetbrains-marketplace"
-    )
-    assert receipt["source_commit"] == "a" * 40
+    assert receipt["monthly_cap_exception"] is True
+    assert receipt["source_commit"] == commit
     assert receipt["environment"] == environment
     assert receipt["publish_enabled"] and receipt["environment_authorized"]
     assert (
@@ -4186,8 +4213,8 @@ def test_editor_exception_receipt_binds_protected_dispatch(
         Path(".factory/release-cadence-exception.json"),
         {
             "version": "0.48.1",
-            "commit": "a" * 40,
-            "platform_versions": {"vscode": "1.1.4", "intellij": "1.1.4"},
+            "commit": commit,
+            "platform_versions": {"vscode": "1.3.6", "intellij": "1.3.6"},
         },
         "vscode" if environment != "jetbrains-marketplace" else "jetbrains",
         tag,
@@ -4205,21 +4232,21 @@ def test_editor_exception_receipt_binds_protected_dispatch(
         },
         validated,
     )
-    assert admitted is (environment != "jetbrains-marketplace")
+    assert admitted is True
     if environment == "openvsx":
         with pytest.raises(ValueError, match="candidate identity"):
             _cadence_exception_payload(
                 tmp_path,
                 Path(".factory/release-cadence-exception.json"),
-                {"commit": "a" * 40, "platform_versions": {"vscode": "1.1.4"}},
+                {"commit": commit, "platform_versions": {"vscode": "1.3.6"}},
                 "vscode",
                 tag,
                 {"approved_by": "other"},
             )
         return
     contract.write_text(json.dumps({"approved_by": "other"}))
-    with pytest.raises(AssertionError):
-        exec(compile(code, filename, "exec"), {})
+    refused = _run_workflow_python(code, tmp_path)
+    assert refused.returncode and "AssertionError" in refused.stderr
 
 
 def test_vscode_website_upload_defaults_to_no_cli_publication():

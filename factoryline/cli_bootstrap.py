@@ -35,7 +35,7 @@ Go further:
   Python-only scan   factory scan --static-only --root .
   Open Studio        factory studio --root .  or  factory studio --attach
   Watch live work    factory live --attach --root .  or  factory live --popup
-  Check the 5 bricks factory doctor
+  State and bricks   factory status  or  factory doctor
   Preview the chain  factory init && factory assemble <feature> --dry-run
   All commands       factory --help-all
 

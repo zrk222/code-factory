@@ -2287,7 +2287,7 @@ _DIRECT_ROUTES = {
             "cli_coordination",
             "operations-control lifecycle service-boundary repair-loop repo-coordinate",
         ),
-        ("cli_domain", "ontology mission-control"),
+        ("cli_domain", "ontology mission-control status"),
         ("cli_deep_audit", "deep-audit runtime-audit senior"),
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),

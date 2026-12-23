@@ -52,11 +52,29 @@ _TEXT_KINDS = {
     ".md": "markdown",
     ".markdown": "markdown",
 }
+_WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
 _CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
 
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError("Nonstandard JSON constant")
+
+
+def _text_kind(name: str) -> str | None:
+    """Other YAML may be a template, so only workflow files are parsed strictly."""
+    if _WORKFLOW.fullmatch(name.replace("\\", "/")):
+        return "workflow"
+    return _TEXT_KINDS.get(Path(name).suffix.lower())
+
+
+def _check_workflow(text: str) -> None:
+    """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
+    for _ in _policy_yaml(text):
+        pass
+    root = next(iter(_yaml_documents(text)), None)
+    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
+    if not {"on", "jobs"} <= set(keys):
+        raise ValueError("workflow needs on and jobs")
 
 
 def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
@@ -75,6 +93,8 @@ def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
+        elif kind == "workflow":
+            _check_workflow(text)
     except (ValueError, RecursionError) as exc:
         return getattr(
             exc, "lineno", None
@@ -104,7 +124,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
-        for kind in dict.fromkeys(_TEXT_KINDS.values())
+        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow"])
     }
     findings = []
     unsupported = set()
@@ -112,7 +132,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
-        kind = _TEXT_KINDS.get(suffix)
+        kind = _text_kind(name)
         if kind in {None, "source"} and suffix != ".py":
             unsupported.add(suffix or "(no extension)")
         if not kind:
@@ -1017,35 +1037,38 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _policy_yaml(text):
+def _yaml_documents(text):
+    """Parse without building objects, so tags and templates run nothing."""
     import yaml
 
     try:
-        for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
-            todo = [root]
-            seen = set()
-            while todo:
-                node = todo.pop()
-                if node is None or id(node) in seen:
-                    continue
-                seen.add(id(node))
-                if isinstance(node, yaml.SequenceNode):
-                    todo.extend(node.value)
-                elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml.ScalarNode)
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, scalar_type):
+def _policy_yaml(text):
+    for root in _yaml_documents(text):
+        todo = [root]
+        seen = set()
+        while todo:
+            node = todo.pop()
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if node.id == "sequence":
+                todo.extend(node.value)
+            elif node.id == "mapping":
+                yield from _policy_yaml_items(node, todo)
+
+
+def _policy_yaml_items(node, todo):
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, scalar_type) or key.value in keys:
+        if key.id != "scalar" or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, scalar_type) and (
-            rule := _policy_option(key.value, value.value)
-        ):
+        if value.id == "scalar" and (rule := _policy_option(key.value, value.value)):
             yield rule, key.start_mark.line + 1
         todo.append(value)
 
