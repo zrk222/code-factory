@@ -221,3 +221,46 @@ def test_cli_spec_validate_and_verify_are_read_only_replay_commands(
     )
     replay = json.loads(capsys.readouterr().out)
     assert replay["ok"] is True
+
+
+def _nested_merges(levels):
+    """Inline each level, so only the set constructor would ever expand the chain."""
+    body = "&a0 {" + ", ".join(f"k{n}: 1" for n in range(9)) + "}"
+    for level in range(1, levels + 1):
+        aliases = ", ".join([f"*a{level - 1}"] * 8)
+        body = f"&a{level} {{<<: [{body}, {aliases}]}}"
+    return f"x: !!set\n  <<: {body}"
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (_nested_merges(9), "could not determine a constructor"),
+        ("- !!set {<<: {b: 1}}", "could not determine a constructor"),
+        ("a: &x {k: 1}\nb: {<<: *x}", "could not determine a constructor"),
+        ("a: {=: 1}", "could not determine a constructor"),
+        ("[" * 101 + "]" * 101, "nested too deeply"),
+        ("[" * 5000 + "]" * 5000, "nested too deeply"),
+        ("{a: " * 5000 + "1" + "}" * 5000, "nested too deeply"),
+    ],
+)
+def test_unique_yaml_refuses_hostile_structure_before_building_it(
+    monkeypatch, source, reason
+):
+    from factoryline import full_stack_ux_spec
+
+    def unreachable(*_):
+        raise AssertionError("hostile YAML must be refused before it is built")
+
+    constructor = full_stack_ux_spec._UniqueKeyConstructor
+    monkeypatch.setattr(constructor, "construct_document", unreachable)
+    with pytest.raises(yaml.YAMLError, match=reason):
+        full_stack_ux_spec.read_unique_yaml(source)
+
+
+def test_unique_yaml_still_reads_shared_values_and_empty_input():
+    from factoryline.full_stack_ux_spec import read_unique_yaml
+
+    shared = [1, {"b": "c"}]
+    assert read_unique_yaml("a: &x [1, {b: c}]\nd: *x") == {"a": shared, "d": shared}
+    assert read_unique_yaml("") is None

@@ -12774,16 +12774,16 @@ def test_decision_safe_yaml_reads_plain_data_with_either_parser(monkeypatch):
     import sys
     import yaml
     from types import SimpleNamespace
-    from factoryline import read_yaml
+    from factoryline.studio_evidence import _safe_yaml
 
-    assert read_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
+    assert _safe_yaml(b"steps: [{id: a}]") == {"steps": [{"id": "a"}]}
     with pytest.raises(yaml.YAMLError):
-        read_yaml("!!python/object/apply:os.getcwd []")
+        _safe_yaml("!!python/object/apply:os.getcwd []")
     without_c = SimpleNamespace(
         __with_libyaml__=False, SafeLoader="safe", load=lambda raw, Loader: Loader
     )
     monkeypatch.setitem(sys.modules, "yaml", without_c)
-    assert read_yaml(b"steps: []") == "safe"
+    assert _safe_yaml(b"steps: []") == "safe"
 
 
 _FACTORY_THEME_AUDIT = r"""() => {
