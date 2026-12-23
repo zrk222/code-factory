@@ -614,11 +614,8 @@ def record_cli_check(root, report):
             != compat_sha({k: v for k, v in report.items() if k != "receipt_sha256"})
         ):
             return
-        if live._nothing_checked(report) and not path.exists():
-            path, summary = path.with_suffix(".current"), {"not_run": "empty"}
-        else:
-            summary = live._external_result(report)
-        live.write_live_record(path, summary)
+        suffix, summary = live._external_record(report, path.exists())
+        live.write_live_record(path.with_suffix(suffix), summary)
     except (OSError, ValueError, KeyError, TypeError):
         return
 

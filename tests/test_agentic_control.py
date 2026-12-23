@@ -7010,3 +7010,520 @@ def test_complete_audit_text_and_incomplete_security_coverage(host, host_repo):
         {"leads": [1]},
     ):
         assert not post("factory audit security --json", json.dumps(report | change))
+
+
+# --- An open failure blocks the next move ----------------------------------
+@pytest.fixture
+def captured(tmp_path, monkeypatch):
+    """Record real Live results for one session, as factory-live does."""
+    import tempfile
+
+    from factoryline import cli_agent, live_activity as live
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    for name in ("FACTORY_LIVE_APP", "T3CODE_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(
+        cli_agent, "_ensure_doctor", lambda *_: (True, {"ok": True, "url": None})
+    )
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    (repo / ".git" / "worktrees" / "other").mkdir(parents=True)
+    other.mkdir()
+    (other / ".git").write_text(f"gitdir: {repo / '.git' / 'worktrees' / 'other'}\n")
+    (repo / ".git" / "worktrees" / "other" / "gitdir").write_text(f"{other / '.git'}\n")
+
+    def record(exit_code=2, session="s1", root=repo, action="check", measured=True):
+        label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+        with live.app_scope(label):
+            target = live.retry_target(root, "factory", action, [])
+            operation = live.LiveOperation(
+                live.live_directory(root, create=True),
+                "factory",
+                action,
+                "claude",
+                target=target,
+            )
+            if measured and action == "check" and exit_code == 0:
+                report = dict(
+                    schema="factory.check.v1",
+                    verdict="PASS",
+                    scope="staged",
+                    task=None,
+                    elapsed_ms=20,
+                    policy="warn",
+                    lanes=[
+                        dict(
+                            lane="scan",
+                            state="PASS",
+                            complete=True,
+                            audited=1,
+                            static_findings=0,
+                            leads=0,
+                            omitted=0,
+                            pattern_state="OK",
+                        )
+                    ],
+                    snapshot=dict(
+                        base="b" * 40, head="c" * 40, change_sha256="d" * 64, paths=[]
+                    ),
+                )
+                report["receipt_sha256"] = live.compat_sha(report)
+                live.record_daily_check(root, report, operation=operation.path)
+            operation.record(status="finished", exit_code=exit_code)
+
+    return SimpleNamespace(repo=repo, other=other, record=record)
+
+
+def _try(captured, capsys, monkeypatch, command: str, session="s1") -> dict:
+    event = dict(
+        hook_event_name="PreToolUse",
+        session_id=session,
+        cwd=str(captured.repo),
+        tool_name="Bash",
+        tool_input={"command": command},
+    )
+    reply = _hook(capsys, monkeypatch, "claude-pre-tool", event)
+    return reply.get("hookSpecificOutput", {})
+
+
+def _end_turn(captured, capsys, monkeypatch, active=False) -> dict:
+    event = dict(
+        hook_event_name="Stop",
+        session_id="s1",
+        cwd=str(captured.repo),
+        stop_hook_active=active,
+        last_assistant_message="Here is where things stand.",
+    )
+    return _hook(capsys, monkeypatch, "stop-gate", event)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git -C ../other push origin HEAD:main",
+        "cd x && git -c a.b=c push",
+        "gh pr create --title x",
+        "gh pr merge 5 --auto",
+        "gh workflow run ci.yml",
+        "npm publish",
+        "bash -c 'git push'",
+    ],
+)
+def test_open_failure_blocks_shipping_even_with_hooks_off(
+    captured, capsys, monkeypatch, command
+) -> None:
+    assert _try(captured, capsys, monkeypatch, command) == {}
+    captured.record()
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    refused = _try(captured, capsys, monkeypatch, command)
+    assert refused["permissionDecision"] == "deny"
+    assert "`factory check`" in refused["permissionDecisionReason"]
+    assert "exit code 2" in refused["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git commit -m 'git push later'", "pytest -q", "rg 'gh pr merge'", "git status"],
+)
+def test_open_failure_leaves_the_fix_possible_and_names_it(
+    captured, capsys, monkeypatch, command
+) -> None:
+    captured.record()
+    reply = _try(captured, capsys, monkeypatch, command)
+    assert "permissionDecision" not in reply
+    assert "before any other work" in reply["additionalContext"]
+
+
+def test_a_passing_rerun_lifts_the_block(captured, capsys, monkeypatch) -> None:
+    captured.record()
+    captured.record(exit_code=0, measured=False)
+    assert _end_turn(captured, capsys, monkeypatch)["decision"] == "block"
+    captured.record(exit_code=0)
+    assert _try(captured, capsys, monkeypatch, "git push") == {}
+    assert _end_turn(captured, capsys, monkeypatch) == {}
+
+
+def test_only_the_same_command_or_a_clean_commit_check_answers_a_failure(
+    captured, monkeypatch
+) -> None:
+    from factoryline import ide_playbook, live_activity as live
+
+    def row(second, exit_code, target="a", **extra):
+        return dict(
+            brick="factory",
+            action="check",
+            status="finished",
+            exit_code=exit_code,
+            target_sha256=target * 64,
+            started_at=f"2026-12-23T00:00:0{second}+00:00",
+            heartbeat_at=f"2026-12-23T00:00:0{second}+00:00",
+            observations=0,
+            **extra,
+        )
+
+    captured.record()  # the folder exists; the rows below replace its content
+    failed = row(1, 2, verdict="BLOCK")
+    cases = [
+        ([row(2, 0, verdict="WARN"), failed], False),
+        ([row(2, 0, verdict="WARN", clean_rerun=True), failed], True),
+        ([row(2, 0, target="b", verdict="PASS"), failed], False),
+        ([row(2, 0, target="b", verdict="WARN", clean_commit=True), failed], False),
+        (
+            [
+                row(2, 0, target="b", verdict="WARN", clean_commit=True),
+                dict(failed, no_findings=True),
+            ],
+            True,
+        ),
+        (
+            [
+                row(2, 0, verdict="PASS"),
+                dict(failed, heartbeat_at="2026-12-23T00:00:03+00:00"),
+            ],
+            False,
+        ),
+        ([failed, row(0, 0, verdict="PASS")], False),
+    ]
+    for rows, answered in cases:
+        monkeypatch.setattr(
+            live,
+            "_workspace_operations",
+            lambda _, r=rows: ([dict(v) for v in r], None),
+        )
+        found = ide_playbook._open_failure(captured.repo, "s1", "claude")
+        assert (found is None) is answered
+
+
+def test_a_failure_in_another_worktree_counts_but_not_another_sessions(
+    captured, capsys, monkeypatch
+) -> None:
+    captured.record(session="someone-else")
+    assert _try(captured, capsys, monkeypatch, "git push") == {}
+    captured.record(root=captured.other)
+    refused = _try(captured, capsys, monkeypatch, "git push")
+    assert str(captured.other) in refused["permissionDecisionReason"]
+
+
+def test_open_failure_refuses_the_stop_with_the_gate_off_then_tells_the_user(
+    captured, capsys, monkeypatch
+) -> None:
+    captured.record()
+    monkeypatch.setenv("FACTORY_STOP_GATE", "off")
+    for active in (False, True, True):
+        refused = _end_turn(captured, capsys, monkeypatch, active)
+        assert refused["decision"] == "block" and "still open" in refused["reason"]
+    ended = _end_turn(captured, capsys, monkeypatch, True)
+    assert set(ended) == {"systemMessage"}
+    assert "failure still open" in ended["systemMessage"]
+    # The next turn starts over, and shipping never opened up.
+    assert _end_turn(captured, capsys, monkeypatch)["decision"] == "block"
+    refused = _try(captured, capsys, monkeypatch, "git push")
+    assert refused["permissionDecision"] == "deny"
+
+
+def test_an_unreadable_live_record_is_treated_as_open(
+    captured, capsys, monkeypatch
+) -> None:
+    from factoryline import live_activity as live
+
+    captured.record(exit_code=0)
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("bad record")
+
+    monkeypatch.setattr(live, "_workspace_operations", broken)
+    refused = _try(captured, capsys, monkeypatch, "git push")
+    assert "cannot be read" in refused["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_other_hosts_cannot_end_a_turn_on_an_open_failure(
+    host, host_repo, monkeypatch
+) -> None:
+    from factoryline import ide_playbook
+
+    repo, _ = host_repo
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setattr(
+        ide_playbook,
+        "_open_failure",
+        lambda *_: ("id", "`factory check` ended BLOCK"),
+    )
+    reply = _host(host, "stop", {"cwd": str(repo), "session_id": "s1"})
+    assert "ended BLOCK" in (reply.get("followup_message") or reply["reason"])
+
+
+# --- A check that already has its answer is not run again ------------------
+@pytest.fixture
+def checked(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.delenv("FACTORY_CLAUDE_HOOKS", raising=False)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"]
+    for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-qm", "x"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    def call(event_name, command, **extra):
+        hook = {"PreToolUse": "claude-pre-tool", "PostToolUse": "claude-post-tool"}
+        event = dict(
+            hook_event_name=event_name,
+            session_id="s1",
+            cwd=str(repo),
+            tool_name="Bash",
+            tool_input={"command": command},
+            **extra,
+        )
+        reply = _hook(capsys, monkeypatch, hook[event_name], event)
+        return reply.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+    def run(command, output="3 passed in 0.10s", during=lambda: None):
+        if refused := call("PreToolUse", command):
+            return refused
+        during()
+        call("PostToolUse", command, tool_response={"stdout": output, "stderr": ""})
+        return ""
+
+    return SimpleNamespace(repo=repo, run=run, call=call)
+
+
+_CF_RUN = "factory-live --root . --host claude -- factory check --staged"
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_duplicate_verification_is_not_a_pass_or_a_failure(as_json, capsys):
+    from factoryline import cli_agent, cli_bootstrap
+
+    cli_bootstrap._say_unchanged(as_json)
+    output = capsys.readouterr().out
+    use = {"id": "r", "name": "Bash", "input": {"command": _CF_RUN}}
+    assert cli_agent._tool_event(use, {"r": (False, output)}) is None
+    assert cli_agent._tool_event(use, {"r": (True, output)})[-1] is False
+
+
+@pytest.mark.parametrize(
+    ("command", "response"),
+    [
+        ("pytest -q tests", {"stdout": "3 passed", "exit_code": 1}),
+        ("pytest -q tests", {"stdout": "3 passed", "stderr": "BUILD FAILED"}),
+        (_CF_RUN, {"stdout": "WARN  pr check (9 ms).", "exit_code": 2}),
+        (_CF_RUN, {"stdout": "WARN  pr check (9 ms).\nBLOCK  later check"}),
+        (_CF_RUN, {"stdout": '{"verdict":"BLOCK","lane":{"verdict":"WARN"}}'}),
+    ],
+)
+def test_failed_tool_cannot_suppress_a_retry(checked, command, response):
+    assert not checked.call("PreToolUse", command)
+    checked.call("PostToolUse", command, tool_response=response)
+    assert not checked.call("PreToolUse", command)
+
+
+@pytest.mark.parametrize(
+    ("command", "output"),
+    [("pytest -q tests", "3 passed in 0.10s"), (_CF_RUN, "WARN  pr check (9 ms).")],
+)
+def test_a_finished_check_is_refused_until_the_code_changes(
+    checked, command, output
+) -> None:
+    assert checked.run(command, output) == ""
+    assert "already finished on this exact code" in checked.run(command, output)
+    (checked.repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    assert checked.run(command, output) == ""
+    assert "already finished" in checked.run(command, output)
+    (checked.repo / "new.py").write_text("y = 1\n", encoding="utf-8")
+    assert checked.run(command, output) == ""
+
+
+@pytest.mark.parametrize("output", ["1 failed, 2 passed in 0.10s", ""])
+def test_a_check_without_a_passing_answer_can_run_again(checked, output) -> None:
+    assert checked.run("pytest -q tests", output) == ""
+    assert checked.run("pytest -q tests", output) == ""
+
+
+def test_an_edit_during_a_check_leaves_it_unanswered(checked) -> None:
+    def edit():
+        (checked.repo / "app.py").write_text("x = 3\n", encoding="utf-8")
+
+    assert checked.run("pytest -q tests", during=edit) == ""
+    assert checked.run("pytest -q tests") == ""
+
+
+def test_an_answer_expires(checked, monkeypatch) -> None:
+    from factoryline import failure_guidance
+
+    assert checked.run("pytest -q tests") == ""
+    monkeypatch.setattr(failure_guidance, "_REPEAT_SECONDS", 0)
+    assert checked.run("pytest -q tests") == ""
+
+
+_PROVED = "tests/test_app.py::test_x"
+_PROOF_LANE = {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK", "test": _PROVED}
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        json.dumps({"verdict": "WARN", "lanes": [{"lane": "scan"}, _PROOF_LANE]}),
+        f"WARN  pr check (9 ms).\n  first-proof  TEST_CAUGHT_BREAK  {_PROVED}\n",
+    ],
+)
+def test_the_test_cf_proved_is_not_run_again_on_its_own(checked, report) -> None:
+    assert checked.run(_CF_RUN + " --json", report) == ""
+    refused = checked.run(f"python -m pytest -q {_PROVED}")
+    assert "already ran these tests" in refused
+    # Wider, different or measured runs still answer something the check did not.
+    for command in (
+        "python -m pytest -q tests/test_app.py",
+        f"pytest {_PROVED} tests/test_app.py::test_y",
+        f"pytest --cov=app {_PROVED}",
+    ):
+        assert checked.run(command) == ""
+
+
+def test_a_test_the_report_only_mentions_still_runs(checked) -> None:
+    lane = {**_PROOF_LANE, "state": "HOLLOW_TEST_DETECTED"}
+    report = {"verdict": "WARN", "lanes": [lane], "actions": [f"See {_PROVED}"]}
+    assert checked.run(_CF_RUN + " --json", json.dumps(report)) == ""
+    assert checked.run(f"pytest {_PROVED}") == ""
+
+
+def test_code_state_sees_new_files_above_the_current_folder(checked) -> None:
+    from factoryline.failure_guidance import _code_state
+
+    inner = checked.repo / "pkg"
+    inner.mkdir()
+    before = _code_state([inner])
+    (checked.repo / "top.py").write_text("x = 1\n", encoding="utf-8")
+    assert before and _code_state([inner]) != before
+    assert _code_state([checked.repo / "missing"]) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "ships"),
+    [
+        ('git -C "C:/My Project" push', True),
+        ('git -c user.name="a b" push', True),
+        ("gh -R o/r pr create", True),
+        ("gh --repo o/r pr merge 1", True),
+        ("gh api -X PUT repos/o/r/pulls/1/merge", True),
+        ('cmd /c "git push"', True),
+        ('& "C:/Program Files/Git/bin/git.exe" push', True),
+        ("git \\\n push", True),
+        ("pnpm -r publish", True),
+        ("npm --workspace x publish", True),
+        ("git commit -m x # it's done\ngit push origin 'HEAD'", True),
+        ("timeout 60 git push", True),
+        ("timeout -k 5 60 git push", True),
+        ("timeout -s KILL 60 git push", True),
+        ("sudo -u me git push", True),
+        ("env -u X git push", True),
+        ("time -p git push", True),
+        ("xargs -n 1 git push", True),
+        ("uv run twine upload dist/x", True),
+        ("uv run --with twine twine upload dist/x", True),
+        ('echo "$(git push)"', True),
+        ("gh pr create -h main", True),
+        ("gh api -f title=x repos/o/r/pulls", True),
+        ("echo '$(git push)'", False),
+        ("sudo echo git push", False),
+        ("uv run pytest tests", False),
+        ("npm publish -h", False),
+        ("gh api repos/o/r/pulls -q .title", False),
+        ("GIT_TRACE=1 git push", True),
+        ("if true; then git push; fi", True),
+        ("python -m twine upload dist/x", True),
+        ("bash -lc 'cd x && git push'", True),
+        ('git -c a=b commit -m "do not git push"', False),
+        ('grep -c "docker push" x.yml', False),
+        ('sort -c "git push"', False),
+        ('git commit -m "a" # then git push', False),
+        ("echo git push", False),
+        ("git push --help", False),
+        ("git push --dry-run", False),
+        ("git commit -F - <<EOF\ngit push later\nEOF", False),
+        ("git stash push -m x", False),
+        ("gh pr view 5", False),
+        ("gh api repos/o/r/pulls/1", False),
+        ("bash -c 'git status'", False),
+    ],
+)
+def test_ships_reads_commands_and_not_the_text_in_them(command, ships) -> None:
+    from factoryline.guardrails import _ships
+
+    assert _ships(command) is ships
+
+
+def test_ships_stays_fast_on_long_commands() -> None:
+    import time
+
+    from factoryline.guardrails import _ships
+
+    started = time.perf_counter()
+    for command in ("git " + "-v " * 20000 + "status", "'" * 20001, "a\\" * 20000):
+        assert _ships(command) is False
+    assert time.perf_counter() - started < 5
+
+
+def test_relative_worktree_links_are_found(tmp_path) -> None:
+    from factoryline.ide_playbook import _sibling_roots
+
+    repo, other = tmp_path / "repo", tmp_path / "other"
+    link = repo / ".git" / "worktrees" / "other"
+    link.mkdir(parents=True)
+    other.mkdir()
+    (other / ".git").write_text("gitdir: ../repo/.git/worktrees/other\n")
+    (link / "gitdir").write_text("../../../../other/.git\n")
+    assert _sibling_roots(repo) == [repo, other]
+    assert set(_sibling_roots(other)) == {repo, other}
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
+def test_a_host_that_never_says_it_was_refused_still_gets_out(
+    host, host_repo, monkeypatch
+) -> None:
+    from factoryline import ide_playbook
+
+    repo, _ = host_repo
+    found = ("id", "`factory check` ended BLOCK")
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: found)
+    stop = {"cwd": str(repo), "session_id": "s1"}
+    refused = [
+        bool(reply.get("decision") or reply.get("followup_message"))
+        for reply in (_host(host, "stop", stop) for _ in range(5))
+    ]
+    assert refused == [True, True, True, False, False]
+    monkeypatch.setattr(ide_playbook, "_STOP_QUIET_SECONDS", -1)
+    reply = _host(host, "stop", stop)
+    assert reply.get("decision") or reply.get("followup_message")
+
+
+def test_code_state_sees_the_staging_area_and_a_moved_base(checked) -> None:
+    from factoryline.failure_guidance import _run_identity
+
+    def git(*args):
+        who = ("-c", "user.name=T", "-c", "user.email=t@example.invalid")
+        subprocess.run(["git", *who, *args], cwd=checked.repo, check=True)
+
+    def identity():
+        command = "factory check --since base"
+        return _run_identity(
+            {"cwd": str(checked.repo), "tool_input": {"command": command}}
+        )
+
+    assert identity() is None  # an unknown base has no comparable answer
+    git("branch", "base")
+    seen = [identity()[2]]
+    (checked.repo / "new.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "-N", "new.py")
+    seen.append(identity()[2])
+    git("add", "new.py")
+    seen.append(identity()[2])
+    git("commit", "-qm", "next")
+    seen.append(identity()[2])
+    git("branch", "-f", "base", "HEAD")
+    seen.append(identity()[2])
+    assert len(set(seen)) == len(seen)

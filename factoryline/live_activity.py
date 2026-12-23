@@ -26,7 +26,8 @@ from .proof_delta_telemetry import (
     _parse_time,
     _snapshot_key,
     _challenge_alias,
-    _external_result,  # noqa: F401 - used by the external check recorder
+    _external_record,  # noqa: F401 - used by the external check recorder
+    _not_run_view,
     _nothing_checked,
     _NOT_RUN_NOTES,
     _not_run,
@@ -1131,10 +1132,8 @@ class LiveOperation:
         )
         if status != "running":
             note = live_record(self.path.with_suffix(".current")).get("not_run")
-            if note == "empty" and self.path.with_suffix(".daily").exists():
-                note = None  # Watch mode reuses one operation. A real result wins.
-            if note in _NOT_RUN_NOTES and exit_code == 2:
-                self.state["not_run"] = note
+            checked = self.path.with_suffix(".daily").exists()
+            self.state.update(_not_run_view(note, checked, exit_code))
             self.state.pop("input_file", None)
             if self.state["action"] == "scan":
                 view = _scan_summary(live_record(self.path.with_suffix(".daily")))

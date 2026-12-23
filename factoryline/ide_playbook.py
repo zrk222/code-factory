@@ -19,6 +19,24 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
+from .failure_guidance import _ledger_events
+from .guardrails import (  # noqa: F401 - cli_agent reads them here
+    _cd_check_rerun,
+    _PATCH_FILES,
+    _HOST_EDITS,
+    _HOST_SHELLS,
+    _host_inputs,
+    _host_output,
+    _host_reply,
+    _runs_checks_directly,
+    _edits_nothing,
+    _REDIRECT,
+    _shell_text,
+    _ships,
+    _without_heredocs,
+)
+
 SUPPORTED_JOURNEYS = ("solo", "team", "enterprise")
 
 
@@ -320,59 +338,8 @@ _HOST_FILES = {
 }
 
 
-_LEDGER_ROWS = 2000
-
-
 def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
-
-
-_REDIRECT = re.compile(
-    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
-    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
-)
-_HEREDOC = re.compile(
-    r"^(?P<lead>[^\n]*<<-?[ \t]*(['\"])(?P<tag>\w+)\2[^\n]*\n)"
-    r"(?:.*\n)*?[ \t]*(?P=tag)[ \t]*$",
-    re.MULTILINE,
-)
-_RUNS_INPUT = re.compile(
-    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k)?sh|py|python[\d.]*|node|bun|deno|ruby|perl"
-    r"|php|pwsh|powershell|ed|ex|xargs|eval|source)(?:\.exe)?(?=[\s;&|)]|$)"
-)
-_ASSIGNED = re.compile(
-    r"(?:^|[\n;]|&&)\s*([A-Za-z_]\w*)=([^\s;&|$`\"'()<>]+)(?=\s*(?:;|&&|\n))"
-)
-
-
-def _without_heredocs(command: str) -> str:
-    """Drop quoted heredoc text, which is data unless an interpreter reads it."""
-    return _HEREDOC.sub(
-        lambda m: m[0] if _RUNS_INPUT.search(m["lead"]) else m["lead"], command
-    )
-
-
-_DIRECT_CHECK = re.compile(
-    r"(?:^|[;&|(\n]\s*|\s-m\s+|/|\\)(?:pytest|ruff|mypy|pyright|jest|vitest|tox|nox)(?:\.exe)?(?=\s|$)"
-    r"|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint)\b"
-    r"|\b(?:go|cargo|dotnet)\s+(?:test|vet|clippy)\b"
-)
-
-
-def _runs_checks_directly(command: str) -> bool:
-    """True when a shell command starts a test runner or linter by itself."""
-    quoted = r"\x22[^\x22]*\x22|\x27[^\x27]*\x27"
-    return bool(_DIRECT_CHECK.search(re.sub(quoted, "x", _without_heredocs(command))))
-
-
-def _deny(reason: str) -> dict[str, Any]:
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }
 
 
 def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -402,56 +369,6 @@ def _git_out(root: Path, *args: str) -> bytes:
     return done.stdout
 
 
-def _shell_text(command: str) -> str:
-    """The command without heredoc data, with names it sets exactly once filled in."""
-    text = _without_heredocs(command)
-    for name, value in _ASSIGNED.findall(text):
-        if len(re.findall(rf"(?<![$\w{{/.-]){name}\b", text)) == 1:
-            text = re.sub(rf"\$(?:\{{{name}\}}|{name}\b)", lambda _, v=value: v, text)
-    return text
-
-
-_READERS = r"(?:cat|cd|grep|head|ls|rg|tail|wc|git\s+(?:diff|grep|log|show|status))"
-_READ_ONLY = re.compile(rf"\s*{_READERS}(?:\s[^;&|`$()<>\n]*)?")
-_QUOTED = re.compile(r"\x27[^\x27\n]*\x27|\x22[^\x22\n]*\x22")
-_WRITE_OPTION = re.compile(
-    r"(?:^|[\s\x27\x22])-(?:[A-Za-z]*O|-o(?!ne|nly))"
-)  # git grep -O, --output
-
-
-def _edits_nothing(command: str, mutate: re.Pattern) -> bool:
-    """Whether every part is a known reader whose quoted text only looks like an edit.
-
-    Escapes and expansions make quotes ambiguous, so they keep the usual rule. So
-    does anything that is not a plain reader, such as awk, python or a redirect.
-    """
-    if re.search(r"[\\$`]", command) or _WRITE_OPTION.search(command):
-        return False
-    bare = _QUOTED.sub("x", command)
-    if re.search(r"[\x27\x22]", bare) or mutate.search(bare):
-        return False
-    return all(_READ_ONLY.fullmatch(p) for p in re.split(r"&&|\|\||[;|\n]", bare))
-
-
-_CD_CHECK = re.compile(
-    r"\s*cd\s+(?P<dir>\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&\s*"
-    r"(?P<live>(?:timeout\s+\d+\s+)?factory-live)(?P<options>(?:\s[^;&|\n]*?)?)"
-    r"(?P<check>\s--\s+factory\s+check\b[^;&|\n]*?)(?:[ \t]+2>&1)?\s*"
-)
-_LIVE_ROOT = re.compile(r"\s--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|\S+)")
-
-
-def _cd_check_rerun(command: str) -> str | None:
-    """The same check without its leading `cd`, naming the folder it covers."""
-    if not (found := _CD_CHECK.fullmatch(command)):
-        return None
-    root, folder = _LIVE_ROOT.search(found["options"]), found["dir"]
-    if root and root[1].strip("\"'") not in (".", "./"):
-        return None  # another root: this rewrite could name the wrong folder
-    options = _LIVE_ROOT.sub("", found["options"])
-    return f"{found['live']} --root {folder}{options}{found['check']}"
-
-
 def _failed_check_label(name: str, output: str) -> str:
     """Add the verdict and first next step of a finished check to its label."""
     try:
@@ -475,9 +392,15 @@ _NEXT_STEPS = {
 }
 
 
+def _live_module() -> Any:
+    from . import live_activity  # slow to import, so only a hook that reads it does
+
+    return live_activity
+
+
 def _open_work(root: Path, session: str) -> str:
     """Name this session's open Live result in words; private text never enters."""
-    from . import live_activity as live
+    live = _live_module()
 
     label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
     try:
@@ -827,93 +750,128 @@ def _pane_note(url: str, key: str) -> str:
     return note
 
 
-_PATCH_FILES = re.compile(
-    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
-)
-_HOST_EDITS = frozenset(
-    {"apply_patch", "edit", "write", "multiedit", "create", "delete", "notebookedit"}
-)
-_HOST_SHELLS = frozenset({"bash", "shell", "powershell", "exec_command", "terminal"})
+# --- Open failures come first -----------------------------------------------
+# A captured failure must be fixed before the agent moves on. This rule has no
+# setting: *_HOOKS=off and FACTORY_STOP_GATE=off pause the other hooks only.
+_STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
+_STOP_QUIET_SECONDS = 600
 
 
-def _host_output(response: object, failure) -> tuple[bool, str]:
-    """Whether a tool failed, and its text, from any host's tool result shape."""
-    if not isinstance(response, dict):
-        return False, "" if response is None else str(response)[-200_000:]
-    code = next(
-        (response[k] for k in ("exit_code", "exitCode", "returncode") if k in response),
-        0,
-    )
-    failed = (
-        response.get("resultType") in {"failure", "error", "denied"}
-        or response.get("is_error") is True
-        or str(code) != "0"
-        or any(response.get(key) for key in ("interrupted", "isError", "error"))
-        or bool(failure.search(str(response.get("stderr") or "")))
-    )
-    keys = ("stdout", "output", "textResultForLlm", "content", "result")
-    text = " ".join(str(response.get(key) or "") for key in keys).strip()
-    return failed, text[-200_000:]
-
-
-def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
-    inputs = raw.get("tool_input", raw.get("toolArgs")) or {}
-    if isinstance(inputs, str):  # Copilot sends its tool arguments as JSON text
-        try:
-            inputs = json.loads(inputs)
-        except ValueError:
-            inputs = {}
-    return inputs if isinstance(inputs, dict) else {}
-
-
-def _ledger(host: str, session: str) -> Path:
-    name = hashlib.sha256(f"{host}\0{session}".encode()).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / "factoryline-hosts" / f"{name}.jsonl"
-
-
-def _ledger_events(ledger: Path) -> list[tuple]:
+def _sibling_roots(folder: Path) -> list[Path]:
+    """This repository's worktrees, read from Git's own files, nearest first."""
+    root = _repo_root(folder) or folder
+    git = root / ".git"
     try:
-        lines = ledger.read_text(encoding="utf-8").splitlines()[-_LEDGER_ROWS:]
+        if git.is_file():
+            link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+            git = (root / link).resolve().parent.parent
+        links = sorted((git / "worktrees").glob("*/gitdir"))
+        # A link may be relative to the folder that holds it.
+        targets = [(p.parent / p.read_text(encoding="utf-8").strip()) for p in links]
+        others = [target.resolve().parent for target in targets]
     except OSError:
-        return []
-    events = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, list) and len(row) == 3 and isinstance(row[0], str):
-            events.append(tuple(row))
-    return events
+        others = []
+    return list(dict.fromkeys([root, git.parent, *others]))
 
 
-def _ledger_add(ledger: Path, events: list[tuple]) -> None:
-    if events:
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        with ledger.open("a", encoding="utf-8") as stream:
-            stream.writelines(json.dumps(list(event)) + "\n" for event in events)
+def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
+    """Use Live recovery semantics, allowing the failed action itself to rerun."""
+    if not (root / ".factory" / f"live{live._scope()[0]}").exists():
+        return None
+    try:
+        live.live_directory(root)
+        # An older event without a finish time cannot prove a later retry.
+        rows = [
+            {"heartbeat_at": None, **row}
+            for row in live._workspace_operations(root)[0]
+            if row["action"] != own and row["status"] != "running"
+        ]
+        live._command_activity(rows)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problem = f"its Live record cannot be read ({type(exc).__name__})"
+        return f"{root}:unreadable", f"in {root}, {problem}"
+    for row in rows:
+        if live._needs_review(row) and not (
+            row.get("resolved") or row.get("history_only")
+        ):
+            code = f"exit code {row.get('exit_code')}"
+            ended = code if row["status"] == "finished" else row["status"]
+            name = f"`{row['brick']} {row['action']}` in {root}"
+            result = row.get("verdict") or ended
+            return f"{root}:{row['started_at']}", f"{name} ended {result}"
+    return None
 
 
-def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
-    """Shape one hook answer the way each host reads it."""
-    if block:
-        if host == "cursor":
-            return {"followup_message": block}
-        return {"decision": "block", "reason": block}
-    if not message:
+def _open_failure(
+    folder: Path, session: str, host: str, own: str = ""
+) -> tuple[str, str] | None:
+    """This session's first open failure in any worktree of the repository."""
+    live = _live_module()
+
+    label = live.client_app(host)
+    if session and host in ("claude", "codex") and not live.live_app():
+        if not os.environ.get("T3CODE_THREAD_ID"):
+            label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
+    with live.app_scope(label):
+        return next(
+            filter(None, (_first_open(live, r, own) for r in _sibling_roots(folder))),
+            None,
+        )
+
+
+def _failure_stop(
+    found: tuple[str, str], session: str, host: str, again: bool | None
+) -> tuple[str, str]:
+    """Return (message, refusal) for one attempt to end a turn on an open failure.
+
+    ``again`` is None when the host does not say whether it already refused this
+    stop. Refusals then count until ten quiet minutes pass.
+    """
+    ledger, now = _ledger(f"{host}-open", session), time.time()
+    refused = 0
+    for kind, name, when in reversed(_ledger_events(ledger)):
+        if kind == "turn" or (again is None and now - when > _STOP_QUIET_SECONDS):
+            break
+        refused += name == found[0]
+    if again is False:
+        _ledger_add(ledger, [("turn", "start", now)])
+        refused = 0
+    if refused >= _STOP_REFUSALS:
+        return (
+            f"Code Factory: the turn ended with a failure still open. {found[1]}. "
+            "Fix it before anything else.",
+            "",
+        )
+    _ledger_add(ledger, [("refused", found[0], now)])
+    return "", (
+        f"{_failure_text(found)} If the fix needs the user's decision, say exactly "
+        "what is needed."
+    )
+
+
+def _open_failure_stop(event: dict[str, Any], host: str) -> dict[str, Any]:
+    """Refuse to end a turn on an open failure. No setting turns this off."""
+    keys = ("session_id", "sessionId", "conversation_id")
+    session = str(next((event[k] for k in keys if event.get(k)), ""))
+    folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
+    if not (found := _open_failure(folder, session, host)):
         return {}
-    context = f"{message} Show the Code Factory line to the user."
-    if host == "cursor":
-        return {"additional_context": context} if event == "post-tool" else {}
-    reply: dict[str, Any] = {"systemMessage": message}
-    if event == "post-tool" and host == "copilot":
-        reply["additionalContext"] = context
-    elif event == "post-tool":
-        reply["hookSpecificOutput"] = {
-            "hookEventName": "PostToolUse",
-            "additionalContext": context,
-        }
-    return reply
+    flag = event.get("stop_hook_active")
+    again = flag if isinstance(flag, bool) else None
+    return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
+
+
+def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
+    """Refuse shipping on an open failure; name the failure on any other call."""
+    folder = Path(str(event.get("cwd") or ".")).resolve()
+    found = _open_failure(folder, str(event.get("session_id") or ""), "claude")
+    if not found:
+        return {}
+    command = str((event.get("tool_input") or {}).get("command") or "")
+    if shell and _ships(command):
+        return _deny(_failure_text(found))
+    note = {"hookEventName": "PreToolUse", "additionalContext": _failure_text(found)}
+    return {"hookSpecificOutput": note}
 
 
 def _host_command(host: str, event: str, windows: bool = False) -> str:

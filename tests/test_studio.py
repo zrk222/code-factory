@@ -20,7 +20,11 @@ from factoryline.app_builder import (
     studio_journey_plan,
     studio_journey_status,
 )
-from factoryline.proof_delta_telemetry import _nothing_checked, _whole_scan
+from factoryline.proof_delta_telemetry import (
+    _not_run_view,
+    _nothing_checked,
+    _whole_scan,
+)
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
@@ -11525,6 +11529,14 @@ def test_only_an_empty_selection_counts_as_nothing_checked():
     assert _nothing_checked({**empty, "required_security": ["red_team"]}) is False
 
 
+def test_a_real_result_outranks_an_empty_selection():
+    assert _not_run_view("empty", False, 2) == {"not_run": "empty"}
+    assert _not_run_view("usage", True, 2) == {"not_run": "usage"}
+    assert _not_run_view("empty", True, 2) == {}
+    assert _not_run_view("empty", False, 0) == {}
+    assert _not_run_view("PRIVATE_TEXT", False, 2) == {}
+
+
 def test_only_a_whole_scan_can_clear_a_block():
     assert _whole_scan(_scan_lane()) is True
     assert _whole_scan(_scan_lane(launch_gap=True)) is False
@@ -11589,6 +11601,25 @@ def test_live_other_blocks_are_never_called_not_run(tmp_path, changes):
     view = _finish_check(tmp_path, "BLOCK", lanes, scope="pr", **report)
     assert view["focus"]["situation"] == "ATTENTION"
     assert "not_run" not in view["operations"][0]
+
+
+@pytest.mark.parametrize(
+    "extra,superseded",
+    [
+        ({}, True),
+        ({"nothing_selected": False}, False),
+        ({"task": "fix"}, False),
+        ({"required_security": ["dependencies"]}, False),
+    ],
+)
+def test_live_an_empty_range_moves_to_history_after_a_clean_check(
+    tmp_path, extra, superseded
+):
+    empty = {"nothing_selected": True, "scope": "pr", **extra}
+    red = _finish_check(tmp_path, "BLOCK", [], **empty)
+    assert red["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert bool(view["issue_history"][0].get("superseded")) is superseded
 
 
 def test_live_overlapping_clean_check_does_not_supersede():

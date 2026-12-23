@@ -21,9 +21,9 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
-    _HOSTS,
     _cd_check_rerun,
     _blocks,
     _claude_prompt,
@@ -32,6 +32,14 @@ from .ide_playbook import (
     _git_out,
     _runs_checks_directly,
     _edits_nothing,
+    _REDIRECT,
+    _shell_text,
+    _without_heredocs,
+    _HOSTS,
+    _failure_guard,
+    _failure_text,  # noqa: F401 - read by the runtime gate
+    _open_failure,  # noqa: F401 - read by the runtime gate
+    _open_failure_stop,
     _failed_check_label,
     _final_text,
     _host_inputs,
@@ -45,12 +53,9 @@ from .ide_playbook import (
     _ledger,
     _ledger_add,
     _ledger_events,
-    _REDIRECT,
     _repo_root,
-    _shell_text,
     _stop_gate_plan,
     _verified_detail,
-    _without_heredocs,
 )
 
 COMMAND_GROUP = "agent"
@@ -299,6 +304,12 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
     check_name = _verification_name(command)
     if check_name and not inputs.get("run_in_background"):
         error, output = results.get(use.get("id"), (True, ""))
+        if (
+            not error
+            and check_name == "factory check"
+            and output.strip() in (_unchanged_message(False), _unchanged_message(True))
+        ):
+            return None
         passed = _check_passed(check_name, output) and not error
         clean = not (passed or error) and _found_nothing(check_name, output)
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
@@ -439,6 +450,8 @@ def _cf_check(event: tuple) -> bool:
 
 def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str, Any]:
     """Return the Claude Code Stop hook response for one Stop event."""
+    if stop := _open_failure_stop(event, "claude"):
+        return stop
     if os.environ.get("FACTORY_STOP_GATE", "").lower() in {"off", "0", "false"}:
         return {}
     latest = event.get("last_assistant_message")
@@ -497,7 +510,8 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse routes CF commands and gates direct tests. Neither hook starts paid checks.
+# PreToolUse routes CF commands, holds back shipping while a failure is open and
+# gates the first code edit. Neither hook starts a paid check or approves a release.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -742,14 +756,21 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
 def _claude_pre_tool(event: object) -> dict[str, Any]:
     if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
         raise ValueError("expected a Claude Code PreToolUse event")
-    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
     name = event.get("tool_name")
+    guard = _failure_guard(event, name in _SHELL_TOOLS)
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
+        return guard
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
         routed = _route_cf_command(command, str(event.get("cwd") or "."))
-        return routed or _cf_check_first(event, command)
-    return _doctor_gate(event) if name in _EDIT_TOOLS else {}
+        return (
+            routed
+            or _cf_check_first(event, command)
+            or guard
+            or _repeat_guard(event, _verification_name(command))
+        )
+    return (_doctor_gate(event) if name in _EDIT_TOOLS else {}) or guard
 
 
 def _claude_post_tool(event: object) -> dict[str, Any]:
@@ -759,21 +780,19 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     inputs = event.get("tool_input") or {}
     command = str(inputs.get("command") or "")
     name = _verification_name(command)
-    if (
-        event.get("tool_name") not in _SHELL_TOOLS
-        or not name
-        or name.split()[0] not in _CF_CHECK_TOOLS
-    ):
+    off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
+    if off or event.get("tool_name") not in _SHELL_TOOLS or not name:
         return {}
-    if os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF:
+    if _host_output(event.get("tool_response"), _FAILED)[0]:
+        return {}
+    _remember_run(event, name, _check_passed)
+    if name.split()[0] not in _CF_CHECK_TOOLS:
         return {}
     if inputs.get("run_in_background") or "|" in command:
         return {}
     response = event.get("tool_response")
     output = response
     if isinstance(response, dict):
-        if _FAILED.search(str(response.get("stderr") or "")):
-            return {}
         output = response.get("stdout")
     if not _check_passed(name, str(output or ""), response):
         return {}
@@ -786,11 +805,8 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
 
 
 # --- Codex, Cursor, Copilot and Junie hooks -------------------------------
-# Each host sends its own payload. After every tool call a per-session ledger
-# records code edits and CF checks, so the stop hook needs no host transcript.
-# The rules match Claude's: the first code edit of a session engages CF (strict
-# doctor, cached as for Claude), a passing CF check shows CF VERIFIED, and a
-# turn that edited code ends only after a CF check passed after the last edit.
+# After every tool call a per-session ledger records code edits and CF checks, so
+# the stop hook needs no host transcript. The rules match Claude's.
 def _host_events(raw: dict[str, Any]) -> list[tuple]:
     """Classify one host tool call with the rules the Claude stop gate uses."""
     inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
@@ -864,10 +880,13 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     """Run one Codex, Cursor, Copilot or Junie hook from its JSON payload."""
     if not isinstance(raw, dict):
         raise ValueError(f"expected one {args.host} hook event as a JSON object")
-    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
-        return {}
     roots = raw.get("workspace_roots")
     folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
+    if args.event == "stop":
+        if stop := _open_failure_stop({**raw, "cwd": folder}, args.host):
+            return stop
+    if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
+        return {}
     root = _repo_root(Path(str(folder)).resolve())
     if root is None:
         return {}

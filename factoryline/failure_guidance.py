@@ -6,6 +6,9 @@ from collections import Counter
 import hashlib
 import json
 import re
+import subprocess
+import tempfile
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -792,3 +795,201 @@ def print_database_notes(report: dict) -> None:
         print(f"  Database details not verified: {note['total']} (note only)")
         for gap in note["gaps"]:
             print(f"    {ascii(gap)[1:-1]}")
+
+
+# --- Hook answers and the per-session ledger -------------------------------
+_LEDGER_ROWS = 2000
+
+
+def _ledger(host: str, session: str) -> Path:
+    name = hashlib.sha256(f"{host}\0{session}".encode()).hexdigest()[:32]
+    return Path(tempfile.gettempdir()) / "factoryline-hosts" / f"{name}.jsonl"
+
+
+def _ledger_events(ledger: Path) -> list[tuple]:
+    try:
+        lines = ledger.read_text(encoding="utf-8").splitlines()[-_LEDGER_ROWS:]
+    except OSError:
+        return []
+    events = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, list) and len(row) == 3 and isinstance(row[0], str):
+            events.append(tuple(row))
+    return events
+
+
+def _ledger_add(ledger: Path, events: list[tuple]) -> None:
+    if events:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        with ledger.open("a", encoding="utf-8") as stream:
+            stream.writelines(json.dumps(list(event)) + "\n" for event in events)
+
+
+def _failure_text(found: tuple[str, str]) -> str:
+    return (
+        f"Code Factory: {found[1]} and is still open. Fix its cause, then rerun the "
+        "same command there until it passes. Do this before any other work. Never "
+        "raise a limit, hide the result or edit the record to clear it."
+    )
+
+
+def _deny(reason: str) -> dict[str, Any]:
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+# --- No repeated checks ----------------------------------------------------
+_REPEAT_SECONDS = 60 * 60  # tools and services outside Git can change in time
+_RUN_ROOT = re.compile(r"--root(?:=|\s+)(\"[^\"]+\"|\x27[^\x27]+\x27|[^\s\"\x27]+)")
+_RUN_SINCE = re.compile(r"--since(?:=|\s+)[\"\x27]?([^\s\"\x27]+)")
+_PROVED_LINE = re.compile(r"^\s*first-proof\s+TEST_CAUGHT_BREAK\s+(\S+::\S+)\s*$", re.M)
+_TEST_ID = re.compile(r"[\w./-]+\.py::[\w:]+(?:\[[^\]\s]*\])?")
+_PYTEST = re.compile(r"(?:\S*python[\d.]*(?:\.exe)?\s+-m\s+)?pytest\s+([^;&|<>\n]+)")
+_PLAIN_FLAGS = frozenset("-q -qq -v -vv -x -s -p no:cacheprovider --tb=short".split())
+
+
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return None if done.returncode else done.stdout
+
+
+def _code_state(folders: list[Path]) -> str | None:
+    """Digest tracked edits and untracked files, or None when Git cannot say."""
+    digest = hashlib.sha256(str(Path(__file__).stat().st_mtime_ns).encode())
+    tops = [_git_bytes(folder, "rev-parse", "--show-toplevel") for folder in folders]
+    if None in tops:
+        return None
+    for top in dict.fromkeys(t.decode("utf-8", "replace").strip() for t in tops if t):
+        root = Path(top)
+        others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+        head = _git_bytes(root, "rev-parse", "HEAD")
+        changes = _git_bytes(root, "diff", "HEAD", "--binary")
+        staged = _git_bytes(root, "diff", "--cached", "--binary")
+        if None in (others, head, changes, staged):
+            return None
+        for part in (top.encode(), head, changes, staged, others):
+            digest.update(f"{len(part)}\0".encode() + part)
+        for name in filter(None, others.decode("utf-8", "replace").split("\0")):
+            try:
+                info = (root / name).stat()
+            except OSError:
+                return None
+            digest.update(f"{info.st_size}:{info.st_mtime_ns}\0".encode())
+    return digest.hexdigest()
+
+
+def _run_identity(event: dict[str, Any]) -> tuple[Path, str, str] | None:
+    """Return this session's run ledger, the command's key and the code state."""
+    folder = Path(str(event.get("cwd") or ".")).resolve()
+    command = " ".join(str(event["tool_input"]["command"]).split())
+    named = [folder / m.strip('"\x27') for m in _RUN_ROOT.findall(command)]
+    state = _code_state(list(dict.fromkeys([folder, *(p.resolve() for p in named)])))
+    # A base such as origin/main can move while the command stays the same.
+    bases = [
+        _git_bytes(
+            (named or [folder])[0], "rev-parse", "--verify", f"{base}^{{commit}}"
+        )
+        for base in _RUN_SINCE.findall(command)
+    ]
+    if state is None or None in bases:
+        return None
+    state = hashlib.sha256(b"\0".join([state.encode(), *bases])).hexdigest()
+    key = hashlib.sha256(f"{folder}\0{command}".encode()).hexdigest()[:24]
+    return _ledger("claude-runs", str(event.get("session_id") or folder)), key, state
+
+
+def _selected_tests(command: str) -> set[str]:
+    """The tests a plain pytest command names. Any other option may change the run."""
+    found = _PYTEST.fullmatch(command.strip())
+    words = [w.strip('"\x27') for w in found[1].split()] if found else []
+    names = {w.replace("\\", "/") for w in words if w not in _PLAIN_FLAGS}
+    return names if all(_TEST_ID.fullmatch(name) for name in names) else set()
+
+
+def _proved_tests(output: str) -> list[str]:
+    """Tests a check names in its own First Proof lane as caught, never a mention."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        lanes = [lane for lane in report["lanes"] if isinstance(lane, dict)]
+    except (ValueError, LookupError, TypeError, RecursionError):
+        return _PROVED_LINE.findall(output)
+    caught = [n for n in lanes if n.get("state") == "TEST_CAUGHT_BREAK"]
+    return [str(n["test"]) for n in caught if n.get("test")]
+
+
+def _repeat_guard(event: dict[str, Any], name: str | None) -> dict[str, Any]:
+    """Refuse a check that already has its answer for this exact code."""
+    if not name or not (run := _run_identity(event)):
+        return {}
+    (ledger, key, state), now = run, time.time()
+    fresh = {
+        event_name
+        for kind, event_name, when in _ledger_events(ledger)
+        if kind == "answered" and now - when < _REPEAT_SECONDS
+    }
+    tests = _selected_tests(str(event["tool_input"]["command"]))
+    if f"{key}:{state}" in fresh:
+        return _deny(
+            f"Code Factory: this {name} run already finished on this exact code. Use "
+            "that result. Run it again after the code changes."
+        )
+    if tests and all(f"{test}:{state}" in fresh for test in tests):
+        return _deny(
+            "Code Factory: `factory check` already ran these tests on this exact code "
+            "and they passed. Use that result."
+        )
+    _ledger_add(ledger, [("started", f"{key}:{state}", now)])
+    return {}
+
+
+def _unchanged_message(as_json):
+    text = "This check already finished on this exact code. Use that result."
+    report = {
+        "schema": "factory.check-unchanged.v1",
+        "verdict": "UNCHANGED",
+        "actions": [text],
+        "release_approval": False,
+    }
+    return json.dumps(report, sort_keys=True) if as_json else f"UNCHANGED  {text}"
+
+
+def _completed_warning(output):
+    try:
+        report = json.loads(output)
+    except (ValueError, RecursionError):
+        lines = output.strip().splitlines()
+        return bool(lines and re.match(r"WARN\b", lines[0])) and all(
+            not line or line[0].isspace() for line in lines[1:]
+        )
+    return isinstance(report, dict) and report.get("verdict") == "WARN"
+
+
+def _remember_run(event: dict[str, Any], name: str | None, passed: Any) -> None:
+    """Record a finished foreground check, unless the code changed while it ran."""
+    inputs, response = event.get("tool_input") or {}, event.get("tool_response")
+    output = response.get("stdout") if isinstance(response, dict) else response
+    output, cf = str(output or ""), str(name).split()[0] in ("factory", "forge")
+    if not name or inputs.get("run_in_background") or "|" in str(inputs["command"]):
+        return
+    if not passed(name, output, response) and not (cf and _completed_warning(output)):
+        return
+    if not (run := _run_identity(event)):
+        return
+    ledger, key, state = run
+    begun = [n for k, n, _ in _ledger_events(ledger) if k == "started"]
+    if f"{key}:{state}" not in begun:
+        return
+    names = [key, *(_proved_tests(output) if cf else ())]
+    _ledger_add(ledger, [("answered", f"{n}:{state}", time.time()) for n in names])

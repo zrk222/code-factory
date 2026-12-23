@@ -902,6 +902,7 @@ def _check_proof(root, deadline, base, report, args):
         {
             "lane": "first-proof",
             "state": marker,
+            "test": (activation.get("subject") or {}).get("test"),
             "receipt_sha256": activation["receipt_sha256"],
         }
     )
@@ -1867,21 +1868,21 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
 
 def _empty_check(args, root, deadline, report, snapshot, rules):
     """Only an ordinary empty hook is a no-op. Explicit proof requests still fail."""
-    if any(
+    required = any(
         (
-            args.since,
             args.strict,
             "block" in rules.values(),
             args.agent,
             args.task,
-            args.trust_tests,
             args.feature,
             args.physical_matrix,
             args.heal_receipt,
             report["required_security"],
         )
-    ):
-        report["nothing_selected"] = True
+    )
+    if required or args.since or args.trust_tests:
+        if not required:
+            report["nothing_selected"] = True
         raise ValueError(
             "No changes selected. Stage a file or choose another --since base."
         )
@@ -2208,7 +2209,7 @@ def _print_daily_check(report):
     if missing := report["security_controls"]["missing_required"]:
         print("  Required evidence missing: " + ", ".join(missing))
     for lane in report["lanes"]:
-        print(f"  {lane['lane']}  {lane['state']}")
+        print(f"  {lane['lane']}  {lane['state']}  {lane.get('test') or ''}".rstrip())
         if lane.get("scan_scope") == "committed_changes":
             print("  Changed files only. Use --strict for workspace context.")
         _print_text_integrity(lane.get("text_integrity"))

@@ -287,16 +287,19 @@ def _finding_free(lane):
 
 
 def _found_nothing(report):
-    """Accept two known causes only. An unexplained block may be a failed proof."""
+    """Accept three known causes only. An unexplained block may be a failed proof."""
     controls = report.get("security_controls") or {}
+    lanes = report["lanes"]
     if (
-        report.get("policy") not in ("observe", "warn")
-        or report.get("task")
+        report.get("task")
         or report.get("required_security")
         or controls.get("missing_required")
     ):
         return False
-    lanes = report["lanes"]
+    if report.get("nothing_selected") is True:
+        return not lanes  # The range was empty, so no policy was chosen either.
+    if report.get("policy") not in ("observe", "warn"):
+        return False
     if report["verdict"] == "INCOMPLETE":
         return not lanes and report.get("timed_out_lane") == "scan"
     return (
@@ -375,10 +378,19 @@ def _clean_rerun(row):
     return row.get("clean_commit") is True or row.get("clean_rerun") is True
 
 
-def _external_result(report):
+def _not_run_view(note, checked, exit_code):
+    """Watch mode reuses one operation, so a real result outranks an empty selection."""
+    if exit_code != 2 or note not in _NOT_RUN_NOTES or (checked and note == "empty"):
+        return {}
+    return {"not_run": note}
+
+
+def _external_record(report, checked):
     """Only the same command may use this. It never vouches for the viewer's folder."""
+    if _nothing_checked(report) and not checked:
+        return ".current", {"not_run": "empty"}
     keys = ("scope", "verdict", "elapsed_ms", "receipt_sha256")
-    return {
+    return ".daily", {
         **{key: report[key] for key in keys},
         "external": True,
         "lanes": len(report["lanes"]),

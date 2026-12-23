@@ -7816,6 +7816,7 @@
       ticket=null;
       if (name==="factory.proof.verify") return verifyLocalCard(input.card);
       if (name==="factory.prepare") {
+        if (frame.attention.length && input.kind!=="recheck") return {state:"BLOCKED"};
         if (!frame.check_sha256) return {state:"UNAVAILABLE"};
         return {kind:input.kind,receipt:frame.check_sha256,human_required:true};
       }
@@ -7831,7 +7832,8 @@
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
       const result={...base,state:"READY",revision:frame.revision,check_sha256:frame.check_sha256,
-        checkpoint_sha256:frame.checkpoint_sha256,...data};
+        checkpoint_sha256:frame.checkpoint_sha256,...data,
+        ...(frame.attention?.length?{required_next:"FIX_OPEN_FAILURE"}:{})};
       const receipt=await prepareReadReceipt(name,result);
       if (signal?.aborted) {revokeDetails();throw signal.reason;}
       if (tool.epoch!==permissionEpoch || !readScope() || !enabledReads.has(name) || (frame.revision && agentView().revision!==frame.revision)) {
