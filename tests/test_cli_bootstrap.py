@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-
+from factoryline.audit_action_refs import (
+    _security_scan_action_summary,
+    database_note,
+)
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -4018,15 +4021,22 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security = scan["static_security"]
     security.update(
         state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
         database_context={
             "status": "INCOMPLETE",
             "gaps": ["database_dialect_confirmation_required"],
             "source_manifest": [{"path": "private_name.py"}],
         },
     )
-    result = _daily_verdict(tmp_path, capsys, "--staged")
+    noted = _daily_verdict(tmp_path, capsys, "--staged")
+    assert noted["verdict"] == "PASS" and noted["review"]["repair"] is None
+    assert noted["lanes"][0]["database_note"]["gaps"] == [
+        "database_dialect_confirmation_required"
+    ]
+    assert "private_name" not in json.dumps(noted)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--strict")
     live = _review_summary(result["review"])
-    assert result["verdict"] == "WARN" and live["repair"] == "database_dialect"
+    assert result["verdict"] == "BLOCK" and live["repair"] == "database_dialect"
     assert "factory.database.json" in live["next_action"] == result["actions"][0]
     assert "private_name" not in json.dumps(result)
     scan["state"] = "BLOCKED"
@@ -4036,6 +4046,149 @@ def test_daily_check_reports_dialect_gap_without_exposing_project_data(
     security.update(state="CLEAN", database_context={"status": "COMPLETE", "gaps": []})
     resolved = _daily_verdict(tmp_path, capsys, "--staged")
     assert resolved["verdict"] == "PASS" and resolved["review"]["repair"] is None
+
+
+def _database_gap_scan(tmp_path, monkeypatch, *gaps):
+    _, _, scan = _daily_fixture(tmp_path, monkeypatch)
+    scan["static_security"].update(
+        state="INCOMPLETE",
+        action_summary=_security_scan_action_summary("INCOMPLETE"),
+        findings=[],
+        database_context={"status": "INCOMPLETE", "gaps": list(gaps)},
+    )
+    return scan
+
+
+_UNTRACED_GAPS = (
+    "python_execute_receiver_unproven:tests/test_store.py",
+    "query_table_unresolved:threads",
+)
+
+
+def test_daily_check_notes_untraced_database_details_without_warning(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline.cli_bootstrap import main
+
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    lane = result["lanes"][0]
+    assert result["verdict"] == "PASS" and result["actions"] == []
+    assert lane["database_note"] == {"total": 2, "gaps": list(_UNTRACED_GAPS)}
+    assert lane["static_state"] == "INCOMPLETE"
+    assert result["review"]["lenses"]["security"]["state"] == "limited"
+    assert result["security_controls"]["states"]["static"] == "attention"
+    assert main(["check", "--root", str(tmp_path), "--staged"]) == 0
+    shown = capsys.readouterr().out
+    assert shown.splitlines()[0].startswith("PASS ")
+    assert "Database details not verified: 2" in shown
+    assert all(gap in shown for gap in _UNTRACED_GAPS)
+    for flag in ("--strict", "--require-complete"):
+        blocked = _daily_verdict(tmp_path, capsys, "--staged", flag)
+        assert blocked["verdict"] == "BLOCK", flag
+    scan["text_integrity"] = {"omitted_count": 1}
+    warned = _daily_verdict(tmp_path, capsys, "--staged")
+    assert warned["verdict"] == "WARN" and len(warned["actions"]) == 1
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "database_configuration_invalid",
+        "database_python_source_unreadable:value.py",
+        "database_source_size_limit:schema.sql",
+        "python_parse_error:value.py",
+        "python_resource_context_limit:value.py",
+        "query_column_unresolved:users.emial",
+        "sql_parse_error:schema.sql",
+        "some_future_gap:value.py",
+    ],
+)
+def test_daily_check_still_warns_on_unread_or_mismatched_database_sources(
+    tmp_path, monkeypatch, capsys, gap
+):
+    _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS, gap)
+    result = _daily_verdict(tmp_path, capsys, "--staged")
+    assert result["verdict"] == "WARN"
+    assert "database_note" not in result["lanes"][0]
+
+
+def test_daily_check_database_note_never_hides_other_scan_problems(
+    tmp_path, monkeypatch, capsys
+):
+    scan = _database_gap_scan(tmp_path, monkeypatch, *_UNTRACED_GAPS)
+    security = scan["static_security"]
+    coverage = security["audit_coverage"]
+    finding = {"severity": "MEDIUM", "code": "QUALITY_X", "path": "value.py", "line": 1}
+    for target, change, verdict in (
+        (security, {"findings": [finding]}, "WARN"),
+        (security, {"action_summary": "Collection could not be verified."}, "WARN"),
+        (security["database_context"], {"tables": [{"name": "users"}]}, "WARN"),
+        (security["database_context"], {"operations": [{"op": "drop_table"}]}, "WARN"),
+        (coverage, {"complete": False}, "WARN"),
+        (coverage, {"files_audited": 0}, "WARN"),
+        (security, {"state": "BLOCKED"}, "BLOCK"),
+        (scan, {"state": "BLOCKED"}, "BLOCK"),
+    ):
+        before = dict(target)
+        target.update(change)
+        result = _daily_verdict(tmp_path, capsys, "--staged")
+        assert result["verdict"] == verdict, change
+        assert "database_note" not in result["lanes"][0]
+        target.clear()
+        target.update(before)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {
+            "conftest.py": "def pytest_collection_modifyitems(items):\n    items.clear()\n",
+            "test_a.py": "def test_a():\n    assert True\n",
+        },
+        {"schema.sql": "CREATE TABLE users (id INTEGER, email TEXT);\n"},
+    ],
+    ids=["unknown-collection", "table-missing-from-schema"],
+)
+def test_staged_check_warns_when_more_than_database_details_is_unknown(
+    tmp_path, monkeypatch, capsys, extra
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    query = "import sqlite3\n\ndb = sqlite3.connect(':memory:')\ndb.execute('SELECT id FROM usres')\n"
+    (tmp_path / "value.py").write_text(query, encoding="utf8")
+    git("add", "value.py")
+    flags = ("--staged", "--budget", "60")
+    alone = _daily_verdict(tmp_path, capsys, *flags)
+    assert alone["verdict"] == "PASS"
+    assert "query_table_unresolved:usres" in alone["lanes"][0]["database_note"]["gaps"]
+    for name, text in extra.items():
+        (tmp_path / name).write_text(text, encoding="utf8")
+        git("add", name)
+    widened = _daily_verdict(tmp_path, capsys, *flags)
+    assert widened["verdict"] == "WARN"
+    assert "database_note" not in widened["lanes"][0]
+    assert any("static coverage" in action for action in widened["actions"])
+
+
+def test_database_note_reports_total_when_the_listing_is_cut():
+    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
+    scan = {
+        "state": "INCOMPLETE",
+        "static_security": {
+            "state": "INCOMPLETE",
+            "action_summary": _security_scan_action_summary("INCOMPLETE"),
+            "audit_coverage": {"files_audited": 1, "complete": True},
+            "findings": [],
+            "database_context": {"status": "INCOMPLETE", "gaps": gaps},
+        },
+    }
+    assert database_note(scan) == {"total": 30, "gaps": gaps[:20]}
+    scan["static_security"]["database_context"]["gaps"] = []
+    assert database_note(scan) is None
 
 
 def test_daily_check_distinguishes_mixed_coverage_from_python_findings():

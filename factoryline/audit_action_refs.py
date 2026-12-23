@@ -279,6 +279,61 @@ def _security_scan_state(
     return "FINDINGS" if findings else "CLEAN"
 
 
+# Details the reader saw but could not trace. Unread input, limits, parse errors,
+# bad configuration and known mismatches are absent, so they keep their warning.
+_UNTRACED_DATABASE_GAPS = {
+    "database_dialect_confirmation_required",
+    "python_connection_alias_unsupported",
+    "python_connection_escape_schema_unknown",
+    "python_connection_escaped_schema_unproven",
+    "python_connection_method_unsupported",
+    "python_dynamic_or_unwrapped_sql",
+    "python_execute_argument_effect_unproven",
+    "python_execute_comprehension_scope_unsupported",
+    "python_execute_nested_scope_unsupported",
+    "python_execute_receiver_unproven",
+    "python_execute_target_changed_during_arguments",
+    "python_executed_non_query_unsupported",
+    "python_guarded_schema_effect_unknown",
+    "query_table_unresolved",
+}
+_DATABASE_NOTE_LIMIT = 20
+
+
+def database_note(scan: dict) -> dict | None:
+    """List untraced database details when they alone keep a scan incomplete."""
+    security = scan["static_security"]
+    coverage = security["audit_coverage"]
+    database = security.get("database_context") or {}
+    gaps = database.get("gaps")
+    # Any other cause rewrites the summary. A visible schema makes a missing table real.
+    sole_cause = _security_scan_action_summary("INCOMPLETE")
+    has_schema = database.get("tables") or database.get("operations")
+    if (
+        scan["state"] == "BLOCKED"
+        or {security["state"], database.get("status")} != {"INCOMPLETE"}
+        or security.get("action_summary") != sole_cause
+        or coverage.get("complete") is not True
+        or not coverage.get("files_audited")
+        or not gaps
+        or any(gap.partition(":")[0] not in _UNTRACED_DATABASE_GAPS for gap in gaps)
+        or (has_schema and any(gap.startswith("query_table_") for gap in gaps))
+    ):
+        return None
+    return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
+
+
+def record_database_note(row: dict, scan: dict, policy: str) -> bool:
+    """Attach the note to a scan lane. A blocking policy keeps its required action."""
+    note = database_note(scan) if row["static_state"] == "INCOMPLETE" else None
+    if note and policy != "block" and not row["static_findings"]:
+        row["database_note"] = note
+        return True
+    if note and note["gaps"] == ["database_dialect_confirmation_required"]:
+        row["database_dialect_required"] = True
+    return False
+
+
 def _security_scan_action_summary(state: str) -> str:
     if state == "INCOMPLETE":
         return (

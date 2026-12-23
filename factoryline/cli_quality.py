@@ -675,6 +675,14 @@ def _apply_scan_options(args, scan):
     args.ignore_paths = ignore
 
 
+def _print_database_notes(report: dict) -> None:
+    """Show unverified database details under a check result."""
+    for note in filter(None, (r.get("database_note") for r in report["lanes"])):
+        print(f"  Database details not verified: {note['total']} (note only)")
+        for gap in note["gaps"]:
+            print(f"    {ascii(gap)[1:-1]}")
+
+
 def _print_file_policy(policy):
     if not policy:
         return

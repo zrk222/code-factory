@@ -40,6 +40,7 @@ from .cli_quality import (
     _print_scan_next_actions as _print_scan_next_actions,
     _print_oracle_hint as _print_oracle_hint,
     _print_scan_lane_blocks as _print_scan_lane_blocks,
+    _print_database_notes as _print_database_notes,
     _print_file_policy as _print_file_policy,
     _print_staged_scope as _print_staged_scope,
     _print_text_integrity as _print_text_integrity,
@@ -610,7 +611,6 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
-    database = security.get("database_context") or {}
     if observer := fast.get("patterns", {}).get("observer"):
         row["pattern_review"] = {
             "authority": "review_only",
@@ -618,14 +618,6 @@ def _check_scan(scan, staged):
             "observations_sha256": compat_sha(observer),
             "ruleset_sha256": observer["ruleset_sha256"],
         }
-    if (
-        scan["state"] != "BLOCKED"
-        and security["state"] == database.get("status") == "INCOMPLETE"
-        and database.get("gaps") == ["database_dialect_confirmation_required"]
-        and row["complete"]
-        and row["audited"]
-    ):
-        row["database_dialect_required"] = True
     return row
 
 
@@ -664,7 +656,10 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    gaps = _check_static_actions(row, scan)
+    from .audit_action_refs import record_database_note
+
+    noted = record_database_note(row, scan, policy)
+    gaps = [] if noted else _check_static_actions(row, scan)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
         gaps.append(
@@ -2116,7 +2111,8 @@ def _static_repair(scan):
         "NO_SOURCES",
     ):
         return "polyglot"
-    if scan.get("static_state") == "CLEAN" and scan.get("complete") is True:
+    static_ok = scan.get("static_state") == "CLEAN" or scan.get("database_note")
+    if static_ok and scan.get("complete") is True:
         policy = scan.get("file_policy", {})
         if policy.get("leads") or policy.get("gaps"):
             return "file_policy"
@@ -2348,6 +2344,8 @@ def _emit_check(args, report):
             f"PASS · {report['scope']} check · {report['elapsed_ms']} ms · {label}"
         )
         print(_paint(summary, "green"))
+    if not args.json:
+        _print_database_notes(report)
     return check_exit_code(report["verdict"])
 
 
