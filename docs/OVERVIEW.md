@@ -2,16 +2,16 @@
 
 **Code Factory checks the code you’re about to commit and can show you a specific bug that slips past a passing test.** Use it in an existing Git project, assemble a feature from a brief, or let a passing staged check start the build. Local CLI audits are free and unlimited.
 
-**[Core 0.56.0](https://github.com/zrk222/code-factory/releases/tag/v0.56.0) · 23 December 2026 · Python 3.11+**
+**[Core 0.56.1](https://github.com/zrk222/code-factory/releases/tag/v0.56.1) · 23 December 2026 · Python 3.11+**
 
-[Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [Compare 0.55.0 and 0.56.0](#release-and-source-status)
+[Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [Compare 0.55.0 and 0.56.1](#release-and-source-status)
 
 ## Try the checkout example
 
 With [uv](https://docs.astral.sh/uv/) installed, try the bundled checkout example. It runs locally without a project, account or model key.
 
 ```sh
-uvx --python 3.11 --from factoryline-code-factory==0.56.0 factory first-proof
+uvx --python 3.11 --from factoryline-code-factory==0.56.1 factory first-proof
 ```
 
 A $60 order should ship free. The example breaks that rule. A test that checks only the return type still passes. The test that checks the customer’s outcome fails.
@@ -24,7 +24,7 @@ A $60 order should ship free. The example breaks that rule. A test that checks o
 
 Install the CLI once with Python 3.11 or newer. Run the next two commands at the root of a trusted Git project after staging a change.
 
-Core 0.56.0 requires Python 3.11+. Python 3.10 cannot install this release.
+Core 0.56.1 requires Python 3.11+. Python 3.10 cannot install this release.
 An unpinned install on 3.10 can select the older 0.54.0 instead. Use the explicit
 Python version below and check `factory --version`.
 
@@ -70,7 +70,7 @@ Live shows seven product bricks. Five Python distributions provide six local bri
 The core includes FactoryLine and AppForge. The `[factory]` extra installs four
 companion packages (SpecLine, ForgeLine, HSF and Prestige). RED-TEAM is a separate
 optional hosted service. The public ProofLab fixture exercises five of those
-seven bricks in 0.56.0.
+seven bricks in 0.56.1.
 
 | Brick | Question it answers | What you can inspect |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ Choose the row that fits your next task. Both workflows use the same local recei
 | 4 | Break the rule in a temporary copy to see if your test notices. | Review severity, expiry and justification in [baseline policy](START_HERE.md#use-in-ci). |
 | 5 | Learn by watching the [factory in action](PREVIEW.md#code-factory-live). Select a station to see what it checks. | Rehearse an [assertion repair](START_HERE.md#automatically-strengthen-one-missed-assertion) against an approved expectation. |
 | 6 | Get a warning before you accidentally share a private server key. | Trace a failed command to its scope and receipt before rerunning it. |
-| 7 | Give your AI a shorter report. [See the millions of tokens left out of the reports in our sample](SAVINGS_TRACKER.md#release-0560). | Verify a compiled decision table at the exact approval threshold. |
+| 7 | Give your AI a shorter report. [See the millions of tokens left out of the reports in our sample](SAVINGS_TRACKER.md#release-0561). | Verify a compiled decision table at the exact approval threshold. |
 | 8 | Check whether shoppers can read the total and find the checkout button. | Review [runtime checks](RUNTIME_ASSURANCE.md) and [language coverage](START_HERE.md#polyglot-coverage) to identify missing workers. |
 | 9 | Try a coupon and check that shipping still works the way you intended. | Audit the [98.8% report-size reduction](SAVINGS_TRACKER.md#codex-and-claude-code) against the original counts. |
 | 10 | Hand a teammate the plan and test results so they can build on your prototype. | Bind PR evidence to the reviewed revision and [verify receipt history](PROOF_CONTINUITY_LEDGER.md#portable-audit-review). |
@@ -155,10 +155,12 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
 
-The core 0.56.0 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
+The core 0.56.1 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
 0.10.10, HSF 0.6.1 and Prestige 0.9.1. The companion packages keep their own versions. The published
 ProofLab fixture exercises ForgeLine in Python. Its optional TypeScript lanes
 remain unverified in the shipped build.
+
+In 0.56.1, linked worktrees reuse unchanged Git pointers when checking for open failures. [T3 Inbox](T3_CODE.md) can show a recorded First Proof miss as one question to review.
 
 | Area | In 0.55.0 | Changes in 0.56.0 |
 | --- | --- | --- |
@@ -206,7 +208,7 @@ The [ProofLab fixture](../examples/prooflab) exercises five of the seven bricks.
 From this repository’s root, run the isolated example with uv.
 
 ```sh
-uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.56.0' python -I scripts/prooflab_e2e.py
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.56.1' python -I scripts/prooflab_e2e.py
 ```
 
 Look for `"verified": true` and `"cases_passed": 5`. The case `approval-at-threshold` shows why the boundary matters. Changing `>= 75` to `> 75` incorrectly denies an applicant who scored exactly 75. [Inspect the runner](../scripts/prooflab_e2e.py)

@@ -512,6 +512,7 @@ def _require_cadence_exceptions_enabled(
         "0.54.2": ["core 0.54.2"],
         "0.55.0": ["core 0.55.0"],
         "0.56.0": ["core 0.56.0"],
+        "0.56.1": ["core 0.56.1"],
     }
     if version in owner_scopes:
         request = value.get("owner_request_record")
@@ -541,6 +542,7 @@ def _require_cadence_exceptions_enabled(
             "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
             "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
             "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
+            "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
         }.get(version, "published now")
         try:
             recorded_at = datetime.fromisoformat(
@@ -586,6 +588,7 @@ def _require_cadence_exceptions_enabled(
         ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.55.0", "v0.55.0", "pypi"),
         ("core", "0.56.0", "v0.56.0", "pypi"),
+        ("core", "0.56.1", "v0.56.1", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -662,6 +665,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
         ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.55.0", "v0.55.0", "pypi"),
         ("core", "0.56.0", "v0.56.0", "pypi"),
+        ("core", "0.56.1", "v0.56.1", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -768,6 +772,7 @@ def _cadence_exception_payload(
         ("core", "0.54.2", "v0.54.2", "pypi"),
         ("core", "0.55.0", "v0.55.0", "pypi"),
         ("core", "0.56.0", "v0.56.0", "pypi"),
+        ("core", "0.56.1", "v0.56.1", "pypi"),
         ("core", "0.51.0", "v0.51.0", "pypi"),
         ("core", "0.50.1", "v0.50.1", "pypi"),
         ("core", "0.50.0", "v0.50.0", "pypi"),
@@ -922,6 +927,7 @@ def _cadence_admission(
                 ("core", "0.54.2", "v0.54.2"),
                 ("core", "0.55.0", "v0.55.0"),
                 ("core", "0.56.0", "v0.56.0"),
+                ("core", "0.56.1", "v0.56.1"),
                 ("core", "0.51.0", "v0.51.0"),
                 ("core", "0.50.1", "v0.50.1"),
                 ("core", "0.50.0", "v0.50.0"),

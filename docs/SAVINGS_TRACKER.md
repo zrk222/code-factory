@@ -3,6 +3,17 @@
 Code Factory 0.22 records exact baseline-versus-Factory observations and
 computes signed savings without filling in missing measurements.
 
+## Release 0.56.1
+
+A second reading at 15:16 UTC on December 23, 2026 tracks the same installation as the [0.56.0 checkpoint](#release-0560). Since 14:42 UTC, Codex added seven reports and Claude Code added eight. The table compares each full JSON report with its brief. A brief leaves out details you can reopen locally.
+
+| Editor | Distinct reports since install | Full tokens | Brief tokens | Fewer tokens | Reduction | Change since 14:42 |
+|---|---:|---:|---:|---:|---:|---:|
+| Codex | 462 | 4,630,493 | 143,874 | **4,486,619** | 96.89% | +9,622 |
+| Claude Code | 689 | 2,907,284 | 258,976 | **2,648,308** | 91.09% | +5,549 |
+
+Each editor counts a report once. Editors can share reports, so keep the rows separate. Local deterministic checks can run without an LLM. These differences measure report length. Actual model usage and billing depend on what you send.
+
 ## Release 0.56.0
 
 These two readings come from the same local meter. From 04:36 to 14:42 UTC, Codex added 113 distinct reports and the gap between full reports and briefs grew by **696,205 tokens**. Claude Code added 223 reports and the gap grew by **620,219 tokens**. Each editor counts a report once even when you reopen it.

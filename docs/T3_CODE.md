@@ -28,7 +28,7 @@ project. Run `factory doctor --strict` there to check the active installation.
 
 Use the [T3 Workflows feature](https://github.com/pingdotgg/t3code/blob/v0.1.17/docs/user/workflows.md) to keep proof results beside the conversation that produced them. A test that misses a deliberate break creates a question in **Needs you**. A test that catches it creates a run in **All runs** without interrupting you. Select the linked thread to check the latest result before changing a test.
 
-This companion works with Code Factory 0.56.0. The original 0.56.0 wheel predates the Inbox workflow. Use [the current reader](../scripts/t3_checkpoint_projection.mjs) and [the matching workflow](../scripts/cf-proof.ts) from the same trusted checkout for this setup.
+Code Factory 0.56.1 bundles the checkpoint reader and Inbox workflow. The original 0.56.0 wheel predates the Inbox workflow. Use [the current reader](../scripts/t3_checkpoint_projection.mjs) and [the matching workflow](../scripts/cf-proof.ts) from the same trusted checkout for this setup.
 
 1. On the local T3 server enable **Settings → Labs → Workflows**. Put `cf-proof.ts` in the server’s workflows folder (normally `~/.t3/workflows/`). Confirm **cf-proof** appears in Definitions. The workflow is optional. Keep both files outside untrusted worktrees.
 2. Set the following variables in your private terminal environment. Keep session files and credentials out of the project. Use the T3 CLI and Node on that same host.

@@ -154,23 +154,29 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.54.2", "zrk222", "v0.54.2", "true", True),
         ("v0.55.0", "zrk222", "v0.55.0", "true", True),
         ("v0.56.0", "zrk222", "v0.56.0", "true", True),
+        ("v0.56.1", "zrk222", "v0.56.1", "true", True),
         ("v0.54.1", "zrk222", "v0.54.1", "false", False),
         ("v0.54.2", "zrk222", "v0.54.2", "false", False),
         ("v0.55.0", "zrk222", "v0.55.0", "false", False),
         ("v0.56.0", "zrk222", "v0.56.0", "false", False),
+        ("v0.56.1", "zrk222", "v0.56.1", "false", False),
         ("v0.54.1", "other-user", "v0.54.1", "true", False),
         ("v0.54.2", "other-user", "v0.54.2", "true", False),
         ("v0.55.0", "other-user", "v0.55.0", "true", False),
         ("v0.56.0", "other-user", "v0.56.0", "true", False),
+        ("v0.56.1", "other-user", "v0.56.1", "true", False),
         ("v0.54.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "", "true", False),
         ("v0.55.0", "zrk222", "", "true", False),
         ("v0.56.0", "zrk222", "", "true", False),
+        ("v0.56.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.55.0", "zrk222", "v0.54.2", "true", False),
         ("v0.56.0", "zrk222", "v0.54.2", "true", False),
+        ("v0.56.1", "zrk222", "v0.54.2", "true", False),
         ("v0.55.1", "zrk222", "v0.55.0", "true", False),
         ("v0.56.1", "zrk222", "v0.56.0", "true", False),
+        ("v0.56.2", "zrk222", "v0.56.2", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -355,6 +361,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.54.2",
         "0.55.0",
         "0.56.0",
+        "0.56.1",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -416,6 +423,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.54.2",
         "0.55.0",
         "0.56.0",
+        "0.56.1",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -432,6 +440,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.54.2": "Publish 0.54.2 with a one-time core-only exception after all checks and signing pass",
             "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
             "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
+            "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]

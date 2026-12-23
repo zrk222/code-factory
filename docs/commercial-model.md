@@ -3,7 +3,7 @@
 **Local auditing is unlimited from 0.54.2.** Workspace scans, staged checks,
 Auto-audit, First Proof and Janitor do not consume an allowance.
 In 0.54.1, full workspace scans still count from February 2, 2027 UTC.
-Upgrade to 0.56.0 for unlimited workspace scans. Basic stays free.
+Upgrade to 0.56.1 for unlimited workspace scans. Basic stays free.
 Commercial allowances begin February 2 at 00:00 UTC. Both
 Full Suite Stripe links are active and the licence service is deployed.
 A live purchase and redemption remain unverified. RED-TEAM Pro is
@@ -52,7 +52,7 @@ when the SPDX field supplies the declaration. [Metadata standard](https://peps.p
 
 | Distribution | Version | SPDX expression | Python |
 | --- | --- | --- | --- |
-| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.56.0/) | 0.56.0 | MIT OR Apache-2.0 | 3.11+ |
+| [Code Factory](https://pypi.org/project/factoryline-code-factory/0.56.1/) | 0.56.1 | MIT OR Apache-2.0 | 3.11+ |
 | [SpecLine](https://pypi.org/project/code-factory-1-spec/0.6.1/) | 0.6.1 | MIT OR Apache-2.0 | 3.11+ |
 | [ForgeLine](https://pypi.org/project/code-factory-2-forge/0.10.10/) | 0.10.10 | MIT OR Apache-2.0 | 3.11+ |
 | [HSF](https://pypi.org/project/code-factory-3-compile/0.6.1/) | 0.6.1 | MIT OR Apache-2.0 | 3.11+ |
@@ -211,7 +211,7 @@ Use the same delivery redirect for both. The annual price must recur each
 year at USD 13,995 cents. Automatic tax is off on both links.
 Keep signing material out of version control. Pin the public issuer key separately.
 The adapter targets one named seat, issuer `https://code-factory-entitlements.vercel.app`
-and versions 0.52.7 through 0.56.0. Review these before deploying under a different host.
+and versions 0.52.7 through 0.56.1. Review these before deploying under a different host.
 For both plans the receiver requires one complete subscription item, its configured
 USD price and interval, and a matching paid invoice covering at least the plan price.
 Each claimed key follows its original subscription, including across renewals.
