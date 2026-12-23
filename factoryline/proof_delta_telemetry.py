@@ -355,12 +355,25 @@ def _supersede_summary(view, data):
                 data["verdict"] == "INCOMPLETE"
                 and not data["lanes"]
                 and not data.get("task")
-                and view["review"].get("repair") == "staged_latency"
+                and _ran_out_of_time(view)
             )
         view["no_findings"] = flag is True
     elif view.get("receipt_bound"):
         view["clean_commit"] = data.get("clean_commit") is True
     _pin_snapshot(view, data)
+
+
+def _ran_out_of_time(view):
+    """Older staged checks named the slow scan. Branch checks only noted the budget."""
+    review = view["review"]
+    if review.get("repair") == "staged_latency":
+        return True
+    return (
+        view["scope"] == "pr"
+        and view.get("receipt_bound") is True
+        and review.get("repair") is None
+        and review.get("priority") == "performance"
+    )
 
 
 def _pin_snapshot(view, data):
