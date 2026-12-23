@@ -1096,7 +1096,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert set(macos["needs"]) == {"registered-recall-scope", "macos-shards"}
     assert "strategy" not in macos
     macos_shards = jobs["macos-shards"]
-    assert macos_shards["runs-on"] == "macos-15-intel"
+    assert macos_shards["runs-on"] == "macos-15"
     assert macos_shards["timeout-minutes"] == 25
     assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
     assert macos_shards["strategy"]["fail-fast"] is False
@@ -1114,12 +1114,14 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert macos_shards["steps"].index(checksum_setup) < macos_shards["steps"].index(
         macos_tests[0]
     )
-    assert checksum_setup["env"] == {"HOMEBREW_NO_AUTO_UPDATE": "1"}
-    assert 'gnubin="$(brew --prefix coreutils)/libexec/gnubin"' in checksum_setup["run"]
-    assert 'if [[ ! -x "$gnubin/sha256sum" ]]; then' in checksum_setup["run"]
-    assert "brew install coreutils" in checksum_setup["run"]
+    assert checksum_setup["timeout-minutes"] == 3
+    assert checksum_setup["env"]["HOMEBREW_NO_AUTO_UPDATE"] == "1"
+    script = checksum_setup["run"]
+    assert script.index("command -v gsha256sum") < script.index("brew install")
+    assert "brew install --force-bottle coreutils" in script
+    assert '"$checksum" --version' in script
     assert 'echo "$gnubin" >> "$GITHUB_PATH"' not in checksum_setup["run"]
-    assert 'ln -s "$gnubin/sha256sum" "$checksums/sha256sum"' in checksum_setup["run"]
+    assert 'ln -s "$checksum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
         "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
