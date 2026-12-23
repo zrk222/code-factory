@@ -362,12 +362,10 @@ def _repo_untouched(edit: tuple, root: Path) -> bool:
 
 
 def _check_passed(name, output, response=None):
-    if not output.strip() or (
-        not name.startswith("factory audit ") and _FAILED.search(output)
-    ):
+    if not output.strip():
         return False
     if name.split()[0] not in _CF_CHECK_TOOLS:
-        return True
+        return not _FAILED.search(output)
     from .agentic_control import cf_verification_passed, tool_failed
 
     if isinstance(response, dict) and tool_failed(response):
