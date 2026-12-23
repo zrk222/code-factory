@@ -3720,6 +3720,7 @@ def _viewer_bundle() -> tuple[str, dict[str, str]]:
     html = templates["studio_live.html"]
     templates["studio_live.html"] = (
         html.replace("<body data-unbound>", "<body>")
+        .replace("/*__LIVE_CORE__*/null", json.dumps(__version__))
         .replace('<script type="application/x-factory-live">', "<script>")
         .replace(
             "/*__LIVE_READ_CONTRACTS__*/[]", json.dumps(webmcp_manifest()["live_tools"])

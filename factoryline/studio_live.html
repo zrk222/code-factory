@@ -7809,7 +7809,7 @@
         const hashes=await schemaHashes;
         const tools=liveReads.map((t,i)=>({name:t.name,schema_sha256:hashes[i],enabled:enabledReads.has(t.name)}));
         ticket={value:globalThis.crypto.randomUUID(),revision:frame.revision,until:performance.now()+30000};
-        return {schema:"factory.live.read.v1",tools,ticket:ticket.value,remaining:allowance,
+        return {schema:"factory.live.read.v1",core_version:/*__LIVE_CORE__*/null,tools,ticket:ticket.value,remaining:allowance,
           grants:{execution:false,approval:false,signing:false,publication:false,provider:false}};
       }
       if (!ticket || ticket.value!==input.ticket || ticket.revision!==frame.revision || performance.now()>=ticket.until) return {state:"STALE_TICKET"};

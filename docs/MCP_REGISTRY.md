@@ -63,7 +63,12 @@ service, add write authority, or access credentials.
 
 [See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
 `code-factory-build-audit` plugin has its own version. Edition **2.0.2**
-uses Code Factory 0.56.1 for local review. Installing it leaves the core CLI version unchanged.
+calls the local Code Factory CLI. Installing it leaves the core CLI version unchanged.
+For core 0.56.1, run `python -m pip install --upgrade factoryline-code-factory==0.56.1`
+in the environment used by Muse Code and restart the host. Confirm with `factory --version`.
+Live WebMCP reports the running core in `factory.capabilities.core_version`.
+The stdio MCP server exposes it through `initialize` in `serverInfo.version`.
+The Muse ZIP keeps its own version and download URL.
 
 From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
 then `muse plugins install plugins/muse-code-factory-audit --scope user`.

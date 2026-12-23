@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import __version__
 from .protocol import _RULE_FIXES, _scan_findings
 
 
@@ -147,6 +148,7 @@ def webmcp_manifest() -> dict[str, Any]:
     """Return the deterministic progressive-enhancement contract."""
     return {
         "schema": "factory.webmcp.manifest.v1",
+        "core_version": __version__,
         "marker": "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY",
         "spec_status": WEBMCP_SPEC_STATUS,
         "transport": "window.toolManager",
