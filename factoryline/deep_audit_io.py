@@ -60,15 +60,15 @@ def digest(value: object) -> str:
     return sha256_bytes(canonical_bytes(value))
 
 
-def bound_bytes(root: Path, binding: dict) -> bytes:
+def bound_bytes(root: Path, binding: dict, limit: int = LIMIT) -> bytes:
     """Read at most the evidence byte budget and verify its caller-supplied SHA-256 binding."""
     expected = require_digest(binding["sha256"], "sha256")
     path = local_file(root, binding["path"])
     with path.open("rb") as stream:
         before = path.stat()
-        raw = read_bounded(stream, LIMIT)
+        raw = read_bounded(stream, limit)
         after = path.stat()
-    if len(raw) > LIMIT:
+    if len(raw) > limit:
         raise RuntimeAuditError("E_REPORT_SIZE", "evidence exceeds byte budget")
     if (
         _full_repository_stat_identity(before)[1:]
