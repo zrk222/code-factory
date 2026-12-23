@@ -3416,11 +3416,17 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
 def _run_spawned_scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
-    from .credential_role_constructor_provider import _own_security_snapshot
+    from .credential_role_constructor_provider import (
+        _own_security_snapshot,
+        _restore_scan_sources,
+    )
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
         :7
     ]
+    retained = _restore_scan_sources(retained)
+    if retained is None:
+        return None
     precomputed = payload[7] if len(payload) > 7 else None
     parse = model_paths if model_paths is not None else [item[0] for item in items]
     snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)

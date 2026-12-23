@@ -14,6 +14,7 @@ from .database_context_audit import (
     _db_python_model_assumptions as _db_python_model_assumptions,
 )
 import hashlib
+import zlib
 import copy
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -5286,9 +5287,59 @@ _SPAWN_LOCAL_KEYS = frozenset(
 )
 
 
+_SPAWN_WIRE_BYTES = 8 * 1024 * 1024
+
+
+def _spawn_sources(retained, workers):
+    """Keep the wire limit per worker and bound total expanded bytes across workers."""
+    size = sum(map(len, retained.values()))
+    if size <= _SPAWN_WIRE_BYTES:
+        return workers, dict(retained)
+    slots = workers * _SPAWN_WIRE_BYTES // size
+    if slots < 2 or size > 32 * 1024 * 1024:
+        return 0, None
+    packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
+    if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
+        return 0, None
+    bindings = {
+        p: (len(raw), hashlib.sha256(raw).digest()) for p, raw in retained.items()
+    }
+    return slots, (bindings, packed)
+
+
+def _restore_scan_sources(payload):
+    if isinstance(payload, dict):
+        return payload
+    bindings, packed = payload
+    if (
+        bindings.keys() != packed.keys()
+        or len(bindings) > 1024
+        or sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES
+        or any(type(n) is not int or n < 0 for n, _ in bindings.values())
+        or sum(n for n, _ in bindings.values()) > 32 * 1024 * 1024
+    ):
+        return None
+    restored = {}
+    for path, (size, digest) in bindings.items():
+        stream = zlib.decompressobj()
+        try:
+            raw = stream.decompress(packed[path], size + 1)
+        except zlib.error:
+            return None
+        if not stream.eof or stream.unused_data or len(raw) != size:
+            return None
+        if hashlib.sha256(raw).digest() != digest:
+            return None
+        restored[path] = raw
+    return restored
+
+
 def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
-    if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
+    if len(retained) > 1024:
+        return None
+    workers, sources = _spawn_sources(retained, workers)
+    if sources is None:
         return None
     cleaned = []
     for path, calls, bindings, ctx, _tree in jobs:
@@ -5304,7 +5355,7 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
         slot = min(range(bucket_count), key=loads.__getitem__)
         buckets[slot].append(item)
         loads[slot] += len(retained.get(item[0]) or b"") or 1
-    head = (workspace, dict(retained), *settings)
+    head = (workspace, sources, *settings)
     if precomputed is not None:
         return [(*head, bucket, precomputed) for bucket in buckets if bucket]
     return [(*head, bucket) for bucket in buckets if bucket]

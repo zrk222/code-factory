@@ -8231,6 +8231,36 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
     assert Context().run(observe) == {"mode": "serial"}
 
 
+def test_spawn_scan_chunks_large_source_preserves_bytes_and_worker_budget(tmp_path):
+    # Each source is below the file limit, but together exceed one worker's wire budget.
+    retained = {
+        tmp_path / f"module{i}.py": b"#" + b"a" * 524288 + b"\n" for i in range(18)
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 4, tmp_path, retained, set(), True, {}, tuple(retained)
+    )
+    assert chunks is not None and len(chunks) == 3
+    assert sum(len(chunk[6]) for chunk in chunks) == len(jobs)
+    payload = chunks[0][1]
+    assert sum(map(len, payload[1].values())) <= 8 * 1024 * 1024
+    assert scan_snapshot_provider._restore_scan_sources(payload) == retained
+    # Confirm that the actual worker rehydrates the complete model.
+    rows, _ = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert [path for path, _ in rows] == [job[0] for job in chunks[0][6]]
+    key = next(iter(retained))
+    size, digest = payload[0][key]
+    for binding in [(-2, digest), (size - 1, digest), (size, bytes(32))]:
+        payload[0][key] = binding
+        assert scan_snapshot_provider._restore_scan_sources(payload) is None
+    payload[0][key] = (size, digest)
+    payload[1][key] = b"invalid"
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is None
+    assert (
+        scan_snapshot_provider._spawn_scan_chunks(jobs, 2, tmp_path, retained) is None
+    )
+
+
 def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
     p_big1, p_big2, p_s1, p_s2 = (
         tmp_path / "a_big1.py",
