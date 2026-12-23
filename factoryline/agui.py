@@ -390,7 +390,7 @@ def _agy_text_findings(relative: str, text: str) -> list[dict[str, object]]:
             found.rule_id,
             found.level,
             found.line,
-            f"{found.message} ({found.cwe})",
+            f"{found.message} (CWE-{str(found.cwe).removeprefix('CWE-')})",
             found.snippet,
         )
         for found in (_scan_text(text, lang, relative) if lang else ())

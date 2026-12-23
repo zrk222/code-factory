@@ -525,8 +525,7 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse sends CF commands through factory-live and keeps direct tests behind
-# a CF check. PostToolUse shows CF VERIFIED. Neither starts a paid check.
+# PreToolUse routes CF commands and gates direct tests. Neither hook starts paid checks.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(

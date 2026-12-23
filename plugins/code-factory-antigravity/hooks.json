@@ -4,15 +4,15 @@
       {
         "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
         "hooks": [
-          {"type": "command", "command": "python hooks/cf_hook.py post-tool-use", "timeout": 10}
+          {"type": "command", "command": "python -S hooks/cf_hook.py post-tool-use", "timeout": 10}
         ]
       }
     ],
     "PreInvocation": [
-      {"type": "command", "command": "python hooks/cf_hook.py pre-invocation", "timeout": 10}
+      {"type": "command", "command": "python -S hooks/cf_hook.py pre-invocation", "timeout": 10}
     ],
     "Stop": [
-      {"type": "command", "command": "python hooks/cf_hook.py stop", "timeout": 20}
+      {"type": "command", "command": "python -S hooks/cf_hook.py stop", "timeout": 20}
     ]
   }
 }

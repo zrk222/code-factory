@@ -1,12 +1,12 @@
 """Antigravity hook entry point. Always answers, and never blocks on an error.
 
 PreInvocation runs before every model call, so it answers from the saved state
-without loading Code Factory when nothing new is waiting.
+without loading Code Factory when nothing new is waiting. The hook command uses
+-S to skip site-packages for the same reason; answer() turns them back on.
 """
 
 import json
 import os
-import subprocess
 import sys
 
 STORE = os.path.join(".factory", "agy-findings.json")
@@ -30,10 +30,16 @@ def nothing_waiting(payload):
 
 
 def answer(event, raw):
+    if sys.flags.no_site:
+        import site
+
+        site.main()
     try:
         from factoryline.agui import antigravity_hook
     except ImportError:
         # This interpreter has no Code Factory. Use the command on PATH.
+        import subprocess
+
         done = subprocess.run(
             ["factory", "mcp", "hook", event],
             input=raw,
