@@ -21,10 +21,14 @@ import sys
 from . import __version__
 from .agent_contract import run_contract_command
 from .repo_coordination import _check_dirty
+from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
     _HOSTS,
+    _cd_check_rerun,
     _claude_prompt,
     _claude_start,
+    _edits_nothing,
+    _failed_check_label,
     _host_inputs,
     _host_output,
     _PATCH_FILES,
@@ -209,14 +213,15 @@ _FAILED = re.compile(
     r"|\b(?:BLOCK(?:ED)?|INCOMPLETE|WARN(?:ING)?)\b|(?i:\btimed? out\b|\bno tests ran\b)"
 )
 _MUTATE = re.compile(
-    r"\bsed\s+(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
+    r"\bsed\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
     r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
     r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
-    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge|pull|rebase|cherry-pick"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-)|pull|rebase|cherry-pick"
     r"|revert|restore|stash\s+(?:pop|apply))\b"
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
+_STDERR_JOIN = re.compile(r"\s+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
@@ -294,6 +299,7 @@ def _result_text(block: dict[str, Any]) -> str:
 
 def _verification_name(command: str) -> str | None:
     """Accept direct checks only. Never echo raw shell arguments into chat."""
+    command = _STDERR_JOIN.sub("", command)
     if re.search(
         r"[\n\r;&\x60]|\|\||\$\(|(?:^|\s)(?:--help|-h|--version|--collect-only|--dry-run)\b",
         command,
@@ -332,7 +338,11 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
         if clean and "|" not in command:
             kind = "clean"
+        if not passed and not error:
+            check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
+    if _edits_nothing(command, _MUTATE):
+        return None
     if _MUTATE.search(text := _shell_text(command)):
         targets = tuple(target.strip("\"'") for target in _REDIRECT.findall(text))
         only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
@@ -521,10 +531,8 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse sends CF commands through factory-live, so the live pane records
-# them, and runs strict doctor once per session and repository before the
-# first code edit. PostToolUse puts CF VERIFIED in the chat when a CF check
-# passes. Neither starts a paid check or approves a release.
+# PreToolUse routes CF commands through factory-live and gates the first code edit
+# on strict doctor. PostToolUse reports a pass. Neither starts a paid check.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -615,7 +623,7 @@ def _check_preflight(command: str, root: Path) -> str | None:
 
 def _cf_usage_error(command: str) -> str | None:
     """Parse a scan or check's flags with CF's own parser before it runs."""
-    found = _CF_ARGS.search(command)
+    found = _CF_ARGS.search(re.sub(r"\s\d>{1,2}(?=[&\s/\w])", " >", command))
     if not found or re.search(r"[$`%]", found["args"]):
         return None  # shell expansion: the real arguments are unknown here
     from .cli_first_lap import add_parser
@@ -654,6 +662,11 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
         return _deny(
             f"Code Factory: this check would BLOCK before it runs: {problem}. "
             "Fix that, then run the check again."
+        )
+    if rerun := _cd_check_rerun(command):
+        return _deny(
+            "Code Factory: a check after `cd` is not counted, because the gate cannot "
+            f"tell which folder it covered. Run it alone: {rerun}"
         )
     if direct:
         return _deny(
@@ -957,7 +970,6 @@ def run(args: Any) -> dict[str, Any]:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
         from .runtime_audit import execute_proof_agent
-        from .runtime_audit_common import RuntimeAuditError
 
         try:
             return execute_proof_agent(

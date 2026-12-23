@@ -361,6 +361,79 @@ def _shell_text(command: str) -> str:
     return text
 
 
+_READERS = r"(?:cat|cd|grep|head|ls|rg|tail|wc|git\s+(?:diff|grep|log|show|status))"
+_READ_ONLY = re.compile(rf"\s*{_READERS}(?:\s[^;&|`$()<>\n]*)?")
+_QUOTED = re.compile(r"\x27[^\x27\n]*\x27|\x22[^\x22\n\\$`]*\x22")
+
+
+def _edits_nothing(command: str, mutate: re.Pattern) -> bool:
+    """Whether every part is a known reader whose quoted text only looks like an edit.
+
+    Anything else, such as awk, python, find or a redirect, keeps the usual rule.
+    """
+    bare = _QUOTED.sub("x", command)
+    parts = re.split(r"&&|\|\||[;|\n]", bare)
+    return not mutate.search(bare) and all(_READ_ONLY.fullmatch(p) for p in parts)
+
+
+_CD_CHECK = re.compile(
+    r"\s*cd\s+(?P<dir>\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&\s*"
+    r"(?P<run>(?:timeout\s+\d+\s+)?factory-live\s[^;&|\n]*\s--\s+factory\s+check\b"
+    r"[^;&|\n]*?)(?:\s+2>&1)?\s*"
+)
+
+
+def _cd_check_rerun(command: str) -> str | None:
+    """The same check without its leading `cd`, naming the folder it covers."""
+    if not (found := _CD_CHECK.fullmatch(command)):
+        return None
+    return re.sub(
+        r"--root[= ]\.(?=\s)", lambda _: f"--root {found['dir']}", found["run"], count=1
+    )
+
+
+def _failed_check_label(name: str, output: str) -> str:
+    """Add the verdict and first next step of a finished check to its label."""
+    try:
+        report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
+        verdict, actions = report["verdict"], report.get("actions") or [""]
+        step = " ".join(str(actions[0]).split())[:200]
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return name
+    if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
+        return name
+    return f"{name}: {verdict}" + (f", next: {step}" if step else "")
+
+
+_NEXT_STEPS = {
+    "ATTENTION": "has a failed result that is still open",
+    "INTERRUPTED": "has an interrupted run that is still open",
+    "GAPS": "has a check with open gaps",
+    "CHECKPOINT": "is waiting for a person to decide",
+}
+
+
+def _open_work(root: Path, session: str) -> str:
+    """Name this session's open Live result in words; private text never enters."""
+    from . import live_activity as live
+
+    label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    try:
+        with live.app_scope(label if session else "claude"):
+            focus = live.workspace_focus(root)
+        state, brick = focus["situation"], str(focus["focus_brick"])
+        action = str(focus["next_action"]).replace("_", " ").lower()
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if state not in _NEXT_STEPS:
+        return ""
+    return (
+        f"Code Factory Live: {brick} {_NEXT_STEPS[state]} in this session. Next step: "
+        f"{action}. Read that row, fix its cause and rerun the same command. "
+        "This note is not a check result."
+    )
+
+
 def _verified_detail(output: str) -> str:
     """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
     text = output.strip()
@@ -397,7 +470,7 @@ def _managed_stop_hook(hook: object) -> bool:
     return bool(
         re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
         or re.fullmatch(
-            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate',
+            r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate(?: --strict)?',
             cmd,
             re.I,
         )
@@ -425,7 +498,8 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
             ):
                 hooks.append(hook)
             elif not present:
-                hooks.append({**hook, "command": command})
+                strict = str(hook.get("command")).rstrip().endswith(" --strict")
+                hooks.append({**hook, "command": command + " --strict" * strict})
                 present = True
         if hooks or not group["hooks"] or len(group) > 1:
             current.append({**group, "hooks": hooks})
@@ -504,7 +578,13 @@ def _claude_start(event):
                 "checks without a stamp. Preserve approval gates. Never start paid checks automatically. "
                 "Hooks enforce this: CF commands run through factory-live, the first code edit in a "
                 "repository waits for a passing `factory doctor --strict`, and a turn that edited code "
-                "ends only after a passing CF check. " + _live_pane_hint(root)
+                "ends only after a passing CF check. "
+                + " ".join(
+                    filter(
+                        None,
+                        (_live_pane_hint(root), _open_work(root, str(session or ""))),
+                    )
+                )
             ),
         }
     }
@@ -608,6 +688,34 @@ def _claude_prompt(event) -> dict[str, Any]:
     url = _attach_live(root) or ""
     session = str(event.get("session_id", ""))
     key = hashlib.sha256(f"{session}\0{root}".encode()).hexdigest()[:24]
+    notes = [_pane_note(url, key), _open_work_note(root, session, key)]
+    if not any(notes):
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": " ".join(filter(None, notes)),
+        }
+    }
+
+
+def _open_work_note(root: Path, session: str, key: str) -> str:
+    """Speak once for each change, so an open row is not repeated on every prompt."""
+    note = _open_work(root, session)
+    state = Path(tempfile.gettempdir()) / "factoryline-live" / f"{key}.focus"
+    try:
+        previous = state.read_text(encoding="utf-8")
+    except OSError:
+        previous = ""
+    if note == previous:
+        return ""
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(note, encoding="utf-8")
+    return note
+
+
+def _pane_note(url: str, key: str) -> str:
+    """Say where the Live pane is when its URL is new, gone or unseen."""
     state = Path(tempfile.gettempdir()) / "factoryline-live" / f"{key}.txt"
     try:
         previous = state.read_text(encoding="utf-8")
@@ -615,7 +723,7 @@ def _claude_prompt(event) -> dict[str, Any]:
         previous = None
     lost = bool(url) and url == previous and _page_lost(url, state)
     if url == previous and not lost:
-        return {}
+        return ""
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(url, encoding="utf-8")
     if not url:
@@ -635,12 +743,7 @@ def _claude_prompt(event) -> dict[str, Any]:
             f"The Code Factory Live pane for this folder {change} {url}. Before "
             "anything else, point the Browser pane's Code Factory tab at it and keep it open on the right."
         )
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": note,
-        }
-    }
+    return note
 
 
 _PATCH_FILES = re.compile(
