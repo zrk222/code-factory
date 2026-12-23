@@ -10845,7 +10845,7 @@ def _finish_check(
         lanes=lanes,
         snapshot=dict(base="b" * 40, head=head, change_sha256="d" * 64, paths=[]),
         review=dict(
-            priority="security",
+            priority=report.pop("priority", "security"),
             repair=repair,
             lenses={
                 k: {"state": "checked"}
@@ -11122,6 +11122,41 @@ def test_live_older_records_supersede_only_a_known_timeout(
         _finish_check(tmp_path, verdict, [_scan_lane()][:lanes], repair=repair)
     view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
     assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
+_OUT_OF_TIME = dict(scope="pr", repair=None, priority="performance", target="old")
+
+
+@pytest.mark.parametrize(
+    "changes,superseded",
+    [
+        ({}, True),
+        # Without the budget marker, nothing says why the check stopped.
+        (dict(priority="security"), False),
+        (dict(scope="staged"), False),
+        (dict(task="fix"), False),
+        (dict(lanes=[_scan_lane()]), False),
+        (dict(verdict="BLOCK"), False),
+    ],
+)
+def test_live_older_branch_timeout_needs_its_budget_marker(
+    tmp_path, monkeypatch, changes, superseded
+):
+    fields = dict(verdict="INCOMPLETE", lanes=[]) | _OUT_OF_TIME | changes
+    _older_check(monkeypatch, tmp_path, **fields)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    old = view["issue_history"][0]
+    assert bool(old.get("superseded")) is superseded and not old["resolved"]
+    assert (view["focus"]["situation"] == "ATTENTION") is not superseded
+    assert (_roll_over(tmp_path, monkeypatch) == "ATTENTION") is not superseded
+
+
+def test_live_older_branch_timeout_needs_a_clean_committed_check(tmp_path, monkeypatch):
+    _older_check(monkeypatch, tmp_path, "INCOMPLETE", [], **_OUT_OF_TIME)
+    partial = [_scan_lane(complete=False)]
+    for lanes, scope in ((partial, "pr"), ([_scan_lane()], "staged")):
+        view = _finish_check(tmp_path, "WARN", lanes, scope=scope)
+        assert view["focus"]["situation"] == "ATTENTION"
 
 
 def test_live_rotation_keeps_the_latest_failure_without_findings(tmp_path):
