@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +327,40 @@ def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
 
 
+_REDIRECT = re.compile(
+    r"(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*"
+    r"(\"[^\"]+\"|'[^']+'|[^\s;&|()<>]+)"
+)
+_HEREDOC = re.compile(
+    r"^(?P<lead>[^\n]*<<-?[ \t]*(['\"])(?P<tag>\w+)\2[^\n]*\n)"
+    r"(?:.*\n)*?[ \t]*(?P=tag)[ \t]*$",
+    re.MULTILINE,
+)
+_RUNS_INPUT = re.compile(
+    r"(?:^|[\s;&|(])(?:\S*/)?(?:(?:ba|z|da|k)?sh|py|python[\d.]*|node|bun|deno|ruby|perl"
+    r"|php|pwsh|powershell|ed|ex|xargs|eval|source)(?:\.exe)?(?=[\s;&|)]|$)"
+)
+_ASSIGNED = re.compile(
+    r"(?:^|[\n;]|&&)\s*([A-Za-z_]\w*)=([^\s;&|$`\"'()<>]+)(?=\s*(?:;|&&|\n))"
+)
+
+
+def _without_heredocs(command: str) -> str:
+    """Drop quoted heredoc text, which is data unless an interpreter reads it."""
+    return _HEREDOC.sub(
+        lambda m: m[0] if _RUNS_INPUT.search(m["lead"]) else m["lead"], command
+    )
+
+
+def _shell_text(command: str) -> str:
+    """The command without heredoc data, with names it sets exactly once filled in."""
+    text = _without_heredocs(command)
+    for name, value in _ASSIGNED.findall(text):
+        if len(re.findall(rf"(?<![$\w{{/.-]){name}\b", text)) == 1:
+            text = re.sub(rf"\$(?:\{{{name}\}}|{name}\b)", lambda _, v=value: v, text)
+    return text
+
+
 def _verified_detail(output: str) -> str:
     """Scope, lanes and time from a passing check, for the CF VERIFIED stamp."""
     text = output.strip()
@@ -509,6 +544,8 @@ _LIVE_ATTACH = (
     "from factoryline.cli_bootstrap import live_main; sys.exit(live_main())"
 )
 _ATTACH_SECONDS = 20
+_PAGE_LOST_SECONDS = 90  # a connected page renews its stream within 55 seconds
+_PANE_REMIND_SECONDS = 300
 
 
 def _attach_live(root: Path) -> str | None:
@@ -539,8 +576,27 @@ def _attach_live(root: Path) -> str | None:
     return _live_url(root)
 
 
+def _page_lost(url: str, state: Path) -> bool:
+    """Whether the viewer runs with no page showing it, at most once per interval."""
+    try:
+        if time.time() - state.stat().st_mtime < _PANE_REMIND_SECONDS:
+            return False
+        address = url.removeprefix("http://").partition("/")[0]
+        host, _, port = address.partition(":")
+        # A raw request: importing http.client would slow every hook call.
+        with socket.create_connection((host, int(port)), timeout=1) as link:
+            link.sendall(
+                f"GET /api/live/pulse HTTP/1.0\r\nHost: {address}\r\n\r\n".encode()
+            )
+            reply = link.makefile("rb").read(65536)
+        seconds = json.loads(reply.partition(b"\r\n\r\n")[2])["page_seconds"]
+        return seconds is None or seconds > _PAGE_LOST_SECONDS
+    except (OSError, ValueError, KeyError, TypeError):
+        return False  # an older or busy viewer cannot say, so do not guess
+
+
 def _claude_prompt(event) -> dict[str, Any]:
-    """Keep the Live pane attached; speak only when its URL is new or gone."""
+    """Keep the Live pane attached; speak only when its URL is new, gone or unseen."""
     if (
         not isinstance(event, dict)
         or event.get("hook_event_name") != "UserPromptSubmit"
@@ -557,7 +613,8 @@ def _claude_prompt(event) -> dict[str, Any]:
         previous = state.read_text(encoding="utf-8")
     except OSError:
         previous = None
-    if url == previous:
+    lost = bool(url) and url == previous and _page_lost(url, state)
+    if url == previous and not lost:
         return {}
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(url, encoding="utf-8")
@@ -565,6 +622,12 @@ def _claude_prompt(event) -> dict[str, Any]:
         note = (
             f"The Code Factory Live pane for this folder could not start. Run "
             f"`{_PANE_START}`, report what it prints, and do not say the pane is open."
+        )
+    elif lost:
+        note = (
+            f"The Code Factory Live pane is running at {url}, but no page is showing it. "
+            "Before anything else, open that URL in the Browser pane's Code Factory tab "
+            "and keep it on the right, unless the user closed it."
         )
     else:
         change = "moved to" if previous else "is running at"

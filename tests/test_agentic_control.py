@@ -4205,6 +4205,13 @@ def test_route_cf_command_rewrites_direct_and_refuses_chained_cf_commands() -> N
     assert _route_cf_command("python -m factoryline.cli check") == {}
     assert _route_cf_command('echo "$(factory check)"')["hookSpecificOutput"]
     assert _route_cf_command('echo "text; factory check --bogus"') == {}
+    # Quoted heredoc text is data, unless the command it feeds would run it.
+    note = "cat > note.md <<'EOF'\nFactory mode is new.\nEOF\n"
+    assert _route_cf_command(note + "ls") == {}
+    assert _route_cf_command(note + "factory check")["hookSpecificOutput"]
+    for runs in ("bash <<'EOF'", "cat <<'EOF' | sh", "cat <<EOF"):
+        script = runs + "\n$(factory check)\nfactory check\nEOF"
+        assert _route_cf_command(script)["hookSpecificOutput"]
 
 
 def test_cf_check_problem_needs_a_passing_cf_check_after_the_last_edit(
@@ -4307,7 +4314,8 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
 
     def edit(command: str) -> bool:
         use = {"name": "Bash", "input": {"command": command}}
-        return _code_edit(_tool_event(use, {}), root)
+        event = _tool_event(use, {})
+        return event is not None and _code_edit(event, root)
 
     assert not edit(f"echo hi > {scratch}")
     assert not edit(f'git log --oneline >> "{scratch}"')
@@ -4316,6 +4324,23 @@ def test_shell_redirects_outside_the_project_are_not_code_edits(tmp_path) -> Non
     assert edit("echo hi > $S/out.json")
     assert edit(f"cp a b > {scratch}")
     assert edit(f"echo a > {scratch}; echo b > {(root / 'x.py').as_posix()}")
+
+    folder = (tmp_path / "scratch").as_posix()
+    log = "pytest -q > $S/run.log"
+    assert not edit(f"S={folder}; {log}")
+    assert not edit(f"cd app && S={folder} && pytest > ${{S}}/run.log 2>&1")
+    assert edit(f"S={root.as_posix()}; {log}")
+    assert edit(f"S=src; {log}")
+    assert edit(f"S={folder}; S=src; {log}")  # reassigned: which one is unknown
+    assert edit(f"S={folder}; for S in src; do {log}; done")
+    assert edit(f"S={folder} {log}")  # the shell expands $S before this applies
+    body = "<<'EOF'\nx > app.py\nrm app.py\nEOF"
+    assert not edit(f"S={folder}; cat > $S/notes.txt {body}")
+    assert not edit(f"gh pr create --body-file - {body}")
+    assert edit(f"cat > app.py {body}")
+    assert edit(f"bash {body}")
+    assert edit("py - <<'EOF'\nPath('app.py').write_text('x')\nEOF")
+    assert edit(f"cat > {folder}/notes.txt {body}\nrm app.py")
 
 
 def _git_repo(repo: Path):
@@ -4364,6 +4389,9 @@ def test_check_preflight_names_the_fix_before_a_check_would_block(tmp_path) -> N
     refused = _route_cf_command(f"factory check --since {side}", repo)
     reason = refused["hookSpecificOutput"]["permissionDecisionReason"]
     assert reason.startswith("Code Factory: this check would BLOCK before it runs:")
+    first = _route_cf_command(f"factory check --since {side}; factory check", repo)
+    assert first == refused  # the leading command is judged, not the chained one
+    assert _route_cf_command("git status", repo) == {}
 
 
 def test_flag_errors_are_refused_before_they_reach_the_live_pane() -> None:
@@ -4482,6 +4510,61 @@ def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
     assert ide_playbook._claude_prompt(outside) == {}
     with pytest.raises(ValueError, match="UserPromptSubmit"):
         ide_playbook._claude_prompt(dict(event, hook_event_name="Stop"))
+
+
+def test_claude_prompt_restores_a_pane_no_page_is_showing(
+    tmp_path, monkeypatch
+) -> None:
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from factoryline import ide_playbook
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    pulse: dict = {"page_seconds": None}
+
+    class Viewer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = json.dumps(pulse).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Viewer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/activity"
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(ide_playbook, "_attach_live", lambda root: url)
+    event = dict(hook_event_name="UserPromptSubmit", session_id="s", cwd=str(repo))
+
+    def prompt(minutes_later: int = 0) -> str:
+        for state in (tmp_path / "tmp" / "factoryline-live").glob("*.txt"):
+            then = state.stat().st_mtime - minutes_later * 60
+            os.utime(state, (then, then))
+        reply = ide_playbook._claude_prompt(event)
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    try:
+        assert f"is running at {url}" in prompt()
+        assert prompt() == ""  # just announced: give the pane time to open
+        lost = prompt(minutes_later=6)
+        assert url in lost and "no page is showing it" in lost
+        assert prompt() == ""  # reminded once, not on every prompt
+        pulse["page_seconds"] = 3
+        assert prompt(minutes_later=6) == ""  # a connected page needs nothing
+        pulse["page_seconds"] = 600
+        assert "no page is showing it" in prompt(minutes_later=6)
+        pulse.clear()  # an older viewer cannot say, so do not guess
+        assert prompt(minutes_later=6) == ""
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:

@@ -243,16 +243,17 @@ def _run_feature_canary(
 
 
 def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> dict:
-    project_root = Path.cwd()
-    ts_suffixes, ts_roots, inventory_complete = _project_typescript_inventory(
-        project_root
+    provenance = dict(provenance_ok=provenance_ok, provenance=payload)
+    info = {}
+    ts_suffixes, ts_roots, complete = _project_typescript_inventory(
+        Path.cwd(), diagnostics=info
     )
-    if not inventory_complete:
+    if not complete:
         return {
+            **provenance,
             "ok": False,
-            "provenance_ok": provenance_ok,
-            "reason": "Script source inventory unreadable, linked or over its discovery budget",
-            "provenance": payload,
+            "reason": f"Script source inventory incomplete: {info['reason']}",
+            "inventory_path": info["path"],
         }
     suffixes = ["py", "mjs"] if ts_suffixes else ["py"]
     suffixes.extend(
@@ -296,9 +297,8 @@ def _forgeline_feature_canaries(module, payload: dict, provenance_ok: bool) -> d
                     )
                 return failure
     return {
+        **provenance,
         "ok": True,
-        "provenance_ok": provenance_ok,
-        "provenance": payload,
         "canary": f"feature-qa:{'+'.join(suffixes)}",
         "tested_capabilities": suffixes,
         "optional_not_tested": [s for s in ("mjs", "ts", "tsx") if s not in suffixes],

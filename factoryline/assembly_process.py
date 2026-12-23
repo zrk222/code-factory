@@ -922,6 +922,28 @@ def run_supervised_command(
     }
 
 
+def _feed_stdin(stream: BinaryIO, data: bytes, failed: threading.Event) -> None:
+    """Send one in-memory input within the same deadline as both output streams."""
+    try:
+        with stream:
+            if stream.write(data) != len(data):
+                failed.set()
+    except (OSError, ValueError):
+        failed.set()
+
+
+def _validated_launch_options(
+    timeout: float, max_stream_bytes: int, stdin_bytes: bytes | None
+) -> dict[str, int]:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("positive finite execution deadline required")
+    if type(max_stream_bytes) is not int or max_stream_bytes <= 0:
+        raise ValueError("positive execution bounds required")
+    if stdin_bytes is not None and not isinstance(stdin_bytes, bytes):
+        raise TypeError("stdin_bytes must be bytes")
+    return {} if stdin_bytes is None else {"stdin": subprocess.PIPE}
+
+
 def run_cli_detailed(
     cli: str,
     args: list[str],
@@ -933,15 +955,13 @@ def run_cli_detailed(
     env: dict[str, str] | None = None,
     started_observer: Callable[[dict[str, object]], None] | None = None,
     stderr_line: Callable[[bytes], bool] | None = None,
+    stdin_bytes: bytes | None = None,
 ) -> dict[str, object]:
     """Verify root, streams and observed members. Identity or observer errors trigger cleanup."""
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("positive finite execution deadline required")
-    if type(max_stream_bytes) is not int or max_stream_bytes <= 0:
-        raise ValueError("positive execution bounds required")
+    input_options = _validated_launch_options(timeout, max_stream_bytes, stdin_bytes)
     deadline = time.monotonic() + timeout
     child, unit, launch_error = _measure_call(
-        "child_launch", _launch, cli, args, cwd, env=env
+        "child_launch", _launch, cli, args, cwd, env=env, **input_options
     )
     if child is None or unit is None:
         return {
@@ -967,6 +987,12 @@ def run_cli_detailed(
             (child.stdout, child.stderr), outputs, (None, stderr_line)
         )
     ]
+    if stdin_bytes is not None:
+        readers.append(
+            threading.Thread(
+                target=_feed_stdin, args=(child.stdin, stdin_bytes, failed), daemon=True
+            )
+        )
     for reader in readers:
         reader.start()
     _observe_started_child(started_observer, child, unit, readers, outputs)
@@ -1045,44 +1071,14 @@ def _finish_result(
 
 _WORKER_RSS_LIMIT = 300 * 1024 * 1024
 _STAGED_WORKER_SCRIPT = (
-    "import argparse,contextlib,io,json,sys\n"
-    """
-def peak_bytes():
-    try:
-        if sys.platform == "win32":
-            import ctypes as c
-            counters = (c.c_uint32 * 20)()
-            if c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1), c.byref(counters), c.sizeof(counters)):
-                return c.c_size_t.from_buffer(counters, 8).value
-        else:
-            import resource
-            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-    except (ImportError, OSError, AttributeError):
-        pass
-    return None
-"""
-    # A stale timestamp-based .pyc can survive a same-size source replacement.
-    # A file can never contain a bytecode cache directory.
+    # Ignore stale bytecode even for a same-size replacement within one second.
+    "import sys\n"
     "sys.dont_write_bytecode=True;sys.pycache_prefix=sys.executable\n"
     "sys.path.insert(0,sys.argv.pop(1))\n"
     "from factoryline.cli_first_lap import add_scan_parser,_run_scan\n"
-    "real_out=sys.stdout\n"
-    "parser=argparse.ArgumentParser()\n"
-    "add_scan_parser(parser.add_subparsers(dest='cmd'))\n"
-    "for line in sys.stdin:\n"
-    " req=json.loads(line);out=io.StringIO();err=io.StringIO();rc=0\n"
-    " try:\n"
-    "  with contextlib.redirect_stdout(out),contextlib.redirect_stderr(err):\n"
-    "   args=parser.parse_args(['scan','--root',req['root'],'--json','--staged'])\n"
-    "   rc=int(_run_scan(args) or 0)\n"
-    " except SystemExit as exc:\n"
-    "  rc=int(exc.code) if isinstance(exc.code,int) else 1\n"
-    " except Exception as exc:\n"
-    "  rc=1;err.write(f'{type(exc).__name__}: {exc}\\n')\n"
-    " real_out.write(json.dumps({'exit_code':rc,'stdout':out.getvalue(),'stderr':err.getvalue(),'peak':peak_bytes()})+'\\n')\n"
-    " real_out.flush()\n"
+    "from factoryline.first_lap import _serve_staged_scan\n"
+    "_serve_staged_scan(add_scan_parser,_run_scan)\n"
 )
-
 
 _WORKER_REPLY_LIMIT = 16 * 1024 * 1024 + 4096
 

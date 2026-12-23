@@ -8,7 +8,12 @@ authority.  The module records only bounded hashes and declared facts.
 
 from __future__ import annotations
 
+import argparse
 import ast
+import contextlib
+import ctypes
+import io
+import sys
 import copy
 from collections import Counter
 from datetime import datetime, timezone
@@ -28,6 +33,11 @@ from datetime import date
 from datetime import timedelta
 from itertools import islice
 from urllib.parse import quote
+
+try:
+    import resource
+except ImportError:  # Windows has no resource module.
+    resource = None
 
 
 SCHEMA = "factory.first-lap.v1"
@@ -1883,3 +1893,49 @@ def staged_language_gaps(other, paths, row, scan, compiler):
             + ". Run the matching language checks."
         ]
     return []
+
+
+# The daily worker runs in an isolated interpreter. The parent supplies only the
+# pinned package path. Per-request state must never spill into the next reply.
+def _worker_peak_bytes() -> int | None:
+    try:
+        if sys.platform == "win32":
+            counters = (ctypes.c_uint32 * 20)()
+            if ctypes.windll.psapi.GetProcessMemoryInfo(
+                ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)
+            ):
+                return ctypes.c_size_t.from_buffer(counters, 8).value
+        elif resource is not None:
+            size = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            return size if sys.platform == "darwin" else size * 1024
+    except (OSError, AttributeError):
+        pass
+    return None
+
+
+def _staged_reply(parser, run_scan, root: str) -> dict:
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            args = parser.parse_args(["scan", "--root", root, "--json", "--staged"])
+            rc = int(run_scan(args) or 0)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err.write(f"{type(exc).__name__}: {exc}\n")
+    return {
+        "exit_code": rc,
+        "stdout": out.getvalue(),
+        "stderr": err.getvalue(),
+        "peak": _worker_peak_bytes(),
+    }
+
+
+def _serve_staged_scan(add_scan_parser, run_scan) -> None:
+    parser = argparse.ArgumentParser()
+    add_scan_parser(parser.add_subparsers(dest="cmd"))
+    output = sys.stdout
+    for line in sys.stdin:
+        reply = _staged_reply(parser, run_scan, json.loads(line)["root"])
+        print(json.dumps(reply), file=output, flush=True)
