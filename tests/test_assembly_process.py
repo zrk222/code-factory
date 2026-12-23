@@ -1847,3 +1847,15 @@ def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
             if "actions/checkout" in uses and "ref" in options:
                 assert options["ref"] in trusted_refs, (name, options["ref"])
     assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
+
+
+def test_every_workflow_limits_the_default_token():
+    import yaml
+
+    workflows = sorted(Path(".github/workflows").glob("*.y*ml"))
+    assert workflows
+    for path in workflows:
+        granted = yaml.safe_load(path.read_text(encoding="utf-8"))["permissions"]
+        writes = {name for name, level in granted.items() if level == "write"}
+        # The registry workflow has one job, which signs in with its own identity.
+        assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
