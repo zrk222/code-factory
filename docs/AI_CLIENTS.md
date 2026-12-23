@@ -90,6 +90,13 @@ evals, workflows and data audits. A partial result, a background job or a
 pipeline gets no stamp. The mark records what that command reported.
 It grants no release approval and cannot satisfy the code-change stop gate.
 
+**Codex Plan Mode.** Plan once, then carry the same decisions into CF.
+The Codex installer below includes [Intake Grill for Plan Mode](INTAKE_GRILL.md#codex-plan-mode).
+Existing installations can run the installer again after upgrading. In a new
+Codex thread, enter Plan Mode and ask `$cf-plan-intake Plan the feature in PRD.md
+and prepare the CF handoff`. Codex asks for missing decisions and prepares
+the packet. You review the scope and decide whether to record it.
+
 **Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
 through their own hook files. Run `factory agent host-hook --host codex
 --install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,

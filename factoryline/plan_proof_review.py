@@ -12,8 +12,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
+from . import intake_grill as intake
 from .change_review import review_change
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
@@ -154,7 +156,7 @@ def _normalize_plan_item(
         item.get("test_paths"), f"items[{index}].test_paths", allow_empty=True
     )
     review_tier = item.get("review_tier")
-    if review_tier not in _REVIEW_TIERS:
+    if not isinstance(review_tier, str) or review_tier not in _REVIEW_TIERS:
         _reject(f"items[{index}].review_tier must be light, standard, or deep")
     owner = item.get("review_owner")
     if owner is not None:
@@ -193,6 +195,200 @@ def validate_agent_plan(value: Path | dict[str, Any]) -> dict[str, Any]:
         "approval": {"state": "approved", "approved_by": approved_by},
         "items": normalized_items,
     }
+
+
+_CODEX_PACKET = "factory.codex_intake.v1"
+_DECISIONS = {"framework", "intent", "acceptance", "external_effects", "rationale"}
+_BOUNDARIES = {"forbidden", "negative_case", "pr_review"}
+
+
+def _packet_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        _reject("Duplicate field in plan packet")
+    return result
+
+
+def _read_packet(root, packet):
+    limit = intake.MAX_SOURCE_BYTES
+    if packet == "-":
+        raw = sys.stdin.buffer.read(limit + 1)
+    else:
+        path, _ = intake._relative(root, packet, "packet")
+        with path.open("rb") as stream:
+            raw = stream.read(limit + 1)
+    if not raw or len(raw) > limit:
+        _reject("Plan packet must contain 1-65536 UTF-8 bytes")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_packet_object)
+        encoded = _canonical(data)
+    except (ValueError, RecursionError) as exc:
+        raise PlanProofReviewError(
+            "PLAN_TO_PROOF_PLAN_INVALID", "Invalid UTF-8 JSON packet"
+        ) from exc
+    if intake._SECRET.search(encoded.decode("utf-8")):
+        _reject("Remove secret-like values from the plan")
+    if not isinstance(data, dict) or set(data) != {
+        "schema",
+        "source",
+        "plan_id",
+        "items",
+        "answers",
+    }:
+        _reject("Expected schema, source, plan_id, items and answers only")
+    if data["schema"] != _CODEX_PACKET:
+        _reject(f"Expected {_CODEX_PACKET}")
+    return data, intake._sha_bytes(raw)
+
+
+def _checked_answers(answers, core):
+    required = _DECISIONS | _BOUNDARIES
+    if not isinstance(answers, dict) or set(answers) - {"re_evaluate_when"} != required:
+        _reject("Provide all required answers without approval or execution fields")
+    if not all(isinstance(value, str) for value in answers.values()):
+        _reject("Each intake answer must be text")
+    if answers["framework"] not in {item["id"] for item in core["framework_shortlist"]}:
+        _reject("Choose a framework listed by Intake Grill")
+    if answers["external_effects"] not in intake._EXTERNAL_EFFECTS:
+        _reject("Choose local_only or human_controlled")
+    for key in answers.keys() - {"framework", "external_effects"}:
+        intake._text(answers[key], key)
+    intake._clear_decision(answers["intent"], "intent")
+    intake._clear_decision(answers["acceptance"], "acceptance", observable=True)
+    return answers
+
+
+def _codex_scope(data):
+    items = _normalize_plan_items(_plan_item_list(data["items"]))
+    paths = [p for item in items for p in item["paths"] + item["test_paths"]]
+    if len(set(map(Path, paths))) != len(paths) or any(
+        not item["test_paths"] for item in items
+    ):
+        _reject("Use distinct paths and name a test for each planned change")
+    if any(
+        re.search(r"[:\x00-\x1f]", p)
+        or p.split("/")[0].casefold() in {".factory", ".git"}
+        for p in paths
+    ):
+        _reject("Use project paths outside the evidence directory")
+    return {
+        "schema": AGENT_PLAN_SCHEMA,
+        "provider": "codex",
+        "plan_id": _text(data["plan_id"], "plan_id", pattern=_IDENTIFIER),
+        "items": items,
+    }
+
+
+def _record_codex(root, preview, answers, scope, approved_by):
+    plan = validate_agent_plan(
+        {**scope, "approval": {"state": "approved", "approved_by": approved_by}}
+    )
+    raw = _canonical(plan) + b"\n"
+    packet_hash = preview["packet_sha256"]
+    directory = Path(".factory/plan-handoffs") / packet_hash
+    plan_file = directory / "agent-plan.json"
+    binding = directory / "handoff.json"
+    for target in (
+        plan_file,
+        binding,
+        Path(".factory/intake-grills"),
+        Path(".factory/intake-confirmations"),
+    ):
+        _, relative = intake._relative(root, target, "handoff", exists=False)
+        if relative != target.as_posix():
+            _reject("Handoff paths cannot be redirected")
+    if (root / plan_file).exists() and (root / plan_file).read_bytes() != raw:
+        _reject("The existing agent plan differs. Review the previous handoff.")
+    source = preview["source"]
+    grill = intake.grill_intake(Path(source["path"]), root, expected_source=source)
+    confirmation = intake.confirm_intake(
+        root,
+        Path(grill["path"]),
+        approved_by=approved_by,
+        **{key: value for key, value in answers.items() if key not in _BOUNDARIES},
+    )
+    verified = intake.verify_intake_confirmation(root, Path(confirmation["path"]))
+    if not verified["valid"]:
+        _reject("Intake confirmation failed verification")
+    result = {
+        **preview,
+        "status": "recorded",
+        "plan": plan_file.as_posix(),
+        "plan_sha256": intake._sha_bytes(raw),
+        "handoff": binding.as_posix(),
+        "confirmation": verified["path"],
+        "confirmation_sha256": confirmation["confirmation_sha256"],
+    }
+    intake._atomic_write(root / plan_file, raw, force=False)
+    record = {**result, "answers": answers}
+    record["handoff_sha256"] = _sha(record)
+    intake._atomic_write(root / binding, _canonical(record) + b"\n", force=False)
+    return result
+
+
+def _verify_codex_binding(workspace, path, plan):
+    """Reject orphaned or stale CF exports without changing standalone agent plans."""
+    folder = path.absolute().parent
+    if folder.parent.name != "plan-handoffs" or folder.parent.parent.name != ".factory":
+        return
+    try:
+        binding, _ = intake._relative(workspace, folder / "handoff.json", "handoff")
+        record = _load_plan(binding)
+        seal = record.pop("handoff_sha256", None)
+        if seal != _sha(record) or record["packet_sha256"] != folder.name:
+            _reject("Invalid handoff digest")
+        _, relative, source = intake._read_prd(workspace, record["source"]["path"])
+        verified = intake.verify_intake_confirmation(
+            workspace, Path(record["confirmation"])
+        )
+        expected = {
+            "source": {"path": relative, "sha256": intake._sha_bytes(source)},
+            "plan": path.resolve().relative_to(workspace).as_posix(),
+            "plan_sha256": intake._sha_bytes(_canonical(plan) + b"\n"),
+            "confirmation_sha256": verified["confirmation"]["confirmation_sha256"],
+        }
+        if any(record[key] != value for key, value in expected.items()):
+            _reject("Changed plan, confirmation or PRD in Codex handoff")
+    except (KeyError, TypeError, ValueError, intake.ProductMissionError) as exc:
+        raise PlanProofReviewError(
+            "PLAN_TO_PROOF_PLAN_INVALID", "Cannot verify Codex handoff"
+        ) from exc
+
+
+def codex_intake(root, prd, packet=None, approved_by=None, approve_sha256=None):
+    """Preview a local plan in memory. Only explicit, digest-bound confirmation writes."""
+    root = Path(root).resolve()
+    if (packet, approved_by, approve_sha256) == (None, None, None):
+        return intake.intake_status(root, prd)["plan_mode"]
+    try:
+        if not packet or (approved_by is None) != (approve_sha256 is None):
+            _reject(
+                "Recording needs --packet, --approved-by and --approve-sha256 together"
+            )
+        data, digest = _read_packet(root, packet)
+        core = intake._grill_core(*intake._read_prd(root, prd))
+        source = {"path": core["source"]["path"], "sha256": core["source"]["sha256"]}
+        if data["source"] != source or core["status"] == "needs_input":
+            _reject("Refresh Intake Grill and resolve source gaps before handing off")
+        answers = _checked_answers(data["answers"], core)
+        scope = _codex_scope(data)
+        preview = {
+            "schema": "factory.codex_handoff.v1",
+            "source": source,
+            "packet_sha256": digest,
+            "plan_id": scope["plan_id"],
+            "item_count": len(scope["items"]),
+            "external_effects": answers["external_effects"],
+            "authority": AUTHORITY,
+        }
+        if approved_by is None:
+            return {**preview, "status": "needs_approval"}
+        if digest != approve_sha256:
+            _reject("Plan packet changed. Review the new packet before approval.")
+        owner = intake._text(approved_by, "approved_by", minimum=2, maximum=96)
+        return _record_codex(root, preview, answers, scope, owner)
+    except PlanProofReviewError as exc:
+        raise intake.ProductMissionError("INTAKE_PLAN_INVALID", str(exc)) from exc
 
 
 def _item_for_path(plan: dict[str, Any], path: str) -> dict[str, Any] | None:
@@ -452,6 +648,7 @@ def review_plan_proof(
     """Compile a no-write Plan-to-Proof review from a strict plan and local facts."""
     workspace = Path(root).resolve()
     plan = validate_agent_plan(Path(plan_path))
+    _verify_codex_binding(workspace, Path(plan_path), plan)
     source_review = review_change(workspace, base=base, changed=changed)
     alignment, plan_findings = _plan_findings(plan, source_review["changed_paths"])
     next_action = _next_action(plan_findings, source_review)

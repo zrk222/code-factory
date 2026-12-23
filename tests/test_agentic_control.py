@@ -6518,6 +6518,10 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     )
     assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
     assert install("codex")["updated"] is False
+    skill = project / ".agents/skills/cf-plan-intake/SKILL.md"
+    assert first["plan_skill"] == {"path": str(skill), "updated": True}
+    assert "factory intake plan" in skill.read_text(encoding="utf-8")
+    assert install("codex")["plan_skill"]["updated"] is False
 
     install("copilot")
     copilot = json.loads(
@@ -6539,6 +6543,32 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
     assert set(junie) == {"PostToolUse", "Stop"}
+
+
+def test_codex_plan_installs_for_a_user_without_overwriting_a_custom_skill(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_agent
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(cli_agent.Path, "home", lambda: home)
+    args = SimpleNamespace(host="codex", root=str(tmp_path), user=True)
+
+    def install():
+        return cli_agent._install_settings(cli_agent._host_hooks_plan(args))
+
+    report = install()
+    skill = home / ".agents/skills/cf-plan-intake/SKILL.md"
+    assert Path(report["plan_skill"]["path"]) == skill
+    assert "factory.codex_intake.v1" in skill.read_text("utf-8")
+    assert not (tmp_path / ".agents").exists()
+    hook = home / ".codex/hooks.json"
+    original = hook.read_bytes()
+    skill.write_text("custom skill", "utf-8")
+    with pytest.raises(ValueError, match="custom"):
+        install()
+    assert skill.read_text("utf-8") == "custom skill"
+    assert hook.read_bytes() == original
 
 
 @pytest.mark.parametrize("host", ["claude", "codex"])

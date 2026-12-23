@@ -768,6 +768,36 @@ def _host_entry(host: str, event: str) -> dict[str, Any]:
     return {"hooks": [hook]}
 
 
+def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
+    """Install the wheel's planning skill at the same scope as Codex hooks."""
+    source = Path(__file__).parent / "data/cf-plan-intake"
+    folder = base / ".agents/skills/cf-plan-intake"
+    files = ("SKILL.md", "agents/openai.yaml")
+    contents = {f: (source / f).read_bytes() for f in files}
+    for name in files:
+        target = folder / name
+        if target.resolve() != target.absolute() or target.is_symlink():
+            raise ValueError(f"Refusing redirected skill path {target}")
+    result = {"path": str(folder / "SKILL.md"), "updated": not folder.exists()}
+    if folder.exists():
+        for name, data in contents.items():
+            target = folder / name
+            if not target.is_file() or target.read_bytes() != data:
+                raise ValueError(
+                    f"Preserve custom skill at {folder}. Move it before installing."
+                )
+        return result
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent) as staging:
+        draft = Path(staging) / folder.name
+        for name, data in contents.items():
+            target = draft / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        draft.rename(folder)
+    return result
+
+
 def _host_hooks_plan(args: Any) -> tuple:
     """Plan the post-tool and stop hooks in one host's hook file, replacing older ones."""
     user_file, project_file, post_event, stop_event = _HOST_FILES[args.host]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Codex Plan Mode** — Use [Intake Grill](docs/INTAKE_GRILL.md#codex-plan-mode) to turn one planning conversation into a local product confirmation and a plan for reviewing the diff. Rerun the Codex hook installer after upgrading to add the bundled skill. Previewing a plan grants no approval.
 - **Python scans** — After a source edit, workspace scans can reuse clean results for unchanged, self-contained modules. The scanner rebuilds shared context and rejects partial reuse if the workspace changes during verification. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).
 - **Staged checks** — Rechecking unchanged staged files now reuses the authenticated Python analysis, instead of scanning a fresh copy each time. Any change to the captured bytes, settings or scanner forces a new scan. The scan cache also stops adding a folder for every temporary capture, and keeps the 64 newest workspace folders. [Measure reuse after an edit](docs/START_HERE.md#measure-scan-time).
 - **Claude Code** — A denied first edit now explains how to pause the tool hooks alongside the install and repair steps. The strict Stop hook remains active. [Hook settings and viewer lifetime](docs/AI_CLIENTS.md).
