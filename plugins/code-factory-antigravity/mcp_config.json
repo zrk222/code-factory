@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cf": {
+      "command": "factory",
+      "args": ["mcp", "serve", "--root", ".", "--profile", "antigravity"],
+      "env": {"FACTORY_LIVE_APP": "antigravity"}
+    }
+  }
+}

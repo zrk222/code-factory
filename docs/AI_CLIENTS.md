@@ -346,6 +346,36 @@ for a workspace that should remain human-controlled. Cursor's CLI can use the
 same project MCP configuration for headless runs, but the `--force` option is
 outside this read-only Code Factory boundary and must be governed separately.
 
+## Antigravity
+
+From the workspace, run:
+
+```sh
+factory mcp install --root . --client antigravity --confirmation "INSTALL Antigravity MCP"
+```
+
+Then refresh **MCP Servers** in Antigravity and open **Code Factory** from the
+side pane's **+** menu.
+
+The plugin goes in `.agents/plugins/code-factory`. Git ignores it, because its
+files hold paths from this PC. Add `--global` to install it in
+`~/.gemini/config/plugins` for every workspace. The hooks then follow the open
+workspace, but the pane and tools stay bound to `--root`. The installer never
+edits Antigravity's `config.json` and never replaces a file you changed.
+
+- **After each edit:** Code Factory checks that file for syntax errors, known
+  security patterns and credentials. The agent sees each new finding once.
+- **When the agent finishes:** a new blocking finding holds it once, so it can
+  fix the problem or explain it. Findings already in the last commit never hold
+  it. Set `FACTORY_AGY_GATE=off` before starting Antigravity to turn this off.
+- **In the pane:** see findings for each edited file, send one to the agent,
+  open the file, or apply the Windows CPU steps. To restore the earlier power
+  plan, run `factory doctor --optimize-cpu --revert`.
+
+Findings stay in `.factory/agy-findings.json`. No findings does not prove a
+change is correct. Files changed by terminal commands are not checked, so run
+`factory check` before you commit.
+
 ## OpenCode
 
 OpenCode uses an `mcp` object in `opencode.json` (or

@@ -13,7 +13,6 @@ from typing import Any
 from .protocol import _SCRIPT_LANGUAGE_SUFFIXES, cli_command as cli_command
 
 from .failure_guidance import explain_failure
-from .policy_compiler import cpu_power_advisory
 
 
 def _script_alias_suffix(entry, root: Path) -> str:
@@ -190,16 +189,7 @@ def add_integrations_parser(sub: Any) -> None:
     mcp_config.add_argument("--root", default=".")
     mcp_config.add_argument(
         "--client",
-        choices=[
-            "generic",
-            "cursor",
-            "opencode",
-            "codex",
-            "junie",
-            "copilot",
-            "devin",
-            "t3",
-        ],
+        choices="generic cursor opencode codex junie copilot devin t3 antigravity".split(),
         default="generic",
     )
     mcp_config.add_argument("--json", action="store_true")
@@ -208,7 +198,13 @@ def add_integrations_parser(sub: Any) -> None:
     )
     mcp_install.add_argument("--root", default=".")
     mcp_install.add_argument(
-        "--client", choices=["cursor", "junie", "copilot", "t3"], required=True
+        "--client", choices="cursor junie copilot t3 antigravity".split(), required=True
+    )
+    mcp_install.add_argument(
+        "--global",
+        dest="global_install",
+        action="store_true",
+        help="antigravity: install for every workspace, with the server bound to --root",
     )
     mcp_install.add_argument("--t3-home", type=Path, help="explicit T3 data directory")
     mcp_install.add_argument(
@@ -228,10 +224,12 @@ def add_integrations_parser(sub: Any) -> None:
     mcp_serve.add_argument("--root", default=".")
     mcp_serve.add_argument(
         "--profile",
-        choices=["full", "devin", "hollow"],
+        choices=["full", "devin", "hollow", "antigravity"],
         default="full",
-        help="hollow: only the hollow-test loop tools (hollow_status, mutant_diff, verify_fix)",
+        help="hollow: only the hollow-test loop tools (hollow_status, mutant_diff, verify_fix); antigravity: full plus the pane",
     )
+    mcp_hook = mcp_sub.add_parser("hook", help="answer one Antigravity hook on stdin")
+    mcp_hook.add_argument("event", choices=["post-tool-use", "pre-invocation", "stop"])
     mcp_http = mcp_sub.add_parser(
         "serve-http", help="serve stateless MCP Streamable HTTP on loopback only"
     )
@@ -248,13 +246,9 @@ def add_integrations_parser(sub: Any) -> None:
         default="local-token",
         help="use a local shared token or verify an OIDC JWT against pinned issuer, audience, and JWKS",
     )
-    mcp_http.add_argument("--oidc-issuer-env", default="FACTORY_MCP_OIDC_ISSUER")
-    mcp_http.add_argument("--oidc-audience-env", default="FACTORY_MCP_OIDC_AUDIENCE")
-    mcp_http.add_argument("--oidc-jwks-url-env", default="FACTORY_MCP_OIDC_JWKS_URL")
-    mcp_http.add_argument("--oidc-tenant-env", default="FACTORY_MCP_OIDC_TENANT_ID")
-    mcp_http.add_argument(
-        "--oidc-required-group-env", default="FACTORY_MCP_OIDC_REQUIRED_GROUP"
-    )
+    for name in ("issuer", "audience", "jwks-url", "tenant", "required-group"):
+        env = "TENANT_ID" if name == "tenant" else name.replace("-", "_").upper()
+        mcp_http.add_argument(f"--oidc-{name}-env", default=f"FACTORY_MCP_OIDC_{env}")
     mcp_http.add_argument(
         "--allow-origin",
         action="append",
@@ -266,16 +260,13 @@ def add_integrations_parser(sub: Any) -> None:
         "junie", help="inspect or explicitly install the local Junie FactoryLine pack"
     )
     junie_sub = junie.add_subparsers(required=True, dest="junie_cmd")
-    junie_taxonomy_parser = junie_sub.add_parser(
-        "taxonomy", help="show the complete progressive Junie FactoryLine taxonomy"
-    )
-    junie_taxonomy_parser.add_argument("--root", default=".")
-    junie_taxonomy_parser.add_argument("--json", action="store_true")
-    junie_manifest_parser = junie_sub.add_parser(
-        "manifest", help="show the copy-only Junie FactoryLine project-pack manifest"
-    )
-    junie_manifest_parser.add_argument("--root", default=".")
-    junie_manifest_parser.add_argument("--json", action="store_true")
+    for name, text in (
+        ("taxonomy", "show the complete progressive Junie FactoryLine taxonomy"),
+        ("manifest", "show the copy-only Junie FactoryLine project-pack manifest"),
+    ):
+        reader = junie_sub.add_parser(name, help=text)
+        reader.add_argument("--root", default=".")
+        reader.add_argument("--json", action="store_true")
     junie_install = junie_sub.add_parser(
         "install",
         help="install secret-free project Junie guidance and MCP config after exact confirmation",
@@ -1752,27 +1743,17 @@ def _doctor_parser(sub):
     s = sub.add_parser("doctor", help="show brick versions and command compatibility")
     s.add_argument("--strict", action="store_true")
     s.add_argument("--json", action="store_true")
-    s.add_argument("--no-cache", action="store_true", help="bypass doctor cache")
-    s.add_argument(
-        "--fix",
-        action="store_true",
-        help="show deterministic onboarding & policy hygiene plan (dry-run by default)",
-    )
-    s.add_argument(
-        "--optimize-cpu",
-        action="store_true",
-        help="inspect CPU/power/worker pressure and (with --apply) apply safe non-admin Windows optimizations",
-    )
-    s.add_argument(
-        "--apply",
-        action="store_true",
-        help="with --fix or --optimize-cpu, apply the planned safe local changes",
-    )
-    s.add_argument(
-        "--revert",
-        action="store_true",
-        help="with --optimize-cpu, restore the previously saved Windows power plan",
-    )
+    for flag, text in (
+        ("--no-cache", "bypass doctor cache"),
+        ("--fix", "show the onboarding and policy hygiene plan (dry-run by default)"),
+        (
+            "--optimize-cpu",
+            "show safe non-admin Windows CPU steps (dry-run by default)",
+        ),
+        ("--apply", "with --fix or --optimize-cpu, apply the planned local changes"),
+        ("--revert", "with --optimize-cpu, restore the saved Windows power plan"),
+    ):
+        s.add_argument(flag, action="store_true", help=text)
     s.add_argument("--root", default=".", help="workspace root for --fix")
 
 
@@ -2004,9 +1985,6 @@ def _doctor_report(checks: list, live: dict, record=None) -> dict:
             for check, workflow in checks
         ],
     }
-    advisory = cpu_power_advisory()
-    if advisory is not None:
-        report["cpu_advisory"] = advisory
     if record:
         brief = {k: v for k, v in report.items() if k == "ok" or k.endswith("_ok")}
         brief["failed"] = [item.module for item in _doctor_failures(checks)]

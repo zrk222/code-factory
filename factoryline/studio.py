@@ -23,7 +23,6 @@ from .continuation import ContinuationError, continue_assembly, discover_feature
 from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
-from .failure_guidance import explain_failure
 from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
@@ -40,6 +39,7 @@ from .meter import MeterLog, live_snapshot
 from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
+    explain_failure,
     _candidate_approval,
     _prioritized_slices,
     compile_product_text,
@@ -91,8 +91,7 @@ from .studio_evidence import (
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
 from .prd_grill import _parse_prd
-from .repo_coordination import _review_marker
-from .repo_coordination import _staged_review_pin
+from .repo_coordination import _review_marker, _staged_review_pin
 from .revenueforge import RevenueForgeError
 from collections import Counter
 from contextlib import nullcontext
@@ -3766,6 +3765,9 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             return live.check_live_stage(root, self.headers.get("X-Factory-Stage"))
         if self.path == "/api/live/studio":
             return {"status": _latest_reviewed_proof(self.studio_root)["status"]}
+        return self._package_status(root)
+
+    def _package_status(self, root):
         from .continuation import persisted_intent_view
 
         return live._package_view(root, persisted_intent_view)

@@ -212,7 +212,7 @@ packages = ["factoryline", "factoryline.factory_core", "factoryline.builtin_pack
 include-package-data = false
 
 [tool.setuptools.package-data]
-factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "mutation_registry.html", "mutation_proof.mjs", "studio_janitor.html", "studio_activity.html", "studio_live.html", "studio_integrations.html", "appforge_gallery.html"]
+factoryline = ["builtin_packs/**/*.json", "builtin_packs/**/*.yaml", "data/*.json", "data/janitor/specs/janitor-rotation.yml", "data/janitor/goldens/janitor_rotation/cases.jsonl", "hosted_console.html", "graph_ops.html", "studio_audit.js", "mutation_registry.html", "mutation_proof.mjs", "studio_janitor.html", "studio_activity.html", "studio_live.html", "studio_integrations.html", "antigravity_live.html", "appforge_gallery.html"]
 
 [tool.setuptools.exclude-package-data]
 factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
@@ -231,4 +231,9 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 ]
 "share/code-factory/skills/factory-specline" = ["skills/factory-specline/SKILL.md"]
 "share/code-factory/skills/factory-prestige" = ["skills/factory-prestige/SKILL.md"]
+"share/code-factory/antigravity" = ["plugins/code-factory-antigravity/plugin.json", "plugins/code-factory-antigravity/mcp_config.json", "plugins/code-factory-antigravity/hooks.json"]
+"share/code-factory/antigravity/hooks" = ["plugins/code-factory-antigravity/hooks/cf_hook.py"]
+"share/code-factory/antigravity/rules" = ["plugins/code-factory-antigravity/rules/AGENTS.md"]
+"share/code-factory/antigravity/skills/cf-audit" = ["plugins/code-factory-antigravity/skills/cf-audit/SKILL.md"]
+"share/code-factory/antigravity/assets" = ["plugins/code-factory-antigravity/assets/logo.svg"]
 "share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs"]

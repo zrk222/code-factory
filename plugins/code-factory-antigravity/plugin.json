@@ -1,0 +1,12 @@
+{
+  "name": "code-factory",
+  "displayName": "Code Factory",
+  "description": "Checks every file the agent edits, reports new findings back to it, and shows them in a side pane. Runs on this PC.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://github.com/zrk222/code-factory",
+  "suggestedPrompts": [
+    "Open the Code Factory pane and explain any new findings.",
+    "Audit the files you changed with Code Factory and fix what blocks.",
+    "What does Code Factory say I should do next in this workspace?"
+  ]
+}

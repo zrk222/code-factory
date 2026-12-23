@@ -487,10 +487,7 @@ def _doctor_text(
     failed = _doctor_failures(checks)
     if failed or live["ok"]:
         _print_doctor_summary(failed)
-    print(f"checked in {elapsed:.2f}s")
-    print(
-        "Native coverage needs a signed worker plan. Run factory adopt --verify-workers."
-    )
+    _lazy_import("mcp_setup", "print_doctor_notes")(elapsed)
     return int(bool(failed) or (strict and not live["ok"]))
 
 
@@ -506,6 +503,7 @@ def _doctor(
         report = _doctor_report(checks, live, record)
     if as_json:
         report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
+        report |= _lazy_import("mcp_setup", "doctor_notes")()
         print(json.dumps(report, indent=2))
         return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
     return _doctor_text(mods, checks, strict, live, elapsed)

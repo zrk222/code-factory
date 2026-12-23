@@ -21,8 +21,13 @@ the summary so no one can accuse the number of hiding its assumptions.
 from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+import ctypes
 import datetime as _dt
 import json
+import re
+import subprocess
+import sys
 import time
 
 from .contract import LAYOUT, Meter
@@ -628,3 +633,107 @@ def live_summary_table(snapshot: dict) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+# Windows power plans and processes, read or changed without admin rights.
+_POWERCFG_GUID_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\(([^)]+)\)"
+)
+WIN_BELOW_NORMAL, WIN_IDLE = 0x00004000, 0x00000040
+_WIN_QUERY_LIMITED, _WIN_SET_INFO, _WIN_TERMINATE = 0x1000, 0x0200, 0x0001
+_WIN_PROC_LIST_PS = (
+    "Get-CimInstance Win32_Process | "
+    "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress"
+)
+
+
+def run_local_command(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def _win32_handle_call(pid: int, access: int, fn) -> Any:
+    if sys.platform != "win32":
+        return None
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(access, False, int(pid))
+    if not handle:
+        return None
+    try:
+        return fn(k32, handle)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def win32_priority_class(pid: int) -> int | None:
+    return _win32_handle_call(
+        pid, _WIN_QUERY_LIMITED, lambda k, h: int(k.GetPriorityClass(h)) or None
+    )
+
+
+def win32_set_below_normal(pid: int) -> bool:
+    return bool(
+        _win32_handle_call(
+            pid, _WIN_SET_INFO, lambda k, h: k.SetPriorityClass(h, WIN_BELOW_NORMAL)
+        )
+    )
+
+
+def win32_terminate_pid(pid: int) -> bool:
+    return bool(
+        _win32_handle_call(pid, _WIN_TERMINATE, lambda k, h: k.TerminateProcess(h, 1))
+    )
+
+
+def parse_power_schemes(text: str) -> list[tuple[str, str]]:
+    return [
+        (m.group(1).lower(), m.group(2).strip())
+        for m in _POWERCFG_GUID_RE.finditer(text)
+    ]
+
+
+def faster_power_scheme(
+    schemes: list[tuple[str, str]], active_guid: str | None
+) -> tuple[str, str] | None:
+    for want in ("ultimate performance", "high performance"):
+        for guid, name in schemes:
+            if name.lower() == want:
+                return None if guid == active_guid else (guid, name)
+    return None
+
+
+def run_powercfg(runner, warnings: list[str], *args: str) -> str | None:
+    code, out, err = runner(["powercfg", *args], 10.0)
+    if code == 0:
+        return out
+    warnings.append(f"powercfg {args[0]} failed: {err.strip()}")
+    return None
+
+
+def windows_processes(runner, warnings: list[str]) -> list[dict[str, Any]]:
+    code, out, err = runner(
+        ["powershell", "-NoProfile", "-Command", _WIN_PROC_LIST_PS], 20.0
+    )
+    if code != 0:
+        warnings.append(f"worker inspection failed: {err.strip()}")
+        return []
+    try:
+        rows = json.loads(out.strip() or "[]")
+        rows = [rows] if isinstance(rows, dict) else rows or []
+        return [
+            {
+                "pid": int(row.get("ProcessId") or 0),
+                "parent": int(row.get("ParentProcessId") or 0),
+                "name": str(row.get("Name") or "").lower(),
+                "command": str(row.get("CommandLine") or ""),
+            }
+            for row in rows
+        ]
+    except (AttributeError, ValueError, TypeError) as exc:
+        warnings.append(f"worker inspection parse error: {exc}")
+        return []
