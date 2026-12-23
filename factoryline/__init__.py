@@ -232,6 +232,19 @@ def tree_index(tree):
     return index
 
 
+def read_yaml(raw, *, strings_only=False):
+    """Read plain YAML data, with the ~10x faster C parser where PyYAML has it."""
+    import yaml
+
+    if strings_only:
+        if yaml.__with_libyaml__:
+            return yaml.load(raw, Loader=yaml.CBaseLoader)
+        return yaml.load(raw, Loader=yaml.BaseLoader)
+    if yaml.__with_libyaml__:
+        return yaml.load(raw, Loader=yaml.CSafeLoader)
+    return yaml.load(raw, Loader=yaml.SafeLoader)
+
+
 class CodedError(ValueError):
     """Fail-closed validation error carrying a stable machine-readable code."""
 

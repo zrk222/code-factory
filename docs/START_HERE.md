@@ -100,6 +100,8 @@ Use `--test path/to/test_file.py::test_name` to target a test that calls a local
 - **Full evidence** — `factory check --require-complete` also blocks an incomplete full
   scan. The existing `--strict` requires the requested lanes. Staged analysis alone
   rarely supplies full evidence. Use a clean revision for the PR gate.
+- **Database note** — A PASS can list database details the scan could not trace, such as a
+  table created outside the changed files. They are unverified. Read the note before relying on them.
 - **Setup** — `factory doctor` returns 1 for a missing or incompatible companion or
   failed workflow or provenance check. `--strict` also requires Live readiness.
   Run `factory adopt --verify-workers` to inspect the signed plan. A local policy
@@ -341,7 +343,10 @@ For mixed changes, the first check runs on demand. If the only warning
 is that Python analysis excludes other file types, a repeat check can
 reuse the offline scan after verifying the staged bytes, Git state and
 scanner. The warning stays visible. Run the matching language checks
-before relying on those files. Changed inputs require a new scan. The
+before relying on those files. Documentation in a `docs` folder and standard
+files such as `README.md` don't cause this warning once they pass the text and
+structure checks. Other Markdown, including agent instructions such as
+`CLAUDE.md`, still does, and `--strict` still blocks. Changed inputs require a new scan. The
 engineering targets are under 100 ms for UI feedback and warm session setup,
 2 s from staging to display, 10 s per typical staged check, 250 ms for
 evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and

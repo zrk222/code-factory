@@ -100,12 +100,12 @@ class FullStackUXSpecError(CodedMessageError):
     """Stable fail-closed error for an unavailable or unsafe SSAT source."""
 
 
-class _UniqueKeyLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
-    """PyYAML loader that refuses ambiguous duplicate mapping keys."""
+class _UniqueKeyConstructor(yaml.constructor.SafeConstructor):
+    """Build plain data only and refuse ambiguous duplicate mapping keys."""
 
 
 def _construct_unique_mapping(
-    loader: _UniqueKeyLoader, node: yaml.nodes.MappingNode, deep: bool = False
+    loader: _UniqueKeyConstructor, node: yaml.nodes.MappingNode, deep: bool = False
 ) -> dict[Any, Any]:
     mapping: dict[Any, Any] = {}
     for key_node, value_node in node.value:
@@ -118,9 +118,18 @@ def _construct_unique_mapping(
     return mapping
 
 
-_UniqueKeyLoader.add_constructor(
+_UniqueKeyConstructor.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
 )
+
+
+def read_unique_yaml(raw: str | bytes) -> Any:
+    """Parse with the safe loader, then build the data without duplicate keys."""
+    if yaml.__with_libyaml__:
+        node = yaml.compose(raw, Loader=yaml.CSafeLoader)
+    else:
+        node = yaml.compose(raw, Loader=yaml.SafeLoader)
+    return None if node is None else _UniqueKeyConstructor().construct_document(node)
 
 
 def _text(value: object, field: str, *, limit: int = 512) -> str:
@@ -205,7 +214,7 @@ def _safe_source(root: Path, spec_path: Path) -> tuple[dict[str, Any], Path, byt
             "E_UX_SPEC_INPUT_SIZE", f"specification must contain 1 to {MAX_BYTES} bytes"
         )
     try:
-        value = yaml.load(data.decode("utf-8-sig"), Loader=_UniqueKeyLoader)
+        value = read_unique_yaml(data.decode("utf-8-sig"))
     except FullStackUXSpecError:
         raise
     except (UnicodeError, yaml.YAMLError) as exc:
