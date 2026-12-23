@@ -5718,7 +5718,7 @@
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
-        : issue?"Fix the reported cause. A passing retry of the same scope clears it. If nothing was found, a later clean check of committed work moves it to history."
+        : issue?"Fix the reported cause. A passing retry of the same scope clears it. A timeout or Git change that recorded no findings can move to history after a later clean check of committed work. Strict and required checks stay open."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
       pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";

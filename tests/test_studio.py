@@ -10785,6 +10785,8 @@ def _scan_lane(**changes):
         audited=3,
         static_findings=0,
         leads=0,
+        pattern_state="OK",
+        pattern_files=0,
         pattern_matches=0,
         omitted=0,
         review_index={"total": 0, "items": []},
@@ -10872,7 +10874,6 @@ def test_live_clean_committed_check_supersedes_a_failure_without_findings(
         ("BLOCK", [_scan_lane(review_index={"total": 1, "items": [None]})], {}),
         ("BLOCK", [_scan_lane(static_findings=1)], {}),
         ("BLOCK", [_scan_lane(leads=1)], {}),
-        ("BLOCK", [_scan_lane(pattern_matches=1)], {}),
         ("BLOCK", [_scan_lane(), {"lane": "red_team", "state": "BLOCK"}], {}),
         ("BLOCK", [{"lane": "dependencies", "state": "BLOCK"}], {}),
         ("BLOCK", [], {}),
@@ -10920,6 +10921,8 @@ def test_live_clean_committed_check_never_hides_a_real_failure(
         ("WARN", [_scan_lane(static_findings=1)], dict(scope="pr")),
         ("WARN", [_scan_lane(leads=1)], dict(scope="pr")),
         ("WARN", [_scan_lane(pattern_matches=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state="INCOMPLETE")], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state=None)], dict(scope="pr")),
         ("WARN", [_scan_lane(file_policy={"leads": [{}]})], dict(scope="pr")),
         ("WARN", [_scan_lane(file_policy={"gaps": [{}]})], dict(scope="pr")),
         ("WARN", [_scan_lane(text_integrity={"findings": [{}]})], dict(scope="pr")),
@@ -11089,8 +11092,27 @@ def test_live_broken_test_stays_open_when_a_later_check_skips_the_proof(tmp_path
     assert report["verdict"] == "WARN" and view["focus"]["situation"] == "ATTENTION"
 
 
-def test_live_edit_during_a_real_check_is_superseded_once_clean(tmp_path, monkeypatch):
-    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+@pytest.mark.parametrize(
+    "extra,static_state",
+    [
+        ({}, "CLEAN"),
+        # Files read for language patterns are coverage, not findings.
+        ({"tool.sh": "echo hi\n"}, "CLEAN"),
+        # Every source was audited. Only the database structure is unconfirmed.
+        (
+            {
+                "db.py": "import sqlite3\n\n"
+                "sqlite3.connect('a').execute('SELECT id FROM users')\n"
+            },
+            "INCOMPLETE",
+        ),
+    ],
+)
+def test_live_edit_during_a_real_check_is_superseded_once_clean(
+    tmp_path, monkeypatch, extra, static_state
+):
+    changed = {"app.py": "def add(a, b):\n    return b + a\n", **extra}
+    _two_commit_repo(tmp_path, changed)
     stray = tmp_path / "stray.py"
     report, view = _checked(
         tmp_path,
@@ -11104,6 +11126,7 @@ def test_live_edit_during_a_real_check_is_superseded_once_clean(tmp_path, monkey
     stray.unlink()
     report, view = _checked(tmp_path, "--since", "HEAD~1")
     assert report["verdict"] == "WARN" and view["issue_history"][0]["superseded"]
+    assert report["lanes"][0]["static_state"] == static_state
 
 
 def test_live_timeout_in_the_final_recheck_is_not_reported_as_an_edit(

@@ -19,6 +19,14 @@ from collections import Counter, deque
 import os
 import re
 from .worker_budget import strip_retry_budget
+from .proof_delta_telemetry import (
+    _daily_milestone,
+    _failure_to_keep,
+    _last_gates,
+    _supersede_flags,
+    _supersede_summary,
+    activation_binding,
+)
 from .telemetry import live_deadline, project_usage
 import stat
 from functools import lru_cache
@@ -340,7 +348,6 @@ def activity_snapshot(
 
 def linked_first_proof(directory: Path):
     """Read both records once so the exporter and Live verify identical bytes."""
-    from .proof_delta_telemetry import activation_binding
     from .journey_proof import E2EProofError, validate_e2e_proof_receipt
 
     try:
@@ -901,96 +908,6 @@ def _successful_retry(row):
 _SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
 
 
-def _finding_free(lane):
-    """Only the scan lane may be read this way. Any other lane has its own verdict."""
-    index = lane.get("review_index")
-    counts = [lane.get(k) for k in ("static_findings", "leads", "pattern_matches")]
-    return (
-        lane.get("lane") == "scan"
-        and lane.get("state") != "BLOCK"
-        and "workers" not in lane
-        and isinstance(index, dict)
-        and index.get("total") == 0
-        and all(type(n) is int and n == 0 for n in counts)
-        and not (lane.get("file_policy") or {}).get("leads")
-        and not (lane.get("text_integrity") or {}).get("findings")
-    )
-
-
-def _found_nothing(report):
-    """Accept two known causes only. An unexplained block may be a failed proof."""
-    controls = report.get("security_controls") or {}
-    if (
-        report.get("policy") not in ("observe", "warn")
-        or report.get("task")
-        or report.get("required_security")
-        or controls.get("missing_required")
-    ):
-        return False
-    lanes = report["lanes"]
-    if report["verdict"] == "INCOMPLETE":
-        return not lanes and report.get("timed_out_lane") == "scan"
-    return (
-        report.get("snapshot_changed") is True
-        and len(lanes) <= 1
-        and all(map(_finding_free, lanes))
-    )
-
-
-def _whole_scan(lane):
-    text = lane.get("text_integrity") or {}
-    return (
-        _finding_free(lane)
-        and lane.get("complete") is True
-        and type(lane.get("audited")) is int
-        and lane["audited"] > 0
-        and lane.get("omitted") == 0
-        and not (lane.get("file_policy") or {}).get("gaps")
-        and not text.get("omitted_count")
-    )
-
-
-def _clean_commit(report):
-    """A committed change was scanned completely and no lane found a problem."""
-    lanes = report["lanes"]
-    passed = {("first-proof", "TEST_CAUGHT_BREAK")}
-    return (
-        report["scope"] == "pr"
-        and report["verdict"] in ("PASS", "WARN")
-        and not report.get("snapshot_changed")
-        and sum(lane.get("lane") == "scan" for lane in lanes) == 1
-        and all(
-            _whole_scan(lane)
-            if lane.get("lane") == "scan"
-            else lane.get("state") == "PASS"
-            or (lane.get("lane"), lane.get("state")) in passed
-            for lane in lanes
-        )
-    )
-
-
-def _supersede_flags(report):
-    if report["verdict"] in ("INCOMPLETE", "BLOCK"):
-        return {"no_findings": _found_nothing(report)}
-    return {"clean_commit": _clean_commit(report)}
-
-
-def _supersede_summary(view, data):
-    """Older records cannot tell a strict or proof block apart. Trust timeouts only."""
-    if data["verdict"] in ("INCOMPLETE", "BLOCK"):
-        flag = data.get("no_findings")
-        if flag is None:
-            flag = (
-                data["verdict"] == "INCOMPLETE"
-                and not data["lanes"]
-                and not data.get("task")
-                and view["review"].get("repair") == "staged_latency"
-            )
-        view["no_findings"] = flag is True
-    elif view.get("receipt_bound"):
-        view["clean_commit"] = data.get("clean_commit") is True
-
-
 def _staged_attempt(row, daily):
     """Distinguish a zero-lane scan timeout from a completed review or a real block."""
     if (
@@ -1046,18 +963,6 @@ def _drop_superseded(directory, clean):
         ended = _parse_time(prior.get("heartbeat_at"))
         if prior.get("no_findings") is True and start and ended and start >= ended:
             marker.unlink(missing_ok=True)
-
-
-def _failure_to_keep(existing, row):
-    """Return the record to weigh against row, {} to replace it, None to keep it."""
-    known, incoming = (bool(r.get("no_findings")) for r in (existing, row))
-    if known and not incoming:
-        return {}  # Findings always replace a failure that found nothing.
-    if incoming and existing and not known:
-        return None
-    if known and str(existing.get("heartbeat_at")) < str(row.get("heartbeat_at")):
-        return {}  # The later run may have outlasted a clean check.
-    return existing
 
 
 def _rotate_attention(old, row, marker):
@@ -2178,32 +2083,6 @@ def _review_summary(review):
     )
 
 
-def _daily_milestone(report):
-    """Keep only a bounded result from the local check, never incident details."""
-    if report["verdict"] == "BLOCK":
-        if any(
-            row.get("lane") == "assembly"
-            and (row.get("build") or {}).get("status") == "waiting_for_human"
-            for row in report["lanes"]
-        ):
-            return "checkpoint"
-        return "blocked"
-    if report["verdict"] != "PASS":
-        return "review"
-    proof = report.get("regression") or {}
-    if proof.get("state") == "VERIFIED" and all(
-        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
-        for key in (
-            "patch_sha256",
-            "proof_sha256",
-            "rehearsal_sha256",
-            "contract_sha256",
-        )
-    ):
-        return "repair"
-    return "passed"
-
-
 def _result_path(root: Path, action: str, operation: Path | None = None) -> Path | None:
     """Bind a readback to the running command. Nested scans never own a check."""
     direct = _DIRECT.get() if operation is None else None
@@ -3226,29 +3105,6 @@ def operations_panel(root: Path, *, local=False) -> dict:
         + assembly.get("resolved_stages", 0),
         "release_approval": False,
     }
-
-
-def _last_gates(operations):
-    """Do not let an older failure take over after the recent list rolls over."""
-    gates = {}
-    actions = {
-        "architecture",
-        "audit",
-        "check",
-        "scan",
-        "verify-workers",
-        "qa",
-        "strict",
-        "challenge",
-        "verify",
-        "gate",
-    }
-    for row in operations:
-        if row["action"] in actions and row["status"] == "finished":
-            prior = gates.get(row["brick"])
-            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
-                gates[row["brick"]] = row
-    return gates
 
 
 def _jev_counts(report):
