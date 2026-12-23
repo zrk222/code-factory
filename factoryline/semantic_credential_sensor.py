@@ -277,7 +277,14 @@ def _scan_replaces_builtin(owner, name):
     return False
 
 
-def _yaml_readonly_builtin_use(node, aliases, parents, owner):
+def _once(cache, key, compute, *args):
+    """Compute once per key; a cache lives no longer than the tree it describes."""
+    if key not in cache:
+        cache[key] = compute(*args)
+    return cache[key]
+
+
+def _yaml_readonly_builtin_use(node, aliases, parents, owner, replaced):
     """Credit a genuine builtin that reads YAML names and keeps the result contained."""
     name, call = _yaml_readonly_builtin(node, parents)
     if call is None:
@@ -291,10 +298,14 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    if _module_may_shadow_builtin(module, name) or _scan_replaces_builtin(owner, name):
+    # Rebinding a changed tree resets this cache, so its answers cannot go stale.
+    proofs = getattr(module, "_security_builtin_identity_cache", {})
+    if _once(proofs, ("shadow", name), _module_may_shadow_builtin, module, name):
+        return False
+    if _once(replaced, name, _scan_replaces_builtin, owner, name):
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
-    names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(
+    names_only = proofs.setdefault(
         "names_only_reflection",
         lambda _canonical, _node, read: _reflection_reads_names_only(read, parents),
     )
@@ -306,11 +317,12 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
+    replaced = {}
 
     def argument_escapes(node, local_aliases, parents):
         consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
         return consumer is None and not _yaml_readonly_builtin_use(
-            node, local_aliases, parents, module
+            node, local_aliases, parents, module, replaced
         )
 
     return _provider_identity_uncertain(
