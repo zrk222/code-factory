@@ -195,6 +195,28 @@ cross-packet exposure caveat. It cannot start a blind run. Supplying the
 pinned refinement key and two historical refinement tables makes the
 additional comparison explicitly guided.
 
+### Conditional development replay
+
+The two archived review rounds found 85 of 100 original defects on the
+exact reference line. A third pair reviewed 28 cases selected by prior
+agreement and remaining location space. It retained all 85 hits and added
+four, for **89/100**. The combined decision flagged **1/40** repaired
+controls. One original and one repair remained unclear. All 140 cases
+were accounted for.
+
+An operator with the original frozen predictions can verify the result locally.
+
+```sh
+python -m evals.run_detector_outcomes --lane baseline-first --conditional-replay /path/to/prediction-freeze.json --out conditional-replay.json
+```
+
+The replay checks the pinned capture, the routing decisions and each
+witness. It rejects guided inputs and any missing or extra review pair.
+The private capture is excluded from the distribution. Reviewers may
+have seen other packets. This exposed development result cannot authorize
+a blind run or establish independent recall or false-positive rates.
+
+
 For a new candidate, generate fresh packet IDs and use the issue and source
 only. Keep prior votes, navigation hints, fixes and the join key away from
 the reviewers. Each of two reviewers must return a complete table with a

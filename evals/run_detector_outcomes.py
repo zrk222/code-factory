@@ -556,6 +556,65 @@ def _refine_sites(first, second):
     return "UNCLEAR", set()
 
 
+def _conditional_sites(first, second, extra):
+    """Route by reviewer agreement only. No case identities or reference coordinates."""
+    state, kept = _refine_sites(first, second)
+    x, y = _agreed_sites(first), _agreed_sites(second)
+    needs_review = (
+        state != "ABSENT"
+        and len(kept) < 3
+        and (state == "UNCLEAR" or not x or not y or x[0] != y[0])
+    )
+    if needs_review != (extra is not None):
+        raise ValueError("Conditional routing mismatch")
+    if not extra or any(a == b == "ABSENT" for (a, _), (b, _) in (first, second)):
+        return state, kept
+    shared = _agreed_sites(extra)
+    if not shared or any(v != "PRESENT" for v, _ in extra):
+        return state, kept
+    for site in shared:
+        if len(kept) == 3:
+            break
+        kept.add(site)
+    return "PRESENT", kept
+
+
+def _conditional_votes(path, keys):
+    """Reproduce one frozen development experiment. Never dispatch a reviewer."""
+    from evals import score_benchmark as score
+
+    raw = path.read_bytes()
+    if sha(raw) != "fcf7b957b71f8a47359bcb9c700b8f2a22f2230fc77e77824fa4e5f05a40e764":
+        raise ValueError("Changed conditional capture")
+    frozen = json.loads(raw, object_pairs_hook=lab._swe_fields)
+    pairs = frozen["votes"]
+    if len({row["session_sha256"] for row in frozen["captures"]}) != 2 * len(pairs):
+        raise ValueError("Repeated conditional session")
+    result = {}
+    for token, pair in pairs.items():
+        for vote in pair:
+            score.predictions([vote], {token: keys[token]})
+            if vote["verdict"] == "PRESENT":
+                _check_qualification_witness(vote)
+        a, b = _ranked_votes(*([vote] for vote in pair))
+        result[token] = a[token], b[token]
+    return result, sha(raw), frozen["protocol_sha256"]
+
+
+def review_capacity(packets, completed, attempts, cap):
+    """Count valid replies once, charging every attempt including failed calls."""
+    if any(type(n) is not int for n in (packets, completed, attempts, cap)):
+        raise ValueError("Expected integer review counts")
+    remaining = 2 * packets - completed
+    if packets <= 0 or remaining < 0 or not 0 <= completed <= attempts <= cap:
+        raise ValueError("Invalid review counts")
+    if attempts + remaining > cap:
+        raise ValueError(
+            f"Need {remaining} more replies, only {cap - attempts} calls available"
+        )
+    return remaining
+
+
 def _refinement_votes(paths, keys, *, rubric=REFINEMENT_RUBRIC):
     from evals import score_benchmark as score
 
@@ -581,7 +640,7 @@ def _refinement_votes(paths, keys, *, rubric=REFINEMENT_RUBRIC):
     return ranked, [pin for _, pin in series], [rows for rows, _ in series]
 
 
-def _refinement_metrics(cases, keys, votes, prior):
+def _refinement_metrics(cases, keys, votes, prior, *, followups=None):
     from collections import Counter
 
     lookup = {c["case_id"]: c for c in cases}
@@ -592,7 +651,11 @@ def _refinement_metrics(cases, keys, votes, prior):
         ident = key["case_id"]
         first = prior[ident]["pair"]
         second = tuple(table[token] for table in votes)
-        verdict, locations = _refine_sites(first, second)
+        verdict, locations = (
+            _refine_sites(first, second)
+            if followups is None
+            else _conditional_sites(first, second, followups.get(token))
+        )
         case = lookup[ident]
         counts[case["kind"]][verdict] += 1
         if {a for (a, _), (b, _) in (first, second) if a == b} == {"PRESENT", "ABSENT"}:
@@ -803,7 +866,7 @@ def _run_v4(parser, args, cases):
     return replay_v4(args, cases)
 
 
-def baseline_first(join=None, join_pin=None, reviews=None):
+def baseline_first(join=None, join_pin=None, reviews=None, *, conditional=None):
     """Exercise the original pair first. This replay can never authorize a draw."""
     from evals import paired_review as panel, score_benchmark as score
 
@@ -846,6 +909,18 @@ def baseline_first(join=None, join_pin=None, reviews=None):
         adapter_sha256=sha(Path(panel.__file__).read_bytes()),
     )
     inputs = (join, join_pin, reviews)
+    if conditional is not None:
+        if any(inputs):
+            raise ValueError("Cannot mix guided tables and a conditional capture")
+        followups, digest, protocol = _conditional_votes(conditional, keys)
+        result.update(
+            lane="conditional-development-replay",
+            original_plus_witness=result["metrics"],
+            metrics=_refinement_metrics(cases, keys, votes, prior, followups=followups),
+            conditional_pairs=len(followups),
+            prediction_sha256=digest,
+            protocol_sha256=protocol,
+        )
     if any(inputs):
         if not all(inputs):
             raise ValueError("Supply the pinned refinement key and both review files")
@@ -1374,7 +1449,7 @@ def _preflight(parser, args):
         if args.lane == "baseline-first":
             if args.adapter or args.launch_sha256 is not None:
                 parser.error("Historical replay cannot start an adapter")
-            result = baseline_first(*inputs)
+            result = baseline_first(*inputs, conditional=args.conditional_replay)
         elif not args.adapter:
             parser.error("Supply the trusted review adapter")
         elif args.launch_sha256 is not None:
@@ -1448,7 +1523,14 @@ def main():
     parser.add_argument(
         "--alignment-sha256", help="Custodian commitment to the aligned blind panel"
     )
+    parser.add_argument(
+        "--conditional-replay",
+        type=Path,
+        help="Frozen follow-up votes for the exposed baseline-first experiment only",
+    )
     args = parser.parse_args()
+    if args.conditional_replay and args.lane != "baseline-first":
+        parser.error("Conditional replay is restricted to baseline-first")
     if args.lane in ("baseline-first", "qualify-blind"):
         return _preflight(parser, args)
     if args.adapter or args.launch_sha256 is not None:

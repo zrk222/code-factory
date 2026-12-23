@@ -5519,6 +5519,64 @@ def test_baseline_first_replays_the_original_before_adding_witnesses():
     assert result["provider_calls"] == 0
 
 
+def test_conditional_review_preserves_verified_sites_and_uses_only_agreement():
+    from evals import run_detector_outcomes as panel
+
+    def pair(*lines):
+        vote = ("PRESENT", [("app.py", n) for n in lines])
+        return vote, vote
+
+    absent = (("ABSENT", []),) * 2
+    unclear = (("UNCLEAR", []),) * 2
+    first, second = pair(7), pair(12)
+    assert panel._conditional_sites(first, second, pair(19, 23)) == (
+        "PRESENT",
+        {("app.py", 7), ("app.py", 12), ("app.py", 19)},
+    )
+    split = pair(19)[0], pair(20)[0]
+    assert panel._conditional_sites(unclear, unclear, split) == ("UNCLEAR", set())
+    assert panel._conditional_sites(first, absent, pair(19)) == ("UNCLEAR", set())
+    assert panel._conditional_sites(unclear, unclear, pair(19)) == (
+        "PRESENT",
+        {("app.py", 19)},
+    )
+    for a, b, extra in (
+        (first, first, pair(19)),
+        (first, second, None),
+        (absent, absent, first),
+        (pair(3, 4, 5), second, first),
+    ):
+        with pytest.raises(ValueError, match="routing"):
+            panel._conditional_sites(a, b, extra)
+
+
+def test_conditional_review_rejects_unpinned_or_guided_votes(tmp_path):
+    from evals import run_detector_outcomes as panel
+
+    changed = tmp_path / "prediction-freeze.json"
+    changed.write_text("{}")
+    with pytest.raises(ValueError, match="conditional capture"):
+        panel.baseline_first(conditional=changed)
+    with pytest.raises(ValueError, match="guided"):
+        panel.baseline_first(join=changed, conditional=changed)
+
+
+def test_review_budget_accounts_for_spent_calls_and_unfinished_pairs():
+    from evals import run_detector_outcomes as panel
+
+    assert panel.review_capacity(140, 106, 109, 283) == 174
+    for args in [
+        (140, 106, 109, 273),
+        (140, 0, 0, 279),
+        (140, 281, 281, 300),
+        (1, 2, 1, 3),
+        (1, True, 1, 2),
+        (0, 0, 0, 10),
+    ]:
+        with pytest.raises(ValueError):
+            panel.review_capacity(*args)
+
+
 def _synthetic_qualification(tmp_path, monkeypatch):
     """Synthetic gate boundaries. No provider, hidden tasks or accuracy credit."""
     from evals import run_detector_outcomes as panel, score_benchmark as score
