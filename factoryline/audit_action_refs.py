@@ -7,7 +7,7 @@ import hashlib
 import ast
 import re
 import json
-from .worker_budget import scan_file_progress
+from .worker_budget import _SCAN_STATS, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -801,8 +801,10 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
         )
         if bound:
             captured[path] = raw
-    if not captured:
-        return {}, False
+    kept = (_SCAN_STATS.get() or {}).get("second_pass")
+    native = kept.checked(captured) if kept else {}
+    if native.keys() == captured.keys():
+        return native, False
 
     from . import review_audits as audit
 
@@ -812,12 +814,15 @@ def _tier_native_evidence(findings, bindings, source_bytes, verifier_rows):
     mutations = {}
     try:
         with audit._security_snapshot_analysis_batch({"source": model}):
-            native = {
-                path: _regenerate_native_findings(
-                    path, raw, source_model=model, provider_mutation_cache=mutations
+            for path in [name for name in captured if name not in native]:
+                native[path] = _regenerate_native_findings(
+                    path,
+                    captured[path],
+                    source_model=model,
+                    provider_mutation_cache=mutations,
                 )
-                for path, raw in captured.items()
-            }
+                if kept:
+                    kept.keep_check(path, native[path])
     except Exception:
         return {}, True
     return native, False
@@ -3517,6 +3522,13 @@ def _collect_spawned_parts(pool, chunks):
     return parts
 
 
+def _spawn_fallback(reason):
+    """Scan serially. The serial rows must replace any the failed pool returned."""
+    if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+        kept.forget(resumed=False)
+    return note_scan_dispatch(fallback=reason)
+
+
 def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .worker_budget import persistent_spawn_pool, retire_spawn_pool
@@ -3542,9 +3554,9 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
         parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
     except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
-        return note_scan_dispatch(fallback=spawn_pool_failure())
+        return _spawn_fallback(spawn_pool_failure())
     if any(part is None for part in parts):
-        return note_scan_dispatch(fallback="worker could not verify the full snapshot")
+        return _spawn_fallback("worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
@@ -3577,6 +3589,8 @@ def _batch_absorb(source_model_out, states):
     current = _batch_memo(source_model_out)
     for item in states:
         if item is not None and (current is None or not item[0]):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget()
             raise RuntimeAuditError("E_INPUT_CHANGED", "Shared batch rejected.")
         if item is not None:
             current.index.validated.update(item[1])

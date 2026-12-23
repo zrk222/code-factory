@@ -8,16 +8,15 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter, defaultdict
+from contextlib import suppress
 from hashlib import sha256
 import hmac
+import math
 import tempfile
-import io
 import json
 from .worker_budget import _SCAN_STATS, scan_progress
 import os
 from pathlib import Path
-import re
-import tokenize
 from typing import Any, Callable
 from .first_lap import (
     SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA,
@@ -29,11 +28,13 @@ from .first_lap import (
     _baseline_entry,
     _baseline_summary,
     _declaration_rename,
+    _enclosing_python_symbol,
     _finding_coordinate,
     _finding_rule,
     _finding_scan_order,
     _legacy_static_finding_id,
     _match_baseline,
+    _normalized_code_span,
     _require_judged_scan,
     _severity_rank,
     _static_findings,
@@ -44,6 +45,7 @@ from .first_lap import (
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .protocol import POLYGLOT_SUFFIXES
+from .workspace_advisor import _local_python_reuse, _manifest_paths
 from . import compat_sha as _sha
 from .runtime_audit_common import RuntimeAuditError
 from .runtime_audit_common import require_digest
@@ -172,42 +174,6 @@ def _analyzer_failure_message(error):
     return message
 
 
-def _manifest_paths(root: Path) -> list[str]:
-    names = (
-        "pyproject.toml",
-        "requirements.txt",
-        "requirements.lock",
-        "poetry.lock",
-        "uv.lock",
-        "Pipfile.lock",
-        "package.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "go.mod",
-        "go.sum",
-        "Cargo.toml",
-        "Cargo.lock",
-        "pom.xml",
-        "build.gradle",
-        "build.gradle.kts",
-        "Gemfile.lock",
-    )
-    ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
-    found: list[str] = []
-    for directory, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in ignored and not (Path(directory) / name).is_symlink()
-        )
-        for name in sorted(filenames):
-            path = Path(directory) / name
-            if name in names and not path.is_symlink():
-                found.append(path.relative_to(root).as_posix())
-    return sorted(found)
-
-
 def _receipt_inventory(
     root: Path, *, patterns: tuple[str, ...]
 ) -> list[dict[str, Any]]:
@@ -271,15 +237,20 @@ def _state_for_findings(
     return clean
 
 
+_SCAN_CACHE_BYTES = 4 * 1024 * 1024
+_KEEP_SECONDS = 1  # Finished work a stopped scan may lose. Grows if saving is slow.
+_KEEP_MOST = 10  # One stalled write must not put off every later save.
+
+
 def _read_python_scan(path, key, scope):
     if (
         not path.is_file()
         or path.resolve() != path
-        or path.stat().st_size > 4 * 1024 * 1024
+        or path.stat().st_size > _SCAN_CACHE_BYTES
     ):
         return None
     with path.open("rb") as f:
-        tag, body = f.read(32), f.read(4 * 1024 * 1024)
+        tag, body = f.read(32), f.read(_SCAN_CACHE_BYTES)
     if hmac.compare_digest(tag, hmac.digest(key, scope[0] + body, "sha256")):
         return json.loads(body)
     return None
@@ -292,10 +263,15 @@ def _save_python_scan(path, key, scope, result):
         or result.get("state") == "INVALID"
     ):
         return
-    body = json.dumps(result, sort_keys=True).encode()
-    if len(body) + 32 > 4 * 1024 * 1024:
+    return _seal_python_scan(path, key, scope, json.dumps(result, sort_keys=True))
+
+
+def _seal_python_scan(path, key, scope, text):
+    """Replace one bounded, authenticated cache file. Report whether it was stored."""
+    body = text.encode()
+    if len(body) + 32 > _SCAN_CACHE_BYTES:
         return
-    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    fd, tmp = tempfile.mkstemp(".tmp", "observations-", path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(hmac.digest(key, scope[0] + body, "sha256") + body)
@@ -303,6 +279,124 @@ def _save_python_scan(path, key, scope, result):
         return True
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def _exact_json(value):
+    """Keep only plain values that decode to the same types."""
+    if type(value) is dict:
+        return all(type(k) is str and _exact_json(v) for k, v in value.items())
+    if type(value) is list:
+        return all(map(_exact_json, value))
+    return value is None or type(value) in (str, int, float, bool)
+
+
+class _KeptScanRows:
+    """Rows finished under one exact input key, for a retry. Never a verdict."""
+
+    def __init__(self, memo, stats, reused, clean, unchanged):
+        path, self.key, (shared, sources) = memo
+        self.path = path.with_name("observations-partial.bin")
+        exact = b"partial" + shared + json.dumps(sources, sort_keys=True).encode()
+        self.scope = (sha256(exact).digest(),)
+        self.sources = {row["path"]: row["sha256"] for row in sources}
+        self.stats, self.reused, self.clean = stats, reused, clean
+        self.unchanged = unchanged
+        self.rows, self.second, self.bound = {}, {}, set()
+        self.written, self.cost = -math.inf, 0
+
+    def _stamp(self):
+        """See an edit even when a stopped scan never reaches its final check."""
+        found = (os.stat(self.root / name) for name in self.sources)
+        return [(row.st_size, row.st_mtime_ns, row.st_ino) for row in found]
+
+    def start(self, root, retained):
+        """Trust kept rows only while the captured bytes match the input key."""
+        self.root = root
+        try:
+            self.stamp = self._stamp()
+            captured = {p: sha256(retained[root / p]).hexdigest() for p in self.sources}
+            if captured == self.sources and self.unchanged():
+                self._resume()
+        except (OSError, ValueError, KeyError, TypeError):
+            self.rows = {}
+        return self.lookup
+
+    def _resume(self):
+        for torn in self.path.parent.glob("observations-*.tmp"):
+            # A recent file can belong to another scan that is still writing it.
+            with suppress(OSError):
+                if time.time() - torn.stat().st_mtime > 3600:
+                    torn.unlink()
+        saved = _read_python_scan(self.path, self.key, self.scope) or {}
+        self.rows, self.second = saved.get("rows", {}), saved.get("second", {})
+        self.resumed = dict(self.rows)
+        self.seen, self.first = set(self.rows), len(self.rows)
+        self.before = self.first + len(self.second)
+        scan_progress(python_files_reused=self.first)
+        # A worker pool can hit the limit before any chunk returns a row.
+        self.stats["serial_rows"] = saved.get("first") == self.first
+        self.stats["keep_row"], self.stats["second_pass"] = self.keep, self
+        self._write()
+
+    def lookup(self, relative, data, tree, patterns):
+        if relative in self.rows:
+            self.reused.append(relative)
+            return tuple(self.rows[relative])
+        return self.clean and self.clean(relative, data, tree, patterns)
+
+    def keep(self, path, row):
+        """Store finished work now. The worker can be stopped at any moment."""
+        relative = path.relative_to(self.root).as_posix()
+        if relative in self.seen:
+            return
+        self.seen.add(relative)
+        if row[2] == "audited" and _exact_json([*row]):
+            self.rows[relative] = json.loads(json.dumps(row))
+        self._save(len(self.seen) == len(self.sources))
+
+    def checked(self, captured):
+        """Second-pass rows already regenerated from these exact bytes."""
+        self.bound = {
+            path
+            for path, raw in captured.items()
+            if self.sources.get(path) == sha256(raw).hexdigest()
+        }
+        return {p: copy.deepcopy(self.second[p]) for p in self.bound & {*self.second}}
+
+    def keep_check(self, path, rows):
+        """A failed regeneration returns no rows, so never keep an empty answer."""
+        if rows and path in self.bound and _exact_json(rows):
+            self.second[path] = copy.deepcopy(rows)
+            self._save()
+
+    def forget(self, resumed=True):
+        """Drop a rejected batch, and earlier attempts too unless told otherwise."""
+        self.rows = {} if resumed else dict(self.resumed)
+        self.second, self.seen = {} if resumed else self.second, set(self.rows)
+        self.path.unlink(missing_ok=True)
+        if self.rows:
+            self._write()
+
+    def _save(self, now=False):
+        """Aim to spend about a twentieth of the scan on saving it."""
+        start = time.monotonic()
+        if now or start - self.written >= min(
+            _KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost)
+        ):
+            self._write()
+            self.written = time.monotonic()
+            self.cost = self.written - start
+
+    def _write(self):
+        kept = {"first": self.first, "rows": self.rows, "second": self.second}
+        text = json.dumps(kept)
+        with suppress(OSError):
+            stored = self._stamp() == self.stamp and _seal_python_scan(
+                self.path, self.key, self.scope, text
+            )
+            # Promise a useful retry only after this attempt added something.
+            if stored and len(self.rows) + len(self.second) > self.before:
+                scan_progress(kept=len(self.rows))
 
 
 def _cached_python_lane(scan, root, **options):
@@ -327,48 +421,27 @@ def _cached_python_lane(scan, root, **options):
         stats["phase"] = "checking coverage"
 
 
-def _local_python_reuse(saved, reused, matches_test):
-    """Reuse only clean, self-contained rows inside a fresh project analysis."""
-    flagged = {row["path"] for row in saved["findings"]}
-    clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
-
-    def lookup(relative, data, tree, patterns):
-        binding = clean.get(relative)
-        if (
-            not binding
-            or data is None
-            or sha256(data).hexdigest() != binding["sha256"]
-            or getattr(tree, "_oracle_source_sha256", None) != binding["sha256"]
-            or Path(relative).name == "conftest.py"
-            or matches_test(relative, patterns["python_files"])
-        ):
-            return None
-        # Even import-free classes can inherit a contract from another module's
-        # override. Calls can depend on workspace-wide provider mutations.
-        for node in ast.walk(tree):
-            if isinstance(
-                node,
-                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
-            ):
-                return None
-            if getattr(node, "decorator_list", None):
-                return None
-        reused.append(relative)
-        return binding, [], "audited"
-
-    return lookup
-
-
-def _match_python_scan(memo, stats, reused, matches_test):
+def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
-    if not saved:
-        return None
     # The HMAC binds shared inputs and the previous report's source digests.
     # A partial match can supply clean rows, never a whole-workspace verdict.
-    if saved["sources"] == memo[2][1]:
+    if saved and saved["sources"] == memo[2][1]:
         return saved
-    stats["reuse_local"] = _local_python_reuse(saved, reused, matches_test)
+    clean = saved and _local_python_reuse(saved, reused, matches_test)
+    stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
+
+
+def _store_python_scan(memo, result, stats):
+    """Store a complete result; its partial rows are then no longer needed."""
+    if _save_python_scan(*memo, result):
+        stats["cache"] = "stored"
+        memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
+
+
+def _drop_scan_hooks(stats):
+    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows"):
+        stats.pop(name, None)
 
 
 def _reuse_python_observations(scan, root, options, stats):
@@ -380,6 +453,10 @@ def _reuse_python_observations(scan, root, options, stats):
         options.pop("source_partition", None)
     memo = None
     reused = []
+
+    def unchanged():
+        return memo[2] == _scan_input_key(root, options)
+
     errors = (
         OSError,
         ValueError,
@@ -395,10 +472,10 @@ def _reuse_python_observations(scan, root, options, stats):
             memo
             and (
                 saved := _match_python_scan(
-                    memo, stats, reused, audit._pytest_file_matches
+                    memo, stats, reused, audit._pytest_file_matches, unchanged
                 )
             )
-            and memo[2] == _scan_input_key(root, options)
+            and unchanged()
         ):
             stats["python_files_reused"] = saved["audit_coverage"]["files_audited"]
             stats["cache"] = "reused"
@@ -410,17 +487,12 @@ def _reuse_python_observations(scan, root, options, stats):
     try:
         result = scan(root, **options)
     finally:
-        stats.pop("reuse_local", None)
+        _drop_scan_hooks(stats)
     stable = False
     try:
-        if (
-            memo
-            and result.get("sources") == memo[2][1]
-            and memo[2] == _scan_input_key(root, options)
-        ):
+        if memo and result.get("sources") == memo[2][1] and unchanged():
             stable = True
-            if _save_python_scan(*memo, result):
-                stats["cache"] = "stored"
+            _store_python_scan(memo, result, stats)
     except errors:
         pass
     if reused and not stable:
@@ -1696,87 +1768,6 @@ def _repo_scan_next_actions(deep_audit, static_security) -> list[str]:
             "Review the observed potential ORM read for tenant scope; if tenant isolation applies, declare it in .factory/tenant-read-contract.json and bind its tenant scope.",
         )
     return actions
-
-
-def _find_enclosing_symbol(
-    node: ast.AST, line: int, prefix: str
-) -> tuple[int, int, str] | None:
-    best: tuple[int, int, str] | None = None
-    for child in ast.iter_child_nodes(node):
-        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        start = getattr(child, "lineno", 0)
-        end = getattr(child, "end_lineno", None) or start
-        if not (start <= line <= end):
-            continue
-        full = f"{prefix}.{child.name}" if prefix else child.name
-        candidate = (end - start, start, full)
-        nested = _find_enclosing_symbol(child, line, full)
-        winner = (
-            nested if nested is not None and nested[0] <= candidate[0] else candidate
-        )
-        if best is None or winner[0] <= best[0]:
-            best = winner
-    return best
-
-
-def _enclosing_python_symbol(
-    source: str,
-    line: int,
-    tree_cache: dict[str, ast.AST | None] | None = None,
-    path: str = "",
-) -> str:
-    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
-    if not source or line <= 0:
-        return "<module>"
-    tree: ast.AST | None
-    if tree_cache is not None and path in tree_cache:
-        tree = tree_cache[path]
-    else:
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            tree = None
-        if tree_cache is not None:
-            tree_cache[path] = tree
-    if tree is None:
-        return "<module>"
-    best = _find_enclosing_symbol(tree, line, "")
-    return best[2] if best is not None else "<module>"
-
-
-def _normalized_code_span(
-    source: str, line: int, end_line: int, *, is_python: bool
-) -> str:
-    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
-    lines = source.splitlines()
-    if not lines or line <= 0:
-        return ""
-    start_idx = max(0, min(line - 1, len(lines) - 1))
-    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
-    snippet = "\n".join(lines[start_idx : end_idx + 1])
-    if is_python:
-        ignored = {
-            tokenize.COMMENT,
-            tokenize.NL,
-            tokenize.NEWLINE,
-            tokenize.INDENT,
-            tokenize.DEDENT,
-            tokenize.ENCODING,
-            tokenize.ENDMARKER,
-        }
-        try:
-            tokens = [
-                tok.string
-                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
-                if tok.type not in ignored and tok.string
-            ]
-            if tokens:
-                return " ".join(tokens)
-        except (tokenize.TokenError, IndentationError):
-            pass
-    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
-    return " ".join(cleaned.split())
 
 
 def _load_scan_source(

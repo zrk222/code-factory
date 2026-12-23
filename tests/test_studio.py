@@ -4939,6 +4939,17 @@ def _assert_live_pending_checks(page, expect):
         )
         expect(card).to_have_attribute("data-state", "error")
         expect(page.locator("#attention-count")).to_have_text("1")
+    # A check with nothing staged checked nothing, so the last real gate still counts.
+    page.evaluate("""() => {
+      const empty={...pendingRun.operations[0],action:"check",verdict:"NO_CHANGES",
+        started_at:"2026-01-01T00:00:07Z",heartbeat_at:"2026-01-01T00:00:08Z"};
+      paint({...pendingRun,operations:[empty,...pendingRun.operations]});
+    }""")
+    expect(card).to_contain_text("architecture complete")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    expect(page.locator("#attention-summary")).to_contain_text(
+        "1 earlier issue still open"
+    )
     page.evaluate("""() => {
       const old={...pendingRun.issue_history[0],action:"scan",target_sha256:"a".repeat(64),verdict:"BLOCK"};
       const repaired={...old,target_sha256:"b".repeat(64),resolved:true};
@@ -9344,6 +9355,245 @@ def test_static_repair_only_retires_matching_complete_source_checks(
     assert clean["verdict"] == "INCOMPLETE"
 
 
+@pytest.fixture
+def reviewed_scan(tmp_path, monkeypatch, capsys):
+    """Run the real scan command as one Live operation with one accepted finding."""
+    from factoryline import live_activity as live
+    from factoryline.cli import main
+    from factoryline.cli_studio import _static_scan_scope
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FACTORY_LIVE_HOST", raising=False)
+    directory = live.live_directory(tmp_path, create=True)
+    app = tmp_path / "app.py"
+    app.write_text("import subprocess\ndef go(x): subprocess.run(x, shell=True)\n")
+    argv = ["scan", ".", "--static-only", "--json", "--no-fast-checks"]
+
+    def run(*extra, change=None, args=argv):
+        target = live.retry_target(tmp_path, "factory", "scan", args)
+        op = live.LiveOperation(
+            directory,
+            "factory",
+            "scan",
+            "claude",
+            target=target,
+            scan_scope=_static_scan_scope,
+        )
+        monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+        record = live.record_scan_result
+
+        def recorded(result, **options):
+            if change:
+                change(result)
+            record(result, **options)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(live, "record_scan_result", recorded)
+            code = main([*args, *extra])
+        capsys.readouterr()
+        op.record(status="finished", exit_code=code)
+        view = live.live_view_snapshot(tmp_path)
+        return view["operations"][0], view
+
+    run.app = app
+    row, view = run()
+    assert row["verdict"] == "BLOCK" and view["focus"]["situation"] == "ATTENTION"
+    accept = ("--update-baseline", "--owner", "ops", "--reason", "fixed command")
+    monkeypatch.delenv("FACTORY_LIVE_OPERATION")
+    assert main([*argv, *accept]) == 0
+    capsys.readouterr()
+    return run
+
+
+def test_reviewed_findings_resolve_the_failed_scan_without_hiding_the_count(
+    reviewed_scan,
+):
+    row, view = reviewed_scan()
+    assert row["verdict"] == "STATIC_REVIEWED"
+    assert row["full_scan_verdict"] == "INCOMPLETE"
+    assert row["observations"] == row["accepted"] == 1
+    assert row["exit_code"] == 0
+    assert view["resolved_commands"] == 1
+    assert view["focus"]["situation"] == "IDLE"
+
+
+_NEW_FINDINGS = {
+    "new": "\ndef again(y): subprocess.run(y, shell=True)\n",
+    "new_medium": (
+        "\nclass Later:\n    def run(self):\n        raise NotImplementedError\n"
+    ),
+}
+_SAMPLE_FAST_CHECKS = {
+    "findings": [{"rule_id": "sample"}],
+    "patterns": {"state": "OK"},
+    "dependencies": {"state": "SKIPPED"},
+}
+_UNSEALED_PROBLEMS = {
+    "expired": lambda result: result["gate"]["accepted_findings"][0].update(
+        expires="2020-01-01"
+    ),
+    "unaccepted": lambda result: result["gate"].update(new_counts={"LOW": 1}),
+    "swapped": lambda result: result["gate"]["accepted_findings"][0].update(
+        finding_id="0" * 64
+    ),
+    "tampered": lambda result: result["static_security"]["findings"][0].update(line=99),
+    "no_baseline": lambda result: result["gate"].update(baseline=None),
+    "fast_check": lambda result: result.update(fast_checks=_SAMPLE_FAST_CHECKS),
+}
+
+
+def _add_accepted_oracle_gap(result):
+    """An accepted finding must not hide a test that could not be judged."""
+    row = {**result["static_security"]["findings"][0], "finding_id": "f" * 64}
+    result["static_security"]["findings"].append(
+        dict(row, code="QUALITY_UNKNOWN_TEST_ORACLE", severity="MEDIUM")
+    )
+    accepted = result["gate"]["accepted_findings"]
+    accepted.append(dict(accepted[0], finding_id="f" * 64))
+
+
+# These carry a valid receipt, so only the reviewed rule itself can refuse them.
+_SEALED_PROBLEMS = {
+    "partial": lambda result: result["static_security"]["audit_coverage"].update(
+        complete=False
+    ),
+    "gap": lambda result: result["file_policy"].update(state="INCOMPLETE", gaps=1),
+    "lead": lambda result: result["file_policy"].update(state="REVIEW", leads=[{}]),
+    "regression": lambda result: result["static_security"].update(regressions=[{}]),
+    "database": lambda result: result["static_security"].update(
+        database_context={"status": "INCOMPLETE"}
+    ),
+    "oracle": _add_accepted_oracle_gap,
+}
+
+
+def _sealed_change(problem):
+    from factoryline import compat_sha
+
+    def change(result):
+        _SEALED_PROBLEMS[problem](result)
+        result.pop("run_receipt_sha256")
+        pinned = {key: value for key, value in result.items() if key != "gate"}
+        result["run_receipt_sha256"] = compat_sha(pinned)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "problem", [*_NEW_FINDINGS, *_UNSEALED_PROBLEMS, *_SEALED_PROBLEMS]
+)
+def test_reviewed_scan_stays_red_for_anything_unreviewed(reviewed_scan, problem):
+    source = reviewed_scan.app.read_text() + _NEW_FINDINGS.get(problem, "")
+    reviewed_scan.app.write_text(source)
+    change = _UNSEALED_PROBLEMS.get(problem)
+    if problem in _SEALED_PROBLEMS:
+        change = _sealed_change(problem)
+    row, view = reviewed_scan(change=change)
+    assert row["verdict"] in ("BLOCK", "INCOMPLETE")
+    assert row["observations"] >= 1 and "accepted" not in row
+    assert view["resolved_commands"] == 0
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_reviewed_scan_page_never_reads_as_finished_or_clean(reviewed_scan):
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    _, view = reviewed_scan()
+    url = "http://studio.test/activity?view=guided&panel=1"
+    with api.sync_playwright() as playwright:
+        executable = playwright.chromium.executable_path
+        if not Path(executable).is_file():
+            pytest.skip("Reviewed scan page needs Chromium")
+        with playwright.chromium.launch(executable_path=executable) as browser:
+            page = browser.new_page()
+            html = _activity_html("test-token")
+            page.route("**/*", lambda route: route.fulfill(status=404))
+            page.route(
+                url, lambda route: route.fulfill(content_type="text/html", body=html)
+            )
+            page.route(
+                "http://studio.test/api/live", lambda route: route.fulfill(json=view)
+            )
+            page.goto(url)
+            # Read only what the page shows. Its script holds every label as text.
+            run = page.locator("li.run", has_text="Findings reviewed").first
+            api.expect(run).to_have_attribute("data-tone", "review")
+            shown = run.evaluate("node => node.textContent")
+            assert "Findings reviewed" in shown
+            assert "1 accepted by review · deep verification pending" in shown
+            row = view["operations"][0]
+            assert page.evaluate("row => reviewedRow(row)", row) is True
+            assert page.evaluate("row => completedRow(row)", row) is False
+            state = page.locator("#live-progress-state")
+            api.expect(state).to_have_text("Review coverage")
+            # The brick card must not call an accepted finding resolved either.
+            card = page.locator(".brick-state", has_text="Findings reviewed")
+            api.expect(card).to_have_count(1)
+            brick = page.locator(".brick", has=card)
+            api.expect(brick).to_have_attribute("data-state", "review")
+            # Accepted findings need no action, and they are not a finished pass.
+            assert page.evaluate("attentionCount.textContent") == "0"
+            assert page.evaluate("completeCount.textContent") == "0"
+            page.evaluate("activeFilter='complete'")
+            assert page.evaluate("row => matchesFilter(row)", row) is False
+
+
+def test_reviewed_scan_panel_line_reads_reviewed(reviewed_scan):
+    from factoryline import live_activity as live
+
+    _, view = reviewed_scan()
+    assert view["latest_by_brick"]["factory"]["recovered"] is True
+    assert live._brick_line("factory", view) == ("REVIEWED", "scan")
+
+
+def test_an_empty_check_never_replaces_the_last_real_gate():
+    from factoryline import live_activity as live
+
+    gate = dict(
+        brick="factory", action="architecture", status="finished", heartbeat_at="1"
+    )
+    empty = dict(gate, action="check", verdict="NO_CHANGES", heartbeat_at="2")
+    assert live._last_gates([empty, gate]) == {"factory": gate}
+    assert live._last_gates([empty]) == {}
+
+
+def test_scan_of_a_single_file_is_refused_and_never_recorded_as_a_failure(
+    reviewed_scan, capsys
+):
+    # The command checked nothing, so Live must not show a red scan for it.
+    args = ["scan", "app.py", "--static-only"]
+    row, view = reviewed_scan(args=args)
+    assert (row["action"], row["exit_code"]) == ("scan", 2)
+    assert row.get("verdict") is None and row.get("observations") is None
+
+
+def test_reviewed_scan_record_needs_a_matching_count_and_no_gaps():
+    from factoryline import live_activity as live
+
+    row = dict(
+        verdict="STATIC_REVIEWED", receipt_sha256="a" * 64, observations=2, accepted=2
+    )
+    assert live._scan_summary(row)["verdict"] == "STATIC_REVIEWED"
+    skipped = {"tool_cache": 4}
+    summary = live._scan_summary(dict(row, policy_gaps=skipped))
+    assert summary["verdict"] == "STATIC_REVIEWED"
+    assert summary["policy_gaps"] == skipped
+    clean = dict(row, verdict="STATIC_CLEAN", observations=0, policy_gaps=skipped)
+    assert live._scan_summary(clean)["verdict"] == "STATIC_CLEAN"
+    for bad in (
+        dict(accepted=1),
+        dict(accepted=None),
+        dict(accepted=True, observations=True),
+        dict(accepted=0, observations=0),
+        dict(policy_gaps={"budget": 1}),
+        dict(policy_gaps={"excluded": 1, "tool_cache": 1}),
+    ):
+        summary = live._scan_summary({**row, **bad})
+        assert summary["verdict"] == "BLOCK" and "accepted" not in summary
+
+
 def test_static_clean_requires_launch_check_coverage():
     from factoryline import compat_sha, live_activity as live
 
@@ -13251,6 +13501,31 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
             assert sorted(machine)[2] > 150, changes
         page.evaluate("paint(base)")
         expect(pill).to_have_text("Needs attention")
+
+
+@pytest.mark.parametrize(
+    "state,color", [("REVIEWED", 33), ("ATTENTION", 31), ("COMPLETE", 32)]
+)
+def test_terminal_view_never_paints_a_reviewed_scan_green(
+    tmp_path, monkeypatch, capsys, state, color
+):
+    from factoryline import cli_studio, live_activity
+
+    def stop(_seconds):
+        raise KeyboardInterrupt
+
+    panel = {"bricks": {"factory": {"state": state}}, "situation": "IDLE"}
+    monkeypatch.setattr(live_activity, "operations_panel", lambda *_a, **_k: panel)
+    monkeypatch.setattr(cli_studio, "_attach_activity", lambda *_a: "url")
+    monkeypatch.setattr(
+        cli_studio, "_panel_lines", lambda *_a: ["title", f"Code Factory {state}"]
+    )
+    monkeypatch.setattr(cli_studio.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(cli_studio.time, "sleep", stop)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert cli_studio._terminal_view(tmp_path, tmp_path) == 0
+    assert f"\033[{color}mCode Factory {state}\033[0m" in capsys.readouterr().out
 
 
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):

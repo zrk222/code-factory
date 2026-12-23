@@ -3849,6 +3849,7 @@
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
+      : reviewedRow(row) ? "Findings reviewed"
       : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
@@ -3868,6 +3869,7 @@
       return item;
     }
     function resultTone(row) {
+      if (reviewedRow(row)) return "review";
       if (row.resolved || row.recovered) return "good";
       if (row.history_only || ["interrupted","stale"].includes(row.status)) return "history";
       if (row.status==="running") return "active";
@@ -3979,7 +3981,7 @@
       paintInspection(button,item);
     }
     function commandLine(name, row) {
-      const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
+      const item=line(name, recoveredRow(row) ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
       const meta=document.createElement("span");
@@ -3993,6 +3995,7 @@
       }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
+      if (reviewedRow(row)) parts.push(countFormat.format(row.accepted)+" accepted by review · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
         ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");
       if (row.worker_coverage?.length) {
@@ -4305,7 +4308,7 @@
       for (const item of recent || []) {
         const card = slots.get(item.brick)?.querySelector(".brick");
         if (!card || card.dataset.running === "true") continue;
-        card.style.setProperty("--result", item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
+        card.style.setProperty("--result", reviewedRow(item) ? "var(--warm)" : item.exit_code === 0 ? "#15bc80" : notRun(item) ? "#8b98a5" : "#ed4967");
         flash(card, "result-flash");
       }
     }
@@ -4868,6 +4871,9 @@
       if(status.textContent!==note) status.textContent=note;
     }
     const completedRow = row => row.status==="finished" && row.exit_code===0 && (!row.verdict || row.verdict==="PASS" || row.verdict==="STATIC_CLEAN");
+    // A person accepted every finding. Done, but never shown as clean or passed.
+    const reviewedRow = row => row.verdict==="STATIC_REVIEWED" && row.status==="finished" && row.exit_code===0;
+    const recoveredRow = row => row.recovered && !reviewedRow(row);
     const limitedScan = row => row?.action==="scan" && row.status==="finished" && row.exit_code===0 &&
       row.verdict==="INCOMPLETE" && Number.isInteger(row.observations) && row.observations>=0 &&
       [row.receipt_sha256,row.target_sha256].every(pin=>/^[a-f0-9]{64}$/.test(pin||""));
@@ -5067,7 +5073,8 @@
         if (recent && !review) earlierBricks.add(brick);
         if (review) reviews++;
         const currentError = needsAttention && !historyOnly && !recent && !review;
-        const state = working ? "running" : historyOnly ? "idle" : review ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
+        const accepted = !newerStage && !historyOnly && reviewedRow(recent || latest || {});
+        const state = working ? "running" : historyOnly ? "idle" : review || accepted ? "review" : currentError ? "error" : recent || result === "ok" ? "complete" : "idle";
         card.dataset.openError = String(currentError);
         if (currentError || review) attention++;
         if (card.dataset.state === "running" && state === "complete") {
@@ -5088,9 +5095,9 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
-          : recent ? (review ? "Scan limited" : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
+          : recent ? (review ? "Scan limited" : reviewedRow(recent) ? outcome(recent) : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
-          : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
+          : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
       const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
       if (attentionCount.textContent !== String(attention)) {
@@ -5793,7 +5800,7 @@
       const status = useAssembly
         ? ({active:"running",waiting_for_human:"paused",halted:"failed",stale:"stale",completed:"completed"})[live.status] || "unmeasured"
         : command.queued ? "queued" : command.preparing ? "preparing" : command.status === "running" ? "running" : command.status === "interrupted" ? "stale"
-          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN"].includes(command.verdict) ? "limited"
+          : command.verdict==="BLOCK" ? "failed" : ["WARN","INCOMPLETE","STATIC_CLEAN","STATIC_REVIEWED"].includes(command.verdict) ? "limited"
           : notRun(command) ? "unmeasured" : command.exit_code === 0 ? "completed" : Number.isInteger(command.exit_code) ? "failed" : "unmeasured";
       const validTotal = total > 0 && integer(live.completed_stages) && integer(live.failed_stages) && integer(live.skipped_stages) && closed <= total;
       const allPassed = status === "completed" && passed === total && !skipped && !failed;

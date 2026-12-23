@@ -28,6 +28,8 @@ from .proof_delta_telemetry import (
     activation_binding,
 )
 from .telemetry import live_deadline, project_usage
+from .telemetry import _audit_history, _daily_policy_counts, _language_summary
+from .first_lap import reviewed_finding_count
 import stat
 from functools import lru_cache
 from heapq import nlargest
@@ -889,6 +891,9 @@ def _matchable(row):
     return row.get("action") not in _SCOPED_ACTIONS or _weekly_digest(pin)
 
 
+_STATIC_VERDICTS = ("STATIC_CLEAN", "STATIC_REVIEWED")
+
+
 def _successful_retry(row):
     return (
         row.get("status") == "finished"
@@ -897,7 +902,7 @@ def _successful_retry(row):
         and (
             row.get("action") not in ("check", "scan")
             or row.get("verdict") == "PASS"
-            or (row.get("action") == "scan" and row.get("verdict") == "STATIC_CLEAN")
+            or (row.get("action") == "scan" and row.get("verdict") in _STATIC_VERDICTS)
         )
     )
 
@@ -1291,7 +1296,7 @@ def _display_operation(filename, identity, window):
 
 def _scan_summary(row):
     verdict = row.get("verdict")
-    if verdict not in ("PASS", "INCOMPLETE", "BLOCK", "STATIC_CLEAN"):
+    if verdict not in ("PASS", "INCOMPLETE", "BLOCK", *_STATIC_VERDICTS):
         return {}
     pin = row.get("receipt_sha256")
     count = row.get("observations")
@@ -1305,12 +1310,22 @@ def _scan_summary(row):
     )
     _language_summary(view, row.get("worker_coverage"))
     _policy_gap_summary(view, row.get("policy_gaps"))
-    if verdict == "STATIC_CLEAN":
-        if view["observations"] != 0 or view.get("policy_gaps"):
-            view["verdict"] = "INCOMPLETE"
-        else:
-            view["full_scan_verdict"] = "INCOMPLETE"
+    if verdict in _STATIC_VERDICTS:
+        view.update(_static_summary(row, view))
     return view
+
+
+def _static_summary(row, view):
+    """Recheck the recorded counts. An unchecked file or finding voids the verdict."""
+    count, accepted = view["observations"], row.get("accepted")
+    unchecked = view.get("policy_gaps", {}).keys() - {"tool_cache"}
+    if row["verdict"] == "STATIC_CLEAN":
+        if count != 0 or unchecked:
+            return {"verdict": "INCOMPLETE"}
+        return {"full_scan_verdict": "INCOMPLETE"}
+    if not count or type(accepted) is not int or accepted != count or unchecked:
+        return {"verdict": "BLOCK"}
+    return {"full_scan_verdict": "INCOMPLETE", "accepted": accepted}
 
 
 def _operation_fields(row):
@@ -2103,16 +2118,26 @@ def _result_path(root: Path, action: str, operation: Path | None = None) -> Path
 def _static_scope_clean(result):
     """A completed local source check has no authority over deep verification."""
     audit = result.get("static_security", {})
+    return (
+        result.get("state") == "INCOMPLETE"
+        and audit.get("state") == "CLEAN"
+        and audit.get("findings") == []
+        and _static_scope_complete(result)
+    )
+
+
+def _static_scope_complete(result):
+    """Every selected file was checked. The findings are judged separately."""
+    audit = result.get("static_security", {})
     coverage = audit.get("audit_coverage", {})
     policy = result.get("file_policy", {})
     return (
         result.get("schema") == "factory.repo-scan.v1"
-        and result.get("state") == result.get("verdict") == "INCOMPLETE"
+        and result.get("state") == result.get("verdict")
         and result.get("deep_audit") is None
         and not result.get("source_partition")
         and not result.get("static_security_error")
-        and audit.get("state") == "CLEAN"
-        and audit.get("findings") == []
+        and not audit.get("regressions")
         and coverage.get("complete") is True
         and coverage.get("inventory_complete") is True
         and 0 < coverage.get("files_audited", 0) == coverage.get("files_discovered")
@@ -2147,6 +2172,9 @@ def _scan_scope_verdict(path, result, static_only, valid):
     pinned = scope and live_record(path.with_suffix(".json")).get("static_scope_sha256")
     if scope and scope == pinned and _static_scope_clean(result):
         return "STATIC_CLEAN"
+    if scope and scope == pinned and _static_scope_complete(result):
+        if reviewed_finding_count(result):
+            return "STATIC_REVIEWED"
     return "BLOCK" if state == "BLOCKED" else "INCOMPLETE"
 
 
@@ -2171,6 +2199,8 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             + len((result.get("text_integrity") or {}).get("findings", []))
             + len((result.get("file_policy") or {}).get("leads", [])),
         )
+        if verdict == "STATIC_REVIEWED":
+            view["accepted"] = reviewed_finding_count(result)
         _language_summary(view, result.get("worker_coverage"))
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)
@@ -2180,13 +2210,6 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             record_context(path.parent, result, view)
     except (OSError, ValueError, TypeError, AttributeError):
         return
-
-
-def _language_summary(view, rows):
-    from .protocol import worker_coverage_rows
-
-    if coverage := worker_coverage_rows(rows):
-        view["worker_coverage"] = coverage
 
 
 def _policy_gap_summary(view, counts):
@@ -2213,31 +2236,6 @@ def _expand_policy_gaps(view):
         view["file_limits"] = [
             {"count": n, "reason": _POLICY_REASONS[code]} for code, n in reasons.items()
         ]
-
-
-def _daily_policy_counts(lanes):
-    return Counter(
-        r.get("reason_code")
-        for lane in lanes
-        if isinstance(lane, dict)
-        for r in (lane.get("file_policy") or {}).get("files", [])
-        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
-    )
-
-
-def _audit_history(lane):
-    """Expose only the observation recorded at check time, never the report body."""
-    if not isinstance(lane, dict):
-        return None
-    pin = lane.get("receipt_sha256")
-    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
-        return None
-    if (lane.get("state"), lane.get("verdict")) not in (
-        ("PASS", "passed"),
-        ("BLOCK", "failed"),
-    ):
-        return None
-    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
 
 
 def _daily_lanes(view, lanes):
@@ -3039,6 +3037,8 @@ def _brick_line(brick, activity):
         return ("INTERRUPTED" if row["status"] != "finished" else "ATTENTION"), row[
             "action"
         ]
+    if row.get("verdict") == "STATIC_REVIEWED":
+        return "REVIEWED", row["action"]
     return ("RESOLVED" if row.get("recovered") else "COMPLETE"), row["action"]
 
 
@@ -3660,7 +3660,7 @@ def _pulse_color(path, row):
     verdict = (report or {}).get("verdict")
     if verdict == "BLOCK":
         return "red"
-    if verdict in ("WARN", "INCOMPLETE", "STATIC_CLEAN"):
+    if verdict in ("WARN", "INCOMPLETE", *_STATIC_VERDICTS):
         return "amber"
     if verdict == "PASS" and (row["action"] == "scan" or report.get("receipt_bound")):
         return "green"

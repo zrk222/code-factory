@@ -543,6 +543,8 @@ def _scan_review_requested(args):
 
 
 def _scan_preferences(args):
+    if Path(args.root).is_file():
+        raise ValueError("scan checks a folder. Pass the folder that holds this file")
     _project_scan_options(args)
     if not _scan_review_requested(args):
         return

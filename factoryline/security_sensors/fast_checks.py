@@ -1460,6 +1460,7 @@ _POLICY_REASONS = {
     "reserved": "Generated .factory state is excluded from project inputs.",
     "index_size": "Blob exceeds the Git index capture limit. Review the file separately.",
     "excluded": "Directory excluded by workspace scope. Its contents were not inventoried.",
+    "tool_cache": "Generated tool cache with no tracked file. Its contents were not checked.",
     "python_lane": "Delegated to the separately reported Python lane.",
     "python_limit": "The Python lane stopped before parsing because its file count limit was exceeded.",
     "python_size": "The Python source exceeds its analyzer byte limit.",
@@ -1638,6 +1639,50 @@ def _apply_python_coverage(inputs, bindings, errors, fallback):
         )
 
 
+_TOOL_CACHES = (".forge/qa-cache", ".mypy_cache", ".ruff_cache", ".pytest_cache")
+_UNCHECKED_HANDLING = frozenset({"excluded", "python_lane"})
+_OPAQUE_SUFFIXES = (
+    *(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".mp4"),
+    *(".zip", ".gz", ".jar", ".whl", ".vsix", ".db", ".sqlite", ".woff2"),
+)
+
+
+def _tracked_names(root):
+    """Names in this repository's own Git index, or None when Git cannot tell."""
+    # A staged snapshot has no index of its own.
+    if not os.path.lexists(root / ".git"):
+        return None
+    try:
+        return {name.casefold() for name in git_inventory_names(root, True)}
+    except (OSError, ValueError):
+        return None
+
+
+def _is_tracked(name, tracked):
+    """Git lists a submodule as one name, so a listed parent also counts."""
+    parts = name.casefold().split("/")
+    return any("/".join(parts[:end]) in tracked for end in range(len(parts), 0, -1))
+
+
+def _exclude_tool_caches(inputs, tracked):
+    """Leave a root cache out only when Git confirms that it tracks nothing there."""
+    if tracked is None:
+        return
+
+    def inside(folder, name):
+        return name.startswith(folder + "/")
+
+    # Git lists a submodule as one name, so a listed parent also counts as tracked.
+    unused = [
+        folder
+        for folder in _TOOL_CACHES
+        if not any(inside(folder, n) or inside(n, folder + "/") for n in tracked)
+    ]
+    for row in inputs:
+        if any(inside(folder, row["path"]) for folder in unused):
+            row.setdefault("reason_code", "tool_cache")
+
+
 def _policy_skip(row, remaining, byte_limit):
     if row.get("reason_code"):
         return row["reason_code"]
@@ -1656,28 +1701,56 @@ def check_file_policy(
     root: Path, inputs: list[dict], limit: int, *, static=None, records_required=False
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
+    tracked = None
     if static is not None:
         inputs = [dict(row) for row in inputs]
         _python_file_reasons(inputs, static)
+        tracked = _tracked_names(root)
+        _exclude_tool_caches(inputs, tracked)
     return _policy_rows(
-        root, inputs, limit, _POLICY_TOTAL, [], [], records_required=records_required
+        root,
+        inputs,
+        limit,
+        _POLICY_TOTAL,
+        [],
+        [],
+        records_required=records_required,
+        tracked=tracked,
     )
 
 
 def _policy_rows(
-    root, inputs, remaining, byte_limit, files, leads, *, records_required=False
+    root,
+    inputs,
+    remaining,
+    byte_limit,
+    files,
+    leads,
+    *,
+    records_required=False,
+    tracked=None,
 ):
     # Keep the same file and byte ceilings. Generated reports must not starve
-    # source checks merely because their directory sorts before the code.
+    # source checks merely because their directory sorts before the code. Tracked
+    # files go before untracked ones of the same kind, small before bulky, and
+    # binary files wait until the text has been checked.
     ordered = sorted(
-        inputs, key=lambda r: (not polyglot_language(r["path"]), r["path"])
+        inputs,
+        key=lambda r: (
+            not polyglot_language(r["path"]),
+            r["path"].lower().endswith(_OPAQUE_SUFFIXES),
+            tracked is not None and not _is_tracked(r["path"], tracked),
+            r.get("bytes", 0),
+            r["path"],
+        ),
     )
     for src in ordered:
         row = dict(src)
         files.append(row)
         if reason := _policy_skip(row, remaining, byte_limit):
+            handling = "excluded" if reason == "tool_cache" else reason
             row.update(
-                handling=reason, reason=_POLICY_REASONS[reason], reason_code=reason
+                handling=handling, reason=_POLICY_REASONS[reason], reason_code=reason
             )
             continue
         remaining -= 1
@@ -1697,14 +1770,20 @@ def policy_receipt(files, leads):
 
     counts = dict(Counter(r["handling"] for r in files))
     gaps = sum(
-        "reason" in r and r["handling"] not in {"excluded", "python_lane"}
-        for r in files
+        "reason" in r and r["handling"] not in _UNCHECKED_HANDLING for r in files
     )
+    caches = {
+        folder: _POLICY_REASONS["tool_cache"]
+        for folder in _TOOL_CACHES
+        for r in files
+        if r.get("reason_code") == "tool_cache" and r["path"].startswith(folder + "/")
+    }
     data = {
         "schema": "factory.file-policy.v1",
         "scope_exclusions": {
             ".factory": _POLICY_REASONS["reserved"],
             ".git": "Repository internals are outside working file scope.",
+            **caches,
         },
         "limits": {
             "bytes_per_file": _POLICY_MAX,

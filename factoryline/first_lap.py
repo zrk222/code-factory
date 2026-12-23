@@ -18,11 +18,13 @@ import copy
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
+import tokenize
 from typing import Any, Iterable
 from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
@@ -1535,6 +1537,35 @@ def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: di
     return accepted, matched, expired, fresh
 
 
+def _scan_judged_everything(result: dict[str, Any], rows: list[dict]) -> bool:
+    """A serious finding outranks these two gaps in the audit state.
+
+    Accepting it must not hide that part of the code could not be judged.
+    """
+    database = (result.get("static_security") or {}).get("database_context") or {}
+    return database.get("status", "COMPLETE") in {"COMPLETE", "NOT_APPLICABLE"} and all(
+        row.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE" for row in rows
+    )
+
+
+def reviewed_finding_count(result: dict[str, Any], today=None) -> int:
+    """Count the findings, or 0 unless a current review accepts every one of them."""
+    gate, day = result.get("gate") or {}, (today or _utc_today()).isoformat()
+    expected = {"decision": "PASS", "reasons": [], "new_counts": {}, "expired": 0}
+    if not gate.get("baseline") or {k: gate.get(k) for k in expected} != expected:
+        return 0
+    rows = _static_findings(result)
+    if not _scan_judged_everything(result, rows):
+        return 0
+    found = sorted(str(row.get("finding_id")) for row in rows)
+    accepted = sorted(
+        str(row.get("finding_id"))
+        for row in gate.get("accepted_findings", [])
+        if str(row.get("expires", "")) >= day
+    )
+    return len(found) if found == accepted and "None" not in found else 0
+
+
 def _baseline_summary(baseline: dict[str, Any] | None, entries: int):
     if baseline is None:
         return None
@@ -1576,6 +1607,87 @@ def _accepted_entry(row: dict[str, Any], **acceptance: str) -> dict[str, str]:
         **({"source_role": role} if role else {}),
         **acceptance,
     }
+
+
+def _find_enclosing_symbol(
+    node: ast.AST, line: int, prefix: str
+) -> tuple[int, int, str] | None:
+    best: tuple[int, int, str] | None = None
+    for child in ast.iter_child_nodes(node):
+        if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        start = getattr(child, "lineno", 0)
+        end = getattr(child, "end_lineno", None) or start
+        if not (start <= line <= end):
+            continue
+        full = f"{prefix}.{child.name}" if prefix else child.name
+        candidate = (end - start, start, full)
+        nested = _find_enclosing_symbol(child, line, full)
+        winner = (
+            nested if nested is not None and nested[0] <= candidate[0] else candidate
+        )
+        if best is None or winner[0] <= best[0]:
+            best = winner
+    return best
+
+
+def _enclosing_python_symbol(
+    source: str,
+    line: int,
+    tree_cache: dict[str, ast.AST | None] | None = None,
+    path: str = "",
+) -> str:
+    """Return dotted enclosing class/function name covering 1-indexed ``line``."""
+    if not source or line <= 0:
+        return "<module>"
+    tree: ast.AST | None
+    if tree_cache is not None and path in tree_cache:
+        tree = tree_cache[path]
+    else:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree_cache is not None:
+            tree_cache[path] = tree
+    if tree is None:
+        return "<module>"
+    best = _find_enclosing_symbol(tree, line, "")
+    return best[2] if best is not None else "<module>"
+
+
+def _normalized_code_span(
+    source: str, line: int, end_line: int, *, is_python: bool
+) -> str:
+    """Extract lines ``line..end_line`` with comments and layout whitespace removed."""
+    lines = source.splitlines()
+    if not lines or line <= 0:
+        return ""
+    start_idx = max(0, min(line - 1, len(lines) - 1))
+    end_idx = max(start_idx, min(max(end_line, line) - 1, len(lines) - 1))
+    snippet = "\n".join(lines[start_idx : end_idx + 1])
+    if is_python:
+        ignored = {
+            tokenize.COMMENT,
+            tokenize.NL,
+            tokenize.NEWLINE,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+            tokenize.ENCODING,
+            tokenize.ENDMARKER,
+        }
+        try:
+            tokens = [
+                tok.string
+                for tok in tokenize.generate_tokens(io.StringIO(snippet).readline)
+                if tok.type not in ignored and tok.string
+            ]
+            if tokens:
+                return " ".join(tokens)
+        except (tokenize.TokenError, IndentationError):
+            pass
+    cleaned = re.sub(r"(?:#|//).*$", "", snippet, flags=re.M)
+    return " ".join(cleaned.split())
 
 
 def _waivable_signing_role(row):

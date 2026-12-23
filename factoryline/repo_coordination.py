@@ -906,7 +906,8 @@ def _make_scan_shard(shard: Path) -> None:
     for old in shards[_STATIC_SCAN_DISK_MAX_ENTRIES:]:
         with suppress(OSError):
             if old != shard and not is_workspace_link(old):
-                (old / "observations.bin").unlink(missing_ok=True)
+                for item in old.glob("observations*"):
+                    item.unlink()
                 old.rmdir()
 
 

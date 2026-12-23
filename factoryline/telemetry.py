@@ -14,6 +14,7 @@ from functools import lru_cache
 from hashlib import sha256
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -64,6 +65,38 @@ def _deadline_counts(data, coverage):
     if type(done) is type(total) is int and 0 <= done <= total < 2**31:
         return {"audited": done, "total": total}
     return {}
+
+
+def _language_summary(view, rows):
+    from .protocol import worker_coverage_rows
+
+    if coverage := worker_coverage_rows(rows):
+        view["worker_coverage"] = coverage
+
+
+def _daily_policy_counts(lanes):
+    return Counter(
+        r.get("reason_code")
+        for lane in lanes
+        if isinstance(lane, dict)
+        for r in (lane.get("file_policy") or {}).get("files", [])
+        if isinstance(r, dict) and isinstance(r.get("reason_code"), str)
+    )
+
+
+def _audit_history(lane):
+    """Expose only the observation recorded at check time, never the report body."""
+    if not isinstance(lane, dict):
+        return None
+    pin = lane.get("receipt_sha256")
+    if not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin):
+        return None
+    if (lane.get("state"), lane.get("verdict")) not in (
+        ("PASS", "passed"),
+        ("BLOCK", "failed"),
+    ):
+        return None
+    return {key: lane[key] for key in ("state", "verdict", "receipt_sha256")}
 
 
 def bind_meter_cache(env):
