@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Founding seats - Code Factory</title>
+<meta name="description" content="Claim a founding seat before Code Factory starts metering. One command, no checkout, no account.">
+<style>
+  :root { color-scheme: light dark; --ink:#14170f; --paper:#f6f3e8; --muted:#5c6353; --line:#d9d4c3; --accent:#1f5b3a; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#f2f0e6; --paper:#14170f; --muted:#a8b09a; --line:#333a2c; --accent:#8fd0a8; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+  h1 { font-size: clamp(1.9rem, 4vw, 2.6rem); line-height:1.15; margin:0 0 .75rem; letter-spacing:-.02em; }
+  h2 { font-size:1.15rem; margin:2.5rem 0 .5rem; }
+  p.lead { font-size:1.15rem; color:var(--muted); margin:0 0 2rem; }
+  code, pre { font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  pre { background: color-mix(in srgb, var(--ink) 6%, transparent); border:1px solid var(--line); border-radius:.6rem; padding:1rem; overflow-x:auto; }
+  code { font-size:.92em; }
+  .facts { display:grid; grid-template-columns: repeat(auto-fit,minmax(11rem,1fr)); gap:1rem; margin:2rem 0; padding:0; list-style:none; }
+  .facts li { border:1px solid var(--line); border-radius:.6rem; padding:.85rem 1rem; }
+  .facts b { display:block; font-size:1.35rem; letter-spacing:-.01em; }
+  .facts span { color:var(--muted); font-size:.9rem; }
+  ul.plain { padding-left:1.1rem; }
+  ul.plain li { margin:.35rem 0; }
+  .note { border-left:3px solid var(--accent); padding:.1rem 0 .1rem 1rem; color:var(--muted); }
+  footer { margin-top:3rem; padding-top:1.5rem; border-top:1px solid var(--line); color:var(--muted); font-size:.9rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Founding seats</h1>
+  <p class="lead">Install Code Factory before metering starts, run one command, and your seat is free for twelve months. No checkout, no account, no email.</p>
+
+  <ul class="facts">
+    <li><b>12 months</b><span>free from the day you claim</span></li>
+    <li><b>1 seat</b><span>one named person, your machines and your agents</span></li>
+    <li><b>$0</b><span>no card, no invoice, nothing to cancel</span></li>
+  </ul>
+
+  <h2>The command</h2>
+  <pre><code>python -m pip install factoryline-code-factory
+factory commercial founding claim</code></pre>
+  <p>It writes one receipt on your machine, at <code>~/.factoryline/founding-seat.json</code>. That file is the whole claim: a seat id, the date, the policy it was claimed under, and a digest over every field so it cannot be edited quietly. Nothing is uploaded.</p>
+
+  <h2>What you get</h2>
+  <ul class="plain">
+    <li>One seat on the paid plan, free for twelve months from your claim date.</li>
+    <li>The paid plan is the Full Suite: 100 proof workflows and 100 full security scans per seat per month, plus the bricks.</li>
+    <li>Reading and exporting results, <code>first-proof</code>, and the staged pre-commit check stay free and unmetered regardless.</li>
+  </ul>
+
+  <h2>What you do not get</h2>
+  <ul class="plain">
+    <li>No account, no licence key, no email signup, no card on file.</li>
+    <li>No transfer: the claim covers one person. Another person claims their own.</li>
+    <li>No extension: the free year ends twelve months after the claim date, not later.</li>
+    <li>No proof of purchase to a third party: it is a local receipt, not an invoice.</li>
+  </ul>
+
+  <h2>When the window closes</h2>
+  <p>Code Factory core is free until metering starts. From that date the paid plan is $12.95 a seat a month or $139.95 a year. A founding claim recorded before then keeps its twelve free months. After then the command refuses and says so.</p>
+
+  <h2>If you lose the file</h2>
+  <p>Keep <code>founding-seat.json</code> when you change machines. Claiming again on a machine that already holds a receipt never restarts the year. A receipt that has been edited is reported as changed and is not replaced.</p>
+
+  <h2>Check it any time</h2>
+  <pre><code>factory commercial founding status
+factory commercial founding verify --json</code></pre>
+  <p class="note">Honest limits: this is a local, self-asserted receipt. It is not a payment and it is not a licence key. A licence check can honour it only where it finds the file, so a claim is only as portable as the copy you keep.</p>
+
+  <footer>
+    Code Factory: <a href="https://github.com/zrk222/code-factory">github.com/zrk222/code-factory</a> ·
+    <a href="./FIRST_USE.md">First Proof in two minutes</a> ·
+    <a href="./PRE_COMMIT_HOOK.md">The pre-commit hook</a>
+  </footer>
+</main>
+</body>
+</html>
