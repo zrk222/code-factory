@@ -5416,3 +5416,64 @@ def test_ci_signature_reads_the_failing_step_and_refuses_empty_logs(tmp_path):
     assert empty["kind"] is None
     with pytest.raises(ValueError):
         remember_ci_repair(tmp_path / "i.jsonl", empty, _fix_receipt())
+
+
+def _settled_audit():
+    collection = {"capture_state": "stable_pre_post"}
+    return {
+        "tenant_read_contract": {"configuration": {"state": "loaded"}},
+        "oracle_context": {
+            "pytest_collection": collection,
+            "static_pytest_collection": {"static": True},
+        },
+        "audit_coverage": {"complete": True},
+        "parse_errors": [],
+        "unreadable_sources": [],
+        "oversized_sources": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        {"tenant_read_contract": None},
+        {"oracle_context": None},
+        {"audit_coverage": None},
+        {"audit_coverage": {"complete": False}},
+        {"parse_errors": ["a.py"]},
+        {"unreadable_sources": ["a.py"]},
+        {"oversized_sources": ["a.py"]},
+    ],
+)
+def test_evidence_is_settled_rejects_each_other_cause(gap):
+    from factoryline.failure_guidance import evidence_is_settled
+
+    assert evidence_is_settled(_settled_audit(), bool) is True
+    assert evidence_is_settled({**_settled_audit(), **gap}, bool) is False
+
+
+def test_evidence_is_settled_needs_both_stable_collections():
+    from factoryline.failure_guidance import evidence_is_settled
+
+    audit = _settled_audit()
+    static = audit["oracle_context"]["static_pytest_collection"]
+    assert not evidence_is_settled(audit, lambda found: found is not static)
+    assert not evidence_is_settled(audit, lambda found: found is static)
+    audit["oracle_context"]["pytest_collection"]["capture_state"] = "changed"
+    assert not evidence_is_settled(audit, bool)
+
+
+def test_untraced_database_details_lists_only_untraced_gaps():
+    from factoryline.failure_guidance import untraced_database_details
+
+    gaps = ["python_execute_receiver_unproven:a.py:3", "query_table_unresolved:users"]
+    database = {
+        "status": "INCOMPLETE",
+        "gaps": gaps,
+        "discovery": {"inventory_complete": True, "python_sources_complete": True},
+    }
+    assert untraced_database_details(database) == gaps
+    assert untraced_database_details({**database, "gaps": [*gaps, "new_kind:b"]}) == []
+    assert untraced_database_details({**database, "tables": ["orders"]}) == []
+    assert untraced_database_details({**database, "discovery": {}}) == []
+    assert untraced_database_details({**database, "status": "CLEAN"}) == []
