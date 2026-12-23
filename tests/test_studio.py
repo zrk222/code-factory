@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -4852,6 +4853,16 @@ def _assert_live_productivity(page, expect):
     page.locator("#back-summary").click()
     page.locator('[data-show="open"]').click()
     expect(page.locator("#operations li")).to_have_count(0)
+    page.locator("#back-summary").click()
+    page.evaluate("""() => {
+      const old={brick:"factory",action:"check",status:"finished",exit_code:2,verdict:"BLOCK",
+        target_sha256:"a".repeat(64),history_only:true,superseded:true};
+      paint({...baseFrame,active_by_brick:{},latest_by_brick:{},issue_history:[old]});
+    }""")
+    expect(page.locator("#attention-count")).to_have_text("0")
+    page.locator("#prior-checks").click()
+    expect(page.locator("#operations")).to_contain_text("BLOCK · superseded")
+    expect(page.locator("#operations")).to_contain_text("Superseded, not passed")
     page.locator("#back-summary").click()
     page.evaluate("""() => {
       const gone={brick:"factory",action:"check",status:"stale",history_only:true};
@@ -10793,6 +10804,412 @@ def test_live_completed_review_supersedes_only_exact_staged_scan_timeout(
     history = live.live_view_snapshot(tmp_path)
     assert history["focus"]["situation"] == "ATTENTION"
     assert any(r["verdict"] == "BLOCK" for r in history["issue_history"])
+
+
+def _scan_lane(**changes):
+    lane = dict(
+        lane="scan",
+        state="REVIEW",
+        complete=True,
+        audited=3,
+        static_findings=0,
+        leads=0,
+        pattern_state="OK",
+        pattern_files=0,
+        pattern_matches=0,
+        omitted=0,
+        review_index={"total": 0, "items": []},
+        file_policy={"files": []},
+    )
+    return {**lane, **changes}
+
+
+def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report):
+    """Record one check through the same path as the real command."""
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(root, create=True)
+    op = live.LiveOperation(
+        directory, "factory", "check", "claude", target=target or scope
+    )
+    repair = report.pop("repair", "static")
+    body = dict(
+        schema="factory.check.v1",
+        scope=scope,
+        task=report.pop("task", None),
+        policy=report.pop("policy", "warn"),
+        verdict=verdict,
+        elapsed_ms=30,
+        lanes=lanes,
+        snapshot=dict(base="b" * 40, head="c" * 40, change_sha256="d" * 64, paths=[]),
+        review=dict(
+            priority="security",
+            repair=repair,
+            lenses={
+                k: {"state": "checked"}
+                for k in ("correctness", "security", "performance", "ux", "reliability")
+            },
+        ),
+        **report,
+    )
+    body["receipt_sha256"] = live.compat_sha(body)
+    live.record_daily_check(root, body, operation=op.path)
+    op.record(status="finished", exit_code=live.check_exit_code(verdict))
+    return live.live_view_snapshot(root)
+
+
+_SCAN_TIMEOUT = dict(repair="staged_latency", timed_out_lane="scan")
+_CHANGED = dict(repair="snapshot_changed", snapshot_changed=True)
+_NO_FINDING_FAILURES = {
+    "timeout": ("INCOMPLETE", [], dict(_SCAN_TIMEOUT)),
+    "snapshot_changed": (
+        "BLOCK",
+        [_scan_lane()],
+        dict(repair="snapshot_changed", snapshot_changed=True),
+    ),
+    "changed_before_scan": (
+        "BLOCK",
+        [],
+        dict(repair="snapshot_changed", snapshot_changed=True),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", _NO_FINDING_FAILURES)
+def test_live_clean_committed_check_supersedes_a_failure_without_findings(
+    tmp_path, name
+):
+    verdict, lanes, extra = _NO_FINDING_FAILURES[name]
+    assert (
+        _finish_check(tmp_path, verdict, lanes, **extra)["focus"]["situation"]
+        == "ATTENTION"
+    )
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    old = view["issue_history"][0]
+    assert old["history_only"] and old["superseded"]
+    # It never becomes a pass or earns recovery credit.
+    assert not old["resolved"] and view["resolved_commands"] == 0
+    assert view["focus"]["situation"] == "GAPS"
+    # A later failure is judged on its own.
+    assert (
+        _finish_check(tmp_path, verdict, lanes, **extra)["focus"]["situation"]
+        == "ATTENTION"
+    )
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,extra",
+    [
+        ("BLOCK", [_scan_lane(review_index={"total": 1, "items": [None]})], {}),
+        ("BLOCK", [_scan_lane(static_findings=1)], {}),
+        ("BLOCK", [_scan_lane(leads=1)], {}),
+        ("BLOCK", [_scan_lane(), {"lane": "red_team", "state": "BLOCK"}], {}),
+        ("BLOCK", [{"lane": "dependencies", "state": "BLOCK"}], {}),
+        ("BLOCK", [], {}),
+        # A proof that could not run raises after the scan lane was recorded.
+        ("BLOCK", [_scan_lane()], {}),
+        ("INCOMPLETE", [_scan_lane()], dict(timed_out_lane="first-proof")),
+        ("BLOCK", [_scan_lane(state="BLOCK")], _CHANGED),
+        ("BLOCK", [_scan_lane(workers="review_required")], _CHANGED),
+        ("BLOCK", [_scan_lane(file_policy={"leads": [{}]})], _CHANGED),
+        ("BLOCK", [_scan_lane(text_integrity={"findings": [{}]})], _CHANGED),
+        ("BLOCK", [_scan_lane(static_findings=1)], _CHANGED),
+        ("INCOMPLETE", [], dict(_SCAN_TIMEOUT, policy="block")),
+        ("BLOCK", [_scan_lane()], dict(_CHANGED, policy="block")),
+        (
+            "BLOCK",
+            [_scan_lane()],
+            dict(_CHANGED, required_security=["dependencies"]),
+        ),
+        (
+            "BLOCK",
+            [_scan_lane()],
+            dict(_CHANGED, security_controls={"missing_required": ["red_team"]}),
+        ),
+        ("BLOCK", [_scan_lane()], dict(_CHANGED, task="fix")),
+    ],
+)
+def test_live_clean_committed_check_never_hides_a_real_failure(
+    tmp_path, verdict, lanes, extra
+):
+    _finish_check(tmp_path, verdict, lanes, **extra)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][0].get("superseded")
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,extra",
+    [
+        ("WARN", [_scan_lane()], dict(scope="staged", target="elsewhere")),
+        ("NO_CHANGES", [], dict(scope="pr")),
+        ("WARN", [], dict(scope="pr")),
+        ("WARN", [_scan_lane(complete=False)], dict(scope="pr")),
+        ("WARN", [_scan_lane(audited=0)], dict(scope="pr")),
+        ("WARN", [_scan_lane(omitted=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(static_findings=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(leads=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_matches=1)], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state="INCOMPLETE")], dict(scope="pr")),
+        ("WARN", [_scan_lane(pattern_state=None)], dict(scope="pr")),
+        ("WARN", [_scan_lane(file_policy={"leads": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(file_policy={"gaps": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(text_integrity={"findings": [{}]})], dict(scope="pr")),
+        ("WARN", [_scan_lane(text_integrity={"omitted_count": 1})], dict(scope="pr")),
+        ("WARN", [_scan_lane(), {"lane": "x", "state": "WARN"}], dict(scope="pr")),
+        ("WARN", [_scan_lane()], dict(scope="pr", snapshot_changed=True)),
+        ("INCOMPLETE", [_scan_lane()], dict(scope="pr")),
+    ],
+)
+def test_live_only_a_complete_clean_committed_check_supersedes(
+    tmp_path, verdict, lanes, extra
+):
+    _finish_check(tmp_path, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    view = _finish_check(tmp_path, verdict, lanes, **extra)
+    assert not view["issue_history"][-1].get("superseded")
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_overlapping_clean_check_does_not_supersede():
+    from factoryline import live_activity as live
+
+    base = dict(brick="factory", action="check", host="claude", status="finished")
+    clean = dict(
+        base,
+        verdict="WARN",
+        exit_code=0,
+        clean_commit=True,
+        target_sha256="a" * 64,
+        started_at="2026-01-01T00:00:01Z",
+        heartbeat_at="2026-01-01T00:00:09Z",
+    )
+    failed = dict(
+        base,
+        verdict="INCOMPLETE",
+        exit_code=2,
+        no_findings=True,
+        target_sha256="b" * 64,
+        started_at="2026-01-01T00:00:00Z",
+        heartbeat_at="2026-01-01T00:00:05Z",
+    )
+    live._command_activity([clean, failed])
+    assert not failed.get("superseded") and not failed.get("history_only")
+
+
+def test_live_caught_proof_break_counts_as_clean(tmp_path):
+    _finish_check(tmp_path, "INCOMPLETE", [], **_SCAN_TIMEOUT)
+    proof = {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK"}
+    view = _finish_check(tmp_path, "PASS", [_scan_lane(), proof], scope="pr")
+    assert view["issue_history"][0]["superseded"]
+
+
+@pytest.mark.parametrize(
+    "verdict,lanes,repair,superseded",
+    [
+        ("INCOMPLETE", 0, "staged_latency", True),
+        ("INCOMPLETE", 0, None, False),
+        # Old records cannot say whether a block was strict, required or a proof.
+        ("BLOCK", 1, "static", False),
+        ("BLOCK", 1, "snapshot_changed", False),
+    ],
+)
+def test_live_older_records_supersede_only_a_known_timeout(
+    tmp_path, monkeypatch, verdict, lanes, repair, superseded
+):
+    from factoryline import live_activity as live
+
+    with monkeypatch.context() as patch:
+        patch.setattr(live, "_supersede_flags", lambda _report: {})
+        _finish_check(tmp_path, verdict, [_scan_lane()][:lanes], repair=repair)
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
+def test_live_rotation_keeps_the_latest_failure_without_findings(tmp_path):
+    from factoryline import live_activity as live
+
+    def row(started, ended, **fields):
+        return dict(
+            schema=live.OPERATION_SCHEMA,
+            brick="factory",
+            action="check",
+            host="claude",
+            status="finished",
+            target_sha256="a" * 64,
+            started_at=f"2026-01-01T00:00:{started:02}+00:00",
+            heartbeat_at=f"2026-01-01T00:00:{ended:02}+00:00",
+            **fields,
+        )
+
+    failed = dict(verdict="INCOMPLETE", exit_code=2, no_findings=True)
+    clean = dict(verdict="WARN", exit_code=0, clean_commit=True)
+    # The clean check started before the second timeout ended.
+    rows = [row(1, 2, **failed), row(3, 9, **failed), row(5, 10, **clean)]
+    for index, item in enumerate(rows):
+        old = tmp_path / f"operation-{index}.json"
+        live.write_live_record(old, item)
+        live._retire_operation(old, item)
+    (marker,) = tmp_path.glob("attention-*.json")
+    assert live.live_record(marker)["heartbeat_at"] == rows[1]["heartbeat_at"]
+
+
+def _checked(root, *flags, during=None, monkeypatch=None):
+    """Run the real check and record it as the pane would."""
+    import argparse
+
+    from factoryline import cli_first_lap as checks
+    from factoryline import live_activity as live
+
+    parser = argparse.ArgumentParser()
+    checks.add_parser(parser.add_subparsers())
+    args = parser.parse_args(["check", "--root", str(root), "--budget", "200", *flags])
+    if during:
+        scan = checks._daily_coverage
+
+        def edited(*call):
+            result = scan(*call)
+            during()
+            return result
+
+        monkeypatch.setattr(checks, "_daily_coverage", edited)
+    report = checks._seal_check(checks._evaluate_check(args))
+    if during:
+        monkeypatch.setattr(checks, "_daily_coverage", scan)
+    directory = live.live_directory(root, create=True)
+    op = live.LiveOperation(
+        directory, "factory", "check", "claude", target=[str(f) for f in flags]
+    )
+    live.record_daily_check(root, report, operation=op.path)
+    op.record(status="finished", exit_code=live.check_exit_code(report["verdict"]))
+    return report, live.live_view_snapshot(root)
+
+
+def _two_commit_repo(root, changed):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=root,
+            check=True,
+            capture_output=True,
+        )
+
+    first = {
+        ".gitignore": ".factory/\n__pycache__/\n.pytest_cache/\n",
+        "app.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_app.py": "from app import add\n\n\n"
+        "def test_add():\n    assert add(1, 2) == 3\n",
+    }
+    git("init", "-q")
+    for files in (first, changed):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf8")
+        git("add", "-A")
+        git("commit", "-qm", "change")
+
+
+def test_live_broken_test_stays_open_when_a_later_check_skips_the_proof(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return a - b\n"})
+    since = ("--since", "HEAD~1")
+    report, view = _checked(
+        tmp_path, *since, "--trust-tests", "--python", sys.executable
+    )
+    assert report["verdict"] == "BLOCK" and view["focus"]["situation"] == "ATTENTION"
+    report, view = _checked(tmp_path, *since)
+    assert report["verdict"] == "WARN" and view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "extra,static_state",
+    [
+        ({}, "CLEAN"),
+        # Files read for language patterns are coverage, not findings.
+        ({"tool.sh": "echo hi\n"}, "CLEAN"),
+        # Every source was audited. Only the database structure is unconfirmed.
+        (
+            {
+                "db.py": "import sqlite3\n\n"
+                "sqlite3.connect('a').execute('SELECT id FROM users')\n"
+            },
+            "INCOMPLETE",
+        ),
+    ],
+)
+def test_live_edit_during_a_real_check_is_superseded_once_clean(
+    tmp_path, monkeypatch, extra, static_state
+):
+    changed = {"app.py": "def add(a, b):\n    return b + a\n", **extra}
+    _two_commit_repo(tmp_path, changed)
+    stray = tmp_path / "stray.py"
+    report, view = _checked(
+        tmp_path,
+        "--since",
+        "HEAD~1",
+        during=lambda: stray.write_text("x = 1\n", encoding="utf8"),
+        monkeypatch=monkeypatch,
+    )
+    assert report["verdict"] == "BLOCK" and report["snapshot_changed"] is True
+    assert view["focus"]["situation"] == "ATTENTION"
+    stray.unlink()
+    report, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert report["verdict"] == "WARN" and view["issue_history"][0]["superseded"]
+    assert report["lanes"][0]["static_state"] == static_state
+
+
+def test_live_timeout_in_the_final_recheck_is_not_reported_as_an_edit(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_first_lap as checks
+
+    _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
+    snapshot, calls = checks._check_snapshot, []
+
+    def slow(*args):
+        calls.append(args)
+        if len(calls) > 1:
+            raise checks.CheckDeadline("ran out of time")
+        return snapshot(*args)
+
+    monkeypatch.setattr(checks, "_check_snapshot", slow)
+    report, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert len(calls) == 2 and report["verdict"] == "INCOMPLETE"
+    assert not report.get("snapshot_changed")
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+def test_live_superseded_failures_survive_history_rotation(tmp_path, monkeypatch):
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+
+    def rotate():
+        directory = live.live_directory(tmp_path, create=True)
+        for _ in range(4):
+            live.LiveOperation(directory, "forge", "qa", "claude").record(
+                status="finished", exit_code=0
+            )
+        return live.live_view_snapshot(tmp_path)
+
+    timeout = ("INCOMPLETE", [])
+    _finish_check(tmp_path, *timeout, **_SCAN_TIMEOUT)
+    assert rotate()["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert view["focus"]["situation"] == "GAPS"
+    # Retiring the clean check must not turn the old failure red again.
+    assert rotate()["focus"]["situation"] == "IDLE"
+
+    # Findings stay on record in either order for the same command.
+    found = ("BLOCK", [_scan_lane(static_findings=1)])
+    for first, second in ((found, timeout), (timeout, found)):
+        for verdict, lanes in (first, second):
+            _finish_check(tmp_path, verdict, lanes, **({} if lanes else _SCAN_TIMEOUT))
+            rotate()
+        _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+        assert rotate()["focus"]["situation"] == "ATTENTION"
+        assert _finish_check(tmp_path, "PASS", [_scan_lane()])["resolved_commands"] == 1
+        rotate()
 
 
 @pytest.mark.parametrize(
