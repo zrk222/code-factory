@@ -69,8 +69,7 @@ def _text_kind(name: str) -> str | None:
 
 def _check_workflow(text: str) -> None:
     """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
-    import yaml
-
+    yaml = _yaml_module()
     for _ in _policy_yaml(text):
         pass
     root = yaml.compose(text, Loader=yaml.SafeLoader)
@@ -1039,9 +1038,14 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _policy_yaml(text):
+def _yaml_module():
     import yaml
 
+    return yaml
+
+
+def _policy_yaml(text):
+    yaml = _yaml_module()
     try:
         for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
             todo = [root]
