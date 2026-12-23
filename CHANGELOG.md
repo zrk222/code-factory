@@ -4,6 +4,8 @@
 
 ## 0.56.1 (2026-12-23)
 
+- Local file checks parse citation YAML and validate PNG container structure and chunk checksums. Corrupt, truncated and trailing data remain visible as gaps. Image contents and animation playback need separate review.
+
 - **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. A repeated check on unchanged code still cannot earn a new pass.
 - **T3 Code Inbox** — Send a recorded First Proof result to your local T3 workflow. A missed break opens one question for review. Sending the same receipt again keeps the same run. [Set up Inbox](docs/T3_CODE.md).
 - **Learn by watching** — Follow the Live animation from preparation to receipt, or choose reduced motion for the still preview. The [beginner guide](docs/OVERVIEW.md) follows a small project from a first change to a repeatable test.

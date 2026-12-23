@@ -607,6 +607,33 @@ def test_policy_limit_checks_small_text_before_bulky_and_binary_files(tmp_path):
         assert [lead["path"] for lead in report["leads"]] == ["small.yaml"]
 
 
+def test_file_policy_validates_png_containers_and_citation_yaml(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    png = (Path(__file__).parents[1] / "docs/assets/code-factory-live.png").read_bytes()
+    bad_crc = png[:-1] + bytes([png[-1] ^ 1])
+    files = {
+        "preview.png": png,
+        "CITATION.cff": b"cff-version: 1.2.0\n",
+        "bad.cff": b"title: [\n",
+        "broken.png": bad_crc,
+        "short.png": png[:-12],
+        "extra.png": png + b"extra",
+        "wrong.png": b"not an image",
+        "other.bin": png,
+    }
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    rows = [{"path": name, "bytes": len(raw)} for name, raw in files.items()]
+    report = check_file_policy(tmp_path, rows, len(rows))
+    handling = {row["path"]: row["handling"] for row in report["files"]}
+    assert handling.pop("preview.png") == "png_container"
+    assert handling.pop("CITATION.cff") == "yaml"
+    assert handling.pop("other.bin") == "binary"
+    assert set(handling.values()) == {"invalid"}
+    assert report["gaps"] == 6
+
+
 def test_document_policy_is_structural_bounded_and_value_free(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

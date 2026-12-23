@@ -225,14 +225,7 @@ def ide_playbook() -> dict[str, Any]:
         "schema": "factory.ide-agent-playbook.v1",
         "marker": "FACTORY_IDE_AGENT_PLAYBOOK_READ_ONLY",
         "action_summary": "Give IDEs and coding agents a short plain-language map of when to use each Code Factory capability before action.",
-        "default_path": [
-            "start",
-            "prove",
-            "challenge",
-            "runtime_assurance",
-            "trace",
-            "handoff",
-        ],
+        "default_path": "start prove challenge runtime_assurance trace handoff".split(),
         "capability_packs": list(PLAYBOOK),
         "ui_contract": {
             "panels": [
@@ -242,15 +235,9 @@ def ide_playbook() -> dict[str, Any]:
                 "Review: blockers, unknowns, and explicit human decisions",
                 "History: sealed receipts and reopened incidents",
             ],
-            "action_card_required": [
-                "what_will_happen",
-                "why_now",
-                "inputs",
-                "risk_or_unknown",
-                "authority",
-                "evidence_after",
-                "next_safe_action",
-            ],
+            "action_card_required": (
+                "what_will_happen why_now inputs risk_or_unknown authority evidence_after next_safe_action"
+            ).split(),
             "progressive_disclosure": "Show the default path first; reveal advanced modules only when their trigger is true. Never hide a blocking gate or consequential action.",
         },
         "proof_moment": {
@@ -277,16 +264,9 @@ def ide_playbook() -> dict[str, Any]:
         },
         "external_agent_ingress": {
             "protocols": ["A2A", "MCP"],
-            "required_envelope_fields": [
-                "agent_identity",
-                "issuer",
-                "intent_digest",
-                "scope",
-                "allowed_capabilities",
-                "issued_at",
-                "expires_at",
-                "nonce",
-            ],
+            "required_envelope_fields": (
+                "agent_identity issuer intent_digest scope allowed_capabilities issued_at expires_at nonce"
+            ).split(),
             "admission_rules": [
                 "Verify the signed, time-limited envelope before exposing a capability.",
                 "Reject an unknown, expired, replayed, or scope-expanded request.",

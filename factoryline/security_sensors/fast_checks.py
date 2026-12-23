@@ -27,7 +27,7 @@ from . import library_breaches as lb
 from .core import EXT_LANG, iter_source_files, scan_tree
 from .. import canonical_sha
 from .. import compat_sha
-from .. import sha256_hex
+from .. import read_bounded, sha256_hex
 from collections import Counter
 from io import StringIO
 from itertools import chain
@@ -316,16 +316,7 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
 
 # Launch Check: plain-English blockers that generated apps often ship with.
 _LAUNCH_SKIP = frozenset(
-    {
-        "node_modules",
-        ".git",
-        "dist",
-        "build",
-        "vendor",
-        ".venv",
-        "__pycache__",
-        ".factory",
-    }
+    "node_modules .git dist build vendor .venv __pycache__ .factory".split()
 )
 _LAUNCH_MAX_BYTES = 1_048_576
 _ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
@@ -388,8 +379,6 @@ def _launch_kind(rel: str) -> str | None:
 
 
 def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
-    from .. import read_bounded
-
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
@@ -1444,7 +1433,7 @@ def _policy_checks(text, language, suffix, row):
         if not parser:
             return "missing_parser", ()
         return "toml", _policy_mapping(parser.loads(text))
-    if suffix in {".yaml", ".yml"}:
+    if suffix in {".yaml", ".yml", ".cff"}:
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
         return "xml", _policy_xml(text)
@@ -1552,6 +1541,13 @@ def _policy_format(raw, name, row):
         return "plist", _policy_plist(raw)
     if raw.startswith(_ARCHIVES) or raw[257:262] == b"ustar":
         return "archive", ()
+    if ext == ".png":
+        from ..appforge_store_media import _png_info
+
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+            raise ValueError("invalid PNG signature or first chunk")
+        _png_info(path, raw)
+        return "png_container", ()
     for prefix, encoding in (
         (codecs.BOM_UTF32_LE, "utf-32"),
         (codecs.BOM_UTF32_BE, "utf-32"),
@@ -1663,9 +1659,8 @@ def _apply_python_coverage(inputs, bindings, errors, fallback):
 
 _TOOL_CACHES = (".forge/qa-cache", ".mypy_cache", ".ruff_cache", ".pytest_cache")
 _UNCHECKED_HANDLING = frozenset({"excluded", "python_lane"})
-_OPAQUE_SUFFIXES = (
-    *(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".mp4"),
-    *(".zip", ".gz", ".jar", ".whl", ".vsix", ".db", ".sqlite", ".woff2"),
+_OPAQUE_SUFFIXES = tuple(
+    ".png .jpg .jpeg .gif .webp .ico .pdf .mp4 .zip .gz .jar .whl .vsix .db .sqlite .woff2".split()
 )
 
 
