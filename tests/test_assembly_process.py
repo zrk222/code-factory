@@ -1119,14 +1119,14 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-15-intel"
     assert macos_shards["timeout-minutes"] == 25
-    assert "strategy" not in macos_shards
-    assert macos_shards["name"] == "macOS Python 3.12 shard 1/1"
+    assert macos_shards["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+    assert macos_shards["name"] == "macOS Python 3.12 shard ${{ matrix.shard }}/2"
     macos_tests = [
         step
         for step in macos_shards["steps"]
         if "python -m pytest" in step.get("run", "")
     ]
-    assert len(macos_tests) == 2
+    assert len(macos_tests) == 1
     checksum_setup = next(
         step
         for step in macos_shards["steps"]
@@ -1155,34 +1155,19 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'echo "$gnubin" >> "$GITHUB_PATH"' not in checksum_setup["run"]
     assert 'ln -s "$checksum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
-    assert checksum_setup["id"] == "checksums"
     assert "if" not in macos_tests[0]
-    assert (
-        macos_tests[1]["if"]
-        == "${{ !cancelled() && steps.checksums.outcome == 'success' }}"
+    assert macos_tests[0]["run"].strip() == (
+        "python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 "
+        "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
-    for number, step in enumerate(macos_tests, 1):
-        assert not step.get("continue-on-error")
-        assert step["run"] == (
-            f"python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard={number}/2 "
-            f'--factory-ci-shard-seed=35 --junitxml="$RUNNER_TEMP/part-{number}/pytest-results.xml" --durations=20'
-        )
-        upload = next(
-            s
-            for s in macos_shards["steps"]
-            if s.get("with", {}).get("name")
-            == f"pytest-macos-latest-3.12-shard-{number}"
-        )
-        assert upload["if"] == "always()"
-        assert upload["with"]["overwrite"] is True
-        assert (
-            macos_shards["steps"].index(upload) == macos_shards["steps"].index(step) + 1
-        )
-        assert (
-            upload["with"]["path"]
-            == "${{ runner.temp }}" + f"/part-{number}/pytest-results.xml"
-        )
-        assert upload["with"]["if-no-files-found"] == "error"
+    upload = macos_shards["steps"][macos_shards["steps"].index(macos_tests[0]) + 1]
+    assert upload["if"] == "always()"
+    assert upload["with"]["overwrite"] is True
+    assert (
+        upload["with"]["name"] == "pytest-macos-latest-3.12-shard-${{ matrix.shard }}"
+    )
+    assert upload["with"]["path"] == "pytest-results.xml"
+    assert upload["with"]["if-no-files-found"] == "error"
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
