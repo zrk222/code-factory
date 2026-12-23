@@ -2706,7 +2706,9 @@ def _yaml_safe_load(config):
     """Parse YAML with the libyaml safe loader when present (same data, ~10x faster)."""
     import yaml
 
-    return yaml.load(config, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    if yaml.__with_libyaml__:
+        return yaml.load(config, Loader=yaml.CSafeLoader)
+    return yaml.load(config, Loader=yaml.SafeLoader)
 
 
 def _semgrep_rule_ids(config, *, mode=None):
