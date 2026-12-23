@@ -27,7 +27,7 @@ from factoryline.cli_agent import (
     _strict_stop_response,
     _verification_name,
 )
-from factoryline.ide_playbook import _live_pane_hint as live_pane_hint
+from factoryline.ide_playbook import _live_pane_hint as live_pane_hint, _sibling_roots
 from factoryline.agentic_control import (
     AgenticControlError,
     audit_model_route_policy,
@@ -7469,8 +7469,6 @@ def test_ships_stays_fast_on_long_commands() -> None:
 
 
 def test_relative_worktree_links_are_found(tmp_path) -> None:
-    from factoryline.ide_playbook import _sibling_roots
-
     repo, other = tmp_path / "repo", tmp_path / "other"
     link = repo / ".git" / "worktrees" / "other"
     link.mkdir(parents=True)
@@ -7527,3 +7525,47 @@ def test_code_state_sees_the_staging_area_and_a_moved_base(checked) -> None:
     git("branch", "-f", "base", "HEAD")
     seen.append(identity()[2])
     assert len(set(seen)) == len(seen)
+
+
+def test_worktree_discovery_reuses_only_unchanged_links(tmp_path, monkeypatch):
+    repo, first, second = tmp_path / "repo", tmp_path / "one", tmp_path / "second"
+    admin = repo / ".git" / "worktrees" / "first"
+    admin.mkdir(parents=True)
+    link = admin / "gitdir"
+    link.write_text(str(first / ".git"), encoding="utf8")
+    reads = []
+    read = type(link).read_text
+
+    def observe(path, *args, **kwargs):
+        if path == link:
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(link), "read_text", observe)
+    assert _sibling_roots(repo) == [repo, first]
+    assert _sibling_roots(repo) == [repo, first]
+    assert reads == [link]
+    link.write_text(str(second / ".git"), encoding="utf8")
+    assert _sibling_roots(repo) == [repo, second]
+    link.unlink()
+    assert _sibling_roots(repo) == [repo]
+
+
+def test_local_failure_does_not_wait_for_sibling_discovery(captured, monkeypatch):
+    from factoryline import ide_playbook
+
+    captured.record()
+    monkeypatch.setattr(
+        ide_playbook, "_sibling_roots", lambda *_: pytest.fail("unneeded enumeration")
+    )
+    assert ide_playbook._open_failure(captured.repo, "s1", "claude")
+
+
+def test_broken_worktree_metadata_cannot_silence_a_failure(captured):
+    from factoryline import ide_playbook
+
+    bad = captured.repo / ".git" / "worktrees" / "broken"
+    bad.mkdir(parents=True)
+    (bad / "gitdir").write_bytes(bytes([255]))
+    found = ide_playbook._open_failure(captured.repo, "s1", "claude")
+    assert found and "worktree" in found[1]
