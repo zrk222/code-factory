@@ -1099,7 +1099,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     )
     assert runtime["run"] == (
         "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin "
-        "-q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
+        "-q -n 3 --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
         "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
         "--cov=factoryline --cov-branch --cov-report="
     )
@@ -1119,14 +1119,14 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-15-intel"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"]["matrix"] == {"shard": [1, 2]}
-    assert macos_shards["strategy"]["fail-fast"] is False
+    assert "strategy" not in macos_shards
+    assert macos_shards["name"] == "macOS Python 3.12 shard 1/1"
     macos_tests = [
         step
         for step in macos_shards["steps"]
         if "python -m pytest" in step.get("run", "")
     ]
-    assert len(macos_tests) == 1
+    assert len(macos_tests) == 2
     checksum_setup = next(
         step
         for step in macos_shards["steps"]
@@ -1136,20 +1136,53 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
         macos_tests[0]
     )
     assert checksum_setup["timeout-minutes"] == 3
-    assert checksum_setup["env"]["HOMEBREW_NO_AUTO_UPDATE"] == "1"
     script = checksum_setup["run"]
-    assert script.index("/usr/local/opt/coreutils/") < script.index("brew --prefix")
     assert '[[ "$(uname -m)" == x86_64 ]]' in script
-    assert script.index("command -v gsha256sum") < script.index("brew install")
-    assert "brew install --force-bottle coreutils" in script
+    assert "brew " not in script
+    assert script.index("command -v gsha256sum") < script.index("curl ")
+    assert (
+        "https://conda.anaconda.org/conda-forge/osx-64/coreutils-9.12-had63097_0.conda"
+        in script
+    )
+    assert "a0e582dc00ea2ea7d7952e18758a4b40bfd941685a751b11109fbb4fcd65e217" in script
+    assert (
+        script.index("shasum -a 256 -c -")
+        < script.index("unzip -p")
+        < script.index("chmod")
+    )
+    assert "bin/sha256sum" in script
     assert '"$checksum" --version' in script
     assert 'echo "$gnubin" >> "$GITHUB_PATH"' not in checksum_setup["run"]
     assert 'ln -s "$checksum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
-    assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
-        "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
+    assert checksum_setup["id"] == "checksums"
+    assert "if" not in macos_tests[0]
+    assert (
+        macos_tests[1]["if"]
+        == "${{ !cancelled() && steps.checksums.outcome == 'success' }}"
     )
+    for number, step in enumerate(macos_tests, 1):
+        assert not step.get("continue-on-error")
+        assert step["run"] == (
+            f"python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard={number}/2 "
+            f'--factory-ci-shard-seed=35 --junitxml="$RUNNER_TEMP/part-{number}/pytest-results.xml" --durations=20'
+        )
+        upload = next(
+            s
+            for s in macos_shards["steps"]
+            if s.get("with", {}).get("name")
+            == f"pytest-macos-latest-3.12-shard-{number}"
+        )
+        assert upload["if"] == "always()"
+        assert upload["with"]["overwrite"] is True
+        assert (
+            macos_shards["steps"].index(upload) == macos_shards["steps"].index(step) + 1
+        )
+        assert (
+            upload["with"]["path"]
+            == "${{ runner.temp }}" + f"/part-{number}/pytest-results.xml"
+        )
+        assert upload["with"]["if-no-files-found"] == "error"
     assert jobs["native-process-parity"]["runs-on"] == runner
     assert "native-process-parity:" in workflow
     assert "os: [ubuntu-latest, macos-latest]" in workflow
@@ -1278,6 +1311,8 @@ def test_runner_retry_skips_deleted_branch_but_propagates_api_failures(tmp_path)
 
 
 def test_runner_retry_reruns_only_jobs_that_never_started(tmp_path):
+    single = _ci_job("macOS Python 3.12 shard 1/1", "cancelled", 0, 0)
+    assert _runner_retry(tmp_path, [single, _MAC_SUMMARY]) == [7]
     passed = _ci_job("macOS Python 3.12 shard 1/2", "success")
     assert _runner_retry(tmp_path, [passed, _UNSERVED, _MAC_SUMMARY]) == [7]
     assert _runner_retry(tmp_path, [_UNSERVED, _MAC_SUMMARY], run_attempt=2) == [7]
@@ -1586,6 +1621,12 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
     steps = {step.get("name"): step for step in shards["steps"]}
     shard = steps["Test shard"]
     command = shard["run"]
+    assert "--dist=worksteal" in command.split()
+    assert "--upgrade pip" not in steps["Install"]["run"]
+    preflight = steps["Preflight scanner source contracts"]
+    assert preflight["if"] == (
+        "matrix.shard == 2" if os == "ubuntu" else "matrix.shard == 1"
+    )
     assert "--factory-ci-shard=${{ matrix.shard }}/" + str(count) in command
     seed = {"ubuntu": 27, "windows": 99}[os]
     assert command.split().count(f"--factory-ci-shard-seed={seed}") == 1
@@ -1615,7 +1656,8 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
 
 
 @pytest.mark.parametrize(
-    ("count", "seed"), [(2, ""), (4, ""), (4, "87"), (4, "35"), (2, "27"), (4, "99")]
+    ("count", "seed"),
+    [(2, ""), (4, ""), (4, "87"), (4, "35"), (2, "35"), (2, "27"), (4, "99")],
 )
 def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace
