@@ -36,7 +36,7 @@ from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
     ],
 )
 def test_codeql_model_verifiers_reject_mutable_images_before_docker(
-    relative_path, verifier_name
+    relative_path, verifier_name, tmp_path
 ):
     node = shutil.which("node")
     if node is None:
@@ -52,9 +52,13 @@ def test_codeql_model_verifiers_reject_mutable_images_before_docker(
         "docker: () => { dockerCalled = true; return '{}'; }"
         "}), /Immutable image ID required/);\n"
         "assert.equal(dockerCalled, false);\n"
+        "console.log('verifier checks finished');\n"
     )
+    # Some Windows launchers drop a multi-line -e script and still exit 0.
+    program = tmp_path / "verifier.mjs"
+    program.write_text(script, encoding="utf-8")
     result = subprocess.run(
-        [node, "--input-type=module", "-e", script],
+        [node, str(program)],
         cwd=verifier_path.parents[5],
         capture_output=True,
         text=True,
@@ -62,6 +66,7 @@ def test_codeql_model_verifiers_reject_mutable_images_before_docker(
         timeout=10,
     )
     assert result.returncode == 0, result.stderr
+    assert "verifier checks finished" in result.stdout
 
 
 @pytest.mark.parametrize("failure", ["timeout", "launch", "output", "cleanup", "exit"])
