@@ -988,8 +988,9 @@ def _linear_callback_handler(session, connection, complete, outcome):
     from http.server import BaseHTTPRequestHandler
 
     class Callback(BaseHTTPRequestHandler):
-        def log_message(self, *_args):
-            pass  # Authorization codes and state must never enter an access log.
+        def log_message(self, *_args) -> None:
+            """Discard request and error messages before formatting OAuth parameters."""
+            return None
 
         def do_GET(self):
             valid_host = self.headers.get_all("Host") == ["127.0.0.1:8767"]
