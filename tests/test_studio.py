@@ -20,6 +20,7 @@ from factoryline.app_builder import (
     studio_journey_plan,
     studio_journey_status,
 )
+from factoryline.proof_delta_telemetry import _nothing_checked, _whole_scan
 from factoryline.studio import (
     MAX_BODY_BYTES,
     StudioRequestError,
@@ -11061,8 +11062,6 @@ def test_live_check_with_nothing_selected_is_not_run(tmp_path):
 
 
 def test_only_an_empty_selection_counts_as_nothing_checked():
-    from factoryline.proof_delta_telemetry import _nothing_checked
-
     empty = {"nothing_selected": True, "verdict": "BLOCK", "lanes": []}
     assert _nothing_checked(empty) is True
     assert _nothing_checked({**empty, "nothing_selected": False}) is False
@@ -11073,8 +11072,6 @@ def test_only_an_empty_selection_counts_as_nothing_checked():
 
 
 def test_only_a_whole_scan_can_clear_a_block():
-    from factoryline.proof_delta_telemetry import _whole_scan
-
     assert _whole_scan(_scan_lane()) is True
     assert _whole_scan(_scan_lane(launch_gap=True)) is False
     assert _whole_scan(_scan_lane(omitted=1)) is False
