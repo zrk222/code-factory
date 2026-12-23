@@ -23,8 +23,11 @@ from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
     _last_gates,
+    _parse_time,
+    _snapshot_key,
     _supersede_flags,
     _supersede_summary,
+    _superseded_by_commit,
     activation_binding,
 )
 from .telemetry import live_deadline, project_usage
@@ -48,16 +51,6 @@ from decimal import Decimal
 ACTIVITY_SCHEMA = "factory.live-activity.v1"
 ACTIVITY_RELATIVE_PATH = Path(".factory") / "live-activity.json"
 STALE_AFTER_SECONDS = 8.0
-
-
-def _parse_time(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 _APP = ContextVar("factory_live_app", default=None)
@@ -908,7 +901,7 @@ def _successful_retry(row):
     )
 
 
-_SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
+_SUPERSEDE_FLAGS = "no_findings clean_commit timeout_snapshot clean_snapshot".split()
 
 
 def _staged_attempt(row, daily):
@@ -934,7 +927,7 @@ def _staged_attempt(row, daily):
 def _bind_display_check(row, summary):
     row["verdict"] = summary["verdict"]
     row["receipt_sha256"] = summary["receipt_sha256"]
-    row.update({k: True for k in _SUPERSEDE_FLAGS if summary.get(k)})
+    row.update({k: summary[k] for k in _SUPERSEDE_FLAGS if summary.get(k)})
     if link := summary.get("proposal_sha256"):
         row["target_sha256"] = link
     if attempt := _staged_attempt(row, summary):
@@ -948,7 +941,8 @@ def _retire_operation(old, row):
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
     if row.get("clean_commit"):
         _drop_superseded(old.parent, row)
-    _rotate_attention(old, row, marker)
+    if not _answered(old.parent, row):
+        _rotate_attention(old, row, marker)
     if alias := _alternate_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
         if _retry_applicable(live_record(previous), row):
@@ -956,6 +950,21 @@ def _retire_operation(old, row):
     old.unlink(missing_ok=True)
     old.with_suffix(".current").unlink(missing_ok=True)
     old.with_suffix(".daily").unlink(missing_ok=True)
+
+
+def _answered(directory, row):
+    """A timeout needs no lasting marker once its own rerun finished cleanly."""
+    pin = _snapshot_key(row, "timeout_snapshot")
+    ended = _parse_time(row.get("heartbeat_at"))
+    for path in _operation_paths(directory) if pin and ended else ():
+        rerun = live_record(path)
+        if rerun.get("action") != "check" or rerun.get("status") != "finished":
+            continue
+        clean = {**rerun, **(_daily_summary(path, rerun) or {})}
+        start = _parse_time(rerun.get("started_at"))
+        if _snapshot_key(clean, "clean_snapshot") == pin and start and start >= ended:
+            return True
+    return False
 
 
 def _drop_superseded(directory, clean):
@@ -3407,21 +3416,14 @@ def _superseded_attempt(row, newer):
     return False
 
 
-def _superseded_by_commit(row, newer):
-    """History, never a pass: this failure found nothing and later work came back clean."""
-    ended = _parse_time(row["heartbeat_at"])
-    if not (row.get("no_findings") and newer and ended and newer >= ended):
-        return False
-    row.update(history_only=True, superseded=True, resolved=False)
-    return True
-
-
 def _remember_retry(row, successes, superseding):
     started = _parse_time(row["started_at"])
     if not started:
         return
     if row.get("clean_commit"):
         superseding.setdefault("clean_commit", started)
+    if pin := _snapshot_key(row, "clean_snapshot"):
+        superseding.setdefault(pin, started)
     if row.get("staged_attempt") == "review":
         superseding.setdefault(_status_key(row), started)
     elif _successful_retry(row):
@@ -3478,7 +3480,7 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             continue
         if identity not in successes and (
             _superseded_attempt(row, scoped_success.get(_status_key(row)))
-            or _superseded_by_commit(row, scoped_success.get("clean_commit"))
+            or _superseded_by_commit(row, scoped_success)
         ):
             continue
         _remember_display_scope(row, scoped_success, formats)
