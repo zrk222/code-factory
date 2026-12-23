@@ -1048,17 +1048,23 @@ def _drop_superseded(directory, clean):
             marker.unlink(missing_ok=True)
 
 
+def _failure_to_keep(existing, row):
+    """Return the record to weigh against row, {} to replace it, None to keep it."""
+    known, incoming = (bool(r.get("no_findings")) for r in (existing, row))
+    if known and not incoming:
+        return {}  # Findings always replace a failure that found nothing.
+    if incoming and existing and not known:
+        return None
+    if known and str(existing.get("heartbeat_at")) < str(row.get("heartbeat_at")):
+        return {}  # The later run may have outlasted a clean check.
+    return existing
+
+
 def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
-        existing = live_record(marker)
-        if existing.get("no_findings") and not row.get("no_findings"):
-            existing = {}  # Findings always replace a failure that found nothing.
-        elif existing and row.get("no_findings") and not existing.get("no_findings"):
+        existing = _failure_to_keep(live_record(marker), row)
+        if existing is None:
             return
-        elif existing.get("no_findings") and str(existing.get("heartbeat_at")) < str(
-            row.get("heartbeat_at")
-        ):
-            existing = {}  # The later run may have outlasted a clean check.
         if (
             existing
             and _notice(row)
