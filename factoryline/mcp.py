@@ -27,6 +27,7 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
+from .ide_playbook import _failure_text, _open_failure, ide_playbook
 from .mcp_setup import tool_definitions as _build_tool_definitions
 
 
@@ -1085,8 +1086,6 @@ def _combine_status(root: Path, arguments: object) -> dict[str, object]:
 
 
 def _ide_playbook(root: Path, arguments: object) -> dict[str, object]:
-    from .ide_playbook import ide_playbook
-
     _require_empty(arguments, "factory.ide_playbook")
     return ide_playbook()
 
@@ -2790,8 +2789,36 @@ def _tools_list(_root: Path, params: object) -> dict[str, object]:
     return {"marker": "FACTORY_MCP_TOOL_INVENTORY", "tools": _tool_definitions()}
 
 
+# These answer "may I go on?", so an open failure is their answer.
+_DECISION_TOOLS = frozenset(
+    {
+        "factory.next_action",
+        "factory.release_decision",
+        "factory.release_readiness",
+        "verify_claim",
+    }
+)
+
+
 def _tools_call(root: Path, params: object) -> dict[str, object]:
-    return _tool_call(root, params)
+    """Put this session's open failure first, whichever tool the client asked for."""
+    name = params.get("name") if isinstance(params, dict) else None
+    if not (found := _open_failure(root, "", "terminal")):
+        return _tool_call(root, params)
+    # Name the folder, never the full local path.
+    text = _failure_text((found[0], re.sub(r" in .*[\\/]", " in ", found[1])))
+    if name in _DECISION_TOOLS:
+        return _content(
+            {
+                "marker": "OPEN_FAILURE_FIRST",
+                "state": "BLOCK",
+                "next_action": text,
+                "authority": "none",
+            }
+        )
+    result = _tool_call(root, params)
+    note = {"type": "text", "text": text}
+    return {**result, "content": [*result.get("content", []), note]}
 
 
 def _resources_list(_root: Path, params: object) -> dict[str, object]:

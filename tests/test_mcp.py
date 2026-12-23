@@ -4724,6 +4724,14 @@ window.toolManager={registerTool:async tool=>recorded.push(tool)};
  assert.equal((await tool.execute({})).verdict,"BLOCK");
  latestLive.daily_check.dependency_check="PASS";
  assert.equal((await tool.execute({})).verdict,"PASS");
+ const draft=recorded.find(t=>t.name==="factory.prepare"),caps=recorded.find(t=>t.name==="factory.capabilities");
+ const prepare=async kind=>draft.execute({kind,ticket:(await caps.execute({})).ticket});
+ cards[0].dataset.openError="true";
+ assert.equal((await tool.execute({})).required_next,"FIX_OPEN_FAILURE");
+ assert.equal((await prepare("waiver")).state,"BLOCKED");
+ assert.equal((await prepare("recheck")).kind,"recheck");
+ cards[0].dataset.openError="false";
+ assert(!("required_next" in await tool.execute({})));
  latestLive.assistant={state:"CHECKING"};
  assert.equal((await tool.execute({})).next,"WAIT");
  latestLive.assistant=null;
@@ -5170,3 +5178,20 @@ def test_detail_rejects_unknown_values(tmp_path, name, detail):
         tmp_path,
     )
     assert response["error"]["data"]["marker"] == "MCP_INVALID_PARAMS_REJECTED"
+
+
+def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
+    from factoryline import mcp
+
+    found = ("id", "`factory check` in C:\\Users\\me\\repo ended BLOCK")
+    monkeypatch.setattr(mcp, "_open_failure", lambda *_: found)
+    monkeypatch.setattr(mcp, "_tool_call", lambda *_: mcp._content({"ok": True}))
+    for name in sorted(mcp._DECISION_TOOLS):
+        (only,) = mcp._tools_call(tmp_path, {"name": name})["content"]
+        answer = json.loads(only["text"])
+        assert answer["state"] == "BLOCK" and "in repo ended" in answer["next_action"]
+    plain, note = mcp._tools_call(tmp_path, {"name": "factory.status"})["content"]
+    assert json.loads(plain["text"]) == {"ok": True}
+    assert "still open" in note["text"] and "Users" not in note["text"]
+    monkeypatch.setattr(mcp, "_open_failure", lambda *_: None)
+    assert len(mcp._tools_call(tmp_path, {"name": "verify_claim"})["content"]) == 1

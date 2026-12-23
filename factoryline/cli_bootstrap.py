@@ -128,17 +128,81 @@ def _report_rejection(run):
         return run()
     except SystemExit as stopped:
         if _parser_rejected(stopped):
-            from . import live_activity as live
-
-            name = os.environ.get("FACTORY_LIVE_OPERATION", "")
-            try:
-                path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
-                if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
-                    note = path.with_suffix(".current")
-                    live.write_live_record(note, {"not_run": "usage"})
-            except (OSError, ValueError):
-                pass  # Without the note, Live keeps the exit as an open issue.
+            _note_not_run()
         raise
+
+
+def _note_not_run():
+    from . import live_activity as live
+
+    name = os.environ.get("FACTORY_LIVE_OPERATION", "")
+    try:
+        path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
+        if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
+            note = path.with_suffix(".current")
+            live.write_live_record(note, {"not_run": "usage"})
+    except (OSError, ValueError):
+        pass  # Without the note, Live keeps the exit as an open issue.
+
+
+# --- Runtime gate ----------------------------------------------------------
+# Every command passes here, whatever host, shell, wrapper or hook started it.
+# No setting turns the open-failure rule off.
+_DELIVERS = frozenset("release pr-pack attest passport override launch".split())
+_AGENT_ENV = (
+    "FACTORY_LIVE_APP",
+    "FACTORY_LIVE_HOST",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+)
+
+
+def _gated(values, run):
+    """Refuse delivery on an open failure and an agent's repeat of a finished check."""
+    flags = set(values)
+    if {"-h", "--help"} & flags or values[:2] == ["release", "integrity"]:
+        return run()
+    repeats = (
+        values[:1] == ["check"]
+        and "--watch" not in flags
+        and any(map(os.environ.get, _AGENT_ENV))
+    )
+    if not repeats and not _DELIVERS.intersection(values[:1]):
+        return run()
+    from . import cli_agent as rules
+
+    root = _root_from_argv(values, Path.cwd()).resolve()
+    found = rules._open_failure(root, "", "terminal")
+    if not repeats:
+        if not found:
+            return run()
+        print(rules._failure_text(found), file=sys.stderr)
+        _note_not_run()
+        return 2
+    event = {
+        "cwd": str(root),
+        "session_id": f"runtime {root}",
+        "tool_input": {"command": " ".join(["factory", *values])},
+    }
+    if not found and rules._repeat_guard(event, "factory check"):
+        _say_unchanged("--json" in flags)
+        return 0
+    code = run()
+    if code == 0:
+        rules._remember_run(event, "factory check", lambda *_: True)
+    return code
+
+
+def _say_unchanged(as_json):
+    """Point at the earlier answer. This is never a new pass."""
+    text = "This check already finished on this exact code. Use that result."
+    report = {
+        "schema": "factory.check-unchanged.v1",
+        "verdict": "UNCHANGED",
+        "actions": [text],
+        "release_approval": False,
+    }
+    print(json.dumps(report, sort_keys=True) if as_json else f"UNCHANGED  {text}")
 
 
 def _observed_code(values):
@@ -364,6 +428,10 @@ def _local_client(values, host, panel=None):
 
 
 def _run_command(values: list[str]) -> int:
+    return _gated(values, lambda: _start_command(values))
+
+
+def _start_command(values: list[str]) -> int:
     # Launch default: from 2027-02-02 the CLI enforces the commercial policy
     # unless the operator set FACTORY_COMMERCIAL_MODE explicitly. Before
     # the launch date this is a no-op. Applied here (not in main) so the

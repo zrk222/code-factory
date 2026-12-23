@@ -28,6 +28,8 @@ from .ide_playbook import (
     _claude_start,
     _deny,
     _failure_guard,
+    _failure_text,  # noqa: F401 - read by the runtime gate
+    _open_failure,  # noqa: F401 - read by the runtime gate
     _open_failure_stop,
     _host_inputs,
     _host_output,

@@ -1867,20 +1867,21 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
 
 def _empty_check(args, root, deadline, report, snapshot, rules):
     """Only an ordinary empty hook is a no-op. Explicit proof requests still fail."""
-    if any(
+    required = any(
         (
-            args.since,
             args.strict,
             "block" in rules.values(),
             args.agent,
             args.task,
-            args.trust_tests,
             args.feature,
             args.physical_matrix,
             args.heal_receipt,
             report["required_security"],
         )
-    ):
+    )
+    if required or args.since or args.trust_tests:
+        if not required:
+            report["nothing_selected"] = True
         raise ValueError(
             "No changes selected. Stage a file or choose another --since base."
         )

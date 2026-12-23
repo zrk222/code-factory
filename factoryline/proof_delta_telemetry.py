@@ -282,16 +282,19 @@ def _finding_free(lane):
 
 
 def _found_nothing(report):
-    """Accept two known causes only. An unexplained block may be a failed proof."""
+    """Accept three known causes only. An unexplained block may be a failed proof."""
     controls = report.get("security_controls") or {}
+    lanes = report["lanes"]
     if (
-        report.get("policy") not in ("observe", "warn")
-        or report.get("task")
+        report.get("task")
         or report.get("required_security")
         or controls.get("missing_required")
     ):
         return False
-    lanes = report["lanes"]
+    if report.get("nothing_selected") is True:
+        return not lanes  # The range was empty, so no policy was chosen either.
+    if report.get("policy") not in ("observe", "warn"):
+        return False
     if report["verdict"] == "INCOMPLETE":
         return not lanes and report.get("timed_out_lane") == "scan"
     return (

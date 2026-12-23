@@ -10970,6 +10970,25 @@ def test_live_only_a_complete_clean_committed_check_supersedes(
     assert view["focus"]["situation"] == "ATTENTION"
 
 
+@pytest.mark.parametrize(
+    "extra,superseded",
+    [
+        ({}, True),
+        ({"nothing_selected": False}, False),
+        ({"task": "fix"}, False),
+        ({"required_security": ["dependencies"]}, False),
+    ],
+)
+def test_live_an_empty_range_moves_to_history_after_a_clean_check(
+    tmp_path, extra, superseded
+):
+    empty = {"nothing_selected": True, "scope": "pr", **extra}
+    red = _finish_check(tmp_path, "BLOCK", [], **empty)
+    assert red["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope="pr")
+    assert bool(view["issue_history"][0].get("superseded")) is superseded
+
+
 def test_live_overlapping_clean_check_does_not_supersede():
     from factoryline import live_activity as live
 

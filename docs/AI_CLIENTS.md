@@ -124,7 +124,16 @@ worktree of the repository:
   refusals for one failure the turn ends and names what is still open, so a fix
   that needs your decision can reach you.
 
-The rule reads local shell commands. It does not see a push made through an MCP
+Code Factory's own runtime applies the same rule, so it does not depend on a hook:
+
+- **CLI and `factory-live`:** `release`, `pr-pack`, `attest`, `passport`, `override`
+  and `launch` stop with exit code 2. Commands that find or fix the cause still run.
+- **MCP:** `verify_claim`, `factory.next_action`, `factory.release_readiness` and
+  `factory.release_decision` answer BLOCK. Every other tool result names the failure.
+- **WebMCP in the Live pane:** each result carries `required_next: FIX_OPEN_FAILURE`.
+  Baseline and waiver drafts are refused. A recheck draft is allowed.
+
+The hooks read local shell commands. It does not see a push made through an MCP
 connector or another program. Cursor, Copilot and Junie give a command no session
 id, so for them a failure from any of that host's sessions in the repository
 counts. For Copilot that includes checks run in a terminal without a host.
@@ -133,7 +142,10 @@ counts. For Copilot that includes checks run in a terminal without a host.
 same code within the last hour. It also refuses a plain pytest command that names
 only the test First Proof ran in `factory check` on that code. A failed check, a code
 change or a run in the background can always be run again.
-`FACTORY_CLAUDE_HOOKS=off` pauses this rule.
+`FACTORY_CLAUDE_HOOKS=off` pauses this hook. The runtime applies the rule to
+`factory check` for every agent session: it prints `UNCHANGED`, runs nothing and
+exits 0. `UNCHANGED` points to the earlier result and is not a new pass. Checks a
+person runs in a terminal are never skipped.
 
 **Standalone Claude Code stop gate.** If you do not use the Live plugin,
 run `factory agent stop-gate --install` once in the

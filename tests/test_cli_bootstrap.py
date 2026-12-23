@@ -3021,6 +3021,7 @@ def test_daily_check_empty_index_and_generated_receipts(tmp_path, monkeypatch, c
         blocked = _daily_verdict(tmp_path, capsys, flag)
         assert blocked["verdict"] == "BLOCK" and not blocked["lanes"]
         assert "No changes selected" in blocked["actions"][-1]
+        assert "nothing_selected" not in blocked
     git("add", "-A")
     index = daily._check_snapshot(tmp_path, time.monotonic() + 10, None, False)
     assert index["paths"] == ["value.py"]
@@ -3105,6 +3106,75 @@ def test_daily_check_index_policy_and_stale_snapshot(tmp_path, monkeypatch, caps
 
     monkeypatch.setattr(daily, "_check_child", moved)
     assert "snapshot changed" in _daily_verdict(tmp_path, capsys)["actions"][-1]
+
+
+def test_an_empty_range_is_marked_only_for_a_plain_request(
+    tmp_path, monkeypatch, capsys
+):
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    who = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    git(*who, "commit", "-qm", "start")
+    for flags in ((), ("--trust-tests",)):
+        blocked = _daily_verdict(tmp_path, capsys, "--since", "HEAD", *flags)
+        assert blocked["verdict"] == "BLOCK" and blocked["nothing_selected"] is True
+    strict = _daily_verdict(tmp_path, capsys, "--since", "HEAD", "--strict")
+    assert "nothing_selected" not in strict
+
+
+@pytest.mark.parametrize("command", ["release", "pr-pack", "attest", "launch"])
+def test_the_runtime_refuses_delivery_on_an_open_failure(command, monkeypatch, capsys):
+    from factoryline import cli_agent, cli_bootstrap
+
+    ran = []
+    monkeypatch.setattr(cli_bootstrap, "_start_command", lambda v: ran.append(v) or 0)
+    found = [("id", "`factory check` ended BLOCK")]
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: (found or [None])[0])
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_STOP_GATE", "off")
+    assert cli_bootstrap._run_command([command, "x"]) == 2 and not ran
+    assert "still open" in capsys.readouterr().err
+    # Work that finds or fixes the cause always runs.
+    for other in (["doctor"], ["release", "integrity"], [command, "--help"]):
+        assert cli_bootstrap._run_command(other) == 0
+    found.clear()
+    assert cli_bootstrap._run_command([command, "x"]) == 0
+
+
+def test_the_runtime_does_not_repeat_an_agents_finished_check(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_agent, cli_bootstrap, failure_guidance
+
+    (tmp_path / "repo").mkdir()
+    _, git, _ = _daily_fixture(tmp_path / "repo", monkeypatch)
+    git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    ran, code, found = [], [0], []
+    monkeypatch.setattr(
+        cli_bootstrap, "_start_command", lambda v: ran.append(v) or code[0]
+    )
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: (found or [None])[0])
+    monkeypatch.setattr(failure_guidance.tempfile, "gettempdir", lambda: str(tmp_path))
+    check = ["check", "--root", str(tmp_path / "repo"), "--json"]
+
+    def runs():
+        before = len(ran)
+        assert cli_bootstrap._run_command(check) in (0, 2)
+        return len(ran) - before
+
+    assert runs() == 1 and runs() == 1  # a person in a terminal is never refused
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    code[0] = 2
+    assert runs() == 1  # a failed check has no answer yet
+    code[0] = 0
+    assert runs() == 1 and capsys.readouterr().out == ""
+    assert runs() == 0
+    assert json.loads(capsys.readouterr().out)["verdict"] == "UNCHANGED"
+    found.append(("id", "open"))
+    assert runs() == 1  # an open failure can always be rerun
+    found.clear()
+    (tmp_path / "repo" / "value.py").write_text("value = 9\n", encoding="utf-8")
+    assert runs() == 1
 
 
 def test_daily_check_proof_trust_and_coverage(tmp_path, monkeypatch, capsys):
