@@ -138,12 +138,22 @@ def _validator_has_tagged_artifact(job: Any, artifact_name: str) -> bool:
     )
 
 
+def _workflow_document(workflow: str) -> Any:
+    """Parse one string-only document so GitHub's on key stays literal."""
+    reader = (
+        yaml.CBaseLoader(workflow)
+        if yaml.__with_libyaml__
+        else yaml.BaseLoader(workflow)
+    )
+    try:
+        return reader.get_single_data()
+    finally:
+        reader.dispose()
+
+
 def _fan_in_context(workflow: str) -> dict[str, Any]:
     try:
-        # libyaml parses the 50KB publish workflow ~15x faster with identical output.
-        document = yaml.load(
-            workflow, Loader=getattr(yaml, "CBaseLoader", yaml.BaseLoader)
-        )
+        document = _workflow_document(workflow)
     except yaml.YAMLError:
         document = None
 
@@ -720,6 +730,8 @@ def _python_package_data_check(root: Path) -> dict[str, Any]:
         "builtin_packs/**/*.json",
         "builtin_packs/**/*.yaml",
         "data/*.json",
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "hosted_console.html",
         "graph_ops.html",
         "studio_audit.js",

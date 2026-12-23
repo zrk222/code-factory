@@ -129,6 +129,7 @@ def _lazy_import(module: str, symbol: str):
 
 
 def add_intake_parsers(sub, always_json: str) -> None:
+    """Register intake previews, plan handoff and source-bound decision commands."""
     intake = sub.add_parser(
         "intake",
         help="resolve framework, intent, and acceptance evidence before mission creation",

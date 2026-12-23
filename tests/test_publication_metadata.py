@@ -228,6 +228,8 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
 
     assert _python_package_data_check(ROOT)["passed"] is True
     assert {
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "data/janitor/specs/janitor-rotation.yml",
         "data/janitor/goldens/janitor_rotation/cases.jsonl",
         "studio_janitor.html",
@@ -238,9 +240,30 @@ def test_python_wheel_data_is_explicit_and_does_not_depend_on_package_discovery(
     }.issubset(options["package-data"]["factoryline"])
 
 
+def test_release_workflow_preserves_literal_triggers_without_libyaml(monkeypatch):
+    import yaml
+
+    from factoryline.release_integrity import _fan_in_context
+
+    workflow = (
+        "on:\n  workflow_dispatch: {}\nconcurrency:\n  cancel-in-progress: false\n"
+    )
+    native = _fan_in_context(workflow)
+    monkeypatch.setattr(yaml, "__with_libyaml__", False)
+    monkeypatch.delattr(yaml, "CBaseLoader", raising=False)
+    fallback = _fan_in_context(workflow)
+    assert fallback == native
+    assert fallback["triggers"] == {"workflow_dispatch": {}}
+    assert fallback["document"]["concurrency"]["cancel-in-progress"] == "false"
+    assert _fan_in_context("jobs: [")["document"] == {}
+    assert _fan_in_context("jobs: {}\n---\njobs: {}")["document"] == {}
+
+
 def test_release_integrity_rejects_unlisted_studio_asset(tmp_path: Path) -> None:
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     for asset in (
+        "data/cf-plan-intake/SKILL.md",
+        "data/cf-plan-intake/agents/openai.yaml",
         "studio_audit.js",
         "mutation_registry.html",
         "mutation_proof.mjs",
