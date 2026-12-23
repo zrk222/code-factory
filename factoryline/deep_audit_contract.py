@@ -1563,7 +1563,8 @@ def _adapter_sources(source: _deep_audit_io.Path, inventory: dict) -> None:
             )
         path = _deep_audit_io.relative_path(item.get("path"))
         names.add(path)
-        _deep_audit_io.bound_bytes(source, {"path": path, "sha256": item.get("sha256")})
+        binding = {"path": path, "sha256": item.get("sha256")}
+        _deep_audit_io.bound_bytes(source, binding, _deep_audit_io.SOURCE_LIMIT)
     actual = _deep_audit_io._adapter_source_files(source)
     if actual != names:
         raise _deep_audit_io.RuntimeAuditError(

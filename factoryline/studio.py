@@ -11,7 +11,7 @@ import secrets
 import socket
 import threading
 import webbrowser
-from functools import lru_cache
+from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import monotonic
@@ -23,7 +23,6 @@ from .continuation import ContinuationError, continue_assembly, discover_feature
 from .deep_audit import pause_deep_run
 from .deep_audit_loop import deep_scan_projection
 from .developer_memory import developer_memory_brief
-from .failure_guidance import explain_failure
 from . import live_activity as live
 from .live_activity import (
     _LiveTransport,
@@ -37,8 +36,10 @@ from .live_activity import (
     viewer_template,
 )
 from .meter import MeterLog, live_snapshot
+from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
+    explain_failure,
     _candidate_approval,
     _prioritized_slices,
     compile_product_text,
@@ -90,8 +91,7 @@ from .studio_evidence import (
 from .target_compiler import TARGETS, TargetCompileError, create_target_from_prompt
 from . import sha256_hex as _guided_digest
 from .prd_grill import _parse_prd
-from .repo_coordination import _review_marker
-from .repo_coordination import _staged_review_pin
+from .repo_coordination import _review_marker, _staged_review_pin
 from .revenueforge import RevenueForgeError
 from collections import Counter
 from contextlib import nullcontext
@@ -3697,7 +3697,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
             self._serve_html(lambda token: _activity_html(token, binding))
             return True
-        routes = {
+        handler = {
             "/api/live/reporting": self._serve_reporting,
             "/api/live/reporting/summary": self._serve_reporting,
             "/api/live/stream": self._serve_live_stream,
@@ -3705,8 +3705,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/brick-router": self._serve_router_or_fixes,
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
-        }
-        handler = routes.get(self.path)
+            "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
+        }.get(self.path)
         if handler is None:
             return False
         handler()
@@ -3796,11 +3796,12 @@ class _AssistedActivityHandler(_ActivityHandler):
 
     def _snapshot(self, root):
         frame = super()._snapshot(root)
-        command = frame["active_by_brick"].get("factory", {})
-        busy = command.get("action") in ("scan", "check")
+        busy = frame["active_by_brick"].get("factory", {}).get("action") in (
+            "scan",
+            "check",
+        )
         frame["assistant"] = self.assistant.status(foreground=busy)
-        ops_fn = getattr(self.assistant, "ops_status", None)
-        if callable(ops_fn):
+        if callable(ops_fn := getattr(self.assistant, "ops_status", None)):
             frame["ops"] = ops_fn()
         return frame
 
@@ -3808,6 +3809,8 @@ class _AssistedActivityHandler(_ActivityHandler):
         self.close_connection = True
         if self.path == "/api/live/ops":
             return self._post_ops()
+        if self.path == "/api/live/optimize-cpu":
+            return _live_cpu(self, apply=True)
         if self.path != "/api/live/recheck":
             return super().do_POST()
         if not (

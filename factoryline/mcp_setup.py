@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import re
+from importlib import import_module
 from pathlib import Path
+import sys
+import sysconfig
 from tempfile import NamedTemporaryFile
 import os
 
@@ -18,7 +22,17 @@ MCP_SETUP_MARKERS = (
     "MCP_COPY_ONLY",
     "MCP_CLIENT_CONFIG_COPYABLE",
 )
-_CLIENTS = ("generic", "cursor", "opencode", "codex", "junie", "copilot", "devin", "t3")
+_CLIENTS = (
+    "generic",
+    "cursor",
+    "opencode",
+    "codex",
+    "junie",
+    "copilot",
+    "devin",
+    "t3",
+    "antigravity",
+)
 DEVIN_TOOLS = (
     "verify_claim",
     "factory.status",
@@ -50,23 +64,22 @@ def _workspace(root: Path | str) -> Path:
 
 def _command(root: Path, client: str = "generic") -> list[str]:
     program = "factory"
-    if client == "t3":
-        import os
-        import sysconfig
-
+    if client in {"t3", "antigravity"}:
         scripts = Path(sysconfig.get_path("scripts"))
         exe = scripts / ("factory.exe" if os.name == "nt" else "factory")
         if exe.is_absolute() and exe.is_file():
             program = str(exe)
     command = [program, "mcp", "serve", "--root", str(root)]
-    return command + (["--profile", "devin"] if client == "devin" else [])
+    return command + (
+        ["--profile", client] if client in {"devin", "antigravity"} else []
+    )
 
 
 def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
     exe, *args = _command(root, client)
     entry = {"command": exe, "args": args}
-    if client == "cursor":
-        entry["env"] = {"FACTORY_LIVE_APP": "cursor"}
+    if client in {"cursor", "antigravity"}:
+        entry["env"] = {"FACTORY_LIVE_APP": client}
     if client == "t3":
         entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
     return {"mcpServers": {"code-factory": entry}}
@@ -151,12 +164,13 @@ def mcp_connection_config(
         "writes": False,
         "next_action": "Copy the rendered configuration into the named client, then approve its local MCP server under that client's own controls. Discover canonical worker profiles, versions, scope and evidence boundaries with factory.audit_taxonomy (CLI fallback: factory audit taxonomy --json); follow agent_usage_contract.operations_reference for current operational context. Capability inventory does not prove execution or coverage.",
     }
-    if normalized in {"generic", "cursor", "junie", "devin", "t3"}:
+    if normalized in {"generic", "cursor", "junie", "devin", "t3", "antigravity"}:
         payload["config"] = _json_config(workspace, normalized)
         payload["target"] = {
             "cursor": ".cursor/mcp.json",
             "junie": ".junie/mcp/mcp.json",
             "t3": "T3 Code Settings > Tools",
+            "antigravity": ".agents/plugins/code-factory/mcp_config.json (use factory mcp install for the hooks and pane)",
             "devin": "Devin MCP configuration in the Devin workspace (not this PC's loopback URL)",
         }.get(normalized, "any stdio MCP client")
     elif normalized == "opencode":
@@ -229,9 +243,10 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
 
 def _validated_install_client(client: str) -> str:
     normalized = client.strip().lower() if isinstance(client, str) else ""
-    if normalized not in {"cursor", "junie", "copilot", "t3"}:
+    if normalized not in {"cursor", "junie", "copilot", "t3", "antigravity"}:
         raise McpSetupError(
-            "installation supports Cursor, Junie, Copilot and T3", "MCP_CLIENT_REJECTED"
+            "installation supports Cursor, Junie, Copilot, T3 and Antigravity",
+            "MCP_CLIENT_REJECTED",
         )
     return normalized
 
@@ -486,6 +501,246 @@ def _install_t3_config(
     }
 
 
+_ANTIGRAVITY_FILES = (
+    "plugin.json",
+    "mcp_config.json",
+    "hooks.json",
+    "hooks/cf_hook.py",
+    "rules/AGENTS.md",
+    "skills/cf-audit/SKILL.md",
+    "assets/logo.svg",
+)
+_ANTIGRAVITY_RECEIPT = ".cf-install.json"
+
+
+def _antigravity_source() -> Path:
+    """Find the plugin in a source checkout or an installed wheel."""
+    roots = (
+        Path(__file__).resolve().parents[1] / "plugins/code-factory-antigravity",
+        Path(sysconfig.get_path("data")) / "share/code-factory/antigravity",
+    )
+    for root in roots:
+        if all((root / name).is_file() for name in _ANTIGRAVITY_FILES):
+            return root
+    raise McpSetupError(
+        "The Antigravity plugin files are missing. Reinstall Code Factory.",
+        "MCP_SETUP_ASSETS_MISSING",
+    )
+
+
+def _antigravity_files(workspace: Path) -> dict[str, bytes]:
+    """Render the plugin for this interpreter and workspace."""
+    source = _antigravity_source()
+    files = {name: (source / name).read_bytes() for name in _ANTIGRAVITY_FILES}
+    config = _json_config(workspace, "antigravity")
+    config = {"mcpServers": {"cf": config["mcpServers"]["code-factory"]}}
+    files["mcp_config.json"] = (json.dumps(config, indent=2) + "\n").encode()
+    plain = re.fullmatch(r"[\w:\\/.-]+", sys.executable)
+    python = sys.executable if plain else f'"{sys.executable}"'
+    hooks = json.loads(files["hooks.json"])
+    for event in hooks["code-factory"].values():
+        for group in event:
+            for hook in group.get("hooks", [group]):
+                hook["command"] = python + hook["command"].removeprefix("python")
+    files["hooks.json"] = (json.dumps(hooks, indent=2) + "\n").encode()
+    files[".gitignore"] = b"*\n"  # these files hold paths from this PC
+    return files
+
+
+def _refuse_links(target: Path, stop: Path) -> None:
+    for path in (target, *target.parents):
+        if path == stop:
+            return
+        attributes = (
+            getattr(path.lstat(), "st_file_attributes", 0) if path.exists() else 0
+        )
+        if path.is_symlink() or attributes & 0x400:
+            raise McpSetupError(
+                "refusing linked project configuration", "MCP_SETUP_CONFLICT"
+            )
+
+
+def _antigravity_owned(directory: Path) -> dict[str, str]:
+    """Hashes this installer wrote before. Anything else belongs to the user."""
+    try:
+        receipt = json.loads((directory / _ANTIGRAVITY_RECEIPT).read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    files = receipt.get("files") if isinstance(receipt, dict) else None
+    return files if isinstance(files, dict) else {}
+
+
+def _install_antigravity_plugin(workspace: Path, shared: bool) -> dict[str, object]:
+    base = Path.home() if shared else workspace
+    folder = ".gemini/config/plugins" if shared else ".agents/plugins"
+    directory = base / folder / "code-factory"
+    files = _antigravity_files(workspace)
+    owned = _antigravity_owned(directory)
+    changed = []
+    for name, content in files.items():
+        target = directory / name
+        _refuse_links(target, base)
+        current = target.read_bytes() if target.is_file() else None
+        if current == content:
+            continue
+        if current is not None and sha256(current).hexdigest() != owned.get(name):
+            raise McpSetupError(
+                f"existing {name} was edited; no overwrite was performed",
+                "MCP_SETUP_CONFLICT",
+            )
+        changed.append(name)
+    for name in changed:
+        _write_project_config(directory / name, files[name])
+    receipt = {"files": {name: sha256(raw).hexdigest() for name, raw in files.items()}}
+    encoded = (json.dumps(receipt, indent=2, sort_keys=True) + "\n").encode()
+    _write_project_config(directory / _ANTIGRAVITY_RECEIPT, encoded)
+    return {
+        "schema": "factory.mcp.install.v1",
+        "marker": "FACTORY_ANTIGRAVITY_MCP_INSTALLED",
+        "state": "installed" if changed else "already_current",
+        "client": "antigravity",
+        "scope": "global" if shared else "workspace",
+        "target": str(directory) if shared else f"{folder}/code-factory",
+        "files_changed": changed,
+        "connection": _json_config(workspace, "antigravity")["mcpServers"][
+            "code-factory"
+        ],
+        "authority": {
+            "agent_start": False,
+            "credential": False,
+            "network": False,
+            "approval": False,
+        },
+        "next_action": "In Antigravity, refresh MCP Servers, then open Code Factory from the side pane's + menu. Set FACTORY_AGY_GATE=off to stop findings from holding the agent.",
+    }
+
+
+ANTIGRAVITY_APP_URI = "ui://code-factory/live.html"
+ANTIGRAVITY_APP_MIME = "text/html;profile=mcp-app"
+ANTIGRAVITY_INSTRUCTIONS = (
+    " In Antigravity, Code Factory audits every file the agent edits and reports "
+    "new findings back into the conversation. Call factory.audit_file on the "
+    "files you changed before calling work done; open factory.live_panel to show "
+    "the Code Factory pane."
+)
+_AGY_PATHS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "paths": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "minItems": 1,
+            "maxItems": 25,
+        }
+    },
+    "required": ["paths"],
+    "additionalProperties": False,
+}
+
+
+def _agy_tool(name: str, title: str, description: str, **options) -> dict[str, object]:
+    app_only = options.get("app_only", False)
+    ui: dict[str, object] = {"resourceUri": ANTIGRAVITY_APP_URI}
+    meta: dict[str, object] = {"ui": {"visibility": ["app"]} if app_only else ui}
+    if options.get("entrypoints"):
+        meta["com.google.antigravity/ui"] = {
+            "entrypoints": [
+                {"type": kind, "title": "Code Factory"}
+                for kind in ("aux_pane", "global")
+            ]
+        }
+    writes = options.get("writes", False)
+    tool: dict[str, object] = {
+        "name": name,
+        "title": title,
+        "description": description,
+        "inputSchema": options.get("schema")
+        or {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {
+            "readOnlyHint": not writes,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    }
+    return tool | ({"_meta": meta} if options.get("ui", True) else {})
+
+
+def antigravity_tools() -> list[dict[str, object]]:
+    """Tools added only by the antigravity MCP profile."""
+    token = {
+        "type": "object",
+        "properties": {"panel_token": {"type": "string", "maxLength": 128}},
+        "required": ["panel_token"],
+        "additionalProperties": False,
+    }
+    return [
+        _agy_tool(
+            "factory.live_panel",
+            "Code Factory",
+            "Open the Code Factory pane: findings in files the agent edited, which are new since the last commit, and the next step. Read-only.",
+            entrypoints=True,
+        ),
+        _agy_tool(
+            "factory.audit_file",
+            "Audit files with Code Factory",
+            "Check workspace files now (syntax, security patterns, credential leads) and mark each finding new or already in the last commit. Read-only.",
+            schema=_AGY_PATHS_SCHEMA,
+            ui=False,
+        ),
+        _agy_tool(
+            "factory.app_refresh",
+            "Refresh the pane",
+            "Re-audit the files shown in the Code Factory pane. For the pane only.",
+            schema=token,
+            app_only=True,
+        ),
+        _agy_tool(
+            "factory.app_optimize_cpu",
+            "Optimize CPU",
+            "Apply the Windows CPU plan after the user clicks the pane's button. For the pane only.",
+            schema=token,
+            app_only=True,
+            writes=True,
+        ),
+    ]
+
+
+def antigravity_note(root: Path, home: Path | None = None) -> str | None:
+    """One doctor line when Antigravity is installed without the plugin."""
+    config = (home or Path.home()) / ".gemini"
+    if not (config / "antigravity").is_dir():
+        return None
+    plugin = "plugins/code-factory/plugin.json"
+    if (root / ".agents" / plugin).is_file() or (config / "config" / plugin).is_file():
+        return None
+    return (
+        "Antigravity found without the Code Factory plugin. Run factory mcp install "
+        '--client antigravity --confirmation "INSTALL Antigravity MCP"'
+    )
+
+
+def doctor_notes(root: Path | None = None) -> dict[str, object]:
+    """Optional setup hints for factory doctor. They never change its verdict."""
+    notes = {
+        "cpu_advisory": import_module(
+            ".policy_compiler", __package__
+        ).cpu_power_advisory(),
+        "antigravity": antigravity_note(root or Path.cwd()),
+    }
+    return {name: note for name, note in notes.items() if note}
+
+
+def print_doctor_notes(elapsed: float) -> None:
+    """Print the closing doctor notes, elapsed time and native coverage hint."""
+    if note := antigravity_note(Path.cwd()):
+        print(note)
+    print(f"checked in {elapsed:.2f}s")
+    print(
+        "Native coverage needs a signed worker plan. Run factory adopt --verify-workers."
+    )
+
+
 def install_project_mcp_config(
     root: Path | str,
     client: str,
@@ -493,6 +748,7 @@ def install_project_mcp_config(
     *,
     t3_home: Path | None = None,
     t3_project_id: str | None = None,
+    global_install: bool = False,
 ) -> dict[str, object]:
     """Merge one secret-free project MCP entry after exact human confirmation."""
     workspace = _workspace(root)
@@ -503,6 +759,12 @@ def install_project_mcp_config(
     if t3_home is not None or t3_project_id is not None:
         raise McpSetupError(
             "T3 settings options require --client t3", "MCP_CLIENT_REJECTED"
+        )
+    if normalized == "antigravity":
+        return _install_antigravity_plugin(workspace, global_install)
+    if global_install:
+        raise McpSetupError(
+            "--global requires --client antigravity", "MCP_CLIENT_REJECTED"
         )
     if normalized == "copilot":
         return _install_copilot_agent(workspace)

@@ -2692,3 +2692,162 @@ def test_named_non_applicable_rule_is_preserved_in_receipt(tmp_path: Path) -> No
     )
     assert receipt["marker"] == "APP_REVIEW_READY"
     assert receipt["not_applicable_rules"][0]["rule"] == CONDITIONAL[0]
+
+
+def test_doctor_optimize_cpu_windows_dry_run_apply_and_revert(tmp_path: Path) -> None:
+    from factoryline.policy_compiler import (
+        build_cpu_optimization_plan,
+        cpu_power_advisory,
+        revert_cpu_optimization,
+    )
+
+    balanced = "381b4222-f694-41f0-9685-ff5bb260df2e"
+    ultimate = "f7dd0412-b48a-44a0-be33-e6efb4ad1f40"
+    calls: list[list[str]] = []
+    priorities: dict[int, int] = {4101: 0x20, 4102: 0x20, 4103: 0x20}
+    terminated: list[int] = []
+
+    def fake_runner(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
+        calls.append(cmd)
+        if cmd[:2] == ["powercfg", "/getactivescheme"]:
+            return 0, f"Power Scheme GUID: {balanced}  (Balanced)\n", ""
+        if cmd[:2] == ["powercfg", "/list"]:
+            return (
+                0,
+                f"Power Scheme GUID: {balanced}  (Balanced) *\n"
+                f"Power Scheme GUID: {ultimate}  (Ultimate Performance)\n",
+                "",
+            )
+        if cmd[:2] == ["powercfg", "/setactive"]:
+            return 0, "", ""
+        if cmd[0] == "powershell":
+            procs = [
+                {
+                    "ProcessId": 100,
+                    "ParentProcessId": 1,
+                    "Name": "cmd.exe",
+                    "CommandLine": "cmd",
+                },
+                {
+                    "ProcessId": 4101,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": "python -m factoryline.cli_bootstrap scan",
+                },
+                {
+                    "ProcessId": 4102,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": 'python -u -c "import sys;exec(eval(sys.stdin.readline()))"',
+                },
+                {
+                    "ProcessId": 4103,
+                    "ParentProcessId": 100,
+                    "Name": "python.exe",
+                    "CommandLine": "python -m pytest -n auto",
+                },
+                {
+                    "ProcessId": 9901,
+                    "ParentProcessId": 999999,
+                    "Name": "chrome-headless-shell.exe",
+                    "CommandLine": "chrome-headless-shell",
+                },
+            ]
+            return 0, json.dumps(procs), ""
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    def fake_set(pid: int) -> bool:
+        priorities[pid] = 0x4000
+        return True
+
+    def fake_term(pid: int) -> bool:
+        terminated.append(pid)
+        return True
+
+    adv = cpu_power_advisory(platform="win32", runner=fake_runner)
+    assert adv is not None and adv["available_power_plan"] == "Ultimate Performance"
+
+    dry = build_cpu_optimization_plan(
+        apply=False,
+        platform="win32",
+        runner=fake_runner,
+        root=tmp_path,
+        get_priority=lambda pid: priorities.get(pid),
+        set_below_normal=fake_set,
+        terminate_pid=fake_term,
+    )
+    assert dry["schema"] == "factory.doctor-cpu.v1"
+    assert dry["mode"] == "dry_run"
+    assert dry["workers"]["deprioritize_candidates"] == [4101, 4102, 4103]
+    assert dry["workers"]["orphan_candidates"] == [9901]
+    assert all(a["status"] == "planned" for a in dry["actions"])
+    assert not any(c[:2] == ["powercfg", "/setactive"] for c in calls)
+
+    calls.clear()
+    applied = build_cpu_optimization_plan(
+        apply=True,
+        platform="win32",
+        runner=fake_runner,
+        root=tmp_path,
+        get_priority=lambda pid: priorities.get(pid),
+        set_below_normal=fake_set,
+        terminate_pid=fake_term,
+    )
+    assert applied["mode"] == "applied"
+    assert applied["power_plan_after_guid"] == ultimate
+    assert applied["revert_command"] == f"powercfg /setactive {balanced}"
+    assert applied["workers"]["deprioritized_pids"] == [4101, 4102, 4103]
+    assert terminated == [9901]
+    assert (tmp_path / ".factory" / "cpu-opt-state.json").is_file()
+    assert ["powercfg", "/setactive", ultimate] in calls
+
+    reverted = revert_cpu_optimization(tmp_path, platform="win32", runner=fake_runner)
+    assert reverted["ok"] is True
+    assert reverted["restored_guid"] == balanced
+    assert not (tmp_path / ".factory" / "cpu-opt-state.json").exists()
+
+
+def test_doctor_optimize_cpu_non_windows_fallback() -> None:
+    from factoryline.policy_compiler import build_cpu_optimization_plan
+
+    plan = build_cpu_optimization_plan(apply=True, platform="linux")
+    assert plan["schema"] == "factory.doctor-cpu.v1"
+    assert plan["platform_remediation_supported"] is False
+    assert plan["recommended_max_workers"] >= 2
+    assert plan["actions"] == []
+    assert plan["ok"] is True
+
+
+def test_doctor_optimize_cpu_cli_dispatch_and_apply_guard(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from factoryline import cli
+
+    fake_plan = {
+        "schema": "factory.doctor-cpu.v1",
+        "mode": "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": "win32",
+        "cpu_logical_count": 16,
+        "recommended_max_workers": 5,
+        "platform_remediation_supported": True,
+        "actions": [],
+        "warnings": [],
+        "ok": True,
+    }
+    monkeypatch.setattr(
+        "factoryline.policy_compiler.build_cpu_optimization_plan",
+        lambda *, apply=False, root=None: {
+            **fake_plan,
+            "mode": "applied" if apply else "dry_run",
+        },
+    )
+    assert (
+        cli.main(["doctor", "--optimize-cpu", "--json", "--root", str(tmp_path)]) == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["schema"] == "factory.doctor-cpu.v1"
+    assert out["mode"] == "dry_run"
+
+    assert cli.main(["doctor", "--apply", "--root", str(tmp_path)]) == 2
+    assert "--apply needs --fix or --optimize-cpu" in capsys.readouterr().err

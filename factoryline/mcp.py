@@ -13,6 +13,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from hashlib import sha256
 from functools import partial
+from importlib import import_module
 import base64
 import binascii
 import hmac
@@ -27,7 +28,13 @@ from threading import RLock
 from typing import Any, Callable, NamedTuple, TextIO
 
 from . import __version__
-from .mcp_setup import tool_definitions as _build_tool_definitions
+from .mcp_setup import (
+    ANTIGRAVITY_APP_MIME,
+    ANTIGRAVITY_APP_URI,
+    ANTIGRAVITY_INSTRUCTIONS,
+    antigravity_tools,
+    tool_definitions as _build_tool_definitions,
+)
 
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -2964,6 +2971,72 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
     }
 
 
+def _antigravity_result(
+    root: Path, method: str, params: object
+) -> dict[str, object] | None:
+    """Answer the pane's own tools and resource. None means the full profile."""
+    agui = import_module(".agui", __package__)
+    if not isinstance(params, dict):
+        return None
+    name = params.get("name")
+    try:
+        if method == "tools/call" and name in {
+            tool["name"] for tool in antigravity_tools()
+        }:
+            return agui.antigravity_tool_call(root, name, params.get("arguments", {}))
+        if (method, params.get("uri")) == ("resources/read", ANTIGRAVITY_APP_URI):
+            page = {
+                "uri": ANTIGRAVITY_APP_URI,
+                "mimeType": ANTIGRAVITY_APP_MIME,
+                "text": agui.antigravity_page(),
+                "_meta": {"ui": {"prefersBorder": False}},
+            }
+            return {"contents": [page]}
+    except agui.AguiError as exc:
+        raise McpError(str(exc), exc.code) from exc
+    return None
+
+
+def _antigravity_catalogue(method: str, body: dict[str, Any]) -> dict[str, Any]:
+    if method == "initialize":
+        text = str(body.get("instructions", "")) + ANTIGRAVITY_INSTRUCTIONS
+        return {**body, "instructions": text}
+    if method == "tools/list":
+        return {**body, "tools": [*body["tools"], *antigravity_tools()]}
+    if method == "resources/list":
+        entry = {
+            "uri": ANTIGRAVITY_APP_URI,
+            "name": "Code Factory",
+            "mimeType": ANTIGRAVITY_APP_MIME,
+        }
+        return {**body, "resources": [*body["resources"], entry]}
+    return body
+
+
+def dispatch_antigravity_profile(
+    request: object, root: Path | str
+) -> dict[str, object] | None:
+    """Serve the full catalogue plus the Code Factory pane for Antigravity."""
+    context = _request_context(request)
+    if context is None:
+        return dispatch(request, root)
+    request_id, notification, method, params = context
+    try:
+        result = _antigravity_result(
+            _workspace_root(root), method, _method_params(params)
+        )
+    except McpError as exc:
+        return _error_or_notification(
+            notification, request_id, -32602, str(exc), exc.marker
+        )
+    if result is not None:
+        return _result_or_notification(notification, request_id, result)
+    response = dispatch(request, root)
+    if response is None or not isinstance(response.get("result"), dict):
+        return response
+    return {**response, "result": _antigravity_catalogue(method, response["result"])}
+
+
 def _utf8_stream(stream: TextIO, **options: str) -> TextIO:
     """JSON-RPC over stdio is UTF-8; Windows pipes otherwise default to cp1252."""
     reconfigure = getattr(stream, "reconfigure", None)
@@ -2999,6 +3072,7 @@ def serve_stdio(
         "full": dispatch,
         "devin": dispatch_evidence_profile,
         "hollow": dispatch_hollow_profile,
+        "antigravity": dispatch_antigravity_profile,
     }.get(profile)
     if dispatcher is None:
         raise McpError("unknown MCP profile")

@@ -3842,6 +3842,52 @@ def test_claude_pre_tool_leaves_wrapped_and_other_commands_alone(
     assert _pre_bash(tmp_path, capsys, monkeypatch, command) == {}
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest -q",
+        "cd app && python -m pytest",
+        "x/python.exe -m ruff check .",
+        "npm test",
+    ],
+)
+def test_claude_pre_tool_puts_the_cf_check_before_direct_tests(
+    tmp_path, capsys, monkeypatch, command
+) -> None:
+    edit = _tool("1", "Edit", file_path=str(tmp_path / "app.py"))
+    check = _tool("2", "Bash", '{"verdict": "WARN"}', command="factory check --json")
+
+    def decide(run: str, *entries: dict) -> dict:
+        event = {
+            "hook_event_name": "PreToolUse",
+            "cwd": str(tmp_path),
+            "tool_name": "Bash",
+            "tool_input": {"command": run},
+            "transcript_path": str(_session(tmp_path / "log.jsonl", *entries)),
+        }
+        return _hook(capsys, monkeypatch, "claude-pre-tool", event)
+
+    refused = decide(command, *edit)["hookSpecificOutput"]
+    assert refused["permissionDecision"] == "deny"
+    assert "factory check --json" in refused["permissionDecisionReason"]
+    assert decide(command, *edit, *check) == {}, "direct runs may debug after CF"
+    assert decide(command) == {}, "nothing was edited"
+    assert decide(f"echo '{command}'", *edit) == {}
+
+
+def test_preflight_reads_the_checks_own_root(tmp_path, monkeypatch) -> None:
+    from factoryline import cli_agent
+
+    seen = []
+    monkeypatch.setattr(
+        cli_agent, "_check_preflight", lambda _command, root: seen.append(root)
+    )
+    live = "factory-live --root . --host claude -- factory check"
+    _route_cf_command(f"{live} --root ../other --since HEAD", tmp_path)
+    _route_cf_command(f"{live} --since HEAD", tmp_path)
+    assert seen == [tmp_path / "../other", tmp_path / "."]
+
+
 def test_claude_pre_tool_refuses_cf_commands_hidden_in_a_chain(
     tmp_path, capsys, monkeypatch
 ) -> None:

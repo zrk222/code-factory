@@ -36,6 +36,7 @@ Go further:
   Open Studio        factory studio --root .  or  factory studio --attach
   Watch live work    factory live --attach --root .  or  factory live --popup
   State and bricks   factory status  or  factory doctor
+  Tune CPU use       factory doctor --optimize-cpu
   Preview the chain  factory init && factory assemble <feature> --dry-run
   All commands       factory --help-all
 
