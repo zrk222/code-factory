@@ -88,7 +88,8 @@ function readOpened(fd, size) {
 
 // Check and read one open file, so that a file swapped in between cannot pass the check.
 function openForRead(file) {
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  // Read-only, so nothing is created. The private mode states that for the temporary folder.
+  const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0), 0o600);
   try {
     const info = fstatSync(fd, { bigint: true });
     return {
