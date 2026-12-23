@@ -505,6 +505,8 @@
     }
     .timeline li.run {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 12px;align-items:center;padding:14px 0;overflow-wrap:anywhere}
     .run strong {font-size:.98rem;line-height:1.5}
+    .run>strong {display:inline-block}
+    .run>strong::first-letter {text-transform:uppercase}
     .run .run-state {font-size:.82rem;font-weight:700;color:var(--muted);border-radius:8px;padding:4px 9px;background:var(--panel-2);background:color-mix(in srgb,currentColor 8%,var(--panel))}
     .run[data-tone="good"] .run-state {color:var(--accent)}
     .run[data-tone="active"] .run-state {color:var(--cyan)}
@@ -527,7 +529,9 @@
     .replay-actions .recheck {background:var(--accent);color:var(--bg)}
     .timeline .tip,#brick-remedy:not([hidden]) {grid-column:1/-1;font-size:.94rem;overflow-wrap:anywhere;color:var(--text);line-height:1.5;padding:8px 10px;border-radius:7px;background:var(--panel-2)}
     .tip::before,#brick-remedy::before {content:"Next  ";font-weight:750}
-    @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:8rem;text-align:center}}
+    @media(max-width:480px){.timeline li.run{gap:6px}.run .run-meta {grid-column:1/-1}.run .run-state{max-width:11rem;text-align:center}}
+    /* The header already names the host, so a finished result keeps the room for its own name. */
+    @media(max-width:480px){.handoff-banner[data-active="false"] :is([data-host],svg:has(+ [data-host])){display:none}}
     #operations-title {scroll-margin-top:96px}
     #issue-scope:not([hidden]) {display:block;font-weight:700;margin-bottom:4px}
     #operations-title:focus-visible {outline:2px solid var(--accent);outline-offset:4px}
@@ -2995,7 +2999,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 16h2v32h-2z"/><path class="m-b" d="M14 30l6-4h54l-6 4z"/><path class="m-c" d="M68 30l6-4v25l-6 4z"/><path class="m-a" d="M14 30h54v25h-54z"/><path class="m-e" d="M14 30V17l18 13V17l18 13V17l18 13z"/><path class="m-d" d="M20 41h11v14H20z"/><circle class="m-g" cx="50" cy="42" r="8.5"/><path class="m-i motion" d="M50 36.5v11M44.5 42h11M46 38l8 8m0-8l-8 8"/><circle class="m-l" cx="82" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Code Factory</span><span class="kbd">1</span></span>
-            <span class="brick-description">Scan, proof, and orchestrate</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Scan and prove</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="factory" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3007,7 +3011,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 20h2v32h-2z"/><path class="m-b" d="M12 38l6-4h60l-6 4z"/><path class="m-c" d="M72 38l6-4v17l-6 4z"/><path class="m-a" d="M12 38h60v17h-60z"/><path class="m-e" d="M12 43h60v5H12z"/><path class="m-b" d="M22 13h40v29H22z"/><path class="m-d" d="M17 8h50v6H17zM52 14h5v17h-5z"/><path class="m-i motion" d="M27 22h22M27 29h18"/><path class="m-c" d="M27 35h28v2H27z"/><circle class="m-l" cx="84" cy="18" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">SpecLine</span><span class="kbd">2</span></span>
-            <span class="brick-description">Define and verify intent</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Define intent</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="specline" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3019,7 +3023,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM81 24h2v32h-2z"/><path class="m-b" d="M12 10l6-4h16l-6 4z"/><path class="m-c" d="M28 10l6-4v45l-6 4z"/><path class="m-a" d="M12 10h16v45h-16z"/><path class="m-b" d="M12 10l6-4h50l-6 4z"/><path class="m-a" d="M12 10h50v11H12z"/><path class="m-e" d="M28 13h30v5H28z"/><path class="m-d" d="M36 47h36v8H36zM41 42h26v5H41z"/><path class="m-i" d="M46 40h16"/><g class="motion"><path class="m-c" d="M51 21h6v5h-6z"/><path class="m-d" d="M44 25h20v10H44z"/><path class="m-h" d="M44 32h20v3H44z"/></g><circle class="m-l" cx="82" cy="22" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">ForgeLine</span><span class="kbd">3</span></span>
-            <span class="brick-description">Build and challenge code</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Build and review</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="forge" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3031,7 +3035,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM47 16h2v32h-2z"/><path class="m-b" d="M10 14l6-4h30l-6 4z"/><path class="m-c" d="M40 14l6-4v41l-6 4z"/><path class="m-a" d="M10 14h30v41h-30z"/><path class="m-e" d="M10 47h30v5H10z"/><path class="m-g" d="M15 19h20v20H15z"/><path class="m-i" d="M19 25h5m3 0h5M19 30h5m3 0h5M19 35h5m3 0h5" /><path class="m-c" d="M44 24h34l5 5H44zM44 35h34l5 5H44zM44 46h34l5 5H44z"/><path class="m-d" d="M44 29h39v3H44zM44 40h39v3H44zM44 51h39v3H44z"/><circle class="m-l motion" cx="60" cy="33" r="3.6"/><circle class="m-l" cx="48" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">HSF</span><span class="kbd">4</span></span>
-            <span class="brick-description">Compile decision tables</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Decision tables</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="hsf" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3043,7 +3047,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 18h2v32h-2z"/><path class="m-b" d="M12 14l6-4h56l-6 4z"/><path class="m-c" d="M68 14l6-4v41l-6 4z"/><path class="m-a" d="M12 14h56v41h-56z"/><path class="m-e" d="M12 14h56v6H12z"/><path class="m-g" d="M19 24h42v27H19z"/><path class="m-c" d="M24 29h14v17H24zM42 29h14v3H42zM42 35h14v3H42zM42 41h9v3h-9z"/><path class="m-d" d="M34 5h12v9H34z"/><circle class="m-b" cx="40" cy="10" r="2.6"/><path class="m-i motion" d="M20 27h40"/><circle class="m-l" cx="84" cy="16" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">Prestige</span><span class="kbd">5</span></span>
-            <span class="brick-description">Audit design evidence</span><span class="brick-state">Idle</span>
+            <span class="brick-description">Design evidence</span><span class="brick-state">Idle</span>
           </button>
           <span class="brick-link" data-link="prestige" data-hot="false" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M2 8h10m-4-4 4 4-4 4"/></svg></span>
         </div>
@@ -3055,7 +3059,7 @@
             </svg>
             <svg class="glyph machine" viewBox="0 0 96 64" aria-hidden="true"><path class="m-d" d="M8 55h72l8-5v7l-8 5H8zM83 16h2v32h-2z"/><path class="m-b" d="M10 38l6-4h46l-6 4z"/><path class="m-c" d="M56 38l6-4v17l-6 4z"/><path class="m-a" d="M10 38h46v17h-46z"/><path class="m-e" d="M10 45h46v5H10z"/><path class="m-a" d="M13 10h40v25H13zM29 35h8v3h-8z"/><path class="m-g" d="M16 13h34v18H16z"/><path class="m-i" d="M20 18h12M20 23h18"/><g class="motion"><path class="m-d" d="M58 24h18a3 3 0 0 1 3 3v24a3 3 0 0 1-3 3H58a3 3 0 0 1-3-3V27a3 3 0 0 1 3-3z"/><path class="m-b" d="M58 28h18v19H58z"/><path class="m-e" d="M61 31h12v5H61zM61 38h12v2H61z"/></g><circle class="m-l" cx="84" cy="14" r="3.4"/></svg>
             <span class="brick-head"><span class="brick-title">AppForge</span><span class="kbd">6</span></span>
-            <span class="brick-description">Assemble app delivery</span><span class="brick-state">Idle</span>
+            <span class="brick-description">App delivery</span><span class="brick-state">Idle</span>
           </button>
         </div>
         <div class="brick-slot">
@@ -3823,12 +3827,23 @@
         "redteam-jobs": "Job list", "redteam-call": "Service request", "redteam-drop-zone": "Report location"
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
+    const sentence = text => text[0].toUpperCase()+text.slice(1);
+    const verdictWords = verdict => ({BLOCK:"Blocked",WARN:"Warnings"})[verdict]
+      || sentence(verdict.replaceAll("_"," ").toLowerCase());
+    // Today needs only the time. Anything older also needs its day.
+    const ranAt = value => {
+      const at=new Date(value ?? NaN);
+      if (Number.isNaN(at.getTime())) return "";
+      const time=at.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+      return at.toDateString()===new Date().toDateString() ? time
+        : at.toLocaleDateString([],{month:"short",day:"numeric"})+", "+time;
+    };
     const outcome = row => row.resolved ? "Resolved"
       : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
       : row.verdict === "STATIC_CLEAN" && row.exit_code===0 ? "Static checks clean"
-      : row.verdict && row.verdict !== "PASS" ? row.verdict.replace("_", " ")
+      : row.verdict && row.verdict !== "PASS" ? verdictWords(row.verdict)
       : row.status === "finished" && row.action === "redteam-submit" && row.exit_code === 0 ? "Submitted"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 0 ? "Request returned"
       : row.status === "finished" && row.action === "redteam-report" && row.exit_code === 3 ? "Job pending"
@@ -3956,10 +3971,21 @@
       details.append(tools);
       paintInspection(button,item);
     }
+    // A newer run of the same scope that finished, or found the same thing again. The issue itself stays open.
+    function newerResult(row) {
+      if (!["INCOMPLETE","BLOCK"].includes(row.verdict) || !row.target_sha256) return false;
+      return [...(latestLive?.operations || []),...(latestLive?.issue_history || [])].some(next =>
+        next.brick===row.brick && next.action===row.action && next.target_sha256===row.target_sha256 &&
+        next.status==="finished" && Date.parse(next.started_at)>Date.parse(row.started_at) &&
+        (row.verdict==="INCOMPLETE" ? !!next.verdict && next.verdict!=="INCOMPLETE"
+          : next.verdict===row.verdict && next.observations===row.observations));
+    }
     function commandLine(name, row) {
       const item=line(name, row.recovered ? "Resolved" : outcome(row), "run-state");
       item.className="run";
       item.dataset.tone=resultTone(row);
+      const newer=newerResult(row);
+      item.dataset.quiet=newer || row.verdict==="NO_CHANGES";
       const meta=document.createElement("span");
       meta.className="run-meta";
       const parts=[row.external ? "PR history" : row.assembly ? "Assembly" : host[row.host] || "Local",row.current_file];
@@ -3970,6 +3996,7 @@
           : "Tokens unknown");
       }
       if (Number.isFinite(row.elapsed_ms)) parts.push(elapsed(row.elapsed_ms));
+      parts.push(ranAt(row.started_at),newer ? "Newer result above" : "");
       if (row.verdict==="STATIC_CLEAN") parts.push("Static only · deep verification pending");
       if (Number.isInteger(row.observations)) parts.push(row.observations
         ? countFormat.format(row.observations)+(row.observations===1?" alert":" alerts") : "No alerts recorded");
@@ -4023,7 +4050,7 @@
       const folding=list===work || (activeFilter==="all" && !searchQuery);
       let older=0;
       for (const [index,item] of Array.from(list.children).entries()) {
-        const past=folding && index>=6 && item.dataset.tone==="good" && !item.querySelector("details[open]");
+        const past=folding && index>=6 && (item.dataset.tone==="good" || item.dataset.quiet==="true") && !item.querySelector("details[open]");
         if(past) older++;
         item.hidden=!!past && !expanded;
       }
@@ -4233,6 +4260,7 @@
           const node = document.createElement("span");
           node.className = "handoff-node";
           node.dataset.role = i ? "to" : "from";
+          if (brick === "host") node.dataset.host = "";
           node.textContent = brick === "host" ? last.dispatch : names[brick] + " \u00b7 " + (i ? last.to_stage : last.from_stage);
           return node;
         });
@@ -5065,7 +5093,7 @@
           : brick === activeBrick ? "Running · " + current.stage
           : newerStage ? stageDuration(stageSummary(native.status), native.wall_ms)
           : historyOnly ? (latest.status === "finished" ? "Review history" : "Idle")
-          : recent ? (review ? "Scan limited" : actionName(recent) + (recent.recovered ? " resolved" : " complete"))
+          : recent ? (review ? "Scan limited" : sentence(actionName(recent)) + (recent.recovered ? " resolved" : " complete"))
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (latest.recovered ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }

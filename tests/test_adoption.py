@@ -4355,6 +4355,17 @@ def test_first_proof_strong_checkout_cannot_hide_a_second_weak_test(tmp_path):
     assert [row["outcome"] for row in result["tried"]] == ["caught", "hollow"]
 
 
+def test_first_proof_says_when_the_tests_ran_out_of_time():
+    """A slow computer is not a failing test, so never send people to fix one."""
+    from factoryline import adoption
+
+    tried = [{"outcome": "timed_out"}, {"outcome": "test_failed_on_your_code"}]
+    message = str(adoption._first_proof_not_runnable(tried, "python"))
+    assert "1 of 2" in message and "ran out of time" in message
+    assert str(adoption.FIRST_PROOF_RUN_TIMEOUT_SECONDS) in message
+    assert "fix them first" not in message
+
+
 def test_first_proof_repeats_preserve_distinct_functions_and_limit(tmp_path):
     from factoryline import adoption
 

@@ -4887,7 +4887,7 @@ def _assert_live_pending_checks(page, expect):
     card = page.locator('.brick[data-brick="factory"]')
     expect(card).to_have_attribute("data-state", "complete")
     expect(card).to_have_attribute("data-open-error", "false")
-    expect(card).to_contain_text("architecture complete")
+    expect(card).to_contain_text("Architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
@@ -12440,6 +12440,87 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
             assert sorted(machine)[2] > 150, changes
         page.evaluate("paint(base)")
         expect(pill).to_have_text("Needs attention")
+
+
+def test_live_history_folds_old_empty_checks_and_reads_plainly(tmp_path):
+    def row(minute, action, verdict=None, code=0):
+        return {
+            "brick": "factory",
+            "action": action,
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": code,
+            "elapsed_ms": 1200,
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [row(59, "scan", "INCOMPLETE")]
+    for minute in range(58, 40, -2):
+        rows += [row(minute, "architecture"), row(minute - 1, "check", "NO_CHANGES")]
+    rows.append(row(10, "scan", "BLOCK", 2))
+    with _factory_scene(tmp_path, width=380, operations=rows) as (page, expect):
+        history = page.locator("#operations")
+        shown = history.locator("li.run:not([hidden])")
+        # Six recent rows and the old failure. Nothing that needs action is folded.
+        expect(shown).to_have_count(7)
+        expect(shown.last.locator(".run-state")).to_have_text("Blocked")
+        expect(shown.first.locator(".run-state")).to_have_text("Incomplete")
+        # Each row says when it ran, in the reader's own time.
+        when = page.evaluate(
+            """stamp => new Date(stamp).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})""",
+            rows[0]["started_at"],
+        )
+        expect(shown.first.locator(".run-meta")).to_contain_text(when)
+        more = page.locator("#operations-more")
+        expect(more).to_have_text("Show 13 earlier")
+        more.click()
+        expect(shown).to_have_count(len(rows))
+        # The verdict stays on one line, and no text is cut off in a narrow pane.
+        pill = page.locator("#operations .run-state", has_text="No staged changes")
+        assert pill.first.evaluate("e => e.getBoundingClientRect().height") < 34
+        assert (
+            page.locator(".brick-description,.handoff-node").evaluate_all(
+                "all => all.filter(e=>e.checkVisibility() && e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)"
+            )
+            == []
+        )
+
+
+def test_live_history_folds_only_attempts_that_a_later_run_settled(tmp_path):
+    def scan(minute, scope, verdict, alerts=0):
+        return {
+            "brick": "factory",
+            "action": "scan",
+            "status": "finished",
+            "verdict": verdict,
+            "exit_code": 2,
+            "elapsed_ms": 90000,
+            "observations": alerts,
+            "target_sha256": scope * 64,
+            "receipt_sha256": f"{minute:064x}",
+            "started_at": f"2026-01-01T12:{minute:02d}:00+00:00",
+        }
+
+    rows = [scan(59, "b", "INCOMPLETE"), scan(50, "a", "BLOCK", 122)]
+    rows += [scan(49, "a", "BLOCK", 122), scan(48, "a", "BLOCK", 7)]
+    rows += [scan(minute, "a", "INCOMPLETE") for minute in range(40, 30, -1)]
+    rows += [scan(20, "c", "INCOMPLETE"), scan(19, "d", "BLOCK", 3)]
+    with _factory_scene(tmp_path, operations=rows, issue_history=rows) as (
+        page,
+        expect,
+    ):
+        shown = page.locator("#operations li.run:not([hidden])")
+        # Ten timeouts of scope "a" ended in a finished scan. "c" and "d" never did.
+        expect(shown).to_have_count(8)
+        expect(shown.nth(6)).to_contain_text("Incomplete")
+        expect(shown.nth(7)).to_contain_text("Blocked")
+        # The same result found again says so. A different one stays its own issue.
+        notes = page.locator("#operations li.run").evaluate_all(
+            "all => all.map(e => e.textContent.includes('Newer result above'))"
+        )
+        assert notes == [False, False, True, False, *[True] * 10, False, False]
+        # Folding tidies the list. It never settles an issue.
+        assert page.evaluate("latestLive.issue_history.length") == len(rows)
 
 
 def test_live_factory_shows_a_command_that_ended_between_frames(tmp_path):
