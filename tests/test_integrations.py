@@ -1958,6 +1958,15 @@ def test_issue_requests_only_reach_fixed_provider_hosts(provider, issue, site, c
         _issue_target(provider, issue, site)
 
 
+def test_issue_request_checks_the_key_again_before_it_reaches_a_url(monkeypatch):
+    from factoryline import integrations
+
+    monkeypatch.setattr(integrations, "_issue_target", lambda *a: "https://x.invalid")
+    monkeypatch.setattr(integrations, "_issue_http", lambda request: pytest.fail())
+    with pytest.raises(IssueIntegrationError, match="ISSUE_IDENTIFIER_INVALID"):
+        integrations._issue_request("jira", "CF-1/../../admin", "", "GET")
+
+
 def test_issue_targets_accept_only_the_provider_api_origin():
     assert _issue_target("jira", "ENG-12", "https://acme.atlassian.net") == (
         "https://acme.atlassian.net"

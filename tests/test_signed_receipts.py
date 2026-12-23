@@ -286,12 +286,15 @@ def test_cli_receipt_verify_requires_identity(capsys):
 
 
 def test_sigstore_workflow_uses_oidc_and_verifies_exact_workflow_identity():
+    import re
+
     workflow = Path(".github/workflows/signed-receipts.yml").read_text(encoding="utf-8")
     assert "id-token: write" in workflow
     assert "persist-credentials: false" in workflow
     assert "verify: true" in workflow
     assert "signed-receipts.yml@refs/heads/main" in workflow
-    assert "https://token.actions.githubusercontent.com" in workflow
+    issuers = re.findall(r"oidc-issuer:? \"?([^\s\"]+)", workflow)
+    assert set(issuers) == {"https://token.actions.githubusercontent.com"}
     assert "tampered receipt unexpectedly verified" in workflow
     assert "factory verify-receipts" in workflow
     assert ".factory/challenges/verify-receipts.json" in workflow

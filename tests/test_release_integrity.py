@@ -747,6 +747,18 @@ def test_reuse_rejects_invalid_run_id_before_api(reuse_api, monkeypatch, run_id)
         )
 
 
+def test_every_workflow_limits_the_default_token():
+    import yaml
+
+    workflows = sorted(WORKFLOW.parent.glob("*.y*ml"))
+    assert WORKFLOW in workflows
+    for path in workflows:
+        granted = yaml.safe_load(path.read_text(encoding="utf-8"))["permissions"]
+        writes = {name for name, level in granted.items() if level == "write"}
+        # The registry workflow has one job, which signs in with its own identity.
+        assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
+
+
 def test_ci_and_release_share_the_pinned_recall_gate():
     import yaml
 
