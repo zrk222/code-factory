@@ -12724,6 +12724,52 @@ _CANVAS_CHANGES = """async () => {
 }"""
 
 
+def test_live_factory_scan_result_flashes_once_and_routes_to_repair(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        badge = page.locator("#scan-outcome")
+        page.evaluate("""() => {
+          const later=window.setTimeout;
+          window.signTimers=[];
+          window.setTimeout=(fn,ms,...args)=>{
+            if(fn!==clearScanSign) return later(fn,ms,...args);
+            signTimers.push({fn,ms});
+          };
+          window.scanDone={...command('scan','running'),elapsed_ms:45000};
+          report(scanDone);
+          Object.assign(scanDone,{status:'finished',verdict:'PASS',observations:0,receipt_sha256:'a'.repeat(64)});
+          report(scanDone);
+        }""")
+        expect(badge).to_be_visible(timeout=1200)
+        expect(badge).to_have_text("Scan passed")
+        page.evaluate("report(scanDone)")
+        assert page.evaluate("signTimers.map(t=>t.ms)") == [2500]
+        page.evaluate("signTimers[0].fn()")
+        expect(badge).to_be_hidden()
+        page.evaluate("report(scanDone)")
+        expect(badge).to_be_hidden()
+        page.evaluate("""() => {
+          const failed={...command('scan','finished'),exit_code:2,verdict:'BLOCK',observations:1,receipt_sha256:'b'.repeat(64)};
+          report(failed,{issue_history:[failed],latest_by_brick:{factory:failed}});
+        }""")
+        expect(badge).to_have_text("Scan failed")
+        expect(badge).to_be_visible()
+        expect(page.locator("#foundry-jump")).to_have_text("Review repair")
+        page.locator("#foundry-jump").click()
+        expect(page.locator('.filters [data-filter="open"]')).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        page.evaluate("report(command('scan','running'))")
+        expect(badge).to_be_hidden()
+        for state in ["WARN", "INCOMPLETE", "STATIC_CLEAN", None]:
+            page.evaluate(
+                "v=>report({...command('scan','finished'),verdict:v,receipt_sha256:'c'.repeat(64)})",
+                state,
+            )
+            expect(badge).to_be_hidden()
+        page.evaluate("report({...command('scan','finished'),verdict:'PASS'})")
+        expect(badge).to_be_hidden()
+
+
 def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
     failed = {
         "brick": "factory",
