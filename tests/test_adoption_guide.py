@@ -77,6 +77,7 @@ from factoryline.product_missions import (
     compile_product_text,
 )
 from factoryline.prd_grill import grill_prd, verify_prd_grill
+import subprocess
 import sys
 from factoryline.reality_check import (
     RealityCheckError,
@@ -3033,3 +3034,134 @@ def test_doctor_optimize_cpu_cli_dispatch_and_apply_guard(
 
     assert cli.main(["doctor", "--apply", "--root", str(tmp_path)]) == 2
     assert "--apply needs --fix or --optimize-cpu" in capsys.readouterr().err
+
+
+def test_run_local_command_reports_exit_code_output_and_missing_program() -> None:
+    from factoryline.meter import run_local_command
+
+    script = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+    code, out, err = run_local_command([sys.executable, "-c", script])
+    assert (code, out.strip(), err.strip()) == (3, "out", "err")
+    code, out, err = run_local_command(["factory-no-such-program"])
+    assert (code, out) == (1, "") and err
+
+
+def test_win32_process_helpers_change_only_the_given_process() -> None:
+    from factoryline import meter
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+    )
+    try:
+        if sys.platform != "win32":
+            assert meter.win32_priority_class(child.pid) is None
+            assert meter.win32_set_below_normal(child.pid) is False
+            assert meter.win32_terminate_pid(child.pid) is False
+            return
+        assert meter.win32_set_below_normal(child.pid) is True
+        assert meter.win32_priority_class(child.pid) == meter.WIN_BELOW_NORMAL
+        assert meter.win32_terminate_pid(child.pid) is True
+        assert child.wait(timeout=10) == 1
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def test_parse_power_schemes_and_faster_power_scheme_pick_the_best_plan() -> None:
+    from factoryline.meter import faster_power_scheme, parse_power_schemes
+
+    balanced, high, ultimate = (f"{n * 8}-0000-0000-0000-{n * 12}" for n in "abc")
+    listing = "".join(
+        f"Power Scheme GUID: {guid.upper()}  ({name})\n"
+        for guid, name in (
+            (balanced, "Balanced"),
+            (high, "High performance"),
+            (ultimate, "Ultimate Performance"),
+        )
+    )
+    schemes = parse_power_schemes(listing)
+    assert [guid for guid, _name in schemes] == [balanced, high, ultimate]
+    assert faster_power_scheme(schemes, balanced) == (ultimate, "Ultimate Performance")
+    assert faster_power_scheme(schemes, ultimate) is None
+    assert faster_power_scheme(schemes[:2], None) == (high, "High performance")
+    assert faster_power_scheme(schemes[:1], None) is None
+
+
+def test_run_powercfg_and_windows_processes_warn_instead_of_raising() -> None:
+    from factoryline.meter import run_powercfg, windows_processes
+
+    warnings: list[str] = []
+    assert run_powercfg(lambda *_: (0, "ok", ""), warnings, "/list") == "ok"
+    assert warnings == []
+    assert run_powercfg(lambda *_: (1, "", " denied "), warnings, "/list") is None
+    assert warnings.pop() == "powercfg /list failed: denied"
+
+    row = '{"ProcessId": 7, "ParentProcessId": null, "Name": "Python.EXE"}'
+    assert windows_processes(lambda *_: (0, row, ""), warnings) == [
+        {"pid": 7, "parent": 0, "name": "python.exe", "command": ""}
+    ]
+    assert windows_processes(lambda *_: (0, "", ""), warnings) == []
+    assert warnings == []
+    assert windows_processes(lambda *_: (1, "", "denied"), warnings) == []
+    assert windows_processes(lambda *_: (0, "{broken", ""), warnings) == []
+    assert "inspection failed: denied" in warnings[0]
+    assert "parse error" in warnings[1]
+
+
+def test_run_doctor_fix_args_passes_every_option_through(monkeypatch) -> None:
+    from argparse import Namespace
+
+    from factoryline import policy_compiler
+
+    seen = {}
+
+    def fake_cli(root, **options):
+        seen.update(options, root=root)
+        return 7
+
+    monkeypatch.setattr(policy_compiler, "run_doctor_fix_cli", fake_cli)
+    args = Namespace(
+        root="w", fix=False, apply=True, json=True, optimize_cpu=True, revert=False
+    )
+    assert policy_compiler.run_doctor_fix_args(args) == 7
+    assert seen == {
+        "root": Path("w"),
+        "fix": False,
+        "apply": True,
+        "as_json": True,
+        "optimize_cpu": True,
+        "revert": False,
+    }
+
+
+def test_live_cpu_optimize_response_refuses_untrusted_requests(monkeypatch) -> None:
+    from factoryline import policy_compiler
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("an untrusted request must not reach the CPU plan")
+
+    monkeypatch.setattr(policy_compiler, "_trusted_cpu_post", lambda _handler: False)
+    monkeypatch.setattr(policy_compiler, "_apply_cpu_plan", unexpected)
+    monkeypatch.setattr(policy_compiler, "build_cpu_optimization_plan", unexpected)
+
+    class Handler:
+        assistant = object()
+        headers = {"Sec-Fetch-Site": "cross-site"}
+
+        def __init__(self):
+            self.refused = []
+
+        def _has_local_host(self):
+            return True
+
+        _has_valid_token = _has_local_host
+
+        def _reject_post(self, status, code, _message):
+            self.refused.append((status, code))
+
+        _error = _reject_post
+
+    handler = Handler()
+    policy_compiler.live_cpu_optimize_response(handler, apply=True)
+    policy_compiler.live_cpu_optimize_response(handler, apply=False)
+    assert handler.refused == [(403, "REFUSED"), (403, "TOKEN_REQUIRED")]

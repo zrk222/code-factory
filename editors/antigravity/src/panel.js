@@ -5,8 +5,6 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { z } from "zod";
 
-// The local server replaces this when it serves the page.
-const PANEL_TOKEN = "__CF_PANEL_TOKEN__";
 const byId = (id) => document.getElementById(id);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const app = new App({ name: "Code Factory", version: "1.0.0" }, {});
@@ -139,7 +137,8 @@ function render(state) {
 async function callPanelTool(name) {
   const result = await app.callServerTool({
     name,
-    arguments: { panel_token: PANEL_TOKEN },
+    // The local server replaces this placeholder when it serves the page.
+    arguments: { panel_token: "__CF_PANEL_TOKEN__" },
   });
   if (result.isError) throw new Error(name);
   return result.structuredContent;

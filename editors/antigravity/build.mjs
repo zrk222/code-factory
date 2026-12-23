@@ -30,7 +30,7 @@ const packages = new Set(
   Object.values(metafile.outputs)
     .flatMap((output) => Object.entries(output.inputs))
     .filter(([, use]) => use.bytesInOutput > 0)
-    .map(([path]) => /node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(path)?.[1])
+    .map(([path]) => path.match(/node_modules\/((?:@[^/]+\/)?[^/]+)/)?.[1])
     .filter(Boolean),
 );
 const notices = [];

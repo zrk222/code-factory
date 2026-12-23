@@ -3,6 +3,7 @@ from __future__ import annotations
 from factoryline import __version__
 from io import StringIO
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -5580,3 +5581,90 @@ def test_antigravity_pane_matches_its_reviewed_source():
     assert receipt["output"] == digest(repo / "factoryline/antigravity_live.html")
     for name, expected in receipt["inputs"].items():
         assert digest(source / name) == expected, "run npm run build"
+
+
+def test_run_antigravity_hook_answers_neutrally_when_input_is_broken():
+    from factoryline.agui import run_antigravity_hook
+
+    for event, neutral in (("stop", {"decision": "allow"}), ("post-tool-use", {})):
+        out, err = io.StringIO(), io.StringIO()
+        assert run_antigravity_hook(event, io.StringIO("{broken"), out, err) == 0
+        assert json.loads(out.getvalue()) == neutral
+        assert f"{event} hook skipped" in err.getvalue()
+
+
+def test_antigravity_tool_call_needs_the_pane_token(tmp_path, monkeypatch):
+    from factoryline import agui
+
+    monkeypatch.setattr(
+        agui, "_agy_cpu", lambda _root, *, apply: {"summary": f"apply={apply}"}
+    )
+    name = "factory.app_optimize_cpu"
+    for arguments in (None, {}, {"panel_token": "guess"}, {"panel_token": 1}):
+        with pytest.raises(agui.AguiError):
+            agui.antigravity_tool_call(tmp_path, name, arguments)
+    with pytest.raises(agui.AguiError):
+        agui.antigravity_tool_call(tmp_path, "factory.live_panel", {"extra": 1})
+    allowed = agui.antigravity_tool_call(
+        tmp_path, name, {"panel_token": agui._AGY_PANEL_TOKEN}
+    )
+    assert allowed["structuredContent"] == {"cpu": {"summary": "apply=True"}}
+
+
+def test_antigravity_page_carries_the_token_once():
+    from factoryline import agui
+
+    page = agui.antigravity_page()
+    assert "__CF_PANEL_TOKEN__" not in page
+    assert page.count(agui._AGY_PANEL_TOKEN) == 1
+
+
+def test_antigravity_tools_only_mark_the_cpu_action_as_writing():
+    from factoryline.mcp_setup import antigravity_tools
+
+    tools = {tool["name"]: tool for tool in antigravity_tools()}
+    writes = {
+        name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
+    }
+    assert writes == {"factory.app_optimize_cpu"}
+    assert {
+        name
+        for name, tool in tools.items()
+        if tool["inputSchema"].get("required") == ["panel_token"]
+    } == {"factory.app_refresh", "factory.app_optimize_cpu"}
+
+
+def test_doctor_notes_drop_empty_hints_and_print_doctor_notes_shows_them(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import mcp_setup, policy_compiler
+
+    monkeypatch.setattr(policy_compiler, "cpu_power_advisory", lambda: None)
+    monkeypatch.setattr(mcp_setup, "antigravity_note", lambda _root: None)
+    assert mcp_setup.doctor_notes(tmp_path) == {}
+    mcp_setup.print_doctor_notes(1.234)
+    assert capsys.readouterr().out.startswith("checked in 1.23s\n")
+
+    monkeypatch.setattr(mcp_setup, "antigravity_note", lambda _root: "install it")
+    assert mcp_setup.doctor_notes(tmp_path) == {"antigravity": "install it"}
+    mcp_setup.print_doctor_notes(1.234)
+    assert capsys.readouterr().out.startswith("install it\nchecked in 1.23s\n")
+
+
+def test_nothing_waiting_is_false_for_pending_or_unreadable_findings(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "cf_hook_under_test", _AGY_PLUGIN_SOURCE / "hooks/cf_hook.py"
+    )
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    payload = {"conversationId": "c1", "workspacePaths": [str(tmp_path)]}
+    assert hook.nothing_waiting(payload) is True
+
+    store = tmp_path / hook.STORE
+    store.parent.mkdir(parents=True)
+    for pending, quiet in (({}, True), ({"app.rb": 1}, False)):
+        conversations = {"c1": {"pending": pending}}
+        store.write_text(json.dumps({"conversations": conversations}), "utf-8")
+        assert hook.nothing_waiting(payload) is quiet
+    store.write_text("{broken", encoding="utf-8")
+    assert hook.nothing_waiting(payload) is False
