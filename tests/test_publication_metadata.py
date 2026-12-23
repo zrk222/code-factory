@@ -1807,8 +1807,10 @@ def test_release_core_matches_registry_browser_and_muse():
     assert (
         f"Code Factory {__version__} " in json.loads(plugin.read_bytes())["description"]
     )
-    page = (ROOT / "public/meta-connector/index.html").read_text(encoding="utf8")
-    assert f"factoryline-code-factory=={__version__}<" in page
+    guide = (ROOT / "docs/MCP_REGISTRY.md").read_text(encoding="utf8")
+    muse = guide.split("## Muse Code plugin catalog", 1)[1].split("\n## ", 1)[0]
+    assert f"factoryline-code-factory=={__version__}" in muse
+    assert "factory.capabilities.core_version" in muse
 
 
 def test_muse_prestige_input_matches_the_public_page():

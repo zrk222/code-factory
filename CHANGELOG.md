@@ -7,6 +7,7 @@
 - **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. A repeated check on unchanged code still cannot earn a new pass.
 - **T3 Code Inbox** — Send a recorded First Proof result to your local T3 workflow. A missed break opens one question for review. Sending the same receipt again keeps the same run. [Set up Inbox](docs/T3_CODE.md).
 - **Learn by watching** — Follow the Live animation from preparation to receipt, or choose reduced motion for the still preview. The [beginner guide](docs/OVERVIEW.md) follows a small project from a first change to a repeatable test.
+- **Check your running version** — Live WebMCP now reports the core version in `factory.capabilities`. The [Muse setup guide](docs/MCP_REGISTRY.md#muse-code-plugin-catalog) shows how to match the local CLI to the registry.
 - **Regression coverage** — The test suite now checks nested worktree discovery and strengthens eight suites covering proof, continuity, integrations and audit behavior. The standalone Muse installer uses one file list for validation and copying.
 
 ## 0.56.0 (2026-12-23)
