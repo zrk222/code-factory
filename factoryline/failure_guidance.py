@@ -749,6 +749,12 @@ def untraced_database_details(database: dict) -> list[str]:
     return list(gaps)
 
 
+def _every_source_was_read(result):
+    unread = ("parse_errors", "unreadable_sources", "oversized_sources")
+    coverage = result.get("audit_coverage") or {}
+    return coverage.get("complete") is True and not any(map(result.get, unread))
+
+
 def evidence_is_settled(result, collection_authoritative):
     """Rule out every other cause of an incomplete report by name.
 
@@ -762,9 +768,5 @@ def evidence_is_settled(result, collection_authoritative):
         and collection.get("capture_state") == "stable_pre_post"
         and collection_authoritative(collection)
         and collection_authoritative(oracle.get("static_pytest_collection"))
-        and (result.get("audit_coverage") or {}).get("complete") is True
-        and not any(
-            result.get(name)
-            for name in ("parse_errors", "unreadable_sources", "oversized_sources")
-        )
+        and _every_source_was_read(result)
     )
