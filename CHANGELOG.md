@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.56.0 (2026-12-23)
+
+- **Security audit on large projects** — `factory audit security --defect-policy` can now reach a verdict when a project holds more than 16 MiB of source. It reads dropped files back and keeps only bytes that match the scan. Limits are unchanged, and larger projects still report as blocked. In the default mode, cross-file checks above 16 MiB remain incomplete (#962).
+- **YAML specifications** — The UX specification reader refuses merge keys and nesting deeper than 100 before building any data. A file under 1 KB could previously hang it (#962).
 - **YAML check speed** — Repeated reads in a file share checks for replaced builtins and matching import aliases. Each loader still gets its own decision. A changed source invalidates the shared evidence. Large cold scans can still reach their time limit.
 - **YAML readers** — Product code that reads YAML now shares one safe reader instead of nine separate spellings, which the security audit reported as unproven loaders. The parsed data, errors and duplicate-key checks are unchanged.
 - **Untraced database details** — `factory audit security` lists database details it could not trace as not verified and no longer fails for them alone. The report stays INCOMPLETE. Unread files, parse errors, limits, and a query on a missing table when the audit has read a schema still fail.
@@ -16,6 +20,7 @@
 - **Live history** — A check that timed out, or was interrupted by a Git change, before recording any finding now moves to history as “superseded, not passed” once a later, complete check of committed work finds no problems. Failed proofs, strict or required checks and anything with findings stay open. Older records without a stored cause also stay open, except a recognized staged scan timeout.
 - **RED-TEAM** — The [offline quick start](docs/START_HERE.md#red-team-quick-start) walks through a synthetic job, including why its report exits with code 5.
 - **Python compatibility** — Janitor preserves the existing UTC receipt format without using a deprecated clock. Tests build complete Python syntax trees and keep Git operations inside disposable repositories.
+- The one-time cadence exception covers core v0.56.0 on GitHub and PyPI. Editor versions stay unchanged.
 
 ## 0.55.0 (2026-12-21)
 

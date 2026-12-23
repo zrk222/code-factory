@@ -2,16 +2,16 @@
 
 **Code Factory checks the code you’re about to commit and can show you a specific bug that slips past a passing test.** Use it in an existing Git project, assemble a feature from a brief, or let a passing staged check start the build. Local CLI audits are free and unlimited.
 
-**[Core 0.55.0](https://github.com/zrk222/code-factory/releases/tag/v0.55.0) · 21 December 2026 · Python 3.11+**
+**[Core 0.56.0](https://github.com/zrk222/code-factory/releases/tag/v0.56.0) · 23 December 2026 · Python 3.11+**
 
-[Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [See what changed after 0.55.0](#release-and-source-status)
+[Try the demo](#try-the-checkout-example) · [Choose a workflow](#choose-a-workflow) · [See all seven bricks](#what-the-seven-bricks-do) · [Open Live](#follow-a-change-in-code-factory-live) · [See release status](#release-and-source-status)
 
 ## Try the checkout example
 
 With [uv](https://docs.astral.sh/uv/) installed, try the bundled checkout example. It runs locally without a project, account or model key.
 
 ```sh
-uvx --python 3.11 --from factoryline-code-factory==0.55.0 factory first-proof
+uvx --python 3.11 --from factoryline-code-factory==0.56.0 factory first-proof
 ```
 
 A $60 order should ship free. The example breaks that rule. A test that checks only the return type still passes. The test that checks the customer’s outcome fails.
@@ -24,7 +24,7 @@ A $60 order should ship free. The example breaks that rule. A test that checks o
 
 Install the CLI once with Python 3.11 or newer. Run the next two commands at the root of a trusted Git project after staging a change.
 
-Core 0.55.0 requires Python 3.11+. Python 3.10 cannot install this release.
+Core 0.56.0 requires Python 3.11+. Python 3.10 cannot install this release.
 An unpinned install on 3.10 can select the older 0.54.0 instead. Use the explicit
 Python version below and check `factory --version`.
 
@@ -70,7 +70,7 @@ Live shows seven product bricks. Five Python distributions provide six local bri
 The core includes FactoryLine and AppForge. The `[factory]` extra installs four
 companion packages (SpecLine, ForgeLine, HSF and Prestige). RED-TEAM is a separate
 optional hosted service. The public ProofLab fixture exercises five of those
-seven bricks in 0.55.0.
+seven bricks in 0.56.0.
 
 | Brick | Question it answers | What you can inspect |
 | --- | --- | --- |
@@ -149,18 +149,18 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
 
-The published core 0.55.0 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
-0.10.10, HSF 0.6.1 and Prestige 0.9.1. Subsequent companion-source fixes and the
-source changes below are outside those published versions. The published
+The published core 0.56.0 `[factory]` extra pins SpecLine 0.6.1, ForgeLine
+0.10.10, HSF 0.6.1 and Prestige 0.9.1. Subsequent companion-source fixes
+are outside those published versions. The published
 ProofLab fixture exercises ForgeLine in Python. Its optional TypeScript lanes
 remain unverified in the shipped build.
 
-| Area | In the 0.55.0 package | Subsequent changes on `main` |
-| --- | --- | --- |
-| Python scans | Prewarm with `factoryd --panel --prewarm`. Policy is evaluated again when you scan. A source edit can invalidate reuse across the workspace. | [#905](https://github.com/zrk222/code-factory/pull/905) can reuse verified clean results for unchanged, self-contained modules after an edit. |
-| First Proof | First Proof can challenge a comparison in a helper called by a wrapper in the same file. A crash caused solely by returning `None` cannot earn `CAUGHT` in `--mine`. | [#908](https://github.com/zrk222/code-factory/pull/908) keeps distinct tests of the same function within the search budget. |
-| Claude Code | A failed command or a no-op cannot earn the verification stamp. | [#904](https://github.com/zrk222/code-factory/pull/904) names the `FACTORY_CLAUDE_HOOKS=off` option when an edit is denied. The strict Stop hook remains active. |
-| Paired review | `factory counterexample review` checks supplied judgments against the current Python source. | [#906](https://github.com/zrk222/code-factory/pull/906) recognizes concrete command and Windows path examples. |
+| Area | In the 0.56.0 package |
+| --- | --- |
+| Python scans | After an edit, a scan can reuse verified clean results for unchanged, self-contained modules ([#905](https://github.com/zrk222/code-factory/pull/905)). |
+| First Proof | Distinct tests of the same function stay within the search budget ([#908](https://github.com/zrk222/code-factory/pull/908)). |
+| Claude Code | A denied edit names the `FACTORY_CLAUDE_HOOKS=off` option. The strict Stop hook remains active ([#904](https://github.com/zrk222/code-factory/pull/904)). |
+| Paired review | `factory counterexample review` recognizes concrete command and Windows path examples ([#906](https://github.com/zrk222/code-factory/pull/906)). |
 
 See the [changelog](../CHANGELOG.md) and [PyPI package](https://pypi.org/project/factoryline-code-factory/). For detection accuracy, the [published local SWE-bench review](RECALL_PRECISION.md#local-swe-bench-functional-review) used two Codex reviews per case. Both identified the same line removed by the fix in 83 of 100 original cases. They also flagged 2 of 40 repairs (5%), missing the target of less than 5%. Independent held-out recall and false-positive rates remain unverified.
 
@@ -199,7 +199,7 @@ The [ProofLab fixture](../examples/prooflab) exercises five of the seven bricks.
 From this repository’s root, run the isolated example with uv.
 
 ```sh
-uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.55.0' python -I scripts/prooflab_e2e.py
+uv run --isolated --no-project --python 3.11 --with 'factoryline-code-factory[factory]==0.56.0' python -I scripts/prooflab_e2e.py
 ```
 
 Look for `"verified": true` and `"cases_passed": 5`. The case `approval-at-threshold` shows why the boundary matters. Changing `>= 75` to `> 75` incorrectly denies an applicant who scored exactly 75. [Inspect the runner](../scripts/prooflab_e2e.py)

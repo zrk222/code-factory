@@ -389,6 +389,13 @@
         "candidate_tag": "v0.55.0",
         "environment": "pypi",
         "owner_request": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS"
+      },
+      {
+        "version": "0.56.0",
+        "channel": "core",
+        "candidate_tag": "v0.56.0",
+        "environment": "pypi",
+        "owner_request": "Approve exception"
       }
     ]
   },
