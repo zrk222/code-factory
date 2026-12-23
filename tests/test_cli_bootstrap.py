@@ -3,6 +3,7 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +12,14 @@ import pytest
 from factoryline.audit_action_refs import (
     _security_scan_action_summary,
     database_note,
+    record_database_note,
 )
-from factoryline.cli_domain import workspace_status
+from factoryline.cli_domain import add_intake_parsers, workspace_status
+from factoryline.failure_guidance import (
+    only_untraced_database_gaps,
+    print_database_notes,
+)
+from factoryline.telemetry import reviewed_finding_count
 from factoryline import provenance as bootstrap
 from factoryline import provenance as provenance_module
 
@@ -4258,9 +4265,8 @@ def test_staged_check_warns_when_more_than_database_details_is_unknown(
     assert any("static coverage" in action for action in widened["actions"])
 
 
-def test_database_note_reports_total_when_the_listing_is_cut():
-    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
-    scan = {
+def _unresolved_database_scan(gaps):
+    return {
         "state": "INCOMPLETE",
         "static_security": {
             "state": "INCOMPLETE",
@@ -4270,6 +4276,105 @@ def test_database_note_reports_total_when_the_listing_is_cut():
             "database_context": {"status": "INCOMPLETE", "gaps": gaps},
         },
     }
+
+
+def test_record_database_note_never_hides_findings_or_blocking_policy():
+    gaps = ["query_table_unresolved:orders"]
+    scan = _unresolved_database_scan(gaps)
+    for policy, findings in [("block", 0), ("warn", 1)]:
+        row = {"static_state": "INCOMPLETE", "static_findings": findings}
+        assert not record_database_note(row, scan, policy)
+        assert "database_note" not in row
+    row = {"static_state": "INCOMPLETE", "static_findings": 0}
+    assert record_database_note(row, scan, "warn")
+    assert row["database_note"] == {"total": 1, "gaps": gaps}
+
+
+def test_only_untraced_database_gaps_preserves_local_schema_misses():
+    unresolved = {"gaps": ["query_table_unresolved:orders"]}
+    assert only_untraced_database_gaps(unresolved)
+    assert not only_untraced_database_gaps({})
+    assert not only_untraced_database_gaps({**unresolved, "tables": ["customers"]})
+    assert not only_untraced_database_gaps(
+        {**unresolved, "queries": [{"local_schema_miss": True}]}
+    )
+
+
+def test_print_database_notes_escapes_embedded_newlines(capsys):
+    note = {"total": 25, "gaps": ["orders\nprivate"]}
+    print_database_notes({"lanes": [{}, {"database_note": note}]})
+    assert capsys.readouterr().out == (
+        "  Database details not verified: 25 (note only)\n    orders\\nprivate\n"
+    )
+
+
+def test_add_intake_parsers_requires_explicit_approval_options():
+    parser = argparse.ArgumentParser()
+    add_intake_parsers(parser.add_subparsers(), "Report JSON")
+    command = ["intake", "plan", "brief.md", "--packet", "-"]
+    preview = parser.parse_args(command)
+    assert (preview.intake_cmd, preview.packet) == ("plan", "-")
+    assert preview.approved_by is preview.approve_sha256 is None
+    with pytest.raises(SystemExit) as error:
+        parser.parse_args([*command, "--approved-b", "reviewer"])
+    assert error.value.code == 2
+    approved = parser.parse_args(
+        [*command, "--approved-by", "reviewer", "--approve-sha256", "a" * 64]
+    )
+    assert (approved.approved_by, approved.approve_sha256) == ("reviewer", "a" * 64)
+
+
+def test_with_discarded_sources_restores_only_missing_files_at_limit(
+    tmp_path, monkeypatch
+):
+    from factoryline import import_context
+
+    monkeypatch.setattr(import_context, "MAX_VERIFIER_BYTES", 3)
+    bindings = [{"path": f"{name}.py", "bytes": 1} for name in "abc"]
+    kept = {tmp_path / "a.py": b"a"}
+    reads = []
+
+    def read_source(root, relative):
+        assert root == tmp_path
+        reads.append(relative)
+        if relative == "c.py":
+            raise OSError("unavailable")
+        return b"b"
+
+    restore = import_context.with_discarded_sources
+    assert restore(tmp_path, bindings, kept, read_source) == {
+        **kept,
+        tmp_path / "b.py": b"b",
+    }
+    assert kept == {tmp_path / "a.py": b"a"}
+    bindings[-1]["bytes"] += 1
+    assert restore(tmp_path, bindings, kept, read_source) == kept
+    assert reads == ["b.py", "c.py"]
+
+
+def test_reviewed_finding_count_requires_complete_current_exact_review():
+    result = {
+        "gate": {
+            "decision": "PASS",
+            "reasons": [],
+            "new_counts": {},
+            "expired": 0,
+            "baseline": True,
+            "accepted_findings": [{"finding_id": "f", "expires": "2026-12-23"}],
+        }
+    }
+    rows = [{"finding_id": "f"}]
+    today = date(2026, 12, 23)
+    assert reviewed_finding_count(result, rows, today) == 1
+    assert reviewed_finding_count(result, rows, date(2026, 12, 24)) == 0
+    assert reviewed_finding_count(result, [{"finding_id": "other"}], today) == 0
+    result["static_security"] = {"database_context": {"status": "INCOMPLETE"}}
+    assert reviewed_finding_count(result, rows, today) == 0
+
+
+def test_database_note_reports_total_when_the_listing_is_cut():
+    gaps = [f"query_table_unresolved:t{i}" for i in range(30)]
+    scan = _unresolved_database_scan(gaps)
     assert database_note(scan) == {"total": 30, "gaps": gaps[:20]}
     scan["static_security"]["database_context"]["gaps"] = []
     assert database_note(scan) is None
