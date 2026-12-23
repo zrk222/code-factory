@@ -8598,17 +8598,34 @@ def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
     assert len(set(ports)) >= 9
 
 
+def _workspace_with_free_ports(studio, tmp_path):
+    """Find a workspace whose own port and the next one are both unused here."""
+    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
+    for index in range(20):
+        workspace = tmp_path / str(index)
+        workspace.mkdir()
+        expected = _workspace_port(workspace)
+        following = base + (expected - base + 1) % span
+        try:
+            for port in (expected, following):
+                studio._LiveServer(
+                    ("127.0.0.1", port), studio._ActivityHandler
+                ).server_close()
+        except OSError:
+            continue
+        return workspace, expected, following
+    pytest.fail("20 workspaces in a row had a busy port")
+
+
 def test_live_viewer_moves_past_a_busy_workspace_port(tmp_path, monkeypatch):
     from factoryline import live_activity as live, studio
 
-    directory = live.live_directory(tmp_path, create=True)
+    workspace, expected, following = _workspace_with_free_ports(studio, tmp_path)
+    directory = live.live_directory(workspace, create=True)
     ports = _serve_live_ports(studio, live, monkeypatch)
-    expected = _workspace_port(tmp_path)
-    base, span = studio._WORKSPACE_PORT_BASE, studio._WORKSPACE_PORT_SPAN
-    following = base + (expected - base + 1) % span
     # Another workspace's viewer or an unrelated process holds the port.
     with studio._LiveServer(("127.0.0.1", expected), studio._ActivityHandler):
-        studio.serve_activity(tmp_path, directory, 0, background=True)
+        studio.serve_activity(workspace, directory, 0, background=True)
     assert ports == [following]
 
 
