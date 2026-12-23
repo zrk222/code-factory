@@ -6,7 +6,7 @@ commands, or grant any authority; Graph Ops owns the read-only node projection.
 
 from __future__ import annotations
 
-
+from datetime import datetime, timezone
 from typing import Any
 import re
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
@@ -316,13 +316,12 @@ def _whole_scan(lane):
     )
 
 
-def _clean_commit(report):
-    """A committed change was scanned completely and no lane found a problem."""
+def _clean_review(report):
+    """The selected change was scanned completely and no lane found a problem."""
     lanes = report["lanes"]
     passed = {("first-proof", "TEST_CAUGHT_BREAK")}
     return (
-        report["scope"] == "pr"
-        and report["verdict"] in ("PASS", "WARN")
+        report["verdict"] in ("PASS", "WARN")
         and not report.get("snapshot_changed")
         and sum(lane.get("lane") == "scan" for lane in lanes) == 1
         and all(
@@ -338,7 +337,8 @@ def _clean_commit(report):
 def _supersede_flags(report):
     if report["verdict"] in ("INCOMPLETE", "BLOCK"):
         return {"no_findings": _found_nothing(report)}
-    return {"clean_commit": _clean_commit(report)}
+    clean = _clean_review(report)
+    return {"clean_review": clean, "clean_commit": clean and report["scope"] == "pr"}
 
 
 def _supersede_summary(view, data):
@@ -355,6 +355,48 @@ def _supersede_summary(view, data):
         view["no_findings"] = flag is True
     elif view.get("receipt_bound"):
         view["clean_commit"] = data.get("clean_commit") is True
+    _pin_snapshot(view, data)
+
+
+def _pin_snapshot(view, data):
+    """Name the exact content a timeout, or its finished rerun, looked at.
+
+    Records without clean_review cannot show that their scan was complete.
+    """
+    if not view.get("receipt_bound"):
+        return
+    pin = view["binding"]["snapshot_sha256"]
+    if data["verdict"] == "INCOMPLETE" and not data["lanes"]:
+        view["timeout_snapshot"] = pin
+    elif data.get("clean_review") is True:
+        view["clean_snapshot"] = pin
+
+
+def _parse_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _snapshot_key(row, field):
+    """The same command on the same content. None never matches a stored key."""
+    target, pin = row.get("target_sha256"), row.get(field)
+    return (target, pin) if target and pin else None
+
+
+def _superseded_by_commit(row, clean):
+    """History, never a pass: this failure found nothing and later work came back clean."""
+    ended = _parse_time(row["heartbeat_at"])
+    newer = clean.get("clean_commit") if row.get("no_findings") else None
+    newer = newer or clean.get(_snapshot_key(row, "timeout_snapshot"))
+    if not (newer and ended and newer >= ended):
+        return False
+    row.update(history_only=True, superseded=True, resolved=False)
+    return True
 
 
 def _failure_to_keep(existing, row):

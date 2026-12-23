@@ -10824,7 +10824,9 @@ def _scan_lane(**changes):
     return {**lane, **changes}
 
 
-def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report):
+def _finish_check(
+    root, verdict, lanes, *, scope="staged", target=None, head="c" * 40, **report
+):
     """Record one check through the same path as the real command."""
     from factoryline import live_activity as live
 
@@ -10841,7 +10843,7 @@ def _finish_check(root, verdict, lanes, *, scope="staged", target=None, **report
         verdict=verdict,
         elapsed_ms=30,
         lanes=lanes,
-        snapshot=dict(base="b" * 40, head="c" * 40, change_sha256="d" * 64, paths=[]),
+        snapshot=dict(base="b" * 40, head=head, change_sha256="d" * 64, paths=[]),
         review=dict(
             priority="security",
             repair=repair,
@@ -10968,6 +10970,103 @@ def test_live_only_a_complete_clean_committed_check_supersedes(
     view = _finish_check(tmp_path, verdict, lanes, **extra)
     assert not view["issue_history"][-1].get("superseded")
     assert view["focus"]["situation"] == "ATTENTION"
+
+
+def _older_check(patch, *args, **kwargs):
+    """Record a check the way versions without the supersede flags did."""
+    from factoryline import live_activity as live
+
+    with patch.context() as older:
+        older.setattr(live, "_supersede_flags", lambda _report: {})
+        return _finish_check(*args, **kwargs)
+
+
+def _roll_over(root, monkeypatch):
+    """Push every earlier record out of the rolling history."""
+    from factoryline import live_activity as live
+
+    monkeypatch.setattr(live, "OPERATION_LIMIT", 2)
+    for _ in range(4):
+        live.LiveOperation(live.live_directory(root), "forge", "qa", "claude").record(
+            status="finished", exit_code=0
+        )
+    return live.live_view_snapshot(root)["focus"]["situation"]
+
+
+# A timeout whose cause is unknown, unlike the known scan timeout above.
+_UNEXPLAINED = dict(repair=None)
+
+
+@pytest.mark.parametrize("scope", ["pr", "staged"])
+def test_live_same_content_rerun_supersedes_its_own_timeout(
+    tmp_path, monkeypatch, scope
+):
+    timeout = (tmp_path, "INCOMPLETE", [])
+    view = _older_check(monkeypatch, *timeout, scope=scope, **_UNEXPLAINED)
+    assert view["focus"]["situation"] == "ATTENTION"
+    view = _finish_check(tmp_path, "WARN", [_scan_lane()], scope=scope)
+    old = view["issue_history"][0]
+    assert old["superseded"] and old["history_only"] and not old["resolved"]
+    assert view["resolved_commands"] == 0 and view["focus"]["situation"] == "GAPS"
+    # The answer survives after both records leave the rolling history.
+    assert _roll_over(tmp_path, monkeypatch) != "ATTENTION"
+    # A new timeout is judged on its own.
+    view = _older_check(monkeypatch, *timeout, scope=scope, **_UNEXPLAINED)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ({}, dict(head="e" * 40)),
+        ({}, dict(target="elsewhere")),
+        ({}, dict(lanes=[_scan_lane(review_index={"total": 1, "items": [None]})])),
+        ({}, dict(lanes=[_scan_lane(static_findings=1)])),
+        ({}, dict(lanes=[_scan_lane(complete=False)])),
+        ({}, dict(lanes=[_scan_lane(audited=0)])),
+        ({}, dict(lanes=[_scan_lane(pattern_state="ERROR")])),
+        ({}, dict(lanes=[_scan_lane(text_integrity={"omitted_count": 4})])),
+        ({}, dict(lanes=[_scan_lane(omitted=1)])),
+        ({}, dict(lanes=[])),
+        ({}, dict(lanes=[_scan_lane(), {"lane": "x", "state": "WARN"}])),
+        ({}, dict(verdict="INCOMPLETE")),
+        (dict(verdict="BLOCK", lanes=[_scan_lane()]), {}),
+        (dict(verdict="BLOCK"), {}),
+        (dict(lanes=[_scan_lane()]), {}),
+    ],
+)
+def test_live_same_content_rerun_never_hides_anything_else(
+    tmp_path, monkeypatch, first, second
+):
+    def fields(verdict, lanes, changes):
+        base = dict(verdict=verdict, lanes=lanes, scope="staged", **_UNEXPLAINED)
+        return base | changes
+
+    _finish_check(tmp_path, **fields("INCOMPLETE", [], first))
+    view = _finish_check(tmp_path, **fields("WARN", [_scan_lane()], second))
+    assert view["focus"]["situation"] == "ATTENTION"
+    assert not view["issue_history"][-1].get("superseded")
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+
+
+def test_live_older_review_cannot_prove_a_complete_scan(tmp_path, monkeypatch):
+    """Those records never said whether the scan read every file."""
+    fields = dict(scope="staged", **_UNEXPLAINED)
+    _older_check(monkeypatch, tmp_path, "INCOMPLETE", [], **fields)
+    view = _older_check(monkeypatch, tmp_path, "WARN", [_scan_lane()], **fields)
+    assert view["focus"]["situation"] == "ATTENTION"
+
+
+@pytest.mark.parametrize("lanes", [[], [_scan_lane(complete=False)]])
+def test_live_rerun_of_one_commit_keeps_another_commits_failure(
+    tmp_path, monkeypatch, lanes
+):
+    fields = dict(scope="staged", **_UNEXPLAINED)
+    _finish_check(tmp_path, "INCOMPLETE", [], **fields)
+    _finish_check(tmp_path, "INCOMPLETE", lanes, head="e" * 40, **fields)
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
+    _finish_check(tmp_path, "WARN", [_scan_lane()], **fields)
+    assert _roll_over(tmp_path, monkeypatch) == "ATTENTION"
 
 
 def test_live_overlapping_clean_check_does_not_supersede():
