@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Live session savings** — The Live pane no longer drops a token pair recorded in the same clock tick the session began, which could happen on Windows.
+- **Claude Code hooks** — Claude now hears about an open Live row for any brick at session start and once per change. When a check does not pass, the Stop hook names the verdict and next step. Commands that only read no longer count as edits, `sed -E -i` does, and `2>&1` no longer breaks a check. A check behind `cd` is refused with the command that counts. Reinstalling the Stop hook keeps `--strict`.
 - **YAML check speed** — Repeated reads in a file share checks for replaced builtins and matching import aliases. Each loader still gets its own decision. A changed source invalidates the shared evidence. Large cold scans can still reach their time limit.
 - **YAML readers** — Product code that reads YAML now shares one safe reader instead of nine separate spellings, which the security audit reported as unproven loaders. The parsed data, errors and duplicate-key checks are unchanged.
 - **Untraced database details** — `factory audit security` lists database details it could not trace as not verified and no longer fails for them alone. The report stays INCOMPLETE. Unread files, parse errors, limits, and a query on a missing table when the audit has read a schema still fail.
