@@ -1183,7 +1183,7 @@ def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
         assert not report.exists()
 
 
-def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
+def _runner_retry(tmp_path, jobs, tip="a" * 40, refusal=None, **run):
     """Run the workflow's own script against fake GitHub responses."""
     import shutil
     import subprocess
@@ -1204,7 +1204,7 @@ def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
         "head_repository": {"id": 1},
         **run,
     }
-    data = json.dumps({"run": event, "jobs": jobs, "tip": tip})
+    data = json.dumps({"run": event, "jobs": jobs, "tip": tip, "refusal": refusal})
     program = f"""
     const input = {data};
     const reruns = [];
@@ -1215,6 +1215,9 @@ def _runner_retry(tmp_path, jobs, tip="a" * 40, **run):
     }}}};
     const github = {{paginate: async () => input.jobs, rest: {{actions, repos}}}};
     const core = {{info() {{}}, notice() {{}}}};
+    if (input.refusal) actions.reRunWorkflowFailedJobs = async () => {{
+      throw Object.assign(new Error(input.refusal[1]), {{status: input.refusal[0]}});
+    }};
     const context = {{repo: {{owner: 'o', repo: 'r'}},
       payload: {{workflow_run: input.run, repository: {{id: 1}}}}}};
     (async () => {{ {step["with"]["script"]} }})().then(
@@ -1277,6 +1280,20 @@ def test_runner_retry_leaves_real_failures_and_stale_runs_alone(
     tmp_path, jobs, changes
 ):
     assert _runner_retry(tmp_path, jobs, **changes) == []
+
+
+def test_runner_retry_accepts_only_a_run_that_was_already_restarted(tmp_path):
+    import subprocess
+
+    jobs = [_UNSERVED, _MAC_SUMMARY]
+    running = "This workflow is already running - https://docs.github.com/rest"
+    assert _runner_retry(tmp_path, jobs, refusal=(403, running)) == []
+    for refusal in (
+        (403, "Resource not accessible by integration"),
+        (500, running),
+    ):
+        with pytest.raises(subprocess.CalledProcessError):
+            _runner_retry(tmp_path, jobs, refusal=refusal)
 
 
 def test_runner_retry_never_checks_out_code():
