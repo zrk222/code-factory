@@ -25,6 +25,7 @@ from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
     _HOSTS,
     _cd_check_rerun,
+    _blocks,
     _claude_prompt,
     _claude_start,
     _deny,
@@ -253,13 +254,6 @@ def _read_session(path: object) -> list[dict[str, Any]]:
         if isinstance(row, dict) and not row.get("isSidechain"):
             rows.append(row)
     return rows
-
-
-def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
-    content = (row.get("message") or {}).get("content")
-    if isinstance(content, str):
-        return [{"type": "text", "text": content}]
-    return [block for block in content or () if isinstance(block, dict)]
 
 
 def _claims(text: str) -> list[str]:

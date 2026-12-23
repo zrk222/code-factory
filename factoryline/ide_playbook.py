@@ -375,6 +375,13 @@ def _deny(reason: str) -> dict[str, Any]:
     }
 
 
+def _blocks(row: dict[str, Any]) -> list[dict[str, Any]]:
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    return [block for block in content or () if isinstance(block, dict)]
+
+
 def _final_text(rows: list[dict[str, Any]]) -> str:
     """Join the assistant text written after the last user or tool-result row."""
     parts: list[str] = []
