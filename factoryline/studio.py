@@ -3694,6 +3694,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             identity = activity_identity(self.studio_root)
             identity["assisted"] = getattr(self, "assistant", None) is not None
             binding = _guided_digest(_guided_canonical(identity))
+            self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
             self._serve_html(lambda token: _activity_html(token, binding))
             return True
         routes = {
@@ -3827,6 +3828,7 @@ class _LiveServer(ThreadingHTTPServer):
     """One process owns a Live port, including on Windows."""
 
     allow_reuse_address = os.name != "nt"
+    idle_seconds = 10 * 60  # Until its page is opened.
 
     def server_bind(self):
         if os.name == "nt":
@@ -3888,7 +3890,7 @@ def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
     verify_after = monotonic() + 10
-    while monotonic() - server.last_view < 600:
+    while monotonic() - server.last_view < server.idle_seconds:
         server.handle_request()
         if monotonic() >= verify_after:
             if _viewer_outdated():
