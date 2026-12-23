@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from . import read_yaml
 from . import deep_audit_io as _deep_audit_io
 import base64
 import functools
@@ -2696,18 +2697,11 @@ def verify_codeql_query_selection(inventory, *, baseline=None, disabled_rule_id=
         )
 
 
-def _yaml_safe_load(config):
-    """Parse YAML with the libyaml safe loader when present (same data, ~10x faster)."""
-    import yaml
-
-    return yaml.load(config, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-
-
 def _semgrep_rule_ids(config, *, mode=None):
     import yaml
 
     try:
-        rules = _yaml_safe_load(config)["rules"]
+        rules = read_yaml(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
@@ -2754,7 +2748,7 @@ def _semgrep_disable_rule_cached(config, rule_id, mode):
     import yaml
 
     try:
-        document = _yaml_safe_load(config)
+        document = read_yaml(config)
         rules = document["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(
