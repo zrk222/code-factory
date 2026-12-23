@@ -576,6 +576,19 @@ def test_yaml_safe_loader_survives_readonly_builtin_siblings(tmp_path, sibling):
     assert _yaml_reader_findings(tmp_path, sibling) == []
 
 
+def test_yaml_policy_reader_does_not_expose_the_loader_module(tmp_path):
+    import inspect
+
+    from factoryline.security_sensors import fast_checks
+
+    source = "\n".join(
+        inspect.getsource(reader)
+        for reader in (fast_checks._policy_yaml, fast_checks._policy_yaml_items)
+    )
+    assert _yaml_reader_findings(tmp_path, source) == []
+    assert _yaml_reader_findings(tmp_path, source + "\nunknown(yaml)\n") == [4, 5]
+
+
 def test_yaml_provider_index_shared_but_loader_verdicts_stay_independent(
     tmp_path, monkeypatch
 ):

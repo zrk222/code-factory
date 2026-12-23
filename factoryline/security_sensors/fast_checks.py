@@ -1032,18 +1032,20 @@ def _policy_yaml(text):
                 if isinstance(node, yaml.SequenceNode):
                     todo.extend(node.value)
                 elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml)
+                    yield from _policy_yaml_items(node, todo)
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, yaml):
+def _policy_yaml_items(node, todo):
+    from yaml import ScalarNode
+
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, yaml.ScalarNode) or key.value in keys:
+        if not isinstance(key, ScalarNode) or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, yaml.ScalarNode) and (
+        if isinstance(value, ScalarNode) and (
             rule := _policy_option(key.value, value.value)
         ):
             yield rule, key.start_mark.line + 1
