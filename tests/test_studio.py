@@ -13665,3 +13665,48 @@ def test_live_factory_celebration_and_camera_follow_the_current_state(tmp_path):
             assert page.locator("#foundry-floor").evaluate("""el =>
               !el.getAnimations({subtree:true}).some(a =>
                 ["hud-stamp","level-up"].includes(a.animationName))""")
+
+
+@pytest.mark.parametrize("start", ["balanced", "senior"])
+def test_live_icon_returns_to_the_main_factory_view(tmp_path, start):
+    from factoryline import live_activity as live
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    expect = api.expect
+    payload = live.live_view_snapshot(tmp_path)
+    url = "http://studio.test/activity?panel=1"
+    with api.sync_playwright() as playwright:
+        if not Path(playwright.chromium.executable_path).is_file():
+            pytest.skip("Live icon verification requires Chromium")
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page(
+                viewport={"width": 620, "height": 740}, reduced_motion="reduce"
+            )
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.route("http://studio.test/api/**", lambda r: r.fulfill(json=payload))
+            page.route(
+                url,
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html"),
+            )
+            page.goto(url)
+            page.locator(f'[data-cf-set-mode="{start}"]').click()
+            page.evaluate(
+                "toggleOpsDrawer(true); toggleRouterDrawer(true);"
+                "document.querySelector('.brick').click(); scrollTo(0, 900)"
+            )
+            expect(page.locator("#brick-detail")).to_be_visible()
+
+            home = page.get_by_role("link", name="Factory home")
+            home.press("Enter")
+
+            mode = page.locator('[data-cf-set-mode="factory"]')
+            expect(mode).to_have_attribute("aria-pressed", "true")
+            for panel in ("#ops-drawer", "#router-drawer", "#launch-drawer"):
+                expect(page.locator(panel)).to_be_hidden()
+            expect(page.locator("#brick-detail")).to_be_hidden()
+            expect(home).to_be_focused()
+            page.wait_for_function("scrollY === 0")
+            assert page.url == url  # stays in place, so the panel settings survive
+            assert errors == []
