@@ -3501,24 +3501,13 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _collect_spawned_parts(pool, chunks):
+def _collect_spawned_parts(pool, chunks, local=None):
     """Checkpoint ready chunks immediately, preserving deterministic batch order."""
-    from concurrent.futures import as_completed
+    from .credential_role_constructor_provider import _collect_scan_batches
 
-    pending = {}
-    parts = [None] * len(chunks)
-    try:
-        for index, chunk in enumerate(chunks):
-            pending[pool.submit(_run_spawned_scan_chunk, chunk)] = index
-        for future in as_completed(pending):
-            part = parts[pending.pop(future)] = future.result()
-            if part is not None:
-                for path, row in part[0]:
-                    scan_file_progress(path, row)
-    finally:
-        for future in pending:
-            future.cancel()
-    return parts
+    return _collect_scan_batches(
+        pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
+    )
 
 
 def _spawn_fallback(reason):
@@ -3528,7 +3517,9 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
-def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
+def map_scan_jobs_spawned(
+    jobs, workspace, retained, patterns, security_only, model, scan=None
+):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .credential_role_constructor_provider import (
         _spawn_precomputed_fingerprints,
@@ -3554,7 +3545,8 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
     try:
-        parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
+        local = (jobs, scan, retained)
+        parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks, local)
     except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
         retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
         return _spawn_fallback(spawn_pool_failure())

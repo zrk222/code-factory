@@ -2,6 +2,7 @@
 
 import ast
 from collections import deque
+from concurrent.futures import as_completed
 from .database_context_audit import (
     database_project_exports as database_project_exports,
     _db_python_imported_bindings as _db_python_imported_bindings,
@@ -5359,6 +5360,51 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
     if precomputed is not None:
         return [(*head, bucket, precomputed) for bucket in buckets if bucket]
     return [(*head, bucket) for bucket in buckets if bucket]
+
+
+def _local_scan_batch(chunks, local):
+    """Use the parent snapshot for one balanced bucket during worker startup."""
+    if not local or local[1] is None or len(chunks) < 3:
+        return []
+    jobs, _, retained = local
+    if len(jobs) < 2 * len(chunks):
+        return []
+    slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
+    paths = {job[0] for job in chunks.pop(slot)[6]}
+    selected = [job for job in jobs if job[0] in paths]
+    return sorted(selected, key=lambda job: len(retained[job[0]]))
+
+
+def _collect_scan_batches(pool, chunks, local, run_chunk, progress):
+    chunks = list(chunks)
+    selected = _local_scan_batch(chunks, local)
+    pending = {}
+    parts = [None] * len(chunks)
+
+    def drain(ready):
+        for future in ready:
+            part = parts[pending.pop(future)] = future.result()
+            if part is not None:
+                for path, row in part[0]:
+                    progress(path, row)
+
+    try:
+        for index, chunk in enumerate(chunks):
+            pending[pool.submit(run_chunk, chunk)] = index
+        if selected:
+            rows = []
+            for job in selected:
+                row = local[1](*job)
+                progress(job[0], row)
+                rows.append((job[0], row))
+                drain([f for f in pending if f.done()])
+            # Parent rows already share the enclosing batch's freshness checks.
+            parts.append((rows, None))
+        drain(as_completed(pending))
+    finally:
+        for future in pending:
+            future.cancel()
+    return parts
 
 
 def _spawn_precomputed_fingerprints(source):

@@ -897,6 +897,7 @@ def _dispatch_security_scan_jobs(
             test_file_patterns,
             security_only,
             source_model_out,
+            scan_one,
         )
         if spawned is not None:
             return spawned

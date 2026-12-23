@@ -7940,8 +7940,9 @@ def _scan_with_workers(audit, root, monkeypatch, workers):
     return audit.security_scan(root)
 
 
+@pytest.mark.parametrize("workers", [2, 3])
 def test_spawned_scan_workers_match_serial_audit_digest_exactly(
-    tmp_path, monkeypatch, spawn_pool_state
+    tmp_path, monkeypatch, spawn_pool_state, workers
 ):
     """The spawn pool must run and match the serial digest and findings exactly."""
     from factoryline import review_audits as audit
@@ -7965,8 +7966,12 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
     assert serial["state"] == "BLOCKED"
     assert scan_pool.last_scan_dispatch()["mode"] in ("serial", "fork")
-    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
-    assert pooled.scan_dispatch == {"mode": "spawn", "workers": 2, "fallback": None}
+    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, workers)
+    assert pooled.scan_dispatch == {
+        "mode": "spawn",
+        "workers": workers,
+        "fallback": None,
+    }
     assert pooled["audit_sha256"] == serial["audit_sha256"]
     assert pooled["findings"] == serial["findings"]
     assert "scan_dispatch" not in pooled
@@ -8173,6 +8178,46 @@ def test_spawn_scan_budget_restores_gc_after_failure(monkeypatch, threshold):
         assert observed == [(20000, 50, 50) if tune else configured]
     finally:
         gc.set_threshold(*original)
+
+
+def test_spawn_scan_keeps_parent_progress_while_children_start(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    jobs = [(tmp_path / str(i), (), {}, {}, None) for i in range(12)]
+    retained = {p: b"x" * (i + 1) for i, (p, *_) in enumerate(jobs)}
+    events, children = [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            assert len(children) < 2
+            future = Future()
+            children.append((future, [(job[0], "worker") for job in chunk[6]]))
+            return future
+
+    def scan(path, *_):
+        assert len(children) == 2
+        return "local"
+
+    def progress(path, row):
+        events.append((path, row))
+        for future, rows in children:
+            if not future.done():
+                future.set_result((rows, None))
+        return row
+
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 3, tmp_path, retained, (), True, {}, None
+    )
+    monkeypatch.setattr(scan_pool, "scan_file_progress", progress)
+    parts = scan_pool._collect_spawned_parts(Pool(), chunks, (jobs, scan, retained))
+    order = {job[0]: i for i, job in enumerate(jobs)}
+    rows = scan_pool._merge_spawned_chunks({}, parts, order)
+    assert events[0][1] == "local"
+    assert len(events) == len(set(events)) == len(jobs)
+    assert [p for p, _ in rows] == list(order)
+    assert [len(retained[p]) for p, who in events if who == "local"] == sorted(
+        len(retained[p]) for p, who in events if who == "local"
+    )
 
 
 def test_spawned_scan_saves_ready_rows_before_slow_first_chunk(monkeypatch):
