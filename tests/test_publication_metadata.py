@@ -462,7 +462,7 @@ def test_live_preview_pages_share_the_same_labelled_screenshot():
     asset = "assets/code-factory-live.png"
     assert (ROOT / "docs" / asset).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     movie = (ROOT / "docs/assets/code-factory-in-action.png").read_bytes()
-    assert movie.startswith(b"\x89PNG\r\n\x1a\n") and len(movie) < 4_000_000
+    assert movie.startswith(b"\x89PNG\r\n\x1a\n") and len(movie) < 1_048_576
     assert b"acTL" in movie and movie.count(b"fcTL") > 1
     for name in ("README", "docs/OVERVIEW", "docs/PREVIEW", "docs/PRODUCT_VISUALS"):
         page = (ROOT / f"{name}.md").read_text(encoding="utf-8")
