@@ -195,6 +195,28 @@ cross-packet exposure caveat. It cannot start a blind run. Supplying the
 pinned refinement key and two historical refinement tables makes the
 additional comparison explicitly guided.
 
+### Conditional development replay
+
+The two archived review rounds found 85 of 100 original defects on the
+exact reference line. A third pair reviewed 28 cases selected by prior
+agreement and remaining location space. It retained all 85 hits and added
+four, for **89/100**. The combined decision flagged **1/40** repaired
+controls. One original and one repair remained unclear. All 140 cases
+were accounted for.
+
+An operator with the original frozen predictions can verify the result locally.
+
+```sh
+python -m evals.run_detector_outcomes --lane baseline-first --conditional-replay /path/to/prediction-freeze.json --out conditional-replay.json
+```
+
+The replay checks the pinned capture, the routing decisions and each
+witness. It rejects guided inputs and any missing or extra review pair.
+The private capture is excluded from the distribution. Reviewers may
+have seen other packets. This exposed development result cannot authorize
+a blind run or establish independent recall or false-positive rates.
+
+
 For a new candidate, generate fresh packet IDs and use the issue and source
 only. Keep prior votes, navigation hints, fixes and the join key away from
 the reviewers. Each of two reviewers must return a complete table with a
@@ -210,22 +232,42 @@ wrapping may differ. The text is `WITNESS_FORMAT` in
 ```text
 For every PRESENT verdict, give input, actual and expected.
 Leave all three fields out of ABSENT and UNCLEAR verdicts.
-The input is a single literal, call or assignment with explicit values,
-such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
-is accepted. Empty containers alone, such as fn([]), are not.
-A small fixture can set up variables and use them in its final observation,
-as in a=1; run(a). Use two to six statements without imports. Assign each
-variable once, use every variable and give each setup call an argument.
-End with one plain call on its own, without a comparison, assignment or
-wrapping call. Pass only simple values or your variables to it. Do not call
-methods on your variables. Write get(c, 'a') instead of c.get('a').
-A command such as tool --all needs a plain program name, not a path like
-./tool --all, and at least one option.
-A concrete Windows drive path is also accepted.
+Prefer one call or plain assignment with literal values as the input, such as
+fn(x=0) or args={'limit': 0}. A call to a name or attribute without arguments,
+such as fn(), is accepted. Any other single statement needs at least one
+literal number, string, True, False or None. Write Field(size=1), not
+Field(size=Size). Empty containers do not count, as in fn([]).
+Never use ... as a value.
+Write a command as quoted arguments, such as main(['--all']), not tool all.
+Write a path as a whole string, such as load('C:/a/b.py'), not /a/b.py.
+Never put a space before a drive letter, as in run('cd C:/a; ls').
+Only when one statement is not enough, use a fixture such as a=1; run(a).
+A fixture has two to six statements, separated by semicolons or new lines,
+without imports. It has at most 20 values, counting every literal, container
+and variable use. Every step before the last assigns one new plain name,
+without annotations. Write b=put(a, 'k'), not put(a, 'k') on its own.
+Use every variable. Give each setup call an argument. End with one plain call
+on its own, without a comparison, assignment or wrapping call.
+Fixture calls use plain names without dots. Write norm(q), not Quat.norm(q).
+Write array([1]), not np.array([1]). Write get(c, 'a') instead of c.get('a').
+Do not call a variable. Write call(f, 2), not f(2). Do not call eval, exec,
+open, compile, input, system or __import__ in a fixture.
+Fixture arguments and assigned values are numbers, plain strings, True, False,
+None, your variables, or lists, tuples and dicts of these. An assigned value
+may also be one call. Nested calls, sets, operators, indexing, attributes,
+class names and * or ** unpacking are rejected. Give a nested value its own
+step. Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).
+A single statement has none of these fixture limits, so np.sum(np.array([1]))
+is accepted on its own.
 Keep the input within 2,048 characters and put explanations in the reason.
-Do not use shell chaining, hypothetical inputs or placeholders such as todo.
-The actual and expected results must differ.
-Quote string results when case or internal whitespace matters.
+Use only printable characters and new lines between steps. Inside strings,
+write escapes such as \t, \n or \xa0, never the character itself.
+Outside quotes, never use the words todo, tbd, placeholder, hypothetical or
+assuming, even as real names. Never use a string that is only 'placeholder' or
+a stand-in such as '<value>', '<name>' or '<string>', even as real data.
+The actual and expected results must differ. Quote both results when they
+differ only in case or whitespace. Use a quote mark that the result does not
+contain, such as "Symbol('X')".
 Each location contains only file and line.
 ```
 
