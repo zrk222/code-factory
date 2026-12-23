@@ -1842,7 +1842,7 @@
       html[data-panel="true"] header.bar {gap:4px;padding:0;align-items:center}
       html[data-panel="true"] .bar .brand {gap:5px;min-width:0}
       html[data-panel="true"] .bar .brand>div:last-child {min-width:0}
-      html[data-panel="true"] .bar .brand h1 {line-height:1.2;font-size:.9rem}
+      html[data-panel="true"] .bar .brand h1 {line-height:1.5;font-size:.9rem}
       html[data-panel="true"] #workflow-label:not(:empty) {
         margin:0;padding:0;border:0;background:none;line-height:1.5;
         font-size:.73rem;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
@@ -1890,6 +1890,21 @@
     .hud-medals {display:inline-flex;gap:3px}
     .hud-medals i {width:15px;height:15px;border-radius:50%;border:1.5px dashed var(--muted)}
     .hud-medals i[data-earned="true"] {border:1.5px solid #8a5a00;background:radial-gradient(circle at 34% 28%,#fff3c4,#f2b632 45%,#b8780c)}
+    /* A result rides the line once. The repair control stays in reach. */
+    #scan-outcome {display:none}
+    [data-cf-mode="factory"] #scan-outcome:not([hidden]) {
+      --signal:#69f4b2;grid-row:3;place-self:start center;margin-top:8px;z-index:3;pointer-events:none;
+      display:flex;align-items:center;gap:9px;padding:7px 15px 7px 7px;
+      background:linear-gradient(#19372f,#09271e);border:1px solid var(--signal);border-radius:12px;
+      color:#fff;font-size:1rem;line-height:1.5;font-weight:750;letter-spacing:.01em;
+      box-shadow:inset 0 1px #ffffff45,0 3px #081920,0 6px 18px #03161f66;
+    }
+    [data-cf-mode="factory"] #scan-outcome[data-repair="true"]:not([hidden]) {
+      --signal:#ff8187;background:linear-gradient(#50262c,#36171e);
+    }
+    #scan-outcome svg {width:36px;height:36px;padding:5px;border-radius:50%;background:var(--signal);color:#06251c}
+    #scan-outcome[data-repair="true"] svg {color:#381116}
+    #foundry-jump[data-repair="true"] {border-color:var(--danger);color:var(--danger)}
     #hud-seal {margin-left:auto;color:var(--accent);border-color:var(--accent);animation:hud-stamp .5s cubic-bezier(.2,1.4,.4,1)}
     @keyframes hud-stamp {from{transform:scale(1.35);opacity:0}}
     [data-cf-mode="factory"] .foundry-stage-pills {
@@ -1898,7 +1913,7 @@
     }
     [data-cf-mode="factory"] .foundry-stage-pills button {
       min-height:52px;padding:6px 2px;border-radius:0;background:var(--panel);
-      color:var(--text);line-height:1.35;box-shadow:inset 0 3px 0 transparent;
+      color:var(--text);line-height:1.5;box-shadow:inset 0 3px 0 transparent;
     }
     [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="active"] {box-shadow:inset 0 3px 0 var(--warm);text-decoration:none;color:var(--warm)}
@@ -2113,7 +2128,7 @@
       #foundry-floor #summary .stat-card:not(.stat-tokens) {padding:7px 4px 5px;border:1px solid var(--fx-edge)}
       #foundry-floor #summary .stat-card[data-alert="true"] {border-color:var(--danger);background:var(--fx-key),color-mix(in srgb,var(--danger) 16%,var(--panel-2))}
       #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {
-        min-width:2.6em;padding:0 8px;text-align:center;font-family:var(--fx-digits);font-size:1.3rem;line-height:1.35;letter-spacing:.02em;
+        min-width:2.6em;padding:0 8px;text-align:center;font-family:var(--fx-digits);font-size:1.3rem;line-height:1.5;letter-spacing:.02em;
       }
       #foundry-floor #summary :is(.stat-running,.stat-resolved) .stat-value {color:var(--fx-ok)}
       #foundry-floor #summary .stat-complete .stat-value {color:var(--fx-busy)}
@@ -2190,24 +2205,24 @@
         /* Counters: number above name, one short row. */
         #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin-top:6px}
         #foundry-floor #summary {gap:5px}
-        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:50px;padding:2px}
-        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;font-size:1.15rem;line-height:1.35}
-        #foundry-floor #summary .stat-label {gap:0;line-height:1.4;order:2}
-        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.4;white-space:nowrap}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:50px;padding:0 2px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;font-size:1.15rem;line-height:1.5}
+        #foundry-floor #summary .stat-label {gap:0;line-height:1.5;order:2}
+        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.5;white-space:nowrap}
         #foundry-floor #summary .stat-label .stat-jump::before {display:none}
         /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
         #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
         #foundry-floor #attention-card {overflow:visible}
         #foundry-floor #summary #prior-checks::before {content:"+" attr(data-count) " old";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
-        #foundry-floor #token-savings {padding:2px 8px}
-        #meter-table {line-height:1.35}
+        #foundry-floor #token-savings {padding:0 8px}
+        #meter-table {line-height:1.5}
         #meter-table :is(td,th) {padding-block:0}
-        #foundry-floor #token-savings .meter-foot {line-height:1.35}
+        #foundry-floor #token-savings .meter-foot {line-height:1.5}
         #summary #token-savings #meter-open {min-height:20px}
         #foundry-floor {padding-bottom:7px}
         .pipeline-wrap {padding:7px 8px 8px}
         .pipeline-title-group {flex-wrap:wrap;gap:3px 8px;min-width:0;max-width:100%}
-        #work-signal {flex:1 1 130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4}
+        #work-signal {flex:1 1 130px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.5}
         .handoff-banner {margin-bottom:0;padding:2px 6px}
         .handoff-chain {flex-wrap:nowrap;min-width:0}
         .handoff-chain .handoff-node {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--fx-label);font-stretch:85%}
@@ -2215,13 +2230,13 @@
         .handoff-banner .handoff-tag {padding-inline:8px;letter-spacing:.02em}
       }
       /* Three machines a row: picture beside the name, one line of purpose, then the state. */
-      &[data-panel="true"] .brick {min-height:0;padding-block:4px 8px}
+      &[data-panel="true"] .brick {min-height:0;padding-block:3px 5px}
       &[data-panel="true"] .brick:not([data-brick="redteam"]) {display:grid;grid-template-columns:30px minmax(0,1fr);align-items:center;gap:1px 5px;padding-inline:5px}
       &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {grid-area:1/1;width:30px;height:21px}
       &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-head {grid-area:1/2}
-      &[data-panel="true"] .brick .brick-title {line-height:1.25;letter-spacing:0;font-stretch:75%}
+      &[data-panel="true"] .brick .brick-title {line-height:1.5;letter-spacing:0;font-stretch:75%}
       &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-description {display:block;grid-area:2/1/3/3;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {grid-area:3/1/4/3;justify-self:start;max-width:100%;margin:0;padding:0 4px;white-space:normal;line-height:1.35;font-family:var(--fx-label);font-stretch:80%;letter-spacing:0}
+      &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {grid-area:3/1/4/3;justify-self:start;max-width:100%;margin:0;padding:0 4px;white-space:normal;line-height:1.5;font-family:var(--fx-label);font-stretch:80%;letter-spacing:0}
       &[data-panel="true"] .brick-state::before {margin:0 5px 0 1px}
       &[data-panel="true"] .brick[data-brick="redteam"] .brick-state {grid-area:1/3/3/4;align-self:center;margin:0}
       @media(max-width:400px) {
@@ -2279,12 +2294,12 @@
         #foundry-floor {margin-bottom:4px}
         .grid-2 .panel {margin-block:0}
         &[data-panel="true"] main {padding-bottom:calc(58px + env(safe-area-inset-bottom, 0px))}
-        :is(.panel,#auto-audit) {padding:5px 9px 4px}
+        :is(.panel,#auto-audit) {padding:3px 9px}
         .panel :is(h2,#proof-heading) {margin-bottom:3px}
         :is(.run summary,#audit-launch>summary,.access-note>summary) {position:relative;margin:-10px 0 -9px;padding:12px 0;line-height:20px}
         :is(.run details,#audit-launch,.access-note)[open]>summary {margin-bottom:0}
         .timeline li.run {padding-block:5px 6px;row-gap:1px}
-        .timeline li:not(.run,[hidden]) {display:block;padding:5px 0;line-height:1.45}
+        .timeline li:not(.run,[hidden]) {display:block;padding:5px 0;line-height:1.5}
         .timeline li:not(.run)>*+* {margin-inline-start:8px}
         .timeline li:last-child {padding-bottom:2px;border-bottom:0}
         .timeline:not(:empty) {padding-block:0 2px;margin-top:3px}
@@ -2292,15 +2307,15 @@
         #brick-detail-title {margin:0}
         #brick-detail .panel-head :is(#back-bricks,.copy-cmd) {position:relative;min-height:36px;margin:0}
         #brick-detail .panel-head :is(#back-bricks,.copy-cmd)::after {content:"";position:absolute;inset:-6px 0}
-        #brick-remedy:not([hidden]) {margin-block:3px;padding:4px 9px;line-height:1.4;font-size:.88rem}
+        #brick-remedy:not([hidden]) {margin-block:3px;padding:4px 9px;line-height:1.5;font-size:.88rem}
         #bridge-title {display:flex;flex-wrap:wrap;align-items:center;gap:3px 6px;width:auto;padding-inline:9px;font-size:.88rem;font-stretch:75%;letter-spacing:0}
         #bridge-title .pill {min-height:0;padding:0 6px;font-size:max(12px,.8rem)}
         #bridge .actions :is(button,a) {padding-inline:8px;font-size:.82rem;white-space:nowrap}
         #bridge .actions .primary {min-height:44px;padding-block:4px}
-        #bridge .details {line-height:1.4}
-        #weekly>summary {padding-block:3px;line-height:1.4}
+        #bridge .details {line-height:1.5}
+        #weekly>summary {padding-block:3px;line-height:1.5}
         #week-head {display:inline;margin:0 0 0 6px}
-        :is(#proof-count,#proof-next):not([hidden]) {display:inline;line-height:1.4;font-size:.86rem}
+        :is(#proof-count,#proof-next):not([hidden]) {display:inline;line-height:1.5;font-size:.86rem}
         #project-impact {margin-block:1px}
         #token-lab {padding-block:0}
         #token-lab>summary {line-height:28px}
@@ -2309,7 +2324,7 @@
         .timeline li:not(.run) strong {font-size:inherit}
         .proof-outcomes {padding-bottom:3px}
         footer.bar {padding:4px 12px 3px;gap:0}
-        footer.bar p {font-size:max(12px,.76rem);line-height:1.4}
+        footer.bar p {font-size:max(12px,.76rem);line-height:1.5}
         .cf-support {gap:0 10px;font-size:max(12px,.78rem)}
         .cf-support a {font-size:inherit}
       }
@@ -2339,7 +2354,7 @@
         &[data-panel="true"] .brick:not([data-brick="redteam"]) {grid-template-columns:24px minmax(0,1fr);column-gap:4px}
         &[data-panel="true"] .brick:not([data-brick="redteam"]) .glyph {width:26px;height:18px}
         &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-title {white-space:nowrap}
-        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {padding:0 2px;font-size:12px;font-stretch:75%}
+        &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state {padding:0 2px;font-size:.85rem;font-stretch:75%}
         &[data-panel="true"] .brick:not([data-brick="redteam"]) .brick-state::before {margin-right:4px}
       }
       /* Calm means still: no pulse, sweep or key travel anywhere on the page. */
@@ -2787,6 +2802,10 @@
             <strong id="foundry-handoff-chip" hidden></strong>
           </div>
           <button type="button" class="chip" id="foundry-jump">Next step</button>
+        </div>
+        <div id="scan-outcome" role="status" aria-atomic="true" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path/></svg>
+          <span></span>
         </div>
         <div class="foundry-stage-wrap" aria-hidden="true">
           <div class="foundry-scene" data-render="pending">
@@ -3773,6 +3792,7 @@
     const missingScope = row => (row.brick==="factory" && ["scan","check"].includes(row.action) || row.action==="command")
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
+      if (row.superseded) return "Superseded, not passed. This run recorded no findings. A later check of committed work found no problems.";
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
       if (row.brick==="factory" && row.action==="audit" && row.exit_code===2)
         return "Open the audit result. Fix the failed check or stale evidence, then rerun the same audit.";
@@ -3824,6 +3844,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.superseded ? row.verdict + " · superseded"
       : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
@@ -3858,7 +3879,7 @@
       const fields=["brick","action","host","status","started_at","heartbeat_at","elapsed_ms","exit_code",
         "verdict","target_sha256","receipt_sha256","observations","retry_started_at","retry_receipt_sha256"];
       return {schema:"factory.error-replay.v1", ...Object.fromEntries(fields.filter(k=>row[k]!=null).map(k=>[k,row[k]])),
-        disposition:row.resolved?"resolved":row.history_only?"historical":"open",
+        disposition:row.resolved?"resolved":row.superseded?"superseded":row.history_only?"historical":"open",
         authority:"observation_only"};
     }
     function replayAction(node,label,run) {
@@ -5697,7 +5718,7 @@
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
-        : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+        : issue?"Fix the reported cause. A passing retry of the same scope clears it. A timeout or Git change that recorded no findings can move to history after a later clean check of committed work. Strict and required checks stay open."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
       pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
@@ -6946,6 +6967,32 @@
     /* A command can start and finish between two frames. Show the line running briefly so that it is seen. */
     const GLIMPSE_MS=3000;
     let seenWork, glimpse=null, glimpseTimer;
+    const resultSign=pilotNode("scan-outcome");
+    let resultTimer, resultMotion;
+    function clearScanSign() {
+      clearTimeout(resultTimer);
+      resultMotion?.cancel();
+      resultSign.hidden=true;
+    }
+    function showScanSign(failed) {
+      clearScanSign();
+      resultSign.dataset.repair=String(failed);
+      resultSign.querySelector("path").setAttribute("d",failed?"M6 6l12 12M18 6L6 18":"M4 12l5 5L20 6");
+      resultSign.querySelector("span").textContent=failed?"Scan failed":"Scan passed";
+      resultSign.hidden=false;
+      const goal=pilotNode("foundry-jump");
+      if (floor.dataset.toneMode==="solo" && !matchMedia("(prefers-reduced-motion: reduce)").matches && resultSign.animate) {
+        const here=resultSign.getBoundingClientRect(), there=goal.getBoundingClientRect();
+        const x=there.left-here.left+(there.width-here.width)/2;
+        const y=there.top-here.top+(there.height-here.height)/2;
+        const end=failed ? "translate("+x+"px,"+y+"px) scale(.26)" : "translateY(-6px)";
+        resultMotion=resultSign.animate([
+          {opacity:0,transform:"scale(.86)"},{offset:.08,opacity:1,transform:"none"},
+          {offset:failed ? .66 : .9,opacity:1,transform:"none"},{opacity:0,transform:end}
+        ],{duration:2500,easing:"linear",fill:"forwards"});
+      }
+      resultTimer=setTimeout(clearScanSign,2500);
+    }
     function finishedUnseen(data) {
       const past=seenWork, key=op=>[op.brick,op.action,op.started_at].join(" ");
       const rows=(data.operations||[]).filter(op=>Number.isFinite(Date.parse(op.started_at)));
@@ -6953,11 +7000,21 @@
       seenWork={ended:new Set(ended.map(key)),live:new Set(rows.filter(op=>op.status==="running").map(key)),
         newest:Math.max(past?.newest ?? -Infinity,...rows.map(op=>Date.parse(op.started_at)))};
       if (!past) return [];
-      return ended.filter(op=>!past.ended.has(key(op)) && !notRun(op) &&
-        (past.live.has(key(op)) ? op.elapsed_ms<GLIMPSE_MS : Date.parse(op.started_at)>=past.newest));
+      const fresh=ended.filter(op=>!past.ended.has(key(op)) && !notRun(op) &&
+        (past.live.has(key(op)) || Date.parse(op.started_at)>=past.newest));
+      const scan=rows.find(op=>op.brick==="factory" && op.action==="scan");
+      if (!resultSign.hidden && (!scan || data.active_by_brick?.factory || fresh.some(needsReview))) clearScanSign();
+      if (scan && fresh.includes(scan) && scan.status==="finished" && !scan.resolved && !scan.history_only && !data.active_by_brick?.factory) {
+        const blocked=scan.verdict==="BLOCK" || (Number.isInteger(scan.exit_code) && scan.exit_code!==0 && scan.verdict!=="INCOMPLETE");
+        if (blocked) showScanSign(true);
+        else if (scan.verdict==="PASS" && scan.exit_code===0 && pinOK(scan.receipt_sha256) &&
+                 scan.observations===0 && !scan.policy_gaps?.length && !fresh.some(needsReview)) showScanSign(false);
+        else clearScanSign();
+      }
+      return fresh.filter(op=>!past.live.has(key(op)) || op.elapsed_ms<GLIMPSE_MS);
     }
     function noteFinishedWork(data,stopped) {
-      if (stopped) { seenWork=undefined; glimpse=null; clearTimeout(glimpseTimer); return; }
+      if (stopped) { clearScanSign(); seenWork=undefined; glimpse=null; clearTimeout(glimpseTimer); return; }
       const ended=finishedUnseen(data);
       if (!ended.length) return;
       // A failed or interrupted command stops the line at once. Only good work is shown running.
@@ -6980,7 +7037,7 @@
       const work=stopped ? [] : [...ops.values()];
       // An assembly command only waits for its current stage, so the stage shows where the work is.
       const acting=owner && owner!=="factory" ? work.filter(op=>op.brick!=="factory" || !/^(assemble|continue)$/.test(op.action)) : work;
-      noteFinishedWork(data,stopped);
+
       const busy=!stopped && (work.length>0 || workPending(data));
       const issues=Number(attentionCount.textContent)||0;
       const waiting=data.assembly?.status==="waiting_for_human" || check?.milestone==="checkpoint";
@@ -6995,6 +7052,14 @@
       const detail=(context?context+" · ":"")+summary+(!stopped && !busy && Number.isFinite(elapsedMs)?" · "+elapsed(elapsedMs):"");
       const trouble=stopped || !issues ? [] : [...new Set(cards.filter(card=>card.dataset.openError==="true").map(card=>
         STAGE_KEYS.indexOf(stationFor({brick:card.dataset.brick,action:data.latest_by_brick?.[card.dataset.brick]?.action || ""}))))].filter(i=>i>=0);
+      const alert=!stopped && issues>0;
+      const jump=pilotNode("foundry-jump");
+      jump.hidden=!!stopped;
+      const repair=alert && (data.issue_history||[]).some(op=>op.brick==="factory" && op.action==="scan" && !op.resolved && !op.history_only && needsReview(op) && op.verdict!=="INCOMPLETE");
+      jump.dataset.repair=String(repair);
+      const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
+      noteFinishedWork(data,stopped);
       const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
         transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
       if (line===lastLine) return paintScene();
@@ -7004,9 +7069,8 @@
       const stations=new Set(acting.map(stationFor));
       if (busy && !stations.size) stations.add("security");
       const station=stations.size>1?"multi":[...stations][0] || "idle";
-      const alert=!stopped && issues>0;
       Object.assign(floor.dataset,{paused:String(stopped),cooking:String(busy),alert:String(alert),
-        pace:acting.length>1?"turbo":"normal",station,line:busy||glimpse?"run":"still",sealed:String(!!sealed),waiting:String(!stopped && waiting)});
+        pace:acting.length>1?"turbo":"normal",station,sealed:String(!!sealed),waiting:String(!stopped && waiting)});
       const label=paused?"Paused":failures?"Disconnected":document.hidden?"Away":busy?"Working":alert?"Needs attention":
         waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
@@ -7018,9 +7082,7 @@
       pilotNode("foundry-status-pill").textContent=label;
       pilotNode("foundry-now-cooking").textContent=busy ?
         (action.slice(0,2).join(" + ")||"Checking staged changes")+(action.length>2?" + "+(action.length-2)+" more":"")+(alert?" · "+advice:"") : advice;
-      const jump=pilotNode("foundry-jump");
-      jump.hidden=!!stopped;
-      jump.textContent=alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      floor.dataset.line=busy||glimpse?"run":"still";
       const transfer=pilotNode("foundry-handoff-chip");
       transfer.hidden=!transition;
       if (transition) transfer.textContent=names[brickOf(last.from_module)]+" → "+names[owner];

@@ -248,3 +248,171 @@ def build_proof_delta_telemetry(
         "execution": False,
     }
     return {**base, "telemetrySha256": _sha(base)}
+
+
+def _pattern_status(scan):
+    """pattern_matches counts files eligible for patterns. It never counts findings."""
+    count = scan.get("pattern_files")
+    matched = scan.get("pattern_matches", count or None)
+    if (
+        scan.get("pattern_state") != "OK"
+        or type(count) is not int
+        or count < 0
+        or type(matched) is not int
+        or matched != count
+    ):
+        return "incomplete"
+    return "checked" if count else "no_matching_files"
+
+
+def _finding_free(lane):
+    """Only the scan lane may be read this way. Any other lane has its own verdict."""
+    index = lane.get("review_index")
+    counts = [lane.get(k) for k in ("static_findings", "leads")]
+    return (
+        lane.get("lane") == "scan"
+        and lane.get("state") != "BLOCK"
+        and "workers" not in lane
+        and isinstance(index, dict)
+        and index.get("total") == 0
+        and all(type(n) is int and n == 0 for n in counts)
+        and not (lane.get("file_policy") or {}).get("leads")
+        and not (lane.get("text_integrity") or {}).get("findings")
+    )
+
+
+def _found_nothing(report):
+    """Accept two known causes only. An unexplained block may be a failed proof."""
+    controls = report.get("security_controls") or {}
+    if (
+        report.get("policy") not in ("observe", "warn")
+        or report.get("task")
+        or report.get("required_security")
+        or controls.get("missing_required")
+    ):
+        return False
+    lanes = report["lanes"]
+    if report["verdict"] == "INCOMPLETE":
+        return not lanes and report.get("timed_out_lane") == "scan"
+    return (
+        report.get("snapshot_changed") is True
+        and len(lanes) <= 1
+        and all(map(_finding_free, lanes))
+    )
+
+
+def _whole_scan(lane):
+    """Every selected file was read. Unconfirmed database details may remain."""
+    text = lane.get("text_integrity") or {}
+    return (
+        _finding_free(lane)
+        and lane.get("complete") is True
+        and type(lane.get("audited")) is int
+        and lane["audited"] > 0
+        and lane.get("omitted") == 0
+        and _pattern_status(lane) != "incomplete"
+        and not (lane.get("file_policy") or {}).get("gaps")
+        and not text.get("omitted_count")
+    )
+
+
+def _clean_commit(report):
+    """A committed change was scanned completely and no lane found a problem."""
+    lanes = report["lanes"]
+    passed = {("first-proof", "TEST_CAUGHT_BREAK")}
+    return (
+        report["scope"] == "pr"
+        and report["verdict"] in ("PASS", "WARN")
+        and not report.get("snapshot_changed")
+        and sum(lane.get("lane") == "scan" for lane in lanes) == 1
+        and all(
+            _whole_scan(lane)
+            if lane.get("lane") == "scan"
+            else lane.get("state") == "PASS"
+            or (lane.get("lane"), lane.get("state")) in passed
+            for lane in lanes
+        )
+    )
+
+
+def _supersede_flags(report):
+    if report["verdict"] in ("INCOMPLETE", "BLOCK"):
+        return {"no_findings": _found_nothing(report)}
+    return {"clean_commit": _clean_commit(report)}
+
+
+def _supersede_summary(view, data):
+    """Older records cannot tell a strict or proof block apart. Trust timeouts only."""
+    if data["verdict"] in ("INCOMPLETE", "BLOCK"):
+        flag = data.get("no_findings")
+        if flag is None:
+            flag = (
+                data["verdict"] == "INCOMPLETE"
+                and not data["lanes"]
+                and not data.get("task")
+                and view["review"].get("repair") == "staged_latency"
+            )
+        view["no_findings"] = flag is True
+    elif view.get("receipt_bound"):
+        view["clean_commit"] = data.get("clean_commit") is True
+
+
+def _failure_to_keep(existing, row):
+    """Return the record to weigh against row, {} to replace it, None to keep it."""
+    known, incoming = (bool(r.get("no_findings")) for r in (existing, row))
+    if known and not incoming:
+        return {}  # Findings always replace a failure that found nothing.
+    if incoming and existing and not known:
+        return None
+    if known and str(existing.get("heartbeat_at")) < str(row.get("heartbeat_at")):
+        return {}  # The later run may have outlasted a clean check.
+    return existing
+
+
+def _daily_milestone(report):
+    """Keep only a bounded result from the local check, never incident details."""
+    if report["verdict"] == "BLOCK":
+        if any(
+            row.get("lane") == "assembly"
+            and (row.get("build") or {}).get("status") == "waiting_for_human"
+            for row in report["lanes"]
+        ):
+            return "checkpoint"
+        return "blocked"
+    if report["verdict"] != "PASS":
+        return "review"
+    proof = report.get("regression") or {}
+    if proof.get("state") == "VERIFIED" and all(
+        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
+        for key in (
+            "patch_sha256",
+            "proof_sha256",
+            "rehearsal_sha256",
+            "contract_sha256",
+        )
+    ):
+        return "repair"
+    return "passed"
+
+
+def _last_gates(operations):
+    """Do not let an older failure take over after the recent list rolls over."""
+    gates = {}
+    actions = {
+        "architecture",
+        "audit",
+        "check",
+        "scan",
+        "verify-workers",
+        "qa",
+        "strict",
+        "challenge",
+        "verify",
+        "gate",
+    }
+    for row in operations:
+        if row["action"] in actions and row["status"] == "finished":
+            prior = gates.get(row["brick"])
+            if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
+                gates[row["brick"]] = row
+    return gates

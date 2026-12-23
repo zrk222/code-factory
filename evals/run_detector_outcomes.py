@@ -556,6 +556,65 @@ def _refine_sites(first, second):
     return "UNCLEAR", set()
 
 
+def _conditional_sites(first, second, extra):
+    """Route by reviewer agreement only. No case identities or reference coordinates."""
+    state, kept = _refine_sites(first, second)
+    x, y = _agreed_sites(first), _agreed_sites(second)
+    needs_review = (
+        state != "ABSENT"
+        and len(kept) < 3
+        and (state == "UNCLEAR" or not x or not y or x[0] != y[0])
+    )
+    if needs_review != (extra is not None):
+        raise ValueError("Conditional routing mismatch")
+    if not extra or any(a == b == "ABSENT" for (a, _), (b, _) in (first, second)):
+        return state, kept
+    shared = _agreed_sites(extra)
+    if not shared or any(v != "PRESENT" for v, _ in extra):
+        return state, kept
+    for site in shared:
+        if len(kept) == 3:
+            break
+        kept.add(site)
+    return "PRESENT", kept
+
+
+def _conditional_votes(path, keys):
+    """Reproduce one frozen development experiment. Never dispatch a reviewer."""
+    from evals import score_benchmark as score
+
+    raw = path.read_bytes()
+    if sha(raw) != "fcf7b957b71f8a47359bcb9c700b8f2a22f2230fc77e77824fa4e5f05a40e764":
+        raise ValueError("Changed conditional capture")
+    frozen = json.loads(raw, object_pairs_hook=lab._swe_fields)
+    pairs = frozen["votes"]
+    if len({row["session_sha256"] for row in frozen["captures"]}) != 2 * len(pairs):
+        raise ValueError("Repeated conditional session")
+    result = {}
+    for token, pair in pairs.items():
+        for vote in pair:
+            score.predictions([vote], {token: keys[token]})
+            if vote["verdict"] == "PRESENT":
+                _check_qualification_witness(vote)
+        a, b = _ranked_votes(*([vote] for vote in pair))
+        result[token] = a[token], b[token]
+    return result, sha(raw), frozen["protocol_sha256"]
+
+
+def review_capacity(packets, completed, attempts, cap):
+    """Count valid replies once, charging every attempt including failed calls."""
+    if any(type(n) is not int for n in (packets, completed, attempts, cap)):
+        raise ValueError("Expected integer review counts")
+    remaining = 2 * packets - completed
+    if packets <= 0 or remaining < 0 or not 0 <= completed <= attempts <= cap:
+        raise ValueError("Invalid review counts")
+    if attempts + remaining > cap:
+        raise ValueError(
+            f"Need {remaining} more replies, only {cap - attempts} calls available"
+        )
+    return remaining
+
+
 def _refinement_votes(paths, keys, *, rubric=REFINEMENT_RUBRIC):
     from evals import score_benchmark as score
 
@@ -581,7 +640,7 @@ def _refinement_votes(paths, keys, *, rubric=REFINEMENT_RUBRIC):
     return ranked, [pin for _, pin in series], [rows for rows, _ in series]
 
 
-def _refinement_metrics(cases, keys, votes, prior):
+def _refinement_metrics(cases, keys, votes, prior, *, followups=None):
     from collections import Counter
 
     lookup = {c["case_id"]: c for c in cases}
@@ -592,7 +651,11 @@ def _refinement_metrics(cases, keys, votes, prior):
         ident = key["case_id"]
         first = prior[ident]["pair"]
         second = tuple(table[token] for table in votes)
-        verdict, locations = _refine_sites(first, second)
+        verdict, locations = (
+            _refine_sites(first, second)
+            if followups is None
+            else _conditional_sites(first, second, followups.get(token))
+        )
         case = lookup[ident]
         counts[case["kind"]][verdict] += 1
         if {a for (a, _), (b, _) in (first, second) if a == b} == {"PRESENT", "ABSENT"}:
@@ -803,7 +866,7 @@ def _run_v4(parser, args, cases):
     return replay_v4(args, cases)
 
 
-def baseline_first(join=None, join_pin=None, reviews=None):
+def baseline_first(join=None, join_pin=None, reviews=None, *, conditional=None):
     """Exercise the original pair first. This replay can never authorize a draw."""
     from evals import paired_review as panel, score_benchmark as score
 
@@ -846,6 +909,18 @@ def baseline_first(join=None, join_pin=None, reviews=None):
         adapter_sha256=sha(Path(panel.__file__).read_bytes()),
     )
     inputs = (join, join_pin, reviews)
+    if conditional is not None:
+        if any(inputs):
+            raise ValueError("Cannot mix guided tables and a conditional capture")
+        followups, digest, protocol = _conditional_votes(conditional, keys)
+        result.update(
+            lane="conditional-development-replay",
+            original_plus_witness=result["metrics"],
+            metrics=_refinement_metrics(cases, keys, votes, prior, followups=followups),
+            conditional_pairs=len(followups),
+            prediction_sha256=digest,
+            protocol_sha256=protocol,
+        )
     if any(inputs):
         if not all(inputs):
             raise ValueError("Supply the pinned refinement key and both review files")
@@ -900,22 +975,42 @@ _BINDINGS = {
 WITNESS_FORMAT = """\
 For every PRESENT verdict, give input, actual and expected.
 Leave all three fields out of ABSENT and UNCLEAR verdicts.
-The input is a single literal, call or assignment with explicit values,
-such as fn(x=0) or args={'limit': 0}. A call without arguments, such as fn(),
-is accepted. Empty containers alone, such as fn([]), are not.
-A small fixture can set up variables and use them in its final observation,
-as in a=1; run(a). Use two to six statements without imports. Assign each
-variable once, use every variable and give each setup call an argument.
-End with one plain call on its own, without a comparison, assignment or
-wrapping call. Pass only simple values or your variables to it. Do not call
-methods on your variables. Write get(c, 'a') instead of c.get('a').
-A command such as tool --all needs a plain program name, not a path like
-./tool --all, and at least one option.
-A concrete Windows drive path is also accepted.
+Prefer one call or plain assignment with literal values as the input, such as
+fn(x=0) or args={'limit': 0}. A call to a name or attribute without arguments,
+such as fn(), is accepted. Any other single statement needs at least one
+literal number, string, True, False or None. Write Field(size=1), not
+Field(size=Size). Empty containers do not count, as in fn([]).
+Never use ... as a value.
+Write a command as quoted arguments, such as main(['--all']), not tool all.
+Write a path as a whole string, such as load('C:/a/b.py'), not /a/b.py.
+Never put a space before a drive letter, as in run('cd C:/a; ls').
+Only when one statement is not enough, use a fixture such as a=1; run(a).
+A fixture has two to six statements, separated by semicolons or new lines,
+without imports. It has at most 20 values, counting every literal, container
+and variable use. Every step before the last assigns one new plain name,
+without annotations. Write b=put(a, 'k'), not put(a, 'k') on its own.
+Use every variable. Give each setup call an argument. End with one plain call
+on its own, without a comparison, assignment or wrapping call.
+Fixture calls use plain names without dots. Write norm(q), not Quat.norm(q).
+Write array([1]), not np.array([1]). Write get(c, 'a') instead of c.get('a').
+Do not call a variable. Write call(f, 2), not f(2). Do not call eval, exec,
+open, compile, input, system or __import__ in a fixture.
+Fixture arguments and assigned values are numbers, plain strings, True, False,
+None, your variables, or lists, tuples and dicts of these. An assigned value
+may also be one call. Nested calls, sets, operators, indexing, attributes,
+class names and * or ** unpacking are rejected. Give a nested value its own
+step. Write h=Half(2); e=Eq(1, h); run(e), not e=Eq(1, Half(2)); run(e).
+A single statement has none of these fixture limits, so np.sum(np.array([1]))
+is accepted on its own.
 Keep the input within 2,048 characters and put explanations in the reason.
-Do not use shell chaining, hypothetical inputs or placeholders such as todo.
-The actual and expected results must differ.
-Quote string results when case or internal whitespace matters.
+Use only printable characters and new lines between steps. Inside strings,
+write escapes such as \\t, \\n or \\xa0, never the character itself.
+Outside quotes, never use the words todo, tbd, placeholder, hypothetical or
+assuming, even as real names. Never use a string that is only 'placeholder' or
+a stand-in such as '<value>', '<name>' or '<string>', even as real data.
+The actual and expected results must differ. Quote both results when they
+differ only in case or whitespace. Use a quote mark that the result does not
+contain, such as "Symbol('X')".
 Each location contains only file and line.
 """
 
@@ -1354,7 +1449,7 @@ def _preflight(parser, args):
         if args.lane == "baseline-first":
             if args.adapter or args.launch_sha256 is not None:
                 parser.error("Historical replay cannot start an adapter")
-            result = baseline_first(*inputs)
+            result = baseline_first(*inputs, conditional=args.conditional_replay)
         elif not args.adapter:
             parser.error("Supply the trusted review adapter")
         elif args.launch_sha256 is not None:
@@ -1428,7 +1523,14 @@ def main():
     parser.add_argument(
         "--alignment-sha256", help="Custodian commitment to the aligned blind panel"
     )
+    parser.add_argument(
+        "--conditional-replay",
+        type=Path,
+        help="Frozen follow-up votes for the exposed baseline-first experiment only",
+    )
     args = parser.parse_args()
+    if args.conditional_replay and args.lane != "baseline-first":
+        parser.error("Conditional replay is restricted to baseline-first")
     if args.lane in ("baseline-first", "qualify-blind"):
         return _preflight(parser, args)
     if args.adapter or args.launch_sha256 is not None:

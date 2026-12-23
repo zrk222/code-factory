@@ -643,6 +643,35 @@ def _claude_prompt(event) -> dict[str, Any]:
     }
 
 
+_PATCH_FILES = re.compile(
+    r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE
+)
+_HOST_EDITS = frozenset(
+    {"apply_patch", "edit", "write", "multiedit", "create", "delete", "notebookedit"}
+)
+_HOST_SHELLS = frozenset({"bash", "shell", "powershell", "exec_command", "terminal"})
+
+
+def _host_output(response: object, failure) -> tuple[bool, str]:
+    """Whether a tool failed, and its text, from any host's tool result shape."""
+    if not isinstance(response, dict):
+        return False, "" if response is None else str(response)[-200_000:]
+    code = next(
+        (response[k] for k in ("exit_code", "exitCode", "returncode") if k in response),
+        0,
+    )
+    failed = (
+        response.get("resultType") in {"failure", "error", "denied"}
+        or response.get("is_error") is True
+        or str(code) != "0"
+        or any(response.get(key) for key in ("interrupted", "isError", "error"))
+        or bool(failure.search(str(response.get("stderr") or "")))
+    )
+    keys = ("stdout", "output", "textResultForLlm", "content", "result")
+    text = " ".join(str(response.get(key) or "") for key in keys).strip()
+    return failed, text[-200_000:]
+
+
 def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
     inputs = raw.get("tool_input", raw.get("toolArgs")) or {}
     if isinstance(inputs, str):  # Copilot sends its tool arguments as JSON text
