@@ -7477,6 +7477,9 @@ def test_relative_worktree_links_are_found(tmp_path) -> None:
     (link / "gitdir").write_text("../../../../other/.git\n")
     assert _sibling_roots(repo) == [repo, other]
     assert set(_sibling_roots(other)) == {repo, other}
+    nested = other / "src"
+    nested.mkdir()
+    assert _sibling_roots(nested) == [other, repo]
 
 
 @pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
