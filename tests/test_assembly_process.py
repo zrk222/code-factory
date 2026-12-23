@@ -716,6 +716,15 @@ def test_every_workflow_limits_the_default_token():
         assert writes <= ({"id-token"} if path.name == "mcp-registry.yml" else set())
 
 
+def test_intellij_retries_do_not_reuse_a_failed_dependency_lookup():
+    # Gradle stores a failed verifier download in its configuration cache, so a
+    # retry that reads the cache fails again without contacting the repository.
+    workflow = Path(".github/workflows/intellij-plugin.yml").read_text(encoding="utf-8")
+    calls = [line for line in workflow.splitlines() if "./gradlew " in line]
+    assert len(calls) == 3
+    assert [line for line in calls if "--no-configuration-cache" not in line] == []
+
+
 def test_observed_posix_descendant_outside_cleanup_group_blocks_receipt(monkeypatch):
     unit = assembly_process._CleanupUnit(pgid=100)
     snapshot = {
