@@ -1562,7 +1562,13 @@ def _adapter_sources(source: _deep_audit_io.Path, inventory: dict) -> None:
             )
         path = _deep_audit_io.relative_path(item.get("path"))
         names.add(path)
-        _deep_audit_io.bound_bytes(source, {"path": path, "sha256": item.get("sha256")})
+        expected = _deep_audit_io.require_digest(item.get("sha256"), "sha256")
+        # Read sources with the inventory's own reader, not the report byte budget.
+        raw, _mode = _deep_audit_io._source_bytes(source, path)
+        if _deep_audit_io.sha256_bytes(raw) != expected:
+            raise _deep_audit_io.RuntimeAuditError(
+                "E_REPORT_DRIFT", "evidence hash mismatch"
+            )
     actual = _deep_audit_io._adapter_source_files(source)
     if actual != names:
         raise _deep_audit_io.RuntimeAuditError(
