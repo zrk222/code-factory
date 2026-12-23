@@ -11048,6 +11048,27 @@ def test_live_check_with_nothing_selected_is_not_run(tmp_path):
     assert not view["issue_history"] and view["failed_commands"] == 0
 
 
+def test_only_an_empty_selection_counts_as_nothing_checked():
+    from factoryline.proof_delta_telemetry import _nothing_checked
+
+    empty = {"nothing_selected": True, "verdict": "BLOCK", "lanes": []}
+    assert _nothing_checked(empty) is True
+    assert _nothing_checked({**empty, "nothing_selected": False}) is False
+    assert _nothing_checked({**empty, "verdict": "INCOMPLETE"}) is False
+    assert _nothing_checked({**empty, "lanes": [_scan_lane()]}) is False
+    assert _nothing_checked({**empty, "snapshot_changed": True}) is False
+    assert _nothing_checked({**empty, "required_security": ["red_team"]}) is False
+
+
+def test_only_a_whole_scan_can_clear_a_block():
+    from factoryline.proof_delta_telemetry import _whole_scan
+
+    assert _whole_scan(_scan_lane()) is True
+    assert _whole_scan(_scan_lane(launch_gap=True)) is False
+    assert _whole_scan(_scan_lane(omitted=1)) is False
+    assert _whole_scan(_scan_lane(static_findings=1)) is False
+
+
 def test_live_empty_selection_never_clears_an_open_block(tmp_path):
     _two_commit_repo(tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"})
     _finish_check(tmp_path, *_FOUND, scope="pr", target=["--since", "HEAD"])
