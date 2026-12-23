@@ -81,6 +81,15 @@ A repeated stop goes through with a visible warning. None of this confers
 release approval. Keep unavailable checks explicit. This plugin starts no paid
 service.
 
+**Audit results in chat.** Claude Code and Codex post ✅ [CF VERIFIED]
+with the command name after a successful foreground audit. For example,
+run `factory-live --root . --host codex -- factory audit evals --json`
+(use `--host claude` in Claude Code). Use JSON for the most reliable
+recognition of patterns, guard paths, all, fingerprint, security, governance,
+evals, workflows and data audits. A partial result, a background job or a
+pipeline gets no stamp. The mark records what that command reported.
+It grants no release approval and cannot satisfy the code-change stop gate.
+
 **Codex, Cursor, Copilot and Junie.** The same rules apply in these agents
 through their own hook files. Run `factory agent host-hook --host codex
 --install --user` (or `cursor`, `copilot`, `junie`). Without `--user`, Codex,

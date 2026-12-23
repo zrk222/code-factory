@@ -3588,6 +3588,56 @@ def tool_failed(response: dict) -> bool:
     )
 
 
+_AUDIT_RESULTS = {
+    "patterns": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "guard-paths": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "all": ("factory.code-review-audits.v1", "no_structural_findings"),
+    "fingerprint": ("factory.code-review-fingerprint.v1", "CURRENT"),
+    "security": ("factory.security-audit.v1", "CLEAN"),
+    "governance": ("factory.review-regression-audit.v1", "CLEAN"),
+    "evals": ("factory.security-evals.v1", "PASS"),
+    "workflows": ("factory.workflow-audit.receipt.v1", "PASS"),
+    "data": ("factory.file-policy.v1", "OBSERVED"),
+}
+
+
+def _audit_complete(tool, report):
+    if report.get("complete", True) is not True or any(
+        report.get(key)
+        for key in (
+            "errors",
+            "gaps",
+            "analysis_gaps",
+            "leads",
+            "findings",
+            "unconfigured_tools",
+            "incomplete",
+            "stale",
+        )
+    ):
+        return False
+    if tool != "security":
+        return True
+    coverage = report.get("audit_coverage")
+    if not isinstance(coverage, dict) or coverage.get("complete") is not True:
+        return False
+    count = coverage.get("files_discovered")
+    return type(count) is int and count > 0 and count == coverage.get("files_audited")
+
+
+def _audit_passed(name, report):
+    tool = name.removeprefix("factory audit ")
+    expected = _AUDIT_RESULTS.get(tool)
+    return (
+        expected is not None
+        and (report.get("schema"), report.get("state")) == expected
+        and report.get("tool", tool) == tool
+        and _audit_complete(tool, report)
+        and report.get("verdict", "PASS") == "PASS"
+        and report.get("status", "PASS") == "PASS"
+    )
+
+
 def _passed_result(name, report):
     if not isinstance(report, dict) or tool_failed(report):
         return False
@@ -3596,11 +3646,44 @@ def _passed_result(name, report):
         return False
     if report.get("passed", True) is not True or report.get("ok", True) is not True:
         return False
+    if name.startswith("factory audit "):
+        return _audit_passed(name, report)
     if any(report.get(k, "PASS") != "PASS" for k in ("state", "verdict", "status")):
         return False
     if name == "forge qa":
         return report.get("passed") is True
     return report.get("verdict") == "PASS"
+
+
+def _audit_text_passed(name: str, text: str) -> bool:
+    tool = name.removeprefix("factory audit ")
+    if tool in {"patterns", "guard-paths", "all"}:
+        return text == (
+            "Code audit: no_structural_findings (0 findings)\n"
+            "Analysis only; declared policy is not authenticated approval."
+        )
+    patterns = {
+        "governance": r"Review governance: CLEAN \(0 findings\)",
+        "evals": (
+            r"Security evals: PASS \(([1-9]\d*)/\1 adversarial rules caught\)\n"
+            r"All adversarial fixtures were caught and safe controls remained clean\."
+        ),
+        "fingerprint": (
+            r"Audit fingerprint: CURRENT \([a-f0-9]{64}\)\n"
+            r"(?:Created a fresh content-addressed audit fingerprint; no baseline comparison was requested"
+            r"|Baseline and current audit are byte-identical; reuse is content-addressed and still non-authorizing)\."
+        ),
+        "security": (
+            r"Security audit: CLEAN \(0 findings\)\n"
+            r"Coverage: 100\.0% \(([1-9]\d*)/\1 Python sources; complete\)\n"
+            r"No high-risk static security or quality patterns found\.\n"
+            r"Finding tiers: supported=0, needs_context=0, proven_primitive=0\.\n"
+            r"Tier abstention: 0/0 \(N/A\); this-run diagnostics only\.\n"
+            r"Finding tier defect gate: NO_SUPPORTED_DEFECTS_OBSERVED "
+            r"\(no_supported_defect_observed\); no clean result is established\."
+        ),
+    }
+    return tool in patterns and bool(re.fullmatch(patterns[tool], text))
 
 
 def cf_verification_passed(name: str, output: str) -> bool:
@@ -3611,6 +3694,8 @@ def cf_verification_passed(name: str, output: str) -> bool:
     try:
         return _passed_result(name, json.loads(text))
     except (ValueError, RecursionError):
+        if name.startswith("factory audit "):
+            return _audit_text_passed(name, text.replace("\r\n", "\n"))
         if name == "factory check":
             return bool(
                 re.fullmatch(
