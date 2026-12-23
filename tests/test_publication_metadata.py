@@ -461,10 +461,15 @@ def test_prestige_review_is_the_same_example_across_public_previews():
 def test_live_preview_pages_share_the_same_labelled_screenshot():
     asset = "assets/code-factory-live.png"
     assert (ROOT / "docs" / asset).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    movie = (ROOT / "docs/assets/code-factory-in-action.png").read_bytes()
+    assert movie.startswith(b"\x89PNG\r\n\x1a\n") and len(movie) < 4_000_000
+    assert b"acTL" in movie and movie.count(b"fcTL") > 1
     for name in ("README", "docs/OVERVIEW", "docs/PREVIEW", "docs/PRODUCT_VISUALS"):
         page = (ROOT / f"{name}.md").read_text(encoding="utf-8")
         path = asset if name.startswith("docs/") else f"docs/{asset}"
         assert f'src="{path}"' in page and f'href="{path}"' in page
+        assert f'srcset="{path.replace("live.png", "in-action.png")}"' in page
+        assert "(prefers-reduced-motion: no-preference)" in page
         assert "Live capture · Codex to ForgeLine" in page
         assert 'alt="Code Factory Live shows Codex handing QA to ForgeLine' in page
 
@@ -1369,6 +1374,7 @@ def test_wheel_resources_are_specific_and_generated_bytecode_is_excluded():
     assert '"**/__pycache__/*"' in project
     data_files = tomllib.loads(project)["tool"]["setuptools"]["data-files"]
     assert set(data_files["share/code-factory/t3"]) == {
+        "scripts/cf-proof.ts",
         "scripts/t3_checkpoint_projection.mjs",
         "t3.json",
     }

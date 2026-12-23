@@ -56,8 +56,14 @@ Run `factory live --attach` and open the local link beside your code. Check
 The **Token meter** separates this session from usage observed since install.
 
 <p align="center">
-  <a href="docs/assets/code-factory-live.png"><img src="docs/assets/code-factory-live.png" width="520" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
-  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+  <a href="docs/assets/code-factory-live.png">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="docs/assets/code-factory-in-action.png">
+      <img src="docs/assets/code-factory-live.png" width="560" alt="Code Factory Live shows Codex handing QA to ForgeLine with Check lit on the factory line">
+    </picture>
+  </a>
+  <br><em>Live capture · Codex to ForgeLine · Time-lapse</em>
+  <br><a href="docs/assets/code-factory-in-action.png">Watch the line (animated PNG)</a> · <a href="docs/assets/code-factory-live.png">See the full dashboard (still PNG)</a>
 </p>
 
 [Read the measured token comparison](docs/SAVINGS_TRACKER.md#codex-and-claude-code) ·
@@ -114,16 +120,22 @@ In [T3 Code](docs/T3_CODE.md), run First Proof and follow live brick activity be
 
 ### 10 reasons for beginners
 
-1. **Check your first edit.** Stage a change and run `factory check --staged`. For automatic checks in a trusted project, open `factoryd --panel`.
-2. **Leave more room for your code.** Share a short brief with your AI assistant. In [one real example](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), three reports shrank from 36,124 to 871 input tokens. That saved **35,253 tokens** and kept the warning about a blocked check.
-3. **Learn why a passing test can miss a bug.** First Proof deliberately breaks a rule in a temporary copy. See whether your test notices.
-4. **Catch a risky upload.** Launch Check can flag a staged environment file containing server keys and explain how to keep it out of the commit.
-5. **Describe what done means.** Use SpecLine to turn “free shipping from $50” into examples for $49.99, $50 and $50.01.
-6. **Build one feature at a time.** Start an Assembly mission. ForgeLine checks the change against your approved plan.
-7. **Make tricky rules visible.** HSF turns decisions into a table so you can check exactly who qualifies for a discount.
-8. **Improve the first screen.** Prestige points out design problems you can investigate in a rendered preview.
-9. **Prepare a mobile handoff.** AppForge connects build and device evidence so you can see which tests or store materials are missing.
-10. **Practice without a subscription.** Repeat local CLI audits as often as you like. The offline check works without a model key or private security service.
+Say you’re vibe coding a little online shop. Your AI assistant has built a cart, and the demo looks good. Now a friend asks, “Does free shipping kick in at exactly $50?” Here’s how Code Factory helps you turn that first draft into a prototype you can keep building on.
+
+1. **Start in your own words.** Describe what a shopper should be able to do. Code Factory asks about missing details, like whether discounts affect shipping.
+2. **Try a smaller AI model first.** Ask it to build the cart. Code Factory runs the same checks you’d use with a top model. If the total is wrong, give the smaller model the failing example to fix.
+3. **Know what to try before you show anyone.** Write down what should happen at $49.99, $50 and $50.01. You now have three simple ways to tell whether the shop works.
+4. **Check that your tests actually catch mistakes.** First Proof can change a rule in a temporary copy. If the shop starts charging shipping at $50 and the test still passes, you’ve found a hole in the test.
+5. **Learn by watching Code Factory in action.** [Follow the moving line](#code-factory-live-in-your-editor). Click a station to see what it checks. Open the result to learn what passed and what to fix.
+6. **Keep private keys out of your first upload.** Launch Check can warn you when a file you’re about to share contains a server key and show you how to leave it out.
+7. **Give your AI less to reread.** Send the short summary first. In [three real reports](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session), that left out **35,253 tokens** and kept the warning about a blocked check.
+8. **See the app through a shopper’s eyes.** Review a preview for hard-to-read text or a checkout button that’s easy to miss. Fix the screen before you invite friends to try it.
+9. **Add the next feature without losing the first one.** When you add coupons, rerun the shipping examples. If a coupon takes a $55 order down to $45, check that the result matches the rule you chose.
+10. **Give a teammate a head start.** Share your prototype with its plan and test results. They can see what works and build on it without reading your entire AI chat.
+
+**How much can shorter reports save in daily use?** Over hundreds of reports on one development machine, the summaries contained [4,476,997 fewer tokens in Codex and 2,642,759 fewer in Claude Code](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#release-0560). Those are separate totals since installation. How much you save depends on what you would otherwise send to your assistant.
+
+[Try a checkout example](https://github.com/zrk222/code-factory/blob/main/docs/OVERVIEW.md#run-the-demo-yourself) · [Plan your first feature](https://github.com/zrk222/code-factory/blob/main/docs/INTAKE_GRILL.md)
 
 ### 10 reasons for senior engineers
 

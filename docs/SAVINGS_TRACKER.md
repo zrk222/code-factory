@@ -3,6 +3,28 @@
 Code Factory 0.22 records exact baseline-versus-Factory observations and
 computes signed savings without filling in missing measurements.
 
+## Release 0.56.0
+
+These two readings come from the same local meter. From 04:36 to 14:42 UTC, Codex added 113 distinct reports and the gap between full reports and briefs grew by **696,205 tokens**. Claude Code added 223 reports and the gap grew by **620,219 tokens**. Each editor counts a report once even when you reopen it.
+
+### How much shorter were the reports?
+
+A local check can run without calling an AI model. When you want help, you can give your assistant a short summary and open the full report only when you need the details. Here is what the Code Factory meter recorded on one development machine on December 23, 2026.
+
+| UTC | Editor | Distinct reports since install | Full tokens | Brief tokens | Fewer tokens | Reduction |
+|---|---|---:|---:|---:|---:|---:|
+| 04:36 | Codex | 342 | 3,880,256 | 99,464 | 3,780,792 | 97.44% |
+| 14:42 | Codex | 455 | 4,617,865 | 140,868 | **4,476,997** | 96.95% |
+| 04:36 | Claude Code | 458 | 2,185,785 | 163,245 | 2,022,540 | 92.53% |
+| 14:42 | Claude Code | 681 | 2,898,916 | 256,157 | **2,642,759** | 91.16% |
+
+**Most recent sessions with a brief at the final checkpoint**
+
+- Codex — 403 reports, 4,421,467 full tokens and 127,815 brief tokens. That is 4,293,652 fewer (97.11%).
+- Claude Code — 102 reports, 383,226 full tokens and 38,908 brief tokens. That is 344,318 fewer (89.85%).
+
+These sessions are included in the totals. Reports can overlap across editors. The difference measures text you can leave out of an AI conversation. It does not measure total usage, billed savings or a daily guarantee.
+
 <!-- cf-live-sample -->
 ## Codex and Claude Code
 

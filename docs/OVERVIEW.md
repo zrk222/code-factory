@@ -89,8 +89,14 @@ seven bricks in 0.56.0.
 Run `factory live --attach` and open the local URL beside your editor. In a second terminal, run `factory live -- factory check --staged`. **Bricks** shows the current handoff. **Open issues** takes you to the failed step. **Token meter** separates the current session from usage observed since installation in that editor.
 
 <p align="center">
-  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="480" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail">
-  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em></a>
+  <a href="assets/code-factory-live.png">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="assets/code-factory-in-action.png">
+      <img src="assets/code-factory-live.png" width="560" alt="Code Factory Live shows Codex handing QA to ForgeLine with Check lit on the factory line">
+    </picture>
+  </a>
+  <br><em>Live capture · Codex to ForgeLine · Time-lapse</em>
+  <br><a href="assets/code-factory-in-action.png">Watch the line (animated PNG)</a> · <a href="assets/code-factory-live.png">See the full dashboard (still PNG)</a>
 </p>
 
 Start in **Factory** for guidance. Choose **Balanced** for more detail or **Senior** for a compact view of checks and evidence. If a brick turns red, use [Error replay](START_HERE.md#replay-a-failed-check) to inspect the failed command. Correct the cause and rerun it on the current change. A refresh alone cannot resolve a failure.
@@ -116,16 +122,16 @@ Choose the row that fits your next task. Both workflows use the same local recei
 
 | # | 10 reasons for beginners | 10 reasons for senior engineers |
 | ---: | --- | --- |
-| 1 | Try a broken checkout before touching your own app. | Check staged Git content or a branch diff before spending CI time. |
-| 2 | See what changed each time you stage an edit. | [Measure cold, repeat and edited scans](START_HERE.md#measure-scan-time) separately. |
-| 3 | Learn why a green test can miss a bug. | Target a specific pytest node and challenge a boundary condition. |
-| 4 | Read an explanation for a finding by ID. | Review severity, expiry and justification in [baseline policy](START_HERE.md#use-in-ci). |
-| 5 | Preview a repair and undo an unwanted edit. | Rehearse an [assertion repair](START_HERE.md#automatically-strengthen-one-missed-assertion) against an approved expectation. |
-| 6 | Follow the active step in Live. | Trace a failed command to its scope and receipt before rerunning it. |
-| 7 | Turn a product idea into a testable rule. | Verify a compiled decision table at the exact approval threshold. |
-| 8 | See what a mobile release still needs. | Review [runtime checks](RUNTIME_ASSURANCE.md) and [language coverage](START_HERE.md#polyglot-coverage) to identify missing workers. |
-| 9 | Send a small brief to your coding assistant. | Audit the [98.8% report-size reduction](SAVINGS_TRACKER.md#codex-and-claude-code) against the original counts. |
-| 10 | Share a proof card another person can check. | Bind PR evidence to the reviewed revision and [verify receipt history](PROOF_CONTINUITY_LEDGER.md#portable-audit-review). |
+| 1 | Describe your shop in everyday language. Answer a few questions about what shoppers need. | Check staged Git content or a branch diff before spending CI time. |
+| 2 | Use a smaller AI model for the cart. Check its totals against the same examples you’d use with a top model. | [Measure cold, repeat and edited scans](START_HERE.md#measure-scan-time) separately. |
+| 3 | Turn “free shipping from $50” into examples for $49.99, $50 and $50.01. | Target a specific pytest node and challenge a boundary condition. |
+| 4 | Break the rule in a temporary copy to see if your test notices. | Review severity, expiry and justification in [baseline policy](START_HERE.md#use-in-ci). |
+| 5 | Learn by watching the [factory in action](PREVIEW.md#code-factory-live). Select a station to see what it checks. | Rehearse an [assertion repair](START_HERE.md#automatically-strengthen-one-missed-assertion) against an approved expectation. |
+| 6 | Get a warning before you accidentally share a private server key. | Trace a failed command to its scope and receipt before rerunning it. |
+| 7 | Give your AI a shorter report. [See the millions of tokens left out of the reports in our sample](SAVINGS_TRACKER.md#release-0560). | Verify a compiled decision table at the exact approval threshold. |
+| 8 | Check whether shoppers can read the total and find the checkout button. | Review [runtime checks](RUNTIME_ASSURANCE.md) and [language coverage](START_HERE.md#polyglot-coverage) to identify missing workers. |
+| 9 | Try a coupon and check that shipping still works the way you intended. | Audit the [98.8% report-size reduction](SAVINGS_TRACKER.md#codex-and-claude-code) against the original counts. |
+| 10 | Hand a teammate the plan and test results so they can build on your prototype. | Bind PR evidence to the reviewed revision and [verify receipt history](PROOF_CONTINUITY_LEDGER.md#portable-audit-review). |
 
 ## Use your editor or agent
 
