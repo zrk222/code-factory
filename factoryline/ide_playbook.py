@@ -19,6 +19,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .failure_guidance import _deny, _ledger, _ledger_add, _ledger_events
+
 SUPPORTED_JOURNEYS = ("solo", "team", "enterprise")
 
 
@@ -318,9 +320,6 @@ _HOST_FILES = {
     ),
     "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
 }
-
-
-_LEDGER_ROWS = 2000
 
 
 def _repo_root(folder: Path) -> Path | None:
@@ -682,34 +681,6 @@ def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
     return inputs if isinstance(inputs, dict) else {}
 
 
-def _ledger(host: str, session: str) -> Path:
-    name = hashlib.sha256(f"{host}\0{session}".encode()).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / "factoryline-hosts" / f"{name}.jsonl"
-
-
-def _ledger_events(ledger: Path) -> list[tuple]:
-    try:
-        lines = ledger.read_text(encoding="utf-8").splitlines()[-_LEDGER_ROWS:]
-    except OSError:
-        return []
-    events = []
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, list) and len(row) == 3 and isinstance(row[0], str):
-            events.append(tuple(row))
-    return events
-
-
-def _ledger_add(ledger: Path, events: list[tuple]) -> None:
-    if events:
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        with ledger.open("a", encoding="utf-8") as stream:
-            stream.writelines(json.dumps(list(event)) + "\n" for event in events)
-
-
 def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
     """Shape one hook answer the way each host reads it."""
     if block:
@@ -730,6 +701,148 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
             "additionalContext": context,
         }
     return reply
+
+
+# --- Open failures come first -----------------------------------------------
+# A failure Code Factory captured must be fixed before the agent moves on. This
+# rule has no setting: the *_HOOKS=off and FACTORY_STOP_GATE=off switches pause
+# the other hooks, never this one.
+_SHIPS = re.compile(
+    r"\bgit(?:\.exe)?\s+(?:-\S+\s+(?:\S+\s+)??)*?push\b"
+    r"|\bgh(?:\.exe)?\s+(?:pr\s+(?:create|merge|ready)|release\s+(?:create|upload|edit)"
+    r"|workflow\s+run)\b"
+    r"|\b(?:npm|pnpm|yarn|uv|poetry|cargo|vsce|ovsx)\s+publish\b"
+    r"|\btwine\s+upload\b|\bdocker\s+push\b",
+    re.IGNORECASE,
+)
+_SHELL_QUOTED = re.compile(r"\x27[^\x27]*\x27|\x22[^\x22]*\x22")
+_RUNS_QUOTED = re.compile(r"(?:^|\s)(?:-\w*c|-command|eval|iex)\s", re.IGNORECASE)
+_STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
+
+
+def _ships(command: str) -> bool:
+    """Whether a command pushes, publishes, or opens or merges a pull request."""
+    text = _shell_text(command)
+    if not _RUNS_QUOTED.search(text):
+        text = _SHELL_QUOTED.sub("x", text)
+    return bool(_SHIPS.search(text))
+
+
+def _sibling_roots(folder: Path) -> list[Path]:
+    """This repository's worktrees, read from Git's own files, nearest first."""
+    root = _repo_root(folder) or folder
+    git = root / ".git"
+    try:
+        if git.is_file():
+            link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+            git = (root / link).resolve().parent.parent
+        links = sorted((git / "worktrees").glob("*/gitdir"))
+        others = [Path(p.read_text(encoding="utf-8").strip()).parent for p in links]
+    except OSError:
+        others = []
+    return list(dict.fromkeys([root, git.parent, *others]))
+
+
+def _first_open(live: Any, root: Path) -> tuple[str, str] | None:
+    """The newest failure in one folder that no later result has answered.
+
+    A rerun of the same command answers it once it stops failing. So does a later
+    complete check of committed work with no findings. Live asks more of a check
+    before it turns green, but WARN is not a failure to repair.
+    """
+    if not (root / ".factory" / f"live{live._scope()[0]}").exists():
+        return None
+    try:
+        live.live_directory(root)
+        rows = live._workspace_operations(root)[0]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problem = f"its Live record cannot be read ({type(exc).__name__})"
+        return f"{root}:unreadable", f"in {root}, {problem}"
+    answered = set()
+    for row in rows:  # newest start first
+        if row["status"] == "running" or live._not_run(row):
+            continue
+        key = live._retry_key(row)
+        if not live._needs_review(row):
+            if row.get("clean_commit"):
+                return None
+            answered.add(key)
+        elif key not in answered:
+            code = f"exit code {row.get('exit_code')}"
+            ended = code if row["status"] == "finished" else row["status"]
+            name = f"`{row['brick']} {row['action']}` in {root}"
+            result = row.get("verdict") or ended
+            return f"{root}:{row['started_at']}", f"{name} ended {result}"
+    return None
+
+
+def _open_failure(folder: Path, session: str, host: str) -> tuple[str, str] | None:
+    """This session's first open failure in any worktree of the repository."""
+    from . import live_activity as live
+
+    label = live.client_app(host)
+    if session and host in ("claude", "codex") and not live.live_app():
+        if not os.environ.get("T3CODE_THREAD_ID"):
+            label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
+    with live.app_scope(label):
+        return next(
+            filter(None, (_first_open(live, r) for r in _sibling_roots(folder))), None
+        )
+
+
+def _failure_text(found: tuple[str, str]) -> str:
+    return (
+        f"Code Factory: {found[1]} and is still open. Fix its cause, then rerun the "
+        "same command there until it passes. Do this before any other work. Never "
+        "raise a limit, hide the result or edit the record to clear it."
+    )
+
+
+def _failure_stop(found: tuple[str, str], session: str, host: str, again: bool):
+    """Return (message, refusal) for one attempt to end a turn on an open failure."""
+    ledger = _ledger(f"{host}-open", session)
+    if not again:
+        _ledger_add(ledger, [("turn", "start", False)])
+    refused = 0
+    for kind, name, _ in reversed(_ledger_events(ledger)):
+        if kind == "turn":
+            break
+        refused += name == found[0]
+    if refused >= _STOP_REFUSALS:
+        return (
+            f"Code Factory: the turn ended with a failure still open. {found[1]}. "
+            "Pushing, publishing and pull requests stay blocked until it passes.",
+            "",
+        )
+    _ledger_add(ledger, [("refused", found[0], False)])
+    return "", (
+        f"{_failure_text(found)} If the fix needs the user's decision, say exactly "
+        "what is needed."
+    )
+
+
+def _open_failure_stop(event: dict[str, Any], host: str) -> dict[str, Any]:
+    """Refuse to end a turn on an open failure. No setting turns this off."""
+    keys = ("session_id", "sessionId", "conversation_id")
+    session = str(next((event[k] for k in keys if event.get(k)), ""))
+    folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
+    if not (found := _open_failure(folder, session, host)):
+        return {}
+    again = event.get("stop_hook_active") is True
+    return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
+
+
+def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
+    """Refuse shipping on an open failure; name the failure on any other call."""
+    folder = Path(str(event.get("cwd") or ".")).resolve()
+    found = _open_failure(folder, str(event.get("session_id") or ""), "claude")
+    if not found:
+        return {}
+    command = str((event.get("tool_input") or {}).get("command") or "")
+    if shell and _ships(command):
+        return _deny(_failure_text(found))
+    note = {"hookEventName": "PreToolUse", "additionalContext": _failure_text(found)}
+    return {"hookSpecificOutput": note}
 
 
 def _host_command(host: str, event: str, windows: bool = False) -> str:

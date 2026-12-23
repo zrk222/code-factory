@@ -112,6 +112,27 @@ To pause Code Factory's PreToolUse and PostToolUse hooks, set
 and the strict Stop hook stay active. Unset the variable and restart Claude Code
 to resume the tool hooks. Disable the plugin to remove all of its hooks.
 
+**Open failures come first.** This rule has no off switch. The variables on this
+page do not pause it. A Code Factory command that fails, is blocked or times out
+stays open until the same command stops failing, or until a complete check of
+committed work finds nothing. While one of the session's failures is open, in any
+worktree of the repository:
+
+- Claude Code refuses `git push`, publishing commands, and creating or merging a
+  pull request. Every other shell or edit call names the failure to fix.
+- Claude Code, Codex, Cursor, Copilot and Junie refuse to end the turn. After three
+  refusals for one failure the turn ends and names what is still open, so a fix
+  that needs your decision can reach you.
+
+The rule reads local shell commands. It does not see a push made through an MCP
+connector or another program.
+
+**No repeated checks.** Claude Code refuses a check that already finished on the
+same code within the last hour. It also refuses a pytest command that names only
+tests `factory check --json` reports it ran on that code. A failed check, a code
+change or a run in the background can always be run again.
+`FACTORY_CLAUDE_HOOKS=off` pauses this rule.
+
 **Standalone Claude Code stop gate.** If you do not use the Live plugin,
 run `factory agent stop-gate --install` once in the
 project. It adds a [Stop hook](https://code.claude.com/docs/en/hooks#stop) to

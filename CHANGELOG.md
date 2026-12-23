@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Open failures come first** — When a Code Factory command fails, is blocked or times out, the agent hooks now hold the session to fixing it. Claude Code cannot push, publish, or create or merge a pull request until the same command stops failing, or a complete check of committed work finds nothing. Claude Code, Codex, Cursor, Copilot and Junie are also refused when they try to end the turn. No setting turns this off. After three refusals the turn ends and tells you what is still open. [Hook settings](docs/AI_CLIENTS.md).
+- **No repeated checks** — Claude Code no longer reruns a check that already finished on the same code within the last hour, or a single test that `factory check --json` reports it ran.
 - **YAML check speed** — Repeated reads in a file share checks for replaced builtins and matching import aliases. Each loader still gets its own decision. A changed source invalidates the shared evidence. Large cold scans can still reach their time limit.
 - **YAML readers** — Product code that reads YAML now shares one safe reader instead of nine separate spellings, which the security audit reported as unproven loaders. The parsed data, errors and duplicate-key checks are unchanged.
 - **Untraced database details** — `factory audit security` lists database details it could not trace as not verified and no longer fails for them alone. The report stays INCOMPLETE. Unread files, parse errors, limits, and a query on a missing table when the audit has read a schema still fail.
