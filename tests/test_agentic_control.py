@@ -7545,8 +7545,10 @@ def test_worktree_discovery_reuses_only_unchanged_links(tmp_path, monkeypatch):
         return read(path, *args, **kwargs)
 
     monkeypatch.setattr(type(link), "read_text", observe)
+    nested = repo / "src"
+    nested.mkdir()
     assert _sibling_roots(repo) == [repo, first]
-    assert _sibling_roots(repo) == [repo, first]
+    assert _sibling_roots(nested) == [repo, first]
     assert reads == [link]
     link.write_text(str(second / ".git"), encoding="utf8")
     assert _sibling_roots(repo) == [repo, second]
