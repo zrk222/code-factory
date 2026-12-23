@@ -1560,3 +1560,32 @@ def test_launch_reports_distinguish_local_variants_from_templates(tmp_path):
         report = run(tmp_path)
         assert [row["where"] for row in report["blockers"]] == [".env.production.local"]
         assert ".env.production.local" in report["blockers"][0]["fix_preview"]
+
+
+def test_staged_workflow_syntax_is_checked_and_templates_stay_unsupported(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    folder = tmp_path / ".github" / "workflows"
+    folder.mkdir(parents=True)
+    good = "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: echo ${{ github.sha }}\n"
+    cases = {
+        "good.yml": good,
+        "tabs.yml": "on: push\njobs:\n\ta: 1\n",
+        "twice.yaml": good + "jobs: {}\n",
+        "empty.yml": "name: nothing runs\n",
+        "list.yml": "- on\n- jobs\n",
+    }
+    for name, text in cases.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    names = [f".github/workflows/{name}" for name in cases]
+    report = check_staged_text(tmp_path, names, len(names))
+    assert report["coverage"]["workflow"] == {"matched": 5, "checked": 5, "failed": 4}
+    assert {Path(row["path"]).name for row in report["findings"]} == set(cases) - {
+        "good.yml"
+    }
+    assert report["unsupported_extensions"] == []
+
+    (tmp_path / "chart.yml").write_text("a: {{ .Values.a }}\n{{- end }}\n")
+    template = check_staged_text(tmp_path, ["chart.yml"], 1)
+    assert template["findings"] == []
+    assert template["unsupported_extensions"] == [".yml"]

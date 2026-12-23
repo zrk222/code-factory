@@ -52,11 +52,32 @@ _TEXT_KINDS = {
     ".md": "markdown",
     ".markdown": "markdown",
 }
+_WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
 _CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
 
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError("Nonstandard JSON constant")
+
+
+def _text_kind(name: str) -> str | None:
+    """Other YAML may be a template, so only workflow files are parsed strictly."""
+    if _WORKFLOW.fullmatch(name.replace("\\", "/")):
+        return "workflow"
+    return _TEXT_KINDS.get(Path(name).suffix.lower())
+
+
+def _check_workflow(text: str) -> None:
+    """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
+    import yaml
+
+    for _ in _policy_yaml(text):
+        pass
+    root = yaml.compose(text, Loader=yaml.SafeLoader)
+    if not isinstance(root, yaml.MappingNode) or not {"on", "jobs"} <= {
+        key.value for key, _ in root.value
+    }:
+        raise ValueError("workflow needs on and jobs")
 
 
 def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
@@ -75,6 +96,8 @@ def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
+        elif kind == "workflow":
+            _check_workflow(text)
     except (ValueError, RecursionError) as exc:
         return getattr(
             exc, "lineno", None
@@ -104,7 +127,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
-        for kind in dict.fromkeys(_TEXT_KINDS.values())
+        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow"])
     }
     findings = []
     unsupported = set()
@@ -112,7 +135,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
-        kind = _TEXT_KINDS.get(suffix)
+        kind = _text_kind(name)
         if kind in {None, "source"} and suffix != ".py":
             unsupported.add(suffix or "(no extension)")
         if not kind:
