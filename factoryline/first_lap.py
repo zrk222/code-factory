@@ -1872,6 +1872,44 @@ def _staged_ts_blobs(root, deadline, paths, scope):
     return blobs
 
 
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_AGENT_FOLDERS = frozenset("agents commands hooks prompts rules skills".split())
+_AGENT_FILES = frozenset(
+    "agent agents claude claude.local copilot-instructions gemini skill".split()
+)
+
+
+def _instructs_an_agent(path):
+    """Text checks cannot review a file that directs an agent."""
+    item = Path(path.lower())
+    return (
+        item.stem in _AGENT_FILES
+        or item.stem.endswith((".instructions", ".prompt"))
+        or any(
+            part.startswith(".") or part in _AGENT_FOLDERS for part in item.parts[:-1]
+        )
+    )
+
+
+def discharge_checked_markdown(other, paths, row, policy):
+    """Credit Markdown only when both text checks read every changed document."""
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    integrity = row.get("text_integrity") or {}
+    text = integrity.get("coverage", {}).get("markdown", {})
+    structure = row.get("file_policy") or {}
+    complete = (
+        text.get("checked") == structure.get("counts", {}).get("markdown") == len(names)
+        and not text.get("failed")
+        and not integrity.get("omitted_count")
+        and not structure.get("gaps")
+        and not structure.get("leads")
+        and not row["omitted"]
+    )
+    if policy == "block" or not complete or any(map(_instructs_an_agent, names)):
+        return other
+    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
+
+
 def staged_language_gaps(other, paths, row, scan, compiler):
     """Discharge only the matching language check. All other gates remain independent."""
     if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):

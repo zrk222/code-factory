@@ -343,7 +343,9 @@ For mixed changes, the first check runs on demand. If the only warning
 is that Python analysis excludes other file types, a repeat check can
 reuse the offline scan after verifying the staged bytes, Git state and
 scanner. The warning stays visible. Run the matching language checks
-before relying on those files. Changed inputs require a new scan. The
+before relying on those files. Markdown documents that pass the text and
+structure checks don't cause this warning. Agent instruction files such as
+`CLAUDE.md` and `SKILL.md` still do, and so does `--strict`. Changed inputs require a new scan. The
 engineering targets are under 100 ms for UI feedback and warm session setup,
 2 s from staging to display, 10 s per typical staged check, 250 ms for
 evidence lookup and 5 s for a cached recheck. Track idle CPU below 1% and

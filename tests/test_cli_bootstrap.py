@@ -5452,6 +5452,70 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
 
 
+def _markdown_row(checked=1, **changes):
+    row = {
+        "omitted": 0,
+        "text_integrity": {
+            "coverage": {"markdown": {"checked": checked, "failed": 0}},
+            "omitted_count": 0,
+        },
+        "file_policy": {"counts": {"markdown": checked}, "gaps": 0, "leads": []},
+    }
+    return {**row, **changes}
+
+
+@pytest.mark.parametrize(
+    "paths, row, policy, expected",
+    [
+        (["docs/guide.md"], _markdown_row(), "warn", []),
+        (["README.md", "a/b.markdown"], _markdown_row(2), "observe", []),
+        (["docs/guide.md", "app.css"], _markdown_row(), "warn", [".css"]),
+        (["docs/guide.md"], _markdown_row(), "block", [".md"]),
+        (["docs/guide.md"], _markdown_row(omitted=1), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(text_integrity={}), "warn", [".md"]),
+        (["docs/guide.md"], _markdown_row(file_policy={}), "warn", [".md"]),
+        (["a.md", "b.md"], _markdown_row(1), "warn", [".md"]),
+        (["CLAUDE.md"], _markdown_row(), "warn", [".md"]),
+        (["videos/demo/AGENTS.md"], _markdown_row(), "warn", [".md"]),
+        (["skills/x/notes.md"], _markdown_row(), "warn", [".md"]),
+        (["plugins/x/commands/verify.md"], _markdown_row(), "warn", [".md"]),
+        ([".github/guide.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/style.instructions.md"], _markdown_row(), "warn", [".md"]),
+        (["docs/guide.md", "SKILL.md"], _markdown_row(2), "warn", [".md"]),
+    ],
+)
+def test_checked_markdown_needs_no_language_check(paths, row, policy, expected):
+    from factoryline.first_lap import discharge_checked_markdown
+
+    other = sorted({Path(path).suffix for path in paths})
+    remaining = discharge_checked_markdown(other, paths, row, policy)
+    assert remaining == expected
+
+
+@pytest.mark.parametrize(
+    "name, text, verdict",
+    [
+        ("guide.md", "# Guide\n", "PASS"),
+        ("guide.md", "```sh\nfactory check\n", "WARN"),
+        ("guide.md", "<<<<<<< ours\n", "BLOCK"),
+        ("CLAUDE.md", "# Rules\n", "WARN"),
+        ("page.css", "a{color:red}\n", "WARN"),
+    ],
+)
+def test_staged_check_passes_python_with_checked_markdown(
+    tmp_path, monkeypatch, capsys, name, text, verdict
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    (tmp_path / name).write_text(text, encoding="utf8")
+    git("add", name)
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == verdict
+
+
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
     tmp_path, monkeypatch
 ):

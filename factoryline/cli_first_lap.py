@@ -677,7 +677,9 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    other = _non_python_suffixes(paths)
+    other = first_lap.discharge_checked_markdown(
+        _non_python_suffixes(paths), paths, row, policy
+    )
     return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
 
 
