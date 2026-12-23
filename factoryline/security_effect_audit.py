@@ -1,6 +1,7 @@
 """Security effect contracts, AST traversal and lexical scope helpers."""
 
 import ast
+import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -244,6 +245,246 @@ def _yaml_consumer_binding(call, child, aliases, canonicalize):
     elif len(call.args) <= parameter[1] or call.args[parameter[1]] is not child:
         return None
     return canonical
+
+
+def _yaml_readonly_builtin(node, parents):
+    """Name the builtin that only reads this direct argument, and the read's call."""
+    call = parents.get(id(node))
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or call.keywords
+        or any(isinstance(argument, ast.Starred) for argument in call.args)
+    ):
+        return None, None
+    name, count = call.func.id, len(call.args)
+    if name in {"isinstance", "issubclass"}:
+        return (name, call) if count == 2 and call.args[1] is node else (None, None)
+    if name != "getattr" or count not in {2, 3} or call.args[1] is node:
+        return None, None
+    attribute = call.args[1]
+    constant = isinstance(attribute, ast.Constant) and type(attribute.value) is str
+    return (name, call) if constant else (None, None)
+
+
+def _reflection_reads_names_only(call, parents):
+    """Iterating or searching vars(subject) sees names and cannot rebind one."""
+    if (
+        not isinstance(call, ast.Call)
+        or not isinstance(call.func, ast.Name)
+        or call.func.id != "vars"
+        or len(call.args) != 1
+        or call.keywords
+        or isinstance(call.args[0], ast.Starred)
+    ):
+        return False
+    parent = parents.get(id(call))
+    if isinstance(parent, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return parent.iter is call
+    return (
+        isinstance(parent, ast.Compare)
+        and len(parent.ops) == 1
+        and isinstance(parent.ops[0], (ast.In, ast.NotIn))
+        and parent.comparators[0] is call
+    )
+
+
+def _yaml_getattr_reads_flag(call):
+    """The libyaml flag is a plain value, so reading it exposes no loader."""
+    return call.args[1].value == "__with_libyaml__" and (
+        len(call.args) == 2 or isinstance(call.args[2], ast.Constant)
+    )
+
+
+_BUILTIN_PATCH_CALLS = frozenset(
+    "setattr __setattr__ setitem __setitem__ setdefault patch object".split()
+)
+
+
+def _constant_in(node, values):
+    return isinstance(node, ast.Constant) and node.value in values
+
+
+def _replaces_builtin(node, name):
+    """Match a write that can replace a builtin through a module or namespace."""
+    if isinstance(node, ast.Attribute):
+        return node.attr == name and not isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Subscript):
+        return not isinstance(node.ctx, ast.Load) and _constant_in(node.slice, {name})
+    if isinstance(node, ast.Dict):
+        return any(_constant_in(key, {name}) for key in node.keys)
+    if not isinstance(node, ast.Call):
+        return False
+    if any(keyword.arg == name for keyword in node.keywords):
+        return True
+    called = getattr(node.func, "attr", getattr(node.func, "id", None))
+    targets = {name, f"builtins.{name}"}
+    values = [*node.args, *(keyword.value for keyword in node.keywords)]
+    return called in _BUILTIN_PATCH_CALLS and any(
+        _constant_in(value, targets) for value in values
+    )
+
+
+_NAMESPACE_READERS = frozenset(
+    "dict dir getattr hasattr id isinstance len list set sorted type".split()
+)
+_NAMESPACE_READ_METHODS = frozenset(
+    "__contains__ __getitem__ copy get items keys values".split()
+)
+
+
+def _called_name(call):
+    return getattr(call.func, "attr", getattr(call.func, "id", None))
+
+
+def _is_text(node):
+    return isinstance(node, ast.Constant) and isinstance(node.value, str)
+
+
+def _builtins_reference(node, aliases):
+    """Recognize the builtins module by import, implicit name or module lookup."""
+    if isinstance(node, ast.Name):
+        return node.id in aliases and isinstance(node.ctx, ast.Load)
+    if isinstance(node, ast.Attribute):
+        return node.attr in {"builtins", "__builtins__"}
+    if isinstance(node, ast.Subscript):
+        return _constant_in(node.slice, {"builtins"})
+    return (
+        isinstance(node, ast.Call)
+        and _called_name(node) in {"import_module", "__import__"}
+        and bool(node.args)
+        and _constant_in(node.args[0], {"builtins"})
+    )
+
+
+def _namespace_method_is_opaque(call, method):
+    if method in _NAMESPACE_READ_METHODS:
+        return False
+    if not isinstance(call, ast.Call):
+        return True
+    if method != "update":
+        return not (call.args and _is_text(call.args[0]))
+    return any(keyword.arg is None for keyword in call.keywords) or not all(
+        isinstance(value, ast.Dict) and all(map(_is_text, value.keys))
+        for value in call.args
+    )
+
+
+def _namespace_use_is_opaque(node, parents):
+    """Say whether a namespace dictionary may be written under an unread name."""
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Subscript) and parent.value is node:
+        return not isinstance(parent.ctx, ast.Load) and not _is_text(parent.slice)
+    if isinstance(parent, ast.Attribute):
+        return _namespace_method_is_opaque(parents.get(id(parent)), parent.attr)
+    if isinstance(parent, ast.Call):
+        return _called_name(parent) not in _NAMESPACE_READERS
+    return not isinstance(parent, (ast.Compare, ast.For, ast.comprehension, ast.Expr))
+
+
+def _builtins_call_is_opaque(call, node, parents):
+    called = _called_name(call)
+    if called == "vars":
+        return _namespace_use_is_opaque(call, parents)
+    if called in _NAMESPACE_READERS:
+        return False
+    following = call.args[call.args.index(node) + 1 :] if node in call.args else []
+    return not (following and _is_text(following[0]))
+
+
+def _builtins_use_is_opaque(node, parents):
+    """Fail closed when the builtins module escapes or is written dynamically."""
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Attribute):
+        if parent.attr == "__dict__":
+            return _namespace_use_is_opaque(parent, parents)
+        return parent.attr in {"__setattr__", "__delattr__"}
+    if isinstance(parent, ast.Call) and parent.func is not node:
+        return _builtins_call_is_opaque(parent, node, parents)
+    if isinstance(parent, ast.Subscript):
+        return _namespace_use_is_opaque(node, parents)
+    if isinstance(parent, ast.keyword):
+        return True
+    return not isinstance(parent, (ast.Compare, ast.Expr))
+
+
+def _patches_built_name(node):
+    """Match a patch call whose dotted builtins target is assembled at runtime."""
+    return (
+        isinstance(node, ast.Call)
+        and _called_name(node) in _BUILTIN_PATCH_CALLS
+        and any(
+            isinstance(value, (ast.BinOp, ast.JoinedStr))
+            and any(
+                _is_text(part) and part.value.startswith("builtins")
+                for part in ast.walk(value)
+            )
+            for value in [*node.args, *(keyword.value for keyword in node.keywords)]
+        )
+    )
+
+
+def _writes_builtins_opaquely(nodes):
+    aliases = {"__builtins__"} | {
+        item.asname or item.name
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for item in node.names
+        if item.name == "builtins"
+    }
+    parents = {
+        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
+    }
+    return any(
+        _patches_built_name(node)
+        or _builtins_reference(node, aliases)
+        and _builtins_use_is_opaque(node, parents)
+        for node in nodes
+    )
+
+
+def _writes_module_opaquely(node):
+    """Match a write to this module's namespace under a name that is not literal."""
+    if not isinstance(node, ast.Call):
+        return False
+    called = _called_name(node)
+    if called in {"setattr", "__setattr__"}:
+        return not any(_is_text(value) for value in node.args[:2])
+    if called != "update" or not isinstance(node.func, ast.Attribute):
+        return False
+    return _namespace_method_is_opaque(node, called) and any(
+        getattr(part, "attr", None) == "__dict__"
+        or getattr(part, "id", None) in {"globals", "locals", "vars"}
+        for part in ast.walk(node.func.value)
+    )
+
+
+def source_replaces_builtin(data, name):
+    """Parse only sources whose text can name the builtin or its module."""
+    word = re.escape(name.encode())
+    pattern = rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word)
+    if not re.search(pattern, data):
+        return False
+    try:
+        tree = ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError):
+        return True
+    nodes = list(ast.walk(tree))
+    return any(_replaces_builtin(node, name) for node in nodes) or (
+        _writes_builtins_opaquely(nodes)
+    )
+
+
+def _module_may_shadow_builtin(module, name):
+    """Cover the implicit bindings that the shared identity proof does not read."""
+    return any(
+        isinstance(node, ast.alias)
+        and node.name == "*"
+        or name in (getattr(node, "name", None), getattr(node, "rest", None))
+        or _replaces_builtin(node, name)
+        or _writes_module_opaquely(node)
+        for node in ast.walk(module)
+    )
 
 
 def yaml_load_call_signature(call):
