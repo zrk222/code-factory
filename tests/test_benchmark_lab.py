@@ -5259,6 +5259,17 @@ def test_swe_review_separates_diagnosis_and_location():
     assert (
         functional(cases, keys, first, [clean, hit])["metrics"]["exact_line_hits"] == 1
     )
+    # A repaired control can retain the original patch coordinates.
+    flagged = dict(hit, packet="two")
+    for lines in ({}, {"f.py": [9]}):
+        cases[1]["deleted_lines"] = lines
+        for other, expected in ((near, 0), (hit, 1)):
+            metrics = functional(cases, keys, [hit, flagged], [other, flagged])[
+                "metrics"
+            ]
+            assert metrics["controls_both_present"] == 1
+            assert metrics["exact_line_hits"] == expected
+            assert metrics["exact_line_rate"] == expected
     for bad in ([hit], first + [hit], [clean, dict(hit, verdict="ABSENT")]):
         with pytest.raises(ValueError):
             predictions(bad, keys)
@@ -5459,9 +5470,20 @@ def test_swe_disclosure_and_source_pins_survive_checkout(tmp_path):
     expected = json.loads((root / "witness_receipt.json").read_bytes())
     reviews = [root / "witness-A.jsonl", root / "witness-B.jsonl"]
     ticket = root / "witness-join.jsonl"
-    assert (
-        panel.replay_review(rows, ticket, expected["join_sha256"], reviews) == expected
+    # Keep the historical receipt immutable. Only the scorer and receipt
+    # digests can differ when the same witnesses run through the fixed scorer.
+    replay = panel.replay_review(rows, ticket, expected["join_sha256"], reviews)
+    for report, digest in (
+        (expected, "20500222de03770ce9d12213a36e2cf42f7ee2821a0a8eed9ef7e60da30070b3"),
+        (replay, "aac7468592bfb89ebc8f1710db24937dda6397c6e0e5759aaa911285edd94db1"),
+    ):
+        assert report.pop("receipt_sha256") == digest
+        assert panel.runner.sha(panel.lab.canonical_bytes(report)) == digest
+    assert replay.pop("scorer_sha256") == panel.runner.sha(
+        Path(score.__file__).read_bytes()
     )
+    expected.pop("scorer_sha256")
+    assert replay == expected
     assert expected["isolation"] == "POSSIBLE_CROSS_PACKET_READ"
     assert expected["sensitivity"]["excluded_packets"] == 35
     shuffled = tmp_path / "reordered"

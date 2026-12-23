@@ -198,7 +198,10 @@ def functional(cases, keys, first, second):
         disagree += av != bv
         if av == bv == "PRESENT":
             yes[group] += 1
-            overlap += any(n in case["deleted_lines"].get(p, []) for p, n in al & bl)
+            if group == "original":
+                overlap += any(
+                    n in case["deleted_lines"].get(p, []) for p, n in al & bl
+                )
     n, m = counts["original"], counts["gold_repair"]
     return dict(
         decision="SMOKE_ONLY" if n != 100 else "LOCAL_ONLY",
