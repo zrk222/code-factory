@@ -252,6 +252,18 @@ def yaml_loader_argument_consumer(node, aliases, parents):
     return _yaml_consumer_binding(call, child, aliases, _configuration._canonical)
 
 
+def _remember_builtin_check(module, check, name):
+    """Keep one answer per bound module, because every YAML reference asks again."""
+    cache = getattr(module, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict):
+        return check(module, name)
+    sources = getattr(module, "_security_source_context", None)
+    known = cache.get((check, name))
+    if known is None or known[0] is not sources:
+        known = cache[(check, name)] = (sources, check(module, name))
+    return known[1]
+
+
 def _scan_replaces_builtin(owner, name):
     """Check every captured source, since any file can patch a shared builtin."""
     context = getattr(owner, "_security_source_context", None)
@@ -291,7 +303,9 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
     module = _yaml_bound_module(call, parents)
     if module is None:
         return False
-    if _module_may_shadow_builtin(module, name) or _scan_replaces_builtin(owner, name):
+    if _remember_builtin_check(module, _module_may_shadow_builtin, name):
+        return False
+    if _remember_builtin_check(owner, _scan_replaces_builtin, name):
         return False
     # Keep one predicate per bound module so the identity proof stays memoized.
     names_only = getattr(module, "_security_builtin_identity_cache", {}).setdefault(

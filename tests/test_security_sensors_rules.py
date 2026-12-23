@@ -638,6 +638,35 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
     assert _yaml_reader_findings(tmp_path, sibling)
 
 
+def test_yaml_builtin_checks_run_once_however_many_reads(tmp_path, monkeypatch):
+    """Each source is read once per builtin, not once per YAML reference."""
+    from collections import Counter
+
+    from factoryline import semantic_credential_sensor as sensor
+
+    calls = Counter()
+
+    def counted(name):
+        original = getattr(sensor, name)
+
+        def measured(*args):
+            calls[name] += 1
+            return original(*args)
+
+        monkeypatch.setattr(sensor, name, measured)
+
+    counted("_module_may_shadow_builtin")
+    counted("source_replaces_builtin")
+    counted("sha256")
+    sibling = "getattr(yaml, '__with_libyaml__', False)\n" * 40
+    assert _yaml_reader_findings(tmp_path, sibling) == []
+    few = dict(calls)
+    calls.clear()
+    assert _yaml_reader_findings(tmp_path, sibling * 4) == []
+    assert dict(calls) == few
+    assert few["_module_may_shadow_builtin"] <= 2
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
