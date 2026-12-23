@@ -232,6 +232,10 @@ def _nested_merges(levels):
     return f"x: !!set\n  <<: {body}"
 
 
+# Some libyaml builds refuse extreme nesting themselves, before the depth check.
+_TOO_DEEP = "nested too deeply|while increasing flow level"
+
+
 @pytest.mark.parametrize(
     ("source", "reason"),
     [
@@ -240,8 +244,8 @@ def _nested_merges(levels):
         ("a: &x {k: 1}\nb: {<<: *x}", "could not determine a constructor"),
         ("a: {=: 1}", "could not determine a constructor"),
         ("[" * 101 + "]" * 101, "nested too deeply"),
-        ("[" * 5000 + "]" * 5000, "nested too deeply"),
-        ("{a: " * 5000 + "1" + "}" * 5000, "nested too deeply"),
+        ("[" * 5000 + "]" * 5000, _TOO_DEEP),
+        ("{a: " * 5000 + "1" + "}" * 5000, _TOO_DEEP),
     ],
 )
 def test_unique_yaml_refuses_hostile_structure_before_building_it(
