@@ -16570,7 +16570,7 @@ def test_collection_identity_transport_retains_configured_rules(tmp_path, select
 @pytest.mark.parametrize(
     "filename, config",
     [
-        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:plugin"\n'),
+        ("pyproject.toml", '[tool.pytest.ini_options]\naddopts = "-p no:python"\n'),
         ("pytest.toml", '[pytest]\naddopts = ["-p", "external_plugin"]\n'),
         ("pytest.ini", "[pytest]\npytest_plugins = external_plugin\n"),
     ],
@@ -16918,6 +16918,101 @@ def test_security_seal_rejects_verification_builder_mutation(
     assert checked["finding_conservation"]["native_rows"] == "INVALIDATED"
     assert checked["agent_actions"] == []
     assert checked["finding_counts"]["SECURITY_DYNAMIC_EXECUTION"] == 1
+
+
+def _legacy_security_report(root, *extra):
+    from factoryline.cli import _build_parser
+    from factoryline.cli_audit import prepare_bounded_security_report
+
+    args = _build_parser().parse_args(
+        ["audit", "security", "--root", str(root), "--security-only", *extra]
+    )
+    return args, prepare_bounded_security_report(args)
+
+
+def _exec_source(root, relative):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("def run(value):\n    exec(value)\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "relative, expected",
+    [
+        ("tests/helper.py", 0),
+        ("tests/fixtures/test_case.py", 0),
+        ("pkg/tests/helper.py", 0),
+        ("app.py", 2),
+        ("test_case.py", 2),
+        ("contests/app.py", 2),
+        ("pkg/test/app.py", 2),
+        ("examples/app.py", 2),
+    ],
+)
+def test_test_directory_findings_are_listed_without_failing(
+    tmp_path, capsys, relative, expected
+):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, relative)
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == expected
+    output = capsys.readouterr().out
+    # The finding, its severity and the report state never change.
+    assert report["state"] == "BLOCKED"
+    assert f"HIGH SECURITY_DYNAMIC_EXECUTION: {relative}:2" in output
+    assert ("1 finding(s) in test directories" in output) is (expected == 0)
+
+
+def test_discovery_only_collection_still_fails_with_only_test_findings(tmp_path):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n'
+        'addopts = ["--import-mode=importlib"]\n',
+        encoding="utf-8",
+    )
+    _exec_source(tmp_path, "tests/test_a.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert report["state"] == "INCOMPLETE"
+    assert bounded_security_exit_code(args, report) != 0
+
+
+def test_product_finding_still_fails_beside_test_findings(tmp_path, capsys):
+    from factoryline.cli_audit import _finish_bounded_security
+
+    _exec_source(tmp_path, "tests/helper.py")
+    _exec_source(tmp_path, "app.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert _finish_bounded_security(args, report) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda report: report.update(state="INCOMPLETE"),
+        lambda report: report.update(state="INVALID"),
+        lambda report: report.pop("audit_coverage"),
+        lambda report: report["audit_coverage"].update(complete=False),
+        lambda report: report.pop("database_context"),
+        lambda report: report["database_context"].update(status="INCOMPLETE"),
+        lambda report: report["database_context"].update(status="NEW_STATE"),
+        lambda report: report.update(parse_errors=["tests/broken.py"]),
+        lambda report: report.update(unreadable_sources=["app.py"]),
+        lambda report: report.update(oversized_sources=["app.py"]),
+        lambda report: report["findings"][0].update(path=None),
+        lambda report: report["findings"][0].update(path="tests/../app.py"),
+        lambda report: report["findings"][0].update(code="QUALITY_UNKNOWN_TEST_ORACLE"),
+    ],
+)
+def test_incomplete_evidence_still_fails_with_only_test_findings(tmp_path, change):
+    from factoryline.cli_audit import bounded_security_exit_code
+
+    _exec_source(tmp_path, "tests/helper.py")
+    args, report = _legacy_security_report(tmp_path)
+    assert bounded_security_exit_code(args, report) == 0
+    change(report)
+    assert bounded_security_exit_code(args, report) != 0
 
 
 def test_bounded_security_report_keeps_unknown_collection_read_only(tmp_path):

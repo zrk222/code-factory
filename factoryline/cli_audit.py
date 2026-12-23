@@ -721,8 +721,44 @@ def _finish_bounded_security(args, result):
                 f"{item['severity']} {item['code']}: {item['path']}:{item['line']} — {item['message']}"
             )
         print(result["action_summary"])
+        if _only_test_findings_remain(result):
+            print(
+                f"{len(result['findings'])} finding(s) in test directories are "
+                "listed for review and do not fail this audit."
+            )
         _print_finding_tier_report(result.get("finding_tier_report"))
     return bounded_security_exit_code(args, result)
+
+
+def _in_test_directory(path):
+    """Match only files below a directory named tests; filenames prove nothing."""
+    parts = path.replace("\\", "/").split("/") if isinstance(path, str) else []
+    return "tests" in parts[:-1] and not {"", ".", ".."} & set(parts)
+
+
+def _only_test_findings_remain(result):
+    """Return whether complete evidence leaves only findings in test directories.
+
+    The report keeps every finding and its state. Missing or partial evidence
+    never qualifies, so this changes the exit status and nothing else.
+    """
+    findings = result.get("findings")
+    return (
+        bool(findings)
+        and result.get("state") in {"BLOCKED", "FINDINGS"}
+        and all(
+            _in_test_directory(item.get("path"))
+            and item.get("code") != "QUALITY_UNKNOWN_TEST_ORACLE"
+            for item in findings
+        )
+        and result.get("audit_coverage", {}).get("complete") is True
+        and result.get("database_context", {}).get("status")
+        in {"COMPLETE", "NOT_APPLICABLE"}
+        and not any(
+            result.get(name)
+            for name in ("parse_errors", "unreadable_sources", "oversized_sources")
+        )
+    )
 
 
 def bounded_security_exit_code(args, result):
@@ -736,6 +772,8 @@ def bounded_security_exit_code(args, result):
         return 2
     if getattr(args, "defect_policy", "legacy-v1") != "legacy-v1":
         return result.get("defect_policy_decision", {}).get("exit_code", 2)
+    if _only_test_findings_remain(result):
+        return 0
     return 0 if result["state"] == "CLEAN" else 2 if result["state"] == "BLOCKED" else 1
 
 

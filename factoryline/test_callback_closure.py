@@ -1,8 +1,9 @@
-"""Conservative local proof that a Click callback is never entered."""
+"""Conservative local proof that a Click callback or pytest hook stays inert."""
 
 from __future__ import annotations
 
 import ast
+import re
 
 
 def _outside_callback(node, callback):
@@ -163,3 +164,248 @@ CACHE_HELPERS = (
     _click_provider_node_escapes,
     _default_click_command,
 )
+
+
+SELECTION_HOOK = "pytest_collection_modifyitems"
+# Plugins shipped with pytest. Disabling one can change what is collected.
+_PYTEST_BUILTIN_PLUGINS = frozenset(
+    (
+        "assertion cacheprovider capture capturemanager conftest debugging doctest faulthandler "
+        "fixtures funcmanage helpconfig junitxml legacypath logging main mark monkeypatch nodes "
+        "nose pastebin pytester pytester_assertions python python_path recwarn "
+        "reports runner setuponly setupplan skipping stepwise subtests terminal "
+        "terminalreporter terminalprogress session pytestconfig threadexception tmpdir unittest unraisableexception "
+        "warnings"
+    ).split()
+)
+
+
+def disables_external_plugin(flag, selection):
+    """An absent external plugin leaves pytest's own collection rules in force."""
+    if (flag, selection) == ("-p", "no:cacheprovider"):
+        return True
+    match = re.fullmatch(r"no:([A-Za-z][A-Za-z0-9_]*)", selection)
+    return (
+        flag == "-p" and match is not None and match[1] not in _PYTEST_BUILTIN_PLUGINS
+    )
+
+
+def _may_spell(flag, option):
+    """Match the option and any long prefix of it that argparse might accept."""
+    name = flag.partition("=")[0]
+    return name.startswith("--") and option.startswith(name)
+
+
+def split_inactive_collection_hooks(hooks, trees, flags):
+    """Separate hooks that return at once unless an unset opt-in option is given.
+
+    The proof covers the project's own configuration, as the rest of this module
+    does. Flags typed on a command line are outside it. Any doubt keeps the hook.
+    """
+    active, inactive = [], []
+    for hook in hooks:
+        option = (
+            _opt_in_collection_option(trees[hook["path"]])
+            if hook["path"] in trees
+            and hook.get("names") == [SELECTION_HOOK]
+            and hook.get("pytest_plugins") is False
+            else None
+        )
+        # A shortened spelling or an @file could also set the option.
+        if (
+            option is None
+            or flags is None
+            or any(f.startswith("@") or _may_spell(f, option) for f in flags)
+            or not _option_is_untouched(option, hook["path"], trees)
+        ):
+            active.append(hook)
+        else:
+            inactive.append({**hook, "options": [option]})
+    return active, inactive
+
+
+def _opt_in_collection_option(tree):
+    """Return the option whose default leaves the only collection hook inert."""
+    named = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    hooks = [node for node in named if node.name == SELECTION_HOOK]
+    adders = [node for node in named if node.name == "pytest_addoption"]
+    if len(hooks) != 1 or len(adders) != 1:
+        return None
+    if _rebinds_hook_names(tree):
+        return None
+    hook, adder = hooks[0], adders[0]
+    if not all(
+        type(node) is ast.FunctionDef and node in tree.body for node in (hook, adder)
+    ):
+        return None
+    if not _plain_hook_signature(hook, {"config", "items"}) or not all(
+        _literal_hookimpl(item) for item in hook.decorator_list
+    ):
+        return None
+    option = _returns_when_option_unset(hook)
+    if option is None or adder.decorator_list:
+        return None
+    if not _plain_hook_signature(adder, {"parser"}):
+        return None
+    return option if _registers_unset_option(adder, option) else None
+
+
+def _rebinds_hook_names(tree):
+    """Whether any code could replace or alter the two hooks or pytest itself."""
+    hooks = {SELECTION_HOOK, "pytest_addoption"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and (
+            node.id in hooks
+            or (node.id == "pytest" and not isinstance(node.ctx, ast.Load))
+        ):
+            return True
+        if (
+            isinstance(node, ast.Attribute)
+            and not isinstance(node.ctx, ast.Load)
+            and ast.unparse(node.value).split(".")[0] == "pytest"
+        ):
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+            alias.name == "*"
+            or (alias.asname or alias.name.split(".")[0]) in hooks | {"pytest"}
+            and not (isinstance(node, ast.Import) and alias.name == "pytest")
+            for alias in node.names
+        ):
+            return True
+    return False
+
+
+def _plain_hook_signature(node, names):
+    args = node.args
+    return (
+        {arg.arg for arg in args.args} == names
+        and not any((args.posonlyargs, args.kwonlyargs, args.defaults))
+        and args.vararg is None
+        and args.kwarg is None
+    )
+
+
+def _literal_hookimpl(node):
+    """Accept ordering markers only; a wrapper runs around other hooks."""
+    return (
+        isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "pytest.hookimpl"
+        and not node.args
+        and all(
+            keyword.arg in {"tryfirst", "trylast"}
+            and isinstance(keyword.value, ast.Constant)
+            for keyword in node.keywords
+        )
+    )
+
+
+def _returns_when_option_unset(hook):
+    """Match `x = config.getoption("--opt")` then `if x is None: return`."""
+    body = hook.body[1:] if ast.get_docstring(hook) is not None else hook.body
+    if len(body) < 2:
+        return None
+    assign, guard = body[:2]
+    if not (
+        isinstance(assign, ast.Assign)
+        and len(assign.targets) == 1
+        and isinstance(assign.targets[0], ast.Name)
+        and isinstance(assign.value, ast.Call)
+        and ast.unparse(assign.value.func) == "config.getoption"
+        and len(assign.value.args) == 1
+        and not assign.value.keywords
+        and isinstance(assign.value.args[0], ast.Constant)
+    ):
+        return None
+    option = assign.value.args[0].value
+    if not isinstance(option, str) or not re.fullmatch(r"--[a-z][a-z0-9-]*", option):
+        return None
+    if not (
+        isinstance(guard, ast.If)
+        and ast.unparse(guard.test) == f"{assign.targets[0].id} is None"
+        and len(guard.body) == 1
+        and isinstance(guard.body[0], ast.Return)
+        and guard.body[0].value is None
+    ):
+        return None
+    return option
+
+
+def _registers_unset_option(adder, option):
+    """Require straight-line registration of the option with an explicit None."""
+    matches = 0
+    for index, statement in enumerate(adder.body):
+        if index == 0 and ast.get_docstring(adder) is not None:
+            continue
+        call = statement.value if isinstance(statement, ast.Expr) else None
+        if (
+            not isinstance(call, ast.Call)
+            or ast.unparse(call.func) != "parser.addoption"
+            or any(keyword.arg is None for keyword in call.keywords)
+        ):
+            return False
+        names = [arg.value for arg in call.args if isinstance(arg, ast.Constant)]
+        if option not in names:
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+        default = keywords.get("default")
+        if (
+            len(call.args) != 1
+            or not set(keywords) <= {"type", "default", "help", "metavar"}
+            or not isinstance(default, ast.Constant)
+            or default.value is not None
+        ):
+            return False
+        matches += 1
+    return matches == 1
+
+
+_OPTION_NAMESPACE_NAMES = frozenset(
+    {
+        "__dict__",
+        "delattr",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "invocation_params",
+        "known_args_namespace",
+        "option",
+        "pytest_cmdline_parse",
+        "pytest_cmdline_preparse",
+        "pytest_configure",
+        "pytest_load_initial_conftests",
+        "setattr",
+        "vars",
+    }
+)
+
+
+def _option_is_untouched(option, owner, trees):
+    """No conftest may name the option elsewhere or reach the parsed options."""
+    dest = option[2:].replace("-", "_")
+    for path, tree in trees.items():
+        uses = 0
+        for node in ast.walk(tree):
+            name = (
+                node.id
+                if isinstance(node, ast.Name)
+                else node.attr
+                if isinstance(node, ast.Attribute)
+                else getattr(node, "name", None)
+            )
+            if name in _OPTION_NAMESPACE_NAMES:
+                return False
+            # `session.config` can reach a helper module this proof never reads.
+            if isinstance(node, ast.Attribute) and node.attr in ("config", "modules"):
+                return False
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value == dest:
+                    return False
+                uses += node.value == option
+        if uses != (2 if path == owner else 0):
+            return False
+    return True
