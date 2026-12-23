@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local founding registration - Code Factory</title>
+<meta name="description" content="Record and inspect a local founding registration. No paid access is granted.">
+<style>
+  :root { color-scheme: light dark; --ink:#14170f; --paper:#f6f3e8; --muted:#5c6353; --line:#d9d4c3; --accent:#1f5b3a; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#f2f0e6; --paper:#14170f; --muted:#a8b09a; --line:#333a2c; --accent:#8fd0a8; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+  h1 { font-size: clamp(1.9rem, 4vw, 2.6rem); line-height:1.15; margin:0 0 .75rem; letter-spacing:-.02em; }
+  h2 { font-size:1.15rem; margin:2.5rem 0 .5rem; }
+  p.lead { font-size:1.15rem; color:var(--muted); margin:0 0 2rem; }
+  code, pre { font-family: ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  pre { background: color-mix(in srgb, var(--ink) 6%, transparent); border:1px solid var(--line); border-radius:.6rem; padding:1rem; overflow-x:auto; }
+  code { font-size:.92em; }
+  .facts { display:grid; grid-template-columns: repeat(auto-fit,minmax(11rem,1fr)); gap:1rem; margin:2rem 0; padding:0; list-style:none; }
+  .facts li { border:1px solid var(--line); border-radius:.6rem; padding:.85rem 1rem; }
+  .facts b { display:block; font-size:1.35rem; letter-spacing:-.01em; }
+  .facts span { color:var(--muted); font-size:.9rem; }
+  ul.plain { padding-left:1.1rem; }
+  ul.plain li { margin:.35rem 0; }
+  .note { border-left:3px solid var(--accent); padding:.1rem 0 .1rem 1rem; color:var(--muted); }
+  footer { margin-top:3rem; padding-top:1.5rem; border-top:1px solid var(--line); color:var(--muted); font-size:.9rem; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Local founding registration</h1>
+  <p class="lead">Save the date you registered on this machine. No account, payment or network connection is required.</p>
+  <p class="note">This record grants no paid access, discount or licence. It leaves your usage limits and entitlements unchanged.</p>
+
+  <h2>Record the date</h2>
+  <pre><code>factory commercial founding claim</code></pre>
+  <p>Use a build that includes this command. Registration closes at midnight UTC at the start of the bundled policy�s metering date.</p>
+  <p>The command creates <code>~/.factoryline/founding-seat.json</code>. Repeating it leaves the existing file unchanged. The record expires on its first anniversary in UTC.</p>
+
+  <h2>Check the record</h2>
+  <pre><code>factory commercial founding status
+factory commercial founding verify --json</code></pre>
+  <p>Verification checks the file against the current policy and clock. The checksum can flag accidental changes. Anyone who controls the file can recreate it, so it cannot prove identity or registration time.</p>
+  <p><a href="./FOUNDING_SEAT.md">Read about file locations and verification results</a></p>
+
+  <footer>
+    Code Factory: <a href="https://github.com/zrk222/code-factory">github.com/zrk222/code-factory</a> ·
+    <a href="./FIRST_USE.md">First Proof in two minutes</a> ·
+    <a href="./PRE_COMMIT_HOOK.md">The pre-commit hook</a>
+  </footer>
+</main>
+</body>
+</html>
