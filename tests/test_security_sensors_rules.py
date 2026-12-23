@@ -753,3 +753,47 @@ def test_yaml_builtin_checks_run_once_however_many_reads(tmp_path, monkeypatch):
 def test_source_replaces_builtin_reads_writes_not_mentions(source, expected):
     """A write to the builtin counts; a call or a mention does not."""
     assert source_replaces_builtin(source, "getattr") is expected
+
+
+def test_yaml_builtin_proof_reads_each_module_and_source_once(tmp_path, monkeypatch):
+    from factoryline import semantic_credential_sensor as sensor
+
+    (tmp_path / "loader.py").write_text(
+        "import yaml\n\ndef read(raw):\n"
+        "    return yaml.load(raw, Loader=yaml.SafeLoader)\n",
+        encoding="utf-8",
+    )
+    reads = "".join(
+        f"def check_{index}(value):\n    return isinstance(value, yaml.YAMLError)\n"
+        for index in range(12)
+    )
+    (tmp_path / "sibling.py").write_text("import yaml\n" + reads, encoding="utf-8")
+    walks, scans = [], []
+    shadow, replaced = sensor._module_may_shadow_builtin, sensor._scan_replaces_builtin
+    monkeypatch.setattr(
+        sensor,
+        "_module_may_shadow_builtin",
+        lambda module, name: walks.append((id(module), name)) or shadow(module, name),
+    )
+    monkeypatch.setattr(
+        sensor,
+        "_scan_replaces_builtin",
+        lambda owner, name: scans.append(name) or replaced(owner, name),
+    )
+    result = security_scan(tmp_path, cache_enabled=False)
+
+    assert not [r for r in result["findings"] if r["code"] == "SECURITY_UNSAFE_YAML"]
+    assert walks and len(walks) == len(set(walks))
+    assert len(scans) < 12
+
+
+def test_yaml_builtin_proof_reuses_a_rejection(tmp_path):
+    """Many reads share one answer, so a replaced builtin must fail all of them."""
+    reads = "isinstance(value, yaml)\n" * 12
+    assert _yaml_reader_findings(tmp_path, reads) == []
+    (tmp_path / "patch.py").write_text(
+        "import builtins\nbuiltins.isinstance = wrapper\n", encoding="utf-8"
+    )
+    assert _yaml_reader_findings(tmp_path, reads)
+    (tmp_path / "patch.py").unlink()
+    assert _yaml_reader_findings(tmp_path, "from helpers import *\n" + reads)
