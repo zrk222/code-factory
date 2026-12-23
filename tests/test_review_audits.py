@@ -13111,6 +13111,70 @@ def test_bind_project_contracts_emits_edge_for_stable_local_override(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("guard", "raises", "expected"),
+    [
+        ("self.closed", "ValueError('closed')", True),
+        ("invalid", "AssertionError('invalid')", True),
+        ("False", "ValueError('never')", False),
+        ("self", "ValueError('always')", False),
+        ("self.closed", "NotImplementedError()", False),
+        ("self.closed", "UnknownError()", False),
+    ],
+)
+def test_guard_only_override_contract(tmp_path, guard, raises, expected):
+    import ast
+
+    from factoryline.intent_quality import bind_project_contracts
+
+    base = tmp_path / "base.py"
+    implementation = tmp_path / "impl.py"
+    sources = {
+        base: "class Adapter:\n    def validate(self, invalid):\n        raise NotImplementedError\n",
+        implementation: (
+            "from base import Adapter\n"
+            "class Concrete(Adapter):\n"
+            "    def validate(self, invalid):\n"
+            f"        if {guard}:\n            raise {raises}\n"
+        ),
+    }
+    for path, source in sources.items():
+        path.write_text(source, encoding="utf-8")
+    snapshots = {path: ast.parse(source) for path, source in sources.items()}
+    contexts = {path: {} for path in snapshots}
+    edges = []
+    bind_project_contracts(tmp_path, snapshots, contexts, edges)
+    assert bool(contexts[base].get("implementation_contract_lines")) is expected
+    assert bool(edges) is expected
+
+
+@pytest.mark.parametrize(
+    ("prefix", "handler", "expected"),
+    [
+        ("", "raise", False),
+        ("import sys as state\n", "error = state.exc_info()[1]\nraise", False),
+        ("from sys import exc_info\n", "error = exc_info()\nraise", False),
+        ("", "error = state.exc_info()[1]\nraise", True),
+        (
+            "import sys as state\nstate = fake\n",
+            "error = state.exc_info()[1]\nraise",
+            True,
+        ),
+        ("import sys\n", "error = sys.exc_info()[1]\nreturn\nraise", True),
+        ("", "if recover():\n    return\nraise", True),
+        ("", "raise ValueError()", True),
+        ("", "pass", True),
+    ],
+)
+def test_bare_except_retains_unproven_reraise(tmp_path, prefix, handler, expected):
+    source = prefix + "def run():\n    try:\n        execute()\n    except:\n"
+    source += textwrap.indent(handler, "        ") + "\n"
+    (tmp_path / "service.py").write_text(source, encoding="utf-8")
+    result = security_scan(tmp_path, cache_enabled=False)
+    rows = [f for f in result["findings"] if f["code"] == "QUALITY_BARE_EXCEPT"]
+    assert bool(rows) is expected
+
+
 def test_bound_snapshots_parses_only_hash_matching_source_bytes(tmp_path):
     import hashlib
 
@@ -18120,3 +18184,26 @@ def test_callback_context_reads_only_imported_workspace_trees(tmp_path, monkeypa
         {"app": (source, "App"), "alias": (source, "App")},
         {source: index[source][0]},
     )
+
+
+def test_exception_capture_call_only_accepts_a_plain_local_and_valid_tuple_slot():
+    import ast
+    from factoryline.source_provenance import exception_capture_call
+
+    for suffix in ("", "[0]", "[1]", "[2]"):
+        call = exception_capture_call(
+            ast.parse("value = sys.exc_info()" + suffix).body[0]
+        )
+        assert isinstance(call, ast.Call)
+    for invalid in (
+        "f()",
+        "a.b = f()",
+        "a = b = f()",
+        "a = f(0)",
+        "a = f(x=0)",
+        "a = f()[False]",
+        "a = f()[3]",
+        "a = f()[slot]",
+        "a = f",
+    ):
+        assert exception_capture_call(ast.parse(invalid).body[0]) is None

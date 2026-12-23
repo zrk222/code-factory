@@ -118,6 +118,7 @@ from .semantic_credential_sensor import (
 )
 from .semantic_credential_sensor import security_evals as evaluate
 from .source_provenance import credential_role_witness
+from .source_provenance import exception_capture_call
 from .source_provenance import literal_credential_candidate
 import builtins
 
@@ -1342,10 +1343,20 @@ def _security_call_finding(
 
 
 def _bare_except_finding(
-    relative: str, node: ast.ExceptHandler
+    relative: str, node: ast.ExceptHandler, aliases: dict[str, str]
 ) -> dict[str, Any] | None:
     if node.type is not None:
         return None
+    if _handler_reraises(node):
+        if len(node.body) == 1:
+            return None
+        if len(node.body) == 2 and (value := exception_capture_call(node.body[0])):
+            resolved, _ = integrity._security_flow_bindings(value, aliases)
+            if (
+                _call_name(value).split(".", 1)[0] in resolved
+                and _normalized_call_name(value, resolved) == "sys.exc_info"
+            ):
+                return None
     return _security_finding(
         "QUALITY_BARE_EXCEPT",
         relative,
@@ -5347,7 +5358,7 @@ def _security_node_findings(
                 finding["facts"]["input_provenance"] = "direct_local_serialization"
         return [with_decl_proof(relative, node, finding)] if finding is not None else []
     if isinstance(node, ast.ExceptHandler):
-        finding = _bare_except_finding(relative, node)
+        finding = _bare_except_finding(relative, node, aliases)
         return [finding] if finding is not None else []
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         return integrity.security_assignment_findings(relative, node, aliases)
