@@ -363,33 +363,41 @@ def _shell_text(command: str) -> str:
 
 _READERS = r"(?:cat|cd|grep|head|ls|rg|tail|wc|git\s+(?:diff|grep|log|show|status))"
 _READ_ONLY = re.compile(rf"\s*{_READERS}(?:\s[^;&|`$()<>\n]*)?")
-_QUOTED = re.compile(r"\x27[^\x27\n]*\x27|\x22[^\x22\n\\$`]*\x22")
+_QUOTED = re.compile(r"\x27[^\x27\n]*\x27|\x22[^\x22\n]*\x22")
+_WRITE_OPTION = re.compile(r"(?:^|[\s\x27\x22])-(?:O|-o)")  # git grep -O, --output
 
 
 def _edits_nothing(command: str, mutate: re.Pattern) -> bool:
     """Whether every part is a known reader whose quoted text only looks like an edit.
 
-    Anything else, such as awk, python, find or a redirect, keeps the usual rule.
+    Escapes and expansions make quotes ambiguous, so they keep the usual rule. So
+    does anything that is not a plain reader, such as awk, python or a redirect.
     """
+    if re.search(r"[\\$`]", command) or _WRITE_OPTION.search(command):
+        return False
     bare = _QUOTED.sub("x", command)
-    parts = re.split(r"&&|\|\||[;|\n]", bare)
-    return not mutate.search(bare) and all(_READ_ONLY.fullmatch(p) for p in parts)
+    if re.search(r"[\x27\x22]", bare) or mutate.search(bare):
+        return False
+    return all(_READ_ONLY.fullmatch(p) for p in re.split(r"&&|\|\||[;|\n]", bare))
 
 
 _CD_CHECK = re.compile(
     r"\s*cd\s+(?P<dir>\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&\s*"
-    r"(?P<run>(?:timeout\s+\d+\s+)?factory-live\s[^;&|\n]*\s--\s+factory\s+check\b"
-    r"[^;&|\n]*?)(?:\s+2>&1)?\s*"
+    r"(?P<live>(?:timeout\s+\d+\s+)?factory-live)(?P<options>(?:\s[^;&|\n]*?)?)"
+    r"(?P<check>\s--\s+factory\s+check\b[^;&|\n]*?)(?:[ \t]+2>&1)?\s*"
 )
+_LIVE_ROOT = re.compile(r"\s--root(?:=|\s+)(\"[^\"]+\"|'[^']+'|\S+)")
 
 
 def _cd_check_rerun(command: str) -> str | None:
     """The same check without its leading `cd`, naming the folder it covers."""
     if not (found := _CD_CHECK.fullmatch(command)):
         return None
-    return re.sub(
-        r"--root[= ]\.(?=\s)", lambda _: f"--root {found['dir']}", found["run"], count=1
-    )
+    root, folder = _LIVE_ROOT.search(found["options"]), found["dir"]
+    if root and root[1].strip("\"'") not in (".", "./"):
+        return None  # another root: this rewrite could name the wrong folder
+    options = _LIVE_ROOT.sub("", found["options"])
+    return f"{found['live']} --root {folder}{options}{found['check']}"
 
 
 def _failed_check_label(name: str, output: str) -> str:
@@ -398,7 +406,9 @@ def _failed_check_label(name: str, output: str) -> str:
         report = json.JSONDecoder().raw_decode(output, output.index("{"))[0]
         verdict, actions = report["verdict"], report.get("actions") or [""]
         step = " ".join(str(actions[0]).split())[:200]
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return name
+    except RecursionError:  # deeply nested output must not break the Stop gate
         return name
     if verdict not in ("WARN", "BLOCK", "INCOMPLETE"):
         return name
@@ -418,6 +428,8 @@ def _open_work(root: Path, session: str) -> str:
     from . import live_activity as live
 
     label = "claude-" + hashlib.sha256(session.encode()).hexdigest()[:12]
+    if live.live_app() or os.environ.get("T3CODE_THREAD_ID"):
+        label = live.client_app("claude")  # the recorder uses this host's own label
     try:
         with live.app_scope(label if session else "claude"):
             focus = live.workspace_focus(root)
@@ -457,10 +469,25 @@ def _verified_detail(output: str) -> str:
     return f" ({'; '.join(parts)})" if parts else ""
 
 
-def _stop_gate_command() -> str:
+_STRICT_STOP_SCRIPT = _STOP_SCRIPT.replace("'stop-gate'", "'stop-gate', '--strict'")
+
+
+def _stop_gate_command(strict: bool = False) -> str:
     if factory := shutil.which("factory"):
-        return f'"{Path(factory).resolve()}" agent stop-gate'
-    return f'"{sys.executable}" -c "{_STOP_SCRIPT}"'
+        flag = " --strict" if strict else ""
+        return f'"{Path(factory).resolve()}" agent stop-gate{flag}'
+    script = _STRICT_STOP_SCRIPT if strict else _STOP_SCRIPT
+    return f'"{sys.executable}" -c "{script}"'
+
+
+def _has_strict_stop_hook(stop: list) -> bool:
+    """Whether any generated Stop hook is strict, so a repair never loosens it."""
+    return any(
+        _managed_stop_hook(hook) and "--strict" in hook["command"]
+        for group in stop
+        if isinstance(group, dict) and not group.get("matcher")
+        for hook in group.get("hooks") or ()
+    )
 
 
 def _managed_stop_hook(hook: object) -> bool:
@@ -468,7 +495,10 @@ def _managed_stop_hook(hook: object) -> bool:
         return False
     cmd = str(hook.get("command", "")).strip()
     return bool(
-        re.fullmatch(r'"[^"]+" -c "' + re.escape(_STOP_SCRIPT) + '"', cmd)
+        re.fullmatch(
+            rf'"[^"]+" -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
+            cmd,
+        )
         or re.fullmatch(
             r'(?:"(?:[^"]*[\\/])?factory(?:\.exe)?"|factory(?:\.exe)?) agent stop-gate(?: --strict)?',
             cmd,
@@ -498,8 +528,7 @@ def _merge_stop_hooks(stop: list, command: str) -> tuple[list, bool]:
             ):
                 hooks.append(hook)
             elif not present:
-                strict = str(hook.get("command")).rstrip().endswith(" --strict")
-                hooks.append({**hook, "command": command + " --strict" * strict})
+                hooks.append({**hook, "command": command})
                 present = True
         if hooks or not group["hooks"] or len(group) > 1:
             current.append({**group, "hooks": hooks})
@@ -525,7 +554,7 @@ def _stop_gate_plan(root: str) -> tuple:
     stop = hooks.get("Stop", []) if isinstance(hooks, dict) else None
     if not isinstance(stop, list):
         raise ValueError(".claude/settings.json hooks.Stop must be a list")
-    command = _stop_gate_command()
+    command = _stop_gate_command(_has_strict_stop_hook(stop))
     current, present = _merge_stop_hooks(stop, command)
     merged = {**data, "hooks": {**hooks, "Stop": current}} if current != stop else None
     return (

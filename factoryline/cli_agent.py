@@ -216,12 +216,12 @@ _MUTATE = re.compile(
     r"\bsed\s+(?:-[a-zA-Z]+\s+)*(?:-[a-zA-Z]*i|--in-place)|\btee\b|\bpatch\s+-|\bwrite_(?:text|bytes)\b"
     r"|(?<![<>0-9&|=-])>{1,2}(?!\s*(?:/dev/null|&|\$null\b|nul\b))\s*[\w./\"'$~\\-]"
     r"|\b(?:mv|cp|rm|rmdir|mkdir|touch|truncate)\s"
-    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-)|pull|rebase|cherry-pick"
+    r"|\bgit\s+(?:apply|am|checkout|switch|reset|merge(?!-(?:base|tree)\b)|pull|rebase|cherry-pick"
     r"|revert|restore|stash\s+(?:pop|apply))\b"
     r"|\b(?:Set-Content|Out-File|Add-Content|Remove-Item|New-Item|Move-Item"
     r"|Copy-Item)\b"
 )
-_STDERR_JOIN = re.compile(r"\s+2>&1\s*$")  # keeps the exit code and the output
+_STDERR_JOIN = re.compile(r"[ \t]+2>&1\s*$")  # keeps the exit code and the output
 _GATE_NOTE = (
     "Run the checks that prove it against the current files, such as "
     "`factory check --json` or the project's tests, then report the result. "
@@ -338,7 +338,7 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
         if clean and "|" not in command:
             kind = "clean"
-        if not passed and not error:
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not (passed or error):
             check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
     if _edits_nothing(command, _MUTATE):
