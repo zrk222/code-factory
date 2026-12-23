@@ -1,12 +1,17 @@
 """Rule behaviour: known false positives stay silent, known detections fire."""
 
+import inspect
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from factoryline.review_audits import security_scan
 from factoryline.security_effect_audit import source_replaces_builtin
+from factoryline import review_audits as audit
 from factoryline.security_sensors.core import (
     RULES,
     compile_patterns,
@@ -679,3 +684,160 @@ def test_yaml_safe_loader_rejects_builtins_replaced_by_another_file(tmp_path, pa
 def test_source_replaces_builtin_reads_writes_not_mentions(source, expected):
     """A write to the builtin counts; a call or a mention does not."""
     assert source_replaces_builtin(source, "getattr") is expected
+
+
+def _unsafe_yaml_paths(root, **sources):
+    root.mkdir(exist_ok=True)
+    for name, source in sources.items():
+        (root / f"{name}.py").write_text(source, encoding="utf-8")
+    result = audit.security_scan(root, cache_enabled=False)
+    return {
+        row["path"]
+        for row in result["findings"]
+        if row["code"] == "SECURITY_UNSAFE_YAML"
+    }
+
+
+def test_shared_plain_yaml_reader_needs_no_exception(tmp_path):
+    from factoryline import load_plain_yaml
+
+    helper = inspect.getsource(load_plain_yaml)
+    assert not _unsafe_yaml_paths(tmp_path, app=helper)
+    root = Path(__file__).resolve().parents[1] / "factoryline"
+    users = {
+        path.stem: path.read_text(encoding="utf-8")
+        for path in sorted(root.glob("*.py"))
+        if "load_plain_yaml" in path.read_text(encoding="utf-8")
+        or "load_unique_yaml" in path.read_text(encoding="utf-8")
+    }
+    assert {"__init__", "full_stack_ux_spec"} < users.keys()
+    assert not _unsafe_yaml_paths(tmp_path / "project", **users)
+    changed = helper + "\nimport yaml\nyaml.CSafeLoader = yaml.UnsafeLoader\n"
+    assert _unsafe_yaml_paths(tmp_path / "changed", app=changed) == {"app.py"}
+
+
+def test_shared_plain_yaml_reader_refuses_objects_and_can_keep_strings():
+    import yaml
+    from factoryline import load_plain_yaml
+
+    assert load_plain_yaml("a: [1, yes]") == {"a": [1, True]}
+    assert load_plain_yaml("a: [1, yes]", strings_only=True) == {"a": ["1", "yes"]}
+    with pytest.raises(yaml.YAMLError):
+        load_plain_yaml("!!python/object/apply:os.getcwd []")
+
+
+@pytest.mark.parametrize(
+    "setup", ["", "__builtins__.getattr = pick\n", "from helpers import *\n"]
+)
+def test_yaml_loader_chosen_by_getattr_stays_flagged(tmp_path, setup):
+    call = 'yaml.load(data, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))\n'
+    source = f"import yaml\n{setup}{call}"
+    assert _unsafe_yaml_paths(tmp_path, app=source) == {"app.py"}
+
+
+def _collection_state(root, conftest="", addopts='"-q"'):
+    from factoryline.pytest_collection_audit import _pytest_collection_config
+
+    (root / "conftest.py").write_text(conftest, encoding="utf-8")
+    (root / "test_case.py").write_text("def test_a():\n    assert a()\n")
+    (root / "pyproject.toml").write_text(
+        f"[tool.pytest.ini_options]\naddopts = [{addopts}]\n", encoding="utf-8"
+    )
+    identity = _pytest_collection_config(root, allow_unknown=True)[1]
+    return identity.get("collection_state")
+
+
+@pytest.mark.parametrize("name", ["faker", "typeguard", "pytest_anchorpy", "xprocess"])
+def test_disabling_an_outside_pytest_plugin_keeps_collection_known(tmp_path, name):
+    assert _collection_state(tmp_path, addopts=f'"-p", "no:{name}"') is None
+
+
+@pytest.mark.parametrize(
+    "addopts",
+    [
+        '"-p", "faker"',
+        '"-p", "no:python"',
+        '"-p", "no:unittest"',
+        '"-p", "no:main"',
+        '"-p", "no:asyncio"',
+        '"-p", "no:pytest_asyncio"',
+        '"-p", "no:anyio"',
+        '"-p", "no:trio"',
+        '"-p", "no:tornado"',
+        '"-p", "no:asyncio-cooperative"',
+        '"-p", "no:session"',
+        '"-p", "no:_pytest.python"',
+        '"-p", "no:tests/conftest.py"',
+        '"-p", "no:"',
+        '"-p"',
+        '"-p", "no:faker", "-p", "plugin"',
+        '"-p", "no:faker", "--deselect", "test_case.py"',
+    ],
+)
+def test_other_pytest_plugin_flags_keep_collection_unknown(tmp_path, addopts):
+    assert _collection_state(tmp_path, addopts=addopts) == "UNKNOWN"
+
+
+@pytest.mark.parametrize("addopts", ['"-q"', '"--shard=1/2"'])
+def test_optional_collection_hook_in_conftest_stays_unknown(tmp_path, addopts):
+    conftest = """def pytest_addoption(parser):
+    parser.addoption("--shard", default=None)
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--shard") is None:
+        return
+    items[:] = items[::2]
+"""
+    assert _collection_state(tmp_path, conftest, addopts) == "UNKNOWN"
+
+
+def test_this_project_keeps_its_own_test_collection_known():
+    from factoryline.pytest_collection_audit import _pytest_collection_config
+
+    root = Path(__file__).resolve().parents[1]
+    identity = _pytest_collection_config(root, allow_unknown=True)[1]
+    assert "collection_state" not in identity
+
+
+def test_ci_shards_split_a_real_run_through_the_plugin(tmp_path):
+    (tmp_path / "test_many.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('n', range(40))\n"
+        "def test_n(n):\n    pass\n",
+        encoding="utf-8",
+    )
+    environment = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
+
+    def collected(*extra):
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", *extra],
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        return {row for row in run.stdout.splitlines() if "::" in row}
+
+    plugin = ("-p", "scripts.ci_mutation_gate")
+    shards = [collected(*plugin, f"--factory-ci-shard={n}/2") for n in (1, 2)]
+    assert shards[0] and shards[1] and not shards[0] & shards[1]
+    assert shards[0] | shards[1] == collected(*plugin)
+
+
+def test_policy_reader_does_not_make_other_yaml_loads_look_patched(tmp_path):
+    """Handing the yaml module to a helper hid what the helper did with it."""
+    source = Path(__file__).parents[1] / "factoryline/security_sensors/fast_checks.py"
+    (tmp_path / "fast_checks.py").write_bytes(source.read_bytes())
+    (tmp_path / "reader.py").write_text(
+        "import yaml\n\n\ndef read(raw):\n"
+        "    return yaml.load(raw, Loader=yaml.SafeLoader)\n"
+    )
+    report = security_scan(tmp_path, cache_enabled=False, security_only=True)
+    assert "SECURITY_UNSAFE_YAML" not in report["finding_counts"]

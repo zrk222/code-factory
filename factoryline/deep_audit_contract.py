@@ -33,6 +33,7 @@ from .audit_taxonomy import (
     _ACTION_REFERENCE_TEMPLATES as _ACTION_REFERENCE_TEMPLATES,
     _BENCHMARK_REFERENCE_TEMPLATES as _BENCHMARK_REFERENCE_TEMPLATES,
 )
+from . import load_plain_yaml
 from .deep_audit_io import (
     LIMIT,
     local_file,
@@ -2696,18 +2697,11 @@ def verify_codeql_query_selection(inventory, *, baseline=None, disabled_rule_id=
         )
 
 
-def _yaml_safe_load(config):
-    """Parse YAML with the libyaml safe loader when present (same data, ~10x faster)."""
-    import yaml
-
-    return yaml.load(config, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-
-
 def _semgrep_rule_ids(config, *, mode=None):
     import yaml
 
     try:
-        rules = _yaml_safe_load(config)["rules"]
+        rules = load_plain_yaml(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(
             "E_SEMGREP_RULESET", "invalid Semgrep rules"
@@ -2754,7 +2748,7 @@ def _semgrep_disable_rule_cached(config, rule_id, mode):
     import yaml
 
     try:
-        document = _yaml_safe_load(config)
+        document = load_plain_yaml(config)
         rules = document["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
         raise _deep_audit_io.RuntimeAuditError(

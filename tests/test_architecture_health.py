@@ -2175,7 +2175,7 @@ def test_tracked_file_sizes_is_the_single_stat_pass(tmp_path, monkeypatch):
     ) == [{"path": "a.py", "bytes": 7, "max_bytes": 5}]
 
 
-def test_hot_yaml_readers_use_the_libyaml_loaders():
+def test_hot_yaml_readers_use_the_libyaml_loaders(monkeypatch):
     import yaml
 
     from factoryline import full_stack_ux_spec
@@ -2192,5 +2192,14 @@ def test_hot_yaml_readers_use_the_libyaml_loaders():
         assert "yaml.safe_load(" not in source, name
         assert "Loader=yaml.BaseLoader" not in source, name
         assert "(yaml.SafeLoader)" not in source, name
-    if getattr(yaml, "__with_libyaml__", False):
-        assert issubclass(full_stack_ux_spec._UniqueKeyLoader, yaml.CSafeLoader)
+    if yaml.__with_libyaml__:
+        used = []
+        for owner, name in ((yaml, "load"), (yaml, "compose")):
+            read = getattr(owner, name)
+            monkeypatch.setattr(
+                owner,
+                name,
+                lambda raw, Loader, read=read: used.append(Loader) or read(raw, Loader),
+            )
+        assert full_stack_ux_spec.load_unique_yaml("a: 1") == {"a": 1}
+        assert used == [yaml.CSafeLoader, yaml.CSafeLoader]

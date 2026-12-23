@@ -158,7 +158,7 @@ def _ci_runner(index):
 def _ci_workflow_document(raw):
     import yaml
 
-    from .full_stack_ux_spec import _UniqueKeyLoader
+    from .full_stack_ux_spec import load_unique_yaml
 
     try:
         if any(
@@ -166,7 +166,7 @@ def _ci_workflow_document(raw):
             for token in yaml.scan(raw)
         ):
             return None
-        document = yaml.load(raw, Loader=_UniqueKeyLoader)
+        document = load_unique_yaml(raw)
         if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict):
             return None
     except (TypeError, ValueError, UnicodeError, RecursionError, yaml.YAMLError):

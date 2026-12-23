@@ -1064,7 +1064,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     )
     assert runtime["run"] == (
         "python -m pytest -p pytest_asyncio.plugin -p xdist.plugin -p pytest_cov.plugin "
-        "-q -n 3 --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
+        "-q -n 3 -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=87 "
         "--junitxml=.factory/test-reports/pytest.xml --durations=20 "
         "--cov=factoryline --cov-branch --cov-report="
     )
@@ -1108,7 +1108,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'ln -s "$gnubin/sha256sum" "$checksums/sha256sum"' in checksum_setup["run"]
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert macos_tests[0]["run"] == (
-        "python -m pytest -n 2 -q --factory-ci-shard=${{ matrix.shard }}/2 "
+        "python -m pytest -n 2 -q -p scripts.ci_mutation_gate --factory-ci-shard=${{ matrix.shard }}/2 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     assert jobs["native-process-parity"]["runs-on"] == runner
@@ -1550,7 +1550,7 @@ def test_ci_shards_keep_all_profiles_and_existing_bounds(os, versions, count) ->
 )
 def test_ci_shards_assign_every_node_exactly_once(count, seed) -> None:
     from types import SimpleNamespace
-    from conftest import pytest_collection_modifyitems
+    from scripts.ci_mutation_gate import pytest_collection_modifyitems
 
     nodes = [
         SimpleNamespace(nodeid=f"tests/test_{index}.py::test_case[boundary-{index}]")

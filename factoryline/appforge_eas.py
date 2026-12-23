@@ -8,6 +8,7 @@ Apple approval remain separate user-authorized actions.
 
 from __future__ import annotations
 
+from . import load_plain_yaml
 from .contract import bounded_text
 from .revenue_evidence import read_receipt, receipt_paths, receipts_by_age
 
@@ -272,7 +273,7 @@ def _codemagic_return_identity(root: Path, preflight: dict, verified: dict) -> d
     if hashlib.sha256(raw).hexdigest() != preflight["config"]["sha256"]:
         raise _return_error("Codemagic configuration changed during verification")
     try:
-        document = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        document = load_plain_yaml(raw)
     except (yaml.YAMLError, RecursionError) as exc:
         raise _return_error("Codemagic configuration is invalid YAML") from exc
     workflows = document.get("workflows") if isinstance(document, dict) else None

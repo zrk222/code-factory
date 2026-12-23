@@ -12,6 +12,7 @@ from typing import Any
 from . import sha256_hex as _guided_digest
 from . import canonical_sha
 from . import sha256_hex
+from . import load_plain_yaml
 import ast
 import re
 
@@ -129,21 +130,12 @@ def _guided_rel(root: Path, path: Path) -> str:
     return path.resolve().relative_to(Path(root).resolve()).as_posix()
 
 
-def _safe_yaml(raw):
-    """Read plain data only, with the faster C parser where PyYAML has it."""
-    import yaml
-
-    if yaml.__with_libyaml__:
-        return yaml.load(raw, Loader=yaml.CSafeLoader)
-    return yaml.load(raw, Loader=yaml.SafeLoader)
-
-
 def _decision_rows(workflow: str, raw: bytes) -> list[str]:
     """Name every declared branch row with the compiler's emitted trace format."""
     import yaml
 
     try:
-        document = _safe_yaml(raw)
+        document = load_plain_yaml(raw)
     except yaml.YAMLError as exc:
         raise ValueError("Malformed decision table source") from exc
     return [
@@ -188,7 +180,7 @@ def _workflow_id(text: str) -> str | None:
     import yaml
 
     try:
-        data = _safe_yaml(text)
+        data = load_plain_yaml(text)
     except yaml.YAMLError as exc:
         if "workflow_spec" in text:
             raise ValueError("malformed HSF workflow YAML") from exc

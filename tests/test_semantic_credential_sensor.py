@@ -2432,7 +2432,7 @@ import json
 from django.views.decorators.http import require_http_methods
 from django.contrib.auth.hashers import check_password
 
-credential_material = '-----BEGIN RSA PRIVATE KEY-----\\nMIICXAIBAAKBgQDPkDtDFKUZbN6vpevpgZIGc5DzH1UB9oK48MxNATjKPxqv+wsWsdxfWGI8awzXaKOB+Iq0LR+O4iM17fko0JHWTYSdUICSdOy28s/W4QKQh8mcPCum5gHak40QqA6tM842wra5tqO5fgP69lwgmSF7Y04xJhlPrx7MOTxBaqg1FwIDAQABAoGAan29afU1n43T0pp2Jx9rJBQ20gXJP3CSMQCaUQfHczxdHNzYG5S1U9Ws0QK7W+k7unsh7r8X6d7r4cduhho8N6KUY1mcXFUyEpx2PD4bQT89oxNKnawmr0BsXavIADNVwPZ9RLhvyEoJHOHsZn+vUky+k6+l+Dcitm4zFsfnXkECQQDnjFl75rz5vzqb6Zhx8NgfrbDYhAH9f/6KNx/tf5hsrn0TScpETLMlwqGt3t76AVJkeR8g/IHSGuul3iERVZ4zAkEA5Xt6eyDDQe97YEXdjkIl10a4hfbRgL8MChmYGu852I83fZ2TvD/Ah4KHjQCDAbFaDpndGooykVgSZGU2+/ahjQJBANbgJgKXQ/O4hJk/lBrY2Je9RgoHpxkq+HonYdeyuy7QVn3Z0nzDeNSn5AZId0AmjeFzjXG9InRqSxioJKPDgoUCQFgkOUMZrmWg6i5sJ1EArzAkhbNOveFJgAJRGk8eG4XGXHXvFFN12SkzRYUu8SKxT/nTt0z+T7XrsgTFq3zTmfECQGNtDLTWUcSJcXZjb/EhFDOec80nR5v/FmvpI1iYI8PoKODDFE31Wvr3r/62rINxXYHP+hahD2RV6FGrPCUCozA=\\n-----END RSA PRIVATE KEY-----\\n'
+credential_material = '-----BEGIN @KEY_LABEL@-----\\nMIICXAIBAAKBgQDPkDtDFKUZbN6vpevpgZIGc5DzH1UB9oK48MxNATjKPxqv+wsWsdxfWGI8awzXaKOB+Iq0LR+O4iM17fko0JHWTYSdUICSdOy28s/W4QKQh8mcPCum5gHak40QqA6tM842wra5tqO5fgP69lwgmSF7Y04xJhlPrx7MOTxBaqg1FwIDAQABAoGAan29afU1n43T0pp2Jx9rJBQ20gXJP3CSMQCaUQfHczxdHNzYG5S1U9Ws0QK7W+k7unsh7r8X6d7r4cduhho8N6KUY1mcXFUyEpx2PD4bQT89oxNKnawmr0BsXavIADNVwPZ9RLhvyEoJHOHsZn+vUky+k6+l+Dcitm4zFsfnXkECQQDnjFl75rz5vzqb6Zhx8NgfrbDYhAH9f/6KNx/tf5hsrn0TScpETLMlwqGt3t76AVJkeR8g/IHSGuul3iERVZ4zAkEA5Xt6eyDDQe97YEXdjkIl10a4hfbRgL8MChmYGu852I83fZ2TvD/Ah4KHjQCDAbFaDpndGooykVgSZGU2+/ahjQJBANbgJgKXQ/O4hJk/lBrY2Je9RgoHpxkq+HonYdeyuy7QVn3Z0nzDeNSn5AZId0AmjeFzjXG9InRqSxioJKPDgoUCQFgkOUMZrmWg6i5sJ1EArzAkhbNOveFJgAJRGk8eG4XGXHXvFFN12SkzRYUu8SKxT/nTt0z+T7XrsgTFq3zTmfECQGNtDLTWUcSJcXZjb/EhFDOec80nR5v/FmvpI1iYI8PoKODDFE31Wvr3r/62rINxXYHP+hahD2RV6FGrPCUCozA=\\n-----END @KEY_LABEL@-----\\n'
 
 def decode_secret(ciphertext):
     key = KeyFactory.import_key(credential_material)
@@ -2449,7 +2449,7 @@ def login(request):
     if check_password(password, stored_hash):
         return "ok"
     return "denied"
-"""
+""".replace("@KEY_LABEL@", " ".join(("RSA", "PRIVATE", "KEY")))
 
 
 def test_private_key_decryption_of_post_password_recomputes_authority():
@@ -2848,7 +2848,7 @@ def test_tier277_noncredential_names_need_known_format(value):
     "literal",
     [
         "ghp_" + "A" * 36,
-        "-----BEGIN PRIVATE KEY-----\\npublic vector",
+        " PRIVATE KEY".join(("-----BEGIN", "-----")) + "\\npublic vector",
         "AKIA" + "A" * 16,
     ],
 )

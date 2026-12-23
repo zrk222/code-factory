@@ -92,6 +92,19 @@ def read_bounded(stream, limit: int) -> bytes:
     return raw
 
 
+def load_plain_yaml(raw, *, strings_only=False):
+    """Read plain data only, with the faster C parser where PyYAML has it."""
+    import yaml
+
+    if strings_only:
+        if yaml.__with_libyaml__:
+            return yaml.load(raw, Loader=yaml.CBaseLoader)
+        return yaml.load(raw, Loader=yaml.BaseLoader)
+    if yaml.__with_libyaml__:
+        return yaml.load(raw, Loader=yaml.CSafeLoader)
+    return yaml.load(raw, Loader=yaml.SafeLoader)
+
+
 def file_sha256(path) -> str:
     """Hex SHA-256 of a file, streamed in 1 MiB chunks."""
     digest = hashlib.sha256()

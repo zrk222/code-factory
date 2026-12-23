@@ -86,6 +86,7 @@ from factoryline.product_missions import (
     decide_mission,
     plan_value_slices,
 )
+from conftest import run_script
 
 
 def test_pre_pr_scheduler_declares_each_top_level_function_once():
@@ -1992,9 +1993,9 @@ def test_generated_output_guard_reads_exact_candidate_objects(
     monkeypatch.setattr(subprocess, "check_output", tracked_paths)
     if rejected:
         with pytest.raises(SystemExit, match="Generated evidence must be"):
-            exec(compile(script, "generated-output-guard", "exec"), {})
+            run_script(script)
     else:
-        exec(compile(script, "generated-output-guard", "exec"), {})
+        run_script(script)
     assert commands == [
         ["git", "ls-tree", "-r", "--name-only", "a" * 40, "--", ".factory"]
     ]
@@ -4023,9 +4024,11 @@ def test_semgrep_negative_challenge_rejects_unrelated_detector_findings_cases(
 def test_semgrep_clean_challenge_has_no_target_finding(kind):
     from factoryline.deep_audit_sarif import _challenge_findings_valid
 
-    _challenge_findings_valid(
-        [], {}, {"engine": "semgrep"}, {"detector_rule_id": "target-rule"}, kind
-    )
+    lane, obligation = {"engine": "semgrep"}, {"detector_rule_id": "target-rule"}
+    assert _challenge_findings_valid([], {}, lane, obligation, kind) is None
+    found = [{"rule_id": "target-rule", "suppressed": False}]
+    with pytest.raises(RuntimeAuditError, match="signed oracle"):
+        _challenge_findings_valid(found, {}, lane, obligation, kind)
 
 
 @pytest.mark.parametrize("missing", [True, False])

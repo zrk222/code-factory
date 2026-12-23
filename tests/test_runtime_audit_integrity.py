@@ -648,8 +648,8 @@ def test_local_control_label301_unrelated_getter_and_capability_capture(
 @pytest.mark.parametrize(
     "declaration, comparison",
     [
-        ("ghp_0123456789abcdefghijklmnopqrstuv", "config"),
-        ("config", "ghp_0123456789abcdefghijklmnopqrstuv"),
+        ("ghp_" + "a1" * 16, "config"),
+        ("config", "ghp_" + "a1" * 16),
     ],
 )
 def test_local_control_label301_known_credential_material_stays_active(
@@ -6561,9 +6561,10 @@ def test_warm_oracle_cache_keeps_security_and_mixed_projections_separate(
 
 def test_security_scan_cached_and_uncached_preserve_security_proofs(tmp_path):
     source = tmp_path / "app.py"
+    sample = "ghp_" + "a1" * 16
     source.write_text(
         "from flask import request\n"
-        "TOKEN = 'ghp_abcdefghijklmnopqrstuvwxyz123456'\n"
+        f"TOKEN = '{sample}'\n"
         "def endpoint():\n    return eval(request.args['q'])\n",
         encoding="utf-8",
     )

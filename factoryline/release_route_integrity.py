@@ -12,6 +12,7 @@ import tempfile
 from typing import Any
 import yaml
 
+from . import load_plain_yaml
 from .revenueforge import AUTHORITY as _CR_RECEIPT_AUTHORITY, RevenueForgeError
 
 
@@ -43,7 +44,7 @@ def _job(workflow: str, name: str) -> str:
 def _needs_include(job: str, required: set[str]) -> bool:
     """Require dependency edges regardless of harmless ordering or extra gates."""
     try:
-        value = yaml.load(job, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        value = load_plain_yaml(job)
     except yaml.YAMLError:
         return False
     if not isinstance(value, dict):
@@ -124,9 +125,7 @@ def _vscode_candidate_publish(publish: str) -> bool:
 
 def _vscode_locked_publisher(publish: str) -> bool:
     try:
-        steps = yaml.load(
-            publish, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-        )["steps"]
+        steps = load_plain_yaml(publish)["steps"]
         install, command = next(
             (left, right)
             for left, right in zip(steps, steps[1:])

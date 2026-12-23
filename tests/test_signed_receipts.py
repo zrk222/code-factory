@@ -36,6 +36,7 @@ from factoryline.runtime_audit_contract import (
 )
 from factoryline.intake_parameters import REQUIRED_AUDIT_LANES
 from test_adoption_guide import _intake
+from conftest import run_script
 
 
 def _receipt(tmp_path: Path) -> Path:
@@ -775,11 +776,11 @@ def test_signed_workflow_validator_binds_retained_receipts_to_producer_attempts(
     )
     if mutation not in (None, "metadata-delay", "legacy-cli"):
         with pytest.raises(AssertionError):
-            exec(compile(program, "signed-receipts-workflow", "exec"), {})
+            run_script(program)
         assert not (tmp_path / "ci-receipt.json").exists()
         assert len(sleeps) <= 19
         return
-    exec(compile(program, "signed-receipts-workflow", "exec"), {})
+    run_script(program)
     result = json.loads((tmp_path / "ci-receipt.json").read_text())
     assert result["identity"] == identity
     assert {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from argparse import ArgumentTypeError
 import hashlib
 import importlib.metadata
 import json
@@ -15,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 MUTMUT_VERSION = "3.8.0"
 MUTANT_STATUSES = (
     "killed",
@@ -27,6 +30,43 @@ MUTANT_STATUSES = (
     "check_was_interrupted_by_user",
     "segfault",
 )
+
+
+def _parse_ci_shard(value):
+    error = "expected a shard number and count such as 1/4"
+    try:
+        number, count = map(int, value.split("/"))
+    except ValueError as exc:
+        raise ArgumentTypeError(error) from exc
+    if count < 2 or not 1 <= number <= count:
+        raise ArgumentTypeError(error)
+    return number, count
+
+
+def pytest_addoption(parser):
+    """Register the opt-in partition used by CI workers."""
+    parser.addoption("--factory-ci-shard", type=_parse_ci_shard, default=None)
+    parser.addoption(
+        "--factory-ci-shard-seed", default="", help="Optional stable shard hash seed."
+    )
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config, items):
+    """Assign every selected test to exactly one stable shard by node ID."""
+    shard = config.getoption("--factory-ci-shard")
+    if shard is None:
+        return
+    number, count = shard
+    seed = config.getoption("--factory-ci-shard-seed")
+    prefix = f"{seed}:".encode("utf-8") if seed else b""
+    selected, deselected = [], []
+    for item in items:
+        digest = hashlib.sha256(prefix + item.nodeid.encode("utf-8")).digest()
+        bucket = int.from_bytes(digest[:8], "big") % count
+        (selected if bucket == number - 1 else deselected).append(item)
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = selected
 
 
 def _git(root: Path, *args: str) -> list[str]:

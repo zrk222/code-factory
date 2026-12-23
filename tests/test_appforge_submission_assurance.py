@@ -80,6 +80,7 @@ from factoryline.release_route_integrity import release_route_checks
 import factoryline.release_candidate as candidate
 from scripts.verify_release_preflight import main as verify_release_preflight_main
 from scripts.verify_release_preflight import verify as verify_release_preflight
+from conftest import run_script
 
 
 # Consolidated tests from tests/test_appforge_submission_assurance.py
@@ -2960,10 +2961,10 @@ def test_actual_cadence_workflow_rejects_unapproved_dispatch(
     }.items():
         monkeypatch.setenv(key, value)
     if admitted:
-        exec(compile(code, "publish-cadence", "exec"), {})
+        run_script(code)
     else:
         with pytest.raises(SystemExit):
-            exec(compile(code, "publish-cadence", "exec"), {})
+            run_script(code)
 
 
 def _passing_reassessment() -> dict[str, object]:
@@ -4161,7 +4162,7 @@ def test_editor_exception_receipt_binds_protected_dispatch(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "a" * 40)
-    exec(compile(code, filename, "exec"), {})
+    run_script(code)
     receipt = json.loads(
         (tmp_path / ".factory/release-cadence-exception.json").read_text()
     )
@@ -4219,7 +4220,7 @@ def test_editor_exception_receipt_binds_protected_dispatch(
         return
     contract.write_text(json.dumps({"approved_by": "other"}))
     with pytest.raises(AssertionError):
-        exec(compile(code, filename, "exec"), {})
+        run_script(code)
 
 
 def test_vscode_website_upload_defaults_to_no_cli_publication():

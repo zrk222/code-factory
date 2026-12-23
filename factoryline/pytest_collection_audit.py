@@ -3124,6 +3124,18 @@ def _pytest_tox_environment(parser, section):
 
 
 _PYTEST_CACHE_DISABLE = ("-p", "no:cacheprovider")
+# Turning off one of these can change which tests pytest collects or runs.
+_PYTEST_OWN_PLUGINS = frozenset(
+    "assertion capture capturemanager config debugging doctest faulthandler fixtures "
+    "funcmanage helpconfig junitxml legacypath lfplugin logging main mark monkeypatch "
+    "nfplugin pastebin pytester pytester_assertions pytestconfig python python_api "
+    "python_path recwarn reports runner session setuponly setupplan skipping stepwise "
+    "subtests terminal terminalprogress terminalreporter threadexception tmpdir "
+    "unittest unraisableexception warnings "
+    # Without these, async tests are collected but never run.
+    "aiohttp anyio asyncio asyncio_cooperative tornado tornasync trio "
+    "twisted".split()
+)
 _PYTEST_ARGUMENT_EFFECTS = (
     ("-q", (0, "report")),
     ("-v", (0, "report")),
@@ -4070,15 +4082,24 @@ def _pytest_config_uses_custom_collection(options):
     )
 
 
+def _pytest_disables_inert_plugin(flag, selection):
+    """Turning off the cache or an outside plugin cannot change default collection."""
+    if (flag, selection) == _PYTEST_CACHE_DISABLE:
+        return True
+    name = re.fullmatch(r"no:([A-Za-z][A-Za-z0-9_-]*)", selection)
+    return (
+        flag == "-p"
+        and name is not None
+        and name[1].replace("-", "_").removeprefix("pytest_") not in _PYTEST_OWN_PLUGINS
+    )
+
+
 def _pytest_collection_flags(tokens):
-    """Omit only the exact built-in cache disable from collection analysis."""
-    cache_flag, cache_selection = _PYTEST_CACHE_DISABLE
+    """Omit only plugin disables that cannot change default collection."""
     position = 0
     while position < len(tokens):
-        if (
-            tokens[position] == cache_flag
-            and position + 1 < len(tokens)
-            and tokens[position + 1] == cache_selection
+        if position + 1 < len(tokens) and _pytest_disables_inert_plugin(
+            tokens[position], tokens[position + 1]
         ):
             position += 2
         else:
@@ -4180,6 +4201,7 @@ def captured_pytest_helpers():
         if callable(value) and getattr(value, "__module__", None) == __name__
     ) + (
         _PYTEST_CACHE_DISABLE,
+        _PYTEST_OWN_PLUGINS,
         _PYTEST_ARGUMENT_EFFECTS,
         DJANGO_IMPLICIT_KEY_EFFECTS,
         DJANGO_IMPLICIT_KEY_METHODS,

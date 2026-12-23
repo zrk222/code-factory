@@ -1019,6 +1019,9 @@ def _policy_mapping(data):
 def _policy_yaml(text):
     import yaml
 
+    def is_scalar(node):
+        return isinstance(node, yaml.ScalarNode)
+
     try:
         for root in yaml.compose_all(text, Loader=yaml.SafeLoader):
             todo = [root]
@@ -1031,20 +1034,18 @@ def _policy_yaml(text):
                 if isinstance(node, yaml.SequenceNode):
                     todo.extend(node.value)
                 elif isinstance(node, yaml.MappingNode):
-                    yield from _policy_yaml_items(node, todo, yaml)
+                    yield from _policy_yaml_items(node, todo, is_scalar)
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
 
-def _policy_yaml_items(node, todo, yaml):
+def _policy_yaml_items(node, todo, is_scalar):
     keys = set()
     for key, value in node.value:
-        if not isinstance(key, yaml.ScalarNode) or key.value in keys:
+        if not is_scalar(key) or key.value in keys:
             raise ValueError("ambiguous YAML key")
         keys.add(key.value)
-        if isinstance(value, yaml.ScalarNode) and (
-            rule := _policy_option(key.value, value.value)
-        ):
+        if is_scalar(value) and (rule := _policy_option(key.value, value.value)):
             yield rule, key.start_mark.line + 1
         todo.append(value)
 

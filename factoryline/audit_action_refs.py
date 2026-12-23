@@ -300,11 +300,38 @@ def _application_configuration_hashes(class_profiles):
     return capture(class_profiles)
 
 
+# The verifier refuses a larger capture, so rereading more could not help it.
+MAX_VERIFIER_BYTES = 32 * 1024 * 1024
+
+
+def _with_discarded_sources(workspace, bindings, source_bytes):
+    """Read back scanned sources that the retention budget discarded.
+
+    The capture keeps only bytes whose hash still matches the scanned file.
+    """
+    from . import review_audits as audit
+
+    if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
+        return source_bytes
+    restored = dict(source_bytes)
+    for row in bindings:
+        path = workspace / row["path"]
+        if isinstance(restored.get(path), bytes):
+            continue
+        try:
+            restored[path] = audit._security_source_bytes(workspace, row["path"])
+        except (OSError, audit.ReviewAuditError, audit.RuntimeAuditError):
+            continue
+    return restored
+
+
 def _captured_application_source_bytes(
     workspace, findings, bindings, source_bytes, *, capture_all_sources=False
 ):
     from .captured_security_audit import _captured_application_source_bytes as capture
 
+    if capture_all_sources:
+        source_bytes = _with_discarded_sources(workspace, bindings, source_bytes)
     captured = capture(
         workspace,
         findings,

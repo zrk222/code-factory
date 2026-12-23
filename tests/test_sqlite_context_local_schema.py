@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 
 from factoryline.intent_quality import _database_structure
+from conftest import run_script
 
 
 def project(source):
@@ -58,8 +59,7 @@ YIELDED = (
 
 @pytest.mark.parametrize("source", [DIRECT, YIELDED])
 def test_executable_sqlite_repro_is_complete_only_in_its_local_scope(source):
-    namespace = {}
-    exec(source, namespace)
+    namespace = vars(run_script(source))
     assert namespace["run"]() == [("synthetic",)]
     result = project(source)
     assert result["status"] == "COMPLETE", result["gaps"]
@@ -137,8 +137,7 @@ def test_returned_sqlite_connection_proves_receiver(binding):
     source = RETURNED_CONNECTION + "def run():\n    " + binding + "\n"
     indent = "        " if binding.startswith("with") else "    "
     source += indent + "return db.execute('SELECT 1').fetchone()\n"
-    namespace = {}
-    exec(source, namespace)
+    namespace = vars(run_script(source))
     assert namespace["run"]() == (1,)
     result = project(source)
     assert result["status"] == "COMPLETE", result["gaps"]

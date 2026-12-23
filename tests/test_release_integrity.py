@@ -38,6 +38,7 @@ from scripts.jetbrains_release_artifact import (
     create_manifest,
     verify_manifest,
 )
+from conftest import run_script
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
 
@@ -83,7 +84,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
     output = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     code = _snippet("- name: Require attested clean-runner evidence for this commit")
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_script(code)
     assert output.read_text() == f"release_tests_verified={str(eligible).lower()}\n"
 
 
@@ -200,11 +201,11 @@ def test_publish_guard_limits_exact_historical_approvals(
         "- name: Enforce cadence using actual GitHub publication timestamps"
     )
     if accepted:
-        exec(compile(code, str(WORKFLOW), "exec"), {})
+        run_script(code)
         assert (tmp_path / "output").read_text() == f"exception_tag={tag}\n"
     else:
         with pytest.raises(SystemExit):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_script(code)
 
 
 def test_publish_0495_protected_exception_round_trips_exact_source_run(
@@ -230,7 +231,7 @@ def test_publish_0495_protected_exception_round_trips_exact_source_run(
     code = _snippet(
         "- name: Require sealed release candidate preflight before external publication"
     )
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_script(code)
     path = Path(".factory/core-cadence-exception.json")
     result = candidate._cadence_exception_payload(
         tmp_path,
@@ -309,10 +310,10 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "- name: Enforce cadence using actual GitHub publication timestamps"
     )
     if accepted:
-        exec(compile(code, str(WORKFLOW), "exec"), {})
+        run_script(code)
     else:
         with pytest.raises(SystemExit):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_script(code)
 
 
 @pytest.mark.parametrize(
@@ -360,7 +361,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
     code = _snippet(
         "- name: Require sealed release candidate preflight before external publication"
     )
-    exec(compile(code, str(WORKFLOW), "exec"), {})
+    run_script(code)
     path = Path(".factory/core-cadence-exception.json")
     value = json.loads(path.read_text(encoding="utf-8"))
     result = candidate._cadence_exception_payload(
@@ -379,7 +380,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         assert record["scope"] == ["core 0.50.1"]
         monkeypatch.setenv("CORE_ONLY", "false")
         with pytest.raises(SystemExit, match="core-only"):
-            exec(compile(code, str(WORKFLOW), "exec"), {})
+            run_script(code)
     elif version in {
         "0.52.5",
         "0.52.6",
@@ -469,7 +470,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     }.items():
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: "d" * 40)
-    exec(compile(code, str(workflow), "exec"), {})
+    run_script(code)
     result = candidate._cadence_exception_payload(
         tmp_path,
         Path(".factory/release-cadence-exception.json"),
@@ -613,7 +614,7 @@ def reuse_api(tmp_path, monkeypatch):
 
 
 def test_exact_green_validation_run_can_be_reused(reuse_api, tmp_path):
-    exec(_snippet("- name: Verify exact prior validation producers before reuse"), {})
+    run_script(_snippet("- name: Verify exact prior validation producers before reuse"))
     outputs = dict(
         line.split("=", 1) for line in (tmp_path / "outputs").read_text().splitlines()
     )
@@ -728,8 +729,8 @@ def test_reuse_rejects_unbound_or_incomplete_producers(reuse_api, fault):
         target = target[key]
     target[route[-1]] = copy.deepcopy(replacement)
     with pytest.raises(SystemExit):
-        exec(
-            _snippet("- name: Verify exact prior validation producers before reuse"), {}
+        run_script(
+            _snippet("- name: Verify exact prior validation producers before reuse")
         )
 
 
@@ -742,8 +743,8 @@ def test_reuse_rejects_invalid_run_id_before_api(reuse_api, monkeypatch, run_id)
         lambda *args, **kwargs: pytest.fail("API must not run"),
     )
     with pytest.raises(SystemExit):
-        exec(
-            _snippet("- name: Verify exact prior validation producers before reuse"), {}
+        run_script(
+            _snippet("- name: Verify exact prior validation producers before reuse")
         )
 
 
@@ -1019,9 +1020,9 @@ def test_recovery_checks_actual_bytes_and_isolated_tooling(
     )
     if fault is not None:
         with pytest.raises(SystemExit):
-            exec(code, {})
+            run_script(code)
     else:
-        exec(code, {})
+        run_script(code)
         receipt = json.loads(
             (workspace / "release-bundle/release-recovery.json").read_text()
         )
