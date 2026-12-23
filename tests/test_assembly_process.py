@@ -1878,6 +1878,37 @@ def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
     assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
 
 
+def test_first_proof_install_input_selects_only_fixed_commands(tmp_path):
+    import yaml
+
+    workflow = Path(".github/workflows/first-proof-action.yml")
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["first-proof"]["steps"]
+    step = next(s for s in steps if s.get("if") == "inputs.install-command != ''")
+    assert step.get("env") == {"INSTALL_COMMAND": "${{ inputs.install-command }}"}
+    assert "${{" not in step["run"]
+    # Record the exact argv without installing anything or contacting a registry.
+    step["run"] = "python() { printf '<%s>' \"$@\"; }\n" + step["run"]
+    prefix = "python -m pip install "
+    rows = [
+        "--upgrade pytest",
+        '-e ".[test]"',
+        "-r requirements.txt",
+        "pytest && echo unexpected",
+        "pytest\necho unexpected",
+        "$(echo pytest)",
+        "-r ../other.txt",
+    ]
+    results = _run_ci_verdicts(
+        step, [{"INSTALL_COMMAND": prefix + r} for r in rows], tmp_path
+    )
+    assert results[:3] == [
+        (0, "<-I><-m><pip><install><--upgrade><pytest>"),
+        (0, "<-I><-m><pip><install><-e><.[test]>"),
+        (0, "<-I><-m><pip><install><-r><requirements.txt>"),
+    ]
+    assert results[3:] == [(2, "")] * 4
+
+
 @pytest.mark.parametrize(
     "marker,ok,status,expected",
     [

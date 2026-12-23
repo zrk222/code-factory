@@ -14,8 +14,8 @@ on:
         default: "3.12"
       install-command:
         description: >-
-          Command that installs your project and its test dependencies the way
-          your CI already does. Leave empty to skip it.
+          Select a supported pip install command from docs/FIRST_PROOF_ACTION.md.
+          Leave empty to skip. Custom shell scripts are rejected.
         type: string
         default: "python -m pip install --upgrade pytest"
       comment:
@@ -64,7 +64,23 @@ jobs:
 
       - name: Install your project and test dependencies
         if: inputs.install-command != ''
-        run: ${{ inputs.install-command }}
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+        shell: bash
+        run: |
+          case "$INSTALL_COMMAND" in
+            'python -m pip install --upgrade pytest') set -- --upgrade pytest ;;
+            'python -m pip install pytest') set -- pytest ;;
+            'python -m pip install -e .') set -- -e . ;;
+            'python -m pip install -e ".[test]"'|'python -m pip install -e .[test]') set -- -e '.[test]' ;;
+            'python -m pip install -r requirements.txt') set -- -r requirements.txt ;;
+            'python -m pip install -r requirements-dev.txt') set -- -r requirements-dev.txt ;;
+            *)
+              echo 'Unsupported install-command. See docs/FIRST_PROOF_ACTION.md for supported pip installs.' >&2
+              exit 2
+              ;;
+          esac
+          python -I -m pip install "$@"
 
       - name: Run First Proof on the changed functions
         id: proof

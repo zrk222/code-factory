@@ -51,7 +51,7 @@ it, and what slipped through.
 | --- | --- | --- |
 | `factory-version` | `0.55.0` | Exact `factoryline-code-factory` version to install. |
 | `python-version` | `3.12` | Python for Code Factory and your tests. |
-| `install-command` | `python -m pip install --upgrade pytest` | How your project and its test dependencies get installed. Empty skips it. |
+| `install-command` | `python -m pip install --upgrade pytest` | Select a fixed pip install below. Empty skips this step. |
 | `comment` | `true` | Post or update the proof card comment. |
 
 A repository whose tests need more than pytest passes its own command:
@@ -63,6 +63,13 @@ jobs:
     with:
       install-command: python -m pip install -e ".[test]"
 ```
+
+The workflow accepts `python -m pip install` followed by exactly one of
+`--upgrade pytest`, `pytest`, `-e .`, `-e ".[test]"`, `-e .[test]`,
+`-r requirements.txt` or `-r requirements-dev.txt`. Other commands fail before
+installation. If you need several dependencies, list them in a requirements
+file. Keep custom setup in your own CI job and run the CLI there. Only use
+project installation and tests on code you trust to run on that runner.
 
 ## Outputs
 
