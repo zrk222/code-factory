@@ -1,8 +1,7 @@
 """Privacy-safe lifecycle telemetry for FactoryLine CLI operations.
 
-The recorder is deliberately local and aggregate-friendly.  It captures command
-family, lifecycle status, timing, exit code, and immutable package provenance,
-but never prompts, paths, arguments, source, or logs.
+The recorder is local. It captures command family, status, timing, exit code and
+package provenance, but never prompts, paths, arguments, source, or logs.
 """
 
 from __future__ import annotations
