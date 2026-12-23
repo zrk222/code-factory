@@ -573,7 +573,8 @@ class LivePairs:
     """Count actual paired receipts in one pass. Never subtract two ledger snapshots."""
 
     def __init__(self, started):
-        self.started, self.now = started, time.time()
+        # Read the clock as _LiveMeter does; time.time() can round to before started.
+        self.started, self.now = started, datetime.now(timezone.utc).timestamp()
         self._all = [0, 0, 0]
         self._session = [0, 0, 0]
 
