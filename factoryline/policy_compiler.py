@@ -14,6 +14,8 @@ from typing import Any
 import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 from . import CodedMessageError
 
@@ -567,18 +569,303 @@ def _print_onboard_plan(plan: dict[str, Any]) -> None:
         print(f"    {label}: {command}")
 
 
-def run_doctor_fix_cli(root: Path, *, fix: bool, apply: bool, as_json: bool) -> int:
-    """Render, or with --apply create, the `factory doctor --fix` plan."""
-    if apply and not fix:
-        print("doctor: --apply needs --fix", file=sys.stderr)
-        return 2
+CPU_OPTIMIZATION_SCHEMA = "factory.doctor-cpu.v1"
+_POWERCFG_GUID_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s+\(([^)]+)\)"
+)
+_WINDOWS_WORKER_PS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$apply = __APPLY__
+$all = Get-CimInstance Win32_Process
+$livePids = @{}
+foreach ($p in $all) { $livePids[$p.ProcessId] = $true }
+$deprioritizeCandidates = @()
+$deprioritized = @()
+$orphanCandidates = @()
+$reaped = @()
+foreach ($w in $all) {
+    $cmd = if ($w.CommandLine) { $w.CommandLine } else { '' }
+    $isOrphan = (
+        $w.Name -eq 'chrome-headless-shell.exe' -or
+        ($w.Name -eq 'node.exe' -and $cmd -match 'playwright\\driver\\node\.exe')
+    ) -and (-not $livePids.ContainsKey([uint32]$w.ParentProcessId))
+    if ($isOrphan) {
+        $orphanCandidates += [int]$w.ProcessId
+        if ($apply) {
+            Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue
+            $reaped += [int]$w.ProcessId
+        }
+        continue
+    }
+    if ($w.Name -eq 'python.exe' -and $cmd -match 'multiprocessing\.spawn|factoryline\.cli_|-m pytest') {
+        $po = Get-Process -Id $w.ProcessId -ErrorAction SilentlyContinue
+        if ($po -and $po.PriorityClass -ne 'BelowNormal' -and $po.PriorityClass -ne 'Idle') {
+            $deprioritizeCandidates += [int]$w.ProcessId
+            if ($apply) {
+                $po.PriorityClass = 'BelowNormal'
+                $deprioritized += [int]$w.ProcessId
+            }
+        }
+    }
+}
+@{
+    deprioritize_candidates = $deprioritizeCandidates
+    deprioritized_pids = $deprioritized
+    orphan_candidates = $orphanCandidates
+    reaped_orphan_pids = $reaped
+} | ConvertTo-Json -Compress
+""".strip()
+
+
+def _default_cpu_runner(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
     try:
-        plan = build_onboard_plan(root, apply=apply)
-    except (OSError, PolicyCompileError) as exc:
-        print(f"doctor --fix refused: {exc}", file=sys.stderr)
-        return 2
-    if as_json:
-        print(json.dumps(plan, indent=2, sort_keys=True))
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def _parse_power_schemes(text: str) -> list[tuple[str, str]]:
+    return [
+        (m.group(1).lower(), m.group(2).strip())
+        for m in _POWERCFG_GUID_RE.finditer(text)
+    ]
+
+
+def _select_target_power_scheme(
+    schemes: list[tuple[str, str]], active_guid: str | None
+) -> tuple[str, str] | None:
+    preferred = ("ultimate performance", "high performance")
+    for want in preferred:
+        for guid, name in schemes:
+            if name.lower() == want:
+                return None if guid == active_guid else (guid, name)
+    return None
+
+
+def _windows_cpu_optimization(apply: bool, runner) -> dict[str, Any]:
+    actions: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    rc_act, out_act, err_act = runner(["powercfg", "/getactivescheme"], 10.0)
+    active = _parse_power_schemes(out_act) if rc_act == 0 else []
+    active_guid, active_name = active[0] if active else (None, None)
+    if rc_act != 0 and err_act:
+        warnings.append(f"powercfg /getactivescheme failed: {err_act.strip()}")
+
+    rc_lst, out_lst, err_lst = runner(["powercfg", "/list"], 10.0)
+    schemes = _parse_power_schemes(out_lst) if rc_lst == 0 else []
+    if rc_lst != 0 and err_lst:
+        warnings.append(f"powercfg /list failed: {err_lst.strip()}")
+
+    target = _select_target_power_scheme(schemes, active_guid)
+    active_after = active_guid
+    revert_command = None
+    if target is not None:
+        target_guid, target_name = target
+        status = "planned"
+        if apply:
+            rc_set, _, err_set = runner(["powercfg", "/setactive", target_guid], 10.0)
+            if rc_set == 0:
+                status = "applied"
+                active_after = target_guid
+                if active_guid:
+                    revert_command = f"powercfg /setactive {active_guid}"
+            else:
+                status = "failed"
+                warnings.append(f"powercfg /setactive failed: {err_set.strip()}")
+        actions.append(
+            {
+                "id": "windows_power_plan",
+                "status": status,
+                "from": active_name or active_guid,
+                "to": target_name,
+                "target_guid": target_guid,
+            }
+        )
+
+    ps_script = _WINDOWS_WORKER_PS.replace("__APPLY__", "$true" if apply else "$false")
+    rc_ps, out_ps, err_ps = runner(
+        ["powershell", "-NoProfile", "-Command", ps_script], 20.0
+    )
+    worker_info: dict[str, Any] = {
+        "deprioritize_candidates": [],
+        "deprioritized_pids": [],
+        "orphan_candidates": [],
+        "reaped_orphan_pids": [],
+    }
+    if rc_ps == 0 and out_ps.strip():
+        try:
+            parsed = json.loads(out_ps.strip())
+            if isinstance(parsed, dict):
+                for key in worker_info:
+                    val = parsed.get(key)
+                    if isinstance(val, int):
+                        worker_info[key] = [val]
+                    elif isinstance(val, list):
+                        worker_info[key] = [int(x) for x in val]
+        except (ValueError, TypeError) as exc:
+            warnings.append(f"worker inspection parse error: {exc}")
+    elif rc_ps != 0:
+        warnings.append(f"worker inspection failed: {err_ps.strip()}")
+
+    if worker_info["deprioritize_candidates"]:
+        actions.append(
+            {
+                "id": "deprioritize_cf_python_workers",
+                "status": "applied" if apply else "planned",
+                "candidate_pids": worker_info["deprioritize_candidates"],
+                "applied_pids": worker_info["deprioritized_pids"],
+                "priority": "BelowNormal",
+            }
+        )
+    if worker_info["orphan_candidates"]:
+        actions.append(
+            {
+                "id": "reap_dead_parent_headless_orphans",
+                "status": "applied" if apply else "planned",
+                "candidate_pids": worker_info["orphan_candidates"],
+                "reaped_pids": worker_info["reaped_orphan_pids"],
+            }
+        )
+
+    return {
+        "platform_remediation_supported": True,
+        "power_plan_before": {"guid": active_guid, "name": active_name},
+        "power_plan_after_guid": active_after,
+        "revert_command": revert_command,
+        "workers": worker_info,
+        "actions": actions,
+        "warnings": warnings,
+    }
+
+
+def build_cpu_optimization_plan(
+    *,
+    apply: bool = False,
+    platform: str | None = None,
+    runner=None,
+) -> dict[str, Any]:
+    """Inspect CPU/worker pressure and (on Windows with apply=True) apply safe non-admin remediations."""
+    plat = sys.platform if platform is None else platform
+    exec_runner = _default_cpu_runner if runner is None else runner
+    logical = os.cpu_count() or 1
+    recommended_workers = max(2, logical // 3)
+    base: dict[str, Any] = {
+        "schema": CPU_OPTIMIZATION_SCHEMA,
+        "mode": "applied" if apply else "dry_run",
+        "authority": "local_user_opt_in",
+        "platform": plat,
+        "cpu_logical_count": logical,
+        "recommended_max_workers": recommended_workers,
+        "limits": [
+            "Non-admin, reversible user-level remediations only.",
+            "Never modifies registry Run keys, Windows Defender exclusions, or unrelated user applications.",
+            "Dry-run by default; pass --apply to execute planned actions.",
+        ],
+        "ok": True,
+    }
+    if plat == "win32":
+        base.update(_windows_cpu_optimization(apply=apply, runner=exec_runner))
     else:
-        _print_onboard_plan(plan)
+        load_avg = None
+        if hasattr(os, "getloadavg"):
+            try:
+                load_avg = [round(v, 2) for v in os.getloadavg()]
+            except OSError:
+                load_avg = None
+        base.update(
+            {
+                "platform_remediation_supported": False,
+                "load_avg": load_avg,
+                "actions": [],
+                "warnings": [],
+                "guidance": (
+                    f"Windows powercfg/priority remediation is not applicable on {plat}; "
+                    f"cap parallel test/scan workers to {recommended_workers} to avoid oversubscription."
+                ),
+            }
+        )
+    return base
+
+
+def _print_cpu_optimization_plan(plan: dict[str, Any]) -> None:
+    print(
+        f"factory doctor --optimize-cpu ({plan['mode']}) · platform={plan['platform']} "
+        f"· logical_cpus={plan['cpu_logical_count']} · recommended_max_workers={plan['recommended_max_workers']}"
+    )
+    if not plan.get("platform_remediation_supported"):
+        print(f"  {plan.get('guidance', 'No platform remediation available.')}")
+        return
+    before = plan.get("power_plan_before") or {}
+    print(
+        f"  active power plan: {before.get('name') or before.get('guid') or 'unknown'}"
+    )
+    actions = plan.get("actions") or []
+    if not actions:
+        print("  no safe CPU remediations needed right now.")
+    for action in actions:
+        print(f"  - [{action['status']}] {action['id']}")
+    if plan.get("revert_command"):
+        print(f"  revert power plan: {plan['revert_command']}")
+    for warn in plan.get("warnings") or []:
+        print(f"  warning: {warn}")
+    if plan["mode"] == "dry_run" and actions:
+        print("  Re-run with `factory doctor --optimize-cpu --apply` to apply.")
+
+
+def run_doctor_fix_cli(
+    root: Path,
+    *,
+    fix: bool,
+    apply: bool,
+    as_json: bool,
+    optimize_cpu: bool = False,
+) -> int:
+    """Render, or with --apply execute, `factory doctor --fix` / `--optimize-cpu`."""
+    if apply and not (fix or optimize_cpu):
+        print("doctor: --apply needs --fix or --optimize-cpu", file=sys.stderr)
+        return 2
+    payload: dict[str, Any] = {}
+    if fix:
+        try:
+            onboard = build_onboard_plan(root, apply=apply)
+        except (OSError, PolicyCompileError) as exc:
+            print(f"doctor --fix refused: {exc}", file=sys.stderr)
+            return 2
+        if not optimize_cpu:
+            if as_json:
+                print(json.dumps(onboard, indent=2, sort_keys=True))
+            else:
+                _print_onboard_plan(onboard)
+            return 0
+        payload["onboard"] = onboard
+    if optimize_cpu:
+        cpu_plan = build_cpu_optimization_plan(apply=apply)
+        if not fix:
+            if as_json:
+                print(json.dumps(cpu_plan, indent=2, sort_keys=True))
+            else:
+                _print_cpu_optimization_plan(cpu_plan)
+            return 0
+        payload["cpu_optimization"] = cpu_plan
+    if as_json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        if "onboard" in payload:
+            _print_onboard_plan(payload["onboard"])
+        if "cpu_optimization" in payload:
+            _print_cpu_optimization_plan(payload["cpu_optimization"])
     return 0
+
+
+def run_doctor_fix_args(args: Any) -> int:
+    """Dispatch parsed `factory doctor` remediation arguments."""
+    return run_doctor_fix_cli(
+        Path(args.root),
+        fix=bool(getattr(args, "fix", False)),
+        apply=bool(getattr(args, "apply", False)),
+        as_json=bool(getattr(args, "json", False)),
+        optimize_cpu=bool(getattr(args, "optimize_cpu", False)),
+    )

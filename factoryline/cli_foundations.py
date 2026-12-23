@@ -1758,9 +1758,14 @@ def _doctor_parser(sub):
         help="show deterministic onboarding & policy hygiene plan (dry-run by default)",
     )
     s.add_argument(
+        "--optimize-cpu",
+        action="store_true",
+        help="inspect CPU/power/worker pressure and (with --apply) apply safe non-admin Windows optimizations",
+    )
+    s.add_argument(
         "--apply",
         action="store_true",
-        help="with --fix, scaffold missing starter factory.policy.toml (never overwrites)",
+        help="with --fix or --optimize-cpu, apply the planned safe local changes",
     )
     s.add_argument("--root", default=".", help="workspace root for --fix")
 
