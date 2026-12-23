@@ -25,6 +25,7 @@ from .repo_coordination import (
 )
 from .cli_foundations import _check_options
 from .failure_guidance import nothing_staged, print_database_notes
+from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
@@ -1843,7 +1844,14 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
     pool = getattr(args, "_watch_pool", None)
     pending = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+        try:
+            current = _check_snapshot(root, deadline, args.since, args.trust_tests)
+        except ValueError as exc:
+            # Clean at the start, so the worktree changed. A failed Git call has a cause.
+            if exc.__cause__ is None and not isinstance(exc, CheckDeadline):
+                report["snapshot_changed"] = True
+            raise
+        if snapshot != current:
             report["snapshot_changed"] = True
             raise ValueError("Git snapshot changed. Re-run on the current revision.")
         if pending and report["scanner_sha256"] != pending.result(
@@ -1950,20 +1958,6 @@ def _daily_check(args, root, deadline, report, *, preparing=False):
     if required_block or blocked or (report["actions"] and strict):
         return "BLOCK"
     return "WARN" if report["actions"] else "PASS"
-
-
-def _pattern_status(scan):
-    count = scan.get("pattern_files")
-    matched = scan.get("pattern_matches", count if _positive_count(count) else None)
-    if (
-        scan.get("pattern_state") != "OK"
-        or type(count) is not int
-        or count < 0
-        or type(matched) is not int
-        or matched != count
-    ):
-        return "incomplete"
-    return "checked" if count else "no_matching_files"
 
 
 def _scan_controls(scan):
