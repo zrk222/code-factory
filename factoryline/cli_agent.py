@@ -65,9 +65,10 @@ def add_parser(sub: Any) -> None:
     attestation.add_argument("receipt")
     attestation.add_argument("--mission-digest")
     attestation.add_argument("--contract-digest")
-    control = command("control", help="show the agent access policy as JSON")
+    control = command("control", help="show agent access policy")
     control.add_argument("--root", default=".")
-    control.add_argument("--json", action="store_true", help="always outputs JSON")
+    compat = "accepted for compatibility; output is always JSON"
+    control.add_argument("--json", action="store_true", help=compat)
     plan = command("plan", help="prepare a routing plan for human approval")
     plan.add_argument(
         "request", help="JSON with intent, workflows, recipes and task IDs"

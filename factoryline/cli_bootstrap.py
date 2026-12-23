@@ -21,8 +21,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
 
-_QUICK_HELP = """Code Factory - find the tests that would not notice your code breaking.
-
+_QUICK_HELP = """Code Factory - find tests that miss broken code.
 Start here:
   Check staged files factory check
   Try any one test   factory first-proof --mine
