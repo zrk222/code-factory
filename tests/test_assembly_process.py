@@ -1864,3 +1864,65 @@ def test_release_workflow_never_touches_the_shared_actions_cache() -> None:
             if "actions/checkout" in uses and "ref" in options:
                 assert options["ref"] in trusted_refs, (name, options["ref"])
     assert 'git merge-base --is-ancestor "$candidate_commit" origin/main' in publish
+
+
+@pytest.mark.parametrize(
+    "marker,ok,status,expected",
+    [
+        ("TEST_CAUGHT_BREAK", True, 0, "CAUGHT"),
+        ("HOLLOW_TEST_DETECTED", False, 0, "MISSED"),
+        ("TEST_CAUGHT_BREAK", False, 0, "CHECK_FAILED"),
+        ("TEST_CAUGHT_BREAK", True, 2, "CHECK_FAILED"),
+        ("skip", None, 0, "NOTHING_TO_CHECK"),
+        ("skip", None, 2, "CHECK_FAILED"),
+    ],
+)
+def test_first_proof_action(tmp_path, marker, ok, status, expected):
+    import subprocess
+
+    path = (
+        Path(__file__).resolve().parents[1] / ".github/workflows/first-proof-action.yml"
+    )
+    proof, comment = path.read_text().split("\n  comment:\n")
+    assert "pull-requests: write" not in proof and "GH_TOKEN" not in proof
+    assert "actions/checkout" not in comment and "pull-requests: write" in comment
+    assert "head.repo.full_name == github.repository" in comment
+    script = textwrap.dedent(proof.split("<<'PY'\n")[1].split("\n          PY\n")[0])
+    payload, card, output, summary = [
+        tmp_path / n for n in ("result", "card", "out", "summary")
+    ]
+    data = {
+        "activation": {
+            "schema": "factory.first-proof.v1",
+            "demo": False,
+            "marker": marker,
+        },
+        "proof": {"ok": ok},
+    }
+    if marker == "skip":
+        data = {"schema": "factory.first-proof.skipped.v1"}
+    payload.write_text(json.dumps(data))
+    card.write_text("<!-- factoryline-first-proof -->\nverdict=fake")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            script,
+            payload,
+            str(status),
+            card,
+            output,
+            summary,
+        ],
+        check=True,
+    )
+    rows = output.read_text().splitlines()
+    assert rows[0] == f"verdict={expected}"
+    if expected == "CHECK_FAILED":
+        assert len(rows) == 1
+    else:
+        assert (
+            len(rows) == 2
+            and json.loads(rows[1].removeprefix("card=")) == card.read_text()
+        )

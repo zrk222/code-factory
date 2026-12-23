@@ -1,8 +1,8 @@
 # First Proof on every pull request (reusable workflow)
 
-One line in a workflow file gives a repository the First Proof check: it breaks
-one line of each changed Python function in a temporary copy, re-runs the test
-that covers it, and posts the proof card as a pull request comment.
+First Proof samples one eligible pytest test and one change in a temporary
+copy. Replace REVIEWED_COMMIT_SHA with the full SHA of a reviewed commit
+containing this workflow. The v0.55.0 tag lacks the workflow file.
 
 ```yaml
 # .github/workflows/first-proof.yml
@@ -11,11 +11,12 @@ on: pull_request
 permissions: { contents: read, pull-requests: write }
 jobs:
   first-proof:
-    uses: zrk222/code-factory/.github/workflows/first-proof-action.yml@v0.55.0
+    uses: zrk222/code-factory/.github/workflows/first-proof-action.yml@REVIEWED_COMMIT_SHA
 ```
 
-That is the whole setup. No secrets, no account, nothing to configure. Pin the
-tag, not `main`, so a later change cannot alter what runs in your repository.
+The proof job runs pull request code with read-only permissions. A separate
+job without checkout posts a bounded card for same-repository pull requests.
+Only supply trusted installation commands. Set comment to false to skip posting.
 
 ## What it does
 
@@ -28,12 +29,12 @@ tag, not `main`, so a later change cannot alter what runs in your repository.
 5. Writes the verdict and the reason into the job summary.
 
 The card names the function that broke, the exact line, the test that covered
-it, and what slipped through. The whole job usually finishes in under a minute.
+it, and what slipped through.
 
 ## What it will not do
 
 - It will not fail your check because a test missed a break. A missed break is
-  a review note. The check fails only when First Proof itself could not run,
+  a review note. Failures include installation, comment delivery and proof errors,
   for example when your tests do not pass on the unchanged code or no
   interpreter can import them.
 - It will not claim a pass it did not earn. When there is nothing to check, the
@@ -58,7 +59,7 @@ A repository whose tests need more than pytest passes its own command:
 ```yaml
 jobs:
   first-proof:
-    uses: zrk222/code-factory/.github/workflows/first-proof-action.yml@v0.55.0
+    uses: zrk222/code-factory/.github/workflows/first-proof-action.yml@REVIEWED_COMMIT_SHA
     with:
       install-command: python -m pip install -e ".[test]"
 ```
@@ -66,19 +67,15 @@ jobs:
 ## Outputs
 
 `verdict` is one of `CAUGHT`, `MISSED`, `NOTHING_TO_CHECK` or `CHECK_FAILED`.
-Use it in a later job when you want a gate of your own:
-
-```yaml
-    outputs:
-      verdict: ${{ jobs.first-proof.outputs.verdict }}
-```
+The optional card output contains a JSON-encoded Markdown string. Treat it as
+untrusted data and never interpolate it directly into a shell script.
 
 ## What the verdicts mean
 
 | Verdict | Meaning | Job result |
 | --- | --- | --- |
-| `CAUGHT` | Every deliberate break was noticed by the test that covers it. | pass |
-| `MISSED` | At least one break slipped past its test. The card names it. | pass |
+| `CAUGHT` | The sampled test caught the deliberate change. | pass |
+| `MISSED` | The sampled test missed the change. The card names it. | pass |
 | `NOTHING_TO_CHECK` | No test covers a function this pull request changed. | pass |
 | `CHECK_FAILED` | First Proof could not run. Nothing was proven either way. | fail |
 

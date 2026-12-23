@@ -11,7 +11,7 @@
 #   sh install-pre-commit-hook.sh --status
 #   sh install-pre-commit-hook.sh --uninstall
 #   sh install-pre-commit-hook.sh --force   (keep an existing hook as a backup)
-set -u
+set -eu
 
 MARKER="# code-factory pre-commit hook v1"
 BACKUP="pre-commit.pre-code-factory"
@@ -37,22 +37,26 @@ if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
   echo "code-factory: this is not a git repository, so there is nothing to install" >&2
   exit 2
 fi
-if ! hooks=$(git rev-parse --git-path hooks 2>/dev/null); then
+if ! hooks=$(git -C "$root" rev-parse --path-format=absolute --git-path hooks 2>/dev/null); then
   echo "code-factory: git could not say where hooks live here" >&2
   exit 2
 fi
-case "$hooks" in
-  /*) hooks_dir="$hooks" ;;
-  *) hooks_dir="$root/$hooks" ;;
-esac
+hooks_dir="$hooks"
 if [ "$hooks" = "/dev/null" ] || { [ -e "$hooks_dir" ] && [ ! -d "$hooks_dir" ]; }; then
   echo "code-factory: git hooks are disabled in this repository (core.hooksPath is $hooks), so there is nowhere to install" >&2
   exit 2
 fi
 hook="$hooks_dir/pre-commit"
 
+backup="$hooks_dir/$BACKUP"
+for file in "$hook" "$backup"; do
+  if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
+    echo "code-factory: refusing non-regular hook $file" >&2
+    exit 2
+  fi
+done
 is_ours() {
-  [ -f "$hook" ] && grep -q "$MARKER" "$hook" 2>/dev/null
+  [ -f "$hook" ] && grep -Fxq "$MARKER" "$hook" 2>/dev/null
 }
 
 case "$MODE" in
@@ -71,15 +75,14 @@ case "$MODE" in
       echo "code-factory: $hook was not installed by Code Factory; remove it by hand" >&2
       exit 2
     fi
-    if [ -f "$hook" ]; then
+    if ! is_ours; then
+      echo "$hook: was not installed"
+    elif [ -f "$backup" ]; then
+      mv -f "$backup" "$hook"
+      echo "restored your previous hook at $hook"
+    else
       rm -f "$hook"
       echo "$hook: removed"
-    else
-      echo "$hook: was not installed"
-    fi
-    if [ -f "$hooks_dir/$BACKUP" ]; then
-      mv "$hooks_dir/$BACKUP" "$hook"
-      echo "restored your previous hook at $hook"
     fi
     exit 0
     ;;
@@ -91,12 +94,20 @@ if [ -f "$hook" ] && ! is_ours; then
     echo "code-factory: re-run with --force to keep it as $BACKUP and run it first." >&2
     exit 2
   fi
-  mv "$hook" "$hooks_dir/$BACKUP"
-  echo "kept your previous hook as $hooks_dir/$BACKUP"
+  if [ -e "$backup" ]; then
+    echo "code-factory: backup already exists at $backup" >&2
+    exit 2
+  fi
+  cp -p "$hook" "$backup"
+elif ! is_ours && [ -e "$backup" ]; then
+  echo "code-factory: orphaned backup at $backup" >&2
+  exit 2
 fi
 
 mkdir -p "$hooks_dir"
-cat > "$hook" <<'HOOK'
+tmp=$(mktemp "$hooks_dir/.factory-hook.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp" <<'HOOK'
 #!/bin/sh
 # code-factory pre-commit hook v1
 # Installed by scripts/install-pre-commit-hook.sh.
@@ -112,8 +123,13 @@ if ! command -v factory >/dev/null 2>&1; then
   echo "code-factory: could not check staged files (factory is not on PATH) - commit allowed"
   exit 0
 fi
+reader=python3
+case "${OS:-}" in
+  Windows_NT) command -v python >/dev/null 2>&1 && reader=python ;;
+esac
+command -v "$reader" >/dev/null 2>&1 || reader=python
 result=$(
-  factory check --staged --json 2>/dev/null | python3 -c '
+  factory check --staged --json 2>/dev/null | "$reader" -I -c '
 import json, sys
 
 def say(code, text):
@@ -166,6 +182,7 @@ if [ "$code" = "1" ]; then
 fi
 exit 0
 HOOK
-chmod +x "$hook"
+chmod 755 "$tmp"
+mv -f "$tmp" "$hook"
 echo "$hook: installed"
 echo "Next: commit as usual. It prints one line per commit and blocks only on a blocking finding."

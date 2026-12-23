@@ -1,17 +1,6 @@
 name: Code Factory First Proof
 
-# Reusable First Proof check. Add one line to the repository that wants it:
-#
-#   uses: zrk222/code-factory/.github/workflows/first-proof-action.yml@v0.55.0
-#
-# It installs the published package, breaks one line of each changed Python
-# function in a temporary copy, re-runs the test that covers it, and posts the
-# proof card as a pull request comment. A test that misses the break is
-# reported, never treated as a failure: the check fails only when the check
-# itself could not run.
-#
-# Usage, limits and what it does not prove: docs/FIRST_PROOF_ACTION.md
-
+# See docs/FIRST_PROOF_ACTION.md for scope and permissions.
 on:
   workflow_call:
     inputs:
@@ -38,7 +27,7 @@ on:
         description: CAUGHT, MISSED, NOTHING_TO_CHECK or CHECK_FAILED.
         value: ${{ jobs.first-proof.outputs.verdict }}
       card:
-        description: Path to the proof card markdown on the runner.
+        description: JSON-encoded proof card Markdown when available.
         value: ${{ jobs.first-proof.outputs.card }}
 
 permissions:
@@ -51,7 +40,6 @@ jobs:
     timeout-minutes: 6
     permissions:
       contents: read
-      pull-requests: write
     outputs:
       verdict: ${{ steps.proof.outputs.verdict }}
       card: ${{ steps.proof.outputs.card }}
@@ -68,9 +56,11 @@ jobs:
           python-version: ${{ inputs.python-version }}
 
       - name: Install Code Factory
-        run: >-
-          python -m pip install --disable-pip-version-check
-          "factoryline-code-factory==${{ inputs.factory-version }}"
+        env:
+          VERSION: ${{ inputs.factory-version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 2
+          python -m pip install --disable-pip-version-check "factoryline-code-factory==$VERSION"
 
       - name: Install your project and test dependencies
         if: inputs.install-command != ''
@@ -86,7 +76,6 @@ jobs:
           card="$RUNNER_TEMP/first-proof-card.md"
           payload="$RUNNER_TEMP/first-proof.json"
           rm -f "$card" "$payload"
-          echo "card=$card" >> "$GITHUB_OUTPUT"
           if [ "${EVENT_NAME:-}" != "pull_request" ] || [[ ! "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "verdict=CHECK_FAILED" >> "$GITHUB_OUTPUT"
             {
@@ -97,10 +86,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          git fetch --no-tags --depth=1 origin "$BASE_SHA" || true
+          git cat-file -e "$BASE_SHA^{commit}" || exit 1
           status=0
           factory first-proof --since "$BASE_SHA" --json --comment-out "$card" > "$payload" 2>"$RUNNER_TEMP/first-proof.err" || status=$?
-          python - "$payload" "$status" "$card" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
+          python -I - "$payload" "$status" "$card" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -111,70 +100,67 @@ jobs:
               data = json.loads(Path(payload_path).read_text(encoding="utf-8"))
           except (OSError, ValueError):
               data = {}
-          schema = str(data.get("schema") or "")
-          proof = data.get("proof") if isinstance(data.get("proof"), dict) else {}
-          if schema.endswith(".skipped.v1"):
+          if not isinstance(data, dict):
+              data = {}
+          activation = data.get("activation") or {}
+          proof = data.get("proof") or {}
+          verdict = "CHECK_FAILED"
+          if status == 0 and data.get("schema") == "factory.first-proof.skipped.v1":
               verdict = "NOTHING_TO_CHECK"
-          elif schema.endswith(".error.v1") or status not in (0, 1) or not proof:
-              verdict = "CHECK_FAILED"
-          elif proof.get("ok") is True:
-              verdict = "CAUGHT"
-          elif proof.get("ok") is False:
-              verdict = "MISSED"
-          else:
-              verdict = "CHECK_FAILED"
+          elif (status == 0 and "schema" not in data and isinstance(activation, dict)
+                and activation.get("schema") == "factory.first-proof.v1"
+                and activation.get("demo") is False and isinstance(proof, dict)):
+              marker = activation.get("marker")
+              if marker == "TEST_CAUGHT_BREAK" and proof.get("ok") is True:
+                  verdict = "CAUGHT"
+              elif marker == "HOLLOW_TEST_DETECTED" and proof.get("ok") is False:
+                  verdict = "MISSED"
           with open(output, "a", encoding="utf-8") as handle:
               handle.write(f"verdict={verdict}\n")
-          reason = str(data.get("message") or "").strip()
-          lines = [
-              "## First Proof",
-              "",
-              f"- **Verdict:** `{verdict}`",
-          ]
-          if reason:
-              lines.append(f"- **Why:** {reason}")
-          if Path(card).is_file():
-              lines.append("- **Proof card:** posted on the pull request, and shown below.")
-          lines.append("")
-          lines.append(
-              "First Proof breaks one line of each changed Python function in a "
-              "temporary copy and re-runs the test that covers it. A missed break "
-              "is a review note, not a failed check. This check fails only when it "
-              "could not run."
-          )
+              path = Path(card)
+              if (verdict != "CHECK_FAILED" and not path.is_symlink()
+                      and path.is_file() and path.stat().st_size <= 16000):
+                  body = path.read_text(encoding="utf-8")
+                  if body.startswith("<!-- factoryline-first-proof -->"):
+                      handle.write("card=" + json.dumps(body) + "\n")
+          lines = ["## First Proof", "", f"**Verdict:** {verdict}",
+                   "This check samples one eligible test and one change."]
           with open(summary, "a", encoding="utf-8") as handle:
               handle.write("\n".join(lines) + "\n")
-
-      - name: Post the proof card on the pull request
-        if: inputs.comment && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          CARD: ${{ steps.proof.outputs.card }}
-        run: |
-          set -uo pipefail
-          if [ ! -s "${CARD:-}" ]; then
-            echo "There was no proof card to post." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "$HEAD_REPO" != "$REPO" ]; then
-            echo "This pull request comes from a fork, so the workflow token cannot comment on it. The result is in the job summary above." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- factoryline-first-proof -->"))) | .id' \
-            | head -n 1)
-          if [ -n "$existing" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F body=@"$CARD" > /dev/null
-          else
-            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$CARD" > /dev/null
-          fi
-          echo "Proof card posted on this pull request." >> "$GITHUB_STEP_SUMMARY"
+          PY
 
       - name: Fail only when the check itself could not run
         if: steps.proof.outputs.verdict == 'CHECK_FAILED'
         run: |
           echo "First Proof could not run. Read the reason in the job summary; nothing was proven either way." >&2
           exit 1
+
+  comment:
+    needs: first-proof
+    if: >-
+      inputs.comment && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.first-proof.outputs.card != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post the proof card on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          CARD: ${{ needs.first-proof.outputs.card }}
+        run: |
+          set -euo pipefail
+          body=$(jq -er 'select(type == "string" and length <= 16000 and startswith("<!-- factoryline-first-proof -->"))' <<< "$CARD")
+          existing=$(gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- factoryline-first-proof -->"))) | .id' \
+            | sed -n '1p')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+          echo "Proof card posted on this pull request." >> "$GITHUB_STEP_SUMMARY"

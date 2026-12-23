@@ -57,9 +57,13 @@ code-factory: could not check staged files (Check the Git root, base revision an
   stops your work.
 - `factory` missing from `PATH` allows the commit and says so.
 - Nothing is uploaded and nothing is metered; the staged check is local.
-- On a small Python repository the whole check takes about 1.6 to 2 seconds,
-  including the hook's own JSON read. Raise or lower the check's budget with
-  `factory check --staged --budget <seconds>`.
+- Runtime depends on the staged files and local tools. The installer requires
+  a POSIX shell, Git with absolute path formatting, and mktemp. The hook uses
+  python3 to read JSON. Git can share a hooks directory across worktrees and
+  repositories. Check the location with `git rev-parse --git-path hooks`.
+- Installation refuses symlinked hook files and existing backup collisions.
+  A failed replacement leaves the original hook in place. Inspect any backup
+  before retrying.
 
 ## If you already have a pre-commit hook
 

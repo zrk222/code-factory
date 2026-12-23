@@ -1328,9 +1328,11 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         if child is not None:
             return child
     launch = "import sys;sys.path.insert(0,sys.argv.pop(1));"
-    if command == "scan" and flags == ("--static-only",):
-        # Only the disposable CPython scanner retains a workspace of syntax
-        # trees. Avoid repeated full-heap collections while they are still live.
+    if command == "scan" and (
+        flags == ("--static-only",) or flags[:1] == ("--staged",)
+    ):
+        # Committed changes and cold staged scans also retain an entire snapshot.
+        # Keep collection enabled and leave persistent workers and tests alone.
         launch += _SCAN_GC
     if command == "scan":
         # Commit pins are private to the isolated check child.

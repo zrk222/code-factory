@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import os
 import subprocess
+import shutil
 from pathlib import Path
 
 import pytest
 
+SHELL = shutil.which("sh") or str(Path(shutil.which("git")).parents[1] / "bin/sh.exe")
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "scripts" / "install-pre-commit-hook.sh"
 
@@ -23,8 +25,13 @@ def _repo(tmp_path: Path) -> Path:
     root = tmp_path / "repo"
     root.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "config", "user.email", "a@b.c"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "config", "user.email", "a@b.c"], check=True
+    )
     subprocess.run(["git", "-C", str(root), "config", "user.name", "t"], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "config", "core.hooksPath", ".git/hooks"], check=True
+    )
     (root / "a.py").write_text("x = 1\n")
     subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
     subprocess.run(["git", "-C", str(root), "commit", "-qm", "init"], check=True)
@@ -33,7 +40,7 @@ def _repo(tmp_path: Path) -> Path:
 
 def _installer(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["sh", str(INSTALLER), *args],
+        [SHELL, str(INSTALLER), *args],
         cwd=root,
         capture_output=True,
         text=True,
@@ -88,7 +95,7 @@ def test_installer_refuses_outside_a_git_repository(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
     done = subprocess.run(
-        ["sh", str(INSTALLER)], cwd=plain, capture_output=True, text=True, check=False
+        [SHELL, str(INSTALLER)], cwd=plain, capture_output=True, text=True, check=False
     )
     assert done.returncode == 2
     assert "not a git repository" in done.stderr
@@ -98,15 +105,17 @@ def _fake_factory(tmp_path: Path, body: str) -> Path:
     binary = tmp_path / "bin"
     binary.mkdir(exist_ok=True)
     path = binary / "factory"
-    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    path.write_bytes(("#!/bin/sh\n" + body).encode())
     path.chmod(0o755)
     return binary
 
 
 def _run_hook(root: Path, path_prefix: str) -> subprocess.CompletedProcess:
-    env = {"PATH": path_prefix, "HOME": str(root)}
+    env = {**os.environ, "PATH": path_prefix, "HOME": str(root)}
+    if os.name == "nt":
+        env["PATH"] += ";" + str(Path(SHELL).parents[1] / "usr/bin")
     return subprocess.run(
-        ["sh", str(_hook(root))], capture_output=True, text=True, env=env, check=False
+        [SHELL, str(_hook(root))], capture_output=True, text=True, env=env, check=False
     )
 
 
@@ -126,7 +135,7 @@ def test_hook_prints_one_line_and_allows_a_clean_commit(tmp_path):
     root = _repo(tmp_path)
     _installer(root)
     binary = _fake_factory(tmp_path, f"echo '{PASS_JSON}'\nexit 0\n")
-    done = _run_hook(root, f"{binary}:{os.environ['PATH']}")
+    done = _run_hook(root, f"{binary}{os.pathsep}{os.environ['PATH']}")
     assert done.returncode == 0
     assert done.stdout.strip() == (
         "code-factory: checked 2 staged file(s), no findings (1625 ms)"
@@ -137,7 +146,7 @@ def test_hook_blocks_on_a_blocking_finding(tmp_path):
     root = _repo(tmp_path)
     _installer(root)
     binary = _fake_factory(tmp_path, f"echo '{BLOCK_JSON}'\nexit 2\n")
-    done = _run_hook(root, f"{binary}:{os.environ['PATH']}")
+    done = _run_hook(root, f"{binary}{os.pathsep}{os.environ['PATH']}")
     assert done.returncode == 1
     assert "1 finding(s) in 3 staged file(s)" in done.stdout
     assert "SECURITY_HARDCODED_SECRET" in done.stdout
@@ -148,7 +157,7 @@ def test_hook_allows_the_commit_when_it_cannot_check(tmp_path):
     root = _repo(tmp_path)
     _installer(root)
     binary = _fake_factory(tmp_path, f"echo '{BROKEN_JSON}'\nexit 2\n")
-    done = _run_hook(root, f"{binary}:{os.environ['PATH']}")
+    done = _run_hook(root, f"{binary}{os.pathsep}{os.environ['PATH']}")
     assert done.returncode == 0
     assert "could not check staged files" in done.stdout
     assert "commit allowed" in done.stdout
@@ -160,3 +169,21 @@ def test_hook_allows_the_commit_without_factory_installed(tmp_path):
     done = _run_hook(root, "/usr/bin:/bin")
     assert done.returncode == 0
     assert "factory is not on PATH" in done.stdout
+
+
+def test_installer_subdirectory_and_backup_collision(tmp_path):
+    root = _repo(tmp_path)
+    child = root / "nested"
+    child.mkdir()
+    hook = _hook(root)
+    backup = hook.with_name("pre-commit.pre-code-factory")
+    hook.write_text("mine")
+    backup.write_text("previous")
+    assert _installer(child, "--force").returncode == 2
+    assert hook.read_text() == "mine"
+    assert backup.read_text() == "previous"
+    backup.unlink()
+    assert _installer(child, "--force").returncode == 0
+    assert backup.read_text() == "mine"
+    assert _installer(child, "--uninstall").returncode == 0
+    assert hook.read_text() == "mine"

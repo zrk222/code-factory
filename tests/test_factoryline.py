@@ -3077,14 +3077,14 @@ def _stub_scanner_package(tmp_path, mode):
     (package / "factoryline").mkdir(parents=True, exist_ok=True)
     # Exercise the real isolated worker protocol. Only the scanner itself is a stub.
     source = Path(__file__).resolve().parents[1] / "factoryline"
-    for name in ("__init__.py", "first_lap.py"):
+    for name in ("__init__.py", "first_lap.py", "proof_delta_telemetry.py"):
         (package / "factoryline" / name).write_bytes((source / name).read_bytes())
     module = package / "factoryline" / "cli_first_lap.py"
     module.write_text(f"MODE = {mode!r}\n" + _STUB_SCANNER)
     return package, module
 
 
-def test_whole_workspace_collection_policy_is_confined_to_static_child(tmp_path):
+def test_workspace_collection_policy_is_confined_to_disposable_offline_scans(tmp_path):
     import gc
     import time
     from factoryline.assembly_process import _spawn_check_child
@@ -3094,12 +3094,21 @@ def test_whole_workspace_collection_policy_is_confined_to_static_child(tmp_path)
         return args[2]
 
     before = gc.get_threshold()
-    for flags in (("--static-only",), ("--staged",), ("--deep",)):
+    for flags in (
+        ("--static-only",),
+        ("--staged",),
+        ("--staged", "--commit-range", "base", "head"),
+        ("--deep",),
+    ):
         launch = _spawn_check_child(
             tmp_path, time.monotonic() + 30, "scan", flags, tmp_path, capture
         )
-        assert ("gc.set_threshold" in launch) == (flags == ("--static-only",))
+        assert ("gc.set_threshold" in launch) == (flags != ("--deep",))
         assert "gc.disable" not in launch
+    proof = _spawn_check_child(
+        tmp_path, time.monotonic() + 30, "first-proof", ("--staged",), tmp_path, capture
+    )
+    assert "gc.set_threshold" not in proof
     assert gc.get_threshold() == before
 
 

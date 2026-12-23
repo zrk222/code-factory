@@ -3409,8 +3409,19 @@ def _symbolic_consumers_possible(snapshots, inventory, contexts, audit, integrit
 
 
 def _secret_named_member(owner, audit):
+    """Skip the workspace graph for ordinary annotations and non-enum fields.
+
+    Class members can supply a bound cookie role or a literal str/Enum member.
+    Leave alias resolution and verification to the graph on every candidate.
+    """
+    enum_shape = len(owner.bases) == 2 and _credential_enum_class(owner, audit)
     return any(
-        isinstance(target, ast.Name) and audit._SECRET_ASSIGNMENT.search(target.id)
+        isinstance(target, ast.Name)
+        and audit._SECRET_ASSIGNMENT.search(target.id)
+        and (
+            getattr(item, "_security_cookie_role_facts", None)
+            or (enum_shape and _credential_enum_literal(item, target, audit))
+        )
         for item in owner.body
         if isinstance(item, (ast.Assign, ast.AnnAssign))
         for target in (item.targets if isinstance(item, ast.Assign) else [item.target])

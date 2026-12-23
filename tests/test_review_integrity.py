@@ -7769,6 +7769,30 @@ def test_shared_workspace_binder_and_public_consumer_inventory_reject_stale_rows
     assert contexts[path]["finite_template_inputs"] == {}
 
 
+def test_symbolic_prefilter_skips_annotations_but_keeps_candidate_roles(tmp_path):
+    import ast
+
+    from factoryline import review_audits as audit
+    from factoryline import review_integrity as integrity
+    from factoryline import source_provenance as sources
+
+    path = tmp_path / "settings.py"
+
+    def possible(tree):
+        return sources._symbolic_consumers_possible(
+            {path: tree}, {path: "bound"}, {path: {}}, audit, integrity
+        )
+
+    settings = ast.parse("class Options:\n    webhook_secret: str\n    api_key = None")
+    assert not possible(settings)
+    settings.body[0].body[0]._security_cookie_role_facts = {"name": "bound"}
+    assert possible(settings)
+    enum = ast.parse(
+        "from enum import Enum as E\nclass Label(str, E):\n    API_KEY = 'field'"
+    )
+    assert possible(enum)
+
+
 def test_symbolic_context_reset_on_partial_bind_failure(tmp_path, monkeypatch):
     from factoryline import review_integrity as integrity
     from factoryline import source_provenance as sources
