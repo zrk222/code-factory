@@ -8656,3 +8656,29 @@ def test_explicit_flask_test_signing_literals(relative, function, value, expecte
     rows = positional_credential_findings(tree, relative, None)
     assert len(rows) == 1 and rows[0]["severity"] == expected
     assert value not in rows[0].get("message", "")
+
+
+def test_discovery_looks_each_import_path_up_once(tmp_path, monkeypatch):
+    from factoryline import adoption
+
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "shop.py").write_text(
+        "def total(x):\n    y = x + 1\n    return y\n", encoding="utf-8"
+    )
+    for name in "abc":
+        (tmp_path / "tests" / f"test_{name}.py").write_text(
+            "import absent\nfrom shop import total\n\n\n"
+            "def test_total():\n    assert total(1) == 2\n",
+            encoding="utf-8",
+        )
+    looked, original = [], Path.is_file
+
+    def track(path):
+        if path.stem in ("shop", "absent"):
+            looked.append(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_file", track)
+    survey = adoption.first_proof_survey(tmp_path)
+    assert survey["python_tests"] == 3 and survey["no_repo_function_call"] == 0
+    assert looked and len(looked) == len(set(looked))

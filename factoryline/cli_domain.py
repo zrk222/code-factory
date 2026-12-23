@@ -62,6 +62,12 @@ def add_parser(sub: Any) -> None:
     profile.add_argument("--root", default=".")
     profile.add_argument("--json", action="store_true")
 
+    current = sub.add_parser(
+        "status", help="show local activity, Assembly progress and the next action"
+    )
+    current.add_argument("--root", default=".")
+    current.add_argument("--json", action="store_true")
+
 
 def _run_ontology(args: Any) -> int:
     from .domain_ontology import (
@@ -102,6 +108,64 @@ def _run_ontology(args: Any) -> int:
         file=sys.stderr if code else sys.stdout,
     )
     return code
+
+
+# Live already ranks these first; the daily action cannot see them.
+_URGENT_STEPS = {
+    "ASK_HUMAN": "A build is waiting for your decision",
+    "REVIEW_FAILURE": "Review the last failed run",
+    "REVIEW_ASSEMBLY": "Review the stopped build",
+    "CHECK_RUN_STATE": "Check a run that stopped early",
+    "INSPECT_LAST_CHECK": "Inspect the gaps in the last check",
+}
+
+
+def workspace_status(root: Path) -> dict[str, Any]:
+    """Join the save audit, Assembly and next action. Reads only; approves nothing."""
+    live = import_module(".live_activity", __package__)
+    audit = import_module(".receipt_index", __package__)
+    control = import_module(".mission_control_status", __package__)
+    return {
+        "schema": "factory.status.v1",
+        "root": str(root),
+        "activity": live.workspace_focus(root),
+        "auto_audit": audit.auto_audit_status(root),
+        "assembly": live._assembly_view(root) or {"available": False, "status": "NONE"},
+        "daily_action": control.read_daily_action(root),
+        "authority": "read only; status is not a check, approval or release decision",
+    }
+
+
+def _run_status(args: Any) -> int:
+    root = Path(args.root)
+    if not root.is_dir():
+        print(f"factory status: {root} is not a folder.", file=sys.stderr)
+        return 2
+    view = workspace_status(root.resolve())
+    if args.json:
+        print(json.dumps(view, indent=2, sort_keys=True))
+        return 0
+    assembly, action = view["assembly"], view["daily_action"]
+    step = action["primary_action"]
+    build = str(assembly.get("status") or "unknown").replace("_", " ").lower()
+    if assembly.get("feature"):
+        build = f"{assembly['feature']} {build}"
+    evidence = (
+        action["evidence_state"].removeprefix("evidence_").replace("_", " ").lower()
+    )
+    audit = action["audit_state"].replace("_", " ").lower()
+    print(f"Code Factory: {root.resolve().name}")
+    print(f"activity : {view['activity']['situation'].replace('_', ' ').lower()}")
+    print(f"save audit: {view['auto_audit']['state'].lower()}")
+    print(f"assembly : {build}")
+    print(f"evidence : {evidence}; audit {audit}")
+    urgent = _URGENT_STEPS.get(view["activity"]["next_action"])
+    print(f"next     : {urgent or step['label']}")
+    if urgent:
+        print("run      : factory live --attach --root .")
+    elif step.get("command"):
+        print(f"run      : {step['command']}")
+    return 0
 
 
 def _run_mission(args: Any) -> int:
@@ -1089,4 +1153,6 @@ def run_workflow_family(a):
 
 def run(args: Any) -> int:
     """Dispatch domain commands with lazy imports."""
+    if args.cmd == "status":
+        return _run_status(args)
     return _run_ontology(args) if args.cmd == "ontology" else _run_mission(args)

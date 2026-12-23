@@ -6544,3 +6544,55 @@ def test_queue_text_names_the_bundle_the_next_pr_and_the_batch(monkeypatch, caps
     out = capsys.readouterr().out
     assert "CARRIED by #9" in out and "BUNDLE_NEEDS_MERGE_COMMIT" in out
     assert "next: #9" in out and "one CI run can cover: #2 #3" in out
+
+
+def _tree(root):
+    return {p: p.stat().st_mtime_ns for p in sorted(root.rglob("*"))}
+
+
+def test_status_reports_a_workspace_without_writing_to_it(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    before = _tree(tmp_path)
+    assert main(["status", "--root", str(tmp_path), "--json"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["schema"] == "factory.status.v1"
+    assert view["auto_audit"]["state"] == "OFF"
+    assert view["assembly"] == {"available": False, "status": "NONE"}
+    assert view["daily_action"]["execution"] == "NOT_RUN"
+    assert main(["status", "--root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "assembly : none" in text and "next     : " in text
+    assert _tree(tmp_path) == before
+
+
+def test_status_names_the_build_and_an_unreadable_state(tmp_path, monkeypatch, capsys):
+    from factoryline import live_activity, mission_control_status
+    from factoryline.cli_bootstrap import main
+
+    def broken(*_args):
+        raise OSError("private detail")
+
+    monkeypatch.setattr(mission_control_status, "mission_control_status", broken)
+    monkeypatch.setattr(
+        live_activity,
+        "_assembly_view",
+        lambda _root: {"feature": "checkout", "status": "waiting_for_human"},
+    )
+    assert main(["status", "--root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "assembly : checkout waiting for human" in text
+    assert "next     : A build is waiting for your decision" in text
+    assert "run      : factory live --attach" in text
+    assert "evidence : incomplete; audit incomplete" in text
+    assert "private detail" not in text
+
+
+def test_status_rejects_a_missing_folder(tmp_path, capsys):
+    from factoryline.cli_bootstrap import main
+
+    missing = tmp_path / "absent"
+    assert main(["status", "--root", str(missing)]) == 2
+    assert "is not a folder" in capsys.readouterr().err
+    assert not missing.exists()

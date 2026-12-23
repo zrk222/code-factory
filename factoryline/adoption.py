@@ -1493,15 +1493,19 @@ def _first_proof_bases(root: Path, test_path: Path) -> list[Path]:
 
 
 def _first_proof_resolve_module(
-    bases: list[Path], dotted: str
+    bases: list[Path], dotted: str, cache: dict | None = None
 ) -> tuple[Path, Path] | None:
+    """Test files share most imports, so one run looks each path up once."""
+    known = {} if cache is None else cache.setdefault("first-proof-paths", {})
     parts = dotted.split(".")
     for base in bases:
         for path in (
             base.joinpath(*parts).with_suffix(".py"),
             base.joinpath(*parts, "__init__.py"),
         ):
-            if path.is_file():
+            if path not in known:
+                known[path] = path.is_file()
+            if known[path]:
                 return (
                     path,
                     base.parent
@@ -1525,19 +1529,19 @@ def _import_records(tree: Any) -> list[list[Any]]:
 
 
 def _resolve_imports(
-    records: list[list[Any]], root: Path, test_path: Path
+    records: list[list[Any]], root: Path, test_path: Path, cache: dict | None = None
 ) -> dict[str, tuple[Path, str, Path]]:
     """Map names a test can call to (module file, function, import root)."""
     bases = _first_proof_bases(root, test_path)
     names: dict[str, tuple[Path, str, Path]] = {}
     for record in records:
         if record[0] == "from":
-            found = _first_proof_resolve_module(bases, record[1])
+            found = _first_proof_resolve_module(bases, record[1], cache)
             for bound, name in record[2] if found else []:
                 names[bound] = (found[0], name, found[1])
             continue
         for dotted, bound in record[1]:
-            found = _first_proof_resolve_module(bases, dotted)
+            found = _first_proof_resolve_module(bases, dotted, cache)
             if found is not None:
                 names[bound + ".*"] = (found[0], "*", found[1])
     return names
@@ -1768,7 +1772,7 @@ def _first_proof_test_candidates(
     facts = _proof_test_facts(test_path, cache)
     if facts is None:
         return []
-    names = _resolve_imports(facts["imports"], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
     if changed is not None:
         names = _changed_imports(root, names, changed)
     if not names:
@@ -1950,7 +1954,7 @@ def _first_proof_skip_reasons(
     facts = _proof_test_facts(test_path, cache)
     if facts is None:
         return []
-    names = _resolve_imports(facts["imports"], root, test_path)
+    names = _resolve_imports(facts["imports"], root, test_path, cache)
     return [
         _first_proof_skip_reason(
             [hit for record in calls if (hit := _record_target(record, names))], cache

@@ -273,6 +273,7 @@ def is_read_only_command(argv: Iterable[str]) -> bool:
             break
     return tuple(prefix) in {
         ("home",),
+        ("status",),
         ("memory", "brief"),
         ("github", "overview"),
         ("graph", "ops"),
