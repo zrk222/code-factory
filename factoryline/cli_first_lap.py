@@ -1849,7 +1849,14 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
     pool = getattr(args, "_watch_pool", None)
     pending = pool.submit(_watch_identity, root, deadline) if pool else None
     try:
-        if snapshot != _check_snapshot(root, deadline, args.since, args.trust_tests):
+        try:
+            current = _check_snapshot(root, deadline, args.since, args.trust_tests)
+        except ValueError as exc:
+            # Clean at the start, so the worktree changed. A failed Git call has a cause.
+            if exc.__cause__ is None and not isinstance(exc, CheckDeadline):
+                report["snapshot_changed"] = True
+            raise
+        if snapshot != current:
             report["snapshot_changed"] = True
             raise ValueError("Git snapshot changed. Re-run on the current revision.")
         if pending and report["scanner_sha256"] != pending.result(

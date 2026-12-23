@@ -898,6 +898,99 @@ def _successful_retry(row):
     )
 
 
+_SUPERSEDE_FLAGS = ("no_findings", "clean_commit")
+
+
+def _finding_free(lane):
+    """Only the scan lane may be read this way. Any other lane has its own verdict."""
+    index = lane.get("review_index")
+    counts = [lane.get(k) for k in ("static_findings", "leads", "pattern_matches")]
+    return (
+        lane.get("lane") == "scan"
+        and lane.get("state") != "BLOCK"
+        and "workers" not in lane
+        and isinstance(index, dict)
+        and index.get("total") == 0
+        and all(type(n) is int and n == 0 for n in counts)
+        and not (lane.get("file_policy") or {}).get("leads")
+        and not (lane.get("text_integrity") or {}).get("findings")
+    )
+
+
+def _found_nothing(report):
+    """Accept two known causes only. An unexplained block may be a failed proof."""
+    controls = report.get("security_controls") or {}
+    if (
+        report.get("policy") not in ("observe", "warn")
+        or report.get("task")
+        or report.get("required_security")
+        or controls.get("missing_required")
+    ):
+        return False
+    lanes = report["lanes"]
+    if report["verdict"] == "INCOMPLETE":
+        return not lanes and report.get("timed_out_lane") == "scan"
+    return (
+        report.get("snapshot_changed") is True
+        and len(lanes) <= 1
+        and all(map(_finding_free, lanes))
+    )
+
+
+def _whole_scan(lane):
+    text = lane.get("text_integrity") or {}
+    return (
+        _finding_free(lane)
+        and lane.get("complete") is True
+        and type(lane.get("audited")) is int
+        and lane["audited"] > 0
+        and lane.get("omitted") == 0
+        and not (lane.get("file_policy") or {}).get("gaps")
+        and not text.get("omitted_count")
+    )
+
+
+def _clean_commit(report):
+    """A committed change was scanned completely and no lane found a problem."""
+    lanes = report["lanes"]
+    passed = {("first-proof", "TEST_CAUGHT_BREAK")}
+    return (
+        report["scope"] == "pr"
+        and report["verdict"] in ("PASS", "WARN")
+        and not report.get("snapshot_changed")
+        and sum(lane.get("lane") == "scan" for lane in lanes) == 1
+        and all(
+            _whole_scan(lane)
+            if lane.get("lane") == "scan"
+            else lane.get("state") == "PASS"
+            or (lane.get("lane"), lane.get("state")) in passed
+            for lane in lanes
+        )
+    )
+
+
+def _supersede_flags(report):
+    if report["verdict"] in ("INCOMPLETE", "BLOCK"):
+        return {"no_findings": _found_nothing(report)}
+    return {"clean_commit": _clean_commit(report)}
+
+
+def _supersede_summary(view, data):
+    """Older records cannot tell a strict or proof block apart. Trust timeouts only."""
+    if data["verdict"] in ("INCOMPLETE", "BLOCK"):
+        flag = data.get("no_findings")
+        if flag is None:
+            flag = (
+                data["verdict"] == "INCOMPLETE"
+                and not data["lanes"]
+                and not data.get("task")
+                and view["review"].get("repair") == "staged_latency"
+            )
+        view["no_findings"] = flag is True
+    elif view.get("receipt_bound"):
+        view["clean_commit"] = data.get("clean_commit") is True
+
+
 def _staged_attempt(row, daily):
     """Distinguish a zero-lane scan timeout from a completed review or a real block."""
     if (
@@ -921,6 +1014,7 @@ def _staged_attempt(row, daily):
 def _bind_display_check(row, summary):
     row["verdict"] = summary["verdict"]
     row["receipt_sha256"] = summary["receipt_sha256"]
+    row.update({k: True for k in _SUPERSEDE_FLAGS if summary.get(k)})
     if link := summary.get("proposal_sha256"):
         row["target_sha256"] = link
     if attempt := _staged_attempt(row, summary):
@@ -932,6 +1026,8 @@ def _retire_operation(old, row):
     if row.get("action") == "check" and (summary := _daily_summary(old, row)):
         _bind_display_check(row, summary)
     marker = old.with_name("attention-" + compat_sha(_retry_key(row)) + ".json")
+    if row.get("clean_commit"):
+        _drop_superseded(old.parent, row)
     _rotate_attention(old, row, marker)
     if alias := _alternate_retry(row):
         previous = old.with_name("attention-" + compat_sha(alias) + ".json")
@@ -942,9 +1038,27 @@ def _retire_operation(old, row):
     old.with_suffix(".daily").unlink(missing_ok=True)
 
 
+def _drop_superseded(directory, clean):
+    """A retired clean check must not turn the failures it superseded red again."""
+    start = _parse_time(clean.get("started_at"))
+    for marker in directory.glob("attention-*.json"):
+        prior = live_record(marker)
+        ended = _parse_time(prior.get("heartbeat_at"))
+        if prior.get("no_findings") is True and start and ended and start >= ended:
+            marker.unlink(missing_ok=True)
+
+
 def _rotate_attention(old, row, marker):
     if row.get("status") == "finished" and _needs_review(row):
         existing = live_record(marker)
+        if existing.get("no_findings") and not row.get("no_findings"):
+            existing = {}  # Findings always replace a failure that found nothing.
+        elif existing and row.get("no_findings") and not existing.get("no_findings"):
+            return
+        elif existing.get("no_findings") and str(existing.get("heartbeat_at")) < str(
+            row.get("heartbeat_at")
+        ):
+            existing = {}  # The later run may have outlasted a clean check.
         if (
             existing
             and _notice(row)
@@ -1323,6 +1437,11 @@ def _operation_fields(row):
         **(
             {"staged_attempt": "scan_timeout"}
             if action == "check" and row.get("staged_attempt") == "scan_timeout"
+            else {}
+        ),
+        **(
+            {"no_findings": True}
+            if action == "check" and row.get("no_findings") is True
             else {}
         ),
         "brick": row["brick"],
@@ -2321,6 +2440,7 @@ def record_daily_check(
         view["lanes"] = len(report["lanes"])
         view["milestone"] = _daily_milestone(report)
         view["review"] = _review_summary(report.get("review"))
+        view.update(_supersede_flags(report))
         _daily_lanes(view, report["lanes"])
         if weekly := _weekly_check_evidence(report, view):
             view["weekly"] = weekly
@@ -2383,6 +2503,7 @@ def _daily_summary(path: Path, row: dict, *, details=False) -> dict | None:
     _policy_gap_summary(view, data.get("policy_gaps"))
     _expand_policy_gaps(view)
     _daily_binding(view, data, row)
+    _supersede_summary(view, data)
     if details and view.get("receipt_bound") and data.get("review_index"):
         from .security_sensors.fast_checks import _POLICY_REASONS
         from .webmcp import read_review
@@ -3424,10 +3545,21 @@ def _superseded_attempt(row, newer):
     return False
 
 
+def _superseded_by_commit(row, newer):
+    """History, never a pass: this failure found nothing and later work came back clean."""
+    ended = _parse_time(row["heartbeat_at"])
+    if not (row.get("no_findings") and newer and ended and newer >= ended):
+        return False
+    row.update(history_only=True, superseded=True, resolved=False)
+    return True
+
+
 def _remember_retry(row, successes, superseding):
     started = _parse_time(row["started_at"])
     if not started:
         return
+    if row.get("clean_commit"):
+        superseding.setdefault("clean_commit", started)
     if row.get("staged_attempt") == "review":
         superseding.setdefault(_status_key(row), started)
     elif _successful_retry(row):
@@ -3482,8 +3614,9 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             _remember_retry(row, successes, scoped_success)
             latest_by_brick.setdefault(brick, row)
             continue
-        if identity not in successes and _superseded_attempt(
-            row, scoped_success.get(_status_key(row))
+        if identity not in successes and (
+            _superseded_attempt(row, scoped_success.get(_status_key(row)))
+            or _superseded_by_commit(row, scoped_success.get("clean_commit"))
         ):
             continue
         _remember_display_scope(row, scoped_success, formats)

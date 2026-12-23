@@ -3792,6 +3792,7 @@
     const missingScope = row => (row.brick==="factory" && ["scan","check"].includes(row.action) || row.action==="command")
       && !row.assembly && !/^[a-f0-9]{64}$/.test(row.target_sha256 || "");
     function recoveryHint(row,daily) {
+      if (row.superseded) return "Superseded, not passed. This run recorded no findings. A later check of committed work found no problems.";
       if (row.status==="stale" || row.status==="interrupted") return "Check whether the process stopped before restarting it.";
       if (row.brick==="factory" && row.action==="audit" && row.exit_code===2)
         return "Open the audit result. Fix the failed check or stale evidence, then rerun the same audit.";
@@ -3843,6 +3844,7 @@
       };
     const actionName = row => row.brick === "redteam" ? bridgeNames[row.action] || "Reporting" : row.action;
     const outcome = row => row.resolved ? "Resolved"
+      : row.superseded ? row.verdict + " · superseded"
       : row.external ? (row.status==="ok" ? "Passed at check" : "Failed at check")
       : row.assembly && row.status !== "running" ? stageSummary(row.status)
       : row.verdict === "NO_CHANGES" ? "No staged changes"
@@ -3877,7 +3879,7 @@
       const fields=["brick","action","host","status","started_at","heartbeat_at","elapsed_ms","exit_code",
         "verdict","target_sha256","receipt_sha256","observations","retry_started_at","retry_receipt_sha256"];
       return {schema:"factory.error-replay.v1", ...Object.fromEntries(fields.filter(k=>row[k]!=null).map(k=>[k,row[k]])),
-        disposition:row.resolved?"resolved":row.history_only?"historical":"open",
+        disposition:row.resolved?"resolved":row.superseded?"superseded":row.history_only?"historical":"open",
         authority:"observation_only"};
     }
     function replayAction(node,label,run) {
@@ -5716,7 +5718,7 @@
       const unknown=issue && (data.issue_history || []).some(row=>!row.resolved && needsReview(row) && missingScope(row));
       pilotNode("pilot-help").textContent=unknown?"Some earlier checks lack their original scope. Review those results separately."
         : coverage?"The scan finished. Verify the remaining scope before relying on it."
-        : issue?"Fix the reported cause. Only a passing retry of the same scope clears it."
+        : issue?"Fix the reported cause. A passing retry of the same scope clears it. If nothing was found, a later clean check of committed work moves it to history."
         : state?"Only staged files are checked here. Project tests need your approval in the terminal."
         :"Stage one change, check it, then challenge the test that protects it.";
       pilotNext.dataset.target=waiting?"objective":isActive?"running":issue?"open":"objective";
