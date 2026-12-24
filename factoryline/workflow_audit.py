@@ -46,6 +46,43 @@ def _workflow_action_refs(document: dict) -> list[str]:
     return refs
 
 
+def _action_pinned(ref):
+    return ref.startswith("./") or bool(
+        re.fullmatch(
+            r"[^@\s]+@[0-9a-fA-F]{40}|docker://[^\s]+@sha256:[0-9a-fA-F]{64}",
+            ref,
+        )
+    )
+
+
+def staged_workflow_valid(payload):
+    """Check job shape and remote action pins. Never execute a workflow."""
+    try:
+        document = read_yaml(payload, strings_only=True)
+        jobs = document.get("jobs")
+        if not isinstance(jobs, dict) or not jobs or not document.get("on"):
+            return False
+        refs = _workflow_action_refs(document)
+        return all(_action_pinned(ref) for ref in refs) and all(
+            _valid_staged_job(job) for job in jobs.values()
+        )
+    except (yaml.YAMLError, AttributeError, TypeError, ValueError, RecursionError):
+        return False
+
+
+def _valid_staged_job(job):
+    if "uses" in job:
+        return "steps" not in job and "runs-on" not in job
+    steps = job.get("steps")
+    return bool(job.get("runs-on") and isinstance(steps, list) and steps) and all(
+        isinstance(step, dict)
+        and ("uses" in step) != ("run" in step)
+        and isinstance(step.get("uses", step.get("run")), str)
+        and step.get("uses", step.get("run")).strip()
+        for step in steps
+    )
+
+
 def audit_action_pins(root: Path) -> dict:
     """Check action and reusable-workflow refs; no execution or release authority."""
     directory = Path(root) / ".github" / "workflows"
@@ -59,10 +96,7 @@ def audit_action_pins(root: Path) -> dict:
             document = read_yaml(payload, strings_only=True)
             refs = _workflow_action_refs(document)
             for ref in refs:
-                if not ref.startswith("./") and not re.fullmatch(
-                    r"[^@\s]+@[0-9a-fA-F]{40}|docker://[^\s]+@sha256:[0-9a-fA-F]{64}",
-                    ref,
-                ):
+                if not _action_pinned(ref):
                     findings.append(
                         {"path": relative, "code": "UNPINNED_ACTION", "ref": ref}
                     )

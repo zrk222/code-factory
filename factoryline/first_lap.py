@@ -1738,23 +1738,23 @@ def _compile_staged_typescript(blobs, root, deadline):
     )
 
 
-def _staged_ts_blobs(root, deadline, paths, scope):
+def _staged_blobs(root, deadline, paths, scope, *, typescript=False):
     from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
 
     raw = _check_git(root, deadline, *_INDEX_DIFF)
     if sha256(raw).hexdigest() != scope.get("change_sha256"):
-        raise ValueError("Staged TypeScript snapshot changed.")
+        raise ValueError("Staged snapshot changed.")
     _, entries = _index_changes(raw)
     objects = dict(entries)
     expected = {p["path"]: p["sha256"] for p in scope["captured"]}
     blobs = {}
     for name in paths:
         if name not in objects or name not in expected:
-            raise ValueError("Staged TypeScript capture changed.")
+            raise ValueError("Staged capture changed.")
         data = _check_git(root, deadline, "cat-file", "blob", objects[name])
         if sha256(data).hexdigest() != expected[name]:
-            raise ValueError("Staged TypeScript content changed.")
-        if not _isolated_ts_source(name, data):
+            raise ValueError("Staged content changed.")
+        if typescript and not _isolated_ts_source(name, data):
             raise ValueError(
                 "Review declaration files, suppressed diagnostics and oversized TypeScript inputs separately."
             )
@@ -1815,8 +1815,59 @@ def discharge_checked_markdown(other, paths, row, policy):
     return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
 
 
-def staged_language_gaps(other, paths, row, scan, compiler):
+def _checked_workflows(names, row, scope, compiler):
+    """Bind syntax, file policy, job shapes and pinned actions to the same index."""
+    from .workflow_audit import staged_workflow_valid
+
+    integrity = row.get("text_integrity") or {}
+    policy = row.get("file_policy") or {}
+    count = len(names)
+    if (
+        not 0 < count <= 8
+        or not scope
+        or row.get("omitted") != 0
+        or policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+        or integrity.get("omitted_count") != 0
+        or integrity.get("coverage", {}).get("workflow")
+        != dict(matched=count, checked=count, failed=0)
+        or not all(re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", n) for n in names)
+    ):
+        return False
+    expected = {
+        f["path"]: f["sha256"]
+        for f in policy.get("files", [])
+        if f.get("handling") == "yaml"
+    }
+    if set(expected) != set(names):
+        return False
+    blobs = _staged_blobs(*compiler, names, scope)
+    if any(
+        sha256(raw).hexdigest() != expected[n] or not staged_workflow_valid(raw)
+        for n, raw in blobs.items()
+    ):
+        return False
+    row["workflow_checks"] = {
+        "files": expected,
+        "checks": ["syntax", "job_structure", "action_pins"],
+        "executed": False,
+    }
+    return True
+
+
+def _remaining_workflow_gaps(other, paths, row, scan, compiler, policy):
+    yaml = {".yaml", ".yml"}
+    if compiler and policy in ("warn", "observe") and yaml.intersection(other):
+        names = [p for p in paths if Path(p).suffix.lower() in yaml]
+        if _checked_workflows(names, row, scan.get("staged_scope"), compiler):
+            other = [ext for ext in other if ext not in yaml]
+    return other
+
+
+def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
     """Discharge only the matching language check. All other gates remain independent."""
+    other = _remaining_workflow_gaps(other, paths, row, scan, compiler, policy)
     if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):
         root, deadline = compiler
         names = [p for p in paths if Path(p).suffix.lower() == ".ts"]
@@ -1826,7 +1877,9 @@ def staged_language_gaps(other, paths, row, scan, compiler):
             and row["pattern_state"] == "OK"
             and row["pattern_files"] >= len(names)
         ):
-            blobs = _staged_ts_blobs(root, deadline, names, scan["staged_scope"])
+            blobs = _staged_blobs(
+                root, deadline, names, scan["staged_scope"], typescript=True
+            )
             row["typescript"] = _compile_staged_typescript(blobs, root, deadline)
             other = [ext for ext in other if ext != ".ts"]
     if other:

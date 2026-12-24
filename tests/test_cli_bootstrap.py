@@ -7441,3 +7441,110 @@ def test_budget_seconds_alias_keeps_check_limits(tmp_path, monkeypatch, capsys):
         _daily_verdict(tmp_path, capsys, "--budget-seconds", "0")["verdict"] == "BLOCK"
     )
     assert "--budget-seconds" in entry._PLAIN_CHECK
+
+
+def test_staged_workflow_gap_requires_pinned_checked_index(tmp_path):
+    import hashlib
+    import time
+    from factoryline import cli_first_lap as daily
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    name = ".github/workflows/build.yml"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    deadline = time.monotonic() + 30
+
+    def stage(ref):
+        raw = (
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - uses: actions/checkout@" + ref + "\n"
+        ).encode()
+        path.write_bytes(raw)
+        _git(tmp_path, "add", name)
+        digest = hashlib.sha256(raw).hexdigest()
+        files = [{"path": name, "handling": "yaml", "sha256": digest}]
+        row = dict(
+            full_scan_state="INCOMPLETE",
+            static_state="CLEAN",
+            complete=True,
+            audited=1,
+            omitted=0,
+            pattern_state="OK",
+            pattern_files=0,
+            pattern_matches=0,
+            leads=0,
+            text_integrity=check_staged_text(tmp_path, [name], 1),
+            file_policy=dict(state="OBSERVED", files=files, gaps=0, leads=[]),
+        )
+        delta = _check_git(tmp_path, deadline, *_INDEX_DIFF)
+        scan = dict(
+            staged_scope=dict(
+                change_sha256=hashlib.sha256(delta).hexdigest(), captured=files
+            )
+        )
+        return row, scan
+
+    def gaps(policy="warn", paths=(name,)):
+        return daily._check_scan_actions(
+            row, scan, list(paths), policy, compiler=(tmp_path, deadline)
+        )
+
+    row, scan = stage("v4")
+    assert gaps()
+    row, scan = stage("a" * 40)
+    path.write_text("invalid: [", encoding="utf8")
+    assert not gaps()
+    assert row["workflow_checks"]["files"] == {
+        name: scan["staged_scope"]["captured"][0]["sha256"]
+    }
+    assert gaps("block")
+    assert gaps(paths=(name, "values.yml"))
+    row["text_integrity"]["coverage"]["workflow"]["failed"] = 1
+    assert gaps()
+    row["text_integrity"]["coverage"]["workflow"]["failed"] = 0
+    row["file_policy"]["gaps"] = 1
+    assert gaps()
+    row["file_policy"]["gaps"] = 0
+    _git(tmp_path, "add", name)
+    with pytest.raises(ValueError, match="snapshot changed"):
+        gaps()
+
+
+def test_staged_workflow_reads_enterprise_gate_from_index(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    name = ".github/workflows/cf-enterprise-gate.yml"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+    git("add", name)
+    path.write_text("jobs: invalid", encoding="utf8")
+    report = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert report["verdict"] == "PASS", report["actions"]
+    evidence = report["lanes"][0]["workflow_checks"]
+    assert set(evidence["files"]) == {name}
+    assert evidence["executed"] is False
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "{}",
+        "{steps: []}",
+        "{runs-on: ubuntu-latest, steps: [{}]}",
+        "{uses: org/project/.github/workflows/a.yml@main}",
+        "{runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v4, run: echo}]}",
+    ],
+)
+def test_staged_workflow_rejects_invalid_jobs(job):
+    from factoryline.workflow_audit import staged_workflow_valid
+
+    assert not staged_workflow_valid(f"on: push\njobs:\n  build: {job}\n".encode())

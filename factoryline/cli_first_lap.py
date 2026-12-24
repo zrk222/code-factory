@@ -9,6 +9,7 @@ import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from .repo_coordination import (
@@ -684,11 +685,12 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     other = first_lap.discharge_checked_markdown(
         _non_python_suffixes(paths), paths, row, policy
     )
-    return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
+    return gaps + first_lap.staged_language_gaps(
+        other, paths, row, scan, compiler, policy
+    )
 
 
 def _reprove_once(root, deadline, args, activation):
-    from tempfile import TemporaryDirectory
     from .adoption import _first_proof_copy
     from .repair_loop import (
         assertion_candidate,
@@ -2529,7 +2531,6 @@ def _offline_scan_child():
 
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
-    from tempfile import TemporaryDirectory
 
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git
