@@ -136,7 +136,9 @@ def _commit_record(temporary: str, path: Path, data: bytes) -> None:
         os.link(temporary, path)
         return
     except OSError as exc:
-        if exc.errno not in _LINK_FALLBACK_ERRNOS and not getattr(exc, "winerror", None):
+        if exc.errno not in _LINK_FALLBACK_ERRNOS and not getattr(
+            exc, "winerror", None
+        ):
             raise
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:

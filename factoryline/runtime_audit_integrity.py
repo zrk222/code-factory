@@ -924,6 +924,19 @@ def _workspace_source_hashes(snapshots, files):
     return source_hashes
 
 
+def _workspace_snapshot_nodes(snapshots):
+    for path in sorted(snapshots, key=str):
+        pending = [(snapshots[path], None)]
+        while pending:
+            node, parent = pending.pop()
+            yield node, parent
+            pending.extend((child, node) for child in ast.iter_child_nodes(node))
+
+
+def _workspace_provider_mutation(snapshots):
+    return any(_fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values())
+
+
 def workspace_builtin_profile(snapshots, files):
     """Summarize namespace hazards over the complete verified AST index."""
     profile = {
@@ -937,35 +950,29 @@ def workspace_builtin_profile(snapshots, files):
     if source_hashes is None:
         return profile
     profile["source_hashes"] = source_hashes
-    eval_provider_mutation_risk = any(
-        _fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values()
-    )
+    eval_provider_mutation_risk = _workspace_provider_mutation(snapshots)
     nodes_examined = 0
     namespace_mutation_risk = False
     stock_calls = _workspace_dynamic_exec_risk is _STOCK_WS_DYNAMIC_RISK
-    for path in sorted(snapshots, key=str):
-        pending = [(snapshots[path], None)]
-        while pending:
-            node, parent = pending.pop()
-            nodes_examined += 1
-            if nodes_examined > 200_000:
+    for node, parent in _workspace_snapshot_nodes(snapshots):
+        nodes_examined += 1
+        if nodes_examined > 200_000:
+            profile["nodes_examined"] = nodes_examined
+            return profile
+        if (
+            not namespace_mutation_risk
+            or _workspace_namespace_hazard is not _STOCK_WS_HAZARD
+        ):
+            namespace_mutation_risk |= _workspace_namespace_hazard(node, parent)
+        if not stock_calls or isinstance(node, ast.Call):
+            risk, extra_nodes, bounded = _workspace_dynamic_exec_risk(
+                node, 200_000 - nodes_examined
+            )
+            nodes_examined += extra_nodes
+            if not bounded or nodes_examined > 200_000:
                 profile["nodes_examined"] = nodes_examined
                 return profile
-            if (
-                not namespace_mutation_risk
-                or _workspace_namespace_hazard is not _STOCK_WS_HAZARD
-            ):
-                namespace_mutation_risk |= _workspace_namespace_hazard(node, parent)
-            if not stock_calls or isinstance(node, ast.Call):
-                risk, extra_nodes, bounded = _workspace_dynamic_exec_risk(
-                    node, 200_000 - nodes_examined
-                )
-                nodes_examined += extra_nodes
-                if not bounded or nodes_examined > 200_000:
-                    profile["nodes_examined"] = nodes_examined
-                    return profile
-                namespace_mutation_risk |= risk
-            pending.extend((child, node) for child in ast.iter_child_nodes(node))
+            namespace_mutation_risk |= risk
     return {
         "complete": True,
         "namespace_mutation_risk": namespace_mutation_risk,

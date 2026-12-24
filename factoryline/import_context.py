@@ -104,7 +104,7 @@ import json
 import os
 import sys
 import threading
-import time
+from . import _replace_with_retry
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
@@ -129,6 +129,20 @@ def _ast_fingerprint_cache_path() -> Path | None:
     return base / "ast-fingerprints-v3.json"
 
 
+def _ast_disk_entries(path):
+    if path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(_AST_FP_MAX_DISK_BYTES + 1)
+    if len(raw) > _AST_FP_MAX_DISK_BYTES:
+        return {}
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("v") != 3:
+        return {}
+    entries = doc.get("entries")
+    return entries if isinstance(entries, dict) else {}
+
+
 def _ensure_ast_fingerprint_disk_loaded() -> None:
     global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
     path = _ast_fingerprint_cache_path()
@@ -140,17 +154,7 @@ def _ensure_ast_fingerprint_disk_loaded() -> None:
     if path is None:
         return
     try:
-        if path.is_symlink() or not path.is_file():
-            return
-        if path.stat().st_size > _AST_FP_MAX_DISK_BYTES:
-            return
-        doc = json.loads(path.read_bytes().decode("utf-8"))
-        entries = (
-            doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 3 else None
-        )
-        if not isinstance(entries, dict):
-            return
-        for key, value in entries.items():
+        for key, value in _ast_disk_entries(path).items():
             if (
                 isinstance(key, str)
                 and isinstance(value, str)
@@ -160,7 +164,7 @@ def _ensure_ast_fingerprint_disk_loaded() -> None:
                 _AST_FP_CACHE[key] = value
                 if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
                     _AST_FP_CACHE.popitem(last=False)
-    except (OSError, UnicodeError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return
 
 
@@ -189,14 +193,7 @@ def flush_captured_ast_fingerprint_cache() -> None:
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
-            for attempt in range(5):
-                try:
-                    os.replace(tmp, path)
-                    break
-                except PermissionError:
-                    if attempt == 4:
-                        raise
-                    time.sleep(0.01 * (attempt + 1))
+            _replace_with_retry(tmp, path)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -204,29 +201,22 @@ def flush_captured_ast_fingerprint_cache() -> None:
         return
 
 
-def is_verified_source_compile(source_sha256: str) -> bool:
-    """Return True when this exact source digest passed parse+compile for this Python."""
-    if not isinstance(source_sha256, str) or len(source_sha256) != 64:
-        return False
-    ver = sys.version_info
-    key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"
-    with _AST_FP_LOCK:
-        _ensure_ast_fingerprint_disk_loaded()
-        return key in _AST_FP_CACHE
+def _stock_ast_capture(tree, raw, source_sha256):
+    return (
+        type(tree) is ast.Module
+        and isinstance(raw, bytes)
+        and isinstance(source_sha256, str)
+        and getattr(tree, "_oracle_source_sha256", None) == source_sha256
+        and ast.parse is _STOCK_AST_PARSE
+        and ast.dump is _effects._AST_DUMP
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+    )
 
 
 def captured_source_ast_fingerprint(tree, raw, source_sha256, *, flush=True):
     """Cache initial capture digests for freshly parsed verified bytes only."""
     global _AST_FP_DISK_DIRTY
-    if (
-        type(tree) is not ast.Module
-        or not isinstance(raw, bytes)
-        or not isinstance(source_sha256, str)
-        or getattr(tree, "_oracle_source_sha256", None) != source_sha256
-        or ast.parse is not _STOCK_AST_PARSE
-        or ast.dump is not _effects._AST_DUMP
-        or structural_ast_fingerprint is not _STOCK_STRUCTURAL_AST_FINGERPRINT
-    ):
+    if not _stock_ast_capture(tree, raw, source_sha256):
         return structural_ast_fingerprint(tree)
     ver = sys.version_info
     key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"

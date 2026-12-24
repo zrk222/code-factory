@@ -4,6 +4,11 @@
 
 ## 0.56.1 (2026-12-23)
 
+- **Antigravity and Live** — Review a local audit summary before sharing it. The preview hides the project label by default. Antigravity identifies saved results as snapshots. Live rechecks the scope before exporting a clean result and asks you to review the preview again if the evidence changed.
+- **CLI and MCP reports** — `factory share --json` and `factory.share_report` use the same evidence checks. A clean verdict requires current file contents and a matching, receipt-bound daily check. An optional public label appears in exports. No report grants permission to release.
+- **Scanner reliability** — Warm scans keep validating Python compilation under the current warning settings. The scanner ignores malformed fingerprint caches, keeps the worker pool available across changes in concurrency and retains eligible completed work after an interruption. Large scans can still exceed the 90-second budget.
+- **Troubleshooting** — A failed staged recheck shows file counts, findings and database coverage gaps without printing file paths or finding text.
+
 - Local file checks parse citation YAML and validate PNG container structure and chunk checksums. Corrupt, truncated and trailing data remain visible as gaps. Image contents and animation playback need separate review.
 
 - **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. A repeated check on unchanged code still cannot earn a new pass.

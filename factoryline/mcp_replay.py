@@ -302,77 +302,122 @@ _SHARE_BRICKS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _sanitize_project_label(
-    raw: str | None, fallback: str, include_project_name: bool
-) -> str:
-    if not include_project_name:
+def _sanitize_project_label(raw, include_project_name):
+    if not include_project_name or not isinstance(raw, str):
         return "Private Project"
-    candidate = Path(str(raw or fallback)).name
-    cleaned = re.sub(r"[^A-Za-z0-9._ -]+", " ", candidate)
-    cleaned = " ".join(cleaned.split()).strip(" .-_")
-    return cleaned[:64] if cleaned else "Local Project"
+    label = " ".join(raw.split())
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", label):
+        return "Private Project"
+    return label
+
+
+def _current_share_file(workspace, entry, agui):
+    relative = agui._agy_relative(workspace, entry.get("path"))
+    if not relative or relative != entry["path"]:
+        return False
+    try:
+        path = workspace / relative
+        if not path.is_file() or path.stat().st_size > agui._AGY_MAX_FILE_BYTES:
+            return False
+        with path.open("rb") as stream:
+            data = stream.read(agui._AGY_MAX_FILE_BYTES + 1)
+    except OSError:
+        return False
+    return len(data) <= agui._AGY_MAX_FILE_BYTES and sha256(
+        data
+    ).hexdigest() == entry.get("source_sha256")
+
+
+def _share_check_matches(workspace, check, paths, live):
+    if (
+        not paths
+        or not check.get("receipt_bound")
+        or check.get("thread_state") not in (None, "match")
+    ):
+        return False
+    routed = []
+    context = live._review_context(workspace, check, routed_paths=routed)
+    if (
+        context.get("impact", {}).get("dependencies")
+        and check.get("dependency_check") != "PASS"
+    ):
+        return False
+    return (
+        context["state"] == "match"
+        and context["count"] == len(paths)
+        and set(routed) == paths
+    )
+
+
+def _share_activity(workspace, paths):
+    from . import live_activity as live
+
+    rows, check = live._workspace_operations(workspace)
+    activity = live._command_activity(rows)
+    states = {
+        "RUNNING": "running",
+        "COMPLETE": "complete",
+        "RESOLVED": "complete",
+        "REVIEWED": "review",
+        "ATTENTION": "error",
+        "INTERRUPTED": "error",
+        "IDLE": "idle",
+    }
+    bricks = {
+        key: states.get(live._brick_line(key, activity)[0], "review")
+        for key, _ in _SHARE_BRICKS
+    }
+    verdict = (check or {}).get("verdict")
+    if verdict == "PASS" and not _share_check_matches(workspace, check, paths, live):
+        verdict = "INCOMPLETE"
+    return verdict, bricks
+
+
+def _share_verdict(files, blocking, findings, daily, bricks, complete):
+    if blocking > 0 or daily == "BLOCK" or "error" in bricks.values():
+        return "BLOCKED"
+    if not complete or findings or daily not in {None, "PASS"}:
+        return "NEEDS REVIEW"
+    if {"review", "running"}.intersection(bricks.values()):
+        return "NEEDS REVIEW"
+    if not files:
+        return "AUDIT READY"
+    return "VERIFIED CLEAN" if daily == "PASS" else "NEEDS REVIEW"
 
 
 def _collect_project_share_metrics(workspace: Path) -> dict[str, Any]:
-    files_audited = 0
-    clean_files = 0
-    blocking = 0
-    new_findings = 0
-    total_findings = 0
-    try:
-        from .agui import antigravity_panel
+    from . import agui
 
-        panel = antigravity_panel(workspace)
-        totals = panel.get("totals") or {}
-        files_audited = int(totals.get("files") or 0)
-        blocking = int(totals.get("blocking") or 0)
-        new_findings = int(totals.get("new") or 0)
-        total_findings = int(totals.get("findings") or 0)
-        clean_files = sum(
-            1
-            for item in panel.get("files") or []
-            if isinstance(item, dict)
-            and item.get("state") == "audited"
-            and not item.get("findings")
-        )
-    except Exception:  # noqa: BLE001 - best-effort local read
-        pass
-
-    daily_verdict: str | None = None
-    bricks: dict[str, str] = {key: "idle" for key, _ in _SHARE_BRICKS}
-    try:
-        from .live_activity import operations_panel
-
-        ops = operations_panel(workspace)
-        check = ops.get("daily_check") if isinstance(ops, dict) else None
-        if isinstance(check, dict):
-            raw_v = check.get("verdict")
-            if raw_v in {"PASS", "WARN", "BLOCK", "INCOMPLETE"}:
-                daily_verdict = raw_v
-        raw_bricks = ops.get("bricks") if isinstance(ops, dict) else None
-        if isinstance(raw_bricks, dict):
-            for key, _ in _SHARE_BRICKS:
-                entry = raw_bricks.get(key)
-                state = entry.get("state") if isinstance(entry, dict) else entry
-                if state in {"complete", "running", "review", "error", "idle"}:
-                    bricks[key] = state
-    except Exception:  # noqa: BLE001 - best-effort local read
-        pass
-
-    clean_rate = (
-        round((clean_files / files_audited) * 100) if files_audited > 0 else None
+    panel = agui.antigravity_panel(workspace)
+    totals = panel["totals"]
+    entries = panel["files"]
+    audited = [
+        row
+        for row in entries
+        if row.get("state") == "audited" and _current_share_file(workspace, row, agui)
+    ]
+    files_audited = len(audited)
+    clean_files = sum(
+        not row.get("findings") and not row.get("omitted") for row in audited
     )
-    if blocking > 0 or daily_verdict == "BLOCK":
-        verdict = "BLOCKED"
-    elif new_findings > 0 or daily_verdict == "WARN":
-        verdict = "NEEDS REVIEW"
-    elif (
-        files_audited > 0 and blocking == 0 and new_findings == 0
-    ) or daily_verdict == "PASS":
-        verdict = "VERIFIED CLEAN"
-    else:
-        verdict = "AUDIT READY"
-
+    complete = files_audited == len(entries) == totals["files"]
+    blocking = int(totals.get("blocking", 0))
+    new_findings = int(totals.get("new", 0))
+    total_findings = int(totals.get("findings", 0))
+    daily_verdict, bricks = _share_activity(workspace, {row["path"] for row in audited})
+    verdict = _share_verdict(
+        files_audited,
+        blocking,
+        total_findings or new_findings or clean_files != files_audited,
+        daily_verdict,
+        bricks,
+        complete,
+    )
+    clean_rate = (
+        round(clean_files * 100 / files_audited)
+        if complete and files_audited and verdict == "VERIFIED CLEAN"
+        else None
+    )
     active_bricks = sum(1 for st in bricks.values() if st in {"complete", "running"})
     return {
         "verdict": verdict,
@@ -388,6 +433,56 @@ def _collect_project_share_metrics(workspace: Path) -> dict[str, Any]:
     }
 
 
+def _share_ring(facts, verdict):
+    rate = facts.get("clean_rate_pct")
+    rate_text = (
+        f"{rate}%"
+        if isinstance(rate, int)
+        else ("100%" if verdict == "VERIFIED CLEAN" else "—")
+    )
+    ratio = (
+        (rate / 100.0)
+        if isinstance(rate, int)
+        else (1.0 if verdict == "VERIFIED CLEAN" else 0.0)
+    )
+    circ = 2 * 3.14159265 * 62
+    offset = round(circ * (1.0 - max(0.0, min(1.0, ratio))), 2)
+    ring_center = (
+        "&#10003;"
+        if verdict == "VERIFIED CLEAN" and (rate is None or rate == 100)
+        else _xml_escape(rate_text, quote=True)
+    )
+
+    return rate_text, circ, offset, ring_center
+
+
+_SHARE_BRICK_COLORS = {
+    "complete": ("#064e3b", "#10b981", "#ecfdf5"),
+    "running": ("#1e3a8a", "#38bdf8", "#cbd5e1"),
+    "error": ("#7f1d1d", "#ef4444", "#cbd5e1"),
+}
+
+
+def _share_brick_nodes(facts):
+    bricks_map = facts.get("bricks") if isinstance(facts.get("bricks"), dict) else {}
+    brick_nodes = []
+    for idx, (key, label) in enumerate(_SHARE_BRICKS):
+        bx = 64 + idx * 154
+        st = str(bricks_map.get(key) or "idle")
+        b_fill, b_stroke, b_txt = _SHARE_BRICK_COLORS.get(
+            st, ("#1e293b", "#334155", "#cbd5e1")
+        )
+        brick_nodes.append(
+            f'  <rect x="{bx}" y="456" width="142" height="44" rx="10" fill="{b_fill}" stroke="{b_stroke}" stroke-width="1.5"/>\n'
+            f'  <text x="{bx + 71}" y="483" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="{b_txt}">{_xml_escape(label, quote=True)}</text>'
+        )
+    return "\n".join(brick_nodes)
+
+
+def _share_number(facts, key):
+    return int(facts.get(key) or 0)
+
+
 def render_project_share_svg(facts: dict[str, Any]) -> str:
     """Render a privacy-safe 1200x630 OpenGraph SVG social media audit card."""
     verdict = str(facts.get("verdict") or "AUDIT READY")
@@ -401,43 +496,25 @@ def render_project_share_svg(facts: dict[str, Any]) -> str:
     project = _xml_escape(str(facts.get("project") or "Local Project"), quote=True)
     verdict_xml = _xml_escape(verdict, quote=True)
     sha_short = _xml_escape(str(facts.get("evidence_sha256") or "")[:16], quote=True)
-    files = int(facts.get("files_audited") or 0)
-    blocking = int(facts.get("blocking_findings") or 0)
-    fresh = int(facts.get("new_findings") or 0)
-    rate = facts.get("clean_rate_pct")
-    rate_text = f"{rate}%" if isinstance(rate, int) else ("100%" if verdict == "VERIFIED CLEAN" else "—")
-    ratio = (rate / 100.0) if isinstance(rate, int) else (1.0 if verdict == "VERIFIED CLEAN" else 0.0)
-    circ = 2 * 3.14159265 * 62
-    offset = round(circ * (1.0 - max(0.0, min(1.0, ratio))), 2)
-    ring_center = "&#10003;" if verdict == "VERIFIED CLEAN" and (rate is None or rate == 100) else _xml_escape(rate_text, quote=True)
-
-    bricks_map = facts.get("bricks") if isinstance(facts.get("bricks"), dict) else {}
-    brick_nodes = []
-    for idx, (key, label) in enumerate(_SHARE_BRICKS):
-        bx = 64 + idx * 154
-        st = str(bricks_map.get(key) or "idle")
-        b_fill = "#064e3b" if st == "complete" else ("#1e3a8a" if st == "running" else ("#7f1d1d" if st == "error" else "#1e293b"))
-        b_stroke = "#10b981" if st == "complete" else ("#38bdf8" if st == "running" else ("#ef4444" if st == "error" else "#334155"))
-        b_txt = "#ecfdf5" if st == "complete" else "#cbd5e1"
-        brick_nodes.append(
-            f'  <rect x="{bx}" y="456" width="142" height="44" rx="10" fill="{b_fill}" stroke="{b_stroke}" stroke-width="1.5"/>\n'
-            f'  <text x="{bx + 71}" y="483" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="{b_txt}">{_xml_escape(label, quote=True)}</text>'
-        )
-    bricks_svg = "\n".join(brick_nodes)
+    files = _share_number(facts, "files_audited")
+    blocking = _share_number(facts, "blocking_findings")
+    fresh = _share_number(facts, "new_findings")
+    rate_text, circ, offset, ring_center = _share_ring(facts, verdict)
+    bricks_svg = _share_brick_nodes(facts)
     return (
         '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="cf-title cf-desc">\n'
         f'  <title id="cf-title">Code Factory Audit Report — {project}</title>\n'
         f'  <desc id="cf-desc">Privacy-safe Code Factory audit report: {verdict_xml}. {files} files audited, {blocking} blocking, {fresh} new findings.</desc>\n'
-        '  <defs>\n'
+        "  <defs>\n"
         '    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">\n'
         '      <stop offset="0%" stop-color="#0b1120"/>\n'
         '      <stop offset="100%" stop-color="#111827"/>\n'
-        '    </linearGradient>\n'
+        "    </linearGradient>\n"
         '    <radialGradient id="glow" cx="0.88" cy="0.16" r="0.55">\n'
         f'      <stop offset="0%" stop-color="{accent}" stop-opacity="0.24"/>\n'
         f'      <stop offset="100%" stop-color="{accent}" stop-opacity="0"/>\n'
-        '    </radialGradient>\n'
-        '  </defs>\n'
+        "    </radialGradient>\n"
+        "  </defs>\n"
         '  <rect width="1200" height="630" rx="28" fill="url(#bg)"/>\n'
         '  <rect width="1200" height="630" rx="28" fill="url(#glow)"/>\n'
         '  <rect x="24" y="24" width="1152" height="582" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>\n'
@@ -463,11 +540,11 @@ def render_project_share_svg(facts: dict[str, Any]) -> str:
         '  <text x="716" y="294" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" fill="#94a3b8">CLEAN RATE</text>\n'
         f'  <text x="716" y="348" font-family="Segoe UI, Arial, sans-serif" font-size="42" font-weight="800" fill="{accent}">{_xml_escape(rate_text, quote=True)}</text>\n'
         '  <text x="64" y="434" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="1.5" fill="#94a3b8">VERIFICATION PIPELINE</text>\n'
-        f'{bricks_svg}\n'
+        f"{bricks_svg}\n"
         '  <line x1="64" y1="532" x2="1136" y2="532" stroke="#1e293b" stroke-width="1.5"/>\n'
-        f'  <text x="64" y="572" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#94a3b8">Privacy-safe · Zero source code, file paths, or secrets · SHA-256 {sha_short}</text>\n'
+        f'  <text x="64" y="572" font-family="Segoe UI, Arial, sans-serif" font-size="17" fill="#94a3b8">Local audit summary · Review any custom label before sharing · SHA-256 {sha_short}</text>\n'
         '  <text x="1136" y="572" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="17" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text>\n'
-        '</svg>\n'
+        "</svg>\n"
     )
 
 
@@ -491,12 +568,12 @@ def _render_share_posts(
 
     x_post = _trim_post(
         f"Audited {project} with Code Factory: {verdict} ({files} files, {blocking} blockers, {rate_str}). "
-        f"Privacy-safe local proof · SHA-256 {sha_short} {_SHARE_REPO_URL} #CodeFactory #DevSecOps",
+        f"Local audit summary · SHA-256 {sha_short} {_SHARE_REPO_URL} #CodeFactory #DevSecOps",
         280,
     )
     bsky_post = _trim_post(
         f"Code Factory audit for {project}: {verdict} — {files} files audited, {blocking} blocking findings, {rate_str}. "
-        f"Deterministic local verification (zero code/paths leaked) · SHA-256 {sha_short} {_SHARE_REPO_URL} #CodeFactory",
+        f"Deterministic local verification · SHA-256 {sha_short} {_SHARE_REPO_URL} #CodeFactory",
         300,
     )
     linkedin_post = (
@@ -505,7 +582,7 @@ def _render_share_posts(
         f"• Status: {verdict}\n"
         f"• Files audited: {files} ({rate_str})\n"
         f"• Blocking findings: {blocking} | New findings: {fresh}\n"
-        f"• Privacy boundary: Zero source code, file paths, or secrets shared\n"
+        f"• Review your optional public label before sharing\n"
         f"• Evidence SHA-256: {sha_short}\n\n"
         f"Deterministic local auditing for daily engineering workflows: {_SHARE_REPO_URL}\n"
         "#CodeFactory #DevSecOps #SoftwareEngineering #CleanCode"
@@ -517,7 +594,7 @@ def _render_share_posts(
         f"- **Files audited:** `{files}` (`{rate_str}`)\n"
         f"- **Blocking findings:** `{blocking}` | **New findings:** `{fresh}`\n"
         f"- **Evidence SHA-256:** `{facts['evidence_sha256']}`\n"
-        "- **Privacy guarantee:** Contains aggregate metrics only — zero source code, file paths, secrets, or prompts.\n"
+        "- **Scope** — Aggregate metrics and your optional public label.\n"
         f"- **Scope note:** {facts['scope_limit']}\n\n"
         f"Tool: {_SHARE_REPO_URL}"
     )
@@ -539,7 +616,7 @@ def _render_share_posts(
         "| --- | --- |\n"
         f"{brick_rows}\n\n"
         "## Privacy & Evidence Boundary\n\n"
-        "- Zero source code, file paths, credentials, prompts, or user identity included.\n"
+        "- Aggregate metrics and an optional public label. Check the label before sharing.\n"
         f"- Canonical evidence SHA-256: `{facts['evidence_sha256']}`\n"
         f"- {facts['scope_limit']}\n\n"
         f"Generated locally with [Code Factory]({_SHARE_REPO_URL}).\n"
@@ -584,13 +661,20 @@ def _write_share_pack(
     stem = f"audit-share-{facts['evidence_sha256'][:12]}"
     written: dict[str, str] = {}
     for ext, content in (
-        ("json", json.dumps(facts, indent=2, sort_keys=True, ensure_ascii=False) + "\n"),
+        (
+            "json",
+            json.dumps(facts, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        ),
         ("svg", svg),
         ("md", markdown),
     ):
         dest = target_dir / f"{stem}.{ext}"
         with NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=target_dir, prefix=".cf-share-", delete=False
+            mode="w",
+            encoding="utf-8",
+            dir=target_dir,
+            prefix=".cf-share-",
+            delete=False,
         ) as handle:
             tmp = Path(handle.name)
             handle.write(content)
@@ -607,7 +691,7 @@ def build_project_share_report(
     *,
     project_name: str | None = None,
     platform: str = "all",
-    include_project_name: bool = True,
+    include_project_name: bool | None = None,
     out_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Build a privacy-safe, hash-bound project audit report for social media sharing."""
@@ -618,11 +702,10 @@ def build_project_share_report(
     if norm_platform not in ("all", *SHARE_PLATFORMS):
         raise ValueError(f"platform must be one of: all, {', '.join(SHARE_PLATFORMS)}")
     metrics = _collect_project_share_metrics(workspace)
+    project = _sanitize_project_label(project_name, include_project_name is not False)
     core = {
         "schema": PROJECT_SHARE_SCHEMA,
-        "project": _sanitize_project_label(
-            project_name, workspace.name, bool(include_project_name)
-        ),
+        "project": project,
         **metrics,
         "privacy": {
             "contains_source_code": False,
@@ -630,7 +713,8 @@ def build_project_share_report(
             "contains_secrets": False,
             "contains_prompts_or_logs": False,
             "contains_user_identity": False,
-            "anonymous_project": not bool(include_project_name),
+            "anonymous_project": project == "Private Project",
+            "label_review_required": project != "Private Project",
         },
         "authority": {
             "share": True,
@@ -644,11 +728,16 @@ def build_project_share_report(
             "compliance, or third-party security certificate."
         ),
     }
-    facts = {**core, "evidence_sha256": sha256(_canonical(core).encode("utf-8")).hexdigest()}
+    facts = {
+        **core,
+        "evidence_sha256": sha256(_canonical(core).encode("utf-8")).hexdigest(),
+    }
     svg = render_project_share_svg(facts)
     all_posts, share_urls = _render_share_posts(facts)
     selected_posts = (
-        all_posts if norm_platform == "all" else {norm_platform: all_posts[norm_platform]}
+        all_posts
+        if norm_platform == "all"
+        else {norm_platform: all_posts[norm_platform]}
     )
     result: dict[str, Any] = {
         "marker": "FACTORY_PROJECT_SHARE_READY",

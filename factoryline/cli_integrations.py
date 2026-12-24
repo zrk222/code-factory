@@ -43,17 +43,16 @@ def run(args: Any) -> int:
 
 
 def _run_share(args: Any) -> int:
-    from .mcp_replay import build_project_share_report
+    from .mcp import McpError, project_share
 
     try:
-        result = build_project_share_report(
-            Path(args.root),
-            project_name=args.project,
-            platform=args.platform,
-            include_project_name=not args.anonymous,
-            out_dir=args.out_dir,
-        )
-    except (OSError, ValueError) as exc:
+        options = {
+            "project_name": args.project,
+            "platform": args.platform,
+            "include_project_name": not args.anonymous,
+        }
+        result = project_share(Path(args.root), options, out_dir=args.out_dir)
+    except (OSError, ValueError, McpError) as exc:
         print(f"factory share failed: {exc}", file=sys.stderr)
         return 2
     if args.json:

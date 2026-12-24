@@ -23,7 +23,7 @@ import os
 from pathlib import Path
 import re
 from secrets import token_urlsafe
-import subprocess
+from .audit_trace import _agy_head_bytes, _agy_head_oid
 from tempfile import TemporaryDirectory, mkstemp
 from threading import RLock
 import time
@@ -49,7 +49,9 @@ EVENT_TYPES = frozenset(
     {"RUN_STARTED", "STATE_SNAPSHOT", "REVIEW_CARD", "INTERRUPT", "RUN_FINISHED"}
 )
 _FORBIDDEN_KEYS = frozenset(
-    {"credential", "credentials", "secret", "password", "pat", "token", "raw_prompt", "transcript"}
+    set(
+        "credential credentials secret password pat token raw_prompt transcript".split()
+    )
 )
 _RUN_ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,95}$")
 
@@ -122,18 +124,16 @@ def _event(
 
 def _projection_payload(status: dict[str, Any]) -> dict[str, Any]:
     """Keep the card small while preserving the source-to-next-action path."""
-    allowed = (
-        "state",
-        "marker",
-        "receipt_path",
-        "receipt_sha256",
-        "stale_paths",
-        "next_actions",
-        "claim_boundary",
+    allowed = tuple(
+        "state marker receipt_path receipt_sha256 stale_paths next_actions claim_boundary".split()
     )
     result = {key: status[key] for key in allowed if key in status}
     result["authority"] = status.get("authority", "none")
     return result
+
+
+def _read_only():
+    return {"execution": False, "approval": False, "release": False}
 
 
 def build_review_events(
@@ -150,39 +150,20 @@ def build_review_events(
         raise AguiError("E_AGUI_SURFACE", "surface must be a bounded non-empty string")
     projection = _projection_payload(status)
     state = str(status.get("state", "UNKNOWN"))
+    start = {"surface": surface, "mode": "controlled_review", "authority": _read_only()}
+    card = {
+        "title": "Code Factory review",
+        "state": state,
+        "actionSummary": "Show the current evidence, blockers, and one next safe action.",
+        "component": "ReviewCard",
+        "humanDecisionRequired": state in {"BLOCKED", "READY"},
+    }
+    finish = {"state": state, "authority": _read_only()}
     events = [
-        _event(
-            rid,
-            0,
-            "RUN_STARTED",
-            {
-                "surface": surface,
-                "mode": "controlled_review",
-                "authority": {"execution": False, "approval": False, "release": False},
-            },
-        ),
+        _event(rid, 0, "RUN_STARTED", start),
         _event(rid, 1, "STATE_SNAPSHOT", projection),
-        _event(
-            rid,
-            2,
-            "REVIEW_CARD",
-            {
-                "title": "Code Factory review",
-                "state": state,
-                "actionSummary": "Show the current evidence, blockers, and one next safe action.",
-                "component": "ReviewCard",
-                "humanDecisionRequired": state in {"BLOCKED", "READY"},
-            },
-        ),
-        _event(
-            rid,
-            3,
-            "RUN_FINISHED",
-            {
-                "state": state,
-                "authority": {"execution": False, "approval": False, "release": False},
-            },
-        ),
+        _event(rid, 2, "REVIEW_CARD", card),
+        _event(rid, 3, "RUN_FINISHED", finish),
     ]
     return validate_agui_events(events)
 
@@ -211,11 +192,21 @@ def build_release_interrupt_event(
         "proofDebt": context.get("proofDebt", []),
         "nextFactDerivedAction": context.get("nextFactDerivedAction"),
         "humanOwned": True,
-        "authority": {"execution": False, "approval": False, "release": False},
+        "authority": _read_only(),
     }
     event = _event(rid, 1, "INTERRUPT", payload)
-    finish = _event(rid, 2, "RUN_FINISHED", {"state": "WAITING_FOR_HUMAN", "authority": {"execution": False, "approval": False, "release": False}})
-    start = _event(rid, 0, "RUN_STARTED", {"surface": "release_gate", "mode": "controlled_review"})
+    finish = _event(
+        rid,
+        2,
+        "RUN_FINISHED",
+        {
+            "state": "WAITING_FOR_HUMAN",
+            "authority": _read_only(),
+        },
+    )
+    start = _event(
+        rid, 0, "RUN_STARTED", {"surface": "release_gate", "mode": "controlled_review"}
+    )
     return validate_agui_events([start, event, finish])[1]
 
 
@@ -232,7 +223,7 @@ def build_release_completed_event(
         "receiptHash": envelope.get("receiptHash"),
         "summary": envelope.get("summary", ""),
         "humanOwned": True,
-        "authority": {"execution": False, "approval": False, "release": False},
+        "authority": _read_only(),
     }
     return _event(rid, 0, "RUN_FINISHED", payload)
 
@@ -328,25 +319,16 @@ def _agy_relative(root: Path, raw: object) -> str | None:
     return relative.as_posix()
 
 
-def _agy_head_bytes(root: Path, relative: str) -> bytes | None:
-    try:
-        completed = subprocess.run(
-            ["git", "show", f"HEAD:./{relative}"],
-            cwd=root,
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return completed.stdout if completed.returncode == 0 else None
-
-
 def _agy_row(lane, rule, severity, line, message, evidence) -> dict[str, object]:
     digest = sha256(f"{lane}\0{rule}\0{evidence.strip()}".encode()).hexdigest()
     return {
-        "lane": lane, "rule": rule, "severity": severity, "line": line,
-        "message": message, "fingerprint": digest[:20], "new": True,
+        "lane": lane,
+        "rule": rule,
+        "severity": severity,
+        "line": line,
+        "message": message,
+        "fingerprint": digest[:20],
+        "new": True,
     }
 
 
@@ -366,11 +348,16 @@ def _agy_text_findings(relative: str, text: str) -> list[dict[str, object]]:
     ]
     lines = text.splitlines()
     for lead in _scan_lines_for_leads(text, relative, True):
-        rows.append(_agy_row(
-            "secret_lead", str(lead["kind"]), "error", lead["line"],
-            "Looks like a credential. Move it to an environment variable or secret store.",
-            lines[lead["line"] - 1],
-        ))
+        rows.append(
+            _agy_row(
+                "secret_lead",
+                str(lead["kind"]),
+                "error",
+                lead["line"],
+                "Looks like a credential. Move it to an environment variable or secret store.",
+                lines[lead["line"] - 1],
+            )
+        )
     return rows
 
 
@@ -400,8 +387,12 @@ def _agy_syntax_findings(relative: str, raw: bytes) -> list[dict[str, object]]:
             problems = [{"category": "python", "line": line, "message": message}]
     return [
         _agy_row(
-            "syntax", f"{p['category']}_syntax", "error", p["line"],
-            str(p["message"]).replace(" Restage the correction.", ""), "",
+            "syntax",
+            f"{p['category']}_syntax",
+            "error",
+            p["line"],
+            str(p["message"]).replace(" Restage the correction.", ""),
+            "",
         )
         for p in problems
     ]
@@ -419,30 +410,10 @@ def _agy_findings(relative: str, raw: bytes) -> list[dict[str, object]]:
     return rows
 
 
-_ORIG_AGY_HEAD_BYTES = _agy_head_bytes
 _AGY_AUDIT_CACHE_LIMIT = 256
 _AGY_AUDIT_CACHE_LOCK = RLock()
-_AGY_AUDIT_CACHE: OrderedDict[tuple[str, str, str | None], dict[str, object]] = OrderedDict()
-
-
-def _agy_head_oid(root: Path) -> str | None:
-    try:
-        git = root / ".git"
-        if git.is_file():
-            line = git.read_text(encoding="utf-8").strip()
-            git = (root / line[7:].strip()) if line.startswith("gitdir:") else None
-        if not git or not git.is_dir():
-            return None
-        head = (git / "HEAD").read_text(encoding="utf-8").strip()
-        if head.startswith("ref:"):
-            rel_ref = head[4:].strip()
-            ref = git / rel_ref
-            if not ref.is_file() and (git / "commondir").is_file():
-                ref = git / (git / "commondir").read_text(encoding="utf-8").strip() / rel_ref
-            head = ref.read_text(encoding="utf-8").strip() if ref.is_file() else ""
-        return head if len(head) == 40 and not (set(head) - set("0123456789abcdef")) else None
-    except OSError:
-        return None
+_CacheKey = tuple[str, str, str | None]
+_AGY_AUDIT_CACHE: OrderedDict[_CacheKey, dict[str, object]] = OrderedDict()
 
 
 def _agy_clone_report(report: dict[str, object]) -> dict[str, object]:
@@ -457,13 +428,19 @@ def _agy_cache_get(key: tuple[str, str, str | None]) -> dict[str, object] | None
     return None
 
 
+def _agy_baseline_digest(head):
+    return sha256(head).hexdigest() if head is not None else None
+
+
 def antigravity_audit(root: Path, raw_path: object) -> dict[str, object]:
     """Audit one workspace file and mark findings the last commit already had."""
     relative = _agy_relative(root, raw_path)
     if relative is None:
         return {
-            "path": str(raw_path), "state": "outside_workspace",
-            "reason": f"This server checks the {root.name} workspace only.", "findings": [],
+            "path": str(raw_path),
+            "state": "outside_workspace",
+            "reason": f"This server checks the {root.name} workspace only.",
+            "findings": [],
         }
     target = root / relative
     if not target.is_file():
@@ -473,27 +450,36 @@ def antigravity_audit(root: Path, raw_path: object) -> dict[str, object]:
     raw = target.read_bytes()
     if b"\0" in raw:
         return {"path": relative, "state": "skipped_binary", "findings": []}
+    return _agy_audit_content(root, relative, raw)
+
+
+def _agy_audit_content(root, relative, raw):
     source_sha = sha256(raw).hexdigest()
-    head_oid = _agy_head_oid(root) if _agy_head_bytes is _ORIG_AGY_HEAD_BYTES else None
-    if head_oid is not None:
-        cache_key = (relative, source_sha, f"oid:{head_oid}")
-        if (cached := _agy_cache_get(cache_key)) is not None:
-            return cached
-    head = _agy_head_bytes(root, relative)
-    if head_oid is None:
-        cache_key = (relative, source_sha, sha256(head).hexdigest() if head is not None else None)
-        if (cached := _agy_cache_get(cache_key)) is not None:
-            return cached
+    head_oid = _agy_head_oid(root)
+    head = None if head_oid else _agy_head_bytes(root, relative)
+    baseline = f"oid:{head_oid}" if head_oid else _agy_baseline_digest(head)
+    cache_key = (relative, source_sha, baseline)
+    if (cached := _agy_cache_get(cache_key)) is not None:
+        return cached
+    if head_oid:
+        head = _agy_head_bytes(root, relative, head_oid)
     findings = _agy_findings(relative, raw)
     known = {row["fingerprint"] for row in _agy_findings(relative, head or b"")}
     for row in findings:
         row["new"] = row["fingerprint"] not in known
     findings.sort(key=lambda row: (not row["new"], row["severity"] != "error"))
     report: dict[str, object] = {
-        "path": relative, "state": "audited", "source_sha256": source_sha,
+        "path": relative,
+        "state": "audited",
+        "source_sha256": source_sha,
         "baseline": "HEAD" if head is not None else "untracked",
-        "findings": findings[:_AGY_MAX_ROWS], "omitted": max(0, len(findings) - _AGY_MAX_ROWS),
+        "findings": findings[:_AGY_MAX_ROWS],
+        "omitted": max(0, len(findings) - _AGY_MAX_ROWS),
     }
+    return _agy_cache_put(cache_key, report)
+
+
+def _agy_cache_put(cache_key, report):
     with _AGY_AUDIT_CACHE_LOCK:
         _AGY_AUDIT_CACHE[cache_key] = report
         _AGY_AUDIT_CACHE.move_to_end(cache_key)
@@ -545,7 +531,9 @@ def _agy_store_owner(root: Path) -> str:
     return sha256(f"{Path.home()}\0{root}".encode()).hexdigest()
 
 
-_AGY_ROW_KEYS = frozenset(("lane", "rule", "severity", "line", "message", "fingerprint", "new"))
+_AGY_ROW_KEYS = frozenset(
+    ("lane", "rule", "severity", "line", "message", "fingerprint", "new")
+)
 
 
 def _agy_valid(conversation: object) -> bool:
@@ -556,11 +544,17 @@ def _agy_valid(conversation: object) -> bool:
     return (
         isinstance(files, dict)
         and all(
-            isinstance(e, dict) and isinstance(e.get("findings"), list)
-            and all(isinstance(r, dict) and _AGY_ROW_KEYS <= set(r) for r in e["findings"])
+            isinstance(e, dict)
+            and isinstance(e.get("findings"), list)
+            and all(
+                isinstance(r, dict) and _AGY_ROW_KEYS <= set(r) for r in e["findings"]
+            )
             for e in files.values()
         )
-        and all(isinstance(lg, list) and all(isinstance(i, str) for i in lg) for lg in ledgers)
+        and all(
+            isinstance(lg, list) and all(isinstance(i, str) for i in lg)
+            for lg in ledgers
+        )
     )
 
 
@@ -577,7 +571,9 @@ def _agy_load(root: Path) -> dict[str, Any]:
             "AGY_STORE_CORRUPT", "the findings file is corrupt or unreadable"
         ) from exc
     if not isinstance(data, dict) or not isinstance(data.get("conversations"), dict):
-        raise AguiError("AGY_STORE_CORRUPT", "the findings file has an invalid structure")
+        raise AguiError(
+            "AGY_STORE_CORRUPT", "the findings file has an invalid structure"
+        )
     if (data.get("schema"), data.get("owner")) != (_AGY_STORE_SCHEMA, owner):
         return empty
     rows = data["conversations"]
@@ -596,7 +592,9 @@ def _agy_save(root: Path, data: dict[str, Any], conversation: dict[str, Any]) ->
     )
     kept = {key: rows[key] for key in newest[:_AGY_MAX_CONVERSATIONS]}
     path = root / _AGY_STORE
-    encoded = json.dumps({**data, "conversations": kept}, sort_keys=True).encode("utf-8")
+    encoded = json.dumps({**data, "conversations": kept}, sort_keys=True).encode(
+        "utf-8"
+    )
     fd, tmp_name = mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(tmp_name)
     try:
@@ -778,7 +776,9 @@ def _agy_stale_entry(
     if not isinstance(current, dict):
         return False
     cur_sha = current.get("source_sha256")
-    return cur_sha != seen.get(report["path"]) and cur_sha != report.get("source_sha256")
+    return cur_sha != seen.get(report["path"]) and cur_sha != report.get(
+        "source_sha256"
+    )
 
 
 def _agy_new_blockers(

@@ -2658,6 +2658,11 @@ _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
 
 
 def _share_report(root: Path, arguments: object) -> dict[str, object]:
+    return project_share(root, arguments, out_dir=None)
+
+
+def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object]:
+    """Validate both entry points. Only the CLI can provide an output folder."""
     from .mcp_replay import SHARE_PLATFORMS, build_project_share_report
 
     if not isinstance(arguments, dict) or set(arguments) - {
@@ -2675,7 +2680,9 @@ def _share_report(root: Path, arguments: object) -> dict[str, object]:
         raise McpError("project_name must be a string of at most 80 characters")
     platform = arguments.get("platform", "all")
     if not isinstance(platform, str) or platform not in ("all", *SHARE_PLATFORMS):
-        raise McpError("platform must be all, x, linkedin, bluesky, reddit, or markdown")
+        raise McpError(
+            "platform must be all, x, linkedin, bluesky, reddit, or markdown"
+        )
     include_name = arguments.get("include_project_name", True)
     if type(include_name) is not bool:
         raise McpError("include_project_name must be a boolean")
@@ -2684,7 +2691,7 @@ def _share_report(root: Path, arguments: object) -> dict[str, object]:
         project_name=project_name,
         platform=platform,
         include_project_name=include_name,
-        out_dir=None,
+        out_dir=out_dir,
     )
 
 
@@ -3122,6 +3129,22 @@ def _antigravity_catalogue(method: str, body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def _agy_forwarded_request(request, method, params):
+    forwarded = request
+    if (
+        method == "tools/call"
+        and isinstance(request, dict)
+        and isinstance(params, dict)
+        and isinstance(params.get("name"), str)
+        and params["name"].startswith("factory_")
+    ):
+        forwarded = {
+            **request,
+            "params": {**params, "name": _canonical_tool_name(params["name"])},
+        }
+    return forwarded
+
+
 def dispatch_antigravity_profile(
     request: object, root: Path | str
 ) -> dict[str, object] | None:
@@ -3140,18 +3163,7 @@ def dispatch_antigravity_profile(
         )
     if result is not None:
         return _result_or_notification(notification, request_id, result)
-    forwarded = request
-    if (
-        method == "tools/call"
-        and isinstance(request, dict)
-        and isinstance(params, dict)
-        and isinstance(params.get("name"), str)
-        and params["name"].startswith("factory_")
-    ):
-        forwarded = {
-            **request,
-            "params": {**params, "name": _canonical_tool_name(params["name"])},
-        }
+    forwarded = _agy_forwarded_request(request, method, params)
     response = dispatch(forwarded, root)
     if response is None or not isinstance(response.get("result"), dict):
         return response

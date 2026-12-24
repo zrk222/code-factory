@@ -6,8 +6,6 @@ package provenance, but never prompts, paths, arguments, source, or logs.
 
 from __future__ import annotations
 
-import ast
-import builtins
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,7 +13,6 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import sys
 import time
 import uuid
 from collections import OrderedDict
@@ -38,12 +35,8 @@ _LIFECYCLE_RECEIPT_MAX_BYTES = 1_048_576
 _LIFECYCLE_READ_WORKERS = 8
 _PHASE_RECORD_LIMIT = 12
 _PROVENANCE_CACHE_ENTRIES = 64  # installs and worktrees share one cache folder
-_ORIG_COMPILE = builtins.compile
-_ORIG_AST_PARSE = ast.parse
 _PHASE_NAMES = frozenset(
-    set(
-        "entrypoint_startup cli_parse cli_dispatch source_inventory source_audit proof_evaluation proof_verification child_execution child_launch child_wait child_cleanup receipt_payload source_read source_hash source_parse source_index".split()
-    )
+    "entrypoint_startup cli_parse cli_dispatch source_inventory source_audit proof_evaluation proof_verification child_execution child_launch child_wait child_cleanup receipt_payload source_read source_hash source_parse source_index".split()
 )
 _SOURCE_PHASE_NAMES = frozenset(
     {"source_read", "source_hash", "source_parse", "source_index"}
@@ -148,18 +141,7 @@ def _measure_parse(parser, data: bytes, root: Path, path: Path):
     try:
         with _measure_phase("source_parse"):
             tree = parser(data, filename=filename)
-            if (
-                compile is _ORIG_COMPILE
-                and builtins.compile is _ORIG_COMPILE
-                and parser is _ORIG_AST_PARSE
-            ):
-                checker = getattr(
-                    sys.modules.get("factoryline.import_context"),
-                    "is_verified_source_compile",
-                    None,
-                )
-                if checker is not None and checker(hashlib.sha256(data).hexdigest()):
-                    return tree
+            # A fresh filename or warning policy can change compilation for identical bytes.
             compile(tree, filename, "exec", dont_inherit=True)
             return tree
     except ValueError as exc:

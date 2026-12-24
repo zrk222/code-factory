@@ -100,17 +100,9 @@ def client_app(host: str) -> str:
     return (
         host
         if host
-        in {
-            "muse",
-            "jetbrains",
-            "claude",
-            "junie",
-            "codex",
-            "opencode",
-            "deepseek",
-            "cursor",
-            "vscode",
-        }
+        in set(
+            "muse jetbrains claude junie codex opencode deepseek cursor vscode".split()
+        )
         else ""
     )
 
@@ -148,7 +140,11 @@ class LiveActivity:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = dict(self._state)
         disk = live_record(self.path)
-        if disk.get("run_id") == self.run_id and disk.get("cancel_requested_at") and not payload.get("cancel_requested_at"):
+        if (
+            disk.get("run_id") == self.run_id
+            and disk.get("cancel_requested_at")
+            and not payload.get("cancel_requested_at")
+        ):
             payload["cancel_requested_at"] = disk["cancel_requested_at"]
         write_live_record(self.path, payload)
 
@@ -459,7 +455,11 @@ def request_stop(root: Path) -> dict[str, Any]:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError("No readable active Factory activity exists.") from exc
-    if not isinstance(value, dict) or value.get("schema") != ACTIVITY_SCHEMA or value.get("status") != "active":
+    if (
+        not isinstance(value, dict)
+        or value.get("schema") != ACTIVITY_SCHEMA
+        or value.get("status") != "active"
+    ):
         raise ValueError("No active Factory assembly can be stopped.")
     value["cancel_requested_at"] = value["updated_at"] = _now()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -497,17 +497,8 @@ def _brick_name(name):
     return MODULE_ALIASES.get(key, key)
 
 
-HOSTS = (
-    "codex",
-    "claude",
-    "junie",
-    "jetbrains",
-    "muse",
-    "opencode",
-    "deepseek",
-    "cursor",
-    "vscode",
-    "terminal",
+HOSTS = tuple(
+    "codex claude junie jetbrains muse opencode deepseek cursor vscode terminal".split()
 )
 OPERATION_SCHEMA = "factory.live-operation.v1"
 OPERATION_LIMIT = 128
@@ -691,6 +682,13 @@ _OPERATION_FILE = re.compile(
 )
 
 
+def _directory_mtime(directory):
+    try:
+        return directory.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 def _operation_paths(directory: Path) -> list[Path]:
     with os.scandir(directory) as entries:
         names = (
@@ -716,6 +714,13 @@ def _display_file(value: object) -> str | None:
     return value
 
 
+def _live_sampling_active(record):
+    state = live_record(record)
+    if not state:
+        raise OSError("Live record temporarily unavailable")
+    return state.get("status") == "running"
+
+
 def _sample_files(record: Path, active: dict) -> None:
     """Coalesce fast file switches without writes on the scan's critical path."""
     target = record.with_suffix(".current")
@@ -729,10 +734,7 @@ def _sample_files(record: Path, active: dict) -> None:
             try:
                 _local_directory(record.parent.parent)
                 _local_directory(record.parent)
-                state = live_record(record)
-                if not state:
-                    raise OSError("Live record temporarily unavailable")
-                if state.get("status") != "running":
+                if not _live_sampling_active(record):
                     return
                 if current:
                     if live_record(record).get("status") != "running":
@@ -1029,8 +1031,15 @@ class LiveOperation:
     """Measure an actual local subprocess without retaining arguments or output."""
 
     def __init__(
-        self, directory: Path, brick: str, action: str, host: str,
-        *, input_file=None, target=None, scan_scope=None,
+        self,
+        directory: Path,
+        brick: str,
+        action: str,
+        host: str,
+        *,
+        input_file=None,
+        target=None,
+        scan_scope=None,
     ):
         import uuid
 
@@ -1038,29 +1047,27 @@ class LiveOperation:
         self.path = directory / f"operation-{order}-{uuid.uuid4().hex}.json"
         self.started = time.monotonic()
         self.state = {
-            "schema": OPERATION_SCHEMA, "brick": brick, "action": action,
-            "host": host, "status": "running", "started_at": _now(),
+            "schema": OPERATION_SCHEMA,
+            "brick": brick,
+            "action": action,
+            "host": host,
+            "status": "running",
+            "started_at": _now(),
         }
         if name := _display_file(input_file):
             self.state["input_file"] = name
         if target:
             self._bind_target(target, scan_scope)
-        try:
-            pre_mtime = directory.stat().st_mtime_ns
-        except OSError:
-            pre_mtime = None
+        pre_mtime = _directory_mtime(directory)
         self.record()
         self._rotate_history_fast(directory, self.path, pre_mtime=pre_mtime)
 
     @classmethod
-    def _rotate_history_fast(cls, directory: Path, new_path: Path, *, pre_mtime: int | None = None) -> None:
+    def _rotate_history_fast(
+        cls, directory: Path, new_path: Path, *, pre_mtime: int | None = None
+    ) -> None:
         """O(1) amortized ring rotation preserving exact OPERATION_LIMIT retention on disk."""
         dir_key = str(directory)
-        if pre_mtime is None:
-            try:
-                pre_mtime = directory.stat().st_mtime_ns
-            except OSError:
-                pre_mtime = None
         to_retire: list[Path] = []
         with _ROTATE_RING_LOCK:
             ring = _LIVE_OP_RINGS.get(dir_key)
@@ -1079,16 +1086,16 @@ class LiveOperation:
             limit = max(0, int(OPERATION_LIMIT))
             while len(ring) > limit:
                 to_retire.append(ring.popleft())
-        keep_back = [old for old in to_retire if not _retire_if_finished(old)] if to_retire else []
-        try:
-            post_mtime = directory.stat().st_mtime_ns
-        except OSError:
-            post_mtime = None
+        keep_back = (
+            [old for old in to_retire if not _retire_if_finished(old)]
+            if to_retire
+            else []
+        )
+        post_mtime = _directory_mtime(directory)
         with _ROTATE_RING_LOCK:
             ring = _LIVE_OP_RINGS.get(dir_key)
             if ring is not None:
-                for item in reversed(keep_back):
-                    ring.appendleft(item)
+                ring.extendleft(reversed(keep_back))
                 if post_mtime is not None:
                     _LIVE_OP_MTIMES[dir_key] = post_mtime
 
@@ -2676,21 +2683,9 @@ def _valid_weekly_row(row):
         and row.get("repair") in (None, *REPAIR_ACTIONS)
         and type(row.get("reused")) is bool
         and set(row)
-        <= {
-            "verdict",
-            "elapsed_ms",
-            "receipt_sha256",
-            "started_at",
-            "finished_at",
-            "view",
-            "target",
-            "snapshot",
-            "proof",
-            "proposal",
-            "reused",
-            "priority",
-            "repair",
-        }
+        <= set(
+            "verdict elapsed_ms receipt_sha256 started_at finished_at view target snapshot proof proposal reused priority repair".split()
+        )
     )
 
 
@@ -3681,17 +3676,8 @@ def _pulse_sample(path, now):
     )
 
 
-_VIEWER_INPUTS = (
-    "studio_live.html",
-    "webmcp.py",
-    "appforge_gallery.html",
-    "studio.py",
-    "live_activity.py",
-    "telemetry.py",
-    "savings.py",
-    "cli_studio.py",
-    "cli_ops.py",
-    "repo_coordination.py",
+_VIEWER_INPUTS = tuple(
+    "studio_live.html webmcp.py appforge_gallery.html studio.py live_activity.py telemetry.py savings.py cli_studio.py cli_ops.py repo_coordination.py".split()
 )
 
 
@@ -3875,12 +3861,51 @@ class _LiveTransport:
         }
         self._json(200, payload)
 
+    def _stream_frames(self):
+        from time import monotonic as _real_monotonic
+
+        started = last_sent = _real_monotonic()
+        last_etag: str | None = None
+        last_gen = live_generation()
+        stop_event = getattr(self.server, "shutdown_event", None)
+        while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
+            if stop_event is not None and stop_event.is_set():
+                break
+            if hasattr(self.server, "last_view"):
+                self.server.last_view = _real_monotonic()
+            try:
+                body, etag = self._shared_snapshot(self.studio_root, context=False)
+            except TimeoutError:
+                self.wfile.write(b": busy\n\n")
+                self.wfile.flush()
+                last_gen = wait_for_live_change(last_gen, timeout=0.5)
+                continue
+            if etag != last_etag:
+                self.wfile.write(
+                    f"event: frame\nid: {etag.strip(chr(34))}\ndata: ".encode("utf-8")
+                    + body
+                    + b"\n\n"
+                )
+                self.wfile.flush()
+                last_etag, last_sent = etag, _real_monotonic()
+            elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
+                self.wfile.flush()
+                last_sent = _real_monotonic()
+            remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
+            if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
+                break
+            last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+
     def _serve_live_stream(self) -> None:
         """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
         global _LIVE_SSE_CLIENTS
-        from time import monotonic as _real_monotonic
 
-        if not self._has_local_host() or not self._has_valid_token() or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+        if (
+            not self._has_local_host()
+            or not self._has_valid_token()
+            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
             return
         with _LIVE_SSE_LOCK:
@@ -3897,38 +3922,14 @@ class _LiveTransport:
                 ("X-Content-Type-Options", "nosniff"),
                 ("X-Accel-Buffering", "no"),
                 ("Connection", "close"),
-                ("Content-Security-Policy", f"default-src 'none'; frame-ancestors {self.frame_ancestors}"),
+                (
+                    "Content-Security-Policy",
+                    f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
+                ),
             ):
                 self.send_header(k, v)
             self.end_headers()
-            started = last_sent = _real_monotonic()
-            last_etag: str | None = None
-            last_gen = live_generation()
-            stop_event = getattr(self.server, "shutdown_event", None)
-            while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
-                if stop_event is not None and stop_event.is_set():
-                    break
-                if hasattr(self.server, "last_view"):
-                    self.server.last_view = _real_monotonic()
-                try:
-                    body, etag = self._shared_snapshot(self.studio_root, context=False)
-                except TimeoutError:
-                    self.wfile.write(b": busy\n\n")
-                    self.wfile.flush()
-                    last_gen = wait_for_live_change(last_gen, timeout=0.5)
-                    continue
-                if etag != last_etag:
-                    self.wfile.write(f"event: frame\nid: {etag.strip(chr(34))}\ndata: ".encode("utf-8") + body + b"\n\n")
-                    self.wfile.flush()
-                    last_etag, last_sent = etag, _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
-                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
-                    self.wfile.flush()
-                    last_sent = _real_monotonic()
-                remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
-                if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
-                    break
-                last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+            self._stream_frames()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:

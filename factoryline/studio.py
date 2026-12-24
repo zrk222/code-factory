@@ -423,21 +423,8 @@ def _context_engine_value(root: Path) -> dict[str, Any]:
     from .context_efficiency import context_efficiency_status
 
     status = context_efficiency_status(root)
-    fields = (
-        "packet_count",
-        "invalid_count",
-        "cache_hits",
-        "estimated_tokens",
-        "reusable_packet_count",
-        "stale_packet_count",
-        "missing_evidence_count",
-        "paired_sample_count",
-        "observed_latency_reduction",
-        "observed_cost_delta",
-        "observed_token_delta",
-        "deep_evidence_file_count",
-        "evidence_role_count",
-        "missing_evidence_role_count",
+    fields = tuple(
+        "packet_count invalid_count cache_hits estimated_tokens reusable_packet_count stale_packet_count missing_evidence_count paired_sample_count observed_latency_reduction observed_cost_delta observed_token_delta deep_evidence_file_count evidence_role_count missing_evidence_role_count".split()
     )
     result = {key: _context_number(status.get(key)) for key in fields}
     for key in (
@@ -923,18 +910,9 @@ def _guided_session(
     )
     _guided_shape(
         session,
-        {
-            "schema",
-            "project",
-            "mode",
-            "source_path",
-            "source_sha256",
-            "grill_path",
-            "grill_sha256",
-            "answers",
-            "previous",
-            "session_sha256",
-        },
+        set(
+            "schema project mode source_path source_sha256 grill_path grill_sha256 answers previous session_sha256".split()
+        ),
     )
     _guided_session_identity(session)
     _guided_saved_answers(session["answers"])
@@ -1539,20 +1517,9 @@ def _guided_confirmation(
     )
     _guided_shape(
         confirmation,
-        {
-            "schema",
-            "confirmed",
-            "session_path",
-            "session_sha256",
-            "source_path",
-            "source_sha256",
-            "grill_path",
-            "grill_sha256",
-            "confirmed_grill_path",
-            "confirmed_grill_sha256",
-            "confirmed_grill_id",
-            "confirmation_sha256",
-        },
+        set(
+            "schema confirmed session_path session_sha256 source_path source_sha256 grill_path grill_sha256 confirmed_grill_path confirmed_grill_sha256 confirmed_grill_id confirmation_sha256".split()
+        ),
     )
     if confirmation.get("confirmed") is not True:
         raise StudioRequestError(
@@ -3316,13 +3283,19 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
-            "/api/delivery-evidence": lambda: self._serve_token_json(studio_delivery_evidence),
+            "/api/delivery-evidence": lambda: self._serve_token_json(
+                studio_delivery_evidence
+            ),
             "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
-            "/api/developer-memory": lambda: self._serve_token_json(developer_memory_snapshot),
+            "/api/developer-memory": lambda: self._serve_token_json(
+                developer_memory_snapshot
+            ),
             "/api/graph-ops": lambda: self._serve_token_json(self._graph_ops_payload),
             "/api/janitor": lambda: self._serve_token_json(self._janitor_payload),
-            "/api/studio-audit": lambda: self._serve_token_json(lambda r: deep_scan_projection(r)[0]),
+            "/api/studio-audit": lambda: self._serve_token_json(
+                lambda r: deep_scan_projection(r)[0]
+            ),
             "/api/test-report": lambda: self._serve_token_json(read_junit_report),
             "/api/coverage-report": lambda: self._serve_token_json(
                 lambda r: read_runtime_coverage_report(r, include_files=True)
@@ -3393,7 +3366,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return None
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(payload, dict):
-            raise StudioRequestError("JSON_OBJECT_REQUIRED", "request must be a JSON object")
+            raise StudioRequestError(
+                "JSON_OBJECT_REQUIRED", "request must be a JSON object"
+            )
         return payload
 
     def _stop_activity_from_studio(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3439,7 +3414,9 @@ class _StudioHandler(BaseHTTPRequestHandler):
             self._reject_post(403, "ORIGIN_REJECTED", "Use the local Studio URL")
             return
         if not self._has_valid_token():
-            self._reject_post(403, "TOKEN_REQUIRED", "valid Studio session token required")
+            self._reject_post(
+                403, "TOKEN_REQUIRED", "valid Studio session token required"
+            )
             return
         if self.path in {"/api/integrations/linear", "/api/integrations/issues"}:
             origins = self.headers.get_all("Origin")
@@ -3452,13 +3429,25 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 return
             result = self._dispatch_post_payload(payload)
         except StudioRequestError as exc:
-            self._json(exc.status, {"schema": "factory.studio.error.v1", "code": exc.code, "message": exc.message, "failure": exc.guidance})
+            self._json(
+                exc.status,
+                {
+                    "schema": "factory.studio.error.v1",
+                    "code": exc.code,
+                    "message": exc.message,
+                    "failure": exc.guidance,
+                },
+            )
             return
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "JSON_INVALID", "request body must be valid UTF-8 JSON")
             return
         except Exception as exc:
-            self._error(500, "INTERNAL_ERROR", f"{type(exc).__name__}: request failed before an artifact was committed")
+            self._error(
+                500,
+                "INTERNAL_ERROR",
+                f"{type(exc).__name__}: request failed before an artifact was committed",
+            )
             return
         self._json(201, result)
 
@@ -3623,7 +3612,11 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             result = body, f'"{hashlib.sha256(body).hexdigest()}"'
             if context and self._verified_pin:
                 with _FRAME_LOCK:
-                    self.server.staged_view = (monotonic() + 60, self._verified_pin, result)
+                    self.server.staged_view = (
+                        monotonic() + 60,
+                        self._verified_pin,
+                        result,
+                    )
         except BaseException as exc:
             frame.set_exception(exc)
             raise
@@ -3892,7 +3885,13 @@ def _watch_activity(server, directory):
 
 
 def serve_activity(
-    root: Path, directory: Path, port: int, *, background: bool, assistant=None, finished=None
+    root: Path,
+    directory: Path,
+    port: int,
+    *,
+    background: bool,
+    assistant=None,
+    finished=None,
 ) -> None:
     """Serve local activity. Only foreground assisted sessions permit staged checks."""
     if background and assistant is not None:
@@ -3901,7 +3900,11 @@ def serve_activity(
     handler = type(
         "LocalActivity",
         (base,),
-        {"studio_root": root, "studio_token": secrets.token_urlsafe(32), "assistant": assistant},
+        {
+            "studio_root": root,
+            "studio_token": secrets.token_urlsafe(32),
+            "assistant": assistant,
+        },
     )
     with _activity_listener(root, directory, port, handler) as server:
         server.workflow_scope = live_app()

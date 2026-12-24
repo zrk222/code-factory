@@ -219,6 +219,14 @@ _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
 _WHICH_LOCK = threading.Lock()
 
 
+def _which_hit_current(name, path, previous, hit):
+    return (
+        previous == _which_signature(name, path, hit)
+        and os.path.isfile(hit)
+        and os.access(hit, os.X_OK)
+    )
+
+
 def cached_which(name: str) -> str | None:
     """Reuse successful lookups until PATH contents or permissions change."""
     if _requires_native_lookup(name):
@@ -236,11 +244,7 @@ def cached_which(name: str) -> str | None:
         cached = _WHICH_CACHE.get(key)
     if cached is not None:
         previous, hit = cached
-        if (
-            previous == _which_signature(name, path, hit)
-            and os.path.isfile(hit)
-            and os.access(hit, os.X_OK)
-        ):
+        if _which_hit_current(name, path, previous, hit):
             return hit
         with _WHICH_LOCK:
             _WHICH_CACHE.pop(key, None)

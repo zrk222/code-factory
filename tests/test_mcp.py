@@ -5478,7 +5478,9 @@ def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
     monkeypatch.setattr(policy_compiler, "cpu_panel_state", fake_state)
     opened = _agy_call(root, "tools/call", name="factory_live_panel", arguments={})
     assert opened["result"]["structuredContent"]["totals"]["files"] == 0
-    legacy_opened = _agy_call(root, "tools/call", name="factory.live_panel", arguments={})
+    legacy_opened = _agy_call(
+        root, "tools/call", name="factory.live_panel", arguments={}
+    )
     assert legacy_opened["result"]["structuredContent"]["totals"]["files"] == 0
     status = _agy_call(root, "tools/call", name="factory_status", arguments={})
     assert _content(status)["marker"] == "FACTORY_MCP_LOCAL_READ_ONLY"
@@ -5751,7 +5753,9 @@ def test_blitzy_and_mastra_mcp_configs_and_global_antigravity_root(tmp_path):
     assert local_args[local_args.index("--root") + 1] == str(tmp_path)
 
     global_files = mcp_setup._antigravity_files(tmp_path, shared=True)
-    global_args = json.loads(global_files["mcp_config.json"])["mcpServers"]["cf"]["args"]
+    global_args = json.loads(global_files["mcp_config.json"])["mcpServers"]["cf"][
+        "args"
+    ]
     assert global_args[global_args.index("--root") + 1] == "."
 
 
@@ -5779,9 +5783,11 @@ def test_webmcp_supports_navigator_model_context_and_provide_context():
     live_tools_json = json.dumps(webmcp_manifest()["live_tools"])
     start = live_html.index("    function agentView(")
     end = live_html.index("    function paintAgent()", start)
-    snippet = live_html[start:end].replace(
-        "/*__LIVE_READ_CONTRACTS__*/[]", live_tools_json
-    ).replace("/*__LIVE_CORE__*/null", json.dumps(__version__))
+    snippet = (
+        live_html[start:end]
+        .replace("/*__LIVE_READ_CONTRACTS__*/[]", live_tools_json)
+        .replace("/*__LIVE_CORE__*/null", json.dumps(__version__))
+    )
 
     graph_html = (ROOT / "factoryline" / "graph_ops.html").read_text(encoding="utf-8")
     g_start = graph_html.index("    function graphToolContext(){")
@@ -5860,8 +5866,66 @@ async function runLive(mode) {{
     assert "WEBMCP_NAVIGATOR_OK" in done.stdout
 
 
+def test_project_share_rejects_stale_file_and_unrelated_receipt(tmp_path, monkeypatch):
+    from factoryline import live_activity, mcp_replay
+
+    root = _agy_workspace(tmp_path, "work.py", "n = 1\n")
+    _agy_edit(root, "work.py", "n = 2\n")
+
+    def export():
+        return mcp_replay.build_project_share_report(root)["report"]
+
+    assert export()["project"] == "Private Project"
+    assert export()["verdict"] == "NEEDS REVIEW"
+    check = {"verdict": "PASS", "receipt_bound": True, "receipt_sha256": "a" * 64}
+    monkeypatch.setattr(
+        live_activity, "_workspace_operations", lambda root: ([], check)
+    )
+    scope = ["other.py"]
+
+    def matched(root, check, *, routed_paths):
+        routed_paths.extend(scope)
+        return {"state": "match", "count": len(scope)}
+
+    monkeypatch.setattr(live_activity, "_review_context", matched)
+    assert export()["verdict"] == "NEEDS REVIEW"
+    scope[:] = ["work.py"]
+    assert export()["verdict"] == "VERIFIED CLEAN"
+    (root / "work.py").write_text("n = 3\n")
+    stale = export()
+    assert stale["verdict"] == "NEEDS REVIEW"
+    assert stale["clean_rate_pct"] is None
+    assert stale["files_audited"] == 0
+
+
+def test_project_share_incomplete_check_never_certifies_clean_files(
+    tmp_path, monkeypatch
+):
+    from factoryline import agui, live_activity, mcp_replay
+
+    panel = {"totals": {"files": 1}, "files": [{"state": "audited", "findings": []}]}
+    monkeypatch.setattr(agui, "antigravity_panel", lambda root: panel)
+    monkeypatch.setattr(
+        live_activity,
+        "_workspace_operations",
+        lambda root: ([], {"verdict": "INCOMPLETE"}),
+    )
+    result = mcp_replay._collect_project_share_metrics(tmp_path)
+    assert result["daily_verdict"] == "INCOMPLETE"
+    assert result["verdict"] == "NEEDS REVIEW"
+
+
 def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
-    from factoryline.mcp_replay import PROJECT_SHARE_SCHEMA, build_project_share_report
+    from factoryline.mcp import project_share
+    from factoryline.mcp_replay import (
+        PROJECT_SHARE_SCHEMA,
+        build_project_share_report,
+        render_project_share_svg,
+    )
+
+    anonymous = project_share(tmp_path, {"include_project_name": False}, out_dir=None)
+    assert tmp_path.name not in anonymous["svg"]
+    assert "&lt;x&gt;" in render_project_share_svg({"project": "<x>"})
 
     root = _agy_workspace(tmp_path, "secret_module.py", "A = 1\n")
     _agy_edit(root, "secret_module.py", "A = 2\n")
@@ -5873,7 +5937,9 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
     rep = res["report"]
     assert rep["schema"] == PROJECT_SHARE_SCHEMA
     assert res["marker"] == "FACTORY_PROJECT_SHARE_READY"
-    assert rep["verdict"] == "VERIFIED CLEAN"
+    # A fresh Antigravity conversation alone does not certify a matching daily check.
+    assert rep["verdict"] == "NEEDS REVIEW"
+    assert rep["project"] == "Private Project"
     assert rep["files_audited"] == 1 and rep["blocking_findings"] == 0
     assert rep["privacy"]["contains_source_code"] is False
     assert rep["privacy"]["contains_file_paths"] is False
@@ -5891,9 +5957,15 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
     assert len(res["posts"]["x"]) <= 280
     assert len(res["posts"]["bluesky"]) <= 300
     assert res["share_urls"]["x"].startswith("https://x.com/intent/tweet?text=")
-    assert res["share_urls"]["linkedin"].startswith("https://www.linkedin.com/feed/?shareActive=true&text=")
-    assert res["share_urls"]["bluesky"].startswith("https://bsky.app/intent/compose?text=")
-    assert res["share_urls"]["reddit"].startswith("https://www.reddit.com/submit?title=")
+    assert res["share_urls"]["linkedin"].startswith(
+        "https://www.linkedin.com/feed/?shareActive=true&text="
+    )
+    assert res["share_urls"]["bluesky"].startswith(
+        "https://bsky.app/intent/compose?text="
+    )
+    assert res["share_urls"]["reddit"].startswith(
+        "https://www.reddit.com/submit?title="
+    )
     for ext in ("json", "svg", "md"):
         assert (root / res["paths"][ext]).is_file()
 
@@ -5911,6 +5983,7 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
     assert main(["share", "--root", str(root), "--platform", "x", "--json"]) == 0
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["marker"] == "FACTORY_PROJECT_SHARE_READY"
+    assert cli_out["report"]["project"] == "Private Project"
     assert list(cli_out["posts"].keys()) == ["x"]
 
     # MCP full profile & Antigravity dot-free profile (read-only)
@@ -5920,12 +5993,28 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": "factory.share_report", "arguments": {"platform": "linkedin"}},
+                "params": {
+                    "name": "factory.share_report",
+                    "arguments": {"platform": "linkedin"},
+                },
             },
             root,
         )
     )
     assert full_mcp["marker"] == "FACTORY_PROJECT_SHARE_READY"
+    assert full_mcp["report"]["project"] == "Private Project"
+    assert (
+        project_share(root, {"project_name": "Public Demo"}, out_dir=None)["report"][
+            "project"
+        ]
+        == "Public Demo"
+    )
+    assert (
+        project_share(root, {"project_name": r"C:\Private\client"}, out_dir=None)[
+            "report"
+        ]["project"]
+        == "Private Project"
+    )
     assert "paths" not in full_mcp
     agy_mcp = _content(
         _agy_call(
@@ -5949,4 +6038,3 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
         "https://www.reddit.com/submit",
     ):
         assert token in live_html
-

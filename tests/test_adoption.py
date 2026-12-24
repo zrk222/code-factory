@@ -8770,7 +8770,7 @@ def test_failed_worker_pool_keeps_only_rows_from_earlier_attempts(
     monkeypatch.setattr(refs, "spawn_scan_workers", lambda *_: 2)
     monkeypatch.setattr(snapshot, "_spawn_scan_chunks", lambda *_, **__: [1, 2])
     monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
-    monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _: None)
+    monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _, **kwargs: None)
     monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
     stats = {"keep_row": checkpoint, "second_pass": kept}
     token = worker_budget._SCAN_STATS.set(stats)

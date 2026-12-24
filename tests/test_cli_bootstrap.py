@@ -172,7 +172,13 @@ def test_add_integrations_parser_keeps_sync_preview_and_legacy_alias():
     parser = argparse.ArgumentParser(prog="factory")
     add_integrations_parser(parser.add_subparsers(dest="command"))
     assert add_parser is add_integrations_parser
-    assert list(_parser_subcommands(parser)) == ["issues", "share", "muse", "mcp", "junie"]
+    assert list(_parser_subcommands(parser)) == [
+        "issues",
+        "share",
+        "muse",
+        "mcp",
+        "junie",
+    ]
     muse = parser.parse_args(
         [
             "muse",

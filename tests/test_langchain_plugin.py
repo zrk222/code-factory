@@ -358,7 +358,10 @@ def test_muse_build_hook_runs_both_audits_and_routes_changed_prd_specs(
         subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
     runner = r"""
 import { pathToFileURL } from 'node:url';
-const { buildAudit } = await import(pathToFileURL(process.env.AUDIT_HOOK_MODULE));
+import { strictEqual } from 'node:assert';
+import { join } from 'node:path';
+const { buildAudit, projectRoot } = await import(pathToFileURL(process.env.AUDIT_HOOK_MODULE));
+strictEqual(projectRoot(join(process.env.TEST_PROJECT, 'nested')), process.env.TEST_PROJECT);
 const calls = [];
 const output = [];
 const runGit = (_root, args) => {

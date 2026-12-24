@@ -729,9 +729,9 @@ def _worker_results(run, items, workers, kind):
 
 
 _SPAWN_POOL_LOCK = Lock()
-_SPAWN_POOL: tuple[Any, int] | None = None
+_SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
-_SPAWN_POOL_SIZE = 4
+_SPAWN_POOL_SIZE = 8  # The scan limit. Processes start on demand.
 
 
 def spawn_pool_failure() -> str | None:
@@ -752,30 +752,28 @@ def persistent_spawn_pool(workers: int):
 
     global _SPAWN_POOL
     with _SPAWN_POOL_LOCK:
-        current = _SPAWN_POOL
-        if current is not None and current[1] >= workers:
-            return current[0]
-        size = max(workers, _SPAWN_POOL_SIZE)
+        if _SPAWN_POOL is not None:
+            return _SPAWN_POOL
+        # Never retire the executor under a caller still preparing its first submission.
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(size, mp_context=context)
-        _SPAWN_POOL = pool, size
-        if current is None:
-            atexit.unregister(retire_spawn_pool)
-            atexit.register(retire_spawn_pool)
-    if current is not None:
-        current[0].shutdown(wait=False, cancel_futures=False)
+        pool = ProcessPoolExecutor(_SPAWN_POOL_SIZE, mp_context=context)
+        _SPAWN_POOL = pool
+        atexit.unregister(retire_spawn_pool)
+        atexit.register(retire_spawn_pool)
     return pool
 
 
-def retire_spawn_pool(reason: str | None = None) -> None:
+def retire_spawn_pool(reason: str | None = None, *, expected=...) -> None:
     """Stop the pool. A reason keeps spawn pools off for the rest of the process."""
     global _SPAWN_POOL, _SPAWN_POOL_FAILURE
     with _SPAWN_POOL_LOCK:
+        if expected is not ... and _SPAWN_POOL is not expected:
+            return
         current, _SPAWN_POOL = _SPAWN_POOL, None
         if reason is not None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
-        current[0].shutdown(wait=False, cancel_futures=True)
+        current.shutdown(wait=False, cancel_futures=True)
 
 
 _NATIVE_ACCEL_FAILED: str | None = None

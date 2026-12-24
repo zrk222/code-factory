@@ -3547,12 +3547,14 @@ def map_scan_jobs_spawned(
     )
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
+    pool = None
     try:
-        local = (jobs, scan, retained)
-        parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks, local)
-    except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
-        retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
-        return _spawn_fallback(spawn_pool_failure())
+        pool = persistent_spawn_pool(workers)
+        parts = _collect_spawned_parts(pool, chunks, (jobs, scan, retained))
+    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        retire_spawn_pool(reason, expected=pool)
+        return _spawn_fallback(reason)
     if any(part is None for part in parts):
         return _spawn_fallback("worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)

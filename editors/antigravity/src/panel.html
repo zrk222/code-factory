@@ -11,22 +11,22 @@ body {
   margin: 0; padding: 14px;
   background: var(--color-background-primary, #fff);
   color: var(--color-text-primary, #1f1f1f);
-  font: 13px/1.45 var(--font-sans, system-ui, -apple-system, sans-serif);
+  font: 16px/1.5 var(--font-sans, system-ui, -apple-system, sans-serif);
 }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .title-group { display: flex; align-items: baseline; gap: 8px; flex: 1 1 130px; min-width: 0; }
-h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: 16px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
 h2 {
-  font-size: 12.5px; margin: 0; overflow-wrap: anywhere; font-weight: 600;
+  font-size: 16px; margin: 0; overflow-wrap: anywhere; font-weight: 600;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 p { margin: 0; }
 .muted { color: var(--color-text-secondary, #5c5c5c); }
-#updated { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#updated { font-size: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .header-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 button {
-  font: inherit; font-size: 12px; color: inherit; cursor: pointer;
+  font: inherit; font-size: 16px; color: inherit; cursor: pointer;
   min-height: 26px; padding: 3px 9px;
   background: var(--color-background-secondary, #f3f3f3);
   border: 1px solid var(--color-border-primary, #c9c9c9);
@@ -45,7 +45,7 @@ button.danger {
   color: var(--color-text-danger, var(--color-border-danger, #c62828));
   font-weight: 600;
 }
-button.primary { font-weight: 600; }
+button.primary { min-height: 44px; font-size: 16px; font-weight: 600; }
 button.sent {
   border-color: #16a34a;
   color: #15803d;
@@ -94,14 +94,14 @@ button.sent {
 .hero[data-state="review"] .ring-arc { stroke: var(--color-border-warning, #b26a00); }
 .ring-label {
   position: absolute; inset: 0; display: grid; place-items: center;
-  font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+  font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums;
 }
-.hero[data-state="clean"] .ring-label { color: #16a34a; font-size: 14px; }
+.hero[data-state="clean"] .ring-label { color: #16a34a; font-size: 16px; }
 .hero-copy { flex: 1 1 auto; min-width: 0; }
-.hero-title { font-size: 13px; font-weight: 700; line-height: 1.25; }
+.hero-title { font-size: 16px; font-weight: 700; line-height: 1.5; }
 .momentum { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
 .chip {
-  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  font-size: 16px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
   background: var(--color-background-primary, #fff);
   border: 1px solid var(--color-border-secondary, #dcdcdc);
   font-variant-numeric: tabular-nums;
@@ -148,8 +148,8 @@ button.sent {
   background: var(--color-background-secondary, #f6f6f6);
   border: 1px solid var(--color-border-secondary, #e2e2e2);
 }
-.metric .label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
-.metric .value { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric .label { font-size: 16px; }
+.metric .value { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .metric[data-tone="danger"] {
   border-color: var(--color-border-danger, #c62828);
 }
@@ -170,7 +170,7 @@ button.sent {
   border: 1px solid var(--color-border-secondary, #e2e2e2);
 }
 .quick-label {
-  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  font-size: 16px; font-weight: 600; text-transform: uppercase;
   letter-spacing: 0.04em; margin-right: 2px;
 }
 
@@ -180,7 +180,7 @@ button.sent {
 }
 .pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .pill {
-  min-height: 24px; padding: 2px 8px; font-size: 11.5px; border-radius: 999px;
+  min-height: 24px; padding: 2px 8px; font-size: 16px; border-radius: 999px;
 }
 .pill[aria-pressed="true"] {
   background: var(--color-ring-primary, #2563eb);
@@ -190,20 +190,20 @@ button.sent {
 }
 #filter {
   flex: 1 1 140px; min-width: 120px; min-height: 26px; padding: 3px 8px;
-  font: inherit; font-size: 12px; color: inherit;
+  font: inherit; font-size: 16px; color: inherit;
   background: var(--color-background-primary, #fff);
   border: 1px solid var(--color-border-primary, #c9c9c9);
   border-radius: 6px;
 }
 
-#summary { margin: 4px 0 2px; font-weight: 600; font-size: 12.5px; }
-#status { min-height: 18px; font-size: 12px; margin-bottom: 6px; }
+#summary { margin: 4px 0 2px; font-weight: 600; font-size: 16px; }
+#status { min-height: 18px; font-size: 16px; margin-bottom: 6px; }
 
 .file { border-top: 1px solid var(--color-border-secondary, #e2e2e2); padding: 10px 0; }
 .file-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .file-head h2 { flex: 1 1 150px; }
 .badge {
-  font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  font-size: 16px; padding: 1px 6px; border-radius: 999px;
   background: var(--color-background-secondary, #f3f3f3);
   border: 1px solid var(--color-border-secondary, #dcdcdc);
   font-variant-numeric: tabular-nums;
@@ -223,21 +223,21 @@ li[data-level="blocking"] { border-left-color: var(--color-border-danger, #c6282
 li[data-level="new"] { border-left-color: var(--color-border-warning, #b26a00); }
 li p { overflow-wrap: anywhere; }
 .meta {
-  font-size: 11.5px; margin-bottom: 2px;
+  font-size: 16px; margin-bottom: 2px;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.empty { padding: 12px 0; font-size: 12.5px; }
+.empty { padding: 12px 0; max-width: 62ch; }
 .mode-toggle { display: inline-flex; gap: 3px; }
 .guide-card {
   margin: 8px 0; padding: 8px 10px; border-radius: 7px;
   background: var(--color-background-secondary, #f6f6f6);
   border: 1px solid var(--color-border-secondary, #e2e2e2);
-  font-size: 12px;
+  font-size: 16px;
 }
 .guide-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .guide-step { padding: 2px 7px; border-radius: 999px; background: var(--color-background-primary, #fff); border: 1px solid var(--color-border-secondary, #dcdcdc); }
-.sha-badge { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10.5px; }
+.sha-badge { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 16px; }
 .share-drawer {
   margin: 8px 0; padding: 10px; border-radius: 9px;
   background: var(--color-background-secondary, #f6f6f6);
@@ -245,16 +245,22 @@ li p { overflow-wrap: anywhere; }
   display: grid; gap: 8px;
 }
 .share-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
-.share-head strong { font-size: 12.5px; }
-.share-anon { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; cursor: pointer; }
+.share-head strong { font-size: 16px; }
+.share-anon { display: inline-flex; align-items: center; gap: 4px; font-size: 16px; cursor: pointer; }
 #share-card-img { width: 100%; height: auto; border-radius: 7px; border: 1px solid var(--color-border-secondary, #dcdcdc); display: block; }
 #share-text {
-  width: 100%; font: 11.5px/1.4 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  width: 100%; font: 16px/1.5 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: inherit; background: var(--color-background-primary, #fff);
   border: 1px solid var(--color-border-primary, #c9c9c9); border-radius: 6px; padding: 6px 8px; resize: vertical;
 }
 .share-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
 [hidden] { display: none !important; }
+input[type="search"] { font-size: 16px; min-height: 44px; }
+@media (max-width: 485px) {
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #filter { flex-basis: 100%; }
+}
+@media (pointer: coarse) { button, button.pill { min-height: 44px; } }
 </style>
 </head>
 <body>
@@ -319,8 +325,8 @@ li p { overflow-wrap: anywhere; }
 <section id="share-drawer" class="share-drawer" aria-label="Share project audit report" hidden>
   <div class="share-head">
     <strong>Share Audit Report</strong>
-    <span class="badge">Privacy-safe · Zero code/paths</span>
-    <label class="share-anon muted"><input id="share-anon" type="checkbox"> Anonymous</label>
+    <span class="badge">Review the public label</span>
+    <label class="share-anon muted"><input id="share-anon" type="checkbox" checked> Anonymous</label>
   </div>
   <img id="share-card-img" alt="Code Factory project audit share card">
   <div class="pills" role="group" aria-label="Social media platform">
@@ -332,9 +338,9 @@ li p { overflow-wrap: anywhere; }
   </div>
   <textarea id="share-text" rows="5" readonly aria-label="Formatted social media post"></textarea>
   <div class="share-foot">
-    <span id="share-chars" class="muted" style="font-size:11px;"></span>
+    <span id="share-chars" class="muted" style="font-size: 16px;"></span>
     <div class="actions" style="margin-top:0;">
-      <button id="share-copy" type="button" class="primary">Copy Post</button>
+      <button id="share-copy" type="button">Copy Post</button>
       <button id="share-copy-svg" type="button">Copy SVG</button>
       <button id="share-open" type="button">Post on X</button>
       <button id="share-export" type="button" hidden>Export Pack</button>

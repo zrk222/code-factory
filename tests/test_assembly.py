@@ -5787,7 +5787,11 @@ def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
     try:
         pool_small = worker_budget.persistent_spawn_pool(2)
         pool_large = worker_budget.persistent_spawn_pool(8)
-        assert pool_large is not pool_small
-        assert shutdown_calls == [{"size": 4, "wait": False, "cancel_futures": False}]
+        # A concurrent scan may still be between obtaining the pool and submitting.
+        assert not shutdown_calls
+        assert pool_large is pool_small and pool_large.size == 8
+        worker_budget.retire_spawn_pool("old worker", expected=object())
+        assert worker_budget.persistent_spawn_pool(2) is pool_large
+        assert not shutdown_calls
     finally:
         worker_budget.retire_spawn_pool()

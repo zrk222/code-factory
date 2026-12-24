@@ -411,38 +411,34 @@ function trimPost(text, max) {
 
 function buildShareData() {
   const anon = Boolean(byId("share-anon")?.checked);
-  const rawName = String(latest?.workspace || "Local Project")
-    .replace(/[^A-Za-z0-9._ -]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 64);
-  const project = anon ? "Private Project" : rawName || "Local Project";
-  const files = latest?.totals?.files ?? 0;
+  const rawName = String(latest?.workspace || "");
+  const project = !anon && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(rawName) ? rawName : "Private Project";
   const blocking = latest?.totals?.blocking ?? 0;
   const fresh = latest?.totals?.new ?? 0;
   const list = latest?.files ?? [];
-  const clean = list.filter(
-    (f) => f.state === "audited" && !(f.findings?.length),
-  ).length;
-  const rate = files > 0 ? Math.round((clean / files) * 100) : null;
+  const audited = list.filter((f) => f.state === "audited");
+  const files = audited.length;
+  const complete = files === list.length && files === (latest?.totals?.files ?? 0);
+  const clean = audited.filter((f) => !f.findings?.length && !f.omitted).length;
+  const rate = complete && files > 0 ? Math.round((clean / files) * 100) : null;
   const verdict =
     blocking > 0
       ? "BLOCKED"
-      : fresh > 0
+      : fresh > 0 || latest?.totals?.findings > 0 || !complete || clean !== files
         ? "NEEDS REVIEW"
         : files > 0
-          ? "VERIFIED CLEAN"
+          ? "SNAPSHOT"
           : "AUDIT READY";
-  const rateStr = rate !== null ? `${rate}% clean` : verdict;
+  const rateStr = rate !== null ? `${rate}% at last audit` : verdict;
   const accent =
-    verdict === "VERIFIED CLEAN"
+    verdict === "SNAPSHOT"
       ? "#10b981"
       : verdict === "BLOCKED"
         ? "#ef4444"
         : verdict === "NEEDS REVIEW"
           ? "#f59e0b"
           : "#38bdf8";
-  const ratio = rate !== null ? rate / 100 : verdict === "VERIFIED CLEAN" ? 1 : 0;
+  const ratio = rate !== null ? rate / 100 : verdict === "SNAPSHOT" ? 1 : 0;
   const circ = 2 * Math.PI * 44;
   const offset = (circ * (1 - ratio)).toFixed(2);
   const svg = [
@@ -467,16 +463,16 @@ function buildShareData() {
     `<text x="418" y="216" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="800" fill="${fresh ? "#f59e0b" : "#f8fafc"}">${fresh}</text>`,
     `<text x="42" y="300" font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#cbd5e1">Session momentum: ${momentum.resolved} blockers cleared · ${momentum.streak} clean streak</text>`,
     `<line x1="42" y1="336" x2="758" y2="336" stroke="#1e293b"/>`,
-    `<text x="42" y="370" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#94a3b8">Privacy-safe · Zero source code, file paths, or secrets</text>`,
+    `<text x="42" y="370" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#94a3b8">Local summary · Review any public label</text>`,
     `<text x="758" y="370" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text>`,
     `</svg>`,
   ].join("");
   const x = trimPost(
-    `Audited ${project} with Code Factory: ${verdict} (${files} files, ${blocking} blockers, ${rateStr}). Privacy-safe local proof ${SHARE_REPO} #CodeFactory #DevSecOps`,
+    `Audited ${project} with Code Factory: ${verdict} (${files} files, ${blocking} blockers, ${rateStr}). Local audit summary ${SHARE_REPO} #CodeFactory #DevSecOps`,
     280,
   );
   const bluesky = trimPost(
-    `Code Factory audit for ${project}: ${verdict} — ${files} files audited, ${blocking} blockers, ${rateStr}. Zero code or paths leaked. ${SHARE_REPO} #CodeFactory`,
+    `Code Factory audit for ${project}: ${verdict} — ${files} files audited, ${blocking} blockers, ${rateStr}. Local summary. ${SHARE_REPO} #CodeFactory`,
     300,
   );
   const linkedin = [
@@ -485,7 +481,7 @@ function buildShareData() {
     "Ran deterministic local verification with Code Factory in Antigravity IDE:",
     `• Status: ${verdict} (${rateStr})`,
     `• Files audited: ${files} | Blockers: ${blocking} | New findings: ${fresh}`,
-    "• Privacy boundary: Zero source code, file paths, or secrets shared",
+    "• Privacy boundary: Includes any public label you choose",
     "",
     `${SHARE_REPO} #CodeFactory #DevSecOps #CleanCode`,
   ].join("\n");
@@ -509,7 +505,7 @@ function buildShareData() {
     `| New findings | \`${fresh}\` |`,
     `| Clean rate | \`${rateStr}\` |`,
     "",
-    `_Privacy-safe summary · Zero source code, file paths, or secrets · [Code Factory](${SHARE_REPO})_`,
+    `_Privacy-safe summary · Review the optional label before sharing · [Code Factory](${SHARE_REPO})_`,
   ].join("\n");
   const posts = { x, linkedin, bluesky, reddit, markdown };
   const urls = {
@@ -546,6 +542,7 @@ byId("share-toggle").addEventListener("click", () => {
   const open = drawer.hidden;
   drawer.hidden = !open;
   byId("share-toggle").setAttribute("aria-expanded", String(open));
+  if (open) byId("share-anon").checked = true;
   if (open) renderShareDrawer();
 });
 
@@ -562,6 +559,7 @@ for (const btn of document.querySelectorAll(".share-plat")) {
 }
 
 wireAction(byId("share-copy"), "Copy Post", async () => {
+  renderShareDrawer();
   await navigator.clipboard.writeText(byId("share-text").value);
   say("Formatted audit post copied to clipboard.");
 });

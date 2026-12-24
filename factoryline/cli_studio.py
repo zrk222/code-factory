@@ -947,15 +947,17 @@ def _reuse_or_start(root: Path, directory: Path) -> str:
                     return url
                 time.sleep(delay)
                 delay = min(0.4, delay * 1.5)
-            if child.poll() is None:
-                if callable(terminate := getattr(child, "terminate", None)):
-                    terminate()
-                if callable(wait := getattr(child, "wait", None)):
-                    try:
-                        wait(timeout=2)
-                    except (subprocess.TimeoutExpired, OSError):
-                        pass
+            _stop_viewer_startup(child)
     raise OSError("The local activity viewer could not be reached")
+
+
+def _stop_viewer_startup(child):
+    if child.poll() is None:
+        child.terminate()
+        try:
+            child.wait(timeout=2)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
 
 def _static_scan_scope(target):

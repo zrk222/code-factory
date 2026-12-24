@@ -318,6 +318,21 @@ def _staged_rechecked(result, packets):
     )
 
 
+def _recheck_diagnostic(scan, packets):
+    """Show counts only. Neither paths nor messages belong in a shared error."""
+    audit = scan.get("static_security") or {}
+    coverage = audit.get("audit_coverage") or {}
+    policy = scan.get("file_policy") or {}
+    capture = "matched" if scan["staged_scope"]["captured"] == packets else "changed"
+    database = audit.get("database_context") or {}
+    return (
+        f"capture={capture}, files={coverage.get('files_audited', 0)}/{coverage.get('files_discovered', 0)}, "
+        f"findings={len(audit.get('findings') or [])}, policy gaps={policy.get('gaps', 'unknown')}, "
+        f"leads={len(policy.get('leads') or [])}, inventory complete={coverage.get('complete') is True}, "
+        f"database gaps={len(database.get('gaps') or [])}, static clean={audit.get('state') == 'CLEAN'}"
+    )
+
+
 def _rescan_paths(root, deadline, head, report):
     from tempfile import TemporaryDirectory
     from . import cli_first_lap as lap, live_activity as live
@@ -341,7 +356,10 @@ def _rescan_paths(root, deadline, head, report):
             raise ValueError("Incomplete capture at HEAD.")
         scan = lap._check_child(Path(stage), deadline, "scan", "--staged")
     if not _staged_rechecked(scan, packets) or not live._static_scope_clean(scan):
-        raise ValueError("Staged source recheck found issues or incomplete coverage.")
+        raise ValueError(
+            "Staged source recheck found issues or incomplete coverage. "
+            + _recheck_diagnostic(scan, packets)
+        )
     return {
         "scan": scan["run_receipt_sha256"],
         "files": len(packets),

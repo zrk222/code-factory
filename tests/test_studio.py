@@ -11420,6 +11420,22 @@ def test_live_recheck_refuses_other_failures_and_incomplete_coverage():
         text_integrity=dict(omitted_count=0, findings=[]),
         gate=dict(decision="PASS"),
     )
+    from factoryline.cli_bootstrap import _recheck_diagnostic
+
+    incomplete = dict(
+        scan,
+        state="INCOMPLETE",
+        static_security={
+            "findings": [{"message": "private row"}],
+            "database_context": {"gaps": ["private table name"]},
+            "audit_coverage": {"files_discovered": 2, "files_audited": 1},
+        },
+    )
+    reason = _recheck_diagnostic(incomplete, packets)
+    assert "files=1/2" in reason and "findings=1" in reason
+    assert "database gaps=1" in reason and "static clean=False" in reason
+    assert "private" not in reason and "one.py" not in reason
+    assert "capture=changed" in _recheck_diagnostic(incomplete, [])
     assert _staged_rechecked(scan, packets)
     assert not _staged_rechecked(scan, [])
     assert not _staged_rechecked(dict(scan, gate={"decision": "BLOCK"}), packets)
@@ -14937,8 +14953,19 @@ def test_webmcp_read_review_rejects_non_list_or_oversized_gaps():
     from factoryline.webmcp import read_review
 
     reasons = {"UNVERIFIED": "unverified"}
-    bad_type = {"total": 0, "files": 2, "omitted": 0, "items": [], "gaps": {"UNVERIFIED": "not-a-list"}}
+    bad_type = {
+        "total": 0,
+        "files": 2,
+        "omitted": 0,
+        "items": [],
+        "gaps": {"UNVERIFIED": "not-a-list"},
+    }
     assert read_review(bad_type, reasons) is None
-    oversized = {"total": 0, "files": 2, "omitted": 0, "items": [], "gaps": {"UNVERIFIED": [1, 2, 1]}}
+    oversized = {
+        "total": 0,
+        "files": 2,
+        "omitted": 0,
+        "items": [],
+        "gaps": {"UNVERIFIED": [1, 2, 1]},
+    }
     assert read_review(oversized, reasons) is None
-
