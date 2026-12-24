@@ -1022,6 +1022,7 @@ def _start_live_operation(root, directory, brick, action, arguments, host, is_ex
 
 
 def run_live_explain_help(root, directory, argv, env, operation) -> int:
+    """Replay a verified scan help request and bind its output to the Live operation."""
     from .live_activity import bind_legacy_explain_sidecars
 
     try:

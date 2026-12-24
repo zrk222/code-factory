@@ -10,6 +10,7 @@ import ast
 from .atomic_review_audit import (
     FINGERPRINT_SCHEMA as FINGERPRINT_SCHEMA,
     ReviewAuditError as ReviewAuditError,
+    _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     retain_native_observations,
 )
@@ -5668,7 +5669,12 @@ def _security_snapshot_analysis_batch(model_out):
             model_out["source"] = None
 
 
-def _scan_security_sources(
+def _scan_security_sources(workspace, files, *args, **kwargs):
+    with _scan_gc_budget(len(files)):
+        return _scan_security_sources_inner(workspace, files, *args, **kwargs)
+
+
+def _scan_security_sources_inner(
     workspace: Path,
     files: list[Path],
     tenant_read_calls: tuple[str, ...],

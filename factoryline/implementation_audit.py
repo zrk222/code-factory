@@ -616,22 +616,41 @@ def _track_import_binding(node, unstable, module_calls, imports=None):
             unstable.add(node.value.id)
 
 
+def _stock_ast_fields():
+    from . import _ORIG_ITER_CHILD_NODES as children, _ORIG_ITER_FIELDS as fields
+
+    return ast.iter_fields is fields and ast.iter_child_nodes is children
+
+
+def _push_ast_children(node, pending, stock):
+    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
+        pending.extend(ast.iter_child_nodes(node))
+        return
+    for field in node._fields:
+        value = node.__dict__.get(field)
+        if isinstance(value, list):
+            pending.extend(item for item in value if isinstance(item, ast.AST))
+        elif isinstance(value, ast.AST):
+            pending.append(value)
+
+
 @_measured_phase("source_index")
 def _stable_import_index(tree):
-    imports, unstable, module_calls = {}, set(), {}
+    imports, unstable, module_calls, pending = {}, set(), {}, [tree]
     for stmt in tree.body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             _track_import_binding(stmt, unstable, module_calls, imports)
-    pending = [tree]
     definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     relevant = (ast.Call, ast.Attribute, *definitions)
+    store_del, stock = (ast.Store, ast.Del), _stock_ast_fields()
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            unstable.add(node.id)
-        elif isinstance(node, relevant):
+        if isinstance(node, relevant):
             _track_import_binding(node, unstable, module_calls)
-        pending.extend(ast.iter_child_nodes(node))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            unstable.add(node.id)
+        if type(node) is not ast.Name:
+            _push_ast_children(node, pending, stock)
     return imports, unstable, module_calls
 
 

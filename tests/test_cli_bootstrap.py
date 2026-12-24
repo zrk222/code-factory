@@ -5722,6 +5722,97 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
 
 
+def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import shutil
+    import subprocess
+    import time
+    from factoryline import cli_first_lap as daily, first_lap as proc, sha256_hex
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+    node_path = Path(node_bin).resolve()
+    node_sha = hashlib.sha256(node_path.read_bytes()).hexdigest()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    staged_mjs = b"export const answer = 42;\n"
+    staged_cjs = b"module.exports = { answer: 42 };\n"
+    (tmp_path / "mod.mjs").write_bytes(staged_mjs)
+    (tmp_path / "mod.cjs").write_bytes(staged_cjs)
+    git("add", "mod.mjs", "mod.cjs")
+    # Working tree drift must NOT affect verification of the staged index blobs.
+    (tmp_path / "mod.mjs").write_text("export const answer = ;\n", encoding="utf-8")
+
+    scope = dict(
+        change_sha256=sha256_hex(git(*daily._INDEX_DIFF)),
+        captured=[
+            dict(path="mod.mjs", sha256=sha256_hex(staged_mjs)),
+            dict(path="mod.cjs", sha256=sha256_hex(staged_cjs)),
+        ],
+    )
+    scan = dict(staged_scope=scope)
+    row = dict(
+        static_state="CLEAN",
+        full_scan_state="INCOMPLETE",
+        audited=2,
+        complete=True,
+        omitted=0,
+        pattern_state="OK",
+        pattern_files=2,
+        pattern_matches=2,
+        leads=0,
+        worker_coverage=[dict(language="javascript", covered=0, state="NOT_RUN")],
+    )
+    deadline = time.monotonic() + 20
+
+    def actions(names=("mod.mjs", "mod.cjs")):
+        return daily._check_scan_actions(
+            row, scan, names, "warn", compiler=(tmp_path, deadline)
+        )
+
+    # Without pinned Node env vars, .mjs/.cjs remain reported as excluded.
+    monkeypatch.delenv("FACTORY_STAGED_NODE", raising=False)
+    monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256", raising=False)
+    assert ".mjs" in actions()[0] and ".cjs" in actions()[0]
+
+    # Pinned Node verifies staged index blobs without executing code or granting worker credit.
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", node_sha)
+    assert actions() == []
+    assert row["javascript"]["state"] == "PASS"
+    assert row["javascript"]["checked"] == 2
+    assert row["javascript"]["profile"] == "isolated-syntax-check"
+    assert row["javascript"]["worker_credit"] is False
+    assert row["worker_coverage"][0]["covered"] == 0
+    assert ".go" in actions(("mod.mjs", "mod.cjs", "extra.go"))[0]
+
+    # Syntax errors, bad pins, inside-repo binaries, and tampered blobs fail closed.
+    with pytest.raises(ValueError, match="syntax check failed"):
+        proc._check_staged_javascript(
+            {"bad.mjs": b"export const x = ;\n"}, tmp_path, time.monotonic() + 20
+        )
+    assert not proc._isolated_js_source("bad.mjs", b"const x = 1;\0")
+    assert not proc._isolated_js_source("bad.mjs", b"x" * 262145)
+    assert proc._isolated_js_source("ok.js", b"export const x = 1;\n")
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="pin"):
+        actions()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(tmp_path / "node"))
+    with pytest.raises(ValueError, match="outside"):
+        actions()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", node_sha)
+    scope["captured"][0]["sha256"] = "c" * 64
+    with pytest.raises(ValueError, match="changed"):
+        actions()
+
+
 def _markdown_row(checked=1, **changes):
     row = {
         "omitted": 0,

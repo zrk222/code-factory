@@ -693,6 +693,7 @@ def _directory_mtime(directory):
 
 
 def bind_legacy_explain_sidecars(root, directory, operation, stdout_text):
+    """Bind legacy scan help records to matching captured output in the same workspace."""
     rerun = live_record(operation.path)
     for pattern in ("operation-*.json", "attention-*.json"):
         for path in sorted(directory.glob(pattern)):

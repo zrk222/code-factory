@@ -1119,8 +1119,11 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     macos_shards = jobs["macos-shards"]
     assert macos_shards["runs-on"] == "macos-15-intel"
     assert macos_shards["timeout-minutes"] == 25
-    assert macos_shards["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
-    assert macos_shards["name"] == "macOS Python 3.12 shard ${{ matrix.shard }}/2"
+    assert macos_shards["strategy"] == {
+        "fail-fast": False,
+        "matrix": {"shard": [1, 2, 3, 4]},
+    }
+    assert macos_shards["name"] == "macOS Python 3.12 shard ${{ matrix.shard }}/4"
     macos_tests = [
         step
         for step in macos_shards["steps"]
@@ -1157,7 +1160,7 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert 'echo "$checksums" >> "$GITHUB_PATH"' in checksum_setup["run"]
     assert "if" not in macos_tests[0]
     assert macos_tests[0]["run"].strip() == (
-        "python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 "
+        "python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 "
         "--factory-ci-shard-seed=35 --junitxml=pytest-results.xml --durations=20"
     )
     upload = macos_shards["steps"][macos_shards["steps"].index(macos_tests[0]) + 1]
@@ -1175,7 +1178,9 @@ def test_ci_runs_native_python_matrix_on_all_supported_host_families() -> None:
     assert "--junitxml=native-process-parity.junit.xml" in workflow
 
 
-@pytest.mark.parametrize("present", [(1, 2), (1,), (2,), ()])
+@pytest.mark.parametrize(
+    "present", [(1, 2, 3, 4), (2, 3, 4), (1, 3, 4), (1, 2, 4), (1, 2, 3), ()]
+)
 def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     import subprocess
     import sys
@@ -1214,11 +1219,11 @@ def test_macos_shard_report_requires_all_artifacts(tmp_path, present):
     )
 
     report = tmp_path / "pytest-results.xml"
-    if len(present) == 2:
+    if len(present) == 4:
         assert result.returncode == 0, result.stderr
         assert [
             case.get("name") for case in ElementTree.parse(report).iter("testcase")
-        ] == ["case-1", "case-2"]
+        ] == ["case-1", "case-2", "case-3", "case-4"]
     else:
         assert result.returncode != 0
         assert not report.exists()

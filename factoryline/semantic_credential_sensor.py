@@ -4491,16 +4491,28 @@ def _security_control_branch_possible(parent, child):
     return not (isinstance(parent, ast.BoolOp) and child is not parent.values[0])
 
 
+_TERMINATOR_NODES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def _list_has_prior_terminator(value, child):
+    seen_term = False
+    for item in value:
+        if item is child or item == child:
+            return seen_term
+        if isinstance(item, _TERMINATOR_NODES):
+            seen_term = True
+    return False
+
+
 def _security_no_prior_terminator(parent, child):
-    for _field, value in ast.iter_fields(parent):
-        if isinstance(value, list) and child in value:
-            previous = value[: value.index(child)]
-            if any(
-                isinstance(item, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-                for item in previous
-            ):
-                return False
-    return True
+    if "_fields" in parent.__dict__ or type(parent).__module__ != "ast":
+        values = (value for _, value in ast.iter_fields(parent))
+    else:
+        values = map(parent.__dict__.get, parent._fields)
+    return not any(
+        isinstance(value, list) and _list_has_prior_terminator(value, child)
+        for value in values
+    )
 
 
 def _new_security_request_alias_memo(tree):

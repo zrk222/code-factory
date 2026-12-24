@@ -3613,25 +3613,23 @@ def provider_expr_root(expr):
     return expr.id if isinstance(expr, ast.Name) else None
 
 
-def provider_event_roots(node):
-    """Root names through which _provider_mutation_for_node could record a fact for node.
+_EMPTY_ROOTS = frozenset()
 
-    Facts come only from _provider_paths on the receiver or value below, and a
-    bare name resolves only through the alias map or its recorded bindings.
-    """
+
+def provider_event_roots(node):
+    """Root names through which _provider_mutation_for_node could record a fact for node."""
     if isinstance(node, ast.Call):
-        exprs = node.args[:1]
-        if isinstance(node.func, ast.Attribute):
-            exprs = [*exprs, node.func.value]
-    elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
-        node.ctx, (ast.Store, ast.Del)
+        first = provider_expr_root(node.args[0]) if node.args else None
+        receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+        return frozenset(filter(None, (first, provider_expr_root(receiver))))
+    if isinstance(node, ast.Name) or (
+        isinstance(node, ast.Attribute)
+        and not isinstance(node.ctx, (ast.Store, ast.Del))
     ):
-        exprs = [node.value]
-    elif isinstance(node, (ast.Name, ast.Attribute)):
-        exprs = [node]  # a provider passed as a call argument
+        root = provider_expr_root(node)
     else:
-        exprs = [getattr(node, "value", None)]
-    return frozenset(root for root in map(provider_expr_root, exprs) if root)
+        root = provider_expr_root(getattr(node, "value", None))
+    return frozenset((root,)) if root else _EMPTY_ROOTS
 
 
 def provider_reachable_names(aliases, binding_roots):

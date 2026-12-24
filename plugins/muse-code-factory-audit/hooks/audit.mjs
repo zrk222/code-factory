@@ -39,10 +39,7 @@ function resolveStateDir() {
   if (process.env.MUSE_PLUGIN_DATA_DIR) {
     return path.join(process.env.MUSE_PLUGIN_DATA_DIR, 'cf-build-audit');
   }
-  const userTag = typeof process.getuid === 'function'
-    ? `uid-${process.getuid()}`
-    : createHash('sha256').update(os.userInfo().username || 'user').digest('hex').slice(0, 12);
-  return path.join(os.tmpdir(), `cf-build-audit-${userTag}`);
+  return path.join(os.homedir(), '.factoryline', 'muse', 'cf-build-audit');
 }
 export const STATE_DIR = resolveStateDir();
 

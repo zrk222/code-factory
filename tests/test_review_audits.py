@@ -7290,8 +7290,8 @@ def test_security_scan_rejects_concurrent_source_mutation(tmp_path, monkeypatch)
 
     original = module._security_scan_tree
 
-    def mutate(*args):
-        result = original(*args)
+    def mutate(*args, **kwargs):
+        result = original(*args, **kwargs)
         source.write_text("def ok():\n    return 2\n", encoding="utf-8")
         return result
 

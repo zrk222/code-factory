@@ -8994,3 +8994,127 @@ def test_literal_consumers_fast_bounds_preserves_mutated_stale_and_malformed_rej
     )
     assert g_over.snapshot_complete is False and g_over.complete is False
     assert matched_calls == []
+
+
+def test_egm_optimization_gaps_closed():
+    """Verify all seven EGM optimization audit gaps stay fail-closed and race-free."""
+    import ast
+    import gc
+    import hashlib
+    import threading
+    from pathlib import Path
+    from factoryline import audit_action_refs as aar
+    from factoryline import credential_role_constructor_provider as crcp
+    from factoryline import database_context_audit as dca
+    from factoryline import finite_capture as fc
+    from factoryline import import_context as ic
+    from factoryline import review_audits as ra
+    from factoryline import semantic_credential_sensor as scs
+
+    class SubName(ast.Name):
+        pass
+
+    class SubStore(ast.Store):
+        pass
+
+    class SubCall(ast.Call):
+        pass
+
+    class SubAttr(ast.Attribute):
+        pass
+
+    # GAP-1: DB context stability detects Name/Store AST subclasses.
+    fn = ast.FunctionDef(
+        name="conn",
+        args=ast.arguments(
+            posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]
+        ),
+        body=[ast.Pass()],
+        decorator_list=[],
+    )
+    assert not dca._db_python_context_name_stable(
+        "conn", [fn, SubName(id="conn", ctx=SubStore())]
+    )
+
+    # GAP-2b: _binds honors Store subclasses on stock ast.Name.
+    assert crcp._binds(ast.Name(id="x", ctx=SubStore()), "x")
+
+    # GAP-3: provider_event_roots honors Call/Attribute subclasses.
+    sub_call = SubCall(
+        func=SubAttr(
+            value=ast.Name(id="os", ctx=ast.Load()), attr="system", ctx=ast.Load()
+        ),
+        args=[ast.Name(id="cmd", ctx=ast.Load())],
+        keywords=[],
+    )
+    assert aar.provider_event_roots(sub_call) == frozenset({"os", "cmd"})
+
+    # GAP-4 & GAP-5: Foreign snapshot tree cache binds object identity and AST fingerprint.
+    raw = b"x = 1\n"
+    sha = hashlib.sha256(raw).hexdigest()
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = sha
+    fp = ic.structural_ast_fingerprint(tree)
+
+    class Model:
+        bounded = True
+        inventory = {Path("a.py"): sha}
+        snapshots = {Path("a.py"): tree}
+        source_bytes = {Path("a.py"): raw}
+        producer_fingerprints = {Path("a.py"): fp}
+
+    model = Model()
+
+    class Mod:
+        _security_source_model = model
+
+    cache = {}
+    assert fc._verified_foreign_snapshot_tree(Mod(), raw, sha, cache) is tree
+    assert cache[("foreign_tree_by_sha", id(model))][0] is model
+    tree.body[0].value.value = 999
+    assert fc._verified_foreign_snapshot_tree(Mod(), raw, sha, cache) is None
+
+    # GAP-6: Prior-terminator check matches Python equality semantics on custom nodes.
+    class EqNode(ast.AST):
+        _fields = ("x",)
+
+        def __init__(self, x):
+            self.x = x
+
+        def __eq__(self, other):
+            return isinstance(other, EqNode) and self.x == other.x
+
+    parent = ast.FunctionDef(
+        name="f",
+        args=ast.arguments(
+            posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]
+        ),
+        body=[ast.Return(value=None), EqNode(1)],
+        decorator_list=[],
+    )
+    assert scs._security_no_prior_terminator(parent, EqNode(1)) is False
+
+    # GAP-7: Concurrent _scan_gc_budget restores threshold only after the last worker exits.
+    original = gc.get_threshold()
+    in_first, out_second = threading.Event(), threading.Event()
+    observed = []
+
+    def first():
+        with ra._scan_gc_budget(10):
+            in_first.set()
+            out_second.wait(2)
+            observed.append(gc.get_threshold())
+
+    def second():
+        in_first.wait(2)
+        with ra._scan_gc_budget(10):
+            observed.append(gc.get_threshold())
+        out_second.set()
+
+    t1, t2 = threading.Thread(target=first), threading.Thread(target=second)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert gc.get_threshold() == original
+    assert all(th == (20000, 50, 50) for th in observed)

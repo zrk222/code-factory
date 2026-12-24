@@ -387,42 +387,45 @@ def _db_python_context_path_kind(call, marker):
     return default if default in {"memory", "file"} else "unknown"
 
 
+def _db_python_context_name_mutates(n, name):
+    if isinstance(n, ast.Name):
+        return n.id == name and isinstance(n.ctx, (ast.Store, ast.Del))
+    if isinstance(n, ast.arg):
+        return n.arg == name
+    if isinstance(n, ast.Attribute):
+        return (
+            isinstance(n.ctx, (ast.Store, ast.Del))
+            and isinstance(n.value, ast.Name)
+            and n.value.id == name
+        )
+    if isinstance(n, ast.Call):
+        return (
+            isinstance(n.func, ast.Name)
+            and n.func.id in {"setattr", "delattr"}
+            and bool(n.args)
+            and isinstance(n.args[0], ast.Name)
+            and n.args[0].id == name
+        )
+    if isinstance(n, (ast.Import, ast.ImportFrom)):
+        return name in _db_python_import_names(n) or (
+            isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
+        )
+    return isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names
+
+
 def _db_python_context_name_stable(name, nodes):
-    if (
-        sum(
+    defs = 0
+    for n in nodes:
+        if (
             isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and n.name == name
-            for n in nodes
-        )
-        != 1
-    ):
-        return False
-    return not any(
-        isinstance(n, ast.Name)
-        and n.id == name
-        and isinstance(n.ctx, (ast.Store, ast.Del))
-        or isinstance(n, ast.arg)
-        and n.arg == name
-        or isinstance(n, (ast.Import, ast.ImportFrom))
-        and (
-            name in _db_python_import_names(n)
-            or isinstance(n, ast.ImportFrom)
-            and any(a.name == "*" for a in n.names)
-        )
-        or isinstance(n, (ast.Global, ast.Nonlocal))
-        and name in n.names
-        or isinstance(n, ast.Attribute)
-        and isinstance(n.ctx, (ast.Store, ast.Del))
-        and isinstance(n.value, ast.Name)
-        and n.value.id == name
-        or isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Name)
-        and n.func.id in {"setattr", "delattr"}
-        and n.args
-        and isinstance(n.args[0], ast.Name)
-        and n.args[0].id == name
-        for n in nodes
-    )
+        ):
+            defs += 1
+            if defs > 1:
+                return False
+        elif _db_python_context_name_mutates(n, name):
+            return False
+    return defs == 1
 
 
 def _db_python_contextmanagers(tree, symbols, shadowed):

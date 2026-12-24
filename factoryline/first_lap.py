@@ -1643,6 +1643,9 @@ process.stdout.write('CHECKED:'+checked);
 """
 
 
+_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
 def _isolated_ts_source(name, data):
     return (
         name.endswith(".ts")
@@ -1651,6 +1654,31 @@ def _isolated_ts_source(name, data):
         and b"\0" not in data
         and b"@ts-" not in data.lower()
     )
+
+
+def _isolated_js_source(name, data):
+    return (
+        Path(name).suffix.lower() in _JS_SUFFIXES
+        and 0 < len(data) <= 262144
+        and b"\0" not in data
+    )
+
+
+def _pinned_staged_node(root, *extra_paths):
+    """Verify pinned Node binary (and optional toolchain paths) live outside the project."""
+    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
+    if any(
+        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
+        for p in (*extra_paths, node)
+    ):
+        raise ValueError(
+            "Set trusted absolute compiler and Node paths outside the project."
+        )
+    node = node.resolve(strict=True)
+    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
+    if not node.is_file() or not pin or _file_sha(node) != pin:
+        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+    return node, pin
 
 
 def _copy_ts_lib(lib, target):
@@ -1676,24 +1704,43 @@ def _copy_ts_lib(lib, target):
         raise ValueError("TypeScript library digest mismatch. Restore 5.9.3.")
 
 
-def _compile_staged_typescript(blobs, root, deadline):
-    """Run the operator's pinned Node binary, never source or workspace configuration."""
+def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
     from .assembly_process import run_cli_detailed
     from .repo_coordination import _remaining
 
-    lib = Path(os.environ["FACTORY_STAGED_TS_LIB"])
-    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
-    if any(
-        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
-        for p in (lib, node)
+    flags = [
+        "--permission",
+        f"--allow-fs-read={target}",
+        "--no-global-search-paths",
+        "--no-addons",
+        "--max-old-space-size=256",
+    ]
+    child = run_cli_detailed(
+        str(node),
+        flags + args,
+        target,
+        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+        timeout=min(10, _remaining(deadline)),
+        max_stream_bytes=4096,
+    )
+    if (
+        not child["ok"]
+        or not child["cleanup_confirmed"]
+        or (expected is not None and child["stdout"] != expected)
+        or _file_sha(node) != pin
     ):
-        raise ValueError(
-            "Set trusted absolute compiler and Node paths outside the project."
-        )
-    node = node.resolve(strict=True)
-    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
-    if not node.is_file() or not pin or _file_sha(node) != pin:
-        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+        raise ValueError(error)
+
+
+def _staged_node_result(blobs, pin, profile, **metadata):
+    inputs = {p: sha256(data).hexdigest() for p, data in blobs.items()}
+    metadata.update(node_sha256=pin, profile=profile, worker_credit=False)
+    return dict(state="PASS", checked=len(blobs), inputs=inputs, **metadata)
+
+
+def _compile_staged_typescript(blobs, root, deadline):
+    lib = Path(os.environ["FACTORY_STAGED_TS_LIB"])
+    node, pin = _pinned_staged_node(root, lib)
     with tempfile.TemporaryDirectory(prefix="cf-ts-") as folder:
         target = Path(folder).resolve()
         _copy_ts_lib(lib, target)
@@ -1702,65 +1749,64 @@ def _compile_staged_typescript(blobs, root, deadline):
             names.append(f"unit{i}.ts")
             (target / names[-1]).write_bytes(raw)
         (target / "inputs.json").write_text(json.dumps(names), encoding="utf8")
-        child = run_cli_detailed(
-            str(node),
-            [
-                "--permission",
-                f"--allow-fs-read={target}",
-                "--no-global-search-paths",
-                "--no-addons",
-                "--max-old-space-size=256",
-                "-e",
-                _TS_PROGRAM,
-            ],
-            target,
-            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
-            timeout=min(10, _remaining(deadline)),
-            max_stream_bytes=4096,
+        error = "Staged TypeScript verification failed. Check Node permissions, imports and strict type diagnostics."
+        expected = f"CHECKED:{len(blobs)}".encode()
+        _run_staged_node(
+            node, pin, target, deadline, ["-e", _TS_PROGRAM], error, expected
         )
-    if (
-        not child["ok"]
-        or not child["cleanup_confirmed"]
-        or child["stdout"] != f"CHECKED:{len(blobs)}".encode()
-        or _file_sha(node) != pin
-    ):
-        raise ValueError(
-            "Staged TypeScript verification failed. Check Node permissions, imports and strict type diagnostics."
-        )
-    return dict(
-        state="PASS",
-        checked=len(blobs),
-        compiler_sha256=_TS_LIB_DIGEST,
-        node_sha256=pin,
-        profile="isolated-strict-es2022",
-        worker_credit=False,
-        inputs={p: sha256(data).hexdigest() for p, data in blobs.items()},
+    return _staged_node_result(
+        blobs, pin, "isolated-strict-es2022", compiler_sha256=_TS_LIB_DIGEST
     )
 
 
-def _staged_blobs(root, deadline, paths, scope, *, typescript=False):
+def _check_staged_javascript(blobs, root, deadline):
+    node, pin = _pinned_staged_node(root)
+    with tempfile.TemporaryDirectory(prefix="cf-js-") as folder:
+        target = Path(folder).resolve()
+        for i, (name, raw) in enumerate(blobs.items()):
+            suffix = Path(name).suffix.lower()
+            unit = target / f"unit{i}{suffix}"
+            unit.write_bytes(raw)
+            error = f"Staged JavaScript syntax check failed for {name}. Check Node permissions and syntax."
+            _run_staged_node(node, pin, target, deadline, ["--check", str(unit)], error)
+    return _staged_node_result(blobs, pin, "isolated-syntax-check")
+
+
+def _staged_source_blobs(root, deadline, paths, scope, predicate, label):
     from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
 
     raw = _check_git(root, deadline, *_INDEX_DIFF)
     if sha256(raw).hexdigest() != scope.get("change_sha256"):
-        raise ValueError("Staged snapshot changed.")
+        raise ValueError(f"Staged {label} snapshot changed.")
     _, entries = _index_changes(raw)
     objects = dict(entries)
     expected = {p["path"]: p["sha256"] for p in scope["captured"]}
     blobs = {}
     for name in paths:
         if name not in objects or name not in expected:
-            raise ValueError("Staged capture changed.")
+            raise ValueError(f"Staged {label} capture changed.")
         data = _check_git(root, deadline, "cat-file", "blob", objects[name])
         if sha256(data).hexdigest() != expected[name]:
-            raise ValueError("Staged content changed.")
-        if typescript and not _isolated_ts_source(name, data):
+            raise ValueError(f"Staged {label} content changed.")
+        if predicate is not None and not predicate(name, data):
             raise ValueError(
-                "Review declaration files, suppressed diagnostics and oversized TypeScript inputs separately."
+                f"Review declaration files, suppressed diagnostics or oversized {label} inputs separately."
             )
         data.decode("utf8")
         blobs[name] = data
     return blobs
+
+
+def _staged_ts_blobs(root, deadline, paths, scope):
+    return _staged_source_blobs(
+        root, deadline, paths, scope, _isolated_ts_source, "TypeScript"
+    )
+
+
+def _staged_js_blobs(root, deadline, paths, scope):
+    return _staged_source_blobs(
+        root, deadline, paths, scope, _isolated_js_source, "JavaScript"
+    )
 
 
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
@@ -1842,7 +1888,7 @@ def _checked_workflows(names, row, scope, compiler):
     }
     if set(expected) != set(names):
         return False
-    blobs = _staged_blobs(*compiler, names, scope)
+    blobs = _staged_source_blobs(*compiler, names, scope, None, "workflow")
     if any(
         sha256(raw).hexdigest() != expected[n] or not staged_workflow_valid(raw)
         for n, raw in blobs.items()
@@ -1865,23 +1911,36 @@ def _remaining_workflow_gaps(other, paths, row, scan, compiler, policy):
     return other
 
 
+def _staged_language_ready(names, row):
+    if not 0 < len(names) <= 32 or row["omitted"]:
+        return False
+    return row["pattern_state"] == "OK" and row["pattern_files"] >= len(names)
+
+
+def _staged_node_configured(key):
+    if key == "typescript":
+        return os.getenv("FACTORY_STAGED_TS_LIB")
+    return os.getenv("FACTORY_STAGED_NODE") and os.getenv("FACTORY_STAGED_NODE_SHA256")
+
+
 def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
     """Discharge only the matching language check. All other gates remain independent."""
     other = _remaining_workflow_gaps(other, paths, row, scan, compiler, policy)
-    if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):
-        root, deadline = compiler
-        names = [p for p in paths if Path(p).suffix.lower() == ".ts"]
-        if (
-            0 < len(names) <= 32
-            and not row["omitted"]
-            and row["pattern_state"] == "OK"
-            and row["pattern_files"] >= len(names)
-        ):
-            blobs = _staged_blobs(
-                root, deadline, names, scan["staged_scope"], typescript=True
-            )
-            row["typescript"] = _compile_staged_typescript(blobs, root, deadline)
-            other = [ext for ext in other if ext != ".ts"]
+    if compiler:
+        lanes = (
+            ("typescript", {".ts"}, _staged_ts_blobs, _compile_staged_typescript),
+            ("javascript", _JS_SUFFIXES, _staged_js_blobs, _check_staged_javascript),
+        )
+        for key, suffixes, capture, check in lanes:
+            if not set(suffixes).intersection(other) or not _staged_node_configured(
+                key
+            ):
+                continue
+            names = [p for p in paths if Path(p).suffix.lower() in suffixes]
+            if _staged_language_ready(names, row):
+                blobs = capture(*compiler, names, scan["staged_scope"])
+                row[key] = check(blobs, *compiler)
+                other = [ext for ext in other if ext not in suffixes]
     if other:
         return [
             "Python static coverage excludes "
