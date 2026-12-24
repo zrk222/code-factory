@@ -526,32 +526,33 @@ def _scan_text(
 ) -> list[Finding]:
     findings: list[Finding] = []
     rules = RULES.get(lang, [])
-    if not rules:
-        return findings
-    if cached == []:
-        return findings
-    lines = text.splitlines()
-    if cached is not None and any(i >= len(lines) for i in cached):
-        cached = None
-    if lang in {"kotlin", "rust", "shell", "powershell"}:
-        hits = sorted(
-            _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
-        )
-    else:
-        hits = _line_hits(lines, rules, native, cached)
-    for index, rule in hits:
-        f = Finding(
-            rule_id=rule["rule_id"],
-            level=rule["severity"],
-            cwe=rule["cwe"],
-            message=rule["message"],
-            uri=rel,
-            line=index + 1,
-            snippet=lines[index].strip()[:240],
-            sha256="",
-        )
-        f.sha256 = f.evidence_digest()
-        findings.append(f)
+    if rules and cached != []:
+        lines = text.splitlines()
+        if cached is not None and any(i >= len(lines) for i in cached):
+            cached = None
+        if lang in {"kotlin", "rust", "shell", "powershell"}:
+            hits = sorted(
+                _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
+            )
+        else:
+            hits = _line_hits(lines, rules, native, cached)
+        for index, rule in hits:
+            f = Finding(
+                rule_id=rule["rule_id"],
+                level=rule["severity"],
+                cwe=rule["cwe"],
+                message=rule["message"],
+                uri=rel,
+                line=index + 1,
+                snippet=lines[index].strip()[:240],
+                sha256="",
+            )
+            f.sha256 = f.evidence_digest()
+            findings.append(f)
+    from . import scan_enterprise_source
+
+    for row in scan_enterprise_source(text, lang, rel):
+        findings.append(Finding(**row))
     return findings
 
 

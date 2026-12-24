@@ -5513,6 +5513,9 @@ def _security_scan_tree(
         )
     findings.extend(configuration_findings(tree, aliases, relative, nodes=nodes))
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
+    from .security_sensors import enterprise_security_findings
+
+    findings.extend(enterprise_security_findings(path, relative, tree))
     retain_native_observations(tree, path, findings)
     return findings
 
