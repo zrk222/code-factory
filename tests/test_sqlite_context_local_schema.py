@@ -1237,3 +1237,28 @@ def test_test_mcp_nested_sqlite_overrides_clear_nested_scope_gap_and_preserve_re
         not in result["gaps"]
     )
     assert len(result["queries"]) == 6
+
+
+def test_db_activity_fast_skip_preserves_direct_imports_and_non_execute_escapes():
+    source = (
+        "def helper_a(x):\n    return x + 1\n" * 15
+        + """
+def direct_conn_subclass():
+    from sqlite3 import Connection
+    class Sub(Connection):
+        def ping(self):
+            return super().execute('SELECT 1').fetchone()
+    return Sub
+
+def leak_without_execute():
+    import sqlite3
+    with sqlite3.connect(':memory:') as db:
+        alias = db
+"""
+    )
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert len(result["queries"]) == 1
+    assert "python_connection_alias_unsupported:main.py" in result["gaps"]
+    assert "python_execute_receiver_unproven:main.py" not in result["gaps"]
+    assert "python_execute_nested_scope_unsupported:main.py" not in result["gaps"]

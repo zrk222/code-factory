@@ -1504,6 +1504,8 @@ def _db_python_context_export_stable(trees, provider, name, import_module):
 
 
 def _db_python_export_scoped_node_unsafe(node, aliases, modules, name, parents, scopes):
+    if not _db_python_export_node_unsafe(node, aliases, modules, name, parents):
+        return False
     visible = _db_python_export_visible_names(node, aliases | modules, parents, scopes)
     return _db_python_export_node_unsafe(
         node, aliases & visible, modules & visible, name, parents
