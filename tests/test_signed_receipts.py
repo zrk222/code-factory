@@ -445,7 +445,23 @@ def test_ci_aggregation_requires_all_source_bound_checks(tmp_path, monkeypatch):
 
 
 def test_ci_workflow_isolates_checks_and_signing_permissions():
+    import yaml
+
     workflow = Path(".github/workflows/signed-receipts.yml").read_text()
+    jobs = yaml.safe_load(workflow)["jobs"]
+    check = jobs["isolated-check"]
+    assert check["timeout-minutes"] == "${{ matrix.check == 'tests' && 60 || 25 }}"
+    assert jobs["sign-and-verify"]["timeout-minutes"] == 35
+    run = next(
+        step["run"]
+        for step in check["steps"]
+        if step.get("name") == "Run fixed audit command"
+    )
+    assert "set -euo pipefail" in run
+    assert "tail --pid=$$" in run
+    assert (
+        "python -m pytest -n 2 -q --junitxml=ci-tests.xml > ci-tests.log 2>&1 ;;" in run
+    )
     assert "check: [tests, architecture, quality, scanner_controls]" in workflow
     assert "needs: [resolve-source, isolated-check]" in workflow
     check_job, attestor = workflow.split("  sign-and-verify:", 1)
