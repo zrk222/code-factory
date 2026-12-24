@@ -106,6 +106,28 @@ def _ast_node_fields_match(
     return True
 
 
+def _fast_parent_map(nodes):
+    """Build {id(child): parent} without generator overhead on stock AST nodes."""
+    ast_cls, list_cls = ast.AST, list
+    parents = {}
+    for node in nodes:
+        ndict = node.__dict__
+        if "_fields" in ndict:
+            for child in ast.iter_child_nodes(node):
+                parents[id(child)] = node
+            continue
+        for field in node._fields:
+            val = ndict.get(field)
+            vt = type(val)
+            if vt is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        parents[id(item)] = node
+            elif isinstance(val, ast_cls):
+                parents[id(val)] = node
+    return parents
+
+
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
@@ -114,14 +136,12 @@ def _ast_matches_source(raw, tree):
             if isinstance(raw, bytes) and len(raw) <= 1_000_000
             else ast.parse(raw)
         )
-        pending, missing, ast_cls, list_cls = (
-            [(parsed_root, tree)],
-            object(),
-            ast.AST,
-            list,
-        )
+        pending = [(parsed_root, tree)]
+        pop = pending.pop
+        missing = object()
+        ast_cls, list_cls = ast.AST, list
         while pending:
-            parsed, captured = pending.pop()
+            parsed, captured = pop()
             if parsed is captured:
                 continue
             if type(parsed) is not type(captured):
@@ -194,18 +214,32 @@ class _LiteralConsumers(_FiniteInputCapture):
             self.complete = False
             return
         total = 0
+        pending_files = []
         for path, tree in snapshots.items():
             raw = source_bytes[path]
-            if not self._snapshot_valid(path, tree, raw):
+            if not self._snapshot_header_valid(path, tree, raw):
                 self._snapshot_incomplete()
                 return
             indexed = self._index_source_nodes(path, tree, total)
             if indexed is None:
                 return
             total, nodes, scope_nodes, load_names, provider_imports = indexed
-            self.parents.update(
-                {id(c): n for n in nodes for c in ast.iter_child_nodes(n)}
+            pending_files.append(
+                (path, tree, raw, nodes, scope_nodes, load_names, provider_imports)
             )
+        for (
+            path,
+            tree,
+            raw,
+            nodes,
+            scope_nodes,
+            load_names,
+            provider_imports,
+        ) in pending_files:
+            if not self._snapshot_valid(path, tree, raw):
+                self._snapshot_incomplete()
+                return
+            self.parents.update(_fast_parent_map(nodes))
             self.provider_attribute_writes.update(
                 finite_provider_attribute_write_index(
                     nodes, self.aliases[path], self.audit, self.parents
@@ -288,11 +322,9 @@ class _LiteralConsumers(_FiniteInputCapture):
                 self._snapshot_incomplete()
                 return False
             nodes = list(self._walk(tree))
-            parents = {
-                id(child): node
-                for node in nodes
-                for child in ast.iter_child_nodes(node)
-            }
+            if not self.snapshot_complete:
+                return False
+            parents = _fast_parent_map(nodes)
             self.provider_attribute_writes.update(
                 finite_provider_attribute_write_index(
                     nodes, self.aliases[path], self.audit, parents
@@ -970,13 +1002,22 @@ class _LiteralConsumers(_FiniteInputCapture):
                 load_names.append(node)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 provider_imports.append(node)
+        if not self.snapshot_complete:
+            return None
         return total, nodes, scope_nodes, load_names, provider_imports
 
-    def _snapshot_valid(self, path, tree, raw):
-        digest = hashlib.sha256(raw).hexdigest()
-        if self.inventory[path] != digest or len(raw) > 1_000_000:
+    def _snapshot_header_valid(self, path, tree, raw):
+        if not isinstance(raw, bytes) or not isinstance(tree, ast.Module):
             return False
-        if digest != getattr(tree, "_oracle_source_sha256", None):
+        if len(raw) > 1_000_000:
+            return False
+        digest = hashlib.sha256(raw).hexdigest()
+        return self.inventory[path] == digest and digest == getattr(
+            tree, "_oracle_source_sha256", None
+        )
+
+    def _snapshot_valid(self, path, tree, raw):
+        if not self._snapshot_header_valid(path, tree, raw):
             return False
         return _ast_matches_source(raw, tree)
 

@@ -790,8 +790,360 @@ def epoch_binding_occurrences(statements, name, per_pass_facts):
     return roots, names[name]
 
 
+_STOCK_SUBTREE_AST_SIZES = _subtree_ast_sizes
+_FP_LEAF_TYPES = frozenset(
+    sub
+    for cls in ast.AST.__subclasses__()
+    for sub in (
+        [cls]
+        + cls.__subclasses__()
+        + [s2 for s1 in cls.__subclasses__() for s2 in s1.__subclasses__()]
+    )
+    if getattr(sub, "_fields", None) == ()
+) | {ast.Constant}
+_FP_NAME_TYPE = ast.Name
+_FP_LOAD_STORE_DEL = frozenset((ast.Load, ast.Store, ast.Del))
+_FP_MISSING = object()
+_FP_FAST_META: dict[
+    type, tuple[str, str, tuple[tuple[str, str, bool], ...], bool, bool]
+] = {}
+_FP_EMPTY_EMITTERS = {ast.Load: "Load()", ast.Store: "Store()", ast.Del: "Del()"}
+
+
+def _fp_is_plain_leaf(
+    node, leaf_types=_FP_LEAF_TYPES, name_t=_FP_NAME_TYPE, lsd=_FP_LOAD_STORE_DEL
+) -> int:
+    """Return exact subtree size (1 or 2) for stdlib leaf AST nodes, else 0."""
+    t = type(node)
+    if t in leaf_types:
+        return 0 if "_fields" in node.__dict__ else 1
+    if t is name_t:
+        ndict = node.__dict__
+        if "_fields" in ndict:
+            return 0
+        ctx = ndict.get("ctx")
+        if type(ctx) in lsd and "_fields" not in ctx.__dict__:
+            return 2
+    return 0
+
+
+def _collect_subtree_children(node, sizes):
+    """Gather child AST work for postorder sizing without generator overhead."""
+    ast_cls, list_cls = ast.AST, list
+    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
+    ndict = node.__dict__
+    total = 1
+    cids = None
+    to_push = None
+    for field in node._fields:
+        val = ndict.get(field)
+        vt = type(val)
+        if vt is list_cls:
+            for item in val:
+                leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
+                if leaf_sz:
+                    total += leaf_sz
+                elif isinstance(item, ast_cls):
+                    iid = id(item)
+                    if iid in sizes:
+                        total += sizes[iid]
+                    else:
+                        cids = [iid] if cids is None else (cids.append(iid) or cids)
+                        to_push = (
+                            [(item, None, 0)]
+                            if to_push is None
+                            else (to_push.append((item, None, 0)) or to_push)
+                        )
+            continue
+        leaf_sz = _fp_is_plain_leaf(val, leaf_types, name_t, lsd)
+        if leaf_sz:
+            total += leaf_sz
+        elif isinstance(val, ast_cls):
+            iid = id(val)
+            if iid in sizes:
+                total += sizes[iid]
+            else:
+                cids = [iid] if cids is None else (cids.append(iid) or cids)
+                to_push = (
+                    [(val, None, 0)]
+                    if to_push is None
+                    else (to_push.append((val, None, 0)) or to_push)
+                )
+    return total, cids, to_push
+
+
+def _fast_subtree_ast_sizes(root) -> dict[int, int]:
+    """Iterative postorder subtree sizes up to 129, rejecting cycles."""
+    if not isinstance(root, ast.AST):
+        return {}
+    sizes, active = {}, set()
+    stack = [(root, None, 0)]
+    pop, append, extend = stack.pop, stack.append, stack.extend
+    while stack:
+        node, children, base_total = pop()
+        nid = id(node)
+        if children is not None:
+            active.remove(nid)
+            total = base_total
+            for cid in children:
+                total += sizes[cid]
+                if total >= 129:
+                    total = 129
+                    break
+            sizes[nid] = total
+            continue
+        if nid in sizes:
+            continue
+        leaf_sz = _fp_is_plain_leaf(node)
+        if leaf_sz:
+            sizes[nid] = leaf_sz
+            continue
+        if nid in active:
+            return {}
+        active.add(nid)
+        total, cids, to_push = _collect_subtree_children(node, sizes)
+        if to_push is None:
+            active.remove(nid)
+            sizes[nid] = 129 if total >= 129 else total
+        else:
+            append((node, cids, total))
+            extend(to_push)
+    return sizes
+
+
+def _fp_class_meta(t):
+    meta = _FP_FAST_META.get(t)
+    if meta is None and t.__module__ in _effects._STDLIB_AST_MODS:
+        fields, attrs = t._fields, t._attributes
+        defaults = frozenset(f for f in fields if getattr(t, f, _FP_MISSING) is None)
+        f_prefixes = tuple((f, f + "=", f in defaults) for f in fields)
+        meta = (
+            t.__name__ + "(",
+            t.__name__ + "()",
+            f_prefixes,
+            bool(attrs),
+            attrs == _effects._LOCATION,
+        )
+        _FP_FAST_META[t] = meta
+    return meta
+
+
+def _fp_loc_coords(ndict):
+    eln = ndict.get("end_lineno")
+    eco = ndict.get("end_col_offset")
+    if eln is None or eco is None or "lineno" not in ndict or "col_offset" not in ndict:
+        return None
+    return ndict["lineno"], ndict["col_offset"], eln, eco
+
+
+def _fp_emit_name(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "id" not in ndict or "ctx" not in ndict:
+        return False
+    ctx_v = ndict["ctx"]
+    ctx_t = type(ctx_v)
+    ctx_d = ctx_v.__dict__
+    if "_fields" in ctx_d or "_attributes" in ctx_d:
+        return False
+    ctx_s = _FP_EMPTY_EMITTERS.get(ctx_t)
+    if ctx_s is None:
+        return False
+    ln, co, eln, eco = coords
+    emit(
+        f"Name(id={ndict['id']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
+        f"end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_constant(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    kind = ndict.get("kind")
+    if kind is None and not _effects._SHOW_NONE:
+        emit(
+            f"Constant(value={ndict['value']!r}, lineno={ln!r}, col_offset={co!r}, "
+            f"end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    else:
+        emit(
+            f"Constant(value={ndict['value']!r}, kind={kind!r}, lineno={ln!r}, "
+            f"col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    return True
+
+
+def _fp_emit_attribute(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if (
+        coords is None
+        or "value" not in ndict
+        or "attr" not in ndict
+        or "ctx" not in ndict
+    ):
+        return False
+    ctx_v = ndict["ctx"]
+    ctx_d = ctx_v.__dict__
+    if "_fields" in ctx_d or "_attributes" in ctx_d:
+        return False
+    ctx_s = _FP_EMPTY_EMITTERS.get(type(ctx_v))
+    if ctx_s is None:
+        return False
+    ln, co, eln, eco = coords
+    emit("Attribute(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", attr={ndict['attr']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
+        f"end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_call(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if (
+        coords is None
+        or "func" not in ndict
+        or "args" not in ndict
+        or "keywords" not in ndict
+    ):
+        return False
+    ln, co, eln, eco = coords
+    emit("Call(func=")
+    _fp_emit_compact_node(ndict["func"], emit)
+    emit(", args=")
+    _fp_emit_compact_node(ndict["args"], emit)
+    emit(", keywords=")
+    _fp_emit_compact_node(ndict["keywords"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_expr(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    emit("Expr(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_keyword(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    arg_v = ndict.get("arg")
+    emit(
+        "keyword(value="
+        if arg_v is None and not _effects._SHOW_NONE
+        else f"keyword(arg={arg_v!r}, value="
+    )
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+_FP_EMITTERS = {
+    ast.Name: _fp_emit_name,
+    ast.Constant: _fp_emit_constant,
+    ast.Attribute: _fp_emit_attribute,
+    ast.Call: _fp_emit_call,
+    ast.Expr: _fp_emit_expr,
+    ast.keyword: _fp_emit_keyword,
+}
+
+
+def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
+    open_p, empty_r, f_prefixes, has_attrs, is_loc = meta
+    if not f_prefixes and not has_attrs:
+        emit(empty_r)
+        return
+    coords = None
+    if has_attrs:
+        coords = _fp_loc_coords(ndict) if is_loc else None
+        if coords is None:
+            emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+            return
+    emit(open_p)
+    first = True
+    show_none = _effects._SHOW_NONE
+    for name, pref, is_def in f_prefixes:
+        val = ndict.get(name, _FP_MISSING)
+        if val is _FP_MISSING:
+            val = getattr(node, name)
+        if val is None and not show_none and is_def:
+            continue
+        if not first:
+            emit(", ")
+        first = False
+        emit(pref)
+        _fp_emit_compact_node(val, emit)
+    if coords is not None:
+        if not first:
+            emit(", ")
+        ln, co, eln, eco = coords
+        emit(
+            f"lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    else:
+        emit(")")
+
+
+def _fp_emit_compact_node(node, emit) -> None:
+    t = type(node)
+    if t is list:
+        if not node:
+            emit("[]")
+            return
+        emit("[")
+        first = True
+        for item in node:
+            if not first:
+                emit(", ")
+            first = False
+            _fp_emit_compact_node(item, emit)
+        emit("]")
+        return
+    if not isinstance(node, ast.AST):
+        emit(repr(node))
+        return
+    ndict = node.__dict__
+    if "_fields" not in ndict and "_attributes" not in ndict:
+        empty = _FP_EMPTY_EMITTERS.get(t)
+        if empty is not None:
+            emit(empty)
+            return
+        spec = _FP_EMITTERS.get(t)
+        if spec is not None and spec(ndict, emit):
+            return
+        meta = _FP_FAST_META.get(t) or _fp_class_meta(t)
+        if meta is not None:
+            _fp_emit_standard_node(node, ndict, meta, emit)
+            return
+    emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+
+
 def _bounded_dump_digest(value):
-    dump = _effects.bounded_ast_text(value)
+    if ast.dump is _effects._AST_DUMP:
+        out: list[str] = []
+        try:
+            _fp_emit_compact_node(value, out.append)
+            dump = "".join(out)
+        except (KeyError, AttributeError):
+            dump = ast.dump(value, include_attributes=True, **_effects._DUMP_OPTIONS)
+    else:
+        dump = _effects.bounded_ast_text(value)
     return hashlib.sha256(
         b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
     ).digest()
@@ -800,11 +1152,16 @@ def _bounded_dump_digest(value):
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
     memo, active = OrderedDict(), set()
-    sizes = _subtree_ast_sizes(tree)
+    sizes = (
+        _fast_subtree_ast_sizes(tree)
+        if _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        else _subtree_ast_sizes(tree)
+    )
     frames = [
         (iter((tree,)), hashlib.sha256(b"factory.structural-ast-digest.v3\0"), None)
     ]
     ast_cls, list_cls = ast.AST, list
+    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
     while frames:
         children, digest, identity = frames[-1]
         value = next(children, StopIteration)
@@ -818,15 +1175,21 @@ def _uncached_structural_ast_fingerprint(tree):
             if frames:
                 frames[-1][1].update(result)
             continue
-        is_ast = isinstance(value, ast_cls)
-        if is_ast or isinstance(value, list_cls):
+        vt = type(value)
+        is_list = vt is list_cls
+        is_ast = not is_list and isinstance(value, ast_cls)
+        if is_ast or is_list or isinstance(value, list_cls):
             identity = id(value)
-            if identity in memo:
-                digest.update(memo[identity])
+            cached = memo.get(identity)
+            if cached is not None:
+                digest.update(cached)
                 continue
             if identity in active:
                 raise ValueError("cyclic AST structural fields")
-            if is_ast and sizes.get(identity, 129) <= 128:
+            if is_ast and (
+                _fp_is_plain_leaf(value, leaf_types, name_t, lsd)
+                or sizes.get(identity, 129) <= 128
+            ):
                 # Reuse only within this traversal. AST objects may change between calls.
                 leaf = _bounded_dump_digest(value)
                 memo[identity] = leaf
@@ -840,7 +1203,7 @@ def _uncached_structural_ast_fingerprint(tree):
                 (
                     children,
                     hashlib.sha256(
-                        (type(value).__name__.encode() if is_ast else b"list") + b"\0"
+                        (vt.__name__.encode() if is_ast else b"list") + b"\0"
                     ),
                     identity,
                 )
@@ -848,7 +1211,7 @@ def _uncached_structural_ast_fingerprint(tree):
         else:
             encoded = repr(value).encode("utf-8", "surrogatepass")
             digest.update(
-                type(value).__name__.encode()
+                vt.__name__.encode()
                 + b":"
                 + str(len(encoded)).encode()
                 + b":"
