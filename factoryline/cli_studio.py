@@ -1019,11 +1019,34 @@ def _live_env(operation):
     return env
 
 
+def _start_live_operation(root, directory, brick, action, arguments, host, is_explain):
+    from .live_activity import LiveOperation, live_input_file, retry_target
+
+    if directory is None:
+        return None
+    try:
+        filename = live_input_file(root, brick, arguments)
+        target_action = "scan" if is_explain else action
+        target = retry_target(root, brick, target_action, arguments) or (
+            arguments[1] if filename else None
+        )
+        return LiveOperation(
+            directory,
+            brick,
+            action,
+            host,
+            input_file=filename,
+            scan_scope=_static_scan_scope,
+            target=target,
+        )
+    except OSError as error:
+        print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
+        return None
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
-    from .live_activity import LiveOperation, live_input_file, retry_target
-
     brick, *arguments = command
     if brick == "factory" and arguments[:1] == ["appforge"]:
         brick, arguments = "appforge", arguments[1:]
@@ -1032,22 +1055,16 @@ def _run_live_operation(
     if argv is None:
         print(f"Could not find {brick} on PATH", file=sys.stderr)
         return 127
-    operation = None
-    if directory is not None:
-        try:
-            filename = live_input_file(root, brick, arguments)
-            operation = LiveOperation(
-                directory,
-                brick,
-                action,
-                host,
-                input_file=filename,
-                scan_scope=_static_scan_scope,
-                target=retry_target(root, brick, action, arguments)
-                or (arguments[1] if filename else None),
-            )
-        except OSError as error:
-            print(f"Factory Live telemetry unavailable: {error}", file=sys.stderr)
+    is_explain = brick == "factory" and arguments == ["scan", "--explain"]
+    operation = _start_live_operation(
+        root, directory, brick, action, arguments, host, is_explain
+    )
+    if is_explain:
+        from .cli_bootstrap import run_live_explain_help
+
+        return run_live_explain_help(
+            root, directory, argv, _live_env(operation), operation
+        )
 
     def record(**state):
         if operation is None:

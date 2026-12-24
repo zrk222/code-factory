@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 from typing import Any
 import re
+from . import SCAN_LEGEND
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _sha
 from . import sha256_hex
@@ -494,8 +495,188 @@ def _recheck_key(row):
     return _sha({k: row.get(k) for k in fields})
 
 
-def _rechecked_scope(row, load):
+_EXPLAIN_SCOPE = "help-explain"
+_EXPLAIN_ARGS = ("scan", "--explain")
+_EXPLAIN_OP_FILE = re.compile(r"^operation-[A-Za-z0-9._-]+\.json$")
+_EXPLAIN_ALLOWED_KEYS = frozenset(
+    {
+        "schema",
+        "brick",
+        "action",
+        "host",
+        "status",
+        "started_at",
+        "heartbeat_at",
+        "elapsed_ms",
+        "exit_code",
+        "verdict",
+        "target_sha256",
+        "receipt_sha256",
+        "app",
+        "session_id",
+    }
+)
+_EXPLAIN_RECHECK_KEYS = frozenset(
+    {
+        "schema",
+        "original",
+        "scope",
+        "target_sha256",
+        "workspace_sha256",
+        "command",
+        "help_sha256",
+        "rerun_file",
+        "rerun_started_at",
+        "rerun_heartbeat_at",
+        "release_approval",
+    }
+)
+
+
+def explain_help_target(root) -> tuple[str, tuple[str, ...]]:
+    """Return the exact legacy target tuple for literal `factory scan --explain`."""
+    return (str(root.resolve()), _EXPLAIN_ARGS)
+
+
+def explain_help_legend_sha256() -> str:
+    """Return the canonical SHA-256 of the exact current `scan --explain` help output."""
+    return _sha(SCAN_LEGEND + "\n")
+
+
+def is_legacy_explain_row(row: Any, root) -> bool:
+    """Strictly match only an unambiguous historical `factory scan --explain` event."""
+    if (
+        not isinstance(row, dict)
+        or root is None
+        or not row.keys() <= _EXPLAIN_ALLOWED_KEYS
+    ):
+        return False
+    # JSON booleans compare equal to integers. Only an actual exit code is evidence.
+    if type(row.get("exit_code")) is not int or not isinstance(row.get("host"), str):
+        return False
+    expected = {
+        "schema": "factory.live-operation.v1",
+        "brick": "factory",
+        "action": "scan",
+        "status": "finished",
+        "exit_code": 0,
+        "verdict": "INCOMPLETE",
+        "receipt_sha256": None,
+        "target_sha256": _sha(explain_help_target(root)),
+    }
+    if not row["host"].strip() or any(row.get(k) != v for k, v in expected.items()):
+        return False
+    return _ordered_help_times(row)
+
+
+def _ordered_help_times(row):
+    started = _parse_time(row.get("started_at"))
+    ended = _parse_time(row.get("heartbeat_at"))
+    return started is not None and ended is not None and started <= ended
+
+
+def _valid_explain_rerun_row(old_row: dict, rerun: Any, payload: dict) -> bool:
+    if not isinstance(rerun, dict):
+        return False
+    if (
+        rerun.get("schema") != "factory.live-operation.v1"
+        or rerun.get("brick") != "factory"
+        or rerun.get("action") != "help"
+        or rerun.get("host") != old_row.get("host")
+        or rerun.get("status") != "finished"
+        or type(rerun.get("exit_code")) is not int
+        or rerun.get("exit_code") != 0
+        or rerun.get("verdict") is not None
+        or rerun.get("receipt_sha256") is not None
+        or rerun.get("target_sha256") != payload["target_sha256"]
+        or rerun.get("started_at") != payload["rerun_started_at"]
+        or rerun.get("heartbeat_at") != payload["rerun_heartbeat_at"]
+    ):
+        return False
+    old_ended = _parse_time(old_row.get("heartbeat_at"))
+    rerun_start = _parse_time(rerun.get("started_at"))
+    rerun_end = _parse_time(rerun.get("heartbeat_at"))
+    return (
+        old_ended is not None
+        and rerun_start is not None
+        and rerun_end is not None
+        and old_ended <= rerun_start <= rerun_end
+    )
+
+
+def build_explain_help_recheck(
+    root, old_row: dict, rerun_file: str, rerun_row: dict, stdout_text: str
+) -> dict[str, Any] | None:
+    """Build a tamper-evident help-explain recheck sidecar if every proof holds."""
+    if stdout_text.replace("\r\n", "\n") != SCAN_LEGEND + "\n":
+        return None
+    if not is_legacy_explain_row(old_row, root):
+        return None
+    if not _EXPLAIN_OP_FILE.fullmatch(str(rerun_file)):
+        return None
+    target_sha = _sha(explain_help_target(root))
+    payload: dict[str, Any] = {
+        "schema": "factory.live-recheck.v1",
+        "original": _recheck_key(old_row),
+        "scope": _EXPLAIN_SCOPE,
+        "target_sha256": target_sha,
+        "workspace_sha256": _sha(str(root.resolve())),
+        "command": list(_EXPLAIN_ARGS),
+        "help_sha256": explain_help_legend_sha256(),
+        "rerun_file": rerun_file,
+        "rerun_started_at": rerun_row.get("started_at"),
+        "rerun_heartbeat_at": rerun_row.get("heartbeat_at"),
+        "release_approval": False,
+    }
+    if not _valid_explain_rerun_row(old_row, rerun_row, payload):
+        return None
+    payload["receipt_sha256"] = _sha(payload)
+    return payload
+
+
+def _rechecked_explain_help(row, load, *, root=None, load_operation=None) -> dict:
+    if root is None or load_operation is None or not is_legacy_explain_row(row, root):
+        return {}
+    key = _recheck_key(row)
+    raw = load(key)
+    if not isinstance(raw, dict):
+        return {}
+    payload = raw.copy()
+    pin = payload.pop("receipt_sha256", None)
+    if (
+        set(payload) != _EXPLAIN_RECHECK_KEYS
+        or payload.get("schema") != "factory.live-recheck.v1"
+        or payload.get("original") != key
+        or payload.get("scope") != _EXPLAIN_SCOPE
+        or payload.get("command") != list(_EXPLAIN_ARGS)
+        or payload.get("release_approval") is not False
+        or payload.get("workspace_sha256") != _sha(str(root.resolve()))
+        or payload.get("target_sha256") != _sha(explain_help_target(root))
+        or payload.get("help_sha256") != explain_help_legend_sha256()
+        or not _EXPLAIN_OP_FILE.fullmatch(str(payload.get("rerun_file")))
+        or pin != _sha(payload)
+    ):
+        return {}
+    if not _valid_explain_rerun_row(
+        row, load_operation(payload["rerun_file"]), payload
+    ):
+        return {}
+    return {
+        "action": "help",
+        "verdict": None,
+        "rechecked_scope": _EXPLAIN_SCOPE,
+        "recheck_sha256": pin,
+        "legacy_action": "scan",
+        "release_approval": False,
+    }
+
+
+def _rechecked_scope(row, load, *, root=None, load_operation=None):
     """A narrow recheck can retire an exact historical issue, never issue a pass."""
+    if row.get("receipt_sha256") is None:
+        return _rechecked_explain_help(
+            row, load, root=root, load_operation=load_operation
+        )
     if (
         row.get("brick") != "factory"
         or row.get("status") != "finished"
