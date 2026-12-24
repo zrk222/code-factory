@@ -1231,4 +1231,9 @@ def test_test_mcp_nested_sqlite_overrides_clear_nested_scope_gap_and_preserve_re
         not in result["gaps"]
     )
     assert "python_execute_argument_effect_unproven:tests/test_mcp.py" in result["gaps"]
-    assert "python_execute_receiver_unproven:tests/test_mcp.py" in result["gaps"]
+    assert "python_execute_receiver_unproven:tests/test_mcp.py" not in result["gaps"]
+    assert (
+        "python_connection_escape_schema_unknown:tests/test_mcp.py"
+        not in result["gaps"]
+    )
+    assert len(result["queries"]) == 6
