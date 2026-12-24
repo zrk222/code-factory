@@ -564,15 +564,19 @@ def _graph_summary(graph: dict[str, Any]) -> dict[str, object]:
     }
 
 
-def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
+def _graph_snapshot(root: Path):
     from .graph_ops import graph_ops_snapshot
 
+    return graph_ops_snapshot(root)
+
+
+def _graph_ops(root: Path, arguments: object) -> dict[str, object]:
     if not isinstance(arguments, dict) or set(arguments) - {"format"}:
         raise McpError("factory.graph_ops accepts only optional format")
     output_format = arguments.get("format", "summary")
     if not isinstance(output_format, str) or output_format not in {"json", "summary"}:
         raise McpError("format must be json or summary")
-    graph = graph_ops_snapshot(root)
+    graph = _graph_snapshot(root)
     payload: dict[str, object] = {"marker": "MCP_GRAPH_OPS_PARITY"}
     payload["graph" if output_format == "json" else "summary"] = (
         graph if output_format == "json" else _graph_summary(graph)
@@ -1606,8 +1610,6 @@ def _update_status(root: Path, arguments: object) -> dict[str, object]:
     else:
         manifest_path = root / ".factory" / "update-manifest.json"
     try:
-        from . import __version__
-
         notice = check_manifest_file(
             str(arguments.get("installed_version", __version__)),
             manifest_path,
@@ -2355,10 +2357,8 @@ def _model_route_audit_tool(_root: Path, arguments: object) -> dict[str, object]
 
 
 def _next_action_tool(root: Path, arguments: object) -> dict[str, object]:
-    from .graph_ops import graph_ops_snapshot
-
     _require_empty(arguments, "factory.next_action")
-    graph = graph_ops_snapshot(root)
+    graph = _graph_snapshot(root)
     return {
         "marker": "MCP_GRAPH_OPS_PARITY",
         "graph_sha256": graph["graph_sha256"],
@@ -2696,33 +2696,35 @@ def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object
 
 
 def _context_brief(root: Path, arguments: object) -> dict[str, object]:
-    from .agui import antigravity_panel
-    from .security_sensors.library_breaches import discover_manifests
+    from .agui import antigravity_panel, discover_manifests
 
     _require_empty(arguments, "factory.context_brief")
     panel = antigravity_panel(root)
     totals = panel.get("totals") or {}
-    manifests = [
-        p.relative_to(root).as_posix() for p in discover_manifests(root)[:12]
-    ]
+    manifests = discover_manifests(root, brief=True)
     blocking = int(totals.get("blocking") or 0)
     fresh = int(totals.get("new") or 0)
     next_step = (
         "Fix blocking Code Factory findings before finishing"
         if blocking
-        else "Run factory check --staged --strict --json to seal staged work"
+        else "Run factory check --staged --json to review staged work"
     )
-    return {
+    brief = {
         "schema": "factory.context-brief.v1",
         "marker": "MCP_CONTEXT_BRIEF_COMPRESSED",
         "workspace": root.name,
         "edited_files": int(totals.get("files") or 0),
         "blocking_findings": blocking,
         "new_findings": fresh,
-        "manifests": manifests,
+        "manifests": [p.relative_to(root).as_posix() for p in manifests[:12]],
+        "manifests_omitted": max(0, len(manifests) - 12),
         "next_action": next_step,
         "authority": dict(_AUTHORITY),
     }
+    while brief["manifests"] and len(_canonical(brief).encode("utf-8")) >= 2048:
+        brief["manifests"].pop()
+        brief["manifests_omitted"] += 1
+    return brief
 
 
 _TOOL_HANDLERS: dict[str, Any] = {
@@ -2825,8 +2827,6 @@ def _tool_call(root: Path, params: object) -> dict[str, object]:
 
 
 def _resource_read(root: Path, params: object) -> dict[str, object]:
-    from .graph_ops import graph_ops_snapshot
-
     if (
         not isinstance(params, dict)
         or set(params) != {"uri"}
@@ -2837,7 +2837,7 @@ def _resource_read(root: Path, params: object) -> dict[str, object]:
     if uri == "factory://status":
         payload = mcp_status(root)
     elif uri == "factory://graph":
-        payload = graph_ops_snapshot(root)
+        payload = _graph_snapshot(root)
     else:
         raise McpError("unknown MCP resource")
     return {
@@ -2879,6 +2879,7 @@ def _tools_list(_root: Path, params: object) -> dict[str, object]:
 # These answer "may I go on?", so an open failure is their answer.
 _DECISION_TOOLS = frozenset(
     {
+        "factory.context_brief",
         "factory.next_action",
         "factory.release_decision",
         "factory.release_readiness",

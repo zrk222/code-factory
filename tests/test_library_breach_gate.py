@@ -8,6 +8,86 @@ import pytest
 from factoryline.security_sensors import library_breaches as lb
 
 
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "MIT OR",
+        "(MIT OR GPL-3.0-only",
+        "MIT OR GPL-3.0-only)",
+        "MIT GPL-3.0-only",
+        "MIT OR @Apache-2.0",
+        "MIT OR Apache-2.0 WITH",
+        "MIT OR Apache-2.0 WITH Imaginary-exception",
+    ],
+)
+def test_invalid_spdx_expression_is_incomplete(expression):
+    compliance = lb.evaluate_license_compliance(
+        [{"name": "dependency", "license": expression}]
+    )
+    assert compliance["verdict"] == "INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"state": "BLOCK"},
+        {"status": "INCOMPLETE"},
+        {"findings": {"severity": "error"}},
+        {"findings": [None]},
+        {"findings": [{}]},
+        {"findings": [{"level": None}]},
+        {"findings": [{"severity": "high"}]},
+        {"findings": [{"severity": "warning", "level": "error"}]},
+    ],
+)
+def test_ci_evidence_rejects_inconsistent_or_malformed_pass(tmp_path, metadata):
+    report = tmp_path / "evidence.json"
+    report.write_text(json.dumps({"verdict": "PASS", **metadata}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        lb.verify_ci_evidence_json(report)
+
+
+def test_ci_evidence_accepts_consistent_pass(tmp_path):
+    report = tmp_path / "evidence.json"
+    evidence = {"state": "OK", "verdict": "PASS", "findings": [{"level": "warning"}]}
+    report.write_text(json.dumps(evidence), encoding="utf-8")
+    assert lb.verify_ci_evidence_json(report) == evidence
+
+
+@pytest.mark.parametrize(
+    ("filename", "text"),
+    [
+        (
+            "Cargo.lock",
+            '[[package]]\nname = "ok"\nversion = "1.0.0"\n[[package]]\nname = "bad"',
+        ),
+        (
+            "poetry.lock",
+            '[[package]]\nname = "ok"\nversion = "1.0.0"\n[[package]]\nversion = "1.0.0"',
+        ),
+        ("go.sum", "github.com/pkg/errors v0.9.1 h1:abc=\nbroken entry"),
+    ],
+)
+def test_partial_lockfile_has_no_verified_pin(tmp_path, filename, text):
+    path = tmp_path / filename
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError):
+        lb.parse_manifest(path)
+    report = lb.check_manifests([path], fetch=fake_osv())
+    assert not report["manifest_sha256"]
+    assert not lb.gate(report, fail_closed=True)
+
+
+def test_spdx_sbom_includes_required_creation_and_package_metadata():
+    sbom = lb.generate_spdx_sbom({"checked": [{"name": "example", "license": "MIT"}]})
+    assert sbom["creationInfo"]["created"].endswith("Z")
+    assert sbom["creationInfo"]["creators"] == ["Tool: Code Factory"]
+    package = sbom["packages"][0]
+    assert package["licenseDeclared"] == "MIT"
+    assert package["copyrightText"] == "NOASSERTION"
+    assert package["filesAnalyzed"] is False
+
+
 @pytest.fixture(autouse=True)
 def _clear_cache():
     lb._CACHE.clear()

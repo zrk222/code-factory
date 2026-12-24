@@ -29,10 +29,10 @@ from threading import RLock
 import time
 from typing import Any, Iterable
 import warnings
-from . import canonical_or_bytes_sha as _sha
-from . import CodedError
+from . import CodedError, canonical_or_bytes_sha as _sha
 from .security_sensors.core import EXT_LANG, _scan_text
 from .security_sensors.fast_checks import check_staged_text
+from .security_sensors.library_breaches import discover_manifests as discover_manifests
 from .the_janitor_core import _scan_lines_for_leads
 
 try:
@@ -49,9 +49,7 @@ EVENT_TYPES = frozenset(
     {"RUN_STARTED", "STATE_SNAPSHOT", "REVIEW_CARD", "INTERRUPT", "RUN_FINISHED"}
 )
 _FORBIDDEN_KEYS = frozenset(
-    set(
-        "credential credentials secret password pat token raw_prompt transcript".split()
-    )
+    "credential credentials secret password pat token raw_prompt transcript".split()
 )
 _RUN_ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,95}$")
 
@@ -344,7 +342,11 @@ def _agy_text_findings(relative: str, text: str) -> list[dict[str, object]]:
             f"{found.message} (CWE-{str(found.cwe).removeprefix('CWE-')})",
             found.snippet,
         )
-        for found in _scan_text(text, lang or ("python" if relative.lower().endswith(".py") else "generic"), relative)
+        for found in _scan_text(
+            text,
+            lang or ("python" if relative.lower().endswith(".py") else "generic"),
+            relative,
+        )
     ]
     lines = text.splitlines()
     for lead in _scan_lines_for_leads(text, relative, True):
@@ -531,9 +533,7 @@ def _agy_store_owner(root: Path) -> str:
     return sha256(f"{Path.home()}\0{root}".encode()).hexdigest()
 
 
-_AGY_ROW_KEYS = frozenset(
-    ("lane", "rule", "severity", "line", "message", "fingerprint", "new")
-)
+_AGY_ROW_KEYS = frozenset("lane rule severity line message fingerprint new".split())
 
 
 def _agy_valid(conversation: object) -> bool:
@@ -892,9 +892,9 @@ def _agy_refresh(root: Path) -> None:
 
 def antigravity_panel(root: Path, *, refresh: bool = False) -> dict[str, object]:
     """Describe the newest audited conversation for the pane."""
-    if refresh and (root / _AGY_STORE).is_file():
-        _agy_refresh(root)
     if (root / _AGY_STORE).is_file():
+        if refresh:
+            _agy_refresh(root)
         with _agy_store(root) as data:
             _newest, conversation = _agy_newest(data)
     else:
@@ -980,10 +980,10 @@ def antigravity_tool_call(
             raise AguiError("AGY_ARGUMENTS_REJECTED", f"{name} takes no arguments")
         return _agy_panel_result(root)
     token = arguments.get("panel_token")
-    if set(arguments) != {"panel_token"} or not (
-        isinstance(token, str)
-        and compare_digest(token.encode(), _AGY_PANEL_TOKEN.encode())
-    ):
+    valid = isinstance(token, str) and compare_digest(
+        token.encode(), _AGY_PANEL_TOKEN.encode()
+    )
+    if set(arguments) != {"panel_token"} or not valid:
         raise AguiError("AGY_APP_ONLY", f"{name} can only be used by the pane")
     if name in {"factory_app_refresh", "factory.app_refresh"}:
         return _agy_panel_result(root, refresh=True)

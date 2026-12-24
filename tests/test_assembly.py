@@ -5795,3 +5795,71 @@ def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
         assert not shutdown_calls
     finally:
         worker_budget.retire_spawn_pool()
+
+
+def test_verify_compiled_target_binds_inventory_and_ignores_project_cache(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / ".factory").mkdir()
+    source = tmp_path / "main.py"
+    source.write_text("value = 1", encoding="utf-8")
+    scan = tc.scan_enterprise_tree
+
+    def trusted_scan(*args, **kwargs):
+        assert kwargs.get("cache_path") is None
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(tc, "scan_enterprise_tree", trusted_scan)
+    before = tc.verify_compiled_target(tmp_path)
+    assert before["verdict"] == "PASS"
+    assert before["build_execution_verified"] is False
+    source.write_text("value = 2", encoding="utf-8")
+    after = tc.verify_compiled_target(tmp_path)
+    assert before["verification_sha256"] != after["verification_sha256"]
+    assert before["source_inventory_sha256"] != after["source_inventory_sha256"]
+    assert (
+        tc.verify_compiled_target(tmp_path, candidate_abi={"x": "int"})["verdict"]
+        == "INCOMPLETE"
+    )
+
+
+def test_verify_compiled_target_rejects_missing_dependency_license_evidence(tmp_path):
+    from factoryline.target_compiler import verify_compiled_target
+
+    (tmp_path / "main.py").write_text("n = 2", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("demo==1.0", encoding="utf-8")
+    for licenses in (None, [], [{"name": "other", "license": "MIT"}]):
+        result = verify_compiled_target(tmp_path, package_licenses=licenses)
+        assert result["verdict"] == "INCOMPLETE"
+        assert result["unlicensed_packages"] == ["demo"]
+    good = verify_compiled_target(
+        tmp_path, package_licenses=[{"name": "demo", "license": "MIT"}]
+    )
+    assert good["verdict"] == "PASS"
+    assert good["sbom"]["cyclonedx_components"] == 1
+    assert good["sbom"]["spdx_packages"] == 1
+    assert good["release_approval"] is False
+
+
+def test_verify_compiled_target_ci_needs_sbom_and_licenses(tmp_path):
+    from factoryline.target_compiler import _verify_enterprise_ci
+
+    root = tmp_path / "target"
+    root.mkdir()
+    (root / "main.py").write_text("x=1", encoding="utf-8")
+    (root / "requirements.txt").write_text("demo==1", encoding="utf-8")
+    out = tmp_path / "result.json"
+    with pytest.raises(ValueError, match="INCOMPLETE"):
+        _verify_enterprise_ci(root, out)
+    policy = root / ".cf-licenses.json"
+    policy.write_text('[{"name":"demo","license":"MIT"}]', encoding="utf-8")
+    _verify_enterprise_ci(root, out)
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["verdict"] == "PASS"
+    assert result["spdx"]["packages"][0]["name"] == "demo"
+    assert result["cyclonedx"]["components"][0]["name"] == "demo"
+    policy.write_text('[{"name":"demo","license":"GPL-3.0-only"}]', encoding="utf-8")
+    with pytest.raises(ValueError, match="BLOCK"):
+        _verify_enterprise_ci(root, out)

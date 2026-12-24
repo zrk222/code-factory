@@ -1,3 +1,4 @@
+# Declare dependency licenses in .cf-licenses.json as an array of name and license objects.
 # Reusable GitLab CI enforcement template for Code Factory
 # Include in .gitlab-ci.yml on protected branches and merge requests.
 
@@ -5,13 +6,22 @@
   image: python:3.11-slim
   stage: test
   variables:
+    GIT_DEPTH: "0"
     FACTORY_VERSION: "0.56.1"
   before_script:
-    - python -m pip install --no-cache-dir "factoryline-code-factory==${FACTORY_VERSION}"
+    - python -I -m pip install --no-cache-dir "factoryline-code-factory==${FACTORY_VERSION}"
   script:
-    - factory check --root . --strict --json
-    - factory audit security --root . --json
-    - python -m factoryline.security_sensors.library_breaches . --fail-closed
+    - set -euo pipefail
+    - CF_BASE="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-${CI_COMMIT_BEFORE_SHA:-HEAD^}}"
+    - RUNNER_TEMP="$(mktemp -d)"
+    - export RUNNER_TEMP
+    - factory check --root . --since "$CF_BASE" --strict --budget 90 --json > "$RUNNER_TEMP/.cf-ci-check.json"
+    - python -I -c "import os; from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json(os.environ['RUNNER_TEMP']+'/.cf-ci-check.json', label='factory-check')"
+    - factory audit security --root . --json > "$RUNNER_TEMP/.cf-ci-security.json"
+    - python -I -c "import os; from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json(os.environ['RUNNER_TEMP']+'/.cf-ci-security.json', label='factory-audit-security')"
+    - python -I -c "import os; from pathlib import Path; from factoryline.target_compiler import _verify_enterprise_ci; _verify_enterprise_ci(Path.cwd(), Path(os.environ['RUNNER_TEMP'])/'.cf-ci-enterprise.json')"
+    - python -I -m factoryline.security_sensors.library_breaches . --fail-closed > "$RUNNER_TEMP/.cf-ci-deps.json"
+    - test -s "$RUNNER_TEMP/.cf-ci-deps.json"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

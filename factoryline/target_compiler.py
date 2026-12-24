@@ -19,6 +19,20 @@ from .capability_packs import target_inventory
 from .app_builder import NO_EVAL, NO_NETWORK, ssat_module, ssat_yaml, write_output_map
 from . import file_sha256 as _file_sha
 from .failure_guidance import explain_failure
+from .security_sensors import (
+    scan_enterprise_tree,
+    scan_prompt_injection_and_bidi,
+    verify_abi_compatibility,
+    verify_ci_evidence_json,
+)
+from .security_sensors.library_breaches import (
+    discover_manifests,
+    evaluate_license_compliance,
+    generate_cyclonedx_sbom,
+    generate_spdx_sbom,
+    _parse_text,
+    _complete_manifest,
+)
 
 
 TARGET_SCHEMA = "factory.target.v1"
@@ -76,7 +90,6 @@ def _validate_request(
             "TRIGGER_UNSUPPORTED",
             f"trigger must be one of {', '.join(SUPPORTED_TRIGGERS)}",
         )
-    from .security_sensors import scan_prompt_injection_and_bidi
 
     if hits := scan_prompt_injection_and_bidi(text, "intent"):
         first = hits[0]
@@ -1391,6 +1404,79 @@ def create_target_from_prd(
     )
 
 
+def _target_inventory(root):
+    packages, errors, pins = [], [], {}
+    for manifest in discover_manifests(root, brief=True):
+        relative = manifest.relative_to(root).as_posix()
+        try:
+            data = manifest.read_bytes()
+            name = manifest.name.lower()
+            text = data.decode("utf-8-sig")
+            entries = _parse_text(name, text)
+            if not entries or not _complete_manifest(name, text, len(entries)):
+                raise ValueError("incomplete dependency inventory")
+            pins[relative] = sha256(data).hexdigest()
+            for eco, package, version in entries:
+                packages.append(
+                    {
+                        "ecosystem": eco,
+                        "name": package,
+                        "version": version,
+                        "status": "PINNED" if version else "UNPINNED",
+                    }
+                )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            errors.append({"manifest": relative, "error": str(exc)})
+    return packages, errors, pins
+
+
+def _target_abi(baseline, candidate, required, built, reasons):
+    if baseline is not None and candidate is None:
+        reasons.append("missing_candidate_abi")
+    if candidate is not None and baseline is None:
+        reasons.append("missing_baseline_abi")
+    if baseline is None or candidate is None:
+        if not required:
+            return None
+        baseline, candidate = {}, {}
+    return verify_abi_compatibility(
+        baseline, candidate, required_targets=required, built_targets=built
+    )
+
+
+def _target_licenses(packages, package_licenses, project_license, manifest_errors):
+    licenses = package_licenses or []
+    licensed = {row.get("name") for row in licenses}
+    missing = sorted({pkg["name"] for pkg in packages} - licensed)
+    license_check = evaluate_license_compliance(
+        licenses, project_license=project_license
+    )
+    if not any((packages, licenses, manifest_errors)):
+        license_check["verdict"] = "NOT_APPLICABLE"
+    elif (missing or manifest_errors) and license_check["verdict"] == "PASS":
+        license_check["verdict"] = "INCOMPLETE"
+    return license_check, missing
+
+
+def _target_verdict(scan, license_check, abi, reasons):
+    results = [scan["verdict"]]
+    if license_check["verdict"] != "NOT_APPLICABLE":
+        results.append(license_check["verdict"])
+    if abi is not None:
+        results.append(abi["verdict"])
+    if "BLOCK" in results or scan["findings"]:
+        return "BLOCK"
+    if reasons or any(result != "PASS" for result in results):
+        return "INCOMPLETE"
+    return "PASS"
+
+
+def _verification_digest(value):
+    return sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 def verify_compiled_target(
     out_dir: Path | str,
     *,
@@ -1400,62 +1486,72 @@ def verify_compiled_target(
     built_targets: list[str] | None = None,
     project_license: str = "MIT",
     package_licenses: list[dict[str, str]] | None = None,
+    max_files: int = 50_000,
 ) -> dict[str, Any]:
     """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
-    from .security_sensors import (
-        scan_enterprise_tree,
-        verify_abi_compatibility,
-    )
-    from .security_sensors.library_breaches import (
-        discover_manifests,
-        evaluate_license_compliance,
-        generate_cyclonedx_sbom,
-        generate_spdx_sbom,
-        parse_manifest,
-    )
-
     root = Path(out_dir).resolve()
     if not root.is_dir():
-        raise TargetCompileError("TARGET_DIR_MISSING", f"target directory not found: {root}")
-    cache_file = root / ".factory" / "enterprise-scan-cache.json" if (root / ".factory").is_dir() else None
-    tree_scan = scan_enterprise_tree(root, cache_path=cache_file)
-    findings = tree_scan["findings"]
-    files_scanned = tree_scan["files_scanned"]
-
-    manifests = discover_manifests(root)
-    checked_pkgs: list[dict[str, Any]] = []
-    for manifest in manifests:
-        for eco, name, ver in parse_manifest(manifest):
-            checked_pkgs.append({"ecosystem": eco, "name": name, "version": ver, "status": "PINNED" if ver else "UNPINNED"})
-    dep_stub = {"checked": checked_pkgs, "breaches": []}
-    sbom_cdx = generate_cyclonedx_sbom(dep_stub, project_name=root.name)
-    sbom_spdx = generate_spdx_sbom(dep_stub, project_name=root.name)
-    license_check = (
-        evaluate_license_compliance(package_licenses, project_license=project_license)
-        if package_licenses is not None
-        else {"schema": "factory.license-compliance.v1", "verdict": "PASS", "checked_count": 0, "violations": [], "unknown": []}
-    )
-    abi_check = (
-        verify_abi_compatibility(
-            baseline_abi or {},
-            candidate_abi if candidate_abi is not None else (baseline_abi or {}),
-            required_targets=required_targets,
-            built_targets=built_targets,
+        raise TargetCompileError(
+            "TARGET_DIR_MISSING", f"target directory not found: {root}"
         )
-        if baseline_abi is not None or required_targets
-        else None
+    # A project-supplied cache cannot attest to its own contents.
+    tree_scan = scan_enterprise_tree(root, max_files=max_files)
+    findings = tree_scan["findings"]
+    packages, manifest_errors, pins = _target_inventory(root)
+    inventory = {"checked": packages, "breaches": []}
+    sbom_cdx = generate_cyclonedx_sbom(inventory, project_name=root.name)
+    sbom_spdx = generate_spdx_sbom(inventory, project_name=root.name)
+    license_check, missing = _target_licenses(
+        packages, package_licenses, project_license, manifest_errors
     )
-    blocked = bool(findings) or license_check["verdict"] == "BLOCK" or (abi_check is not None and abi_check["verdict"] == "BLOCK")
-    incomplete = not blocked and license_check["verdict"] == "INCOMPLETE"
-    verdict = "BLOCK" if blocked else ("INCOMPLETE" if incomplete else "PASS")
+    reasons = list(tree_scan["incomplete_reasons"])
+    abi_check = _target_abi(
+        baseline_abi, candidate_abi, required_targets, built_targets, reasons
+    )
+    if manifest_errors:
+        reasons.append("manifest_parse_errors")
+    if missing:
+        reasons.append("missing_package_licenses")
+    if any(pkg["status"] == "UNPINNED" for pkg in packages):
+        reasons.append("unpinned_dependencies")
+    if license_check["verdict"] == "INCOMPLETE":
+        reasons.append("unknown_licenses")
+    verdict = _target_verdict(tree_scan, license_check, abi_check, reasons)
     core = {
         "schema": "factory.target-verification.v1",
         "verdict": verdict,
-        "files_scanned": files_scanned,
+        "scan_verdict": tree_scan["verdict"],
+        "files_scanned": tree_scan["files_scanned"],
+        "source_inventory_sha256": tree_scan["source_inventory_sha256"],
+        "manifest_sha256": pins,
+        "unlicensed_packages": missing,
+        "scope": "static_source_and_declared_inputs",
+        "build_execution_verified": False,
+        "release_approval": False,
+        "declared_inputs_sha256": _verification_digest(
+            [
+                baseline_abi,
+                candidate_abi,
+                required_targets,
+                built_targets,
+                project_license,
+                package_licenses,
+            ]
+        ),
+        "files_skipped": tree_scan["files_skipped"],
+        "incomplete_reasons": reasons,
+        "unreadable_files": tree_scan["unreadable_files"],
+        "oversized_files": tree_scan["oversized_files"],
+        "binary_files": tree_scan["binary_files"],
+        "skipped_symlinks": tree_scan["skipped_symlinks"],
+        "manifest_errors": manifest_errors,
         "finding_count": len(findings),
         "findings": findings,
-        "manifests": [m.relative_to(root).as_posix() for m in manifests],
-        "sbom": {"cyclonedx_components": len(sbom_cdx["components"]), "spdx_packages": len(sbom_spdx["packages"])},
+        "manifests": sorted([*pins, *(error["manifest"] for error in manifest_errors)]),
+        "sbom": {
+            "cyclonedx_components": len(sbom_cdx["components"]),
+            "spdx_packages": len(sbom_spdx["packages"]),
+        },
         "license_compliance": license_check,
         "abi": abi_check,
     }
@@ -1467,3 +1563,22 @@ def verify_compiled_target(
             json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
+
+
+def _verify_enterprise_ci(root: Path, evidence: Path) -> None:
+    """Read declared licenses, generate both SBOMs and require complete target evidence."""
+    policy = root / ".cf-licenses.json"
+    if policy.is_symlink():
+        raise ValueError("license declarations must be a local regular file")
+    licenses = None
+    if policy.exists():
+        if not policy.is_file():
+            raise ValueError("invalid license file")
+        licenses = json.loads(policy.read_text(encoding="utf-8"))
+        if not isinstance(licenses, list) or not all(
+            isinstance(row, dict) for row in licenses
+        ):
+            raise ValueError("expected an array of license declarations")
+    report = verify_compiled_target(root, package_licenses=licenses)
+    evidence.write_text(json.dumps(report), encoding="utf-8")
+    verify_ci_evidence_json(evidence, label="enterprise source and SBOM")

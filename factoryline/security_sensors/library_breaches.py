@@ -15,12 +15,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import threading
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
+
+import tomllib
 
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_CHUNK = 500  # OSV accepts up to 1000 queries per batch
@@ -129,58 +133,54 @@ def parse_pipfile_lock(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _parse_toml_packages(text: str, ecosystem: str) -> list[tuple[str, str, str]]:
+    packages = tomllib.loads(text).get("package", [])
+    if not isinstance(packages, list):
+        raise ValueError("lockfile packages must be an array")
+    out = []
+    for package in packages:
+        if not isinstance(package, dict):
+            raise ValueError("invalid lockfile package")
+        name = package.get("name")
+        version = _locked_version(package.get("version"))
+        if not isinstance(name, str) or not re.fullmatch(
+            r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name
+        ):
+            raise ValueError("invalid lockfile package name")
+        if not version:
+            raise ValueError("invalid lockfile package version")
+        out.append((ecosystem, name, version))
+    return out
+
+
 def parse_cargo_lock(text: str) -> list[tuple[str, str, str]]:
     """Rust Cargo.lock: extract pinned crates.io package name/version pairs."""
-    out: list[tuple[str, str, str]] = []
-    name, version = "", ""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line == "[[package]]":
-            if name and version:
-                out.append(("crates.io", name, version))
-            name, version = "", ""
-        elif line.startswith("name = "):
-            name = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("version = "):
-            version = _locked_version(line.split("=", 1)[1].strip().strip('"'))
-    if name and version:
-        out.append(("crates.io", name, version))
-    return out
+    return _parse_toml_packages(text, "crates.io")
+
+
+_GO_SUM_ROW = re.compile(
+    r"(\S+) v([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*)(?:/go\.mod)? h1:[A-Za-z0-9+/]+=*"
+)
 
 
 def parse_go_sum(text: str) -> list[tuple[str, str, str]]:
     """Go go.sum: extract pinned module/version pairs."""
-    out: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    pairs: dict[tuple[str, str, str], None] = {}
     for raw in text.splitlines():
-        parts = raw.split()
-        if len(parts) < 2:
+        line = raw.strip()
+        if not line:
             continue
-        mod, ver = parts[0], parts[1].split("/")[0].lstrip("v")
-        locked = _locked_version(ver)
-        if mod and (mod, locked) not in seen:
-            seen.add((mod, locked))
-            out.append(("Go", mod, locked))
-    return out
+        match = _GO_SUM_ROW.fullmatch(" ".join(line.split()))
+        if not match:
+            raise ValueError("invalid Go checksum entry")
+        module, version = match.groups()
+        pairs[("Go", module, version)] = None
+    return list(pairs)
 
 
 def parse_poetry_lock(text: str) -> list[tuple[str, str, str]]:
     """Python poetry.lock: extract pinned PyPI package name/version pairs."""
-    out: list[tuple[str, str, str]] = []
-    name, version = "", ""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line == "[[package]]":
-            if name and version:
-                out.append(("PyPI", name, version))
-            name, version = "", ""
-        elif line.startswith("name = "):
-            name = line.split("=", 1)[1].strip().strip('"')
-        elif line.startswith("version = "):
-            version = _locked_version(line.split("=", 1)[1].strip().strip('"'))
-    if name and version:
-        out.append(("PyPI", name, version))
-    return out
+    return _parse_toml_packages(text, "PyPI")
 
 
 def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
@@ -201,22 +201,31 @@ def _parse_text(name: str, text: str):
     return parse_requirements(text)
 
 
-def discover_manifests(root: Path) -> list[Path]:
+def discover_manifests(root: Path, *, brief: bool = False) -> list[Path]:
     """requirements*.txt, package-lock.json, Pipfile.lock, poetry.lock, Cargo.lock and go.sum under root
     (skipping vendored and build directories), in sorted order."""
     skip = {"node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__"}
+    if brief:
+        skip.add(".factory")
     found = []
-    for p in sorted(root.rglob("*")):
-        # Only folders below root count: a checkout under /build/... is fine.
-        inner = p.relative_to(root).parts[:-1]
-        if not p.is_file() or any(part in skip for part in inner):
-            continue
-        n = p.name.lower()
-        if n in ("package-lock.json", "pipfile.lock", "poetry.lock", "cargo.lock", "go.sum") or (
-            n.startswith("requirements") and n.endswith(".txt")
-        ):
-            found.append(p)
-    return found
+    for directory, children, names in os.walk(root):
+        children[:] = [name for name in children if name not in skip]
+        for name in names:
+            if _manifest_name(name.lower()):
+                path = Path(directory, name)
+                if path.is_file() and not path.is_symlink():
+                    found.append(path)
+    return sorted(found)
+
+
+def _manifest_name(name: str) -> bool:
+    return name in (
+        "package-lock.json",
+        "pipfile.lock",
+        "poetry.lock",
+        "cargo.lock",
+        "go.sum",
+    ) or (name.startswith("requirements") and name.endswith(".txt"))
 
 
 def _entry(key: tuple[str, str, str], status: str, **extra) -> dict:
@@ -316,7 +325,13 @@ def check_dependencies(
 
 
 def _complete_manifest(name, text, parsed):
-    if name in ("package-lock.json", "pipfile.lock", "poetry.lock", "cargo.lock", "go.sum"):
+    if name in (
+        "package-lock.json",
+        "pipfile.lock",
+        "poetry.lock",
+        "cargo.lock",
+        "go.sum",
+    ):
         return True
     # Includes, editable/path declarations and unparsed lines require review.
     declarations = sum(
@@ -334,9 +349,12 @@ def check_manifests(paths: Iterable[Path], **kw) -> dict:
         if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
             continue
         data = path.read_bytes()
-        text = data.decode("utf-8-sig")
         name = path.name.lower()
-        parsed = _parse_text(name, text)
+        try:
+            text = data.decode("utf-8-sig")
+            parsed = _parse_text(name, text)
+        except ValueError:
+            continue
         pairs.extend(parsed)
         if parsed and _complete_manifest(name, text, len(parsed)):
             pins[str(path)] = hashlib.sha256(data).hexdigest()
@@ -415,7 +433,13 @@ def generate_cyclonedx_sbom(
         name = str(item.get("name", ""))
         ver = str(item.get("version", ""))
         ref = _purl(eco, name, ver)
-        comp = {"type": "library", "bom-ref": ref, "name": name, "version": ver or "unpinned", "purl": ref}
+        comp = {
+            "type": "library",
+            "bom-ref": ref,
+            "name": name,
+            "version": ver or "unpinned",
+            "purl": ref,
+        }
         if item.get("license"):
             comp["licenses"] = [{"license": {"id": str(item["license"])}}]
         components.append(comp)
@@ -426,7 +450,11 @@ def generate_cyclonedx_sbom(
         "specVersion": "1.5",
         "version": 1,
         "metadata": {
-            "component": {"type": "application", "name": project_name, "version": project_version}
+            "component": {
+                "type": "application",
+                "name": project_name,
+                "version": project_version,
+            }
         },
         "components": components,
         "vulnerabilities": vulnerabilities,
@@ -442,13 +470,17 @@ def generate_spdx_sbom(report: dict, *, project_name: str = "workspace") -> dict
         name = str(item.get("name", ""))
         ver = str(item.get("version", ""))
         spdx_id = f"SPDXRef-Package-{idx}"
+        license_id = str(item.get("license") or "NOASSERTION")
         packages.append(
             {
                 "SPDXID": spdx_id,
                 "name": name,
                 "versionInfo": ver or "NOASSERTION",
                 "downloadLocation": "NOASSERTION",
-                "licenseConcluded": str(item.get("license") or "NOASSERTION"),
+                "filesAnalyzed": False,
+                "licenseConcluded": license_id,
+                "licenseDeclared": license_id,
+                "copyrightText": "NOASSERTION",
                 "externalRefs": [
                     {
                         "referenceCategory": "PACKAGE-MANAGER",
@@ -471,12 +503,33 @@ def generate_spdx_sbom(report: dict, *, project_name: str = "workspace") -> dict
         "SPDXID": "SPDXRef-DOCUMENT",
         "name": project_name,
         "documentNamespace": f"https://code-factory.local/spdx/{project_name}",
+        "creationInfo": {
+            "created": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "creators": ["Tool: Code Factory"],
+        },
         "packages": packages,
         "relationships": relationships,
     }
 
 
-_SPDX_TOKEN_RE = re.compile(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.+-]+", re.IGNORECASE)
+_SPDX_TOKEN_RE = re.compile(r"\(|\)|[^\s()]+")
+_SPDX_ID_RE = re.compile(r"[A-Z0-9][A-Z0-9.-]*\+?")
+_SPDX_OPERATORS = {"AND", "OR", "WITH"}
+_SPDX_EXCEPTIONS = {
+    "AUTOCONF-EXCEPTION-2.0",
+    "AUTOCONF-EXCEPTION-3.0",
+    "BISON-EXCEPTION-2.2",
+    "CLASSPATH-EXCEPTION-2.0",
+    "FONT-EXCEPTION-2.0",
+    "GCC-EXCEPTION-2.0",
+    "GCC-EXCEPTION-3.1",
+    "LLVM-EXCEPTION",
+    "OPENSSL-EXCEPTION",
+}
+_SPDX_VERDICT_ORDER = {
+    "AND": ("BLOCK", "UNKNOWN", "PASS"),
+    "OR": ("PASS", "UNKNOWN", "BLOCK"),
+}
 
 
 def _eval_spdx_atom(token: str, commercial_or_permissive: bool) -> str:
@@ -485,64 +538,73 @@ def _eval_spdx_atom(token: str, commercial_or_permissive: bool) -> str:
         return "UNKNOWN"
     if commercial_or_permissive and norm in _STRONG_COPYLEFT_LICENSES:
         return "BLOCK"
-    if norm in _PERMISSIVE_LICENSES or norm in _WEAK_COPYLEFT_LICENSES or not commercial_or_permissive:
+    if (
+        norm in _PERMISSIVE_LICENSES
+        or norm in _WEAK_COPYLEFT_LICENSES
+        or not commercial_or_permissive
+    ):
         return "PASS"
     return "UNKNOWN"
 
 
+class _SpdxParser:
+    def __init__(self, expr: str, commercial_or_permissive: bool) -> None:
+        self.tokens = _SPDX_TOKEN_RE.findall(expr.upper())
+        self.pos = 0
+        self.commercial_or_permissive = commercial_or_permissive
+
+    def accept(self, token: str) -> bool:
+        if self.pos < len(self.tokens) and self.tokens[self.pos] == token:
+            self.pos += 1
+            return True
+        return False
+
+    def parse_chain(self, operator: str, operand: Callable[[], str]) -> str:
+        order = _SPDX_VERDICT_ORDER[operator]
+        verdict = operand()
+        while self.accept(operator):
+            verdict = min(verdict, operand(), key=order.index)
+        return verdict
+
+    def parse_atom(self) -> str:
+        if self.accept("("):
+            verdict = self.parse_or()
+            if not self.accept(")"):
+                raise ValueError("unclosed SPDX group")
+            return verdict
+        token = self.tokens[self.pos]
+        if token in _SPDX_OPERATORS or not _SPDX_ID_RE.fullmatch(token):
+            raise ValueError("invalid SPDX license identifier")
+        self.pos += 1
+        if self.accept("WITH"):
+            if self.tokens[self.pos] not in _SPDX_EXCEPTIONS:
+                raise ValueError("unrecognized SPDX exception")
+            self.pos += 1
+        return _eval_spdx_atom(token, self.commercial_or_permissive)
+
+    def parse_and(self) -> str:
+        return self.parse_chain("AND", self.parse_atom)
+
+    def parse_or(self) -> str:
+        return self.parse_chain("OR", self.parse_and)
+
+
 def _eval_spdx_expression(expr: str, commercial_or_permissive: bool) -> str:
     """Evaluate compound SPDX expressions supporting parentheses, WITH, AND, and OR."""
-    tokens = _SPDX_TOKEN_RE.findall(expr)
-    if not tokens:
+    parser = _SpdxParser(expr, commercial_or_permissive)
+    try:
+        verdict = parser.parse_or()
+    except (IndexError, ValueError, RecursionError):
         return "UNKNOWN"
-    pos = 0
+    return verdict if parser.pos == len(parser.tokens) else "UNKNOWN"
 
-    def parse_or() -> str:
-        nonlocal pos
-        res = parse_and()
-        while pos < len(tokens) and tokens[pos].upper() == "OR":
-            pos += 1
-            rhs = parse_and()
-            if res == "PASS" or rhs == "PASS":
-                res = "PASS"
-            elif res == "UNKNOWN" or rhs == "UNKNOWN":
-                res = "UNKNOWN"
-            else:
-                res = "BLOCK"
-        return res
 
-    def parse_and() -> str:
-        nonlocal pos
-        res = parse_atom()
-        while pos < len(tokens) and tokens[pos].upper() == "AND":
-            pos += 1
-            rhs = parse_atom()
-            if res == "BLOCK" or rhs == "BLOCK":
-                res = "BLOCK"
-            elif res == "UNKNOWN" or rhs == "UNKNOWN":
-                res = "UNKNOWN"
-            else:
-                res = "PASS"
-        return res
-
-    def parse_atom() -> str:
-        nonlocal pos
-        if pos >= len(tokens):
-            return "UNKNOWN"
-        tok = tokens[pos]
-        if tok == "(":
-            pos += 1
-            val = parse_or()
-            if pos < len(tokens) and tokens[pos] == ")":
-                pos += 1
-            return val
-        pos += 1
-        base = _eval_spdx_atom(tok, commercial_or_permissive)
-        if pos < len(tokens) and tokens[pos].upper() == "WITH":
-            pos += 2  # skip WITH <exception-id>
-        return base
-
-    return parse_or()
+def _license_verdict(violations: list, unknown: list, allow_unknown: bool) -> str:
+    if violations:
+        return "BLOCK"
+    if unknown and not allow_unknown:
+        return "INCOMPLETE"
+    return "PASS"
 
 
 def evaluate_license_compliance(
@@ -554,7 +616,9 @@ def evaluate_license_compliance(
 ) -> dict:
     """Flag strong-copyleft leaks (GPL/AGPL/SSPL) across simple & compound SPDX expressions."""
     proj_norm = str(project_license or "MIT").strip().upper()
-    commercial_or_permissive = proj_norm in _PERMISSIVE_LICENSES or proj_norm == "PROPRIETARY"
+    commercial_or_permissive = (
+        proj_norm in _PERMISSIVE_LICENSES or proj_norm == "PROPRIETARY"
+    )
     exempt = {str(p).lower() for p in (allowlist or ())}
     violations = []
     unknown = []
@@ -567,7 +631,13 @@ def evaluate_license_compliance(
         lic = str(pkg.get("license") or "").strip()
         outcome = _eval_spdx_expression(lic, commercial_or_permissive)
         if outcome == "UNKNOWN":
-            unknown.append({"name": name, "license": lic or "NOASSERTION", "reason": "unknown_license"})
+            unknown.append(
+                {
+                    "name": name,
+                    "license": lic or "NOASSERTION",
+                    "reason": "unknown_license",
+                }
+            )
         elif outcome == "BLOCK":
             violations.append(
                 {
@@ -576,20 +646,226 @@ def evaluate_license_compliance(
                     "reason": f"strong copyleft ({lic}) incompatible with {project_license}",
                 }
             )
-    if violations:
-        verdict = "BLOCK"
-    elif unknown and not allow_unknown:
-        verdict = "INCOMPLETE"
-    else:
-        verdict = "PASS"
     return {
         "schema": "factory.license-compliance.v1",
         "project_license": project_license,
-        "verdict": verdict,
+        "verdict": _license_verdict(violations, unknown, allow_unknown),
         "checked_count": checked,
         "violations": violations,
         "unknown": unknown,
     }
+
+
+def attach_code_provenance(
+    receipt: dict[str, Any],
+    *,
+    author_kind: str,
+    source_sha256: str,
+    agent_model: str | None = None,
+    agent_provider: str | None = None,
+) -> dict[str, Any]:
+    """Embed hash-bound AI-vs-human code provenance inside an evidence receipt."""
+    if author_kind not in {"human", "ai_agent", "co_authored"}:
+        raise ValueError("author_kind must be human, ai_agent, or co_authored")
+    if not re.fullmatch(r"[0-9a-f]{64}", str(source_sha256 or "")):
+        raise ValueError("source_sha256 must be a lowercase 64-hex SHA-256 digest")
+    core = {
+        "schema": "factory.code-provenance.v1",
+        "author_kind": author_kind,
+        "source_sha256": source_sha256,
+        "agent_model": str(agent_model)[:80] if agent_model else None,
+        "agent_provider": str(agent_provider)[:80] if agent_provider else None,
+        "privacy": {"contains_raw_prompt": False, "contains_credentials": False},
+    }
+    provenance = {
+        **core,
+        "provenance_sha256": hashlib.sha256(
+            json.dumps(
+                core, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+    return {**receipt, "code_provenance": provenance}
+
+
+def verify_reproducible_builds(
+    build_a: dict[str, str],
+    build_b: dict[str, str],
+    *,
+    builder_a: str = "env-a",
+    builder_b: str = "env-b",
+) -> dict[str, Any]:
+    """Verify bit-for-bit SHA-256 artifact parity across two isolated hermetic builds."""
+    if not build_a or not build_b:
+        return {
+            "schema": "factory.reproducible-build.v1",
+            "verdict": "BLOCK",
+            "reproducible": False,
+            "reason": "both build artifact manifests must be non-empty",
+            "mismatches": [],
+            "missing_in_b": sorted(build_a),
+            "extra_in_b": sorted(build_b),
+        }
+    mismatches = []
+    missing_in_b = sorted(set(build_a) - set(build_b))
+    extra_in_b = sorted(set(build_b) - set(build_a))
+    for name in sorted(set(build_a) & set(build_b)):
+        da, db = str(build_a[name]).lower(), str(build_b[name]).lower()
+        if (
+            not (
+                re.fullmatch(r"[0-9a-f]{64}", da) and re.fullmatch(r"[0-9a-f]{64}", db)
+            )
+            or da != db
+        ):
+            mismatches.append({"artifact": name, builder_a: da, builder_b: db})
+    ok = not mismatches and not missing_in_b and not extra_in_b
+    core = {
+        "schema": "factory.reproducible-build.v1",
+        "builders": [builder_a, builder_b],
+        "artifact_count": len(build_a),
+        "verdict": "PASS" if ok else "BLOCK",
+        "reproducible": ok,
+        "mismatches": mismatches,
+        "missing_in_b": missing_in_b,
+        "extra_in_b": extra_in_b,
+    }
+    return {
+        **core,
+        "reproducibility_sha256": hashlib.sha256(
+            json.dumps(
+                core, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+
+
+_C_DECL_RE = re.compile(
+    r"(?m)^\s*(?:extern\s+(?:\"C\"\s+)?|EXPORT\s+|__declspec\s*\(\s*dllexport\s*\)\s+)?([A-Za-z_][\w\s\*]+?)\s+([A-Za-z_]\w*)\s*(\([^;{}]*\))\s*;"
+)
+_TS_EXPORT_RE = re.compile(
+    r"(?m)^\s*export\s+(?:declare\s+)?(?:function|const|class|interface|type)\s+([A-Za-z_]\w*)\s*([^\n;{]*)"
+)
+
+
+def extract_c_abi_symbols(header_text: str) -> dict[str, str]:
+    """Extract exported C function symbol -> normalized signature map from a .h header."""
+    out: dict[str, str] = {}
+    for ret, name, params in _C_DECL_RE.findall(header_text):
+        sig = f"{' '.join(ret.split())} {' '.join(params.split())}"
+        out[name] = sig
+    return out
+
+
+def extract_ts_exports(dts_text: str) -> dict[str, str]:
+    """Extract exported TypeScript symbol -> normalized declaration map from a .d.ts file."""
+    return {
+        name: " ".join(sig.split()) for name, sig in _TS_EXPORT_RE.findall(dts_text)
+    }
+
+
+def verify_abi_compatibility(
+    baseline_exports: dict[str, str],
+    candidate_exports: dict[str, str],
+    *,
+    required_targets: Iterable[str] | None = None,
+    built_targets: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Verify public ABI symbol stability and multi-target cross-compilation completeness."""
+    removed = sorted(set(baseline_exports) - set(candidate_exports))
+    added = sorted(set(candidate_exports) - set(baseline_exports))
+    changed = [
+        {
+            "symbol": sym,
+            "baseline": baseline_exports[sym],
+            "candidate": candidate_exports[sym],
+        }
+        for sym in sorted(set(baseline_exports) & set(candidate_exports))
+        if baseline_exports[sym] != candidate_exports[sym]
+    ]
+    req = sorted(set(required_targets or ()))
+    built = sorted(set(built_targets or ()))
+    missing_targets = sorted(set(req) - set(built))
+    compatible = not removed and not changed and not missing_targets
+    core = {
+        "schema": "factory.abi-verification.v1",
+        "verdict": "PASS" if compatible else "BLOCK",
+        "compatible": compatible,
+        "removed_symbols": removed,
+        "changed_signatures": changed,
+        "added_symbols": added,
+        "required_targets": req,
+        "built_targets": built,
+        "missing_targets": missing_targets,
+    }
+    return {
+        **core,
+        "abi_sha256": hashlib.sha256(
+            json.dumps(
+                core, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
+        ).hexdigest(),
+    }
+
+
+def _require_passing_ci_state(data: dict, label: str) -> None:
+    states = [data[key] for key in ("verdict", "state", "status") if key in data]
+    if not states:
+        raise ValueError(f"{label}: missing verdict/state in evidence")
+    for state in states:
+        if not isinstance(state, str) or state.upper() not in {"PASS", "OK", "CLEAN"}:
+            raise ValueError(f"{label}: non-passing verdict {state}")
+
+
+def _require_nonblocking_ci_finding(row: object, label: str) -> None:
+    if not isinstance(row, dict):
+        raise ValueError(f"{label}: finding must be a JSON object")
+    levels = [row[key] for key in ("severity", "level") if key in row]
+    if not levels:
+        raise ValueError(f"{label}: finding must declare severity or level")
+    for level in levels:
+        if not isinstance(level, str):
+            raise ValueError(f"{label}: finding severity must be a string")
+        normalized = level.strip().lower()
+        if normalized in {"critical", "error", "fatal", "high"}:
+            raise ValueError(f"{label}: blocking {normalized} finding present")
+        if normalized not in {
+            "info",
+            "low",
+            "medium",
+            "none",
+            "note",
+            "warning",
+            "warn",
+        }:
+            raise ValueError(f"{label}: unrecognized finding severity {level}")
+
+
+def verify_ci_evidence_json(path: Path | str, *, label: str = "gate") -> dict:
+    """Fail-closed CI evidence checker: refuses missing, invalid, INCOMPLETE, or BLOCK reports."""
+    target = Path(path)
+    if not target.is_file():
+        raise ValueError(f"{label}: missing evidence file {target}")
+    raw = target.read_text(encoding="utf-8-sig").strip()
+    if not raw:
+        raise ValueError(f"{label}: evidence file is empty")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"{label}: evidence payload must be a JSON object")
+    _require_passing_ci_state(data, label)
+    findings = data.get("findings", [])
+    if not isinstance(findings, list):
+        raise ValueError(f"{label}: findings must be a JSON array")
+    for row in findings:
+        _require_nonblocking_ci_finding(row, label)
+    return data
+
+
+def _incomplete_dependency_report(report: dict) -> bool:
+    return (
+        bool(report.get("unknown_count"))
+        or bool(report.get("unpinned_count"))
+        or report.get("manifest_sha256", {}).keys() != set(report.get("manifests", []))
+    )
 
 
 def gate(
@@ -610,13 +886,7 @@ def gate(
         lv = license_report.get("verdict")
         if lv == "BLOCK" or (fail_closed and lv != "PASS"):
             return False
-    if fail_closed and (
-        report.get("unknown_count")
-        or report.get("unpinned_count")
-        or len(report.get("manifest_sha256", {})) != len(report.get("manifests", []))
-    ):
-        return False
-    return True
+    return not (fail_closed and _incomplete_dependency_report(report))
 
 
 def main(argv: list[str] | None = None) -> int:

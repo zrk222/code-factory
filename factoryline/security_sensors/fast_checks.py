@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 import base64
 import json
@@ -23,14 +23,19 @@ from typing import Any
 
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
-from . import library_breaches as lb
-from .core import EXT_LANG, iter_source_files, scan_tree
+from . import library_breaches as lb, staged_source_problem
+from .core import (
+    EXT_LANG,
+    iter_source_files,
+    scan_tree,
+    _workflow_structure,
+    _yaml_documents,
+)
 from .. import canonical_sha
 from .. import compat_sha
 from .. import read_bounded, sha256_hex
 from collections import Counter
 from io import StringIO
-from itertools import chain
 import codecs
 import hashlib
 
@@ -53,6 +58,7 @@ _TEXT_KINDS = {
     ".markdown": "markdown",
 }
 _WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
+_GITLAB_TEMPLATE = re.compile(r"(?:.*/)?gitlab-ci-[^/]+\.ya?ml", re.IGNORECASE)
 _CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
 
 
@@ -62,22 +68,23 @@ def _reject_json_constant(value: str) -> None:
 
 def _text_kind(name: str) -> str | None:
     """Other YAML may be a template, so only workflow files are parsed strictly."""
-    if _WORKFLOW.fullmatch(name.replace("\\", "/")):
+    path = name.replace("\\", "/")
+    if _WORKFLOW.fullmatch(path) or _GITLAB_TEMPLATE.fullmatch(path):
         return "workflow"
     return _TEXT_KINDS.get(Path(name).suffix.lower())
 
 
-def _check_workflow(text: str) -> None:
-    """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
-    for _ in _policy_yaml(text):
+def _check_workflow(text: str, name: str = "") -> None:
+    """Reject invalid YAML, repeated keys and invalid GitHub or GitLab template structure."""
+    documents = _yaml_documents(text)
+    for _ in _yaml_policy_nodes(documents):
         pass
-    root = next(iter(_yaml_documents(text)), None)
-    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
-    if not {"on", "jobs"} <= set(keys):
-        raise ValueError("workflow needs on and jobs")
+    _workflow_structure(documents, _GITLAB_TEMPLATE.fullmatch(name.replace("\\", "/")))
 
 
-def _staged_text_problem(raw: bytes, kind: str, toml, name: str = "") -> tuple[int, str] | None:
+def _staged_text_problem(
+    raw: bytes, kind: str, toml, name: str = ""
+) -> tuple[int, str] | None:
     try:
         text = raw.decode("utf-8-sig" if kind != "toml" else "utf-8")
     except UnicodeDecodeError as exc:
@@ -85,24 +92,20 @@ def _staged_text_problem(raw: bytes, kind: str, toml, name: str = "") -> tuple[i
     if "\0" in text:
         return text.count("\n", 0, text.index("\0")) + 1, "Remove the NUL byte."
     if marker := _CONFLICT.search(text):
-        return text.count(
-            "\n", 0, marker.start()
-        ) + 1, "Resolve the merge conflict markers."
+        line = text.count("\n", 0, marker.start()) + 1
+        return line, "Resolve the merge conflict markers."
     try:
         if kind == "json":
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
         elif kind == "workflow":
-            _check_workflow(text)
+            _check_workflow(text, name)
         elif kind == "source":
-            from . import staged_source_problem
-
             return staged_source_problem(text, name)
     except (ValueError, RecursionError) as exc:
-        return getattr(
-            exc, "lineno", None
-        ) or 1, f"Fix {kind.upper()} syntax or parser limits."
+        line = getattr(exc, "lineno", None) or 1
+        return line, f"Fix {kind.upper()} syntax or parser limits."
     return None
 
 
@@ -150,7 +153,9 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         checked += 1
         row["checked"] += 1
-        if problem := _staged_text_problem((root / name).read_bytes(), kind, toml, name):
+        if problem := _staged_text_problem(
+            (root / name).read_bytes(), kind, toml, name
+        ):
             line, guidance = problem
             row["failed"] += 1
             findings.append(
@@ -1034,18 +1039,12 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _yaml_documents(text):
-    """Parse without building objects, so tags and templates run nothing."""
-    import yaml
-
-    try:
-        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
-    except yaml.YAMLError:
-        raise ValueError("invalid YAML") from None
-
-
 def _policy_yaml(text):
-    for root in _yaml_documents(text):
+    yield from _yaml_policy_nodes(_yaml_documents(text))
+
+
+def _yaml_policy_nodes(documents):
+    for root in documents:
         todo = [root]
         seen = set()
         while todo:
