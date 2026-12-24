@@ -768,34 +768,6 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
-def _scan_auth_key(workspace):
-    """Never trust a key in the checkout or in the configurable cache directory."""
-    home = Path.home().resolve() / ".factoryline"
-    if home.resolve() != home or home.is_relative_to(workspace):
-        return None
-    home.mkdir(mode=0o700, exist_ok=True, parents=True)
-    path = home / "python-scan-v1.key"
-    try:
-        with os.fdopen(
-            os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o600,
-            ),
-            "wb",
-        ) as f:
-            f.write(os.urandom(32))
-    except FileExistsError:
-        pass
-    meta = path.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
-        return None
-    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
-        return None
-    key = path.read_bytes() if meta.st_size == 32 else b""
-    return key if len(key) == 32 else None
-
-
 def _scan_input_key(root, options):
     """Bind shared inputs separately from the full list of source byte bindings."""
     audit = _review_backend()
@@ -850,7 +822,11 @@ def _scan_input_key(root, options):
 
 
 def _scan_memo(workspace, options):
-    from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
+    from .repo_coordination import (
+        _make_scan_shard,
+        _scan_auth_key,
+        _static_scan_cache_dir,
+    )
 
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
@@ -2572,6 +2548,7 @@ def _database_workspace_context(
         dialect = config.get("dialect", "sqlite" if candidates else "postgres")
         order = config.get("migration_order")
         if oracle_snapshots is None and not released:
+            trees = None
             result = iq.database_structure(selected, dialect, migration_order=order)
         else:
             trees = streamed.trees | {
@@ -2582,6 +2559,12 @@ def _database_workspace_context(
                 == hashlib.sha256(raw).hexdigest()
             }
             result = iq._database_structure(selected, dialect, order, trees, released)
+        from . import database_context_audit as dca
+        from .repo_coordination import resolve_imported_ddl_tables
+
+        imported_schemas = resolve_imported_ddl_tables(
+            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+        )
         if "dialect" not in config and not iq._sqlite_projection_confirmed(
             result, candidates
         ):
@@ -2592,6 +2575,8 @@ def _database_workspace_context(
     result["discovery"] = _database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
+    if locals().get("imported_schemas"):
+        result["discovery"]["imported_schema_modules"] = imported_schemas
     if released:
         result["discovery"]["python_sources_streamed"] = len(released)
     result["configuration_sources"] = bindings

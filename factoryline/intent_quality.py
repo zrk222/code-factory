@@ -3625,6 +3625,7 @@ def _ty_assertion_provider_mutated(module, aliases):
 # Native database context is a static projection only.  Its cache stores canonical
 # JSON bytes (never parser objects or source text) so callers cannot mutate entries.
 _DB_CACHE: dict[str, bytes] = {}
+_DB_CACHE_ORIGINAL = _DB_CACHE
 _DB_CACHE_BYTES = 0
 _DB_CACHE_LOCK = threading.RLock()
 _DB_LOG_FILTER_LOCK = threading.RLock()
@@ -4310,10 +4311,21 @@ def _db_cache_key(
 def _db_cache_read(key):
     with _DB_CACHE_LOCK:
         cached = _DB_CACHE.get(key)
-    return json.loads(cached) if cached is not None else None
+    if cached is not None:
+        return json.loads(cached)
+    from .repo_coordination import disk_runtime_clean, read_disk_cache
+
+    if not disk_runtime_clean(_DB_CACHE, _DB_CACHE_ORIGINAL):
+        return None
+    disk = read_disk_cache("db", key)
+    if disk is not None:
+        _db_cache_store_mem(
+            key, json.dumps(disk, sort_keys=True, separators=(",", ":")).encode()
+        )
+    return disk
 
 
-def _db_cache_write(key, serialized):
+def _db_cache_store_mem(key, serialized):
     global _DB_CACHE_BYTES
     if len(serialized) > 4_000_000:
         return
@@ -4328,6 +4340,15 @@ def _db_cache_write(key, serialized):
             _DB_CACHE_BYTES -= len(removed)
         _DB_CACHE[key] = serialized
         _DB_CACHE_BYTES += len(serialized)
+
+
+def _db_cache_write(key, serialized):
+    _db_cache_store_mem(key, serialized)
+    from .repo_coordination import write_db_disk_cache_bytes
+
+    write_db_disk_cache_bytes(
+        key, serialized, mem_cache=_DB_CACHE, expected_mem_cache=_DB_CACHE_ORIGINAL
+    )
 
 
 def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):

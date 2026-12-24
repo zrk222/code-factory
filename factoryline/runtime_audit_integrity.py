@@ -925,12 +925,20 @@ def _workspace_source_hashes(snapshots, files):
 
 
 def _workspace_snapshot_nodes(snapshots):
+    ast_cls = ast.AST
     for path in sorted(snapshots, key=str):
         pending = [(snapshots[path], None)]
         while pending:
             node, parent = pending.pop()
             yield node, parent
-            pending.extend((child, node) for child in ast.iter_child_nodes(node))
+            for field in node._fields:
+                value = getattr(node, field, None)
+                if isinstance(value, ast_cls):
+                    pending.append((value, node))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, ast_cls):
+                            pending.append((item, node))
 
 
 def _workspace_provider_mutation(snapshots):

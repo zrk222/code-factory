@@ -148,6 +148,7 @@ ORACLE_CONTEXT_CACHE_TTL_SECONDS = 300
 DEFAULT_ORACLE_SOURCE_RETENTION_BYTES = 16 * 1024 * 1024
 MAX_ORACLE_SOURCE_RETENTION_BYTES = 64 * 1024 * 1024
 _ORACLE_CONTEXT_CACHE: OrderedDict[str, tuple[str, int, float]] = OrderedDict()
+_ORACLE_CONTEXT_CACHE_ORIGINAL = _ORACLE_CONTEXT_CACHE
 _ORACLE_CONTEXT_CACHE_BYTES = 0
 _ORACLE_CONTEXT_CACHE_HITS = 0
 _ORACLE_CONTEXT_CACHE_MISSES = 0
@@ -167,6 +168,9 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_MISSES = 0
 
     static_scan_cache_clear(disable_disk=True)
+    from .repo_coordination import project_context_cache_clear
+
+    project_context_cache_clear(disable_disk=True)
 
 
 def _oracle_context_cache_info() -> dict[str, int]:
@@ -181,70 +185,30 @@ def _oracle_context_cache_info() -> dict[str, int]:
 
 def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
     from .context_efficiency import oracle_context_cache_context
+    from .repo_coordination import oracle_cache_read_module
 
-    global _ORACLE_CONTEXT_CACHE_BYTES, _ORACLE_CONTEXT_CACHE_HITS
-    global _ORACLE_CONTEXT_CACHE_MISSES
-    with _ORACLE_CONTEXT_CACHE_LOCK:
-        if (cached := _ORACLE_CONTEXT_CACHE.get(key)) is None:
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-            return None
-        payload, size, created = cached
-        if time.monotonic() - created > ORACLE_CONTEXT_CACHE_TTL_SECONDS:
-            _ORACLE_CONTEXT_CACHE.pop(key, None)
-            _ORACLE_CONTEXT_CACHE_BYTES -= size
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-            return None
-        _ORACLE_CONTEXT_CACHE.move_to_end(key)
-    try:
-        if not integrity.NativeOraclePayload.valid(payload, key):
-            raise ValueError("oracle cache payload is not native or current")
-        document = json.loads(payload)
-        contexts = {
-            Path(item["path"]): oracle_context_cache_context(
-                item, decode_structural_context
-            )
-            for item in document["contexts"]
-        }
-        edges = document["edges"]
-        with _ORACLE_CONTEXT_CACHE_LOCK:
-            _ORACLE_CONTEXT_CACHE_HITS += 1
-        return contexts, edges
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        with _ORACLE_CONTEXT_CACHE_LOCK:
-            removed = _ORACLE_CONTEXT_CACHE.pop(key, None)
-            if removed is not None:
-                _ORACLE_CONTEXT_CACHE_BYTES -= removed[1]
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-        return None
+    return oracle_cache_read_module(
+        sys.modules[__name__],
+        key,
+        time.monotonic(),
+        oracle_context_cache_context,
+        decode_structural_context,
+    )
 
 
 def _oracle_context_cache_write(key: str, contexts: dict, edges: list) -> None:
     from .context_efficiency import oracle_context_cache_record
+    from .repo_coordination import oracle_cache_write_module
 
-    global _ORACLE_CONTEXT_CACHE_BYTES
-    rows = [
-        oracle_context_cache_record(path, context, encode_structural_context)
-        for path, context in sorted(contexts.items(), key=lambda item: str(item[0]))
-    ]
-    document = {"contexts": rows, "edges": edges}
-    payload = integrity.NativeOraclePayload(
-        json.dumps(document, sort_keys=True, separators=(",", ":")), key
+    oracle_cache_write_module(
+        sys.modules[__name__],
+        key,
+        contexts,
+        edges,
+        time.monotonic(),
+        oracle_context_cache_record,
+        encode_structural_context,
     )
-    size = len(payload.encode("utf-8")) + len(key) + 32
-    with _ORACLE_CONTEXT_CACHE_LOCK:
-        if size > MAX_ORACLE_CONTEXT_CACHE_BYTES:
-            return
-        previous = _ORACLE_CONTEXT_CACHE.pop(key, None)
-        if previous is not None:
-            _ORACLE_CONTEXT_CACHE_BYTES -= previous[1]
-        _ORACLE_CONTEXT_CACHE[key] = (payload, size, time.monotonic())
-        _ORACLE_CONTEXT_CACHE_BYTES += size
-        while (
-            len(_ORACLE_CONTEXT_CACHE) > MAX_ORACLE_CONTEXT_CACHE_ENTRIES
-            or _ORACLE_CONTEXT_CACHE_BYTES > MAX_ORACLE_CONTEXT_CACHE_BYTES
-        ):
-            _, (_, removed_bytes, _) = _ORACLE_CONTEXT_CACHE.popitem(last=False)
-            _ORACLE_CONTEXT_CACHE_BYTES -= removed_bytes
 
 
 def _unique_fields(pairs: list) -> dict:
@@ -3728,15 +3692,17 @@ def _oracle_context_cache_key(
     )
     from . import credential_endpoint_admission, security_effect_audit
     from .credential_role_identity_effects import security_value_helper_epoch
+    from .repo_coordination import (
+        mark_ephemeral_key,
+        stable_oracle_bindings_fingerprint,
+    )
 
     helpers += security_value_helper_epoch() + argument_role_proof_helpers()
-
+    helper_fps, binding_fps, disk_eligible = stable_oracle_bindings_fingerprint(
+        helpers, (credential_endpoint_admission, security_effect_audit)
+    )
     identity = {
-        "credential_bindings": [
-            (owner.__name__, name, id(value), id(getattr(value, "__code__", None)))
-            for owner in (credential_endpoint_admission, security_effect_audit)
-            for name, value in sorted(vars(owner).items())
-        ],
+        "credential_bindings": binding_fps,
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),
         "sources": manifest,
@@ -3745,12 +3711,11 @@ def _oracle_context_cache_key(
         "source_limit": MAX_BYTES,
         "source_retention_limit": retention_limit,
         "python": [sys.implementation.name, *sys.version_info[:3]],
-        "helpers": [
-            (id(helper), id(getattr(helper, "__code__", None))) for helper in helpers
-        ],
+        "helpers": helper_fps,
     }
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-    return sha256(encoded).hexdigest()
+    digest = sha256(encoded).hexdigest()
+    return digest if disk_eligible else mark_ephemeral_key(digest)
 
 
 def _reachable_oracle_functions(tree, aliases):
