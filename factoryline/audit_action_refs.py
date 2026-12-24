@@ -3441,6 +3441,7 @@ def _scan_chunk(payload):
     from .credential_role_constructor_provider import (
         _own_security_snapshot,
         _restore_scan_sources,
+        _rebind_worker_callbacks as rebind,
     )
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
@@ -3482,10 +3483,11 @@ def _scan_chunk(payload):
                 return None  # A digest did not match, so the batch rebuilt its trees.
             rows = []
             for path, calls, bindings, context in items:
-                if (tree := snapshots.get(path)) is None:
+                context = {**context, **shared}
+                tree = snapshots.get(path)
+                if tree is None or not rebind(context, snapshots, fingerprints):
                     return None
                 args = patterns, retained.get(path), tree, fingerprints.get(path)
-                context = {**context, **shared}
                 scan = audit._security_scan_file_snapshot
                 rows.append(
                     (path, scan(workspace, path, calls, bindings, context, *args))

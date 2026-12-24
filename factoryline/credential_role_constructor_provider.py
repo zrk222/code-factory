@@ -5307,6 +5307,7 @@ def _captured_security_snapshot_model(
 
 _SPAWN_LOCAL_KEYS = frozenset(
     {
+        "_callback_source_trees",
         "_security_source_context",
         "_security_launch_configs",
         "_security_provider_mutation_cache",
@@ -5363,6 +5364,40 @@ def _restore_scan_sources(payload):
     return restored
 
 
+def _rebind_worker_callbacks(context, snapshots, fingerprints):
+    """Recreate callback context from the worker's verified model or fall back."""
+    callbacks = {}
+    for name, expected in context.pop("_spawn_callback_pins", {}).items():
+        path = Path(name)
+        if path not in snapshots or fingerprints.get(path) != expected:
+            return False
+        callbacks[name] = (snapshots[path], expected)
+    if callbacks:
+        context["_callback_source_trees"] = callbacks
+    return True
+
+
+def _spawn_scan_context(ctx, retained):
+    """Send callback identities, never the parent process's ASTs."""
+    kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
+    callbacks = ctx.get("_callback_source_trees", {})
+    if not isinstance(callbacks, dict):
+        return None
+    pins = {}
+    for name, entry in callbacks.items():
+        if not isinstance(name, str) or Path(name) not in retained:
+            return None
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return None
+        tree, fingerprint = entry
+        if not isinstance(tree, ast.Module) or not isinstance(fingerprint, str):
+            return None
+        pins[name] = fingerprint
+    if pins:
+        kept["_spawn_callback_pins"] = pins
+    return kept
+
+
 def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
@@ -5372,9 +5407,9 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
         return None
     cleaned = []
     for path, calls, bindings, ctx, _tree in jobs:
-        if ctx.get("_callback_source_trees"):
+        kept = _spawn_scan_context(ctx, retained)
+        if kept is None:
             return None
-        kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
     buckets = [[] for _ in range(bucket_count)]

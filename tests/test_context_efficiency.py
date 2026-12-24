@@ -8727,3 +8727,44 @@ def test_scan_cache_permission_denied_stops_after_one_exclusive_create(
     assert path.parent == tmp_path and path.name.startswith(".scan-")
     assert flags & repo.os.O_EXCL and flags & repo.os.O_CREAT and mode == 0o600
     assert not list(tmp_path.iterdir())
+
+
+def test_spawn_scan_chunks_rebind_callback_trees_and_refuse_stale_sources(
+    tmp_path, monkeypatch
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    caller, helper = tmp_path / "caller.py", tmp_path / "helper.py"
+    retained = {
+        caller: b"from helper import invoke",
+        helper: b"def invoke(callback): return callback()",
+    }
+    parent = ast.parse(retained[helper])
+    fp = audit._oracle_tree_fingerprint(parent)
+    source = helper.as_posix()
+    ctx = {"_callback_source_trees": {source: (parent, fp)}}
+    jobs = [(caller, (), {}, ctx, None)]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 1, tmp_path, retained, set(), False, {}, tuple(retained)
+    )
+    assert chunks and "_callback_source_trees" not in chunks[0][6][0][3]
+    seen = []
+
+    def inspect_context(workspace, path, calls, bindings, context, *args):
+        tree, digest = context["_callback_source_trees"][source]
+        assert tree is not parent and digest == fp == audit._oracle_tree_fingerprint(
+            tree
+        )
+        seen.append(path)
+        return []
+
+    monkeypatch.setattr(audit, "_security_scan_file_snapshot", inspect_context)
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is not None
+    assert seen == [caller]
+    ctx["_callback_source_trees"][source] = (parent, "stale")
+    bad = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 1, tmp_path, retained, set(), False, {}, tuple(retained)
+    )
+    assert bad is None or scan_pool._run_spawned_scan_chunk(bad[0]) is None
+    assert seen == [caller]

@@ -922,3 +922,43 @@ with sqlite3.connect(':memory:') as db:
     assert "python_execute_receiver_unproven:main.py" not in result["gaps"]
     assert "python_connection_escaped_schema_unproven:main.py" in result["gaps"]
     assert "query_table_unresolved:things" in result["gaps"]
+
+
+def test_db_mark_local_schema_misses_skips_unrelated_files_and_reuses_trees(
+    monkeypatch,
+):
+    from hashlib import sha256
+    from factoryline import intent_quality as quality
+
+    raw = b'query = "CREATE TABLE items (id INT)"'
+    digest = sha256(raw).hexdigest()
+    inputs = [(f"m{i}.py", raw, digest, "python") for i in range(20)]
+    gaps = ["query_table_unresolved:missing"]
+    query = {"source": {"path": "m1.py"}, "tables": ["missing"]}
+    scoped = {
+        "source": {"path": "m2.py"},
+        "tables": ["missing"],
+        "scoped_tables": {"missing": {}},
+    }
+    expected = [query.copy(), scoped.copy()]
+    quality._db_mark_local_schema_misses(inputs, expected, gaps)
+    assert expected == [{**query, "local_schema_miss": True}, scoped]
+    tree = ast.parse(raw)
+    tree._db_source_sha256 = digest
+    calls, parse = [], ast.parse
+
+    def counted(value, *args, **kwargs):
+        calls.append(value)
+        return parse(value, *args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", counted)
+    actual = [query.copy(), scoped.copy()]
+    quality._db_mark_local_schema_misses(
+        inputs, actual, gaps, python_trees={"m1.py": tree}
+    )
+    assert actual == expected and calls == []
+    tree._db_source_sha256 = "changed"
+    quality._db_mark_local_schema_misses(
+        inputs, [query.copy(), scoped.copy()], gaps, python_trees={"m1.py": tree}
+    )
+    assert calls == [raw]
