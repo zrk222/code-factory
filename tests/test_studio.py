@@ -15024,3 +15024,62 @@ def test_live_gate_uses_the_recording_host_for_each_ide(monkeypatch):
         assert live.client_app("terminal") == live.client_app(host), host
     monkeypatch.setenv("FACTORY_LIVE_APP", "shared-viewer")
     assert live.client_app("terminal") == "shared-viewer"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--staged"],
+        ["--root", ".", "--staged"],
+        ["--staged", "--root", "."],
+        ["--staged", "--root", "other"],
+        ["--staged", "--static-only"],
+        ["--root", "."],
+    ],
+)
+def test_live_recheck_staged_matches_only_same_root_and_profile(
+    tmp_path, monkeypatch, flags
+):
+    from types import SimpleNamespace
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        live_activity as live,
+    )
+
+    root = tmp_path.resolve()
+    old, current = root / "old.json", root / "current.json"
+    prior = {"staged_scope": {"kind": "git_index"}}
+    prior["run_receipt_sha256"] = live.compat_sha(prior)
+    snapshot = {
+        "base": "a" * 40,
+        "head": "b" * 40,
+        "paths": ["x.py"],
+        "change_sha256": "d" * 64,
+    }
+    report = dict(scope="pr", verdict="WARN", snapshot=snapshot, lanes=[_scan_lane()])
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.write_live_record(old, prior)
+    live.write_live_record(current, report)
+    target = live.retry_target(root, "factory", "scan", ["scan", *flags])
+    failure = dict(
+        action="scan",
+        target_sha256=live.compat_sha(target),
+        receipt_sha256=prior["run_receipt_sha256"],
+        heartbeat_at="2026-01-01T00:00:00Z",
+    )
+    success = dict(
+        action="check",
+        clean_commit=True,
+        exit_code=0,
+        receipt_sha256=report["receipt_sha256"],
+        started_at="2026-01-02T00:00:00Z",
+    )
+    monkeypatch.setattr(boot, "_recheck_operations", lambda *_: [failure, success])
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: snapshot)
+    opts = SimpleNamespace(host="codex", recheck_receipt=(old, current, "staged"))
+    if "other" in flags or "--static-only" in flags or "--staged" not in flags:
+        with pytest.raises(ValueError, match="original failure"):
+            boot._recheck_input(root, root, opts, 0)
+    else:
+        assert boot._recheck_input(root, root, opts, 0)[2] == failure

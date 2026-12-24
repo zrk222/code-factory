@@ -415,10 +415,10 @@ def _recheck_operations(directory, host):
         yield row
 
 
-def _active_recheck(directory, host, target, pin, current):
+def _active_recheck(directory, host, targets, pin, current):
     failed, finished = [], []
     for row in _recheck_operations(directory, host):
-        if row.get("target_sha256") == target and row.get("receipt_sha256") == pin:
+        if row.get("target_sha256") in targets and row.get("receipt_sha256") == pin:
             failed.append(row)
         if (
             row.get("receipt_sha256") == current
@@ -631,10 +631,16 @@ def _recheck_input(root, directory, options, deadline):
         )
         return prior, current, row, evidence
     action = "scan" if staged else "check"
-    argv = [action, "--root", "."] + (["--staged"] if staged else ["--since", base])
-    target = live.compat_sha(live.retry_target(root, "factory", action, argv))
+    # Preserve the actual receipt and retry key. Only the default root and
+    # ordering of the same flags are equivalent here.
+    args = ["--staged"] if staged else ["--since", base]
+    forms = (args, ["--root", ".", *args], [*args, "--root", "."])
+    targets = tuple(
+        live.compat_sha(live.retry_target(root, "factory", action, [action, *flags]))
+        for flags in forms
+    )
     row = _active_recheck(
-        directory, options.host, target, prior[field], current["receipt_sha256"]
+        directory, options.host, targets, prior[field], current["receipt_sha256"]
     )
     return prior, current, row, None
 
