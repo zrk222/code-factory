@@ -983,7 +983,7 @@ def _live_action(arguments: list[str]) -> str:
     """Help and version probes never count as successful retries."""
     from .live_activity import BRIDGE_ACTIONS, OPERATIONS
 
-    if "--help" in arguments or "-h" in arguments:
+    if "--help" in arguments or "-h" in arguments or arguments == ["scan", "--explain"]:
         return "help"
     if "--version" in arguments:
         return "version"

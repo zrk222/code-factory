@@ -9366,6 +9366,9 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     directory = live.live_directory(tmp_path, create=True)
     assert _live_action(["scan", "--output-contract"]) == "help"
     assert _live_action(["scan", "--pre-commit-config"]) == "help"
+    assert _live_action(["scan", "--explain"]) == "help"
+    for extra in (".", "--staged", "--json"):
+        assert _live_action(["scan", "--explain", extra]) == "scan"
 
     def scan(args, state=None, pin="f" * 64):
         target = live.retry_target(tmp_path, "factory", "scan", ["scan", *args])
