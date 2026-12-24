@@ -4590,7 +4590,7 @@ def _project_provider_inventory(nodes, aliases, parents, bindings, projector):
 
 
 def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
-    """Reuse an already-verified snapshot tree only when bytes, digest and stock parser match."""
+    """Reuse a verified snapshot tree only when object identity, bytes, digest, and AST fingerprint match."""
     if ast.parse is not import_context._STOCK_AST_PARSE:
         return None
     model = getattr(module, "_security_source_model", None)
@@ -4599,13 +4599,16 @@ def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
     inventory = getattr(model, "inventory", None)
     snapshots = getattr(model, "snapshots", None)
     source_bytes = getattr(model, "source_bytes", None)
-    if not (isinstance(inventory, dict) and isinstance(snapshots, dict) and isinstance(source_bytes, dict)):
+    fps = getattr(model, "producer_fingerprints", None)
+    if not all(isinstance(m, dict) for m in (inventory, snapshots, source_bytes, fps)):
         return None
-    by_sha = cache.get(("foreign_tree_by_sha", id(model))) if isinstance(cache, dict) else None
+    key = ("foreign_tree_by_sha", id(model))
+    cached = cache.get(key) if isinstance(cache, dict) else None
+    by_sha = cached[1] if cached is not None and cached[0] is model else None
     if by_sha is None:
         by_sha = {sha: (p, snapshots[p]) for p, sha in inventory.items() if p in snapshots}
         if isinstance(cache, dict) and len(cache) < 4096:
-            cache[("foreign_tree_by_sha", id(model))] = by_sha
+            cache[key] = (model, by_sha)
     hit = by_sha.get(source_hash)
     if hit is None:
         return None
@@ -4615,6 +4618,8 @@ def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
         and inventory.get(path) == source_hash
         and getattr(tree, "_oracle_source_sha256", None) == source_hash
         and source_bytes.get(path) == data
+        and path in fps
+        and import_context.structural_ast_fingerprint(tree) == fps[path]
     ):
         return tree
     return None

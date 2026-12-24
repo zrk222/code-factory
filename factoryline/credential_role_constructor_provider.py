@@ -496,7 +496,7 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 def _binds(node, name):
     nt = type(node)
     if nt is ast.Name:
-        return node.id == name and type(node.ctx) in (ast.Store, ast.Del)
+        return node.id == name and (type(node.ctx) in (ast.Store, ast.Del) or isinstance(node.ctx, (ast.Store, ast.Del)))
     if nt in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
         return node.name == name
     if nt is ast.Import:

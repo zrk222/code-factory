@@ -10,6 +10,7 @@ import ast
 from .atomic_review_audit import (
     FINGERPRINT_SCHEMA as FINGERPRINT_SCHEMA,
     ReviewAuditError as ReviewAuditError,
+    _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     retain_native_observations,
 )
@@ -24,7 +25,6 @@ from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
-import gc
 from hashlib import sha256
 import json
 from .worker_budget import scan_file_progress, scan_progress
@@ -5643,19 +5643,6 @@ def _security_snapshot_analysis_batch(model_out):
     finally:
         if not accepted and model_out is not None:
             model_out["source"] = None
-
-
-@contextmanager
-def _scan_gc_budget(file_count: int):
-    previous = gc.get_threshold()
-    tune = file_count >= 8 and sys.implementation.name == "cpython" and sys.version_info < (3, 14) and previous == (700, 10, 10)
-    if tune:
-        gc.set_threshold(20000, 50, 50)
-    try:
-        yield
-    finally:
-        if tune:
-            gc.set_threshold(*previous)
 
 
 def _scan_security_sources(

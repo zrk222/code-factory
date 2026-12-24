@@ -3618,17 +3618,16 @@ _EMPTY_ROOTS = frozenset()
 
 def provider_event_roots(node):
     """Root names through which _provider_mutation_for_node could record a fact for node."""
-    nt = type(node)
-    if nt is ast.Call:
+    if isinstance(node, ast.Call):
         r1 = provider_expr_root(node.args[0]) if node.args else None
-        r2 = provider_expr_root(node.func.value) if type(node.func) is ast.Attribute else None
+        r2 = provider_expr_root(node.func.value) if isinstance(node.func, ast.Attribute) else None
         if r1 and r2:
             return frozenset((r1, r2))
         return frozenset((r1 or r2,)) if (r1 or r2) else _EMPTY_ROOTS
-    if (nt is ast.Attribute or nt is ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
+    if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
         r = provider_expr_root(node.value)
         return frozenset((r,)) if r else _EMPTY_ROOTS
-    if nt is ast.Name or nt is ast.Attribute:
+    if isinstance(node, (ast.Name, ast.Attribute)):
         r = provider_expr_root(node)
         return frozenset((r,)) if r else _EMPTY_ROOTS
     r = provider_expr_root(getattr(node, "value", None))

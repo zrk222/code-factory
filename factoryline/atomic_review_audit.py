@@ -7,11 +7,15 @@ correctness or release readiness.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import gc
 from hashlib import sha256
 import json
 from pathlib import Path, PureWindowsPath
 import re
+import sys
 import tempfile
+from threading import RLock
 import unicodedata
 import uuid
 from typing import Any
@@ -1566,3 +1570,36 @@ def _native_observation_entry(payload, finding):
     ):
         raise ValueError("inconsistent native observation inventory")
     return entries.get(tuple(finding.get(key) for key in _NATIVE_OBSERVATION_KEYS))
+
+
+_SCAN_GC_LOCK = RLock()
+_SCAN_GC_DEPTH = 0
+_SCAN_GC_PREVIOUS: tuple[int, int, int] | None = None
+
+
+@contextmanager
+def _scan_gc_budget(file_count: int):
+    """Refcounted, thread-safe GC threshold tuning for large Python static scans."""
+    global _SCAN_GC_DEPTH, _SCAN_GC_PREVIOUS
+    tune = (
+        file_count >= 8
+        and sys.implementation.name == "cpython"
+        and sys.version_info < (3, 14)
+    )
+    entered = False
+    with _SCAN_GC_LOCK:
+        if tune and (_SCAN_GC_DEPTH > 0 or gc.get_threshold() == (700, 10, 10)):
+            if _SCAN_GC_DEPTH == 0:
+                _SCAN_GC_PREVIOUS = gc.get_threshold()
+                gc.set_threshold(20000, 50, 50)
+            _SCAN_GC_DEPTH += 1
+            entered = True
+    try:
+        yield
+    finally:
+        if entered:
+            with _SCAN_GC_LOCK:
+                _SCAN_GC_DEPTH -= 1
+                if _SCAN_GC_DEPTH == 0 and _SCAN_GC_PREVIOUS is not None:
+                    gc.set_threshold(*_SCAN_GC_PREVIOUS)
+                    _SCAN_GC_PREVIOUS = None
