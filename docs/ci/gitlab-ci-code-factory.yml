@@ -9,9 +9,14 @@
   before_script:
     - python -m pip install --no-cache-dir "factoryline-code-factory==${FACTORY_VERSION}"
   script:
-    - factory check --root . --strict --json
-    - factory audit security --root . --json
-    - python -m factoryline.security_sensors.library_breaches . --fail-closed
+    - set -euo pipefail
+    - factory check --root . --strict --json > .cf-ci-check.json
+    - python -c "from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json('.cf-ci-check.json', label='factory-check')"
+    - factory audit security --root . --json > .cf-ci-security.json
+    - python -c "from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json('.cf-ci-security.json', label='factory-audit-security')"
+    - python -c "import json, pathlib; from factoryline.security_sensors import scan_enterprise_tree, verify_ci_evidence_json; pathlib.Path('.cf-ci-enterprise.json').write_text(json.dumps(scan_enterprise_tree('.')), encoding='utf-8'); verify_ci_evidence_json('.cf-ci-enterprise.json', label='enterprise-tree-scan')"
+    - python -m factoryline.security_sensors.library_breaches . --fail-closed > .cf-ci-deps.json
+    - test -s .cf-ci-deps.json
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

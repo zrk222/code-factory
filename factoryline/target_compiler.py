@@ -1400,6 +1400,7 @@ def verify_compiled_target(
     built_targets: list[str] | None = None,
     project_license: str = "MIT",
     package_licenses: list[dict[str, str]] | None = None,
+    max_files: int = 50_000,
 ) -> dict[str, Any]:
     """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
     from .security_sensors import (
@@ -1418,15 +1419,19 @@ def verify_compiled_target(
     if not root.is_dir():
         raise TargetCompileError("TARGET_DIR_MISSING", f"target directory not found: {root}")
     cache_file = root / ".factory" / "enterprise-scan-cache.json" if (root / ".factory").is_dir() else None
-    tree_scan = scan_enterprise_tree(root, cache_path=cache_file)
+    tree_scan = scan_enterprise_tree(root, max_files=max_files, cache_path=cache_file)
     findings = tree_scan["findings"]
     files_scanned = tree_scan["files_scanned"]
 
     manifests = discover_manifests(root)
     checked_pkgs: list[dict[str, Any]] = []
+    manifest_errors: list[dict[str, str]] = []
     for manifest in manifests:
-        for eco, name, ver in parse_manifest(manifest):
-            checked_pkgs.append({"ecosystem": eco, "name": name, "version": ver, "status": "PINNED" if ver else "UNPINNED"})
+        try:
+            for eco, name, ver in parse_manifest(manifest):
+                checked_pkgs.append({"ecosystem": eco, "name": name, "version": ver, "status": "PINNED" if ver else "UNPINNED"})
+        except (OSError, ValueError) as exc:
+            manifest_errors.append({"manifest": manifest.relative_to(root).as_posix(), "error": str(exc)})
     dep_stub = {"checked": checked_pkgs, "breaches": []}
     sbom_cdx = generate_cyclonedx_sbom(dep_stub, project_name=root.name)
     sbom_spdx = generate_spdx_sbom(dep_stub, project_name=root.name)
@@ -1445,13 +1450,38 @@ def verify_compiled_target(
         if baseline_abi is not None or required_targets
         else None
     )
-    blocked = bool(findings) or license_check["verdict"] == "BLOCK" or (abi_check is not None and abi_check["verdict"] == "BLOCK")
-    incomplete = not blocked and license_check["verdict"] == "INCOMPLETE"
+    incomplete_reasons = list(tree_scan.get("incomplete_reasons") or ())
+    if manifest_errors:
+        incomplete_reasons.append("manifest_parse_errors")
+    if files_scanned == 0 and not incomplete_reasons:
+        incomplete_reasons.append("no_source_files_scanned")
+    if license_check["verdict"] == "INCOMPLETE":
+        incomplete_reasons.append("unknown_licenses")
+
+    blocked = (
+        bool(findings)
+        or tree_scan["verdict"] == "BLOCK"
+        or license_check["verdict"] == "BLOCK"
+        or (abi_check is not None and abi_check["verdict"] == "BLOCK")
+    )
+    incomplete = not blocked and (
+        tree_scan["verdict"] == "INCOMPLETE"
+        or license_check["verdict"] == "INCOMPLETE"
+        or bool(incomplete_reasons)
+    )
     verdict = "BLOCK" if blocked else ("INCOMPLETE" if incomplete else "PASS")
     core = {
         "schema": "factory.target-verification.v1",
         "verdict": verdict,
+        "scan_verdict": tree_scan["verdict"],
         "files_scanned": files_scanned,
+        "files_skipped": tree_scan["files_skipped"],
+        "incomplete_reasons": incomplete_reasons,
+        "unreadable_files": tree_scan["unreadable_files"],
+        "oversized_files": tree_scan["oversized_files"],
+        "binary_files": tree_scan["binary_files"],
+        "skipped_symlinks": tree_scan["skipped_symlinks"],
+        "manifest_errors": manifest_errors,
         "finding_count": len(findings),
         "findings": findings,
         "manifests": [m.relative_to(root).as_posix() for m in manifests],

@@ -40,12 +40,30 @@ jobs:
       - name: Install Code Factory
         run: python -m pip install --upgrade "factoryline-code-factory==${{ inputs.factory_version }}"
 
-      - name: Run Code Factory strict check
-        run: factory check --root . --strict --json
+      - name: Run Code Factory strict check & require PASS evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory check --root . --strict --json > .cf-ci-check.json
+          python -c "from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json('.cf-ci-check.json', label='factory-check')"
 
-      - name: Run Code Factory security audit
-        run: factory audit security --root . --json
+      - name: Run Code Factory security audit & require PASS evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory audit security --root . --json > .cf-ci-security.json
+          python -c "from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json('.cf-ci-security.json', label='factory-audit-security')"
 
-      - name: Run dependency breach & SBOM check
+      - name: Run enterprise tree scan (fail-closed on BLOCK or INCOMPLETE)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -c "import json, pathlib; from factoryline.security_sensors import scan_enterprise_tree, verify_ci_evidence_json; pathlib.Path('.cf-ci-enterprise.json').write_text(json.dumps(scan_enterprise_tree('.')), encoding='utf-8'); verify_ci_evidence_json('.cf-ci-enterprise.json', label='enterprise-tree-scan')"
+
+      - name: Run dependency breach & SBOM check (fail-closed)
         if: ${{ inputs.check_deps }}
-        run: python -m factoryline.security_sensors.library_breaches . --fail-closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m factoryline.security_sensors.library_breaches . --fail-closed > .cf-ci-deps.json
+          test -s .cf-ci-deps.json

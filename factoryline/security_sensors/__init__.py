@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -21,7 +22,14 @@ from threading import RLock
 import time
 from typing import Any, Iterable
 
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+    import fcntl
+
 from .core import RULES, Finding, scan_file, scan_tree, to_sarif
+from .library_breaches import verify_ci_evidence_json
 from .selftest import run_selftest
 
 __all__ = [
@@ -36,6 +44,7 @@ __all__ = [
     "scan_polyglot_ffi",
     "scan_enterprise_source",
     "scan_enterprise_tree",
+    "verify_ci_evidence_json",
     "enterprise_cache_stats",
     "enterprise_security_findings",
     "staged_source_problem",
@@ -51,7 +60,8 @@ _ENTERPRISE_CACHE: OrderedDict[tuple[str, str, str], tuple[dict[str, Any], ...]]
 _ENTERPRISE_CACHE_LOCK = RLock()
 _ENTERPRISE_CACHE_LIMIT = 16384
 _ENTERPRISE_CACHE_STATS = {"hits": 0, "misses": 0}
-_ENTERPRISE_DISK_CACHE_SCHEMA = "factory.enterprise-scan-cache.v1"
+_ENTERPRISE_DISK_CACHE_SCHEMA = "factory.enterprise-scan-cache.v2"
+_DISK_CACHE_LOCK = RLock()
 _MAX_ENTERPRISE_FILE_BYTES = 2 * 1024 * 1024
 _ENTERPRISE_EXT_LANG = {
     ".py": "python",
@@ -547,110 +557,222 @@ def scan_enterprise_source(
     return hits
 
 
-def _load_disk_cache(cache_path: Path | None) -> dict[str, list[dict[str, Any]]]:
+_FINDING_KEYS = frozenset({"rule_id", "level", "cwe", "message", "uri", "line", "snippet", "sha256"})
+_ENTERPRISE_RULESET_SHA256 = hashlib.sha256(
+    _canonical([
+        _ENTERPRISE_DISK_CACHE_SCHEMA, _BIDI_AND_TAG_RE.pattern, _PROMPT_INJECTION_RE.pattern,
+        sorted(_CTYPES_SINKS), sorted(_CFFI_SINKS), _RUST_FFI_FN_RE.pattern, _RUST_UNSAFE_PTR_RE.pattern,
+        _RUST_TRANSMUTE_RE.pattern, _RUST_UNWRAP_RE.pattern, _GO_UNSAFE_FFI_RE.pattern,
+        _C_FFI_ENTRY_RE.pattern, _C_UNSAFE_MEM_RE.pattern, _TS_FFI_IMPORT_RE.pattern, _TS_UNSAFE_BUF_RE.pattern,
+    ]).encode("utf-8")
+).hexdigest()
+
+
+def _valid_cached_finding(row: object, rel: str) -> bool:
+    if not isinstance(row, dict) or set(row) != _FINDING_KEYS:
+        return False
+    if row["uri"] != rel or row["level"] not in {"error", "warning", "note"} or type(row["line"]) is not int or row["line"] < 1:
+        return False
+    if not all(isinstance(row[k], str) for k in ("rule_id", "cwe", "message", "snippet", "sha256")):
+        return False
+    expected = hashlib.sha256(f"{row['uri']}:{row['line']}:{row['rule_id']}:{row['snippet']}".encode("utf-8", errors="replace")).hexdigest()
+    return row["sha256"] == expected
+
+
+def _cache_entry_digest(dkey: str, rows: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(_canonical([_ENTERPRISE_RULESET_SHA256, dkey, rows]).encode("utf-8")).hexdigest()
+
+
+def _load_disk_cache(cache_path: Path | None) -> tuple[dict[str, dict[str, Any]], int]:
     if cache_path is None or not cache_path.is_file():
-        return {}
+        return {}, 0
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        if data.get("schema") == _ENTERPRISE_DISK_CACHE_SCHEMA and isinstance(data.get("entries"), dict):
-            return {k: v for k, v in data["entries"].items() if isinstance(k, str) and isinstance(v, list)}
     except (OSError, ValueError):
-        pass
-    return {}
+        return {}, 1
+    if not isinstance(data, dict) or data.get("schema") != _ENTERPRISE_DISK_CACHE_SCHEMA or data.get("ruleset_sha256") != _ENTERPRISE_RULESET_SHA256 or not isinstance(data.get("entries"), dict):
+        return {}, 1
+    valid, invalid = {}, 0
+    for k, entry in data["entries"].items():
+        if isinstance(k, str) and isinstance(entry, dict) and isinstance(entry.get("findings"), list) and isinstance(entry.get("entry_sha256"), str) and _cache_entry_digest(k, entry["findings"]) == entry["entry_sha256"]:
+            valid[k] = entry
+        else:
+            invalid += 1
+    return valid, invalid
 
 
-def _save_disk_cache(cache_path: Path | None, entries: dict[str, list[dict[str, Any]]]) -> None:
-    if cache_path is None:
+@contextmanager
+def _disk_cache_file_lock(cache_path: Path):
+    lock_path = cache_path.with_suffix(cache_path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _DISK_CACHE_LOCK:
+        fh = open(lock_path, "a+b")
+        locked = False
+        try:
+            deadline = time.monotonic() + 2.0
+            while True:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.01)
+            yield locked
+        finally:
+            if locked:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
+
+
+def _save_disk_cache(cache_path: Path | None, updates: dict[str, dict[str, Any]]) -> None:
+    if cache_path is None or not updates:
         return
     try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        bounded = dict(list(entries.items())[-_ENTERPRISE_CACHE_LIMIT:])
-        payload = json.dumps({"schema": _ENTERPRISE_DISK_CACHE_SCHEMA, "entries": bounded}, separators=(",", ":"))
-        with NamedTemporaryFile("w", encoding="utf-8", dir=cache_path.parent, prefix=".cf-ec-", delete=False) as h:
-            tmp = Path(h.name)
-            h.write(payload)
-        try:
-            tmp.replace(cache_path)
-        finally:
-            tmp.unlink(missing_ok=True)
+        with _disk_cache_file_lock(cache_path) as locked:
+            if not locked:
+                return
+            existing, _ = _load_disk_cache(cache_path)
+            existing.update(updates)
+            bounded = dict(list(existing.items())[-_ENTERPRISE_CACHE_LIMIT:])
+            payload = json.dumps({"schema": _ENTERPRISE_DISK_CACHE_SCHEMA, "ruleset_sha256": _ENTERPRISE_RULESET_SHA256, "entries": bounded}, separators=(",", ":"))
+            with NamedTemporaryFile("w", encoding="utf-8", dir=cache_path.parent, prefix=".cf-ec-", delete=False) as h:
+                tmp = Path(h.name)
+                h.write(payload)
+                h.flush()
+                os.fsync(h.fileno())
+            try:
+                for delay in (0.005, 0.015, 0.04, 0.08, 0.0):
+                    try:
+                        tmp.replace(cache_path)
+                        break
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) not in (5, 32, 33) or not delay:
+                            raise
+                        time.sleep(delay)
+            finally:
+                tmp.unlink(missing_ok=True)
     except OSError:
         pass
 
 
 def scan_enterprise_tree(
-    root: Path | str,
-    *,
-    max_workers: int | None = None,
-    max_files: int = 50_000,
-    cache_path: Path | None = None,
+    root: Path | str, *, max_workers: int | None = None, max_files: int = 50_000, cache_path: Path | None = None,
 ) -> dict[str, Any]:
-    """High-capacity parallel enterprise scanner with disk+memory content-addressed caching."""
+    """High-capacity parallel enterprise scanner with fail-closed completeness and locked disk cache."""
     t0 = time.perf_counter()
     workspace = Path(root).resolve()
     skip = {".git", ".factory", "node_modules", "__pycache__", "dist", "build", ".venv", "venv", "vendor"}
     targets: list[tuple[str, str, Path]] = []
-    skipped = 0
-    for path in sorted(workspace.rglob("*")):
-        if len(targets) >= max_files:
-            skipped += 1
-            continue
-        if path.is_symlink() or not path.is_file():
-            continue
-        rel_parts = path.relative_to(workspace).parts
-        if any(part in skip for part in rel_parts[:-1]):
-            continue
-        lang = _ENTERPRISE_EXT_LANG.get(path.suffix.lower())
-        if not lang:
-            continue
-        targets.append((path.relative_to(workspace).as_posix(), lang, path))
+    truncated_files, skipped_symlinks, unreadable_dirs = 0, [], []
 
-    disk = _load_disk_cache(cache_path)
-    new_disk: dict[str, list[dict[str, Any]]] = dict(disk)
+    def _on_walk_error(exc: OSError) -> None:
+        bad = getattr(exc, "filename", None) or str(workspace)
+        try:
+            rel = Path(bad).resolve().relative_to(workspace).as_posix()
+        except ValueError:
+            rel = str(bad)
+        unreadable_dirs.append(rel)
+
+    for dirpath, dirnames, filenames in os.walk(workspace, topdown=True, onerror=_on_walk_error, followlinks=False):
+        cur_dir = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if d not in skip and not (cur_dir / d).is_symlink())
+        for fname in sorted(filenames):
+            fpath = cur_dir / fname
+            lang = _ENTERPRISE_EXT_LANG.get(fpath.suffix.lower())
+            if not lang:
+                continue
+            rel = fpath.relative_to(workspace).as_posix()
+            if fpath.is_symlink():
+                skipped_symlinks.append(rel)
+            elif len(targets) >= max_files:
+                truncated_files += 1
+            else:
+                targets.append((rel, lang, fpath))
+
+    disk, invalid_cache = _load_disk_cache(cache_path)
+    disk_updates: dict[str, dict[str, Any]] = {}
     disk_hits = 0
+    buckets: dict[str, list[str]] = {"unreadable": [], "oversized": [], "binary": []}
 
-    def _scan_one(item: tuple[str, str, Path]) -> tuple[list[dict[str, Any]], bool, tuple[str, list[dict[str, Any]]] | None]:
+    def _scan_one(item: tuple[str, str, Path]):
         rel, lang, fpath = item
         try:
             raw = fpath.read_bytes()
         except OSError:
-            return [], False, None
-        if len(raw) > _MAX_ENTERPRISE_FILE_BYTES or b"\x00" in raw:
-            return [], False, None
+            return [], False, None, ("unreadable", rel), 0
+        if len(raw) > _MAX_ENTERPRISE_FILE_BYTES:
+            return [], False, None, ("oversized", rel), 0
+        if b"\x00" in raw:
+            return [], False, None, ("binary", rel), 0
         sha = hashlib.sha256(raw).hexdigest()
-        dkey = f"{lang}:{rel}:{sha}"
-        if dkey in disk:
-            return [dict(r) for r in disk[dkey]], True, None
-        text = raw.decode("utf-8-sig", errors="replace")
-        found = scan_enterprise_source(text, lang, rel)
-        return found, False, (dkey, found)
+        dkey = f"{lang}:{rel}:{sha}:{len(raw)}"
+        bad_entry = 0
+        cached_entry = disk.get(dkey)
+        if cached_entry is not None:
+            rows = cached_entry["findings"]
+            if all(_valid_cached_finding(r, rel) for r in rows):
+                return [dict(r) for r in rows], True, None, None, 0
+            bad_entry = 1
+        found = scan_enterprise_source(raw.decode("utf-8-sig", errors="replace"), lang, rel)
+        return found, False, (dkey, {"findings": found, "entry_sha256": _cache_entry_digest(dkey, found)}), None, bad_entry
 
     workers = max(1, min(max_workers or (os.cpu_count() or 4), 16, max(1, len(targets))))
-    findings: list[dict[str, Any]] = []
     if workers == 1 or len(targets) < 16:
         results = [_scan_one(t) for t in targets]
     else:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(_scan_one, targets))
 
-    disk_dirty = False
-    for found, was_disk_hit, cache_item in results:
-        if was_disk_hit:
-            disk_hits += 1
+    findings: list[dict[str, Any]] = []
+    for found, was_disk_hit, cache_item, problem, bad_entry in results:
+        invalid_cache += bad_entry
+        disk_hits += int(was_disk_hit)
         if cache_item is not None:
-            new_disk[cache_item[0]] = cache_item[1]
-            disk_dirty = True
+            disk_updates[cache_item[0]] = cache_item[1]
+        if problem is not None:
+            buckets[problem[0]].append(problem[1])
         findings.extend(found)
-    if disk_dirty and cache_path is not None:
-        _save_disk_cache(cache_path, new_disk)
+    if disk_updates and cache_path is not None:
+        _save_disk_cache(cache_path, disk_updates)
 
+    incomplete_reasons = [
+        name for name, flag in (
+            ("file_limit_exceeded", truncated_files),
+            ("unreadable_files", buckets["unreadable"]),
+            ("unreadable_directories", unreadable_dirs),
+            ("oversized_files", buckets["oversized"]),
+            ("binary_source_files", buckets["binary"]),
+            ("skipped_symlinks", skipped_symlinks),
+        ) if flag
+    ]
     findings.sort(key=lambda r: (r["uri"], r["line"], r["rule_id"]))
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
     fps = round(len(targets) / max(elapsed_ms / 1000.0, 1e-6), 1)
+    verdict = "BLOCK" if findings else ("INCOMPLETE" if incomplete_reasons else "PASS")
     core = {
         "schema": "factory.enterprise-scan.v1",
-        "verdict": "BLOCK" if findings else "PASS",
+        "verdict": verdict,
         "files_scanned": len(targets),
-        "files_skipped": skipped,
+        "files_skipped": truncated_files + len(skipped_symlinks) + sum(len(v) for v in buckets.values()),
+        "truncated": truncated_files > 0,
+        "incomplete_reasons": incomplete_reasons,
+        "unreadable_files": sorted(buckets["unreadable"]),
+        "oversized_files": sorted(buckets["oversized"]),
+        "binary_files": sorted(buckets["binary"]),
+        "skipped_symlinks": sorted(skipped_symlinks),
         "finding_count": len(findings),
         "findings": findings,
     }
@@ -658,6 +780,7 @@ def scan_enterprise_tree(
         **core,
         "workers": workers,
         "disk_cache_hits": disk_hits,
+        "invalid_cache_entries": invalid_cache,
         "elapsed_ms": elapsed_ms,
         "files_per_sec": fps,
         "scan_sha256": hashlib.sha256(_canonical(core).encode("utf-8")).hexdigest(),

@@ -592,6 +592,28 @@ def evaluate_license_compliance(
     }
 
 
+def verify_ci_evidence_json(path: Path | str, *, label: str = "gate") -> dict:
+    """Fail-closed CI evidence checker: refuses missing, invalid, INCOMPLETE, or BLOCK reports."""
+    target = Path(path)
+    if not target.is_file():
+        raise ValueError(f"{label}: missing evidence file {target}")
+    raw = target.read_text(encoding="utf-8-sig").strip()
+    if not raw:
+        raise ValueError(f"{label}: evidence file is empty")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"{label}: evidence payload must be a JSON object")
+    verdict = str(data.get("verdict") or data.get("state") or data.get("status") or "").upper()
+    if not verdict:
+        raise ValueError(f"{label}: missing verdict/state in evidence")
+    if verdict not in {"PASS", "OK", "CLEAN"}:
+        raise ValueError(f"{label}: non-passing verdict {verdict}")
+    for row in data.get("findings") or ():
+        if isinstance(row, dict) and str(row.get("severity") or row.get("level") or "").lower() == "error":
+            raise ValueError(f"{label}: blocking error finding present")
+    return data
+
+
 def gate(
     report: dict,
     fail_on: str = "BREACH",
