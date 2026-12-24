@@ -238,6 +238,22 @@ li p { overflow-wrap: anywhere; }
 .guide-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .guide-step { padding: 2px 7px; border-radius: 999px; background: var(--color-background-primary, #fff); border: 1px solid var(--color-border-secondary, #dcdcdc); }
 .sha-badge { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10.5px; }
+.share-drawer {
+  margin: 8px 0; padding: 10px; border-radius: 9px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border: 1px solid var(--color-border-secondary, #dcdcdc);
+  display: grid; gap: 8px;
+}
+.share-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
+.share-head strong { font-size: 12.5px; }
+.share-anon { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; cursor: pointer; }
+#share-card-img { width: 100%; height: auto; border-radius: 7px; border: 1px solid var(--color-border-secondary, #dcdcdc); display: block; }
+#share-text {
+  width: 100%; font: 11.5px/1.4 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: inherit; background: var(--color-background-primary, #fff);
+  border: 1px solid var(--color-border-primary, #c9c9c9); border-radius: 6px; padding: 6px 8px; resize: vertical;
+}
+.share-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: space-between; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -254,6 +270,7 @@ li p { overflow-wrap: anywhere; }
     </div>
     <button id="fix-all" type="button" class="danger" hidden>Fix all blocking</button>
     <button id="cpu" type="button" hidden>Optimize CPU</button>
+    <button id="share-toggle" type="button" aria-expanded="false" aria-controls="share-drawer">Share</button>
     <button id="refresh" type="button" class="primary" disabled>Check again</button>
   </div>
 </header>
@@ -297,6 +314,32 @@ li p { overflow-wrap: anywhere; }
   <button id="act-proof" type="button" data-pro-only="true">Mutation proof</button>
   <button id="act-compile" type="button">Compile / Assemble</button>
   <button id="act-next" type="button">Next action</button>
+</section>
+
+<section id="share-drawer" class="share-drawer" aria-label="Share project audit report" hidden>
+  <div class="share-head">
+    <strong>Share Audit Report</strong>
+    <span class="badge">Privacy-safe · Zero code/paths</span>
+    <label class="share-anon muted"><input id="share-anon" type="checkbox"> Anonymous</label>
+  </div>
+  <img id="share-card-img" alt="Code Factory project audit share card">
+  <div class="pills" role="group" aria-label="Social media platform">
+    <button class="pill share-plat" type="button" data-plat="x" aria-pressed="true">X</button>
+    <button class="pill share-plat" type="button" data-plat="linkedin" aria-pressed="false">LinkedIn</button>
+    <button class="pill share-plat" type="button" data-plat="bluesky" aria-pressed="false">Bluesky</button>
+    <button class="pill share-plat" type="button" data-plat="reddit" aria-pressed="false">Reddit</button>
+    <button class="pill share-plat" type="button" data-plat="markdown" aria-pressed="false">Markdown</button>
+  </div>
+  <textarea id="share-text" rows="5" readonly aria-label="Formatted social media post"></textarea>
+  <div class="share-foot">
+    <span id="share-chars" class="muted" style="font-size:11px;"></span>
+    <div class="actions" style="margin-top:0;">
+      <button id="share-copy" type="button" class="primary">Copy Post</button>
+      <button id="share-copy-svg" type="button">Copy SVG</button>
+      <button id="share-open" type="button">Post on X</button>
+      <button id="share-export" type="button" hidden>Export Pack</button>
+    </div>
+  </div>
 </section>
 
 <section class="filter-bar" aria-label="Filter findings">

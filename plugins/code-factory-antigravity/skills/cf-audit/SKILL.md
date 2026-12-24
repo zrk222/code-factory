@@ -7,7 +7,7 @@ description: Unified Code Factory auditor and contract compiler workflow for Ant
 
 ## 1. Fast Per-Edit Audit Loop
 
-Call `factory.audit_file` with up to 25 changed workspace paths. Antigravity hooks (`PostToolUse`, `PreInvocation`, `Stop`) automatically audit agent edits and surface new findings.
+Call `factory_audit_file` with up to 25 changed workspace paths. Antigravity hooks (`PostToolUse`, `PreInvocation`, `Stop`) automatically audit agent edits and surface new findings.
 
 For each returned file:
 
@@ -28,10 +28,10 @@ Tell the user which finding is wrong and why. Never obfuscate or reword code mer
 Per-file static checks cover syntax, security patterns, and credentials, not full runtime behavior. Always run the repository's test suite and use Code Factory's workspace tools:
 
 - `factory check --staged` (terminal) — Checks the full staged change set and writes a verifiable receipt.
-- `factory.next_action` — Returns the single highest-priority next step for the workspace.
-- `factory.status` — Summarizes workspace gate, receipt, and readiness state.
-- `factory.graph_impact` — Maps blast radius and affected symbols/files before or after edits.
-- `factory.verify_claim` — Verifies whether a concrete claim is backed by current receipts and evidence.
+- `factory_next_action` — Returns the single highest-priority next step for the workspace.
+- `factory_status` — Summarizes workspace gate, receipt, and readiness state.
+- `factory_graph_impact` — Maps blast radius and affected symbols/files before or after edits.
+- `verify_claim` — Verifies whether a concrete claim is backed by current receipts and evidence.
 
 ## 3. Target & Contract Compilation
 
@@ -46,7 +46,7 @@ Use Code Factory's compiler pipeline when turning requirements into verified cod
 
 ## 4. Live Side Pane
 
-Call `factory.live_panel` to open the Antigravity side pane. It provides:
+Call `factory_live_panel` to open the Antigravity side pane. It provides:
 
 - Live metric pills (`Files`, `Blocking`, `New`, `Clean`) and last-checked timestamp.
 - Instant client-side severity filters (`All`, `Blocking`, `New`, `Known`) and search by path, rule, lane, or message.

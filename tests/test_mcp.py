@@ -284,6 +284,7 @@ def test_mcp_status_declares_default_stdio_and_zero_authority_boundary(tmp_path:
         "factory.jetbrains_handshake_status",
         "factory.lease_status",
         "factory.verify_receipt",
+        "factory.share_report",
     ]
     assert status["resources"] == ["factory://status", "factory://graph"]
     assert all(value is False for value in status["authority"].values())
@@ -4241,6 +4242,7 @@ def test_webmcp_manifest_is_deterministic_read_only_and_progressive() -> None:
     assert schemas["factory.capabilities"]["properties"] == {}
     assert schemas["factory.findings"]["required"] == ["ticket"]
     assert first["marker"] == "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY"
+    assert first["standard_transport"] == "navigator.modelContext"
     assert first["spec_status"] == "draft-community-group-report"
     assert [item["name"] for item in first["tools"]] == [
         item["name"] for item in WEBMCP_TOOLS
@@ -5441,25 +5443,31 @@ def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
     from factoryline import policy_compiler
 
     root = _agy_workspace(tmp_path)
+    init = _agy_call(root, "initialize", protocolVersion=MCP_PROTOCOL_VERSION)["result"]
+    assert not re.search(r"\bfactory\.[a-z0-9_]+\b", init["instructions"])
+    assert "factory_live_panel" in init["instructions"]
+    assert "factory_audit_file" in init["instructions"]
+
     tools = {t["name"]: t for t in _agy_call(root, "tools/list")["result"]["tools"]}
-    panel = tools["factory.live_panel"]["_meta"]
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in tools)
+    panel = tools["factory_live_panel"]["_meta"]
     uri = panel["ui"]["resourceUri"]
     assert uri.startswith("ui://")
     kinds = [e["type"] for e in panel["com.google.antigravity/ui"]["entrypoints"]]
     assert kinds == ["aux_pane", "global"]
-    app_only = {"factory.app_refresh", "factory.app_optimize_cpu"}
+    app_only = {"factory_app_refresh", "factory_app_optimize_cpu"}
     assert {
         name
         for name, tool in tools.items()
         if tool.get("_meta", {}).get("ui", {}).get("visibility") == ["app"]
     } == app_only
     full = {
-        t["name"]
+        t["name"].replace(".", "_")
         for t in mcp.dispatch(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, root
         )["result"]["tools"]
     }
-    assert set(tools) - full == app_only | {"factory.live_panel", "factory.audit_file"}
+    assert set(tools) - full == app_only | {"factory_live_panel", "factory_audit_file"}
 
     applied = []
 
@@ -5468,19 +5476,29 @@ def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
         return {"needs_optimization": not apply, "completed": apply, "summary": "x"}
 
     monkeypatch.setattr(policy_compiler, "cpu_panel_state", fake_state)
-    opened = _agy_call(root, "tools/call", name="factory.live_panel", arguments={})
+    opened = _agy_call(root, "tools/call", name="factory_live_panel", arguments={})
     assert opened["result"]["structuredContent"]["totals"]["files"] == 0
+    legacy_opened = _agy_call(root, "tools/call", name="factory.live_panel", arguments={})
+    assert legacy_opened["result"]["structuredContent"]["totals"]["files"] == 0
+    status = _agy_call(root, "tools/call", name="factory_status", arguments={})
+    assert _content(status)["marker"] == "FACTORY_MCP_LOCAL_READ_ONLY"
+    legacy_status = _agy_call(root, "tools/call", name="factory.status", arguments={})
+    assert _content(legacy_status)["marker"] == "FACTORY_MCP_LOCAL_READ_ONLY"
+    next_act = _agy_call(root, "tools/call", name="factory_next_action", arguments={})
+    assert "result" in next_act
     for name in app_only:
         for arguments in ({}, {"panel_token": "guess"}, {"panel_token": "é"}):
             refused = _agy_call(root, "tools/call", name=name, arguments=arguments)
             assert refused["error"]["code"] == -32602
-    assert applied == [False]
+    assert applied == [False, False]
 
     listed = _agy_call(root, "resources/list")["result"]["resources"]
     assert uri in {item["uri"] for item in listed}
     (page,) = _agy_call(root, "resources/read", uri=uri)["result"]["contents"]
     assert page["mimeType"] == "text/html;profile=mcp-app"
     assert "__CF_PANEL_TOKEN__" not in page["text"]
+    assert "factory_app_refresh" in page["text"]
+    assert "factory.app_refresh" not in page["text"]
     from factoryline.agui import _AGY_PANEL_TOKEN
 
     assert page["text"].count(_AGY_PANEL_TOKEN) == 1
@@ -5488,11 +5506,11 @@ def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
     clicked = _agy_call(
         root,
         "tools/call",
-        name="factory.app_optimize_cpu",
+        name="factory_app_optimize_cpu",
         arguments={"panel_token": _AGY_PANEL_TOKEN},
     )
     assert clicked["result"]["structuredContent"]["cpu"]["completed"] is True
-    assert applied == [False, True]
+    assert applied == [False, False, True]
 
 
 def test_antigravity_audit_tool_and_pane_refresh(tmp_path):
@@ -5501,11 +5519,15 @@ def test_antigravity_audit_tool_and_pane_refresh(tmp_path):
     root = _agy_workspace(tmp_path, text=_AGY_OLD)
     _agy_edit(root, "app.rb", _AGY_BAD)
     result = _agy_call(
-        root, "tools/call", name="factory.audit_file", arguments={"paths": ["app.rb"]}
+        root, "tools/call", name="factory_audit_file", arguments={"paths": ["app.rb"]}
     )["result"]
     assert result["structuredContent"]["blocking"] == 1
+    legacy = _agy_call(
+        root, "tools/call", name="factory.audit_file", arguments={"paths": ["app.rb"]}
+    )["result"]
+    assert legacy["structuredContent"]["blocking"] == 1
     for bad in ({}, {"paths": []}, {"paths": ["a"] * 26}, {"paths": "app.rb"}, []):
-        reply = _agy_call(root, "tools/call", name="factory.audit_file", arguments=bad)
+        reply = _agy_call(root, "tools/call", name="factory_audit_file", arguments=bad)
         assert reply["error"]["code"] == -32602
     (root / "app.rb").write_text(_AGY_OLD, encoding="utf-8")
     assert antigravity_panel(root)["totals"]["blocking"] == 1
@@ -5619,12 +5641,12 @@ def test_antigravity_tool_call_needs_the_pane_token(tmp_path, monkeypatch):
     monkeypatch.setattr(
         agui, "_agy_cpu", lambda _root, *, apply: {"summary": f"apply={apply}"}
     )
-    name = "factory.app_optimize_cpu"
+    name = "factory_app_optimize_cpu"
     for arguments in (None, {}, {"panel_token": "guess"}, {"panel_token": 1}):
         with pytest.raises(agui.AguiError):
             agui.antigravity_tool_call(tmp_path, name, arguments)
     with pytest.raises(agui.AguiError):
-        agui.antigravity_tool_call(tmp_path, "factory.live_panel", {"extra": 1})
+        agui.antigravity_tool_call(tmp_path, "factory_live_panel", {"extra": 1})
     allowed = agui.antigravity_tool_call(
         tmp_path, name, {"panel_token": agui._AGY_PANEL_TOKEN}
     )
@@ -5646,12 +5668,12 @@ def test_antigravity_tools_only_mark_the_cpu_action_as_writing():
     writes = {
         name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]
     }
-    assert writes == {"factory.app_optimize_cpu"}
+    assert writes == {"factory_app_optimize_cpu"}
     assert {
         name
         for name, tool in tools.items()
         if tool["inputSchema"].get("required") == ["panel_token"]
-    } == {"factory.app_refresh", "factory.app_optimize_cpu"}
+    } == {"factory_app_refresh", "factory_app_optimize_cpu"}
 
 
 def test_doctor_notes_drop_empty_hints_and_print_doctor_notes_shows_them(
@@ -5731,4 +5753,200 @@ def test_blitzy_and_mastra_mcp_configs_and_global_antigravity_root(tmp_path):
     global_files = mcp_setup._antigravity_files(tmp_path, shared=True)
     global_args = json.loads(global_files["mcp_config.json"])["mcpServers"]["cf"]["args"]
     assert global_args[global_args.index("--root") + 1] == "."
+
+
+def test_serve_stdio_skips_blank_keepalive_lines(tmp_path):
+    incoming = StringIO(
+        "\n\r\n   \n"
+        '{"jsonrpc":"2.0","id":1,"method":"ping"}\n'
+        "\n"
+        "{bad json\n"
+        '{"jsonrpc":"2.0","id":2,"method":"ping"}\n'
+    )
+    outgoing = StringIO()
+    assert serve_stdio(tmp_path, input_stream=incoming, output_stream=outgoing) == 0
+    replies = [json.loads(line) for line in outgoing.getvalue().splitlines()]
+    assert len(replies) == 3
+    assert replies[0] == {"jsonrpc": "2.0", "id": 1, "result": {}}
+    assert replies[1]["error"]["code"] == -32700
+    assert replies[2] == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+def test_webmcp_supports_navigator_model_context_and_provide_context():
+    node = shutil.which("node")
+    assert node, "Node.js is required for WebMCP VM verification"
+    live_html = (ROOT / "factoryline" / "studio_live.html").read_text(encoding="utf-8")
+    live_tools_json = json.dumps(webmcp_manifest()["live_tools"])
+    start = live_html.index("    function agentView(")
+    end = live_html.index("    function paintAgent()", start)
+    snippet = live_html[start:end].replace(
+        "/*__LIVE_READ_CONTRACTS__*/[]", live_tools_json
+    ).replace("/*__LIVE_CORE__*/null", json.dumps(__version__))
+
+    graph_html = (ROOT / "factoryline" / "graph_ops.html").read_text(encoding="utf-8")
+    g_start = graph_html.index("    function graphToolContext(){")
+    g_end = graph_html.index("    function registerGraphTool(", g_start)
+    g_snippet = graph_html[g_start:g_end]
+
+    script = f"""
+const assert = require('assert');
+const vm = require('vm');
+const crypto = require('crypto');
+
+async function runLive(mode) {{
+  const registered = [];
+  const statusEl = {{ textContent: '' }};
+  const navModelContext = mode === 'register'
+    ? {{ registerTool: async (t) => registered.push(t) }}
+    : {{ provideContext: async ({{ tools }}) => registered.push(...tools) }};
+  const win = {{}};
+  win.top = win;
+  win.self = win;
+  const ctx = {{
+    window: win,
+    navigator: {{ modelContext: navModelContext }},
+    document: {{ hidden: false, getElementById: () => null }},
+    location: {{ hostname: '127.0.0.1', protocol: 'http:' }},
+    performance: {{ now: () => 1000 }},
+    crypto: crypto.webcrypto,
+    TextEncoder,
+    Uint8Array,
+    agentFrameAt: 950,
+    paused: false,
+    failures: 0,
+    latestLive: {{ daily_check: null, operations: [], assembly: null, jev: null }},
+    cards: ['factory','specline','forge','hsf','prestige','appforge','redteam'].map(
+      (brick) => ({{ dataset: {{ brick, state: 'idle', openError: 'false' }} }})
+    ),
+    workPending: () => false,
+    currentScope: () => false,
+    dependencyGap: () => false,
+    liveJev: () => null,
+    scopeData: null,
+    agentBody: '',
+    agentRevision: '',
+    agentStatus: statusEl,
+    pilotNode: () => ({{ value: '', textContent: '' }}),
+  }};
+  ctx.globalThis = ctx;
+  const code = {json.dumps(snippet)} + '\\n(async () => {{ await registerLiveAgent(); await registerLiveAgent(); return {{ status: agentStatus.textContent, tools: registered }}; }})();';
+  const result = await vm.runInNewContext(code, {{ ...ctx, registered }});
+  assert.strictEqual(result.status, 'WebMCP ready');
+  assert.strictEqual(result.tools.length, 8);
+  const statusTool = result.tools.find((t) => t.name === 'factory.live_status');
+  const capsTool = result.tools.find((t) => t.name === 'factory.capabilities');
+  const st = await statusTool.execute({{}});
+  assert.strictEqual(st.state, 'READY');
+  assert(st.read_receipt && /^[a-f0-9]{{64}}$/.test(st.read_receipt.sha256));
+  const caps = await capsTool.execute({{}});
+  assert.strictEqual(caps.tools.length, 8);
+  assert(typeof caps.ticket === 'string' && caps.ticket.length > 0);
+}}
+
+(async () => {{
+  await runLive('register');
+  await runLive('provide');
+  const navCtx = {{ registerTool: () => {{}} }};
+  const gCtx = {{ navigator: {{ modelContext: navCtx }}, document: {{ modelContext: null }} }};
+  gCtx.globalThis = gCtx;
+  const chosen = vm.runInNewContext({json.dumps(g_snippet)} + '\\ngraphToolContext();', gCtx);
+  assert.strictEqual(chosen, navCtx);
+  console.log('WEBMCP_NAVIGATOR_OK');
+}})().catch((err) => {{ console.error(err); process.exit(1); }});
+"""
+    done = subprocess.run(
+        [node], input=script, capture_output=True, text=True, timeout=30, check=True
+    )
+    assert "WEBMCP_NAVIGATOR_OK" in done.stdout
+
+
+def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
+    from factoryline.mcp_replay import PROJECT_SHARE_SCHEMA, build_project_share_report
+
+    root = _agy_workspace(tmp_path, "secret_module.py", "A = 1\n")
+    _agy_edit(root, "secret_module.py", "A = 2\n")
+
+    # Named + XSS escape check
+    res = build_project_share_report(
+        root, project_name='<script>alert("x")</script> MyApp', out_dir=".factory/share"
+    )
+    rep = res["report"]
+    assert rep["schema"] == PROJECT_SHARE_SCHEMA
+    assert res["marker"] == "FACTORY_PROJECT_SHARE_READY"
+    assert rep["verdict"] == "VERIFIED CLEAN"
+    assert rep["files_audited"] == 1 and rep["blocking_findings"] == 0
+    assert rep["privacy"]["contains_source_code"] is False
+    assert rep["privacy"]["contains_file_paths"] is False
+    assert rep["privacy"]["contains_secrets"] is False
+    assert rep["authority"] == {
+        "share": True,
+        "approval": False,
+        "merge": False,
+        "deployment": False,
+        "production_certificate": False,
+    }
+    assert "<script>" not in res["svg"]
+    assert "secret_module.py" not in json.dumps(res)
+    assert str(root) not in json.dumps(res)
+    assert len(res["posts"]["x"]) <= 280
+    assert len(res["posts"]["bluesky"]) <= 300
+    assert res["share_urls"]["x"].startswith("https://x.com/intent/tweet?text=")
+    assert res["share_urls"]["linkedin"].startswith("https://www.linkedin.com/feed/?shareActive=true&text=")
+    assert res["share_urls"]["bluesky"].startswith("https://bsky.app/intent/compose?text=")
+    assert res["share_urls"]["reddit"].startswith("https://www.reddit.com/submit?title=")
+    for ext in ("json", "svg", "md"):
+        assert (root / res["paths"][ext]).is_file()
+
+    # Anonymous mode hides project name
+    anon = build_project_share_report(root, include_project_name=False)
+    assert anon["report"]["project"] == "Private Project"
+    assert anon["report"]["privacy"]["anonymous_project"] is True
+    assert root.name not in json.dumps(anon)
+
+    # Path traversal refused on out_dir
+    with pytest.raises(ValueError):
+        build_project_share_report(root, out_dir="../outside")
+
+    # CLI `factory share --json`
+    assert main(["share", "--root", str(root), "--platform", "x", "--json"]) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["marker"] == "FACTORY_PROJECT_SHARE_READY"
+    assert list(cli_out["posts"].keys()) == ["x"]
+
+    # MCP full profile & Antigravity dot-free profile (read-only)
+    full_mcp = _content(
+        dispatch(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "factory.share_report", "arguments": {"platform": "linkedin"}},
+            },
+            root,
+        )
+    )
+    assert full_mcp["marker"] == "FACTORY_PROJECT_SHARE_READY"
+    assert "paths" not in full_mcp
+    agy_mcp = _content(
+        _agy_call(
+            root,
+            "tools/call",
+            name="factory_share_report",
+            arguments={"include_project_name": False},
+        )
+    )
+    assert agy_mcp["report"]["project"] == "Private Project"
+
+    # Studio Live HTML includes interactive viral share modal + SM intent URLs
+    live_html = (ROOT / "factoryline" / "studio_live.html").read_text(encoding="utf-8")
+    for token in (
+        'id="share-report-btn"',
+        'id="share-modal"',
+        'id="share-download-png"',
+        "https://x.com/intent/tweet",
+        "https://www.linkedin.com/feed/",
+        "https://bsky.app/intent/compose",
+        "https://www.reddit.com/submit",
+    ):
+        assert token in live_html
 

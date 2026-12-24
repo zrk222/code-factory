@@ -717,7 +717,7 @@ without changing the underlying verification boundary:
   3. `factory first-proof --root .` — prove your tests actually catch a real bug.
 - **High-velocity (senior) loop**:
   - Edit in Antigravity/VSCode/Cursor/IntelliJ with sub-2ms cached per-file hooks
-    (`factory.audit_file`) and Live side-pane monitoring (`factory live --root .`).
+    (`factory_audit_file` in Antigravity / `factory.audit_file` in generic MCP) and Live side-pane monitoring (`factory live --root .`).
   - Query `factory.graph_impact`, `factory.developer_memory`, `factory.next_action`,
     and `factory.search_audit_rules` over MCP before touching shared modules.
   - Run the full brick pipeline on demand: **SpecLine** (spec & intent gates),

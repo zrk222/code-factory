@@ -152,6 +152,7 @@ def webmcp_manifest() -> dict[str, Any]:
         "marker": "FACTORY_WEBMCP_PROGRESSIVE_READ_ONLY",
         "spec_status": WEBMCP_SPEC_STATUS,
         "transport": "window.toolManager",
+        "standard_transport": "navigator.modelContext",
         "fallback_transport": "document.modelContext",
         "live_tools": [_live_contract(name, desc) for name, desc in LIVE_READS.items()],
         "tools": [

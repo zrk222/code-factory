@@ -471,7 +471,10 @@
     function graphToolContext(){
       try {
         const manager=globalThis.toolManager;
-        return typeof manager?.registerTool==="function"?manager:document.modelContext;
+        if (typeof manager?.registerTool==="function") return manager;
+        const nav=globalThis.navigator?.modelContext;
+        if (typeof nav?.registerTool==="function") return nav;
+        return document.modelContext;
       } catch {return null;}
     }
     function registerGraphTool(context,{name,execute,...info}){

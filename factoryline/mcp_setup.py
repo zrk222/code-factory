@@ -658,8 +658,8 @@ ANTIGRAVITY_APP_URI = "ui://code-factory/live.html"
 ANTIGRAVITY_APP_MIME = "text/html;profile=mcp-app"
 ANTIGRAVITY_INSTRUCTIONS = (
     " In Antigravity, Code Factory audits every file the agent edits and reports "
-    "new findings back into the conversation. Call factory.audit_file on the "
-    "files you changed before calling work done; open factory.live_panel to show "
+    "new findings back into the conversation. Call factory_audit_file on the "
+    "files you changed before calling work done; open factory_live_panel to show "
     "the Code Factory pane."
 )
 _AGY_PATHS_SCHEMA = {
@@ -715,27 +715,27 @@ def antigravity_tools() -> list[dict[str, object]]:
     }
     return [
         _agy_tool(
-            "factory.live_panel",
+            "factory_live_panel",
             "Code Factory",
             "Open the Code Factory pane: findings in files the agent edited, which are new since the last commit, and the next step. Read-only.",
             entrypoints=True,
         ),
         _agy_tool(
-            "factory.audit_file",
+            "factory_audit_file",
             "Audit files with Code Factory",
             "Check workspace files now (syntax, security patterns, credential leads) and mark each finding new or already in the last commit. Read-only.",
             schema=_AGY_PATHS_SCHEMA,
             ui=False,
         ),
         _agy_tool(
-            "factory.app_refresh",
+            "factory_app_refresh",
             "Refresh the pane",
             "Re-audit the files shown in the Code Factory pane. For the pane only.",
             schema=token,
             app_only=True,
         ),
         _agy_tool(
-            "factory.app_optimize_cpu",
+            "factory_app_optimize_cpu",
             "Optimize CPU",
             "Apply the Windows CPU plan after the user clicks the pane's button. For the pane only.",
             schema=token,
@@ -1708,6 +1708,20 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
                 "expected_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
             },
             required=["path"],
+        ),
+    ),
+    (
+        "factory.share_report",
+        "Generate a privacy-safe, professionally formatted project audit report with 1200x630 OpenGraph SVG card, SHA-256 verification fingerprint, and social media posts for X, LinkedIn, Bluesky, Reddit, and Markdown. Read-only; never posts or leaks code, paths, or secrets.",
+        _obj(
+            {
+                "project_name": _opt_str(80),
+                "platform": {
+                    "type": "string",
+                    "enum": ["all", "x", "linkedin", "bluesky", "reddit", "markdown"],
+                },
+                "include_project_name": _BOOL,
+            }
         ),
     ),
 )

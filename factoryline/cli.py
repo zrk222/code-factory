@@ -2241,7 +2241,7 @@ _DIRECT_ROUTES = {
         ("cli_github", "github"),
         ("cli_ide", "repair jetbrains"),
         ("cli_release", "release"),
-        ("cli_integrations", "mcp junie issues muse"),
+        ("cli_integrations", "mcp junie issues muse share"),
         ("cli_enterprise", "enterprise"),
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),

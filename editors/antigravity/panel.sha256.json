@@ -1,9 +1,9 @@
 {
   "inputs": {
-    "src/panel.html": "e776cc5337a07d2826ce26a925842839bff3fcace4e4944b7ec41b365c75a351",
-    "src/panel.js": "7992dab6e3f7a25c057cef701a37fa31d56576c80a3ec910553e83e13ae3d5d0",
+    "src/panel.html": "3c9ce04dc97a6388710550cf62dadc9eb0095e4625b4b76f54b03c02f8f24365",
+    "src/panel.js": "bebe3f395dd3f4f5fda580783d3a25d9beb0bbd2bd3940937ccf555f8bf0b2ba",
     "package-lock.json": "97d8b1075181c45233c0f5949fad4674032f00cef16778bf4eb6f6b12693bb4b",
     "build.mjs": "fd3437881e61d0da765470fdf25f281036ff5924badaea26bcf1b3caa3850bee"
   },
-  "output": "49f83e52bb3e8616f7ba2ee4487a66f0c78369f3e2a9a99778b7364893305dd0"
+  "output": "53ceefdfcb22f7a62d5612fcb1fa8066b2a1393f8b33bb71d77b5fa82d5588d6"
 }

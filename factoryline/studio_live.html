@@ -2442,6 +2442,10 @@
             <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
           </svg><span>AppForge</span>
         </a>
+        <button id="share-report-btn" type="button" class="pill" title="Generate &amp; share a privacy-safe project audit report for social media" aria-haspopup="dialog" aria-controls="share-modal">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>Share Report</span>
+        </button>
         <button id="optimize-cpu" type="button" hidden title="Optimize Windows CPU power plan and background CF workers" aria-label="Optimize Windows CPU">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg><span>Optimize CPU</span>
         </button>
@@ -7798,7 +7802,8 @@
       const node=document.getElementById?.("agent-reads");
       if (!node) return;
       const times=[...readTimes].sort((a,b)=>a-b);
-      node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+Math.ceil(times[Math.ceil(.95*times.length)-1])+" ms";
+      const p95=times.length?Math.ceil(times[Math.ceil(.95*times.length)-1]):0;
+      node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+p95+" ms";
     }
     async function prepareReadReceipt(tool,result) {
       const record={tool,reader:"local_browser_session",at:new Date().toISOString(),state:result.state,
@@ -7808,7 +7813,9 @@
     function journalRead(record,result,start) {
       previousRead=record.sha256;
       readJournal.push(record);
+      if (readJournal.length>256) readJournal.shift();
       readTimes.push(performance.now()-start);
+      if (readTimes.length>256) readTimes.shift();
       bindRead(record);
       return {...result,read_receipt:readJournal.at(-1)};
     }
@@ -7878,12 +7885,20 @@
         label.append(box," "+name);controls.append(label);
       }
     }
+    let liveAgentContext=null;
     async function registerLiveAgent() {
       try {
         const manager=window.toolManager;
-        const context=typeof manager?.registerTool==="function"?manager:document.modelContext;
-        if (typeof context?.registerTool!=="function" || !readScope()) return;
+        const navCtx=typeof navigator!=="undefined"?navigator.modelContext:null;
+        const docCtx=typeof document!=="undefined"?document.modelContext:null;
+        const context=typeof manager?.registerTool==="function"?manager
+          :(typeof navCtx?.registerTool==="function" || typeof navCtx?.provideContext==="function")?navCtx
+          :docCtx;
+        const hasRegister=typeof context?.registerTool==="function";
+        const hasProvide=!hasRegister && typeof context?.provideContext==="function";
+        if ((!hasRegister && !hasProvide) || !readScope() || liveAgentContext===context) return;
         installReadControls();
+        const descriptors=[];
         for (const {name,...info} of liveReads) {
           const execute=async(input={}, {signal}={})=>{
             if (signal?.aborted) throw signal.reason;
@@ -7894,8 +7909,14 @@
             readChain=run.catch(()=>{});
             return run;
           };
-          await context.registerTool(context===manager?{name,naturalLanguageProperties:{title:name,...info},execute}:{name,title:name,...info,execute});
+          descriptors.push(context===manager?{name,naturalLanguageProperties:{title:name,...info},execute}:{name,title:name,...info,execute});
         }
+        if (hasRegister) {
+          for (const descriptor of descriptors) await context.registerTool(descriptor);
+        } else {
+          await context.provideContext({tools:descriptors});
+        }
+        liveAgentContext=context;
         agentStatus.textContent="WebMCP ready";
       } catch { agentStatus.textContent="WebMCP unavailable"; }
     }
@@ -8531,7 +8552,225 @@
         checkCpuOptimization();
         setInterval(() => { if (!paused) checkCpuOptimization(); }, 60_000);
       }
+
+      function initShareModal() {
+      const shareBtn = document.getElementById("share-report-btn");
+      const shareModal = document.getElementById("share-modal");
+      if (!shareBtn || !shareModal) return;
+        let sharePlat = "x";
+        let currentShare = null;
+        const shareRepoUrl = "https://github.com/zrk222/code-factory";
+        const xmlEsc = (v) => String(v ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+        const trimPost = (t, n) => t.length <= n ? t : t.slice(0, n - 1).trimEnd() + "…";
+        const shareBricks = [
+          ["factory", "Code Factory"], ["specline", "SpecLine"], ["forge", "ForgeLine"],
+          ["hsf", "HSF"], ["prestige", "Prestige"], ["appforge", "AppForge"], ["redteam", "RED-TEAM"]
+        ];
+        const shareImg = document.getElementById("share-svg-preview");
+        const shareProj = document.getElementById("share-project-input");
+        const shareAnon = document.getElementById("share-anon-toggle");
+        const shareText = document.getElementById("share-post-text");
+        const shareChars = document.getElementById("share-char-count");
+        const shareStatus = document.getElementById("share-modal-status");
+        const nativeBtn = document.getElementById("share-native-btn");
+        if (nativeBtn) nativeBtn.hidden = typeof navigator.share !== "function";
+
+        async function buildLiveShare() {
+          const anon = Boolean(shareAnon?.checked);
+          const defaultProj = (document.getElementById("senior-project")?.textContent || "Local Project").trim();
+          const rawProj = (shareProj?.value || defaultProj).replace(/[^A-Za-z0-9._ -]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+          const project = anon ? "Private Project" : (rawProj || "Local Project");
+          const check = latestLive?.daily_check || {};
+          const rawV = check.verdict;
+          const bricks = {};
+          for (const {dataset:{brick,state}} of cards) {
+            if (brick) bricks[brick] = state || "idle";
+          }
+          const openIssues = Number(document.getElementById("senior-open")?.textContent) || 0;
+          const filesCount = Number(check.evidence?.files || document.getElementById("senior-files")?.textContent) || 0;
+          const findingsCount = Number(check.evidence?.total || document.getElementById("senior-findings")?.textContent) || 0;
+          const verdict = rawV === "BLOCK" || openIssues > 0 ? "BLOCKED"
+            : rawV === "WARN" || findingsCount > 0 ? "NEEDS REVIEW"
+            : rawV === "PASS" ? "VERIFIED CLEAN" : "AUDIT READY";
+          const cleanRate = filesCount > 0 ? Math.max(0, Math.round(((filesCount - Math.min(filesCount, findingsCount)) / filesCount) * 100)) : null;
+          const rateStr = cleanRate !== null ? `${cleanRate}% clean` : verdict;
+          const core = { schema: "factory.project-share-report.v1", project, verdict, files_audited: filesCount, blockers: openIssues, findings: findingsCount, bricks };
+          const sha = await hashRead(core);
+          const shaShort = sha.slice(0, 16);
+          const palette = {
+            "VERIFIED CLEAN": ["#10b981", "#064e3b", "#6ee7b7"],
+            "NEEDS REVIEW": ["#f59e0b", "#78350f", "#fcd34d"],
+            "BLOCKED": ["#ef4444", "#7f1d1d", "#fca5a5"],
+            "AUDIT READY": ["#38bdf8", "#0c4a6e", "#bae6fd"],
+          }[verdict] || ["#38bdf8", "#0c4a6e", "#bae6fd"];
+          const [accent, pillBg, pillFg] = palette;
+          const ratio = cleanRate !== null ? cleanRate / 100 : (verdict === "VERIFIED CLEAN" ? 1 : 0);
+          const circ = 2 * Math.PI * 62;
+          const offset = (circ * (1 - ratio)).toFixed(2);
+          const brickSvg = shareBricks.map(([k, lbl], idx) => {
+            const bx = 64 + idx * 154, st = bricks[k] || "idle";
+            const bf = st === "complete" ? "#064e3b" : st === "running" ? "#1e3a8a" : st === "error" ? "#7f1d1d" : "#1e293b";
+            const bs = st === "complete" ? "#10b981" : st === "running" ? "#38bdf8" : st === "error" ? "#ef4444" : "#334155";
+            return `<rect x="${bx}" y="456" width="142" height="44" rx="10" fill="${bf}" stroke="${bs}" stroke-width="1.5"/>` +
+              `<text x="${bx + 71}" y="483" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#e2e8f0">${xmlEsc(lbl)}</text>`;
+          }).join("");
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">` +
+            `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0b1120"/><stop offset="100%" stop-color="#111827"/></linearGradient></defs>` +
+            `<rect width="1200" height="630" rx="28" fill="url(#bg)"/>` +
+            `<rect x="24" y="24" width="1152" height="582" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>` +
+            `<text x="64" y="86" font-family="Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="2" fill="#94a3b8">CODE FACTORY · PROJECT AUDIT REPORT</text>` +
+            `<rect x="874" y="54" width="262" height="46" rx="23" fill="${pillBg}" stroke="${accent}" stroke-width="2"/>` +
+            `<text x="1005" y="84" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="800" fill="${pillFg}">${xmlEsc(verdict)}</text>` +
+            `<text x="64" y="168" font-family="Segoe UI,Arial,sans-serif" font-size="52" font-weight="800" fill="#f8fafc">${xmlEsc(project)}</text>` +
+            `<text x="64" y="206" font-family="Segoe UI,Arial,sans-serif" font-size="21" fill="#94a3b8">Deterministic local code audit &amp; contract verification</text>` +
+            `<circle cx="1010" cy="236" r="62" fill="none" stroke="#1e293b" stroke-width="12"/>` +
+            `<circle cx="1010" cy="236" r="62" fill="none" stroke="${accent}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 1010 236)"/>` +
+            `<text x="1010" y="247" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="34" font-weight="800" fill="#f8fafc">${cleanRate !== null ? cleanRate + "%" : (verdict === "VERIFIED CLEAN" ? "✓" : "·")}</text>` +
+            `<text x="1010" y="326" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing="1.5" fill="#94a3b8">CLEAN SCORE</text>` +
+            `<rect x="64" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="86" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">FILES AUDITED</text><text x="86" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="#f8fafc">${filesCount}</text>` +
+            `<rect x="274" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="296" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">BLOCKERS</text><text x="296" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${openIssues ? "#ef4444" : "#10b981"}">${openIssues}</text>` +
+            `<rect x="484" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="506" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">FINDINGS</text><text x="506" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${findingsCount ? "#f59e0b" : "#f8fafc"}">${findingsCount}</text>` +
+            `<rect x="694" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="716" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">CLEAN RATE</text><text x="716" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${accent}">${xmlEsc(cleanRate !== null ? cleanRate + "%" : "—")}</text>` +
+            `<text x="64" y="434" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing="1.5" fill="#94a3b8">VERIFICATION PIPELINE</text>${brickSvg}` +
+            `<line x1="64" y1="532" x2="1136" y2="532" stroke="#1e293b" stroke-width="1.5"/>` +
+            `<text x="64" y="572" font-family="Segoe UI,Arial,sans-serif" font-size="17" fill="#94a3b8">Privacy-safe · Zero source code, file paths, or secrets · SHA-256 ${shaShort}</text>` +
+            `<text x="1136" y="572" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text></svg>`;
+          const x = trimPost(`Audited ${project} with Code Factory: ${verdict} (${filesCount} files, ${openIssues} blockers, ${rateStr}). Privacy-safe local proof · SHA-256 ${shaShort.slice(0, 12)} ${shareRepoUrl} #CodeFactory #DevSecOps`, 280);
+          const bluesky = trimPost(`Code Factory audit for ${project}: ${verdict} — ${filesCount} files audited, ${openIssues} blockers, ${rateStr}. Zero code/paths leaked · SHA-256 ${shaShort.slice(0, 12)} ${shareRepoUrl} #CodeFactory`, 300);
+          const linkedin = `Project Audit Report — ${project} (${verdict})\n\nRan deterministic local verification with Code Factory:\n• Status: ${verdict} (${rateStr})\n• Files audited: ${filesCount} | Blockers: ${openIssues} | Findings: ${findingsCount}\n• Privacy boundary: Zero source code, file paths, or secrets shared\n• Evidence SHA-256: ${shaShort}\n\n${shareRepoUrl}\n#CodeFactory #DevSecOps #SoftwareEngineering #CleanCode`;
+          const redditTitle = `[Code Factory Audit] ${project}: ${verdict} (${filesCount} files, ${openIssues} blockers)`;
+          const reddit = `### Code Factory Project Audit — ${project}\n\n- **Verdict:** \`${verdict}\` (${rateStr})\n- **Files audited:** \`${filesCount}\` | **Blockers:** \`${openIssues}\` | **Findings:** \`${findingsCount}\`\n- **Evidence SHA-256:** \`${sha}\`\n- **Privacy guarantee:** Aggregate metrics only — zero source code, file paths, or secrets.\n\nTool: ${shareRepoUrl}`;
+          const markdown = `# Code Factory Audit Report — ${project}\n\n> **Verdict:** \`${verdict}\` · **Clean Score:** \`${rateStr}\` · **SHA-256:** \`${shaShort}\`\n\n| Metric | Value |\n| --- | ---: |\n| Files audited | \`${filesCount}\` |\n| Blockers | \`${openIssues}\` |\n| Findings | \`${findingsCount}\` |\n| Clean rate | \`${rateStr}\` |\n\n_Privacy-safe local audit summary · Zero source code, file paths, or secrets · [Code Factory](${shareRepoUrl})_\n`;
+          const slug = project.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+          return {
+            project, slug, svg,
+            posts: { x, linkedin, bluesky, reddit, markdown },
+            urls: {
+              x: `https://x.com/intent/tweet?text=${encodeURIComponent(x)}`,
+              linkedin: `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(linkedin)}`,
+              bluesky: `https://bsky.app/intent/compose?text=${encodeURIComponent(bluesky)}`,
+              reddit: `https://www.reddit.com/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}`,
+            },
+          };
+        }
+
+        async function refreshShareModal() {
+          currentShare = await buildLiveShare();
+          shareImg.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(currentShare.svg)}`;
+          const txt = currentShare.posts[sharePlat] || currentShare.posts.x;
+          shareText.value = txt;
+          const lim = sharePlat === "x" ? 280 : sharePlat === "bluesky" ? 300 : null;
+          shareChars.textContent = lim ? `${txt.length} / ${lim} chars` : `${txt.length} chars`;
+        }
+
+        function triggerDownload(blob, filename) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = filename; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        shareBtn.addEventListener("click", async () => {
+          if (shareProj && !shareProj.value) {
+            shareProj.value = (document.getElementById("senior-project")?.textContent || "Local Project").trim();
+          }
+          await refreshShareModal();
+          shareModal.showModal();
+        });
+        document.getElementById("share-close-btn")?.addEventListener("click", () => shareModal.close());
+        shareProj?.addEventListener("input", refreshShareModal);
+        shareAnon?.addEventListener("change", refreshShareModal);
+        for (const tab of shareModal.querySelectorAll(".share-tab")) {
+          tab.addEventListener("click", () => {
+            sharePlat = tab.dataset.plat || "x";
+            for (const other of shareModal.querySelectorAll(".share-tab")) {
+              other.setAttribute("aria-pressed", String(other === tab));
+            }
+            refreshShareModal();
+          });
+        }
+        document.getElementById("share-copy-post")?.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(shareText.value); shareStatus.textContent = "Copied formatted post to clipboard ✓"; }
+          catch { shareStatus.textContent = "Select the post text above to copy."; }
+        });
+        document.getElementById("share-download-svg")?.addEventListener("click", () => {
+          if (!currentShare) return;
+          triggerDownload(new Blob([currentShare.svg], { type: "image/svg+xml;charset=utf-8" }), `code-factory-audit-${currentShare.slug}.svg`);
+          shareStatus.textContent = "Downloaded 1200×630 SVG audit card ✓";
+        });
+        document.getElementById("share-download-md")?.addEventListener("click", () => {
+          if (!currentShare) return;
+          triggerDownload(new Blob([currentShare.posts.markdown], { type: "text/markdown;charset=utf-8" }), `code-factory-audit-${currentShare.slug}.md`);
+          shareStatus.textContent = "Downloaded Markdown audit report ✓";
+        });
+        document.getElementById("share-download-png")?.addEventListener("click", () => {
+          if (!currentShare) return;
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            canvas.width = 1200; canvas.height = 630;
+            canvas.getContext("2d").drawImage(img, 0, 0, 1200, 630);
+            canvas.toBlob((blob) => {
+              if (!blob) return;
+              triggerDownload(blob, `code-factory-audit-${currentShare.slug}.png`);
+              shareStatus.textContent = "Downloaded 1200×630 PNG social card ✓";
+            }, "image/png");
+          };
+          img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(currentShare.svg)}`;
+        });
+        for (const [id, plat] of [["share-open-x", "x"], ["share-open-li", "linkedin"], ["share-open-bsky", "bluesky"], ["share-open-reddit", "reddit"]]) {
+          document.getElementById(id)?.addEventListener("click", () => {
+            if (!currentShare) return;
+            window.open(currentShare.urls[plat], "_blank", "noopener,noreferrer");
+            shareStatus.textContent = `Opened ${plat} share composer.`;
+          });
+        }
+        nativeBtn?.addEventListener("click", async () => {
+          if (!currentShare || typeof navigator.share !== "function") return;
+          try { await navigator.share({ title: `Code Factory Audit — ${currentShare.project}`, text: shareText.value, url: shareRepoUrl }); } catch {}
+        });
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", initShareModal, { once: true });
+      } else {
+        initShareModal();
+      }
     })();
   </script>
+  <dialog id="share-modal" aria-labelledby="share-modal-title" style="max-width:740px;width:92vw;border-radius:16px;border:1px solid var(--border,#334155);background:var(--surface,#0f172a);color:var(--ink,#f8fafc);padding:18px;box-shadow:0 24px 64px rgba(0,0,0,.45);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+      <div>
+        <h2 id="share-modal-title" style="margin:0;font-size:17px;">Share Project Audit Report</h2>
+        <div style="font-size:12px;opacity:.8;">Privacy-safe · Zero source code, file paths, or secrets included</div>
+      </div>
+      <button id="share-close-btn" type="button">Close</button>
+    </div>
+    <img id="share-svg-preview" alt="Code Factory 1200x630 OpenGraph Project Audit Card" style="width:100%;height:auto;border-radius:12px;border:1px solid rgba(148,163,184,.25);display:block;margin-bottom:10px;">
+    <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px;">
+      <label style="flex:1 1 220px;font-size:12px;">Project label <input id="share-project-input" type="text" maxlength="64" style="width:100%;margin-top:3px;padding:6px 8px;border-radius:7px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.35);color:inherit;"></label>
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin-top:16px;"><input id="share-anon-toggle" type="checkbox"> Anonymous mode (hide project name)</label>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;" role="group" aria-label="Social platform">
+      <button type="button" class="share-tab" data-plat="x" aria-pressed="true">X / Twitter</button>
+      <button type="button" class="share-tab" data-plat="linkedin" aria-pressed="false">LinkedIn</button>
+      <button type="button" class="share-tab" data-plat="bluesky" aria-pressed="false">Bluesky</button>
+      <button type="button" class="share-tab" data-plat="reddit" aria-pressed="false">Reddit</button>
+      <button type="button" class="share-tab" data-plat="markdown" aria-pressed="false">Markdown Report</button>
+      <span id="share-char-count" style="margin-left:auto;font-size:11.5px;opacity:.8;align-self:center;"></span>
+    </div>
+    <textarea id="share-post-text" rows="5" readonly style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.35);color:inherit;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;margin-bottom:10px;"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center;">
+      <button id="share-copy-post" type="button">Copy Post</button>
+      <button id="share-download-png" type="button">Download PNG (1200×630)</button>
+      <button id="share-download-svg" type="button">Download SVG</button>
+      <button id="share-download-md" type="button">Download Markdown</button>
+      <button id="share-open-x" type="button">Post on X</button>
+      <button id="share-open-li" type="button">Share on LinkedIn</button>
+      <button id="share-open-bsky" type="button">Post on Bluesky</button>
+      <button id="share-open-reddit" type="button">Share on Reddit</button>
+      <button id="share-native-btn" type="button" hidden>Native Share</button>
+    </div>
+    <p id="share-modal-status" role="status" aria-live="polite" style="margin:8px 0 0;font-size:12px;min-height:16px;opacity:.85;"></p>
+  </dialog>
 </body>
 </html>

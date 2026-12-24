@@ -6,7 +6,7 @@ Operate Antigravity IDE and Code Factory as one deterministic auditor and contra
 
 Before saying code work is done:
 
-1. Call `factory.audit_file` with every file you changed (up to 25 workspace paths per call). Auto-hooks (`PostToolUse`, `PreInvocation`, `Stop`) track edited files in real time; open `factory.live_panel` when inspecting or triaging multiple findings.
+1. Call `factory_audit_file` with every file you changed (up to 25 workspace paths per call). Auto-hooks (`PostToolUse`, `PreInvocation`, `Stop`) track edited files in real time; open `factory_live_panel` when inspecting or triaging multiple findings.
 2. Fix every new finding with severity `error` (blocking), or explain clearly to the user why it is a false positive. Never rewrite code solely to evade a rule.
 3. Report the audit result for each changed file and quote `source_sha256` so the exact checked revision is unambiguous. If `state` is not `audited`, state that the file was not checked.
 
@@ -15,7 +15,7 @@ Before saying code work is done:
 Static per-file checks cover syntax, security patterns, and credentials—zero findings does not prove runtime correctness.
 
 - Run the project's tests and verify staged changes with `factory check --staged` to produce a receipt.
-- Use `factory.next_action`, `factory.status`, `factory.graph_impact`, and `factory.verify_claim` to inspect workspace readiness, blast radius, and claim-to-evidence bindings.
+- Use `factory_next_action`, `factory_status`, `factory_graph_impact`, and `verify_claim` to inspect workspace readiness, blast radius, and claim-to-evidence bindings.
 
 ## 3. Target & Contract Compilation
 

@@ -158,6 +158,13 @@ def _add_scaffold_arguments(parser, positional: str) -> None:
 def add_integrations_parser(sub: Any) -> None:
     """Register integration commands without loading adapters."""
     _add_issues_parser(sub)
+    share = sub.add_parser("share", help="build a privacy-safe viral social media audit report")
+    for flag in ("--project", "--out-dir"):
+        share.add_argument(flag, default=None)
+    for flag in ("--anonymous", "--json"):
+        share.add_argument(flag, action="store_true")
+    share.add_argument("--root", default=".")
+    share.add_argument("--platform", choices="all x linkedin bluesky reddit markdown".split(), default="all")
     muse = sub.add_parser("muse", help="verify signed connector reads")
     muse_sub = muse.add_subparsers(required=True, dest="muse_cmd")
     status = muse_sub.add_parser("status", aliases=["doctor"])

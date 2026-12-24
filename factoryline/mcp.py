@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from collections import OrderedDict
 from copy import deepcopy
 from hashlib import sha256
-from functools import partial
+from functools import lru_cache, partial
 from importlib import import_module
 import base64
 import binascii
@@ -146,8 +146,13 @@ def _workspace_root(root: Path | str) -> Path:
     return workspace
 
 
+@lru_cache(maxsize=1)
+def _cached_tool_definitions() -> tuple[dict[str, object], ...]:
+    return tuple(_build_tool_definitions(_READ_ONLY_ANNOTATIONS))
+
+
 def _tool_definitions() -> list[dict[str, object]]:
-    return _build_tool_definitions(_READ_ONLY_ANNOTATIONS)
+    return [dict(tool) for tool in _cached_tool_definitions()]
 
 
 def _require_empty(arguments: object, name: str) -> None:
@@ -2652,6 +2657,37 @@ _PROJECTION_STATUS_TOOLS: dict[str, tuple[str, str, Any, str]] = {
 }
 
 
+def _share_report(root: Path, arguments: object) -> dict[str, object]:
+    from .mcp_replay import SHARE_PLATFORMS, build_project_share_report
+
+    if not isinstance(arguments, dict) or set(arguments) - {
+        "project_name",
+        "platform",
+        "include_project_name",
+    }:
+        raise McpError(
+            "factory.share_report accepts only optional project_name, platform, and include_project_name"
+        )
+    project_name = arguments.get("project_name")
+    if project_name is not None and (
+        not isinstance(project_name, str) or len(project_name) > 80
+    ):
+        raise McpError("project_name must be a string of at most 80 characters")
+    platform = arguments.get("platform", "all")
+    if not isinstance(platform, str) or platform not in ("all", *SHARE_PLATFORMS):
+        raise McpError("platform must be all, x, linkedin, bluesky, reddit, or markdown")
+    include_name = arguments.get("include_project_name", True)
+    if type(include_name) is not bool:
+        raise McpError("include_project_name must be a boolean")
+    return build_project_share_report(
+        root,
+        project_name=project_name,
+        platform=platform,
+        include_project_name=include_name,
+        out_dir=None,
+    )
+
+
 _TOOL_HANDLERS: dict[str, Any] = {
     "verify_claim": _verify_claim_tool,
     "factory.status": _client_status,
@@ -2705,6 +2741,7 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "factory.agent_proof_mission": _agent_proof_mission,
     "factory.jetbrains_handshake": _jetbrains_handshake,
     "factory.jetbrains_handshake_status": _jetbrains_handshake_status,
+    "factory.share_report": _share_report,
 }
 
 
@@ -3003,6 +3040,41 @@ def dispatch_stateless(request: object, root: Path | str) -> dict[str, object]:
     }
 
 
+_ANTIGRAVITY_LEGACY_TOOLS = frozenset(
+    {
+        "factory.live_panel",
+        "factory.audit_file",
+        "factory.app_refresh",
+        "factory.app_optimize_cpu",
+    }
+)
+
+
+def _antigravity_tool_name(name: str) -> str:
+    return name.replace(".", "_")
+
+
+def _canonical_tool_name(name: object) -> object:
+    if isinstance(name, str) and name.startswith("factory_"):
+        return "factory." + name[8:]
+    return name
+
+
+_AGY_HTML_CACHE: tuple[tuple[int, int], str] | None = None
+
+
+def _antigravity_page_cached(agui: Any) -> str:
+    global _AGY_HTML_CACHE
+    html_path = Path(agui.__file__).with_name("antigravity_live.html")
+    info = html_path.stat()
+    key = (info.st_mtime_ns, info.st_size)
+    cached = _AGY_HTML_CACHE
+    if cached is None or cached[0] != key:
+        cached = (key, html_path.read_text(encoding="utf-8"))
+        _AGY_HTML_CACHE = cached
+    return cached[1].replace("__CF_PANEL_TOKEN__", agui._AGY_PANEL_TOKEN)
+
+
 def _antigravity_result(
     root: Path, method: str, params: object
 ) -> dict[str, object] | None:
@@ -3012,15 +3084,15 @@ def _antigravity_result(
         return None
     name = params.get("name")
     try:
-        if method == "tools/call" and name in {
-            tool["name"] for tool in antigravity_tools()
-        }:
+        if method == "tools/call" and name in (
+            {tool["name"] for tool in antigravity_tools()} | _ANTIGRAVITY_LEGACY_TOOLS
+        ):
             return agui.antigravity_tool_call(root, name, params.get("arguments", {}))
         if (method, params.get("uri")) == ("resources/read", ANTIGRAVITY_APP_URI):
             page = {
                 "uri": ANTIGRAVITY_APP_URI,
                 "mimeType": ANTIGRAVITY_APP_MIME,
-                "text": agui.antigravity_page(),
+                "text": _antigravity_page_cached(agui),
                 "_meta": {"ui": {"prefersBorder": False}},
             }
             return {"contents": [page]}
@@ -3032,9 +3104,14 @@ def _antigravity_result(
 def _antigravity_catalogue(method: str, body: dict[str, Any]) -> dict[str, Any]:
     if method == "initialize":
         text = str(body.get("instructions", "")) + ANTIGRAVITY_INSTRUCTIONS
+        text = re.sub(r"\bfactory\.([a-z0-9_]+)\b", r"factory_\1", text)
         return {**body, "instructions": text}
     if method == "tools/list":
-        return {**body, "tools": [*body["tools"], *antigravity_tools()]}
+        base = [
+            {**tool, "name": _antigravity_tool_name(str(tool["name"]))}
+            for tool in body["tools"]
+        ]
+        return {**body, "tools": [*base, *antigravity_tools()]}
     if method == "resources/list":
         entry = {
             "uri": ANTIGRAVITY_APP_URI,
@@ -3063,7 +3140,19 @@ def dispatch_antigravity_profile(
         )
     if result is not None:
         return _result_or_notification(notification, request_id, result)
-    response = dispatch(request, root)
+    forwarded = request
+    if (
+        method == "tools/call"
+        and isinstance(request, dict)
+        and isinstance(params, dict)
+        and isinstance(params.get("name"), str)
+        and params["name"].startswith("factory_")
+    ):
+        forwarded = {
+            **request,
+            "params": {**params, "name": _canonical_tool_name(params["name"])},
+        }
+    response = dispatch(forwarded, root)
     if response is None or not isinstance(response.get("result"), dict):
         return response
     return {**response, "result": _antigravity_catalogue(method, response["result"])}
@@ -3113,6 +3202,8 @@ def serve_stdio(
     output_stream = output_stream or _utf8_stream(sys.stdout, newline="\n")
     response: dict[str, object] | None
     for raw in frames:
+        if not (raw.strip() if isinstance(raw, (bytes, str)) else raw):
+            continue
         try:
             request = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
         except (UnicodeDecodeError, json.JSONDecodeError):

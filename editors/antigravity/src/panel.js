@@ -140,7 +140,7 @@ async function askToFixAllBlocking() {
   }
   const lines = items.map(({ path, finding }) => `- ${describe(path, finding)}`);
   const text = [
-    `Fix all ${plural(items.length, "blocking Code Factory finding")} below (or explain any false positive), then re-run factory.audit_file on the edited files:`,
+    `Fix all ${plural(items.length, "blocking Code Factory finding")} below (or explain any false positive), then re-run factory_audit_file on the edited files:`,
     ...lines,
   ].join("\n");
   await sendPrompt(text, `Sent ${plural(items.length, "blocking finding")} to the agent.`);
@@ -383,6 +383,8 @@ function render(state, { stamp = true } = {}) {
   }
 
   byId("quick-actions").hidden = !can.message;
+  byId("share-export").hidden = !can.message;
+  if (!byId("share-drawer").hidden) renderShareDrawer();
 
   byId("summary").textContent = files
     ? `${plural(files, "edited file")} · ${plural(fresh, "new finding")} · ${blocking} blocking`
@@ -393,6 +395,202 @@ function render(state, { stamp = true } = {}) {
   if (stamp) stampUpdated();
   return true;
 }
+
+let sharePlatform = "x";
+const SHARE_REPO = "https://github.com/zrk222/code-factory";
+const xmlEsc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+
+function trimPost(text, max) {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+function buildShareData() {
+  const anon = Boolean(byId("share-anon")?.checked);
+  const rawName = String(latest?.workspace || "Local Project")
+    .replace(/[^A-Za-z0-9._ -]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 64);
+  const project = anon ? "Private Project" : rawName || "Local Project";
+  const files = latest?.totals?.files ?? 0;
+  const blocking = latest?.totals?.blocking ?? 0;
+  const fresh = latest?.totals?.new ?? 0;
+  const list = latest?.files ?? [];
+  const clean = list.filter(
+    (f) => f.state === "audited" && !(f.findings?.length),
+  ).length;
+  const rate = files > 0 ? Math.round((clean / files) * 100) : null;
+  const verdict =
+    blocking > 0
+      ? "BLOCKED"
+      : fresh > 0
+        ? "NEEDS REVIEW"
+        : files > 0
+          ? "VERIFIED CLEAN"
+          : "AUDIT READY";
+  const rateStr = rate !== null ? `${rate}% clean` : verdict;
+  const accent =
+    verdict === "VERIFIED CLEAN"
+      ? "#10b981"
+      : verdict === "BLOCKED"
+        ? "#ef4444"
+        : verdict === "NEEDS REVIEW"
+          ? "#f59e0b"
+          : "#38bdf8";
+  const ratio = rate !== null ? rate / 100 : verdict === "VERIFIED CLEAN" ? 1 : 0;
+  const circ = 2 * Math.PI * 44;
+  const offset = (circ * (1 - ratio)).toFixed(2);
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420" viewBox="0 0 800 420">`,
+    `<rect width="800" height="420" rx="20" fill="#0b1120"/>`,
+    `<rect x="16" y="16" width="768" height="388" rx="14" fill="#111827" stroke="#1e293b" stroke-width="2"/>`,
+    `<text x="42" y="58" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" letter-spacing="1.5" fill="#94a3b8">CODE FACTORY · PROJECT AUDIT REPORT</text>`,
+    `<rect x="572" y="34" width="186" height="34" rx="17" fill="#0f172a" stroke="${accent}" stroke-width="2"/>`,
+    `<text x="665" y="56" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="800" fill="${accent}">${xmlEsc(verdict)}</text>`,
+    `<text x="42" y="114" font-family="Segoe UI,Arial,sans-serif" font-size="34" font-weight="800" fill="#f8fafc">${xmlEsc(project)}</text>`,
+    `<circle cx="668" cy="176" r="44" fill="none" stroke="#1e293b" stroke-width="9"/>`,
+    `<circle cx="668" cy="176" r="44" fill="none" stroke="${accent}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 668 176)"/>`,
+    `<text x="668" y="185" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="22" font-weight="800" fill="#f8fafc">${rate !== null ? `${rate}%` : "·"}</text>`,
+    `<rect x="42" y="148" width="166" height="88" rx="12" fill="#0f172a" stroke="#1e293b"/>`,
+    `<text x="58" y="176" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#94a3b8">FILES AUDITED</text>`,
+    `<text x="58" y="216" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="800" fill="#f8fafc">${files}</text>`,
+    `<rect x="222" y="148" width="166" height="88" rx="12" fill="#0f172a" stroke="#1e293b"/>`,
+    `<text x="238" y="176" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#94a3b8">BLOCKERS</text>`,
+    `<text x="238" y="216" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="800" fill="${blocking ? "#ef4444" : "#10b981"}">${blocking}</text>`,
+    `<rect x="402" y="148" width="166" height="88" rx="12" fill="#0f172a" stroke="#1e293b"/>`,
+    `<text x="418" y="176" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#94a3b8">NEW FINDINGS</text>`,
+    `<text x="418" y="216" font-family="Segoe UI,Arial,sans-serif" font-size="30" font-weight="800" fill="${fresh ? "#f59e0b" : "#f8fafc"}">${fresh}</text>`,
+    `<text x="42" y="300" font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#cbd5e1">Session momentum: ${momentum.resolved} blockers cleared · ${momentum.streak} clean streak</text>`,
+    `<line x1="42" y1="336" x2="758" y2="336" stroke="#1e293b"/>`,
+    `<text x="42" y="370" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#94a3b8">Privacy-safe · Zero source code, file paths, or secrets</text>`,
+    `<text x="758" y="370" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text>`,
+    `</svg>`,
+  ].join("");
+  const x = trimPost(
+    `Audited ${project} with Code Factory: ${verdict} (${files} files, ${blocking} blockers, ${rateStr}). Privacy-safe local proof ${SHARE_REPO} #CodeFactory #DevSecOps`,
+    280,
+  );
+  const bluesky = trimPost(
+    `Code Factory audit for ${project}: ${verdict} — ${files} files audited, ${blocking} blockers, ${rateStr}. Zero code or paths leaked. ${SHARE_REPO} #CodeFactory`,
+    300,
+  );
+  const linkedin = [
+    `Project Audit Report — ${project} (${verdict})`,
+    "",
+    "Ran deterministic local verification with Code Factory in Antigravity IDE:",
+    `• Status: ${verdict} (${rateStr})`,
+    `• Files audited: ${files} | Blockers: ${blocking} | New findings: ${fresh}`,
+    "• Privacy boundary: Zero source code, file paths, or secrets shared",
+    "",
+    `${SHARE_REPO} #CodeFactory #DevSecOps #CleanCode`,
+  ].join("\n");
+  const redditTitle = `[Code Factory Audit] ${project}: ${verdict} (${files} files, ${blocking} blockers)`;
+  const reddit = [
+    `### Code Factory Audit Report — ${project}`,
+    `- **Verdict:** \`${verdict}\` (${rateStr})`,
+    `- **Files audited:** \`${files}\` | **Blockers:** \`${blocking}\` | **New findings:** \`${fresh}\``,
+    "- **Privacy:** Metrics only — zero source code, file paths, or secrets.",
+    `Tool: ${SHARE_REPO}`,
+  ].join("\n");
+  const markdown = [
+    `# Code Factory Audit Report — ${project}`,
+    "",
+    `> **Verdict:** \`${verdict}\` · **Clean Score:** \`${rateStr}\``,
+    "",
+    "| Metric | Value |",
+    "| --- | ---: |",
+    `| Files audited | \`${files}\` |`,
+    `| Blockers | \`${blocking}\` |`,
+    `| New findings | \`${fresh}\` |`,
+    `| Clean rate | \`${rateStr}\` |`,
+    "",
+    `_Privacy-safe summary · Zero source code, file paths, or secrets · [Code Factory](${SHARE_REPO})_`,
+  ].join("\n");
+  const posts = { x, linkedin, bluesky, reddit, markdown };
+  const urls = {
+    x: `https://x.com/intent/tweet?text=${encodeURIComponent(x)}`,
+    linkedin: `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(linkedin)}`,
+    bluesky: `https://bsky.app/intent/compose?text=${encodeURIComponent(bluesky)}`,
+    reddit: `https://www.reddit.com/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}`,
+  };
+  return { svg, posts, urls };
+}
+
+function renderShareDrawer() {
+  const { svg, posts, urls } = buildShareData();
+  byId("share-card-img").src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const text = posts[sharePlatform] || posts.x;
+  byId("share-text").value = text;
+  const limit = sharePlatform === "x" ? 280 : sharePlatform === "bluesky" ? 300 : null;
+  byId("share-chars").textContent = limit
+    ? `${text.length} / ${limit} chars`
+    : `${text.length} chars`;
+  const labels = {
+    x: "Post on X",
+    linkedin: "Share on LinkedIn",
+    bluesky: "Post on Bluesky",
+    reddit: "Share on Reddit",
+  };
+  const openBtn = byId("share-open");
+  openBtn.hidden = !urls[sharePlatform];
+  if (labels[sharePlatform]) openBtn.textContent = labels[sharePlatform];
+}
+
+byId("share-toggle").addEventListener("click", () => {
+  const drawer = byId("share-drawer");
+  const open = drawer.hidden;
+  drawer.hidden = !open;
+  byId("share-toggle").setAttribute("aria-expanded", String(open));
+  if (open) renderShareDrawer();
+});
+
+byId("share-anon").addEventListener("change", renderShareDrawer);
+
+for (const btn of document.querySelectorAll(".share-plat")) {
+  btn.addEventListener("click", () => {
+    sharePlatform = btn.dataset.plat || "x";
+    for (const other of document.querySelectorAll(".share-plat")) {
+      other.setAttribute("aria-pressed", String(other === btn));
+    }
+    renderShareDrawer();
+  });
+}
+
+wireAction(byId("share-copy"), "Copy Post", async () => {
+  await navigator.clipboard.writeText(byId("share-text").value);
+  say("Formatted audit post copied to clipboard.");
+});
+
+wireAction(byId("share-copy-svg"), "Copy SVG", async () => {
+  const { svg } = buildShareData();
+  await navigator.clipboard.writeText(svg);
+  say("Privacy-safe SVG audit card copied.");
+});
+
+wireAction(byId("share-open"), "Open social share", async () => {
+  const { urls } = buildShareData();
+  const url = urls[sharePlatform];
+  if (!url) return;
+  if (can.openLinks) {
+    await app.openLink({ url });
+    say("Opened share composer.");
+  } else {
+    await navigator.clipboard.writeText(url);
+    say("Share URL copied to clipboard.");
+  }
+});
+
+wireAction(byId("share-export"), "Export Pack", () =>
+  sendPrompt(
+    "Run `factory share --root . --out-dir .factory/share --json` (or call `factory_share_report`) to export the 1200x630 OpenGraph SVG card, Markdown audit report, and social media posts for this project.",
+    "Sent share-pack export request to the agent.",
+  ),
+);
 
 async function callPanelTool(name) {
   const result = await app.callServerTool({
@@ -426,7 +624,7 @@ async function guarded(busyText, work) {
 
 byId("refresh").addEventListener("click", () =>
   guarded("Checking…", async () => {
-    const next = await callPanelTool("factory.app_refresh");
+    const next = await callPanelTool("factory_app_refresh");
     latest = next;
     if (render(next)) {
       say("Up to date.");
@@ -438,7 +636,7 @@ byId("refresh").addEventListener("click", () =>
 
 byId("cpu").addEventListener("click", () =>
   guarded("Optimizing…", async () => {
-    const { cpu } = (await callPanelTool("factory.app_optimize_cpu")) || {};
+    const { cpu } = (await callPanelTool("factory_app_optimize_cpu")) || {};
     byId("cpu").hidden = Boolean(cpu?.completed);
     say(cpu?.completed ? `Optimized: ${cpu.summary}` : "Some CPU changes failed.");
   }),
@@ -447,19 +645,19 @@ byId("cpu").addEventListener("click", () =>
 wireAction(byId("fix-all"), "Fix all blocking", askToFixAllBlocking);
 wireAction(byId("act-staged"), "Check staged", () =>
   sendPrompt(
-    "Run Code Factory staged verification (`factory check --staged` and `factory.audit_file` on changed files), summarize any blocking findings or missing receipts, and report exact evidence.",
+    "Run Code Factory staged verification (`factory check --staged` and `factory_audit_file` on changed files), summarize any blocking findings or missing receipts, and report exact evidence.",
     "Sent staged check request to the agent.",
   ),
 );
 wireAction(byId("act-next"), "Next action", () =>
   sendPrompt(
-    "Call `factory.next_action` and `factory.status` for this workspace and report the single highest-priority next step with exact commands.",
+    "Call `factory_next_action` and `factory_status` for this workspace and report the single highest-priority next step with exact commands.",
     "Sent next-action request to the agent.",
   ),
 );
 wireAction(byId("act-impact"), "Graph impact", () =>
   sendPrompt(
-    "Call `factory.graph_impact` and `factory.developer_memory` for the changed files to map downstream blast radius and past lessons before editing further.",
+    "Call `factory_graph_impact` and `factory_developer_memory` for the changed files to map downstream blast radius and past lessons before editing further.",
     "Sent graph impact request to the agent.",
   ),
 );

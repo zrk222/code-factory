@@ -749,7 +749,7 @@ def _agy_pre_invocation(payload: dict[str, Any]) -> dict[str, object]:
         return {}
     lines = [_agy_line(path, row) for path, row in fresh[:_AGY_MAX_LINES]]
     if len(fresh) > _AGY_MAX_LINES:
-        lines.append(f"- and {len(fresh) - _AGY_MAX_LINES} more in factory.live_panel")
+        lines.append(f"- and {len(fresh) - _AGY_MAX_LINES} more in factory_live_panel")
     blocking = sum(_agy_blocking(row) for _path, row in fresh)
     listing = "\n".join(lines)
     message = {
@@ -947,7 +947,7 @@ def _agy_audit_result(root: Path, arguments: dict[str, Any]) -> dict[str, object
     ):
         raise AguiError(
             "AGY_AUDIT_PATHS_REJECTED",
-            f"factory.audit_file requires 1-{_AGY_MAX_STOP_FILES} workspace paths",
+            f"factory_audit_file requires 1-{_AGY_MAX_STOP_FILES} workspace paths",
         )
     reports = [antigravity_audit(root, item) for item in paths]
     payload = {
@@ -973,9 +973,9 @@ def antigravity_tool_call(
     """Run one tool of the antigravity profile."""
     if not isinstance(arguments, dict):
         raise AguiError("AGY_ARGUMENTS_REJECTED", "arguments must be an object")
-    if name == "factory.audit_file":
+    if name in {"factory_audit_file", "factory.audit_file"}:
         return _agy_audit_result(root, arguments)
-    if name == "factory.live_panel":
+    if name in {"factory_live_panel", "factory.live_panel"}:
         if arguments:
             raise AguiError("AGY_ARGUMENTS_REJECTED", f"{name} takes no arguments")
         return _agy_panel_result(root)
@@ -985,7 +985,7 @@ def antigravity_tool_call(
         and compare_digest(token.encode(), _AGY_PANEL_TOKEN.encode())
     ):
         raise AguiError("AGY_APP_ONLY", f"{name} can only be used by the pane")
-    if name == "factory.app_refresh":
+    if name in {"factory_app_refresh", "factory.app_refresh"}:
         return _agy_panel_result(root, refresh=True)
     cpu = _agy_cpu(root, apply=True)
     return {
