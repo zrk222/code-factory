@@ -58,7 +58,7 @@ from .release_route_integrity import (
     verify_receipt_freshness as verify_receipt_freshness,
 )
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
-from . import _source_binding_helpers as _package_source_binding_helpers
+from . import _source_binding_helpers as _package_source_binding_helpers, tree_index
 
 from .primitive_observation_binding import (
     credential_context_cache_schema as credential_context_cache_schema,
@@ -2013,9 +2013,8 @@ def _implementation_call_name(node: ast.AST, aliases: dict[str, str]) -> str:
 
 
 def _implementation_parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
-    return {
-        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
-    }
+    nodes, by_id = tree_index(tree)
+    return {n: by_id[id(n)] for n in nodes if id(n) in by_id}
 
 
 def _implementation_scope_chain(
@@ -2171,6 +2170,8 @@ def _implementation_comment_findings(
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
 ) -> list[dict[str, Any]]:
+    if "#" not in source or not _OMISSION_COMMENT.search(source):
+        return []
     findings, excluded_lines = [], set()
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

@@ -2690,23 +2690,106 @@ def _sanitizer_path_overlaps(path, attribute, expected):
     )
 
 
+def _sanitizer_stock_provider_helpers(finite_capture) -> bool:
+    return (
+        getattr(finite_capture.finite_provider_mutation_index, "__module__", None)
+        == "factoryline.finite_capture"
+        and getattr(finite_capture._local_provider_events, "__module__", None)
+        == "factoryline.finite_capture"
+        and getattr(finite_capture._provider_mutation_facts, "__module__", None)
+        == "factoryline.finite_capture"
+        and getattr(finite_capture._foreign_provider_mutation_facts, "__module__", None)
+        == "factoryline.finite_capture"
+        and getattr(
+            finite_capture._foreign_provider_batch_aggregate, "__module__", None
+        )
+        == "factoryline.finite_capture"
+    )
+
+
+def _sanitizer_foreign_mutated(
+    finite_capture, module, nodes, aliases, audit_ns, capture_pred, expected
+) -> bool:
+    context = getattr(module, "_security_source_context", None)
+    current_hash = getattr(module, "_oracle_source_sha256", None)
+    if (
+        isinstance(context, tuple)
+        and len(context) == 2
+        and current_hash
+        and isinstance(context[1], dict)
+    ):
+        from .review_audits import _security_aliases
+
+        # Since F(capture_predicate) is a subset of F(None), a clean unpredicated
+        # batch aggregate proves no foreign sibling file can overlap `expected`.
+        fast_foreign = finite_capture._foreign_provider_batch_aggregate(
+            module,
+            context[1],
+            current_hash,
+            audit_ns,
+            aliases,
+            _security_aliases,
+            None,
+            None,
+            None,
+            (),
+        )
+        if fast_foreign is not None and not any(
+            _sanitizer_path_overlaps(path, attribute, expected)
+            for path, attribute in fast_foreign
+        ):
+            return False
+    foreign_facts = finite_capture._foreign_provider_mutation_facts(
+        nodes,
+        aliases,
+        audit_ns,
+        capture_pred,
+        None,
+        None,
+        (),
+        expected.partition(".")[0],
+    )
+    return any(
+        _sanitizer_path_overlaps(path, attribute, expected)
+        for path, attribute in foreign_facts
+    )
+
+
 def _sanitizer_provider_mutated(module, call, aliases, expected, head, audit):
     from . import finite_capture, tree_index
 
     nodes, parents = tree_index(module)
-    mutations = finite_capture.finite_provider_mutation_index(
-        nodes,
-        aliases,
-        SimpleNamespace(_resolved_ast_name=audit._resolved_ast_name),
-        parents,
-        capture_predicate=lambda node: _sanitizer_capture_allowed(
-            node, call, head, expected, aliases, audit
-        ),
-        foreign_root=expected.partition(".")[0],
+    audit_ns = SimpleNamespace(_resolved_ast_name=audit._resolved_ast_name)
+    capture_pred = lambda node: _sanitizer_capture_allowed(  # noqa: E731
+        node, call, head, expected, aliases, audit
     )
-    return any(
+    if not _sanitizer_stock_provider_helpers(finite_capture):
+        mutations = finite_capture.finite_provider_mutation_index(
+            nodes,
+            aliases,
+            audit_ns,
+            parents,
+            capture_predicate=capture_pred,
+            foreign_root=expected.partition(".")[0],
+        )
+        return any(
+            _sanitizer_path_overlaps(path, attribute, expected)
+            for path, attribute in mutations
+        )
+    events, bindings = finite_capture._local_provider_events(
+        nodes, parents, aliases, audit_ns, capture_pred, None
+    )
+    local_facts = set()
+    finite_capture._provider_mutation_facts(
+        events, aliases, audit_ns, parents, bindings, local_facts, capture_pred, None
+    )
+    if any(
         _sanitizer_path_overlaps(path, attribute, expected)
-        for path, attribute in mutations
+        for path, attribute in local_facts
+    ):
+        return True
+    return _sanitizer_foreign_mutated(
+        finite_capture, module, nodes, aliases, audit_ns, capture_pred, expected
     )
 
 
