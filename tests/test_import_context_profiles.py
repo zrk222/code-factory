@@ -18,6 +18,68 @@ from test_runtime_audit_integrity import _JSON_TEST, _json_enum_graph
 from pathlib import Path
 from factoryline import intent_quality
 from factoryline import review_audits as audit
+from factoryline import atomic_review_audit as atomic
+
+
+@pytest.mark.parametrize("change", ["appeared", "removed", "directory_removed"])
+def test_batch_probe_rechecks_live_directory(tmp_path, change):
+    from types import SimpleNamespace
+
+    def probe(path, root):
+        calls.append(path)
+        return path if path.is_file() else None
+
+    root = tmp_path.resolve()
+    parent = root / "pkg"
+    parent.mkdir()
+    path = parent / "unit.py"
+    calls = []
+    batch = SimpleNamespace(
+        helper=probe, resolved=root, probes={}, _stable=lambda: True
+    )
+    if change == "removed":
+        path.touch()
+    expected = path if path.exists() else None
+    for _ in range(2):
+        assert (
+            atomic.batch_probe_import_path(batch, path, root, probe.__code__)
+            == expected
+        )
+    assert calls == ([path] if expected else [])
+    assert atomic.batch_probes_current(batch, probe.__code__)
+    if change == "appeared":
+        path.touch()
+    elif change == "removed":
+        path.unlink()
+    else:
+        parent.rmdir()
+    assert not atomic.batch_probes_current(batch, probe.__code__)
+
+
+@pytest.mark.parametrize("store", [None, {}])
+def test_encoding_cache_checks_bytes_and_rejects_invalid_cookie(store):
+    from io import BytesIO
+    from tokenize import detect_encoding
+    from types import SimpleNamespace
+
+    epoch = SimpleNamespace(active=True)
+    calls = []
+
+    def detect(readline):
+        calls.append(1)
+        return detect_encoding(readline)
+
+    def flags(data):
+        return atomic.cached_utf8_ascii_flags(
+            data, "same", store, epoch, detect, BytesIO
+        )
+
+    assert flags(b"ab") == flags(b"ab") == (True, True)
+    assert len(calls) == 1
+    assert flags("é".encode()) == (True, False)
+    assert flags(b"# coding: invalid-encoding") is None
+    assert len(calls) == 3
+    assert hasattr(epoch, "encoding_cache") == (store is None)
 
 
 def test_captured_inventory_deepcopy_preserves_immutable_paths_and_copies_containers(

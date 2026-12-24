@@ -8,6 +8,12 @@ from pathlib import Path
 import ast
 from .implementation_audit import _push_ast_children, _stock_ast_fields
 from .runtime_audit_common import RuntimeAuditError
+from .atomic_review_audit import (
+    batch_probe_import_path,
+    batch_probes_current,
+    cached_utf8_ascii_flags,
+    foreign_root_absent_ascii,
+)
 from . import security_effect_audit as _effects
 from .security_effect_audit import (
     _provider_path_conflicts,
@@ -328,10 +334,18 @@ def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs
         and fingerprints == original_fingerprints
         and source.source_bytes == original_bytes
         and getattr(source, "class_chain_memo", None) is original_memo
-        and _authenticated_snapshot_inventory(
-            audit, workspace, source, original_trees, original_fingerprints, retained
+        and (
+            not stale
+            or _authenticated_snapshot_inventory(
+                audit,
+                workspace,
+                source,
+                original_trees,
+                original_fingerprints,
+                retained,
+            )
+            == inventory
         )
-        == inventory
     ):
         raise audit.RuntimeAuditError("E_INPUT_CHANGED", "Snapshot repair rejected.")
     model_out["source"] = model
@@ -569,20 +583,21 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
     tree = getattr(model, "snapshots", {}).get(source_path)
     if getattr(tree, "_oracle_source_sha256", None) != source_hash:
         return False
-    try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-    except SyntaxError:
-        return False
-    if encoding != "utf-8":
+    store = (
+        context.get("_security_provider_batch_index") if type(context) is dict else None
+    )
+    cached_enc = cached_utf8_ascii_flags(
+        data,
+        source_hash,
+        store,
+        _FINGERPRINT_EPOCH.get(),
+        tokenize.detect_encoding,
+        io.BytesIO,
+    )
+    if not cached_enc or not cached_enc[0]:
         return False  # Another codec can spell the name with different bytes.
-    if data.isascii() and root.isascii():
-        # A negative lookbehind forces a regex visit at every byte, even for
-        # the common case where this sibling never mentions the provider.
-        literal = root.encode()
-        if literal not in data:
-            return True
-        word = rb"(?<![A-Za-z0-9_])" + re.escape(literal) + rb"(?![A-Za-z0-9_])"
-        return re.search(word, data) is None
+    if cached_enc[1] and root.isascii():
+        return foreign_root_absent_ascii(data, root.encode())
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -2141,13 +2156,7 @@ class _ImportProbeBatch(dict):
         self.code = getattr(self.helper, "__code__", None)
 
     def probe(self, path, root):
-        key = str(path)  # Preserve spelling on case-sensitive Windows volumes.
-        if key in self.probes:
-            return self.probes[key][1]
-        result = self.helper(path, root)
-        if len(self.probes) < 16384:
-            self.probes[key] = path, result
-        return result
+        return batch_probe_import_path(self, path, root, _STOCK_LIVE_IMPORT_CODE)
 
     def _stable(self):
         return (
@@ -2157,12 +2166,7 @@ class _ImportProbeBatch(dict):
         )
 
     def current(self):
-        if not self._stable():
-            return False
-        for path, expected in self.probes.values():
-            if self.helper(path, self.resolved) != expected:
-                return False
-        return self._stable()
+        return batch_probes_current(self, _STOCK_LIVE_IMPORT_CODE)
 
 
 def resolve_import_source(
@@ -2601,11 +2605,13 @@ def live_import_path(choice, root):
         if not stat.S_ISREG(os.lstat(choice).st_mode):
             return None
         resolved = choice.resolve()
-        if resolved.is_relative_to(root) and stat.S_ISREG(os.lstat(choice).st_mode):
-            return resolved
-        return None
+        regular = stat.S_ISREG(os.lstat(choice).st_mode)
+        return resolved if regular and resolved.is_relative_to(root) else None
     except OSError:
         return None
+
+
+_STOCK_LIVE_IMPORT_CODE = live_import_path.__code__
 
 
 def unique_import_source(matches, *, strict):
