@@ -11824,6 +11824,23 @@ def test_live_check_with_nothing_selected_is_not_run(tmp_path):
     assert not view["issue_history"] and view["failed_commands"] == 0
 
 
+def test_live_check_unresolved_since_never_creates_or_clears_a_failure(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "value = 1\n"})
+    report, view = _checked(tmp_path, "--since", "missing-branch")
+    assert report["verdict"] == "BLOCK" and not report["lanes"]
+    assert "--since" in report["actions"][0]
+    (row,) = view["operations"]
+    assert row["exit_code"] == 2 and row["not_run"] == "empty"
+    assert not view["issue_history"] and view["failed_commands"] == 0
+
+    # A real snapshot error still blocks, even after a subsequent typo.
+    (tmp_path / "app.py").write_text("dirty = True\n", encoding="utf-8")
+    failed, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert failed["verdict"] == "BLOCK" and view["failed_commands"] == 1
+    _, view = _checked(tmp_path, "--since", "missing-again")
+    assert view["failed_commands"] == 1 and not view["issue_history"][0]["resolved"]
+
+
 def test_only_an_empty_selection_counts_as_nothing_checked():
     empty = {"nothing_selected": True, "verdict": "BLOCK", "lanes": []}
     assert _nothing_checked(empty) is True

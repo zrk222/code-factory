@@ -14,6 +14,7 @@ from typing import Any
 
 from .repo_coordination import (
     CheckDeadline,
+    UnknownCheckBase,
     _INDEX_DIFF,
     _commit_diff,
     _check_digest,
@@ -2289,6 +2290,10 @@ def _evaluate_check(args, *, preparing=False):
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report, preparing=preparing
         )
+    except UnknownCheckBase as exc:
+        report["verdict"] = "BLOCK"
+        report["nothing_selected"] = "snapshot" not in report
+        report["actions"].append(str(exc))
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
             report["timed_out_lane"] = lane

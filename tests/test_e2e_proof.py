@@ -264,10 +264,28 @@ def test_run_captured_command_preserves_binary_logs_and_receipt_hashes(
 
 def test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from threading import get_ident
+
+    from factoryline import e2e_proof
+
     manifest = _manifest(tmp_path)
     validated_manifest = validate_e2e_proof_manifest(tmp_path, manifest)
-    receipt = verify_e2e_proof(tmp_path, manifest)
+    calls = []
+    run = e2e_proof._run_command
+
+    def observe(argv, **kwargs):
+        calls.append((argv, get_ident()))
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(e2e_proof, "_run_command", observe)
+    # Shared outputs require ordered commands even when parallelism is requested.
+    receipt = verify_e2e_proof(tmp_path, manifest, parallel=True)
+    assert calls == [
+        (validated_manifest[case]["argv"], get_ident())
+        for case in ("positive", "negative")
+    ]
 
     assert validated_manifest["approval"] == {
         "state": "approved",

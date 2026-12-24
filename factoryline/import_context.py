@@ -334,18 +334,10 @@ def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs
         and fingerprints == original_fingerprints
         and source.source_bytes == original_bytes
         and getattr(source, "class_chain_memo", None) is original_memo
-        and (
-            not stale
-            or _authenticated_snapshot_inventory(
-                audit,
-                workspace,
-                source,
-                original_trees,
-                original_fingerprints,
-                retained,
-            )
-            == inventory
+        and _authenticated_snapshot_inventory(
+            audit, workspace, source, original_trees, original_fingerprints, retained
         )
+        == inventory
     ):
         raise audit.RuntimeAuditError("E_INPUT_CHANGED", "Snapshot repair rejected.")
     model_out["source"] = model
