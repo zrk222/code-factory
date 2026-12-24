@@ -962,3 +962,273 @@ def test_db_mark_local_schema_misses_skips_unrelated_files_and_reuses_trees(
         inputs, [query.copy(), scoped.copy()], gaps, python_trees={"m1.py": tree}
     )
     assert calls == [raw]
+
+
+def test_function_local_sqlite_import_proves_receiver_and_read_only_pragmas():
+    source = """def run():
+    import sqlite3
+    with sqlite3.connect(':memory:') as db:
+        db.execute('PRAGMA journal_mode')
+        db.execute('PRAGMA user_version')
+        db.execute('PRAGMA user_version=1')
+        db.execute('CREATE TABLE things(value TEXT)')
+        return db.execute('SELECT value FROM things').fetchall()
+"""
+    namespace = vars(run_script(source))
+    assert namespace["run"]() == []
+    result = project(source)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert result["gaps"] == []
+    assert [q["operation"] for q in result["queries"]] == ["select"]
+    assert "things" in result["queries"][0]["scoped_tables"]
+
+
+def test_nested_sqlite_connection_subclass_super_execute_literal_and_dynamic():
+    literal_source = """def run():
+    import sqlite3
+    class Audited(sqlite3.Connection):
+        def ping(self):
+            super().execute('PRAGMA journal_mode')
+            return super().execute('SELECT 1').fetchone()
+    return Audited
+"""
+    literal = project(literal_source)
+    assert literal["status"] == "COMPLETE", literal["gaps"]
+    assert literal["gaps"] == []
+    assert len(literal["queries"]) == 1
+    assert literal["queries"][0]["source"]["kind"] == "sqlite_execute"
+
+    starred_dynamic = """def run():
+    import sqlite3
+    class Broken(sqlite3.Connection):
+        def execute(self, sql, *args):
+            return super().execute(sql, *args)
+    return Broken
+"""
+    starred = project(starred_dynamic)
+    assert starred["status"] == "INCOMPLETE"
+    assert "python_execute_nested_scope_unsupported:main.py" not in starred["gaps"]
+    assert "python_execute_receiver_unproven:main.py" not in starred["gaps"]
+    assert "python_execute_argument_effect_unproven:main.py" in starred["gaps"]
+
+    plain_dynamic = """def run():
+    import sqlite3
+    class Forward(sqlite3.Connection):
+        def execute(self, sql):
+            return super().execute(sql)
+    return Forward
+"""
+    plain = project(plain_dynamic)
+    assert plain["status"] == "INCOMPLETE"
+    assert "python_execute_nested_scope_unsupported:main.py" not in plain["gaps"]
+    assert "python_execute_receiver_unproven:main.py" not in plain["gaps"]
+    assert "python_dynamic_or_unwrapped_sql:main.py" in plain["gaps"]
+
+
+def test_nested_class_with_local_connection_projects_queries():
+    source = """def outer():
+    import sqlite3
+    class Reader:
+        def read(self):
+            with sqlite3.connect(':memory:') as db:
+                db.execute('CREATE TABLE things(value TEXT)')
+                return db.execute('SELECT value FROM things').fetchall()
+    return Reader
+"""
+    result = project(source)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert result["queries"][-1]["tables"] == ["things"]
+
+
+def test_monkeypatched_connect_keeps_connect_unproven_while_proving_connection_super():
+    source = """def patched(monkeypatch):
+    import sqlite3
+    class Custom(sqlite3.Connection):
+        def ping(self):
+            return super().execute('PRAGMA journal_mode')
+    monkeypatch.setattr(sqlite3, 'connect', lambda *a, **k: None)
+def other():
+    import sqlite3
+    with sqlite3.connect(':memory:') as db:
+        db.execute('SELECT 1')
+"""
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert "python_execute_nested_scope_unsupported:main.py" not in result["gaps"]
+    assert "python_execute_receiver_unproven:main.py" in result["gaps"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_gap"),
+    [
+        pytest.param(
+            """def patch(monkeypatch):
+    import sqlite3
+    monkeypatch.setattr(sqlite3, 'Connection', object)
+def run():
+    import sqlite3
+    class Sub(sqlite3.Connection):
+        def ping(self):
+            return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="monkeypatched_connection_class",
+        ),
+        pytest.param(
+            """import sqlite3
+sqlite3.Connection = object
+class Sub(sqlite3.Connection):
+    def ping(self):
+        return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="reassigned_connection_class",
+        ),
+        pytest.param(
+            """def run(super):
+    import sqlite3
+    class Sub(sqlite3.Connection):
+        def ping(self):
+            return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="shadowed_super_parameter",
+        ),
+        pytest.param(
+            """import sqlite3
+super = fake_super
+class Sub(sqlite3.Connection):
+    def ping(self):
+        return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="rebound_super_module",
+        ),
+        pytest.param(
+            """def run():
+    class Base:
+        pass
+    class Sub(Base):
+        def ping(self):
+            return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="non_sqlite_base",
+        ),
+        pytest.param(
+            """def run():
+    import sqlite3
+    class Mixin:
+        pass
+    class Sub(Mixin, sqlite3.Connection):
+        def ping(self):
+            return super().execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="multiple_inheritance_mro",
+        ),
+        pytest.param(
+            """def run():
+    import sqlite3
+    @wrap
+    class Sub(sqlite3.Connection):
+        def ping(self):
+            return super().execute('SELECT 1')
+""",
+            "python_execute_nested_scope_unsupported:main.py",
+            id="decorated_nested_class",
+        ),
+        pytest.param(
+            """def run():
+    import sqlite3
+    class Sub(sqlite3.Connection):
+        @staticmethod
+        def ping():
+            return super().execute('SELECT 1')
+""",
+            "python_execute_nested_scope_unsupported:main.py",
+            id="decorated_nested_method",
+        ),
+        pytest.param(
+            """def run():
+    import sqlite3
+    sqlite3 = fake
+    with sqlite3.connect(':memory:') as db:
+        db.execute('SELECT 1')
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="rebound_local_sqlite3",
+        ),
+        pytest.param(
+            """def run():
+    with sqlite3.connect(':memory:') as db:
+        db.execute('SELECT 1')
+    import sqlite3
+""",
+            "python_execute_receiver_unproven:main.py",
+            id="use_before_local_import",
+        ),
+        pytest.param(
+            """def run():
+    import sqlite3
+    with sqlite3.connect(':memory:') as db:
+        db.execute('CREATE TABLE things(value TEXT)')
+        class Sub(sqlite3.Connection):
+            def leak(self):
+                return db.execute('SELECT value FROM things')
+""",
+            "python_connection_escape_schema_unknown:main.py",
+            id="nested_class_escapes_outer_connection",
+        ),
+    ],
+)
+def test_local_sqlite_and_super_reject_shadowing_mutation_and_unknown_receivers(
+    source, expected_gap
+):
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert expected_gap in result["gaps"]
+
+
+def test_unproven_dialect_remains_incomplete_for_nested_sqlite_subclass(tmp_path):
+    from factoryline import review_audits as audit
+
+    source = """def run():
+    import sqlite3
+    class Audited(sqlite3.Connection):
+        def ping(self):
+            return super().execute('SELECT 1').fetchone()
+"""
+    unsupported = _database_structure(
+        {"main.py": source.encode()}, None, None, {"main.py": ast.parse(source)}
+    )
+    assert unsupported["status"] == "UNSUPPORTED"
+    assert "unsupported_dialect" in unsupported["gaps"]
+
+    (tmp_path / "main.py").write_text(source, encoding="utf-8")
+    (tmp_path / "query.sql").write_text("SELECT 1;\n", encoding="utf-8")
+    report = audit.security_scan(tmp_path)
+    db_ctx = report["database_context"]
+    assert db_ctx["status"] == "INCOMPLETE"
+    assert "database_dialect_confirmation_required" in db_ctx["gaps"]
+    assert "python_execute_nested_scope_unsupported:main.py" not in db_ctx["gaps"]
+    assert "python_execute_receiver_unproven:main.py" not in db_ctx["gaps"]
+
+
+def test_test_mcp_nested_sqlite_overrides_clear_nested_scope_gap_and_preserve_real_limits():
+    from pathlib import Path
+
+    raw = (Path(__file__).resolve().parent / "test_mcp.py").read_bytes()
+    result = _database_structure(
+        {"tests/test_mcp.py": raw},
+        "sqlite",
+        None,
+        {"tests/test_mcp.py": ast.parse(raw)},
+    )
+    assert result["status"] == "INCOMPLETE"
+    assert (
+        "python_execute_nested_scope_unsupported:tests/test_mcp.py"
+        not in result["gaps"]
+    )
+    assert "python_execute_argument_effect_unproven:tests/test_mcp.py" in result["gaps"]
+    assert "python_execute_receiver_unproven:tests/test_mcp.py" in result["gaps"]
