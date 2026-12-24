@@ -312,12 +312,18 @@ class _KeptScanRows:
         found = (os.stat(self.root / name) for name in self.sources)
         return [(row.st_size, row.st_mtime_ns, row.st_ino) for row in found]
 
-    def start(self, root, retained):
+    def start(self, root, retained, snapshots):
         """Trust kept rows only while the captured bytes match the input key."""
         self.root = root
         try:
             self.stamp = self._stamp()
-            captured = {p: sha256(retained[root / p]).hexdigest() for p in self.sources}
+            # Above the retention cap the parser binds the bytes it read to each AST.
+            captured = {
+                p: sha256(retained[root / p]).hexdigest()
+                if retained
+                else getattr(snapshots[root / p], "_oracle_source_sha256", None)
+                for p in self.sources
+            }
             if captured == self.sources and self.unchanged():
                 self._resume()
         except (OSError, ValueError, KeyError, TypeError):
