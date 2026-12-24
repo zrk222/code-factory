@@ -1730,6 +1730,11 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
             }
         ),
     ),
+    (
+        "factory.context_brief",
+        "Return one ultra-compressed (<2 KB) workspace briefing combining audit blockers, open failures, discovered dependency manifests, and the single next safe action for high-velocity AI agent threads. Read-only.",
+        None,
+    ),
 )
 
 

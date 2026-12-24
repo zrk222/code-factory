@@ -2695,6 +2695,36 @@ def project_share(root: Path, arguments: object, *, out_dir) -> dict[str, object
     )
 
 
+def _context_brief(root: Path, arguments: object) -> dict[str, object]:
+    from .agui import antigravity_panel
+    from .security_sensors.library_breaches import discover_manifests
+
+    _require_empty(arguments, "factory.context_brief")
+    panel = antigravity_panel(root)
+    totals = panel.get("totals") or {}
+    manifests = [
+        p.relative_to(root).as_posix() for p in discover_manifests(root)[:12]
+    ]
+    blocking = int(totals.get("blocking") or 0)
+    fresh = int(totals.get("new") or 0)
+    next_step = (
+        "Fix blocking Code Factory findings before finishing"
+        if blocking
+        else "Run factory check --staged --strict --json to seal staged work"
+    )
+    return {
+        "schema": "factory.context-brief.v1",
+        "marker": "MCP_CONTEXT_BRIEF_COMPRESSED",
+        "workspace": root.name,
+        "edited_files": int(totals.get("files") or 0),
+        "blocking_findings": blocking,
+        "new_findings": fresh,
+        "manifests": manifests,
+        "next_action": next_step,
+        "authority": dict(_AUTHORITY),
+    }
+
+
 _TOOL_HANDLERS: dict[str, Any] = {
     "verify_claim": _verify_claim_tool,
     "factory.status": _client_status,
@@ -2749,6 +2779,7 @@ _TOOL_HANDLERS: dict[str, Any] = {
     "factory.jetbrains_handshake": _jetbrains_handshake,
     "factory.jetbrains_handshake_status": _jetbrains_handshake_status,
     "factory.share_report": _share_report,
+    "factory.context_brief": _context_brief,
 }
 
 

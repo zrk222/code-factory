@@ -344,7 +344,7 @@ def _agy_text_findings(relative: str, text: str) -> list[dict[str, object]]:
             f"{found.message} (CWE-{str(found.cwe).removeprefix('CWE-')})",
             found.snippet,
         )
-        for found in (_scan_text(text, lang, relative) if lang else ())
+        for found in _scan_text(text, lang or ("python" if relative.lower().endswith(".py") else "generic"), relative)
     ]
     lines = text.splitlines()
     for lead in _scan_lines_for_leads(text, relative, True):

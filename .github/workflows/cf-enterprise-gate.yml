@@ -1,0 +1,51 @@
+name: Code Factory Enterprise Gate
+
+on:
+  workflow_call:
+    inputs:
+      python_version:
+        description: "Python version used to run Code Factory"
+        required: false
+        type: string
+        default: "3.11"
+      factory_version:
+        description: "Pinned factoryline-code-factory version"
+        required: false
+        type: string
+        default: "0.56.1"
+      check_deps:
+        description: "Run OSV dependency & SBOM gate"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  code-factory-gate:
+    name: Code Factory Strict Audit & Proof Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install Code Factory
+        run: python -m pip install --upgrade "factoryline-code-factory==${{ inputs.factory_version }}"
+
+      - name: Run Code Factory strict check
+        run: factory check --root . --strict --json
+
+      - name: Run Code Factory security audit
+        run: factory audit security --root . --json
+
+      - name: Run dependency breach & SBOM check
+        if: ${{ inputs.check_deps }}
+        run: python -m factoryline.security_sensors.library_breaches . --fail-closed

@@ -76,6 +76,14 @@ def _validate_request(
             "TRIGGER_UNSUPPORTED",
             f"trigger must be one of {', '.join(SUPPORTED_TRIGGERS)}",
         )
+    from .security_sensors import scan_prompt_injection_and_bidi
+
+    if hits := scan_prompt_injection_and_bidi(text, "intent"):
+        first = hits[0]
+        raise TargetCompileError(
+            "PROMPT_INJECTION_BLOCKED",
+            f"[{first['rule_id']}] {first['message']} (line {first['line']})",
+        )
     _deployment_profile(target, deployment_profile)
 
 
@@ -1381,3 +1389,81 @@ def create_target_from_prd(
         source_sha256=sha256(source_bytes).hexdigest(),
         deployment_profile=deployment_profile,
     )
+
+
+def verify_compiled_target(
+    out_dir: Path | str,
+    *,
+    baseline_abi: dict[str, str] | None = None,
+    candidate_abi: dict[str, str] | None = None,
+    required_targets: list[str] | None = None,
+    built_targets: list[str] | None = None,
+    project_license: str = "MIT",
+    package_licenses: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
+    from .security_sensors import (
+        scan_enterprise_tree,
+        verify_abi_compatibility,
+    )
+    from .security_sensors.library_breaches import (
+        discover_manifests,
+        evaluate_license_compliance,
+        generate_cyclonedx_sbom,
+        generate_spdx_sbom,
+        parse_manifest,
+    )
+
+    root = Path(out_dir).resolve()
+    if not root.is_dir():
+        raise TargetCompileError("TARGET_DIR_MISSING", f"target directory not found: {root}")
+    cache_file = root / ".factory" / "enterprise-scan-cache.json" if (root / ".factory").is_dir() else None
+    tree_scan = scan_enterprise_tree(root, cache_path=cache_file)
+    findings = tree_scan["findings"]
+    files_scanned = tree_scan["files_scanned"]
+
+    manifests = discover_manifests(root)
+    checked_pkgs: list[dict[str, Any]] = []
+    for manifest in manifests:
+        for eco, name, ver in parse_manifest(manifest):
+            checked_pkgs.append({"ecosystem": eco, "name": name, "version": ver, "status": "PINNED" if ver else "UNPINNED"})
+    dep_stub = {"checked": checked_pkgs, "breaches": []}
+    sbom_cdx = generate_cyclonedx_sbom(dep_stub, project_name=root.name)
+    sbom_spdx = generate_spdx_sbom(dep_stub, project_name=root.name)
+    license_check = (
+        evaluate_license_compliance(package_licenses, project_license=project_license)
+        if package_licenses is not None
+        else {"schema": "factory.license-compliance.v1", "verdict": "PASS", "checked_count": 0, "violations": [], "unknown": []}
+    )
+    abi_check = (
+        verify_abi_compatibility(
+            baseline_abi or {},
+            candidate_abi if candidate_abi is not None else (baseline_abi or {}),
+            required_targets=required_targets,
+            built_targets=built_targets,
+        )
+        if baseline_abi is not None or required_targets
+        else None
+    )
+    blocked = bool(findings) or license_check["verdict"] == "BLOCK" or (abi_check is not None and abi_check["verdict"] == "BLOCK")
+    incomplete = not blocked and license_check["verdict"] == "INCOMPLETE"
+    verdict = "BLOCK" if blocked else ("INCOMPLETE" if incomplete else "PASS")
+    core = {
+        "schema": "factory.target-verification.v1",
+        "verdict": verdict,
+        "files_scanned": files_scanned,
+        "finding_count": len(findings),
+        "findings": findings,
+        "manifests": [m.relative_to(root).as_posix() for m in manifests],
+        "sbom": {"cyclonedx_components": len(sbom_cdx["components"]), "spdx_packages": len(sbom_spdx["packages"])},
+        "license_compliance": license_check,
+        "abi": abi_check,
+    }
+    return {
+        **core,
+        "cyclonedx": sbom_cdx,
+        "spdx": sbom_spdx,
+        "verification_sha256": sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+    }

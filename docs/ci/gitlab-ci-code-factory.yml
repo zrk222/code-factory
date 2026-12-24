@@ -1,0 +1,17 @@
+# Reusable GitLab CI enforcement template for Code Factory
+# Include in .gitlab-ci.yml on protected branches and merge requests.
+
+.code_factory_enterprise_gate:
+  image: python:3.11-slim
+  stage: test
+  variables:
+    FACTORY_VERSION: "0.56.1"
+  before_script:
+    - python -m pip install --no-cache-dir "factoryline-code-factory==${FACTORY_VERSION}"
+  script:
+    - factory check --root . --strict --json
+    - factory audit security --root . --json
+    - python -m factoryline.security_sensors.library_breaches . --fail-closed
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

@@ -77,7 +77,7 @@ def _check_workflow(text: str) -> None:
         raise ValueError("workflow needs on and jobs")
 
 
-def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
+def _staged_text_problem(raw: bytes, kind: str, toml, name: str = "") -> tuple[int, str] | None:
     try:
         text = raw.decode("utf-8-sig" if kind != "toml" else "utf-8")
     except UnicodeDecodeError as exc:
@@ -95,6 +95,10 @@ def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
             toml.loads(text)
         elif kind == "workflow":
             _check_workflow(text)
+        elif kind == "source":
+            from . import staged_source_problem
+
+            return staged_source_problem(text, name)
     except (ValueError, RecursionError) as exc:
         return getattr(
             exc, "lineno", None
@@ -146,7 +150,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         checked += 1
         row["checked"] += 1
-        if problem := _staged_text_problem((root / name).read_bytes(), kind, toml):
+        if problem := _staged_text_problem((root / name).read_bytes(), kind, toml, name):
             line, guidance = problem
             row["failed"] += 1
             findings.append(
