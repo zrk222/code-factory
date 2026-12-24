@@ -721,20 +721,23 @@ def test_coordinator_store_rejects_case_aliased_tracked_control_path(
     assert not store.path.exists()
 
 
-def test_coordinator_store_never_touches_existing_workflow_database(tmp_path):
-    import sqlite3
+def test_coordinator_store_never_touches_existing_workflow_database(
+    tmp_path, workflow_source
+):
     from factoryline.agentic_control import CoordinatorRequestStore
 
+    workflow = workflow_store(tmp_path)
     path = tmp_path / ".factory/workflow-runtime/runtime.sqlite3"
-    path.parent.mkdir(parents=True)
-    with sqlite3.connect(path) as database:
-        database.execute("CREATE TABLE user_data (value TEXT)")
-        database.execute("INSERT INTO user_data VALUES ('preserve original')")
+    assert workflow.path == path
+    event = workflow.intake("delivery-one", workflow_source)
+    assert event["status"] == "created"
     original = path.read_bytes()
     store = CoordinatorRequestStore(tmp_path)
     store.acquire(_coordinator_identity(), 300, 10)
     store.release(_coordinator_identity())
     assert path.read_bytes() == original
+    replay = workflow_store(tmp_path).intake("delivery-one", workflow_source)
+    assert replay["status"] == "duplicate" and replay["item"] == event["item"]
 
 
 def test_coordinator_store_rejects_reparse_directory(tmp_path, monkeypatch):
@@ -5152,6 +5155,11 @@ def test_review_events_are_deterministic_and_ordered() -> None:
         "RUN_FINISHED",
     ]
     assert [event["sequence"] for event in first] == [0, 1, 2, 3]
+    assert first[2]["payload"]["humanDecisionRequired"] is False
+    for state in ("BLOCKED", "READY"):
+        card = build_review_events({**status, "state": state})[2]["payload"]
+        assert card["state"] == state
+        assert card["humanDecisionRequired"] is True
 
 
 def test_review_events_reject_sensitive_fields() -> None:
@@ -5188,6 +5196,10 @@ def test_release_gate_interrupt_is_human_owned_and_bounded() -> None:
             "next_action": {"action": "inspect_receipt"},
         }
     )
+    for invalid in ({"type": "completed"}, {"context": None}, {"inputSchema": None}):
+        with pytest.raises(AguiError) as rejected:
+            build_release_interrupt_event({**envelope, **invalid}, run_id="gate-01")
+        assert rejected.value.code == "E_AGUI_INTERRUPT"
     event = build_release_interrupt_event(envelope, run_id="gate-01")
     assert event["type"] == "INTERRUPT"
     assert event["payload"]["humanOwned"] is True
