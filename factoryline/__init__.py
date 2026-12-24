@@ -221,17 +221,39 @@ def _walk_syntax(tree, limit, parents=None):
         if parents is None:
             return _walk_unbounded(nodes, append, ast_cls, list_cls)
         return _walk_with_parents(nodes, append, parents, ast_cls, list_cls)
+    if parents is None:
+        return _walk_bounded(nodes, append, limit, ast_cls, list_cls)
     for parent in nodes:
         for child in ast.iter_child_nodes(parent):
             if len(nodes) >= limit:
                 return None
             append(child)
-            if parents is not None:
-                parents[id(child)] = parent
+            parents[id(child)] = parent
     return nodes
 
 
 _FIELD_MISSING = object()
+
+
+def _walk_bounded(nodes, append, limit, ast_cls, list_cls):
+    missing = _FIELD_MISSING
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field, missing)
+            if val is missing:
+                val = getattr(parent, field, None)
+            if isinstance(val, ast_cls):
+                if len(nodes) >= limit:
+                    return None
+                append(val)
+            elif isinstance(val, list_cls):
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        if len(nodes) >= limit:
+                            return None
+                        append(child)
+    return nodes
 
 
 def _walk_unbounded(nodes, append, ast_cls, list_cls):

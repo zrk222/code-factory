@@ -4615,10 +4615,7 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
     )
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    nodes = tuple(ast.walk(ast.parse(data.decode("utf-8"))))
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    nodes, parents = _fresh_tree_index(ast.parse(data.decode("utf-8")))
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
@@ -5121,13 +5118,7 @@ def _fixed_eval_module_scope(tree, target, parents=None):
     if parents is None:
         parents = {}
     if not parents:
-        parents.update(
-            {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
-        )
+        parents.update(_fresh_tree_index(tree)[1])
     current = target
     while id(current) in parents:
         parent = parents[id(current)]

@@ -4124,6 +4124,7 @@ def _db_python_symbols(tree):
             for module, member in (
                 ("sqlite3", "connect"),
                 ("contextlib", "contextmanager"),
+                ("contextlib", "closing"),
             )
             if module in mutated_modules
         }
@@ -4162,13 +4163,18 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
             ("sqlite3", "connect"),
             ("sqlite3", "Row"),
             ("contextlib", "contextmanager"),
+            ("contextlib", "closing"),
         }:
             bound.add(node.value.id)
             mutated_modules.add(symbols[node.value.id])
     elif (
         isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in {"setattr", "delattr"}
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id in {"setattr", "delattr"}
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"setattr", "delattr"}
+        )
         and node.args
         and isinstance(node.args[0], ast.Name)
     ):
@@ -4284,6 +4290,14 @@ def _db_context_traversal_refactor_helpers():
         _db_python_guard_mode,
         _db_python_scope_assignment,
         _db_python_nested_scope,
+        _db_python_nested_class_scope,
+        _db_python_sqlite_module_safety,
+        _db_python_sqlite_attr_mutation,
+        _db_python_local_sqlite_bindings,
+        _db_python_apply_local_import,
+        _db_python_is_sqlite_connection_class,
+        _db_python_execute_receiver_name,
+        _db_node_has_db_activity,
         _db_python_comprehension_scope,
         _db_python_call_effects,
         _db_python_call_target,
@@ -4895,6 +4909,211 @@ def _db_python_closed_select(function, receiver_names):
     return None
 
 
+_SQLITE_SUPER_RECEIVER = ("__sqlite_super__",)
+_ATTR_MUTATORS = frozenset({"setattr", "delattr"})
+_SQLITE_DRIVERS = frozenset({"sqlite", "sqlite_memory", "sqlite_uncertain"})
+_EMPTY_SQLITE_BINDINGS = {
+    ("sqlite_safety",): (True, True, True),
+    ("sqlite_conn_modules",): frozenset(),
+    ("sqlite_conn_classes",): frozenset(),
+    ("sqlite_local_safe",): frozenset(),
+}
+
+
+def _db_python_sqlite_attr_mutation(node, sqlite_names):
+    """Return (connect_mutated, connection_mutated, module_unsafe) for one node."""
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        if isinstance(node.value, ast.Name) and node.value.id in sqlite_names:
+            return (node.attr in {"connect", "Row"}, node.attr == "Connection", False)
+    if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name):
+        fn = node.func
+        is_mut = (isinstance(fn, ast.Name) and fn.id in _ATTR_MUTATORS) or (
+            isinstance(fn, ast.Attribute) and fn.attr in _ATTR_MUTATORS
+        )
+        if is_mut and node.args[0].id in sqlite_names:
+            attr = node.args[1] if len(node.args) >= 2 else None
+            if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                return (
+                    attr.value in {"connect", "Row"},
+                    attr.value == "Connection",
+                    False,
+                )
+            return (True, True, True)
+    is_dict_mut = (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "__dict__"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id in sqlite_names
+    )
+    is_alias = (
+        isinstance(node, (ast.Assign, ast.AnnAssign))
+        and isinstance(node.value, ast.Name)
+        and node.value.id in sqlite_names
+    )
+    return (True, True, True) if (is_dict_mut or is_alias) else (False, False, False)
+
+
+def _db_python_sqlite_module_safety(tree):
+    """Compute (connect_mutated, connection_mutated, super_shadowed) module-wide."""
+    nodes = _db_module_nodes(tree)
+    sqlite_imports = [
+        (loc, q)
+        for n in nodes
+        for loc, q in _db_import_bindings(n)
+        if q in {"sqlite3", "sqlite3.connect", "sqlite3.Connection"}
+    ]
+    if not sqlite_imports:
+        return (True, True, True)
+    sqlite_names = {loc for loc, q in sqlite_imports if q == "sqlite3"}
+    sym_map, mutated_modules = {n: "sqlite3" for n in sqlite_names}, set()
+    c_mut = cls_mut = sup_shad = False
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            return (True, True, True)
+        if (
+            (
+                isinstance(node, ast.Name)
+                and node.id == "super"
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+            )
+            or (isinstance(node, ast.arg) and node.arg == "super")
+            or (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == "super"
+            )
+            or (
+                isinstance(node, (ast.Import, ast.ImportFrom))
+                and "super" in _db_python_import_names(node)
+            )
+        ):
+            sup_shad = True
+        _db_python_reflective_module_effect(node, sym_map, mutated_modules)
+        cm, clm, uns = _db_python_sqlite_attr_mutation(node, sqlite_names)
+        c_mut |= cm or uns
+        cls_mut |= clm or uns
+    return (
+        (True, True, True)
+        if "sqlite3" in mutated_modules
+        else (c_mut, cls_mut, sup_shad)
+    )
+
+
+def _db_python_local_sqlite_bindings(statements, params, base_sql):
+    """Prepare scope-local SQLite metadata without mutating parent bindings."""
+    safety = base_sql.get(("sqlite_safety",), (True, True, True))
+    if safety == (True, True, True):
+        return dict(_EMPTY_SQLITE_BINDINGS)
+    written, counts = set(params), {}
+    for stmt in statements:
+        for node in _iter_ast_nodes(stmt):
+            if isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                written.add(node.id)
+            elif isinstance(node, ast.arg):
+                written.add(node.arg)
+            elif isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                written.add(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for loc in _db_python_import_names(node):
+                    counts[loc] = counts.get(loc, 0) + 1
+    safe = frozenset(k for k, v in counts.items() if v == 1 and k not in written)
+    return {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): frozenset(base_sql.get(("sqlite_conn_modules",), ()))
+        - written,
+        ("sqlite_conn_classes",): frozenset(base_sql.get(("sqlite_conn_classes",), ()))
+        - written,
+        ("sqlite_local_safe",): safe,
+    }
+
+
+def _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings):
+    """Activate a verified local sqlite3 import at its statement point."""
+    safe = sql_bindings.get(("sqlite_local_safe",), ())
+    c_mut, cls_mut, _ = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    for loc, qual in _db_import_bindings(statement):
+        if loc not in safe:
+            continue
+        if qual in {"sqlite3", "sqlite3.connect"} and not c_mut:
+            symbols[loc] = qual
+            shadowed.discard(loc)
+        if qual == "sqlite3" and not cls_mut:
+            sql_bindings[("sqlite_conn_modules",)] = sql_bindings.get(
+                ("sqlite_conn_modules",), frozenset()
+            ) | {loc}
+        elif qual == "sqlite3.Connection" and not cls_mut:
+            sql_bindings[("sqlite_conn_classes",)] = sql_bindings.get(
+                ("sqlite_conn_classes",), frozenset()
+            ) | {loc}
+
+
+def _db_python_is_sqlite_connection_class(cls, sql_bindings):
+    """Verify a direct, single-base, unmutated sqlite3.Connection subclass."""
+    if (
+        not isinstance(cls, ast.ClassDef)
+        or cls.decorator_list
+        or cls.keywords
+        or len(cls.bases) != 1
+    ):
+        return False
+    _, cls_mut, sup_shad = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    if cls_mut or sup_shad:
+        return False
+    b = cls.bases[0]
+    return (
+        isinstance(b, ast.Attribute)
+        and b.attr == "Connection"
+        and isinstance(b.value, ast.Name)
+        and b.value.id in sql_bindings.get(("sqlite_conn_modules",), ())
+    ) or (
+        isinstance(b, ast.Name)
+        and b.id in sql_bindings.get(("sqlite_conn_classes",), ())
+    )
+
+
+def _db_python_execute_receiver_name(receiver, connections):
+    """Resolve an execute receiver to a local name or verified super() sentinel."""
+    if isinstance(receiver, ast.Name):
+        return receiver.id
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id == "super"
+        and not receiver.args
+        and not receiver.keywords
+        and _SQLITE_SUPER_RECEIVER in connections
+    ):
+        return _SQLITE_SUPER_RECEIVER
+    return None
+
+
+_DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
+
+
+def _db_node_has_db_activity(node, symbols):
+    """Return True if a top-level def/class can possibly emit DB queries or gaps."""
+    for n in _iter_ast_nodes(node):
+        if (
+            isinstance(n, ast.Attribute)
+            and n.attr in _DB_EXEC_ATTRS
+            or isinstance(n, ast.Name)
+            and n.id in symbols
+            or isinstance(n, ast.Call)
+            and getattr(n, "_db_callee_context", None)
+            or isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and getattr(n, "_db_field_contexts", None)
+            or isinstance(n, (ast.Import, ast.ImportFrom))
+            and _db_import_bindings(n)
+        ):
+            return True
+    return False
+
+
 def _db_python_query_native(
     tree,
     path,
@@ -4910,83 +5129,98 @@ def _db_python_query_native(
     execute,
 ):
     engines, connections = ({}, {})
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    safety = _db_python_sqlite_module_safety(tree)
+    base_sql = {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): frozenset()
+        if safety[1]
+        else frozenset(
+            k for k, v in symbols.items() if v == "sqlite3" and k not in shadowed
+        ),
+        ("sqlite_conn_classes",): frozenset()
+        if safety[1]
+        else frozenset(
+            k
+            for k, v in symbols.items()
+            if v == "sqlite3.Connection" and k not in shadowed
+        ),
+    }
     _db_python_scope_native(
         tree.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
+        *common,
         engines,
         connections,
         queries,
         gaps,
+        dict(base_sql),
         nested_scope_checks=False,
         execute=execute,
     )
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                not engines
+                and not connections
+                and not _db_node_has_db_activity(node, symbols)
+            ):
+                continue
             local_names = _db_python_argument_names(node.args)
-            local_connections = {
-                key: value
-                for key, value in connections.items()
-                if key not in local_names
-            }
             _db_python_scope_native(
                 node.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                {
-                    key: value
-                    for key, value in engines.items()
-                    if key not in local_names
-                },
-                local_connections,
+                *common,
+                {k: v for k, v in engines.items() if k not in local_names},
+                {k: v for k, v in connections.items() if k not in local_names},
                 queries,
                 gaps,
+                _db_python_local_sqlite_bindings(node.body, local_names, base_sql),
                 execute=execute,
             )
         elif isinstance(node, ast.ClassDef):
-            _db_python_query_class(
-                node,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                queries,
-                gaps,
-                execute,
-            )
+            if not _db_python_is_sqlite_connection_class(
+                node, base_sql
+            ) and not _db_node_has_db_activity(node, symbols):
+                continue
+            _db_python_query_class(node, *common, queries, gaps, execute, base_sql)
 
 
 def _db_python_query_class(
-    node, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps, execute
+    node,
+    path,
+    digest,
+    symbols,
+    shadowed,
+    dialect,
+    sqlglot,
+    exp,
+    queries,
+    gaps,
+    execute,
+    base_sql=None,
 ):
+    base_sql = base_sql or {}
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    is_sqlite_sub = _db_python_is_sqlite_connection_class(node, base_sql)
     for method in node.body:
         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method_conns = (
+                {_SQLITE_SUPER_RECEIVER: "sqlite"}
+                if is_sqlite_sub
+                and not method.decorator_list
+                and (method.args.posonlyargs or method.args.args)
+                else {}
+            )
+            method_sql = _db_python_local_sqlite_bindings(
+                method.body, _db_python_argument_names(method.args), base_sql
+            )
             _db_python_scope_native(
                 method.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
+                *common,
                 {},
-                {},
+                method_conns,
                 queries,
                 gaps,
+                method_sql,
                 execute=execute,
             )
             contexts = getattr(method, "_db_field_contexts", ())
@@ -5004,19 +5238,7 @@ def _db_python_query_class(
                 )
                 first = len(queries)
                 _db_python_scope_native(
-                    contextual.body,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    {},
-                    {},
-                    queries,
-                    gaps,
-                    execute=execute,
+                    contextual.body, *common, {}, {}, queries, gaps, execute=execute
                 )
                 for query in queries[first:]:
                     previous = query.get("source_context")
@@ -5085,7 +5307,24 @@ def _db_python_scope_native(
 ):
     if sql_bindings is None:
         sql_bindings = {}
+    symbols, shadowed = dict(symbols), set(shadowed)
+    call_ctx = (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+    )
     for statement in statements:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings)
         value = (
             statement.value
             if isinstance(statement, (ast.Assign, ast.AnnAssign))
@@ -5101,42 +5340,12 @@ def _db_python_scope_native(
             )
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if nested_scope_checks:
-                _db_python_scope_calls_native(
-                    statement,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    engines,
-                    connections,
-                    sql_bindings,
-                    queries,
-                    gaps,
-                    execute=execute,
-                )
+                _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
             continue
         _db_python_scope_assignment(
             statement, symbols, shadowed, engines, connections, sql_bindings
         )
-        _db_python_scope_calls_native(
-            statement,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+        _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
 
 
 def _db_python_scope_assignment(
@@ -5191,103 +5400,45 @@ def _db_python_scope_calls_native(
     execute,
 ):
     """Visit execute calls and nested manager scopes without crossing functions."""
+    ctx = (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+    )
     pending = [(node, False, None)]
     while pending:
         current, evaluated, target = pending.pop()
         if evaluated:
-            _db_python_apply_evaluated_call(
-                current,
-                target,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_apply_evaluated_call(current, target, *ctx, execute)
             continue
         if isinstance(
             current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
         ):
-            _db_python_nested_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_nested_scope(current, *ctx, execute)
             continue
         if _db_python_control_flow_branches(current) is not None:
             _db_python_isolated_control_flow_calls_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute=execute,
+                current, *ctx, execute=execute
             )
             continue
         if isinstance(current, (ast.With, ast.AsyncWith)):
             _db_python_with_scope_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                queries,
-                gaps,
-                sql_bindings,
-                execute=execute,
+                current, *ctx[:9], queries, gaps, sql_bindings, execute=execute
             )
             continue
         if isinstance(
             current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
         ):
-            _db_python_comprehension_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_comprehension_scope(current, *ctx, execute)
             continue
         if isinstance(current, ast.Call):
             pending.append(
@@ -5302,13 +5453,10 @@ def _db_python_scope_calls_native(
 def _db_python_call_target(call, connections):
     """Capture a direct execute receiver before evaluating its arguments."""
     target = None
-    if (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "execute"
-        and isinstance(call.func.value, ast.Name)
-    ):
-        name = call.func.value.id
-        target = name, connections.get(name)
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
+        name = _db_python_execute_receiver_name(call.func.value, connections)
+        if name is not None:
+            target = name, connections.get(name)
     return target, dict(connections)
 
 
@@ -5328,31 +5476,13 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
-def _db_python_apply_evaluated_call(
-    call,
-    target,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_apply_evaluated_call(call, target, *rest):
     """Apply a call once, after its callee and argument expressions were visited."""
-    target, before = target
-    _db_python_evaluated_argument_escapes(
-        call, before, connections, sql_bindings, gaps, path
-    )
-    _db_python_call_effects(
-        call,
+    (
         path,
+        digest,
+        symbols,
+        shadowed,
         dialect,
         sqlglot,
         exp,
@@ -5362,7 +5492,12 @@ def _db_python_apply_evaluated_call(
         queries,
         gaps,
         execute,
+    ) = rest
+    target, before = target
+    _db_python_evaluated_argument_escapes(
+        call, before, connections, sql_bindings, gaps, path
     )
+    _db_python_call_effects(call, path, *rest[4:])
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
         return
     if target is not None:
@@ -5372,7 +5507,7 @@ def _db_python_apply_evaluated_call(
             gaps.append("python_execute_target_changed_during_arguments:" + path)
             return
         arguments = call.args + [keyword.value for keyword in call.keywords]
-        if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and any(
+        if driver in _SQLITE_DRIVERS and any(
             isinstance(
                 node, (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.Starred)
             )
@@ -5382,40 +5517,11 @@ def _db_python_apply_evaluated_call(
             _db_python_forget_escaped_schema((name,), sql_bindings)
             gaps.append("python_execute_argument_effect_unproven:" + path)
             return
-    execute(
-        call,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-    )
+    execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
 
 
-def _db_python_call_effects(
-    current,
-    path,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
-    if not connections:
-        return
-    arguments = list(current.args) + [keyword.value for keyword in current.keywords]
-    handled, readonly = _db_python_transfer_call(
-        current,
+def _db_python_call_effects(current, path, *rest):
+    (
         dialect,
         sqlglot,
         exp,
@@ -5425,7 +5531,11 @@ def _db_python_call_effects(
         queries,
         gaps,
         execute,
-    )
+    ) = rest
+    if not connections:
+        return
+    arguments = list(current.args) + [keyword.value for keyword in current.keywords]
+    handled, readonly = _db_python_transfer_call(current, *rest)
     escaped = set().union(
         *(_db_python_escaped_receivers(arg, connections) for arg in arguments)
     )
@@ -5436,11 +5546,11 @@ def _db_python_call_effects(
         current.func.value, ast.Name
     ):
         receiver = current.func.value.id
-        if connections.get(receiver) in {
-            "sqlite",
-            "sqlite_memory",
-            "sqlite_uncertain",
-        } and current.func.attr in {"close", "executescript", "executemany"}:
+        if connections.get(receiver) in _SQLITE_DRIVERS and current.func.attr in {
+            "close",
+            "executescript",
+            "executemany",
+        }:
             if current.func.attr == "close":
                 _db_python_invalidate_names(
                     (receiver,), engines, connections, sql_bindings
@@ -5449,7 +5559,7 @@ def _db_python_call_effects(
                 gaps.append("python_connection_method_unsupported:" + path)
                 _db_python_forget_escaped_schema((receiver,), sql_bindings)
         elif (
-            connections.get(receiver) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+            connections.get(receiver) in _SQLITE_DRIVERS
             and current.func.attr == "rollback"
         ):
             schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
@@ -5457,22 +5567,22 @@ def _db_python_call_effects(
             sql_bindings["sqlite_receiver_schemas",] = schemas
 
 
-def _db_python_comprehension_scope(
-    current,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_comprehension_scope(current, *rest):
+    (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+        execute,
+    ) = rest
     escaped = set()
     first = current.generators[0].iter if current.generators else None
     nodes = tuple(_iter_ast_nodes(current))
@@ -5518,26 +5628,60 @@ def _db_python_comprehension_scope(
         and (candidate.func.attr == "execute")
     ]
     if executes and all(candidate in first_nodes for candidate in executes):
-        _db_python_scope_calls_native(
-            first,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+        _db_python_scope_calls_native(first, *rest[:12], execute=execute)
         return
     if executes:
         gaps.append("python_execute_comprehension_scope_unsupported:" + path)
     return
+
+
+def _db_python_nested_class_scope(
+    current, symbols, engines, connections, sql_bindings, run
+):
+    """Analyze a clean nested class whose methods stay isolated from outer handles."""
+    if current.decorator_list or current.keywords:
+        return False
+    outer = {k for k in set(connections) | set(engines) if isinstance(k, str)}
+    if any(
+        isinstance(n, (ast.Global, ast.Nonlocal))
+        or isinstance(n, ast.Name)
+        and n.id in outer
+        for n in ast.walk(current)
+    ):
+        return False
+    methods = []
+    for stmt in current.body:
+        if isinstance(stmt, ast.FunctionDef):
+            if (
+                stmt.decorator_list
+                or stmt.args.defaults
+                or any(stmt.args.kw_defaults)
+                or _db_python_argument_names(stmt.args) & set(symbols)
+            ):
+                return False
+            methods.append(stmt)
+        elif any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "execute"
+            for n in ast.walk(stmt)
+        ):
+            return False
+    is_sub = _db_python_is_sqlite_connection_class(current, sql_bindings)
+    for m in methods:
+        conns = (
+            {_SQLITE_SUPER_RECEIVER: "sqlite"}
+            if is_sub and (m.args.posonlyargs or m.args.args)
+            else {}
+        )
+        run(
+            m.body,
+            conns,
+            _db_python_local_sqlite_bindings(
+                m.body, _db_python_argument_names(m.args), sql_bindings
+            ),
+        )
+    return True
 
 
 def _db_python_nested_scope(
@@ -5561,60 +5705,54 @@ def _db_python_nested_scope(
         for n in ast.walk(current)
         if isinstance(n, ast.Name)
         and isinstance(n.ctx, ast.Load)
-        and (connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"})
+        and connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
     }
     if captured:
         _db_python_forget_escaped_schema(captured, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
+
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+
+    def run(body, conns, bindings):
+        _db_python_scope_native(
+            body, *common, {}, conns, queries, gaps, bindings, execute=execute
+        )
+
+    if isinstance(current, ast.ClassDef) and _db_python_nested_class_scope(
+        current, symbols, engines, connections, sql_bindings, run
+    ):
+        return
     if (
         isinstance(current, ast.FunctionDef)
-        and (not current.decorator_list)
-        and (not current.args.defaults)
-        and (not any(current.args.kw_defaults))
-        and (not _db_python_argument_names(current.args) & set(symbols))
-        and (
-            not any(
-                (
-                    isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
-                    or (
-                        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and n is not current
-                    )
-                    or (
-                        isinstance(n, ast.Name)
-                        and n.id in set(connections) | set(engines)
-                    )
-                    for n in ast.walk(current)
-                )
+        and not current.decorator_list
+        and not current.args.defaults
+        and not any(current.args.kw_defaults)
+        and not (_db_python_argument_names(current.args) & set(symbols))
+        and not any(
+            isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
+            or (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n is not current
             )
+            or (isinstance(n, ast.Name) and n.id in set(connections) | set(engines))
+            for n in ast.walk(current)
         )
     ):
-        _db_python_scope_native(
+        run(
             current.body,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
             {},
-            {},
-            queries,
-            gaps,
-            execute=execute,
+            _db_python_local_sqlite_bindings(
+                current.body, _db_python_argument_names(current.args), sql_bindings
+            ),
         )
         return
     if any(
-        (
-            isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-            for candidate in ast.walk(current)
-        )
+        isinstance(c, ast.Call)
+        and isinstance(c.func, ast.Attribute)
+        and c.func.attr == "execute"
+        for c in ast.walk(current)
     ):
         gaps.append("python_execute_nested_scope_unsupported:" + path)
-    return
 
 
 def _db_python_isolated_control_flow_calls_native(
@@ -5635,24 +5773,16 @@ def _db_python_isolated_control_flow_calls_native(
     execute,
 ):
     """Scan each alternative with a private copy of facts that cannot escape."""
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
     for branch in _db_python_control_flow_branches(node):
-        branch_engines = dict(engines)
-        branch_connections = dict(connections)
-        branch_sql = dict(sql_bindings)
         _db_python_scope_native(
             branch,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            branch_engines,
-            branch_connections,
+            *common,
+            dict(engines),
+            dict(connections),
             queries,
             gaps,
-            branch_sql,
+            dict(sql_bindings),
             execute=execute,
         )
     changed, escaped = (set(), set())
@@ -5700,19 +5830,14 @@ def _db_python_with_scope_native(
     execute,
 ):
     """Analyze a with body using only statically proven SQLite aliases."""
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
     for item in statement.items:
         _db_python_invalidate_nested_bindings(
             item.context_expr, engines, connections, sql_bindings
         )
         _db_python_scope_calls_native(
             item.context_expr,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
+            *common,
             engines,
             connections,
             sql_bindings,
@@ -5746,13 +5871,7 @@ def _db_python_with_scope_native(
                     gaps.append("python_guarded_schema_effect_unknown:" + path)
     _db_python_scope_native(
         statement.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
+        *common,
         engines,
         connections,
         queries,
@@ -5781,7 +5900,7 @@ def _db_python_execute_native(
     read_statement,
 ):
     receiver = call.func.value
-    name = receiver.id if isinstance(receiver, ast.Name) else None
+    name = _db_python_execute_receiver_name(receiver, connections)
     if not call.args:
         gaps.append("python_execute_sql_missing:" + path)
         return
@@ -5800,7 +5919,9 @@ def _db_python_execute_native(
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
     if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode\s*=\s*WAL|"
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
         r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
         r"BEGIN\s+IMMEDIATE)\s*;?\s*",
         query_text,

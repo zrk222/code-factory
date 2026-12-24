@@ -1751,11 +1751,7 @@ def _async_runner_snapshot_records(root, eligible, snapshots, audit):
     for path, tree in snapshots.items():
         if path not in eligible or not _async_runner_snapshot_candidate(path, tree):
             continue
-        oversized = False
-        for count, _node in enumerate(ast.walk(tree), start=1):
-            if count > MAX_AST_NODES:
-                oversized = True
-                break
+        oversized = fast_ast_nodes(tree, limit=MAX_AST_NODES) is None
         source_sha = getattr(tree, "_oracle_source_sha256", None)
         if not _is_sha256(source_sha):
             continue

@@ -991,66 +991,53 @@ def _db_python_import_names(node):
     return set()
 
 
+def _db_python_plain_cm_arg(value):
+    return (
+        isinstance(value, ast.Name)
+        or isinstance(value, ast.Constant)
+        and isinstance(value.value, str)
+        or isinstance(value, ast.Attribute)
+        and getattr(value, "_db_proven_plain_field", False)
+    )
+
+
 def _db_python_with_bindings(statement, symbols, shadowed, *, items=None):
     """Map simple with targets to drivers proven by their context expressions."""
     bindings = {}
     for item in statement.items if items is None else items:
-        target = item.optional_vars
-        names = _db_python_target_names(target)
-        driver = None
+        target, expr = item.optional_vars, item.context_expr
         if (
-            isinstance(statement, ast.With)
-            and isinstance(target, ast.Name)
-            and (
-                _db_python_sqlite_connect(item.context_expr, symbols, shadowed)
-                or (
-                    isinstance(item.context_expr, ast.Call)
-                    and isinstance(item.context_expr.func, ast.Name)
-                    and isinstance(symbols.get(item.context_expr.func.id), str)
-                    and symbols[item.context_expr.func.id].startswith(
-                        "__sqlite_contextmanager__:"
-                    )
-                    and item.context_expr.func.id not in shadowed
-                    and int(symbols[item.context_expr.func.id].split(":")[1])
-                    < item.context_expr.lineno
-                    and (
-                        all(
-                            isinstance(arg, ast.Name)
-                            or isinstance(arg, ast.Constant)
-                            and isinstance(arg.value, str)
-                            or isinstance(arg, ast.Attribute)
-                            and getattr(arg, "_db_proven_plain_field", False)
-                            for arg in item.context_expr.args
-                        )
-                        and all(
-                            keyword.arg is not None
-                            and (
-                                isinstance(keyword.value, ast.Name)
-                                or isinstance(keyword.value, ast.Constant)
-                                and isinstance(keyword.value.value, str)
-                                or isinstance(keyword.value, ast.Attribute)
-                                and getattr(
-                                    keyword.value, "_db_proven_plain_field", False
-                                )
-                            )
-                            for keyword in item.context_expr.keywords
-                        )
-                    )
-                )
-            )
+            _db_python_call(expr, "contextlib.closing", symbols, shadowed)
+            and len(expr.args) == 1
+            and not expr.keywords
+            and not isinstance(expr.args[0], ast.Starred)
         ):
-            driver = "sqlite"
-            if _db_python_sqlite_connect(item.context_expr, symbols, shadowed):
-                if _db_python_private_memory(item.context_expr):
-                    driver = "sqlite_memory"
-            else:
-                marker = symbols[item.context_expr.func.id]
-                path_kind = _db_python_context_path_kind(item.context_expr, marker)
-                if path_kind == "memory":
-                    driver = "sqlite_memory"
-                elif path_kind == "unknown":
-                    driver = "sqlite_uncertain"
-        for name in names:
+            expr = expr.args[0]
+        driver = None
+        if isinstance(statement, ast.With) and isinstance(target, ast.Name):
+            if _db_python_sqlite_connect(expr, symbols, shadowed):
+                driver = (
+                    "sqlite_memory" if _db_python_private_memory(expr) else "sqlite"
+                )
+            elif (
+                isinstance(expr, ast.Call)
+                and isinstance(expr.func, ast.Name)
+                and isinstance(symbols.get(expr.func.id), str)
+                and symbols[expr.func.id].startswith("__sqlite_contextmanager__:")
+                and expr.func.id not in shadowed
+                and int(symbols[expr.func.id].split(":")[1]) < expr.lineno
+                and all(_db_python_plain_cm_arg(arg) for arg in expr.args)
+                and all(
+                    kw.arg is not None and _db_python_plain_cm_arg(kw.value)
+                    for kw in expr.keywords
+                )
+            ):
+                kind = _db_python_context_path_kind(expr, symbols[expr.func.id])
+                driver = {
+                    "memory": "sqlite_memory",
+                    "unknown": "sqlite_uncertain",
+                }.get(kind, "sqlite")
+        for name in _db_python_target_names(target):
             bindings[name] = driver
     return bindings
 
@@ -1504,6 +1491,8 @@ def _db_python_context_export_stable(trees, provider, name, import_module):
 
 
 def _db_python_export_scoped_node_unsafe(node, aliases, modules, name, parents, scopes):
+    if not _db_python_export_node_unsafe(node, aliases, modules, name, parents):
+        return False
     visible = _db_python_export_visible_names(node, aliases | modules, parents, scopes)
     return _db_python_export_node_unsafe(
         node, aliases & visible, modules & visible, name, parents
@@ -2967,9 +2956,20 @@ def _db_validate_foreign_keys(tables, gaps):
                     )
 
 
+_SQLITE_CATALOG_COLS = {
+    "columns": [{"name": c} for c in ("type", "name", "tbl_name", "rootpage", "sql")]
+}
+_SQLITE_CATALOG_TABLES = dict.fromkeys(
+    ("sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_temp_schema"),
+    _SQLITE_CATALOG_COLS,
+)
+
+
 def _db_validate_queries(tables, queries, gaps):
     for query in queries:
         scoped = query.get("scoped_tables", {})
+        if query.get("source", {}).get("kind") == "sqlite_execute":
+            scoped = {**_SQLITE_CATALOG_TABLES, **scoped}
         available = (
             {}
             if query.get("private_schema_only") or query.get("schema_unknown")

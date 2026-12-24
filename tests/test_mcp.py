@@ -2774,24 +2774,52 @@ assert ops.acquire_workspace_lease(root, 'same', ['other'])['acquired']
     assert "owner_token" not in str(status)
 
 
+def _scoped_ops_sqlite(monkeypatch, ops, factory, *, trace_callback=None):
+    import sqlite3
+    from types import SimpleNamespace
+
+    real_connect = sqlite3.connect
+
+    def scoped_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs, factory=factory)
+        if trace_callback is not None:
+            conn.set_trace_callback(trace_callback)
+        return conn
+
+    monkeypatch.setattr(
+        ops,
+        "sqlite3",
+        SimpleNamespace(
+            Error=sqlite3.Error,
+            OperationalError=sqlite3.OperationalError,
+            SQLITE_LIMIT_LENGTH=sqlite3.SQLITE_LIMIT_LENGTH,
+            Cursor=sqlite3.Cursor,
+            Connection=sqlite3.Connection,
+            connect=scoped_connect,
+        ),
+    )
+    return real_connect
+
+
 def test_lease_journal_fallback_and_immediate_transaction(tmp_path, monkeypatch):
     import sqlite3
     from factoryline import ops_telemetry as ops
 
     trace = []
-    original = sqlite3.connect
 
     class RollbackOnly(sqlite3.Connection):
         def execute(self, sql, *args):
             if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
                 raise sqlite3.OperationalError("WAL unavailable")
-            trace.append(sql.upper())
             return super().execute(sql, *args)
 
-    def connect(*args, **kwargs):
-        return original(*args, **kwargs, factory=RollbackOnly)
-
-    monkeypatch.setattr(sqlite3, "connect", connect)
+    real_connect = _scoped_ops_sqlite(
+        monkeypatch,
+        ops,
+        RollbackOnly,
+        trace_callback=lambda sql: trace.append(sql.upper()),
+    )
+    assert sqlite3.connect is real_connect
     result = ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
     assert result["journal_mode"] == "delete"
     assert trace.index("PRAGMA BUSY_TIMEOUT=3000") < trace.index("BEGIN IMMEDIATE")
@@ -2800,6 +2828,12 @@ def test_lease_journal_fallback_and_immediate_transaction(tmp_path, monkeypatch)
     )
     assert ops.active_workspace_leases(tmp_path)["journal_mode"] == "delete"
     assert ops.save_ops_policy(tmp_path, {})["journal_mode"] == "delete"
+    traced_count = len(trace)
+    with sqlite3.connect(":memory:") as unrelated:
+        assert unrelated.__class__ is sqlite3.Connection
+        assert unrelated.execute("PRAGMA journal_mode=WAL").fetchone() is not None
+        assert unrelated.execute("SELECT 1").fetchone() == (1,)
+    assert len(trace) == traced_count
 
 
 @pytest.mark.parametrize("persistent", [False, True])
@@ -2809,7 +2843,6 @@ def test_lease_wal_contention_never_downgrades_journal(
     import sqlite3
     from factoryline import ops_telemetry as ops
 
-    original = sqlite3.connect
     attempts = []
 
     class Busy(sqlite3.Connection):
@@ -2820,9 +2853,8 @@ def test_lease_wal_contention_never_downgrades_journal(
                     raise sqlite3.OperationalError("database is locked")
             return super().execute(sql, *args)
 
-    monkeypatch.setattr(
-        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Busy)
-    )
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Busy)
+    assert sqlite3.connect is real_connect
     if persistent:
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
@@ -2831,6 +2863,11 @@ def test_lease_wal_contention_never_downgrades_journal(
         result = ops.acquire_workspace_lease(tmp_path, "agent", ["src"])
         assert result["acquired"] and result["journal_mode"] == "wal"
         assert len(attempts) == 2
+    attempt_count = len(attempts)
+    with sqlite3.connect(":memory:") as unrelated:
+        assert unrelated.__class__ is sqlite3.Connection
+        assert unrelated.execute("PRAGMA journal_mode=WAL").fetchone() is not None
+    assert len(attempts) == attempt_count
 
 
 def test_lease_schema_upgrade_and_future_refusal(tmp_path):
@@ -2871,7 +2908,6 @@ def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journ
     from factoryline import ops_telemetry as ops
 
     barrier = Barrier(4, timeout=15)
-    original = sqlite3.connect
 
     class Connection(sqlite3.Connection):
         def execute(self, sql, *args):
@@ -2883,9 +2919,8 @@ def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journ
         barrier.wait()
         return ops.acquire_workspace_lease(tmp_path, f"worker-{n}", ["src"])
 
-    monkeypatch.setattr(
-        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Connection)
-    )
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Connection)
+    assert sqlite3.connect is real_connect
     with ThreadPoolExecutor(max_workers=4) as pool:
         attempts = list(pool.map(race, range(4)))
     winners = [row for row in attempts if row["acquired"]]
@@ -2898,13 +2933,15 @@ def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journ
     )
     assert ops._PROCESS_TOKEN not in json.dumps(attempts)
     assert ops.active_workspace_leases(tmp_path)["active_count"] == 1
+    with sqlite3.connect(":memory:") as unrelated:
+        assert unrelated.__class__ is sqlite3.Connection
+        assert unrelated.execute("SELECT 1").fetchone() == (1,)
 
 
 def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
     import sqlite3
     from factoryline import ops_telemetry as ops
 
-    original = sqlite3.connect
     db = ops._telemetry_db_path(tmp_path)
 
     class Broken(sqlite3.Connection):
@@ -2913,12 +2950,12 @@ def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
                 raise sqlite3.OperationalError("migration interrupted")
             return super().execute(sql, *args)
 
-    monkeypatch.setattr(
-        sqlite3, "connect", lambda *a, **k: original(*a, **k, factory=Broken)
-    )
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Broken)
+    assert sqlite3.connect is real_connect
     with pytest.raises(sqlite3.OperationalError, match="migration interrupted"):
         ops.acquire_workspace_lease(tmp_path, "ide", ["src"])
-    with original(db) as conn:
+    with sqlite3.connect(db) as conn:
+        assert conn.__class__ is sqlite3.Connection
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
         assert not conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
