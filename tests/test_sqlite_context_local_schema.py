@@ -1262,3 +1262,50 @@ def leak_without_execute():
     assert "python_connection_alias_unsupported:main.py" in result["gaps"]
     assert "python_execute_receiver_unproven:main.py" not in result["gaps"]
     assert "python_execute_nested_scope_unsupported:main.py" not in result["gaps"]
+
+
+def test_contextlib_closing_proves_sqlite_connection_and_rejects_mutation():
+    clean = """import sqlite3
+from contextlib import closing
+def run():
+    with closing(sqlite3.connect(':memory:')) as db, db:
+        db.execute('CREATE TABLE things(value TEXT)')
+        return db.execute('SELECT value FROM things').fetchall()
+"""
+    assert vars(run_script(clean))["run"]() == []
+    result = project(clean)
+    assert result["status"] == "COMPLETE", result["gaps"]
+    assert [q["operation"] for q in result["queries"]] == ["select"]
+
+    for mutated in (
+        "import sqlite3, contextlib\ncontextlib.closing = fake\nwith contextlib.closing(sqlite3.connect(':memory:')) as db:\n    db.execute('SELECT 1')\n",
+        "import sqlite3\nfrom contextlib import closing\nclosing = fake\nwith closing(sqlite3.connect(':memory:')) as db:\n    db.execute('SELECT 1')\n",
+        "import sqlite3\nfrom contextlib import closing\nwith closing(sqlite3.connect(':memory:', factory=custom)) as db:\n    db.execute('SELECT 1')\n",
+    ):
+        bad = project(mutated)
+        assert bad["status"] == "INCOMPLETE"
+        assert "python_execute_receiver_unproven:main.py" in bad["gaps"]
+
+
+def test_sqlite_system_catalog_resolves_valid_columns_and_rejects_invalid_columns():
+    valid = """import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+"""
+    ok = project(valid)
+    assert ok["status"] == "COMPLETE", ok["gaps"]
+    assert ok["gaps"] == []
+
+    bad_col = """import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute("SELECT nonexistent FROM sqlite_master")
+"""
+    bad = project(bad_col)
+    assert bad["status"] == "INCOMPLETE"
+    assert "query_column_unresolved:sqlite_master.nonexistent" in bad["gaps"]
+
+    pg = _database_structure(
+        {"q.sql": b"SELECT name FROM sqlite_master;"}, "postgres", None
+    )
+    assert pg["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:sqlite_master" in pg["gaps"]

@@ -4124,6 +4124,7 @@ def _db_python_symbols(tree):
             for module, member in (
                 ("sqlite3", "connect"),
                 ("contextlib", "contextmanager"),
+                ("contextlib", "closing"),
             )
             if module in mutated_modules
         }
@@ -4162,6 +4163,7 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
             ("sqlite3", "connect"),
             ("sqlite3", "Row"),
             ("contextlib", "contextmanager"),
+            ("contextlib", "closing"),
         }:
             bound.add(node.value.id)
             mutated_modules.add(symbols[node.value.id])
