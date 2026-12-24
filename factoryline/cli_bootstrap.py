@@ -9,6 +9,7 @@ nothing. Quick paths (--help / --version / live) return before dispatch.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -432,6 +433,150 @@ def _active_recheck(directory, host, target, pin, current):
     return failed[0]
 
 
+_MOVED_BASE_ERROR = "Use a trusted ancestor of HEAD as --since BASE. Check the Git history and time budget."
+
+
+def _retry_graph(root, deadline, old, new):
+    """Prove the saved base is still the sole fork, with no lost or deleted paths."""
+    from .cli_first_lap import _check_git, _commit_diff, _snapshot_data
+
+    base, before, head = old["base"], old["head"], new["head"]
+    if not all(
+        re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", v) for v in (base, before, head)
+    ):
+        raise ValueError("Need full commit IDs.")
+
+    def git(*args):
+        return _check_git(root, deadline, *args)
+
+    remote = (
+        git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+        .decode()
+        .strip()
+    )
+    fork = git("merge-base", "--all", remote, head).decode().split()
+    if fork != [base] or remote == base or new["base"] != base:
+        raise ValueError("No unique matching historical fork.")
+    git("merge-base", "--is-ancestor", base, before)
+    git("merge-base", "--is-ancestor", before, head)
+    for snapshot in (old, new):
+        raw = git(*_commit_diff(base, snapshot["head"]))
+        rows = []
+        actual = _snapshot_data(snapshot["head"], base, raw, rows)
+        if actual != snapshot or not rows or len(rows) != len(snapshot["paths"]):
+            raise ValueError("Missing, deleted or changed scope.")
+    if old["paths"] != new["paths"]:
+        raise ValueError("Need the original path set.")
+    return remote
+
+
+def _moved_reports(original, prior, current):
+    if any(
+        r["scope"] != "pr"
+        or r.get("task")
+        or r.get("required_security")
+        or r.get("missions")
+        for r in (original, prior, current)
+    ):
+        raise ValueError("Need ordinary PR checks.")
+    if (
+        original["verdict"] != "INCOMPLETE"
+        or original.get("timed_out_lane") != "first-proof"
+        or original["policy"] != current["policy"]
+        or [lane["lane"] for lane in original["lanes"]] != ["scan"]
+        or original["lanes"][0]["state"] not in ("PASS", "REVIEW")
+    ):
+        raise ValueError("Original must be a First Proof timeout.")
+    if prior != original and not (
+        prior["verdict"] == "BLOCK"
+        and not prior["lanes"]
+        and "snapshot" not in prior
+        and prior["actions"] == [_MOVED_BASE_ERROR]
+    ):
+        raise ValueError(
+            "Only the timeout and its refused moved-base retry are eligible."
+        )
+    lanes = current["lanes"]
+    if [lane["lane"] for lane in lanes] != ["scan", "first-proof"] or lanes[1][
+        "state"
+    ] != "TEST_CAUGHT_BREAK":
+        raise ValueError("Need a completed scan and caught break.")
+
+
+def _retry_events(rows, targets, reports):
+    from .live_activity import _parse_time
+
+    found = []
+    for target, report in zip(targets, reports, strict=True):
+        matches = [
+            r
+            for r in rows
+            if r["action"] == "check"
+            and r.get("target_sha256") == target
+            and r.get("receipt_sha256") == report["receipt_sha256"]
+            and r.get("verdict") == report["verdict"]
+        ]
+        if len(matches) != 1:
+            raise ValueError("Need unique, matching Live evidence for every attempt.")
+        found.append(matches[0])
+    first, failed, success = found
+    timeline = [
+        _parse_time(r[key]) for r in found for key in ("started_at", "heartbeat_at")
+    ]
+    if None in timeline or any(timeline[i] > timeline[i + 1] for i in (0, 2, 4)):
+        raise ValueError("Invalid attempt times.")
+    if (
+        [r["exit_code"] for r in found] != [2, 2, 0]
+        or success.get("clean_commit") is not True
+        or (first != failed and timeline[1] > timeline[2])
+        or timeline[3] >= timeline[4]
+    ):
+        raise ValueError("Need ordered attempts and a newer clean check.")
+    return failed
+
+
+def _moved_retry(root, directory, host, plan, prior, current, deadline):
+    """Compare two recorded invocations. The plan is data and is never run."""
+    from . import cli_first_lap as lap, live_activity as live
+
+    request = live.live_record(Path(plan))
+    argv = request["argv"]
+    valid = [
+        ["check", "--since", "origin/main"],
+        ["check", "--root", ".", "--since", "origin/main"],
+    ]
+    if (
+        not isinstance(argv, list)
+        or argv[:-3] not in valid
+        or argv[-3:-1] != ["--trust-tests", "--python"]
+        or not isinstance(argv[-1], str)
+        or not argv[-1]
+        or argv[-1].startswith("-")
+    ):
+        raise ValueError("Need the original plain trusted PR check arguments.")
+    original = live.live_record(Path(request["original"]))
+    lap._check_digest(original, "receipt_sha256")
+    _moved_reports(original, prior, current)
+    snapshot = current["snapshot"]
+    remote = _retry_graph(root, deadline, original["snapshot"], snapshot)
+    pinned = [*argv[:-4], snapshot["base"], *argv[-3:]]
+
+    def target(args):
+        return live.compat_sha(live.retry_target(root, "factory", "check", args))
+
+    row = _retry_events(
+        list(_recheck_operations(directory, host)),
+        [target(argv), target(argv), target(pinned)],
+        [original, prior, current],
+    )
+    return row, dict(
+        remote=remote,
+        base=snapshot["base"],
+        original=original["receipt_sha256"],
+        target=target(pinned),
+    )
+
+
 def _recheck_input(root, directory, options, deadline):
     from . import cli_first_lap as lap, live_activity as live
 
@@ -448,13 +593,18 @@ def _recheck_input(root, directory, options, deadline):
     staged = base == "staged"
     field = "run_receipt_sha256" if staged else "receipt_sha256"
     lap._check_digest(prior, field)
+    if base.startswith("moved:"):
+        row, evidence = _moved_retry(
+            root, directory, options.host, base[6:], prior, current, deadline
+        )
+        return prior, current, row, evidence
     action = "scan" if staged else "check"
     argv = [action, "--root", "."] + (["--staged"] if staged else ["--since", base])
     target = live.compat_sha(live.retry_target(root, "factory", action, argv))
     row = _active_recheck(
         directory, options.host, target, prior[field], current["receipt_sha256"]
     )
-    return prior, current, row
+    return prior, current, row, None
 
 
 def recheck_receipt(root, directory, options):
@@ -463,10 +613,14 @@ def recheck_receipt(root, directory, options):
 
     deadline = time.monotonic() + 90
     try:
-        prior, current, row = _recheck_input(root, directory, options, deadline)
+        prior, current, row, evidence = _recheck_input(
+            root, directory, options, deadline
+        )
         base = options.recheck_receipt[2]
         snapshot = current["snapshot"]
-        if base == "staged":
+        if evidence:
+            scope = "pinned-pr"
+        elif base == "staged":
             scope = "staged-files"
             evidence = _rescan_paths(root, deadline, snapshot["head"], prior)
         elif scope := _failed_prerequisite(prior):
@@ -475,6 +629,16 @@ def recheck_receipt(root, directory, options):
             raise ValueError("Not a prerequisite-only block. Rerun the original check.")
         if lap._check_snapshot(root, deadline, snapshot["base"], False) != snapshot:
             raise ValueError("HEAD changed during verification.")
+        if scope == "pinned-pr":
+            remote = lap._check_git(
+                root,
+                deadline,
+                "rev-parse",
+                "--verify",
+                "refs/remotes/origin/main^{commit}",
+            )
+            if remote.decode().strip() != evidence["remote"]:
+                raise ValueError("Remote moved during verification.")
         key = live._recheck_key(row)
         result = dict(
             schema="factory.live-recheck.v1",
@@ -485,6 +649,8 @@ def recheck_receipt(root, directory, options):
             evidence=live.compat_sha(evidence),
             release_approval=False,
         )
+        if scope == "pinned-pr":
+            result["pins"] = evidence
         result["receipt_sha256"] = live.compat_sha(result)
         if not live._rechecked_scope(row, lambda _: result):
             raise ValueError("Original outcome is ineligible for recheck.")

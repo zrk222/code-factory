@@ -504,7 +504,8 @@ def _rechecked_scope(row, load):
         return {}
     scopes = {
         ("scan", "INCOMPLETE", 0): ("staged-files",),
-        ("check", "BLOCK", 2): ("snapshot", "assembly"),
+        ("check", "BLOCK", 2): ("snapshot", "assembly", "pinned-pr"),
+        ("check", "INCOMPLETE", 2): ("pinned-pr",),
     }
     if type(row.get("exit_code")) is not int:
         return {}
@@ -529,8 +530,25 @@ def _rechecked_scope(row, load):
 
 
 def _valid_recheck_pins(payload):
+    if payload.get("scope") == "pinned-pr" and not _valid_retry_chain(payload):
+        return False
     return re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", str(payload.get("head"))) and all(
         _DIGEST.fullmatch(str(payload.get(k))) for k in ("current_check", "evidence")
+    )
+
+
+def _valid_retry_chain(payload):
+    pins = payload.get("pins")
+    return (
+        isinstance(pins, dict)
+        and set(pins) == {"original", "remote", "base", "target"}
+        and payload.get("evidence") == _sha(pins)
+        and all(_DIGEST.fullmatch(str(pins[k])) for k in ("original", "target"))
+        and all(
+            re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", str(pins[k]))
+            for k in ("remote", "base")
+        )
+        and pins["base"] != pins["remote"]
     )
 
 

@@ -7159,3 +7159,180 @@ def test_status_rejects_a_missing_folder(tmp_path, capsys):
     assert main(["status", "--root", str(missing)]) == 2
     assert "is not a folder" in capsys.readouterr().err
     assert not missing.exists()
+
+
+def test_moved_ref_recheck_binds_both_targets_scope_and_proof(tmp_path, monkeypatch):
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        live_activity as live,
+    )
+    from factoryline.repo_coordination import _snapshot_data
+
+    base, old_head, head, remote = (ch * 40 for ch in "abcd")
+    raw = b":100644 100644 " + b"1" * 40 + b" " + b"2" * 40 + b" M\0test_case.py\0"
+    old_snap = _snapshot_data(old_head, base, raw)
+    argv = ["check", "--since", "origin/main", "--trust-tests", "--python", "python"]
+
+    def seal(**extra):
+        obj = dict(
+            scope="pr",
+            policy="warn",
+            required_security=[],
+            missions=[],
+            task=None,
+            **extra,
+        )
+        return dict(obj, receipt_sha256=live.compat_sha(obj))
+
+    old = seal(
+        snapshot=old_snap,
+        verdict="INCOMPLETE",
+        timed_out_lane="first-proof",
+        lanes=[{"lane": "scan", "state": "REVIEW"}],
+    )
+    current = seal(
+        snapshot=dict(old_snap, head=head),
+        verdict="WARN",
+        lanes=[
+            {"lane": "scan", "state": "REVIEW"},
+            {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK"},
+        ],
+    )
+    failed = seal(verdict="BLOCK", lanes=[], actions=[boot._MOVED_BASE_ERROR])
+    plan = tmp_path / "retry.json"
+    anchor = tmp_path / "original.json"
+    live.write_live_record(anchor, old)
+    live.write_live_record(plan, {"argv": argv, "original": str(anchor)})
+
+    def event(report, seq, ref="origin/main"):
+        args = [*argv[:2], ref, *argv[3:]]
+        target = live.compat_sha(live.retry_target(tmp_path, "factory", "check", args))
+        return dict(
+            target_sha256=target,
+            action="check",
+            receipt_sha256=report["receipt_sha256"],
+            verdict=report["verdict"],
+            started_at=f"2026-01-01T00:00:0{seq}Z",
+            heartbeat_at=f"2026-01-01T00:00:0{seq}Z",
+            exit_code=2,
+        )
+
+    rows = [
+        event(old, 1),
+        event(failed, 2),
+        dict(event(current, 3, base), exit_code=0, clean_commit=True),
+    ]
+    monkeypatch.setattr(boot, "_recheck_operations", lambda *_: iter(rows))
+
+    def git(root, deadline, *args):
+        if args[0] == "rev-parse":
+            return remote.encode()
+        if args[0] == "diff":
+            return raw
+        if "--all" in args:
+            return base.encode()
+        return b""
+
+    monkeypatch.setattr(lap, "_check_git", git)
+
+    def invoke(prior, now=current):
+        return boot._moved_retry(tmp_path, tmp_path, "codex", plan, prior, now, 100)
+
+    assert invoke(old)[0] == rows[0]
+    assert invoke(failed)[0] == rows[1]
+    with pytest.raises(ValueError):
+        invoke(old, dict(current, lanes=current["lanes"][:1]))
+    with pytest.raises(ValueError):
+        invoke(old, dict(current, snapshot=dict(current["snapshot"], paths=[])))
+    with pytest.raises(ValueError):
+        invoke(dict(failed, actions=["another failure"]))
+    rows[-1]["target_sha256"] = rows[0]["target_sha256"]
+    with pytest.raises(ValueError):
+        invoke(old)
+    rows[-1]["target_sha256"] = event(current, 3, base)["target_sha256"]
+    rows[0]["heartbeat_at"] = "2026-01-01T00:00:04Z"
+    with pytest.raises(ValueError):
+        invoke(failed)
+    rows[0]["heartbeat_at"] = "2026-01-01T00:00:01Z"
+    rows.pop(0)
+    with pytest.raises(ValueError):
+        invoke(failed)
+
+
+def test_moved_ref_recheck_validates_real_git_graph_and_deletions(
+    tmp_path, monkeypatch
+):
+    import time
+    from factoryline import cli_bootstrap as boot
+
+    lap, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("commit", "-qm", "root")
+    git("branch", "base")
+    git("checkout", "-qb", "upstream")
+    git("commit", "-qm", "remote", "--allow-empty")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-qb", "local", "base")
+    deadline = time.monotonic() + 45
+
+    def change(text):
+        (tmp_path / "value.py").write_text(text, encoding="utf8")
+        git("commit", "-qam", "change")
+        return lap._check_snapshot(tmp_path, deadline, "base", False)
+
+    old = change("value = 2\n")
+    new = change("value = 3\n")
+    assert boot._retry_graph(tmp_path, deadline, old, new) != old["base"]
+    with pytest.raises(ValueError, match="scope"):
+        boot._retry_graph(tmp_path, deadline, dict(old, change_sha256="1" * 64), new)
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    with pytest.raises(ValueError, match="fork"):
+        boot._retry_graph(tmp_path, deadline, old, new)
+    git("update-ref", "refs/remotes/origin/main", "upstream")
+    git("rm", "value.py")
+    git("commit", "-qm", "delete")
+    with pytest.raises(ValueError, match="deleted"):
+        boot._retry_graph(
+            tmp_path,
+            deadline,
+            old,
+            lap._check_snapshot(tmp_path, deadline, "base", False),
+        )
+
+
+def test_moved_ref_retry_rejects_missing_or_mutated_chain():
+    from factoryline import live_activity as live
+
+    row = dict(
+        brick="factory",
+        action="check",
+        status="finished",
+        verdict="INCOMPLETE",
+        exit_code=2,
+        receipt_sha256="1" * 64,
+    )
+    pins = dict(original="1" * 64, remote="a" * 40, base="b" * 40, target="2" * 64)
+    data = dict(
+        schema="factory.live-recheck.v1",
+        scope="pinned-pr",
+        original=live._recheck_key(row),
+        release_approval=False,
+        head="d" * 40,
+        current_check="c" * 64,
+        evidence=live.compat_sha(pins),
+        pins=pins,
+    )
+
+    def read(obj):
+        return live._rechecked_scope(
+            row, lambda key: dict(obj, receipt_sha256=live.compat_sha(obj))
+        )
+
+    assert read(data)["rechecked_scope"] == "pinned-pr"
+    assert not read(dict(data, pins=None))
+    assert not read(dict(data, pins=dict(pins, remote="c" * 40)))
+    assert not read(dict(data, release_approval=True))
+    missing = {k: v for k, v in pins.items() if k != "target"}
+    assert not read(dict(data, pins=missing, evidence=live.compat_sha(missing)))

@@ -1116,7 +1116,7 @@ def _live_options(values: list[str]):
         "--recheck-receipt",
         nargs=3,
         metavar=("FAILED", "CURRENT", "BASE"),
-        help="Recheck a blocked prerequisite or previous staged paths at clean HEAD. Use staged as BASE for scans.",
+        help="Recheck a blocked prerequisite or previous staged paths at clean HEAD. Use staged for scans or moved:PLAN.json for a pinned PR retry.",
     )
     for flag, description in (
         ("--terminal", "show live brick status and the local UI link, once when piped"),

@@ -5018,3 +5018,62 @@ def test_first_proof_changes_arithmetic_without_breaking_return_type(tmp_path, t
             chosen[0], broken
         )
     assert path.read_text() == source
+
+
+def test_first_proof_copy_parallelizes_large_batches(tmp_path, monkeypatch):
+    import threading
+    from factoryline import e2e_proof
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(32):
+        (root / f"{i}.txt").write_text(str(i))
+    original = e2e_proof.shutil.copy2
+    entered = threading.Event()
+    lock = threading.Lock()
+    threads = set()
+
+    def observed(src, dst):
+        with lock:
+            threads.add(threading.get_ident())
+            if len(threads) >= 2:
+                entered.set()
+        entered.wait(0.2)
+        return original(src, dst)
+
+    monkeypatch.setattr(e2e_proof.shutil, "copy2", observed)
+    e2e_proof._first_proof_copy(root, tmp_path / "dest")
+    assert len(threads) >= 2
+
+
+def test_first_proof_copy_preserves_limits_and_copy_errors(tmp_path, monkeypatch):
+    from factoryline import e2e_proof
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(32):
+        (root / f"{i}.txt").write_bytes(b"1234")
+    with pytest.raises(e2e_proof.AdoptionError, match="repository is too large"):
+        e2e_proof._first_proof_copy(root, tmp_path / "limited", max_bytes=127)
+
+    def fail_copy(src, dst):
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(e2e_proof.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        e2e_proof._first_proof_copy(root, tmp_path / "failed")
+
+
+def test_first_proof_parallel_copy_exact_limit_and_workspace_isolation(tmp_path):
+    from factoryline.e2e_proof import _first_proof_copy
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(129):
+        (root / f"{i}.py").write_bytes(b"a=1")
+    out = tmp_path / "copy"
+    _first_proof_copy(root, out, max_bytes=387)
+    assert len(list(out.iterdir())) == 129
+    assert all((out / f"{i}.py").read_bytes() == b"a=1" for i in range(129))
+    (out / "128.py").write_bytes(b"a=2")
+    assert (root / "128.py").read_bytes() == b"a=1"

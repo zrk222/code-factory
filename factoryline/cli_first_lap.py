@@ -19,6 +19,7 @@ from .repo_coordination import (
     _check_dirty as _check_dirty,
     _check_git as _check_git,
     _check_snapshot,
+    _snapshot_data as _snapshot_data,
     _index_changes,
     _staged_blob_digests,
     _staged_work_units,
