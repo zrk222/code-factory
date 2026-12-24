@@ -7779,6 +7779,8 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     tmp_path, monkeypatch
 ):
     """Verify disk cache hits across processes, invalidates on edit, rejects tamper, and keeps workspace clean."""
+    import hashlib
+    import re
     from factoryline import audit_action_refs as aar
     from factoryline import review_audits as audit
 
@@ -7797,8 +7799,14 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     cold = audit.security_scan(repo)
     assert cold["state"] == "BLOCKED"
     assert len(list(repo.iterdir())) == 1
-    cache_files = list(cache_dir.glob("*.json"))
+    cache_files = [
+        p
+        for p in cache_dir.glob("cf-scan-*.json")
+        if re.fullmatch(r"cf-scan-[a-f0-9]{64}\.json", p.name)
+    ]
     assert len(cache_files) == 1
+    assert aar.static_scan_cache_stats()["disk_entries"] == 1
+    entry_file = cache_files[0]
 
     assert audit.security_scan(repo) == cold
 
@@ -7807,20 +7815,39 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     assert audit.security_scan(repo) == cold
     assert aar.static_scan_cache_stats()["disk_hits"] == before_disk_hits + 1
 
-    doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    # Tamper 1: recomputed unkeyed checksum with an injected verdict must be rejected.
+    doc = json.loads(entry_file.read_text(encoding="utf-8"))
+    assert doc["schema"] == "cf.static-scan-cache-entry.v1"
+    assert doc["key"] == entry_file.stem.removeprefix("cf-scan-")
     assert doc["payload"] == {"audit_sha256": cold["audit_sha256"]}
     doc["payload"]["state"] = "CLEAN"
-    # A writer able to recompute the unkeyed checksum still cannot supply a verdict.
-    import hashlib
-
     doc["payload_sha256"] = hashlib.sha256(
         json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    cache_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    entry_file.write_text(json.dumps(doc), encoding="utf-8")
     aar.static_scan_cache_clear(disable_disk=False)
+    stats_before = aar.static_scan_cache_stats()
     assert audit.security_scan(repo) == cold
+    stats_after = aar.static_scan_cache_stats()
+    assert stats_after["disk_hits"] == stats_before["disk_hits"]
+    assert stats_after["misses"] == stats_before["misses"] + 1
+    assert stats_after["stores"] == stats_before["stores"] + 1
+    assert json.loads(entry_file.read_bytes())["payload"] == {
+        "audit_sha256": cold["audit_sha256"]
+    }
 
-    assert json.loads(cache_files[0].read_bytes())["payload"] == {
+    # Tamper 2: broken checksum must also be rejected and repaired cleanly.
+    bad_doc = json.loads(entry_file.read_text(encoding="utf-8"))
+    bad_doc["payload_sha256"] = "0" * 64
+    entry_file.write_text(json.dumps(bad_doc), encoding="utf-8")
+    aar.static_scan_cache_clear(disable_disk=False)
+    stats_before = aar.static_scan_cache_stats()
+    assert audit.security_scan(repo) == cold
+    stats_after = aar.static_scan_cache_stats()
+    assert stats_after["disk_hits"] == stats_before["disk_hits"]
+    assert stats_after["misses"] == stats_before["misses"] + 1
+    assert stats_after["stores"] == stats_before["stores"] + 1
+    assert json.loads(entry_file.read_bytes())["payload"] == {
         "audit_sha256": cold["audit_sha256"]
     }
 
@@ -7828,6 +7855,7 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     updated = audit.security_scan(repo)
     assert updated["state"] != "BLOCKED"
     assert updated["audit_sha256"] != cold["audit_sha256"]
+    assert aar.static_scan_cache_stats()["disk_entries"] == 2
 
 
 def test_provider_batch_rechecks_filename_for_unchanged_bytes():
@@ -8664,6 +8692,12 @@ def test_fast_ast_nodes_matches_python_for_derived_lists_and_shared_nodes():
     assert context.structural_ast_fingerprint(tree) == fingerprint
     tree.body[-1].value.value = 42
     assert context.structural_ast_fingerprint(tree) != fingerprint
+
+    small = ast.parse("x = 1\ny = 2\n")
+    small_fp = context.structural_ast_fingerprint(small)
+    small.body = Body(small.body)
+    assert fast_ast_nodes(small) == list(ast.walk(small))
+    assert context.structural_ast_fingerprint(small) == small_fp
 
 
 def test_fast_ast_nodes_respects_instrumented_python_walk(monkeypatch):

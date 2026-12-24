@@ -837,8 +837,7 @@ def _collect_subtree_children(node, sizes):
     to_push = None
     for field in node._fields:
         val = ndict.get(field)
-        vt = type(val)
-        if vt is list_cls:
+        if isinstance(val, list_cls):
             for item in val:
                 leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
                 if leaf_sz:
@@ -1102,7 +1101,7 @@ def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
 
 def _fp_emit_compact_node(node, emit) -> None:
     t = type(node)
-    if t is list:
+    if isinstance(node, list):
         if not node:
             emit("[]")
             return
