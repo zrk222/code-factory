@@ -168,7 +168,7 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_MISSES = 0
 
     static_scan_cache_clear(disable_disk=True)
-    from .repo_coordination import project_context_cache_clear
+    from .context_protocol_audit import project_context_cache_clear
 
     project_context_cache_clear(disable_disk=True)
 
@@ -185,7 +185,7 @@ def _oracle_context_cache_info() -> dict[str, int]:
 
 def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
     from .context_efficiency import oracle_context_cache_context
-    from .repo_coordination import oracle_cache_read_module
+    from .context_protocol_audit import oracle_cache_read_module
 
     return oracle_cache_read_module(
         sys.modules[__name__],
@@ -198,7 +198,7 @@ def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
 
 def _oracle_context_cache_write(key, contexts, edges, capture=None) -> None:
     from .context_efficiency import oracle_context_cache_record
-    from .repo_coordination import oracle_cache_write_module
+    from .context_protocol_audit import oracle_cache_write_module
 
     oracle_cache_write_module(
         sys.modules[__name__],
@@ -3694,7 +3694,7 @@ def _oracle_context_cache_key(
     )
     from . import credential_endpoint_admission, security_effect_audit
     from .credential_role_identity_effects import security_value_helper_epoch
-    from .repo_coordination import (
+    from .context_protocol_audit import (
         mark_ephemeral_key,
         stable_oracle_bindings_fingerprint,
     )
@@ -3705,6 +3705,10 @@ def _oracle_context_cache_key(
     )
     identity = {
         "credential_bindings": binding_fps,
+        "secret_patterns": [
+            (pattern.pattern.hex(), pattern.flags)
+            for pattern in mock_fixture_provenance._APP_SECRET_INVENTORY_CACHE_TOKEN()
+        ],
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),
         "sources": manifest,
@@ -5399,6 +5403,7 @@ def _security_scan_tree(
     tenant_policy_applies: bool = False,
     *,
     security_only: bool = False,
+    source_text: str | None = None,
 ) -> list[dict[str, Any]]:
     relative = path.relative_to(root).as_posix()
     tree._secondary_native_observations = None
@@ -5499,7 +5504,7 @@ def _security_scan_tree(
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
     from .security_sensors import enterprise_security_findings
 
-    findings.extend(enterprise_security_findings(path, relative, tree))
+    findings.extend(enterprise_security_findings(path, relative, tree, source_text))
     retain_native_observations(tree, path, findings)
     return findings
 

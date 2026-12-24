@@ -482,7 +482,7 @@ def test_cross_module_ddl_ignores_dead_branch_execute_and_supports_sql_constant(
 
 
 def test_resolve_imported_ddl_tables_preserves_truncated_evidence(tmp_path):
-    from factoryline.repo_coordination import resolve_imported_ddl_tables
+    from factoryline.intent_quality import resolve_imported_ddl_tables
 
     result = {"status": "INCOMPLETE", "gaps": ["query_table_unresolved:items"]}
     assert (

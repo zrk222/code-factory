@@ -21,6 +21,7 @@ import stat
 from tempfile import NamedTemporaryFile
 from threading import RLock
 import time
+import tokenize
 from typing import Any, Iterable
 
 from .core import RULES, Finding, scan_file, scan_tree, to_sarif, _disk_cache_file_lock
@@ -954,13 +955,15 @@ def scan_enterprise_tree(
 
 
 def enterprise_security_findings(
-    path: Any, relative: str, tree: ast.AST
+    path: Any, relative: str, tree: ast.AST, text: str | None = None
 ) -> list[dict[str, Any]]:
     """Bridge enterprise BiDi, prompt-injection, and Python FFI taint into review_audits."""
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
-        return []
+    if text is None:
+        try:
+            with tokenize.open(path) as source:
+                text = source.read()
+        except OSError:
+            return []
     hits = scan_enterprise_source(text, "python", relative, tree=tree)
     return [
         {

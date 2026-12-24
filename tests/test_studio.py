@@ -9356,6 +9356,64 @@ def test_live_record_retries_only_short_windows_sharing_conflicts(
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_live_explain_help_recheck_binds_exact_output_and_host(tmp_path):
+    from factoryline import compat_sha
+    from factoryline.proof_delta_telemetry import (
+        SCAN_LEGEND,
+        build_explain_help_recheck,
+        explain_help_legend_sha256,
+        explain_help_target,
+    )
+
+    target = explain_help_target(tmp_path / "child" / "..")
+    assert target == (str(tmp_path.resolve()), ("scan", "--explain"))
+    stdout = SCAN_LEGEND + "\n"
+    assert explain_help_legend_sha256() == compat_sha(stdout)
+    old = dict(
+        schema="factory.live-operation.v1",
+        brick="factory",
+        action="scan",
+        host="codex",
+        status="finished",
+        verdict="INCOMPLETE",
+        exit_code=0,
+        target_sha256=compat_sha(target),
+        receipt_sha256=None,
+        started_at="2026-01-01T00:00:00Z",
+        heartbeat_at="2026-01-01T00:00:01Z",
+    )
+    rerun = dict(
+        old,
+        action="help",
+        verdict=None,
+        started_at="2026-01-01T00:00:02Z",
+        heartbeat_at="2026-01-01T00:00:03Z",
+    )
+    args = (tmp_path, old, "operation-help.json")
+    proof = build_explain_help_recheck(*args, rerun, stdout.replace("\n", "\r\n"))
+    assert proof["release_approval"] is False
+    assert proof["help_sha256"] == compat_sha(stdout)
+    assert proof.pop("receipt_sha256") == compat_sha(proof)
+    assert build_explain_help_recheck(*args, rerun, stdout + "extra") is None
+    assert build_explain_help_recheck(*args, dict(rerun, host="other"), stdout) is None
+
+
+def test_run_live_explain_help_signal_skips_binding(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from unittest.mock import Mock
+    from factoryline.cli_studio import run_live_explain_help
+
+    argv = ["factory", "scan", "--explain"]
+    operation, bind = Mock(), Mock()
+    monkeypatch.setattr("factoryline.live_activity.bind_legacy_explain_sidecars", bind)
+    result = subprocess.CompletedProcess(argv, -9, "partial", "killed")
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=result))
+    assert run_live_explain_help(tmp_path, tmp_path, argv, {}, operation) == 137
+    operation.record.assert_called_once_with(status="finished", exit_code=-9)
+    bind.assert_not_called()
+    assert capsys.readouterr() == ("partial", "killed")
+
+
 def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     tmp_path, monkeypatch
 ):
@@ -13135,8 +13193,31 @@ def test_live_factory_floor_ships_without_external_resources():
     html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
         encoding="utf-8"
     )
-    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", html))
-    # Two link targets and the SVG namespace. None is fetched by the page.
+    # Only the confirmed share action may open these composer URLs.
+    composers = html[html.index("urls: {", html.index("const shareRepoUrl")) :]
+    composers = composers[: composers.index("},")]
+    template = re.compile(r"`https://([^/`]+)(/[^`]+)`")
+    assert template.findall(composers) == [
+        ("x.com", "/intent/tweet?text=${encodeURIComponent(x)}"),
+        (
+            "www.linkedin.com",
+            "/feed/?shareActive=true&text=${encodeURIComponent(linkedin)}",
+        ),
+        ("bsky.app", "/intent/compose?text=${encodeURIComponent(bluesky)}"),
+        (
+            "www.reddit.com",
+            "/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}",
+        ),
+    ]
+    assert re.search(
+        r'compose\.addEventListener\("click", \(\) => \{\s*openWithConfirmation\(\(\) => \{'
+        r"\s*if \(!currentShare\.urls\[sharePlat\]\) return;"
+        r'\s*window\.open\(currentShare\.urls\[sharePlat\], "_blank", "noopener,noreferrer"\)',
+        html,
+    )
+    # All other external references are links, the repository URL or SVG namespaces.
+    remaining = html.replace(composers, template.sub("", composers), 1)
+    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", remaining))
     assert hosts == {"github.com", "buy.stripe.com", "www.w3.org"}
     assert not re.search(r"@import|@font-face|<link\b|<img\b|<script[^>]+src=", html)
     assert not re.findall(r"url\((?!#)", html)

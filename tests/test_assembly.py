@@ -5759,7 +5759,6 @@ def test_write_atomic_json_retries_transient_permission_error(
         return real_replace(src, dst)
 
     monkeypatch.setattr(contract.os, "replace", flaky_replace)
-    monkeypatch.setattr(contract.time, "sleep", lambda _s: None)
     target = tmp_path / "state.json"
     contract.write_atomic_json(target, {"ok": True})
     assert attempts == 3

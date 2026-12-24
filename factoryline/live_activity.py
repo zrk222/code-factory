@@ -14,8 +14,7 @@ from datetime import datetime, timezone
 from collections import Counter, deque
 import os
 import re
-from . import _editor_host, _shell_host
-from .worker_budget import strip_retry_budget
+from . import _editor_host, _shell_host, worker_budget
 from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
@@ -36,6 +35,7 @@ from .proof_delta_telemetry import (
     _recheck_key as _recheck_key,
     _superseded_by_commit,
     activation_binding,
+    build_explain_help_recheck,
 )
 from .telemetry import live_deadline, project_usage
 from .telemetry import _audit_history, _daily_policy_counts, _language_summary
@@ -48,8 +48,9 @@ import json
 from pathlib import Path
 from statistics import median
 import tempfile
-import threading
+from threading import Condition, Event, Lock, Thread
 import time
+from time import monotonic as _real_monotonic
 from typing import Any
 from . import __version__, check_exit_code, compat_sha, utc_iso as _now
 from decimal import Decimal
@@ -626,7 +627,7 @@ def live_record(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-_LIVE_EVENT_COND = threading.Condition()
+_LIVE_EVENT_COND = Condition()
 _LIVE_WRITE_GEN = 0
 
 
@@ -689,6 +690,21 @@ def _directory_mtime(directory):
         return directory.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def bind_legacy_explain_sidecars(root, directory, operation, stdout_text):
+    rerun = live_record(operation.path)
+    for pattern in ("operation-*.json", "attention-*.json"):
+        for path in sorted(directory.glob(pattern)):
+            if path == operation.path:
+                continue
+            sidecar = build_explain_help_recheck(
+                root, live_record(path), operation.path.name, rerun, stdout_text
+            )
+            if sidecar:
+                write_live_record(
+                    directory / f"recheck-{sidecar['original']}.json", sidecar
+                )
 
 
 def _operation_paths(directory: Path) -> list[Path]:
@@ -758,8 +774,6 @@ def _sample_files(record: Path, active: dict) -> None:
 @lru_cache(maxsize=1)
 def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
-    from threading import Thread
-
     if not _OPERATION_FILE.fullmatch(operation):
         return None
     try:
@@ -849,7 +863,7 @@ def retry_target(root, brick, action, arguments):
         return None
     args = list(arguments)
     if action in ("check", "scan"):
-        strip_retry_budget(args, action)
+        worker_budget.strip_retry_budget(args, action)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
 
 
@@ -1023,7 +1037,7 @@ def _retire_if_finished(old):
     return True
 
 
-_ROTATE_RING_LOCK = threading.Lock()
+_ROTATE_RING_LOCK = Lock()
 _LIVE_OP_RINGS: dict[str, deque[Path]] = {}
 _LIVE_OP_MTIMES: dict[str, int] = {}
 _LIVE_OP_RINGS_MAX = 64
@@ -1163,8 +1177,6 @@ def observe_client(
     workspace=None,
 ):
     """Start recording before first paint. A viewer failure must never replay work."""
-    from threading import Event, Thread
-
     try:
         root = Path.cwd()
         if workspace:
@@ -2475,8 +2487,6 @@ def _dependency_input(key):
 
 def _change_impact(paths):
     """Aggregate review surfaces. Neither path names nor source leave the worktree."""
-    from collections import Counter
-
     groups = Counter()
     for path in paths:
         key = Path(path).name.lower()
@@ -2905,14 +2915,15 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     if len(paths) < 24 or cache.cache_info().misses - before < 6:
         yield from map(project, paths[8:])
         return
-    from .worker_budget import optimal_worker_count, ordered_work
-
-    yield from ordered_work(
-        project, paths[8:], optimal_worker_count(cap=6), batch_size=batch_size
+    yield from worker_budget.ordered_work(
+        project,
+        paths[8:],
+        worker_budget.optimal_worker_count(cap=6),
+        batch_size=batch_size,
     )
 
 
-_WORKSPACE_OPS_LOCK = threading.Lock()
+_WORKSPACE_OPS_LOCK = Lock()
 _WORKSPACE_OPS_CACHE: dict[
     tuple, tuple[list[dict[str, Any]], dict[str, Any] | None]
 ] = {}
@@ -3603,26 +3614,21 @@ def t3_workspace_summary(activity):
             cost = f"${usd}" if usd is not None else "cost unreported"
             line = f"Thread usage · {thread['tokens_in']} in · {thread['tokens_out']} out · {cost}"
         lines.append(line)
-    return [
-        *lines,
+    lines += [
         f"Workspace bricks · {activity['running_bricks']} running · "
         f"{activity['attention_bricks']} need attention",
         f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
         f"Worker budget {activity['subprocess_budget']} · {savings}",
-        *(
-            [
-                f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
-            ]
-            if measured
-            else []
-        ),
     ]
+    if measured:
+        lines.append(
+            f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
+        )
+    return lines
 
 
 def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> dict:
     """Advisory aggregates only. No workspace events become thread evidence."""
-    from .worker_budget import cpu_kernel_profile
-
     try:
         view = live_view_snapshot(root, summary_only=True)
         assembly = view["assembly"] or {}
@@ -3645,7 +3651,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
             ),
             "resolved_commands": view["resolved_commands"],
             "resolved_stages": assembly.get("resolved_stages", 0),
-            "subprocess_budget": cpu_kernel_profile()["subprocess"],
+            "subprocess_budget": worker_budget.cpu_kernel_profile()["subprocess"],
             "measured_runs": usage["measured"],
             "tokens_in": usage["tokens_in"],
             "tokens_out": usage["tokens_out"],
@@ -3790,7 +3796,7 @@ def activity_identity(root: Path) -> dict:
     }
 
 
-_LIVE_SSE_LOCK = threading.Lock()
+_LIVE_SSE_LOCK = Lock()
 _LIVE_SSE_CLIENTS = 0
 _LIVE_SSE_MAX_CLIENTS = 16
 _LIVE_SSE_MAX_SECONDS = 55.0
@@ -3833,13 +3839,18 @@ def _package_view(root, persisted_intent_view):
 class _LiveTransport:
     """Live reads and opt-in policy changes on a token-checked Studio handler."""
 
-    def _serve_reporting(self):
+    def _allow_live_read(self):
         if (
             not self._has_local_host()
             or not self._has_valid_token()
             or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
         ):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return False
+        return True
+
+    def _serve_reporting(self):
+        if not self._allow_live_read():
             return
         self._json(
             200,
@@ -3847,14 +3858,7 @@ class _LiveTransport:
         )
 
     def _serve_ops_health(self) -> None:
-        from time import monotonic as _real_monotonic
-
-        if (
-            not self._has_local_host()
-            or not self._has_valid_token()
-            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
-        ):
-            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        if not self._allow_live_read():
             return
         t0 = _real_monotonic()
         try:
@@ -3879,8 +3883,6 @@ class _LiveTransport:
         self._json(200, payload)
 
     def _stream_frames(self):
-        from time import monotonic as _real_monotonic
-
         started = last_sent = _real_monotonic()
         last_etag: str | None = None
         last_gen = live_generation()
@@ -3918,12 +3920,7 @@ class _LiveTransport:
         """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
         global _LIVE_SSE_CLIENTS
 
-        if (
-            not self._has_local_host()
-            or not self._has_valid_token()
-            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
-        ):
-            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        if not self._allow_live_read():
             return
         with _LIVE_SSE_LOCK:
             if _LIVE_SSE_CLIENTS >= _LIVE_SSE_MAX_CLIENTS:

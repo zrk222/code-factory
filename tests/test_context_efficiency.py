@@ -8949,3 +8949,94 @@ def test_implementation_parents_refreshes_after_ast_replacement():
     assert parents == {
         child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
     }
+
+
+def test_oracle_cache_document_round_trip_and_disk_fallback(monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    contexts = {Path("z"): 2, Path("a"): 1}
+    doc, raw = repo.encode_oracle_cache_document(
+        contexts, ["edge"], lambda p, v, encode: {"path": str(p), "v": encode(v)}, str
+    )
+    assert (
+        raw
+        == '{"contexts":[{"path":"a","v":"1"},{"path":"z","v":"2"}],"edges":["edge"]}'
+    )
+
+    def decode(row, convert):
+        return convert(row["v"])
+
+    assert repo.decode_oracle_cache_document(doc, decode, int) == (contexts, ["edge"])
+    cache, stored = {}, {}
+    monkeypatch.setattr(
+        repo, "read_disk_cache", lambda ns, k: {("oracle", "key"): doc}[ns, k]
+    )
+    assert repo.read_oracle_disk_document("key", cache, {}) is None
+    assert repo.read_oracle_disk_document("key", cache, cache) == (doc, raw)
+    assert repo.oracle_cache_decode_payload(
+        "key", None, cache, cache, None, stored.__setitem__, decode, int
+    ) == (contexts, ["edge"])
+    assert stored == {"key": raw}
+    with pytest.raises(ValueError, match="not native"):
+        repo.oracle_cache_decode_payload(
+            "key", raw, cache, cache, lambda *_: False, stored.__setitem__, decode, int
+        )
+
+
+def test_oracle_cache_lru_and_expiration():
+    from collections import OrderedDict
+    from factoryline import context_protocol_audit as repo
+
+    cache = OrderedDict(a=("A", 3, 0), b=("B", 2, 0))
+    assert repo.oracle_cache_fetch_mem(cache, 5, "a", 10, 10) == ("A", 5)
+    assert list(cache) == ["b", "a"]
+    assert repo.evict_oracle_mem_cache(cache, 5, "c", "C", 4, 3, 7, 10) == 7
+    assert list(cache) == ["a", "c"]
+    assert repo.oracle_cache_fetch_mem(cache, 7, "a", 10, 11) == (None, 4)
+    assert repo.evict_oracle_mem_cache(cache, 4, "c", "D", 8, 3, 7, 11) == 4
+    assert cache == {"c": ("C", 4, 10)}
+
+
+def test_oracle_cache_module_relative_paths_and_invalid_payload(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from factoryline import context_protocol_audit as repo
+
+    mod = _audit_refactor
+    cache = OrderedDict()
+    monkeypatch.setattr(mod, "_ORACLE_CONTEXT_CACHE", cache)
+    for field in ("BYTES", "HITS", "MISSES"):
+        monkeypatch.setattr(mod, "_ORACLE_CONTEXT_CACHE_" + field, 0)
+    repo.oracle_cache_write_module(
+        mod,
+        "k",
+        {tmp_path / "a.py": 1},
+        [],
+        10,
+        lambda p, v, _: {"path": str(p), "v": v},
+        None,
+        tmp_path,
+    )
+    assert repo.oracle_cache_read_module(
+        mod, "k", 11, lambda row, _: row["v"], None
+    ) == ({Path("a.py"): 1}, [])
+    assert mod._ORACLE_CONTEXT_CACHE_HITS == 1
+    repo.oracle_cache_store_module(mod, "k", "invalid", now=12)
+    assert cache["k"][2] == 12
+    assert mod._ORACLE_CONTEXT_CACHE_BYTES == len("invalid") + 33
+    assert repo.oracle_cache_read_module(mod, "k", 13, None, None) is None
+    assert not cache and mod._ORACLE_CONTEXT_CACHE_BYTES == 0
+    assert mod._ORACLE_CONTEXT_CACHE_MISSES == 1
+
+
+def test_write_db_disk_cache_bytes_validates_before_persistence(monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    writes = []
+    monkeypatch.setattr(
+        repo, "write_disk_cache", lambda *args: writes.append(args) is None
+    )
+    for invalid in (b"[]", b"\xff", b"{", b"{}" + b" " * 4_000_000):
+        assert not repo.write_db_disk_cache_bytes("key", invalid)
+    assert not repo.write_db_disk_cache_bytes("key", b"{}", mem_cache={})
+    assert repo.write_db_disk_cache_bytes("key", b'{"tables":[]}')
+    assert writes == [("db", "key", {"tables": []})]

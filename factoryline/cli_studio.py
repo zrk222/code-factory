@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+from tempfile import TemporaryDirectory
 import subprocess
 import shutil
 import os
@@ -35,14 +37,14 @@ from .studio_evidence import (
     _shadow_read,
     _shadow_receipt_path,
     _workflow_id,
+    StudioRequestError,
+    _guided_path,
+    _guided_write,
+    verify_hsf_decision,
 )
-from . import compat_sha
-from . import repo_coordination
-from . import sha256_hex
-from . import utc_iso
-from .studio_evidence import _guided_path
-from .studio_evidence import verify_hsf_decision
-from threading import Lock
+from . import __version__, repo_coordination, utc_iso
+from . import canonical_json_bytes, canonical_sha, compat_sha, sha256_hex
+from threading import Event, Lock, Thread
 from urllib.parse import urlsplit
 import errno
 import re
@@ -62,20 +64,13 @@ def add_parser(sub) -> None:
     studio.add_argument(
         "--port", default=0, type=int, help="loopback port; 0 selects an available port"
     )
-    studio.add_argument(
-        "--no-browser",
-        action="store_true",
-        help="do not open the local URL automatically",
-    )
-    studio.add_argument(
-        "--check",
-        action="store_true",
-        help="report the exact Studio boundary without starting a server",
-    )
-    studio.add_argument("--json", action="store_true")
-    studio.add_argument(
-        "--activity", action="store_true", help="open the live brick view"
-    )
+    for flag, help_text in (
+        ("--no-browser", "do not open the local URL automatically"),
+        ("--check", "report the exact Studio boundary without starting a server"),
+        ("--json", None),
+        ("--activity", "open the live brick view"),
+    ):
+        studio.add_argument(flag, action="store_true", help=help_text)
     decisions = studio.add_mutually_exclusive_group()
     decisions.add_argument(
         "--compile-decisions",
@@ -102,16 +97,11 @@ def add_parser(sub) -> None:
     studio.add_argument(
         "--intent-base", help="base Git commit SHA for the intent review"
     )
-    studio.add_argument(
-        "--scaffold-prestige",
-        metavar="FEATURE",
-        help="generate a local design after the Intake Grill",
-    )
-    studio.add_argument(
-        "--verify-prestige",
-        metavar="FEATURE",
-        help="verify the generated design and its design tokens",
-    )
+    for flag, help_text in (
+        ("--scaffold-prestige", "generate a local design after the Intake Grill"),
+        ("--verify-prestige", "verify the generated design and its design tokens"),
+    ):
+        studio.add_argument(flag, metavar="FEATURE", help=help_text)
     studio.add_argument(
         "--browser-receipt", help="optional bound visual-behavior receipt"
     )
@@ -249,11 +239,8 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
 
 
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
-    import tempfile
-
     from .assembly_process import run_cli_detailed
     from .contract import write_atomic_json
-    from .studio_evidence import _guided_path, _guided_write
 
     relative = source.relative_to(root).as_posix()
     source = _guided_path(root, relative, required=True)
@@ -266,7 +253,7 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
     golden_bytes = goldens.read_bytes()
     source_hash, goldens_hash = sha256_hex(source_bytes), sha256_hex(golden_bytes)
     rows = _decision_rows(workflow, source_bytes)
-    with tempfile.TemporaryDirectory(prefix="factory-hsf-") as directory:
+    with TemporaryDirectory(prefix="factory-hsf-") as directory:
         stage = Path(directory)
         spec = stage / "specs" / source.name
         cases = stage / "goldens" / workflow / "cases.jsonl"
@@ -366,8 +353,6 @@ def _compile_decision(root: Path, source: Path, executable: str, compiler: str) 
 
 
 def _run_decisions(root: Path, base: str | None, selected: str | None = None) -> int:
-    from .studio_evidence import StudioRequestError, _guided_path
-
     try:
         sources = (
             [_guided_path(root, selected, required=True)]
@@ -449,8 +434,6 @@ def _shadow_deltas(
 def _shadow_compile(
     root: Path, source: str, snapshots: tuple[dict, dict], compiler: str
 ) -> tuple[dict, dict]:
-    from tempfile import TemporaryDirectory
-
     executable = shutil.which("hsf")
     if not executable:
         raise ValueError(
@@ -482,8 +465,6 @@ def _shadow_compile(
 
 
 def _shadow_proof(root: Path, proposal: str, raw: bytes) -> dict:
-    from . import canonical_sha, sha256_hex
-
     manifest = _shadow_manifest(raw)
     reference = manifest["active_receipt"]
     active = _shadow_active(root, reference)
@@ -544,9 +525,7 @@ def _shadow_proof(root: Path, proposal: str, raw: bytes) -> dict:
 
 
 def _run_shadow_decision(root: Path, proposal: str) -> int:
-    from . import canonical_json_bytes, sha256_hex
     from .contract import write_atomic_json
-    from .studio_evidence import _guided_path, _guided_write
 
     try:
         raw = _shadow_read(root, proposal, 65_536)
@@ -587,7 +566,7 @@ def run(a) -> int:
         return _run_intent_check(Path(a.root), a.check_intent, a.intent_base)
     if a.scaffold_prestige or a.verify_prestige:
         return _run_prestige(a)
-    from .studio import StudioRequestError, serve_studio, studio_status
+    from .studio import serve_studio, studio_status
 
     if a.check:
         payload = studio_status(Path(a.root), a.port)
@@ -640,7 +619,7 @@ def _run_intent_check(root: Path, feature: str, base: str | None) -> int:
 
 def _run_prestige(args) -> int:
     from .full_stack_ux_harness import FullStackUXHarnessError
-    from .studio import StudioRequestError, scaffold_prestige, verify_prestige_design
+    from .studio import scaffold_prestige, verify_prestige_design
 
     try:
         root = Path(args.root).resolve()
@@ -869,8 +848,6 @@ class _ViewerUnavailable(OSError):
     """A safe startup diagnostic shared by doctor and the actual Live launcher."""
 
     def __init__(self, reason, state="UNREACHABLE"):
-        from . import __version__
-
         action = "Run factory doctor --strict and retry in the same workspace."
         if state != "UNREACHABLE":
             action = (
@@ -1044,6 +1021,33 @@ def _start_live_operation(root, directory, brick, action, arguments, host, is_ex
         return None
 
 
+def run_live_explain_help(root, directory, argv, env, operation) -> int:
+    from .live_activity import bind_legacy_explain_sidecars
+
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=root,
+            env={**env, "PYTHONUTF8": "1"},
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        if operation is not None:
+            operation.record(status="finished", exit_code=127)
+        print(f"Could not start factory: {error}", file=sys.stderr)
+        return 127
+    sys.stdout.write(proc.stdout)
+    sys.stderr.write(proc.stderr)
+    if operation is not None:
+        operation.record(status="finished", exit_code=proc.returncode)
+        if proc.returncode == 0 and directory is not None:
+            bind_legacy_explain_sidecars(root, directory, operation, proc.stdout)
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
@@ -1060,8 +1064,6 @@ def _run_live_operation(
         root, directory, brick, action, arguments, host, is_explain
     )
     if is_explain:
-        from .cli_bootstrap import run_live_explain_help
-
         return run_live_explain_help(
             root, directory, argv, _live_env(operation), operation
         )
@@ -1112,7 +1114,6 @@ def _brick_command(command: list[str]) -> list[str]:
 
 def _live_options(values: list[str]):
     """Parse the read-only viewer and its explicit command boundary."""
-    import argparse
     from .live_activity import BRICKS, HOSTS
 
     separator = values.index("--") if "--" in values else len(values)
@@ -1597,13 +1598,8 @@ class LiveAssistant:
                 return self._execute_check()
 
     def _execute_check(self):
-        from threading import Event, Thread
-        from .live_activity import (
-            LiveOperation,
-            _refresh_direct,
-            record_daily_check,
-            retry_target,
-        )
+        from .live_activity import LiveOperation, _refresh_direct
+        from .live_activity import record_daily_check, retry_target
 
         t0 = time.monotonic()
         target = retry_target(self.root, "factory", "check", ["check", "--staged"])
@@ -1665,7 +1661,6 @@ class LiveAssistant:
 def _assisted_live(root, directory, options):
     """Serve one foreground workspace with a fixed, offline staged action."""
     from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic
     from .cli_first_lap import staged_session
 
     serve_activity, _ = _viewer_server()
@@ -1674,7 +1669,7 @@ def _assisted_live(root, directory, options):
         raise ValueError("Assisted mode requires the CLI launch policy.")
     options.launch_policy()
     index = repo_coordination._check_git(
-        root, monotonic() + 3, "rev-parse", "--git-path", "index"
+        root, time.monotonic() + 3, "rev-parse", "--git-path", "index"
     )
     with (
         staged_session(root, turbo=True) as request,
@@ -1772,14 +1767,7 @@ def _record_live_usage(options, command):
 
 def attach_studio(values, panel_selector, shell_host):
     """Return a private, reusable Studio pane without starting a write server."""
-    import argparse
-    from .live_activity import (
-        HOSTS,
-        activity_identity,
-        app_scope,
-        client_app,
-        live_directory,
-    )
+    from .live_activity import HOSTS, activity_identity, live_directory
 
     parser = argparse.ArgumentParser(prog="factory studio", allow_abbrev=False)
     parser.add_argument("--attach", required=True, action="store_true")
@@ -1791,9 +1779,8 @@ def attach_studio(values, panel_selector, shell_host):
     args = parser.parse_args(values)
     host = args.host or _popup_host(shell_host)
     destination = None if args.no_browser else panel_selector(["attach"], host)
-    from .factory_core.contracts import t3_app
 
-    with app_scope(t3_app(args.root, app=args.app or client_app(host))):
+    with _live_app_scope(args, host):
         try:
             root = args.root.resolve(strict=True)
             directory = live_directory(root, create=True)
@@ -1829,8 +1816,6 @@ def run_live(
 ) -> int:
     """Launch the read-only pane or wrap a real brick invocation."""
 
-    from .live_activity import app_scope, client_app
-
     options, command = _live_options(values)
     options.launch_policy = launch_policy
     options.recheck = recheck
@@ -1843,10 +1828,15 @@ def run_live(
     options.destination = (
         panel_selector(signal, options.host) if signal and panel_selector else None
     )
-    from .factory_core.contracts import t3_app
-
-    with app_scope(t3_app(options.root, app=options.app or client_app(options.host))):
+    with _live_app_scope(options, options.host):
         return _run_live_scope(options, command)
+
+
+def _live_app_scope(options, host):
+    from .factory_core.contracts import t3_app
+    from .live_activity import app_scope, client_app
+
+    return app_scope(t3_app(options.root, app=options.app or client_app(host)))
 
 
 def _select_live_mode(options, command, shell_host):
@@ -1865,10 +1855,6 @@ def _run_live_scope(options, command):
 
     try:
         live_app()
-    except ValueError as error:
-        print(f"Factory Live: {error}", file=sys.stderr)
-        return 2
-    try:
         root = options.root.resolve(strict=True)
         try:
             directory = live_directory(root, create=True)
@@ -1948,7 +1934,6 @@ def _factoryd_session(root, options):
 
 def _factoryd_options(argv):
     """Entry point for the local foreground daemon. No service installation."""
-    import argparse
 
     parser = argparse.ArgumentParser(
         prog="factoryd",

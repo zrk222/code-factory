@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -159,6 +159,27 @@ test('receipt MAC creation is stable for the local key and rejects corrupt key b
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('build audit refuses a hard-linked turn marker before writing or running checks', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'muse-marker-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const state = path.join(directory, 'cf-build-audit');
+  mkdirSync(state);
+  const original = path.join(directory, 'original');
+  writeFileSync(original, 'unchanged');
+  const key = createHash('sha256').update(`s|t|${directory}`).digest('hex');
+  linkSync(original, path.join(state, `${key}.jsonl`));
+  const launcher = `import { buildAudit } from ${JSON.stringify(new URL('../hooks/audit.mjs', import.meta.url).href)};
+    buildAudit({ cwd: process.env.MUSE_PLUGIN_DATA_DIR, session_id: 's', turn_id: 't',
+      tool_name: 'Bash', tool_input: { command: 'npm run build' } },
+      { runRtk() { throw new Error('unexpected check'); }, emit: console.log });`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', launcher], {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, MUSE_PLUGIN_DATA_DIR: directory },
+  });
+  assert.equal(readFileSync(original, 'utf8'), 'unchanged');
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /could not create its timeout-enforcement marker/);
 });
 
 test('runHook honors explicit event matching and ignores unrelated hook events', () => {

@@ -1216,9 +1216,21 @@ def test_unproven_dialect_remains_incomplete_for_nested_sqlite_subclass(tmp_path
 
 
 def test_test_mcp_nested_sqlite_overrides_clear_nested_scope_gap_and_preserve_real_limits():
-    from pathlib import Path
-
-    raw = (Path(__file__).resolve().parent / "test_mcp.py").read_bytes()
+    # Keep the original nested override and six static queries independent of
+    # evolving telemetry tests in test_mcp.py.
+    raw = b"""def test_telemetry():
+    import sqlite3
+    class Instrumented(sqlite3.Connection):
+        def execute(self, sql, *args):
+            return super().execute(sql, *args)
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("SELECT 1")
+        conn.execute("SELECT 2")
+        conn.execute("SELECT 3")
+        conn.execute("SELECT 4")
+        conn.execute("SELECT 5")
+        conn.execute("SELECT 6")
+"""
     result = _database_structure(
         {"tests/test_mcp.py": raw},
         "sqlite",

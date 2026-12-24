@@ -57,17 +57,33 @@ function ensurePrivateDir(dir) {
   }
 }
 
-function appendJsonlRecord(file, record) {
-  const existing = lstatSync(file, { throwIfNoEntry: false });
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw new Error('Audit enforcement state path is not a regular file');
-  }
-  const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, 0o600);
+function openTurnMarker(file) {
+  const flags = constants.O_WRONLY | constants.O_APPEND
+    | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
   try {
+    return openSync(file, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return openSync(file, flags);
+  }
+}
+
+function appendJsonlRecord(file, record) {
+  const line = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
+  const fd = openTurnMarker(file);
+  try {
+    // Check the actual write handle, including where O_NOFOLLOW is unavailable.
+    const opened = fstatSync(fd, { bigint: true });
+    const named = lstatSync(file, { bigint: true });
+    if (!opened.isFile() || !named.isFile() || opened.nlink !== 1n
+      || opened.dev !== named.dev || opened.ino !== named.ino) {
+      throw new Error('Audit enforcement state path is not a private regular file');
+    }
     let offset = 0;
     while (offset < line.length) {
-      offset += writeSync(fd, line, offset, line.length - offset);
+      const count = writeSync(fd, line, offset, line.length - offset);
+      if (!count) throw new Error('Audit marker write made no progress');
+      offset += count;
     }
   } finally {
     closeSync(fd);
@@ -883,6 +899,11 @@ function removeStaleState() {
 function startBuildAudit(event, root, onDemand, auditId, emitOutput) {
   try {
     ensurePrivateDir(STATE_DIR);
+    // Invalidate the current workspace pointer before any lane can throw,
+    // time out or produce an oversized result on otherwise unchanged files.
+    const target = receiptPath(root);
+    ensurePrivateDir(path.dirname(target));
+    rmSync(target, { force: true });
     // MCP on-demand calls have no Muse Stop event, so they never create turn
     // enforcement files. The returned MCP result and workspace receipt apply.
     if (!onDemand) {

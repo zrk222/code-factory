@@ -344,6 +344,11 @@ test("live intake sends only the registered loopback session and rejects redirec
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
 
   const nativeCookie = { ...cookie, name: `t3_session_${port}` };
+  for (const invalid of [{ ...cookie, name: [cookie.name] }, { ...cookie, value: "a".repeat(4097) }]) {
+    await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [invalid] }));
+    await assert.rejects(run(origin), refused(/session cookie/));
+    assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+  }
   await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie, nativeCookie] }));
   await assert.rejects(run(origin), refused(/expected one T3 session cookie/));
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);

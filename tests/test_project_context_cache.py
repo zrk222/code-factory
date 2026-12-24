@@ -12,7 +12,7 @@ from pathlib import Path
 def test_project_context_cache_roundtrip_and_tamper_rejection(
     tmp_path: Path, monkeypatch
 ):
-    from factoryline.repo_coordination import (
+    from factoryline.context_protocol_audit import (
         project_context_cache_clear,
         project_context_cache_stats,
         read_disk_cache,
@@ -55,7 +55,7 @@ def test_project_context_cache_roundtrip_and_tamper_rejection(
 def test_project_context_cache_respects_disable_env_and_clear(
     tmp_path: Path, monkeypatch
 ):
-    from factoryline.repo_coordination import (
+    from factoryline.context_protocol_audit import (
         project_context_cache_clear,
         read_disk_cache,
         write_disk_cache,
@@ -73,12 +73,33 @@ def test_project_context_cache_respects_disable_env_and_clear(
     assert read_disk_cache("db", "k_dis") is None
 
 
+def test_oracle_code_constants_do_not_embed_ellipsis_address():
+    from factoryline import context_protocol_audit as cache
+
+    fingerprint, eligible = cache._value_fingerprint((lambda: ...).__code__)
+    assert eligible
+    assert ["ellipsis"] in fingerprint[-1]
+    assert str(id(Ellipsis)) not in json.dumps(fingerprint)
+
+
+def _cache_probe_env(tmp_path):
+    # Keep the per-user cache key separate from concurrent workers and captures.
+    home = tmp_path / "home"
+    home.mkdir(mode=0o700)
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "FACTORY_SCAN_CACHE_DIR": str(tmp_path / "cache"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+
+
 def test_project_context_cache_cross_process_oracle_and_db_reuse_and_invalidation(
     tmp_path: Path,
 ):
     repo = tmp_path / "repo"
     repo.mkdir()
-    cache_dir = tmp_path / "cache"
     app_py = repo / "app.py"
     app_py.write_text(
         "import sqlite3\n"
@@ -89,22 +110,17 @@ def test_project_context_cache_cross_process_oracle_and_db_reuse_and_invalidatio
         encoding="utf-8",
     )
 
-    engine_root = Path(__file__).resolve().parents[1]
     probe = (
         "import json, sys; from pathlib import Path; "
         "from factoryline import review_audits as ra; "
-        "from factoryline.repo_coordination import project_context_cache_stats; "
+        "from factoryline.context_protocol_audit import project_context_cache_stats; "
         "ws = Path(sys.argv[1]); "
         "res = ra.security_scan(ws); "
         "print(json.dumps({'audited': res.get('audit_coverage', {}).get('files_audited'), "
         "'db_status': res.get('database_context', {}).get('status'), "
         "'stats': project_context_cache_stats()}))"
     )
-    env = {
-        **os.environ,
-        "PYTHONPATH": str(engine_root),
-        "FACTORY_SCAN_CACHE_DIR": str(cache_dir),
-    }
+    env = _cache_probe_env(tmp_path)
 
     def run_proc():
         proc = subprocess.run(
@@ -112,6 +128,7 @@ def test_project_context_cache_cross_process_oracle_and_db_reuse_and_invalidatio
             capture_output=True,
             text=True,
             env=env,
+            cwd=repo,
             timeout=30,
             check=True,
         )
@@ -147,7 +164,7 @@ def test_project_context_cache_rejects_duplicate_keys_oversized_and_concurrent_w
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    from factoryline.repo_coordination import (
+    from factoryline.context_protocol_audit import (
         project_context_cache_clear,
         project_context_cache_stats,
         read_disk_cache,
@@ -189,7 +206,7 @@ def test_oracle_cache_key_catches_monkeypatch_and_skips_disk_pollution(
     tmp_path: Path, monkeypatch
 ):
     from factoryline import review_audits as ra
-    from factoryline.repo_coordination import (
+    from factoryline.context_protocol_audit import (
         project_context_cache_clear,
         project_context_cache_stats,
     )
@@ -217,7 +234,7 @@ def test_oracle_cache_key_catches_monkeypatch_and_skips_disk_pollution(
 
 
 def test_context_rehashed_payload_is_rejected(tmp_path, monkeypatch):
-    from factoryline import ascii_compat_sha, repo_coordination as cache
+    from factoryline import ascii_compat_sha, context_protocol_audit as cache
 
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
     cache.project_context_cache_clear()
@@ -233,7 +250,7 @@ def test_context_rehashed_payload_is_rejected(tmp_path, monkeypatch):
 def test_context_in_place_mutation_invalidates_oracle():
     from types import ModuleType
 
-    from factoryline.repo_coordination import stable_oracle_bindings_fingerprint
+    from factoryline.context_protocol_audit import stable_oracle_bindings_fingerprint
 
     owner = ModuleType("factoryline.example")
     owner.methods = {"get"}
@@ -246,7 +263,7 @@ def test_context_wrapped_parser_bypasses_disk(monkeypatch):
     import ast
     import functools
 
-    from factoryline.repo_coordination import disk_runtime_clean
+    from factoryline.context_protocol_audit import disk_runtime_clean
 
     orig = ast.parse
 
@@ -261,7 +278,7 @@ def test_context_wrapped_parser_bypasses_disk(monkeypatch):
 
 
 def test_context_ephemeral_keys_never_age_into_disk(tmp_path, monkeypatch):
-    from factoryline import repo_coordination as cache
+    from factoryline import context_protocol_audit as cache
 
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
     cache.project_context_cache_clear()
@@ -309,21 +326,18 @@ def test_oracle_capture_reuse_binds_checkout_and_rebases_paths(tmp_path, monkeyp
 
 
 def test_capture_disk_reuse_across_processes(tmp_path):
-    env = {
-        **os.environ,
-        "FACTORY_SCAN_CACHE_DIR": str(tmp_path / "cache"),
-        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
-    }
+    env = _cache_probe_env(tmp_path)
     code = """
 import json, sys
 from pathlib import Path
 from factoryline import review_audits as audit
 from factoryline.worker_budget import _SCAN_STATS
+from factoryline.context_protocol_audit import project_context_cache_stats
 root = Path(sys.argv[1])
 _SCAN_STATS.set({"workspace": "True:workspace"})
 contexts, _, edges, _ = audit._project_oracle_context(root, [root/'test_a.py',root/'b.py'])
 assert set(contexts) == {root/'test_a.py', root/'b.py'}
-print(json.dumps([audit._oracle_context_cache_info()["hits"], edges]))
+print(json.dumps([audit._oracle_context_cache_info()["hits"], edges, project_context_cache_stats()]))
 """
     results = []
     for name in ("stage-first", "stage-second"):
@@ -337,11 +351,13 @@ print(json.dumps([audit._oracle_context_cache_info()["hits"], edges]))
             "def assert_value(value): assert value == 42\n", encoding="utf-8"
         )
         raw = subprocess.check_output(
-            [sys.executable, "-c", code, str(root)], env=env, timeout=25
+            [sys.executable, "-c", code, str(root)], cwd=root, env=env, timeout=25
         )
         results.append(json.loads(raw))
     assert results[0][0] == 0
-    assert results[1] == [1, results[0][1]]
+    assert results[0][2]["disk_stores"] == 1, results
+    assert results[1][2]["disk_hits"] == 1, results
+    assert results[1][:2] == [1, results[0][1]]
     assert results[0][1]
     assert not any(
         b"stage-first" in p.read_bytes()
@@ -350,7 +366,7 @@ print(json.dumps([audit._oracle_context_cache_info()["hits"], edges]))
 
 
 def test_capture_rejects_unlisted_or_nested_absolute_paths(tmp_path):
-    from factoryline import repo_coordination as cache, review_audits as audit
+    from factoryline import context_protocol_audit as cache, review_audits as audit
 
     root = tmp_path / "capture-folder"
     files = [root / "a.py"]

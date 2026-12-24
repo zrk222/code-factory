@@ -130,8 +130,22 @@ export async function resolveCheckpoint(snapshot, registration) {
   };
 }
 
-const current = async (args, reg) =>
-  resolveCheckpoint(await readLocalSnapshot(args.url, args["session-file"], reg), reg);
+const current = async (args, reg) => resolveCheckpoint(await readLocalSnapshot(args.url, args["session-file"], reg), reg);
+
+function sessionHeaders(storage, url) {
+  if (!storage.origins?.some((origin) => origin.origin === url.origin))
+    blocked("session file is not bound to this origin");
+  const pattern = new RegExp(`^t3_session_${url.port}(?:_[a-f0-9]{1,128})?$`);
+  const cookies = storage.cookies?.filter((entry) =>
+    entry.domain === "127.0.0.1" && entry.path === "/" && !entry.secure
+    && typeof entry.name === "string" && pattern.test(entry.name)
+    && (entry.expires === undefined || entry.expires === -1
+      || (Number.isFinite(entry.expires) && entry.expires * 1000 > Date.now()))
+    && typeof entry.value === "string" && /^[A-Za-z0-9._~%+-]{1,4096}$/.test(entry.value)
+  ) ?? [];
+  if (cookies.length !== 1) blocked("expected one T3 session cookie for this loopback port");
+  return new Headers({ "x-t3-orchestration-protocol": "2", Cookie: `${cookies[0].name}=${cookies[0].value}` });
+}
 
 async function readLocalSnapshot(address, sessionFile, registration) {
   const url = new URL(address);
@@ -139,7 +153,9 @@ async function readLocalSnapshot(address, sessionFile, registration) {
     || url.password || url.pathname !== "/" || url.search || url.hash)
     blocked("live intake requires a loopback HTTP origin with explicit port");
   const read = async (route, headers) => {
-    const response = await fetch(new URL(route, url), { headers, redirect: "error", signal: AbortSignal.timeout(8000) });
+    const endpoint = new URL(route, `http://127.0.0.1:${url.port}`);
+    if (endpoint.origin !== url.origin) blocked("T3 request left the registered loopback origin");
+    const response = await fetch(endpoint, { headers, redirect: "error", signal: AbortSignal.timeout(8000) });
     if (!response.ok) blocked(`T3 snapshot request returned HTTP ${response.status}`);
     return response.json();
   };
@@ -147,26 +163,12 @@ async function readLocalSnapshot(address, sessionFile, registration) {
   const descriptor = await read("/.well-known/t3/environment");
   if (!["0.1.14", "0.1.16", "0.1.17"].includes(descriptor.serverVersion) || descriptor.orchestrationProtocolVersion !== 2
     || descriptor.environmentId !== registration.environmentId) blocked("T3 environment or version mismatch");
-
   const session = await canonicalPath(sessionFile);
   const path = relative(await canonicalPath(registration.worktree), session);
   if (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`))
     blocked("session file must be outside the project worktree");
-  const storage = JSON.parse(await readFile(session, "utf8"));
-  if (!storage.origins?.some((origin) => origin.origin === url.origin))
-    blocked("session file is not bound to this origin");
-  const cookies = storage.cookies?.filter((entry) =>
-    entry.domain === url.hostname && entry.path === "/" && !entry.secure
-    && new RegExp(`^t3_session_${url.port}(?:_[a-f0-9]+)?$`).test(entry.name)
-    && (entry.expires === undefined || entry.expires === -1
-      || (Number.isFinite(entry.expires) && entry.expires * 1000 > Date.now()))
-    && typeof entry.value === "string" && /^[A-Za-z0-9._~%+-]+$/.test(entry.value)
-  ) ?? [];
-  if (cookies.length !== 1) blocked("expected one T3 session cookie for this loopback port");
-  const [{ name, value }] = cookies;
-  return read(`/api/orchestration/threads/${encodeURIComponent(registration.threadId)}`, {
-    "x-t3-orchestration-protocol": "2", Cookie: `${name}=${value}`,
-  });
+  const headers = sessionHeaders(JSON.parse(await readFile(session, "utf8")), url);
+  return read(`/api/orchestration/threads/${encodeURIComponent(registration.threadId)}`, headers);
 }
 
 async function proofResult(args, registration, record) {
@@ -412,8 +414,7 @@ async function main() {
     "checkpoint-store", "factory", "watch", "inbox-home", "notify-home", "t3", "bind-mission", "python", "typescript-manifest", "native-manifest"];
   const flags = ["project-actions", "inbox", "strict-spec", "current-thread", "repair", "proof", "status", "mission", "summary", "json"];
   const options = (keys, type) => Object.fromEntries(keys.map(key => [key, { type }]));
-  const help = { type: "boolean", short: "h" };
-  const { values: args } = parseArgs({ options: { ...options(strings, "string"), ...options(flags, "boolean"), help } });
+  const { values: args } = parseArgs({ options: { ...options(strings, "string"), ...options(flags, "boolean"), help: { type: "boolean", short: "h" } } });
   if (args.help) return console.log(`Usage: node t3_checkpoint_projection.mjs --environment-id ID --worktree PATH
   --project-actions [--inbox] prints importable T3 actions
   --status --inbox [--inbox-home PATH] [--watch SECONDS] sends only recorded proof results

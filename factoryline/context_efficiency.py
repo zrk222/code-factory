@@ -822,11 +822,8 @@ def _scan_input_key(root, options):
 
 
 def _scan_memo(workspace, options):
-    from .repo_coordination import (
-        _make_scan_shard,
-        _scan_auth_key,
-        _static_scan_cache_dir,
-    )
+    from .context_protocol_audit import _scan_auth_key
+    from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
 
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
@@ -1154,7 +1151,8 @@ def _scan_security_source(
         )
         tree._oracle_source_sha256 = binding["sha256"]
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        tree._oracle_source_lines = data.decode(encoding).splitlines()
+        source_text = data.decode(encoding)
+        tree._oracle_source_lines = source_text.splitlines()
     except (OSError, UnicodeError, audit.RuntimeAuditError) as exc:
         return _security_source_failure(
             audit,
@@ -1199,6 +1197,7 @@ def _scan_security_source(
             oracle_context,
             test_file_patterns,
             (oracle_context or {}).get("_tenant_policy_applies", False),
+            source_text=source_text,
         )
     return binding, findings, "audited"
 
@@ -2560,9 +2559,8 @@ def _database_workspace_context(
             }
             result = iq._database_structure(selected, dialect, order, trees, released)
         from . import database_context_audit as dca
-        from .repo_coordination import resolve_imported_ddl_tables
 
-        imported_schemas = resolve_imported_ddl_tables(
+        imported_schemas = iq.resolve_imported_ddl_tables(
             root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
         )
         if "dialect" not in config and not iq._sqlite_projection_confirmed(
