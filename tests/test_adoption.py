@@ -8552,6 +8552,55 @@ def resumable_scan(tmp_path, capsys, monkeypatch):
     return run
 
 
+@pytest.mark.parametrize("digest", [None, "0" * 64])
+def test_scan_without_retained_bytes_requires_exact_parse_digest(tmp_path, digest):
+    import ast
+    import hashlib
+
+    from factoryline.repo_scan_lanes import _KeptScanRows
+
+    path = tmp_path / "unit.py"
+    path.write_bytes(b"value = 1")
+    tree = ast.parse(path.read_bytes())
+    if digest is not None:
+        tree._oracle_source_sha256 = digest
+    sources = [
+        {"path": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    ]
+    memo = (tmp_path / "observations.bin", b"key" * 11, (b"shared", sources))
+    stats = {}
+    kept = _KeptScanRows(memo, stats, [], None, lambda: True)
+    kept.start(tmp_path, {}, {path: tree})
+    assert "keep_row" not in stats
+    assert not kept.path.exists()
+
+
+def test_interrupted_scan_without_retained_bytes_matches_uncached(
+    resumable_scan, monkeypatch
+):
+    from functools import partial
+    from factoryline import review_audits
+
+    monkeypatch.setattr(
+        review_audits,
+        "_oracle_source_inputs",
+        partial(review_audits._oracle_source_inputs, retention_limit=1),
+    )
+    with monkeypatch.context() as uncached:
+        uncached.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+        expected, whole = resumable_scan()
+    assert whole["static_security"]["findings"]
+    assert whole["gate"]["decision"] == "FAIL"
+    first, incomplete = resumable_scan(3)
+    assert incomplete is None and len(first) == 3
+    rest, resumed = resumable_scan()
+    assert sorted(first + rest) == sorted(expected)
+    assert resumed["timing"]["python_files_reused"] == 3
+    assert resumed["static_security"] == whole["static_security"]
+    assert resumed["scan_sha256"] == whole["scan_sha256"]
+    assert resumed["gate"] == whole["gate"]
+
+
 def test_interrupted_scan_resumes_to_the_uninterrupted_result(
     resumable_scan, monkeypatch
 ):
@@ -8721,7 +8770,7 @@ def test_failed_worker_pool_keeps_only_rows_from_earlier_attempts(
     monkeypatch.setattr(refs, "spawn_scan_workers", lambda *_: 2)
     monkeypatch.setattr(snapshot, "_spawn_scan_chunks", lambda *_, **__: [1, 2])
     monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
-    monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _: None)
+    monkeypatch.setattr(worker_budget, "retire_spawn_pool", lambda _, **kwargs: None)
     monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
     stats = {"keep_row": checkpoint, "second_pass": kept}
     token = worker_budget._SCAN_STATS.set(stats)

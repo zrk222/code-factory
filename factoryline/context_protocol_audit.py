@@ -1,4 +1,4 @@
-"""Source-bound protocol dispatch and its deterministic helper inventory."""
+"""Source-bound protocol dispatch, helper fingerprints and project context caches."""
 
 from __future__ import annotations
 
@@ -6,6 +6,23 @@ import ast
 import hashlib
 from copy import deepcopy
 import sys
+import builtins
+import dis
+import functools
+import hmac
+import json
+import os
+import re
+import stat
+import threading
+import time
+import types
+from collections import OrderedDict
+from pathlib import Path, PurePath
+from typing import Any
+
+from . import canonical_ascii_json_compat_bytes
+from .repo_coordination import _static_scan_cache_dir
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -1073,3 +1090,891 @@ def _protocol_chain_bindings(chain):
     from .test_oracle_misuse import _protocol_chain_bindings as analyze
 
     return analyze(chain)
+
+
+# --- Cross-process tamper-evident project context cache ---
+
+_NAMESPACES: dict[str, tuple[str, str, str, int, int]] = {
+    # namespace: (subdir, file_prefix, schema, max_bytes, max_entries)
+    "oracle": (
+        "oracle-v1",
+        "cf-oracle-",
+        "cf.oracle-context-cache-entry.v1",
+        8 * 1024 * 1024,
+        64,
+    ),
+    "db": (
+        "db-v1",
+        "cf-db-",
+        "cf.db-context-cache-entry.v1",
+        4 * 1024 * 1024,
+        64,
+    ),
+}
+
+_PCC_LOCK = threading.Lock()
+_PCC_DISK_DISABLED = False
+_PCC_STATS = {"disk_hits": 0, "disk_misses": 0, "disk_stores": 0, "tamper_rejects": 0}
+_PCC_SHA64 = re.compile(r"^[0-9a-f]{64}$")
+_INITIAL_SINGLETON_IDS: dict[tuple[str, Any], int] = {}
+_STOCK_PARSE = ast.parse
+_STOCK_PARSE_CODE = getattr(ast.parse, "__code__", None)
+_UNTRUSTED_MODULE_PREFIXES = (
+    "tests",
+    "test_",
+    "__main__",
+    "unittest.mock",
+    "pytest",
+    "_pytest",
+)
+
+
+def _is_trusted_module(mod: str | None) -> bool:
+    if not mod:
+        return True
+    return not mod.startswith(_UNTRUSTED_MODULE_PREFIXES)
+
+
+def mark_ephemeral_key(logical_key: str) -> str:
+    """Carry disk exclusion on the key itself, even after memory cache eviction."""
+    return "memory-only:" + logical_key
+
+
+def _persistent_key(logical_key: str) -> bool:
+    return (
+        isinstance(logical_key, str)
+        and bool(logical_key)
+        and not logical_key.startswith("memory-only:")
+    )
+
+
+def _canon_sort_key(item: Any) -> str:
+    return json.dumps(item, sort_keys=True, separators=(",", ":"))
+
+
+def _code_fingerprint(
+    code: types.CodeType, depth: int, memo: dict[int, tuple[Any, bool]]
+) -> list[Any]:
+    consts = [_value_fingerprint(c, depth + 1, memo)[0] for c in code.co_consts]
+    return [
+        "code",
+        code.co_name,
+        code.co_filename,
+        code.co_firstlineno,
+        code.co_argcount,
+        code.co_kwonlyargcount,
+        list(code.co_varnames),
+        list(code.co_freevars),
+        list(code.co_cellvars),
+        list(code.co_names),
+        hashlib.sha256(code.co_code).hexdigest(),
+        consts,
+    ]
+
+
+def _append_only_cells(code: types.CodeType) -> set[str]:
+    """Identify write-only observation lists without overlooking any reads."""
+    ops = list(dis.get_instructions(code))
+    observed = set()
+    read = set()
+    for op, following in zip(ops, ops[1:]):
+        if op.argval in code.co_freevars and op.opname in (
+            "LOAD_DEREF",
+            "LOAD_CLOSURE",
+        ):
+            if (
+                following.opname in ("LOAD_METHOD", "LOAD_ATTR")
+                and following.argval == "append"
+            ):
+                observed.add(op.argval)
+            else:
+                read.add(op.argval)
+    return observed - read
+
+
+def _closure_fingerprint(
+    closure: tuple[Any, ...] | None,
+    depth: int,
+    memo: dict[int, tuple[Any, bool]],
+    tag: str,
+    code: types.CodeType,
+) -> tuple[list[Any], bool]:
+    if not closure:
+        return [], True
+    items: list[Any] = []
+    eligible = True
+    observers = _append_only_cells(code)
+    for idx, cell in enumerate(closure):
+        try:
+            if code.co_freevars[idx] in observers and type(cell.cell_contents) is list:
+                items.append(["append_only", id(cell.cell_contents)])
+                eligible = False
+                continue
+            fp, ok = _value_fingerprint(
+                cell.cell_contents, depth + 1, memo, slot=(f"{tag}:cell", idx)
+            )
+        except ValueError:
+            fp, ok = ["empty_cell"], True
+        items.append(fp)
+        eligible = eligible and ok
+    return items, eligible
+
+
+def _function_fingerprint(
+    fn: types.FunctionType, depth: int, memo: dict[int, tuple[Any, bool]]
+) -> tuple[list[Any], bool]:
+    mod = fn.__module__ or ""
+    eligible = _is_trusted_module(mod)
+    tag = f"{mod}.{fn.__qualname__}"
+    defs = [
+        _value_fingerprint(d, depth + 1, memo, slot=(f"{tag}:def", i))
+        for i, d in enumerate(fn.__defaults__ or ())
+    ]
+    kwdefs = [
+        (k, _value_fingerprint(v, depth + 1, memo, slot=(f"{tag}:kwdef", k)))
+        for k, v in sorted((fn.__kwdefaults__ or {}).items())
+    ]
+    cells, ok_c = _closure_fingerprint(
+        fn.__closure__, depth + 1, memo, tag, fn.__code__
+    )
+    ok_d = all(ok for _, ok in defs)
+    ok_k = all(ok for _, (_, ok) in kwdefs)
+    return (
+        [
+            "fn",
+            mod,
+            fn.__qualname__,
+            _code_fingerprint(fn.__code__, depth + 1, memo),
+            [fp for fp, _ in defs],
+            [[k, fp] for k, (fp, _) in kwdefs],
+            cells,
+        ],
+        eligible and ok_d and ok_k and ok_c,
+    )
+
+
+def _container_fingerprint(
+    value: Any, depth: int, memo: dict[int, tuple[Any, bool]]
+) -> tuple[list[Any] | None, bool]:
+    if isinstance(value, (tuple, list)):
+        parts = [_value_fingerprint(x, depth + 1, memo) for x in value]
+        return ["seq", type(value).__name__, [p[0] for p in parts]], all(
+            p[1] for p in parts
+        )
+    if isinstance(value, (set, frozenset)):
+        parts = [_value_fingerprint(x, depth + 1, memo) for x in value]
+        ordered = sorted((p[0] for p in parts), key=_canon_sort_key)
+        return ["set", type(value).__name__, ordered], all(p[1] for p in parts)
+    if isinstance(value, (dict, types.MappingProxyType)):
+        if value is builtins.__dict__:
+            return ["builtins_dict", len(value)], True
+        rows = [
+            (
+                _value_fingerprint(k, depth + 1, memo),
+                _value_fingerprint(v, depth + 1, memo),
+            )
+            for k, v in value.items()
+        ]
+        pairs = sorted(([kp[0], vp[0]] for kp, vp in rows), key=_canon_sort_key)
+        ok = all(kp[1] and vp[1] for kp, vp in rows)
+        return ["map", type(value).__name__, pairs], ok
+    return None, True
+
+
+def _callable_or_type_fingerprint(
+    value: Any, depth: int, memo: dict[int, tuple[Any, bool]]
+) -> tuple[list[Any] | None, bool]:
+    if isinstance(value, types.FunctionType):
+        return _function_fingerprint(value, depth, memo)
+    if isinstance(value, types.CodeType):
+        return _code_fingerprint(value, depth, memo), True
+    if isinstance(value, types.MethodType):
+        fp_f, ok_f = _value_fingerprint(value.__func__, depth + 1, memo)
+        fp_s, ok_s = _value_fingerprint(value.__self__, depth + 1, memo)
+        return ["method", fp_f, fp_s], ok_f and ok_s
+    if isinstance(value, functools.partial):
+        fp_f, ok_f = _value_fingerprint(value.func, depth + 1, memo)
+        fp_a, ok_a = _value_fingerprint(value.args, depth + 1, memo)
+        fp_k, ok_k = _value_fingerprint(value.keywords, depth + 1, memo)
+        return ["partial", fp_f, fp_a, fp_k], ok_f and ok_a and ok_k
+    if hasattr(value, "__wrapped__") and type(value).__name__ == "_lru_cache_wrapper":
+        fp_w, ok_w = _value_fingerprint(value.__wrapped__, depth + 1, memo)
+        return ["lru_cache", fp_w], ok_w
+    if isinstance(
+        value,
+        (
+            types.BuiltinFunctionType,
+            types.BuiltinMethodType,
+            types.MethodDescriptorType,
+            types.WrapperDescriptorType,
+            types.GetSetDescriptorType,
+        ),
+    ):
+        return [
+            "builtin",
+            type(value).__name__,
+            getattr(value, "__module__", None),
+            getattr(value, "__qualname__", getattr(value, "__name__", repr(value))),
+        ], True
+    if isinstance(value, type):
+        mod = getattr(value, "__module__", "") or ""
+        return ["type", mod, value.__qualname__], _is_trusted_module(mod)
+    if (
+        isinstance(value, (types.GenericAlias, types.UnionType))
+        or type(value).__module__ == "typing"
+    ):
+        return ["generic", repr(value)], True
+    return None, True
+
+
+def _singleton_fingerprint(slot: tuple[str, Any], value: Any) -> tuple[list[Any], bool]:
+    vtype = type(value)
+    if not _is_trusted_module(vtype.__module__):
+        return ["ephemeral", vtype.__module__, vtype.__qualname__, id(value)], False
+    with _PCC_LOCK:
+        first = _INITIAL_SINGLETON_IDS.setdefault(slot, id(value))
+    if id(value) == first:
+        return [
+            "singleton",
+            slot[0],
+            str(slot[1]),
+            vtype.__module__,
+            vtype.__qualname__,
+        ], True
+    return ["rebound_singleton", slot[0], str(slot[1]), id(value)], False
+
+
+def _primitive_fingerprint(value: Any) -> list[Any] | None:
+    if value is Ellipsis:
+        return ["ellipsis"]
+    if value is None or isinstance(value, (bool, int, str)):
+        return ["lit", type(value).__name__, value]
+    if isinstance(value, float):
+        return ["float", repr(value)]
+    if isinstance(value, bytes):
+        return ["bytes", hashlib.sha256(value).hexdigest()]
+    if isinstance(value, PurePath):
+        return ["path", type(value).__name__, value.as_posix()]
+    if isinstance(value, re.Pattern):
+        return ["re", value.pattern, value.flags]
+    if isinstance(value, types.ModuleType):
+        return ["mod", value.__name__, getattr(value, "__file__", None)]
+    return None
+
+
+def _value_fingerprint(
+    value: Any,
+    depth: int = 0,
+    memo: dict[int, tuple[Any, bool]] | None = None,
+    slot: tuple[str, Any] | None = None,
+) -> tuple[Any, bool]:
+    prim = _primitive_fingerprint(value)
+    if prim is not None:
+        return prim, True
+    if depth >= 5:
+        return ["depth_cap", type(value).__qualname__], True
+    vid = id(value)
+    if memo is not None and slot is None and vid in memo:
+        return memo[vid]
+    active_memo = memo if memo is not None else {}
+    res, ok = _callable_or_type_fingerprint(value, depth, active_memo)
+    if res is None:
+        res, ok = _container_fingerprint(value, depth, active_memo)
+    if res is None:
+        if slot is not None:
+            return _singleton_fingerprint(slot, value)
+        return [
+            "ephemeral",
+            type(value).__module__,
+            type(value).__qualname__,
+            vid,
+        ], False
+    if memo is not None and slot is None:
+        memo[vid] = (res, ok)
+    return res, ok
+
+
+def _owner_attr_fingerprint(
+    owner_name: str, name: str, value: Any, memo: dict[int, tuple[Any, bool]]
+) -> tuple[Any, bool]:
+    if name == "__builtins__":
+        if value is builtins.__dict__:
+            return ["builtins_dict"], True
+        fp, _ = _value_fingerprint(value, 1, memo)
+        return ["custom_builtins", fp], False
+    if name in ("__loader__", "__spec__"):
+        return [
+            "import_meta",
+            type(value).__qualname__,
+            getattr(value, "name", None),
+            getattr(value, "origin", getattr(value, "path", None)),
+        ], True
+    if (
+        type(value) is object
+        or isinstance(value, OrderedDict)
+        or type(value).__name__ in ("RLock", "lock", "Lock")
+    ):
+        return _singleton_fingerprint((owner_name, name), value)
+    return _value_fingerprint(value, 0, memo, slot=(owner_name, name))
+
+
+def stable_oracle_bindings_fingerprint(
+    helpers: tuple[Any, ...], owners: tuple[Any, ...]
+) -> tuple[str, str, bool]:
+    """Compute cross-process deterministic digests that still catch monkeypatches."""
+    memo: dict[int, tuple[Any, bool]] = {}
+    eligible = True
+    helper_fps: list[Any] = []
+    # The same helpers occur in many contracts. Encode each object once per call,
+    # retaining order and multiplicity without caching mutable state across calls.
+    positions: dict[int, int] = {}
+    for idx, helper in enumerate(helpers):
+        first = positions.setdefault(id(helper), idx)
+        if first != idx:
+            helper_fps.append(first)
+            continue
+        fp, ok = _value_fingerprint(helper, 0, memo, slot=("helper", idx))
+        helper_fps.append(fp)
+        eligible = eligible and ok
+    binding_fps: list[Any] = []
+    for owner in owners:
+        for name, value in sorted(vars(owner).items()):
+            fp, ok = _owner_attr_fingerprint(owner.__name__, name, value, memo)
+            binding_fps.append([owner.__name__, name, fp])
+            eligible = eligible and ok
+    h_sha = hashlib.sha256(
+        json.dumps(helper_fps, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    b_sha = hashlib.sha256(
+        json.dumps(binding_fps, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return h_sha, b_sha, eligible
+
+
+def _distinct_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("Duplicate field in cache entry")
+    return row
+
+
+def _is_link_or_reparse(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return bool(
+        stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0) & 0x400)
+    )
+
+
+_ENGINE_DIGEST_CACHE: str | None = None
+
+
+def _engine_digest() -> str:
+    global _ENGINE_DIGEST_CACHE
+    if _ENGINE_DIGEST_CACHE is not None:
+        return _ENGINE_DIGEST_CACHE
+    pkg_dir = Path(__file__).resolve().parent
+    digest = hashlib.sha256(b"cf.project-context-engine.v1\0")
+    for source in sorted(pkg_dir.rglob("*.py")):
+        digest.update(source.relative_to(pkg_dir).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(source.read_bytes()).digest())
+    _ENGINE_DIGEST_CACHE = digest.hexdigest()
+    return _ENGINE_DIGEST_CACHE
+
+
+def _disk_key(namespace: str, logical_key: str) -> str:
+    raw = f"{namespace}\0{_engine_digest()}\0{logical_key}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _namespace_dir(namespace: str, *, create: bool = False) -> Path | None:
+    if namespace not in _NAMESPACES:
+        return None
+    with _PCC_LOCK:
+        if _PCC_DISK_DISABLED:
+            return None
+    base = _static_scan_cache_dir()
+    if base is None or _is_link_or_reparse(base):
+        return None
+    subdir = base / _NAMESPACES[namespace][0]
+    if create:
+        try:
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if _is_link_or_reparse(base):
+                return None
+            subdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            return None
+    if not subdir.is_dir() or _is_link_or_reparse(subdir):
+        return None
+    return subdir
+
+
+def _prune_namespace(subdir: Path, prefix: str, max_entries: int) -> None:
+    pattern = re.compile(rf"^{re.escape(prefix)}[0-9a-f]{{64}}\.json$")
+    try:
+        entries = [
+            p
+            for p in subdir.iterdir()
+            if pattern.fullmatch(p.name) and not _is_link_or_reparse(p) and p.is_file()
+        ]
+    except OSError:
+        return
+    if len(entries) <= max_entries:
+        return
+    entries.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    for old in entries[max_entries:]:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def project_context_cache_clear(*, disable_disk: bool = False) -> None:
+    """Reset cache statistics and optionally disable disk reads/writes for isolation."""
+    global _PCC_DISK_DISABLED
+    with _PCC_LOCK:
+        _PCC_DISK_DISABLED = bool(disable_disk)
+        for key in _PCC_STATS:
+            _PCC_STATS[key] = 0
+
+
+def project_context_cache_stats() -> dict[str, Any]:
+    """Return bounded disk cache counts and hit/miss/tamper counters."""
+    counts: dict[str, int] = {}
+    base = _static_scan_cache_dir()
+    for ns, (sub, prefix, _schema, _max_b, _max_e) in _NAMESPACES.items():
+        n = 0
+        if base is not None and not _is_link_or_reparse(base):
+            folder = base / sub
+            if folder.is_dir() and not _is_link_or_reparse(folder):
+                pat = re.compile(rf"^{re.escape(prefix)}[0-9a-f]{{64}}\.json$")
+                try:
+                    n = sum(
+                        1
+                        for p in folder.iterdir()
+                        if pat.fullmatch(p.name)
+                        and not _is_link_or_reparse(p)
+                        and p.is_file()
+                    )
+                except OSError:
+                    n = 0
+        counts[f"{ns}_disk_entries"] = n
+    with _PCC_LOCK:
+        snap = dict(_PCC_STATS)
+        disabled = _PCC_DISK_DISABLED
+    return {
+        **counts,
+        **snap,
+        "disk_disabled": disabled,
+        "engine_sha256_prefix": _engine_digest()[:12],
+    }
+
+
+def _read_regular_bounded(entry: Path, max_bytes: int) -> bytes:
+    last_err: OSError | None = None
+    for attempt in range(4):
+        try:
+            if _is_link_or_reparse(entry):
+                raise ValueError("symlink cache entry")
+            info = entry.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+                raise ValueError("invalid size or type")
+            with entry.open("rb") as stream:
+                raw = stream.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise ValueError("oversized entry")
+            return raw
+        except PermissionError as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(0.002 * (attempt + 1))
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
+
+
+def _atomic_replace(tmp_path: Path, dest: Path) -> None:
+    for attempt in range(4):
+        try:
+            os.replace(tmp_path, dest)
+            return
+        except PermissionError:
+            if attempt < 3:
+                time.sleep(0.002 * (attempt + 1))
+                continue
+            raise
+
+
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
+    try:
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None
+
+
+def _context_auth_tag(dkey: str, encoded: bytes) -> str:
+    """Authenticate both the request identity and result outside the shared cache."""
+    key = _scan_auth_key(Path.cwd().resolve())
+    if key is None:
+        raise ValueError("No trusted context cache key")
+    message = b"factory.project-context.v2\0" + dkey.encode("ascii") + encoded
+    return hmac.digest(key, message, "sha256").hex()
+
+
+def _verified_context_payload(doc, schema, dkey, logical_key):
+    if (
+        not isinstance(doc, dict)
+        or doc.get("schema") != schema
+        or doc.get("key") != dkey
+        or doc.get("logical_key") != logical_key
+        or not isinstance(doc.get("payload"), dict)
+        or not _PCC_SHA64.fullmatch(str(doc.get("payload_sha256", "")))
+    ):
+        raise ValueError("invalid envelope")
+    payload = doc["payload"]
+    encoded = canonical_ascii_json_compat_bytes(payload)
+    if hashlib.sha256(encoded).hexdigest() != doc[
+        "payload_sha256"
+    ] or not hmac.compare_digest(
+        _context_auth_tag(dkey, encoded), doc.get("auth_tag", "")
+    ):
+        raise ValueError("context cache authentication failed")
+    return payload
+
+
+def read_disk_cache(namespace: str, logical_key: str) -> dict[str, Any] | None:
+    """Read and cryptographically verify one cached payload; fail closed to None."""
+    if not _persistent_key(logical_key):
+        return None
+    subdir = _namespace_dir(namespace, create=False)
+    if subdir is None:
+        return None
+    _sub, prefix, schema, max_bytes, _max_entries = _NAMESPACES[namespace]
+    dkey = _disk_key(namespace, logical_key)
+    entry = subdir / f"{prefix}{dkey}.json"
+    if not entry.exists():
+        with _PCC_LOCK:
+            _PCC_STATS["disk_misses"] += 1
+        return None
+    try:
+        raw = _read_regular_bounded(entry, max_bytes)
+        doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_fields)
+        payload = _verified_context_payload(doc, schema, dkey, logical_key)
+        with _PCC_LOCK:
+            _PCC_STATS["disk_hits"] += 1
+        return payload
+    except (OSError, UnicodeError, ValueError, TypeError, RuntimeError):
+        with _PCC_LOCK:
+            _PCC_STATS["disk_misses"] += 1
+            _PCC_STATS["tamper_rejects"] += 1
+        return None
+
+
+def write_disk_cache(namespace: str, logical_key: str, payload: dict[str, Any]) -> bool:
+    """Atomically persist one canonical, SHA-256-sealed payload under the cache dir."""
+    if not _persistent_key(logical_key) or not isinstance(payload, dict):
+        return False
+    subdir = _namespace_dir(namespace, create=True)
+    if subdir is None:
+        return False
+    _sub, prefix, schema, max_bytes, max_entries = _NAMESPACES[namespace]
+    dkey = _disk_key(namespace, logical_key)
+    try:
+        payload_bytes = canonical_ascii_json_compat_bytes(payload)
+        entry = {
+            "schema": schema,
+            "key": dkey,
+            "logical_key": logical_key,
+            "payload_sha256": hashlib.sha256(payload_bytes).hexdigest(),
+            "auth_tag": _context_auth_tag(dkey, payload_bytes),
+            "payload": payload,
+        }
+        raw = canonical_ascii_json_compat_bytes(entry)
+        if len(raw) > max_bytes:
+            return False
+        dest = subdir / f"{prefix}{dkey}.json"
+        if _is_link_or_reparse(dest):
+            return False
+        tmp_path = subdir / f".{prefix}{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            _atomic_replace(tmp_path, dest)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        _prune_namespace(subdir, prefix, max_entries)
+        with _PCC_LOCK:
+            _PCC_STATS["disk_stores"] += 1
+        return True
+    except (OSError, TypeError, ValueError, RuntimeError):
+        return False
+
+
+def decode_oracle_cache_document(
+    document: dict[str, Any], decode_context: Any, decode_structural: Any
+) -> tuple[dict[Path, Any], list[Any]]:
+    """Decode one verified oracle context cache payload into live structures."""
+    contexts = {
+        Path(item["path"]): decode_context(item, decode_structural)
+        for item in document["contexts"]
+    }
+    return contexts, document["edges"]
+
+
+def encode_oracle_cache_document(
+    contexts: dict[Path, Any],
+    edges: list[Any],
+    encode_context: Any,
+    encode_structural: Any,
+) -> tuple[dict[str, Any], str]:
+    """Encode oracle contexts and edges into canonical dict and JSON string."""
+    rows = [
+        encode_context(path, context, encode_structural)
+        for path, context in sorted(contexts.items(), key=lambda item: str(item[0]))
+    ]
+    document = {"contexts": rows, "edges": edges}
+    return document, json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+def disk_runtime_clean(mem_cache: Any, expected_mem_cache: Any) -> bool:
+    """Skip cross-process disk cache when tests monkeypatch cache dicts or ast.parse."""
+    if mem_cache is not expected_mem_cache:
+        return False
+    return (
+        ast.parse is _STOCK_PARSE
+        and _STOCK_PARSE_CODE is not None
+        and getattr(ast.parse, "__code__", None) is _STOCK_PARSE_CODE
+        and not hasattr(ast.parse, "__wrapped__")
+        and getattr(ast.parse, "__module__", None) == "ast"
+        and getattr(ast.parse, "__name__", None) == "parse"
+    )
+
+
+def read_oracle_disk_document(
+    key: str, mem_cache: Any, expected_mem_cache: Any
+) -> tuple[dict[str, Any], str] | None:
+    """Read verified oracle cache document if runtime is clean, returning (doc, json)."""
+    if not disk_runtime_clean(mem_cache, expected_mem_cache):
+        return None
+    doc = read_disk_cache("oracle", key)
+    if doc is None:
+        return None
+    return doc, json.dumps(doc, sort_keys=True, separators=(",", ":"))
+
+
+def oracle_cache_fetch_mem(
+    cache: OrderedDict[str, tuple[Any, int, float]],
+    total_bytes: int,
+    key: str,
+    ttl_seconds: float,
+    now: float,
+) -> tuple[Any | None, int]:
+    """Pop expired or return live oracle memory cache entry, updating byte count."""
+    cached = cache.get(key)
+    if cached is None:
+        return None, total_bytes
+    payload, size, created = cached
+    if now - created > ttl_seconds:
+        cache.pop(key, None)
+        return None, total_bytes - size
+    cache.move_to_end(key)
+    return payload, total_bytes
+
+
+def oracle_cache_decode_payload(
+    key: str,
+    payload: Any | None,
+    mem_cache: Any,
+    expected_mem_cache: Any,
+    validate_native: Any,
+    store_mem: Any,
+    decode_context: Any,
+    decode_structural: Any,
+) -> tuple[dict[Path, Any], list[Any]]:
+    """Verify native memory payload or load verified disk document and decode."""
+    if payload is None:
+        hit = read_oracle_disk_document(key, mem_cache, expected_mem_cache)
+        if hit is None:
+            raise KeyError("miss")
+        document, raw_json = hit
+        store_mem(key, raw_json)
+    elif not validate_native(payload, key):
+        raise ValueError("oracle cache payload is not native or current")
+    else:
+        document = json.loads(payload)
+    return decode_oracle_cache_document(document, decode_context, decode_structural)
+
+
+def oracle_cache_store_module(
+    mod: Any, key: str, encoded: str, now: float | None = None
+) -> None:
+    """Insert one native oracle payload into review_audits bounded memory cache."""
+    payload = mod.integrity.NativeOraclePayload(encoded, key)
+    size = len(payload.encode("utf-8")) + len(key) + 32
+    ts = time.monotonic() if now is None else now
+    with mod._ORACLE_CONTEXT_CACHE_LOCK:
+        mod._ORACLE_CONTEXT_CACHE_BYTES = evict_oracle_mem_cache(
+            mod._ORACLE_CONTEXT_CACHE,
+            mod._ORACLE_CONTEXT_CACHE_BYTES,
+            key,
+            payload,
+            size,
+            mod.MAX_ORACLE_CONTEXT_CACHE_ENTRIES,
+            mod.MAX_ORACLE_CONTEXT_CACHE_BYTES,
+            ts,
+        )
+
+
+def oracle_cache_read_module(
+    mod: Any, key: str, now: float, decode_context: Any, decode_structural: Any
+) -> tuple[dict[Path, Any], list[Any]] | None:
+    """Read and verify oracle context from memory or cross-process disk cache."""
+    with mod._ORACLE_CONTEXT_CACHE_LOCK:
+        payload, mod._ORACLE_CONTEXT_CACHE_BYTES = oracle_cache_fetch_mem(
+            mod._ORACLE_CONTEXT_CACHE,
+            mod._ORACLE_CONTEXT_CACHE_BYTES,
+            key,
+            mod.ORACLE_CONTEXT_CACHE_TTL_SECONDS,
+            now,
+        )
+    try:
+        result = oracle_cache_decode_payload(
+            key,
+            payload,
+            mod._ORACLE_CONTEXT_CACHE,
+            mod._ORACLE_CONTEXT_CACHE_ORIGINAL,
+            mod.integrity.NativeOraclePayload.valid,
+            lambda k, raw: oracle_cache_store_module(mod, k, raw, now),
+            decode_context,
+            decode_structural,
+        )
+        with mod._ORACLE_CONTEXT_CACHE_LOCK:
+            mod._ORACLE_CONTEXT_CACHE_HITS += 1
+        return result
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        with mod._ORACLE_CONTEXT_CACHE_LOCK:
+            removed = mod._ORACLE_CONTEXT_CACHE.pop(key, None)
+            mod._ORACLE_CONTEXT_CACHE_BYTES -= removed[1] if removed is not None else 0
+            mod._ORACLE_CONTEXT_CACHE_MISSES += 1
+        return None
+
+
+def oracle_cache_write_module(
+    mod: Any,
+    key: str,
+    contexts: dict[Path, Any],
+    edges: list[Any],
+    now: float,
+    encode_context: Any,
+    encode_structural: Any,
+    capture: Path | None = None,
+) -> None:
+    """Encode, persist to disk if runtime is clean, and store in memory cache."""
+    if capture is not None:
+        contexts = {path.relative_to(capture): row for path, row in contexts.items()}
+    encoded = write_oracle_disk_document(
+        key,
+        contexts,
+        edges,
+        encode_context,
+        encode_structural,
+        mod._ORACLE_CONTEXT_CACHE,
+        mod._ORACLE_CONTEXT_CACHE_ORIGINAL,
+        capture,
+    )
+    if encoded is not None:
+        oracle_cache_store_module(mod, key, encoded, now)
+
+
+def evict_oracle_mem_cache(
+    cache: OrderedDict[str, tuple[Any, int, float]],
+    total_bytes: int,
+    key: str,
+    payload: Any,
+    size: int,
+    max_entries: int,
+    max_bytes: int,
+    now: float,
+) -> int:
+    """Insert one oracle payload into bounded LRU memory cache, returning new byte total."""
+    if size > max_bytes:
+        return total_bytes
+    prev = cache.pop(key, None)
+    if prev is not None:
+        total_bytes -= prev[1]
+    cache[key] = (payload, size, now)
+    total_bytes += size
+    while len(cache) > max_entries or total_bytes > max_bytes:
+        total_bytes -= cache.popitem(last=False)[1][1]
+    return total_bytes
+
+
+def write_oracle_disk_document(
+    key: str,
+    contexts: dict[Path, Any],
+    edges: list[Any],
+    encode_context: Any,
+    encode_structural: Any,
+    mem_cache: Any,
+    expected_mem_cache: Any,
+    capture: Path | None = None,
+) -> str | None:
+    """Encode oracle cache document, persist to disk if runtime is clean, return JSON."""
+    document, encoded = encode_oracle_cache_document(
+        contexts, edges, encode_context, encode_structural
+    )
+    # A nested absolute path could point at a deleted previous capture.
+    if capture is not None and capture.name in encoded:
+        return None
+    if disk_runtime_clean(mem_cache, expected_mem_cache):
+        write_disk_cache("oracle", key, document)
+    return encoded
+
+
+def write_db_disk_cache_bytes(
+    logical_key: str,
+    serialized: bytes,
+    *,
+    mem_cache: Any = None,
+    expected_mem_cache: Any = None,
+) -> bool:
+    """Safely decode JSON bytes and persist a DB context entry if runtime is unpatched."""
+    if not disk_runtime_clean(mem_cache, expected_mem_cache):
+        return False
+    if not isinstance(serialized, (bytes, bytearray)) or len(serialized) > 4_000_000:
+        return False
+    try:
+        doc = json.loads(serialized.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    return write_disk_cache("db", logical_key, doc)

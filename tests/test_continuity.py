@@ -1934,9 +1934,13 @@ def test_completion_gate_accepts_upstream_verified_complete_receipt(
         "verify_mission_completion",
         lambda _path: {"valid": True, "complete": True, "errors": []},
     )
-    mission_graph._completion_receipt(
-        tmp_path / "completion.json", receipt, mission, "reviewer", "builder"
+    path = tmp_path / "completion.json"
+    accepted = mission_graph._completion_receipt(
+        path, receipt, mission, "reviewer", "builder"
     )
+    assert accepted is None
+    with pytest.raises(mission_graph.MissionGraphError, match="identities"):
+        mission_graph._completion_receipt(path, receipt, mission, "other", "builder")
 
 
 def test_native_graph_rejects_replay_role_confusion_and_receipt_drift(tmp_path: Path):

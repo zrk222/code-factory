@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -158,18 +159,9 @@ REQUIRED_COMMANDS = {
     "specline": {"challenge"},
     "forgeline": {"gate", "fill", "challenge", "handoff"},
     "hsf": {"compile", "goldens", "challenge"},
-    "prestige": {
-        "audit",
-        "render-audit",
-        "challenge",
-        "tokens",
-        "verify-tokens",
-        "init",
-        "report",
-        "pr",
-        "ci",
-        "benchmark",
-    },
+    "prestige": set(
+        "audit render-audit challenge tokens verify-tokens init report pr ci benchmark".split()
+    ),
 }
 
 
@@ -224,6 +216,15 @@ def package_version(package: str) -> str | None:
 
 
 _WHICH_CACHE: dict[tuple[object, ...], tuple[tuple, str]] = {}
+_WHICH_LOCK = threading.Lock()
+
+
+def _which_hit_current(name, path, previous, hit):
+    return (
+        previous == _which_signature(name, path, hit)
+        and os.path.isfile(hit)
+        and os.access(hit, os.X_OK)
+    )
 
 
 def cached_which(name: str) -> str | None:
@@ -239,21 +240,21 @@ def cached_which(name: str) -> str | None:
         os.getcwd(),
         "NoDefaultCurrentDirectoryInExePath" in os.environ,
     )
-    cached = _WHICH_CACHE.get(key)
+    with _WHICH_LOCK:
+        cached = _WHICH_CACHE.get(key)
     if cached is not None:
         previous, hit = cached
-        if (
-            previous == _which_signature(name, path, hit)
-            and os.path.isfile(hit)
-            and os.access(hit, os.X_OK)
-        ):
+        if _which_hit_current(name, path, previous, hit):
             return hit
-        _WHICH_CACHE.pop(key, None)
+        with _WHICH_LOCK:
+            _WHICH_CACHE.pop(key, None)
     found = shutil.which(name)
     if found:
-        if len(_WHICH_CACHE) >= 128:
-            _WHICH_CACHE.clear()
-        _WHICH_CACHE[key] = (_which_signature(name, path, found), found)
+        sig = _which_signature(name, path, found)
+        with _WHICH_LOCK:
+            if len(_WHICH_CACHE) >= 128:
+                _WHICH_CACHE.clear()
+            _WHICH_CACHE[key] = (sig, found)
     return found
 
 
@@ -342,6 +343,8 @@ class AgentProvider(ProtocolEnum):
     GROK_BUILD = "grok_build"
     CODERABBIT = "coderabbit"
     DEVIN = "devin"
+    BLITZY = "blitzy"
+    MASTRA = "mastra"
     GENERIC = "generic"
 
 
@@ -846,14 +849,8 @@ def scan_output_contract() -> dict:
 def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
     coverage = result.get("static_security", {}).get("audit_coverage", {})
     coverage = coverage.get("python_ast_security", coverage)
-    keys = (
-        "complete",
-        "measurement_state",
-        "files_discovered",
-        "files_attempted",
-        "files_audited",
-        "inventory_complete",
-        "audit_rate",
+    keys = tuple(
+        "complete measurement_state files_discovered files_attempted files_audited inventory_complete audit_rate".split()
     )
     properties = {
         "state": result.get("state", "INVALID"),

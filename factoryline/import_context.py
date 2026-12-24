@@ -6,7 +6,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import ast
+from .implementation_audit import _push_ast_children, _stock_ast_fields
 from .runtime_audit_common import RuntimeAuditError
+from .atomic_review_audit import (
+    batch_probe_import_path,
+    batch_probes_current,
+    cached_utf8_ascii_flags,
+    foreign_root_absent_ascii,
+)
 from . import security_effect_audit as _effects
 from .security_effect_audit import (
     _provider_path_conflicts,
@@ -100,10 +107,143 @@ from .database_context_audit import (
     _db_witness_identity_functions,
 )
 from itertools import islice
+import json
+import os
+import stat
 import sys
+import threading
+from . import _replace_with_retry
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
+_STOCK_AST_PARSE = ast.parse
+_AST_FP_MAX_ENTRIES = 4096
+_AST_FP_MAX_DISK_BYTES = 1024 * 1024
+_AST_FP_LOCK = threading.RLock()
+_AST_FP_CACHE: OrderedDict[str, str] = OrderedDict()
+_AST_FP_DISK_PATH: Path | None = None
+_AST_FP_DISK_LOADED = False
+_AST_FP_DISK_DIRTY = False
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _ast_fingerprint_cache_path() -> Path | None:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
+        return None
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    if not base.is_absolute() or base.is_symlink():
+        return None
+    return base / "ast-fingerprints-v3.json"
+
+
+def _ast_disk_entries(path):
+    if path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(_AST_FP_MAX_DISK_BYTES + 1)
+    if len(raw) > _AST_FP_MAX_DISK_BYTES:
+        return {}
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("v") != 3:
+        return {}
+    entries = doc.get("entries")
+    return entries if isinstance(entries, dict) else {}
+
+
+def _ensure_ast_fingerprint_disk_loaded() -> None:
+    global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
+    path = _ast_fingerprint_cache_path()
+    if _AST_FP_DISK_LOADED and path == _AST_FP_DISK_PATH:
+        return
+    _AST_FP_DISK_PATH = path
+    _AST_FP_DISK_LOADED = True
+    _AST_FP_DISK_DIRTY = False
+    if path is None:
+        return
+    try:
+        for key, value in _ast_disk_entries(path).items():
+            if (
+                isinstance(key, str)
+                and isinstance(value, str)
+                and len(value) == 64
+                and not (set(value) - _HEX_CHARS)
+            ):
+                _AST_FP_CACHE[key] = value
+                if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+                    _AST_FP_CACHE.popitem(last=False)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return
+
+
+def flush_captured_ast_fingerprint_cache() -> None:
+    """Atomically persist content-addressed initial capture fingerprints to disk."""
+    global _AST_FP_DISK_DIRTY
+    with _AST_FP_LOCK:
+        if not _AST_FP_DISK_DIRTY:
+            return
+        path = _ast_fingerprint_cache_path()
+        if path is None:
+            _AST_FP_DISK_DIRTY = False
+            return
+        snapshot = dict(_AST_FP_CACHE)
+        _AST_FP_DISK_DIRTY = False
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw) > _AST_FP_MAX_DISK_BYTES:
+            return
+        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            _replace_with_retry(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
+
+
+def _stock_ast_capture(tree, raw, source_sha256):
+    return (
+        type(tree) is ast.Module
+        and isinstance(raw, bytes)
+        and isinstance(source_sha256, str)
+        and getattr(tree, "_oracle_source_sha256", None) == source_sha256
+        and ast.parse is _STOCK_AST_PARSE
+        and ast.dump is _effects._AST_DUMP
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+    )
+
+
+def captured_source_ast_fingerprint(tree, raw, source_sha256, *, flush=True):
+    """Cache initial capture digests for freshly parsed verified bytes only."""
+    global _AST_FP_DISK_DIRTY
+    if not _stock_ast_capture(tree, raw, source_sha256):
+        return structural_ast_fingerprint(tree)
+    ver = sys.version_info
+    key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"
+    with _AST_FP_LOCK:
+        _ensure_ast_fingerprint_disk_loaded()
+        cached = _AST_FP_CACHE.get(key)
+        if cached is not None:
+            _AST_FP_CACHE.move_to_end(key)
+            return cached
+    digest = structural_ast_fingerprint(tree)
+    with _AST_FP_LOCK:
+        _AST_FP_CACHE[key] = digest
+        _AST_FP_CACHE.move_to_end(key)
+        if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+            _AST_FP_CACHE.popitem(last=False)
+        _AST_FP_DISK_DIRTY = True
+    if flush:
+        flush_captured_ast_fingerprint_cache()
+    return digest
 
 
 def structural_ast_fingerprint(tree):
@@ -119,6 +259,9 @@ def structural_ast_fingerprint(tree):
             return _uncached_structural_ast_fingerprint(tree)
         epoch.fingerprints[tree] = _uncached_structural_ast_fingerprint(tree)
     return epoch.fingerprints[tree]
+
+
+_STOCK_STRUCTURAL_AST_FINGERPRINT = structural_ast_fingerprint
 
 
 @contextmanager
@@ -432,20 +575,21 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
     tree = getattr(model, "snapshots", {}).get(source_path)
     if getattr(tree, "_oracle_source_sha256", None) != source_hash:
         return False
-    try:
-        encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-    except SyntaxError:
-        return False
-    if encoding != "utf-8":
+    store = (
+        context.get("_security_provider_batch_index") if type(context) is dict else None
+    )
+    cached_enc = cached_utf8_ascii_flags(
+        data,
+        source_hash,
+        store,
+        _FINGERPRINT_EPOCH.get(),
+        tokenize.detect_encoding,
+        io.BytesIO,
+    )
+    if not cached_enc or not cached_enc[0]:
         return False  # Another codec can spell the name with different bytes.
-    if data.isascii() and root.isascii():
-        # A negative lookbehind forces a regex visit at every byte, even for
-        # the common case where this sibling never mentions the provider.
-        literal = root.encode()
-        if literal not in data:
-            return True
-        word = rb"(?<![A-Za-z0-9_])" + re.escape(literal) + rb"(?![A-Za-z0-9_])"
-        return re.search(word, data) is None
+    if cached_enc[1] and root.isascii():
+        return foreign_root_absent_ascii(data, root.encode())
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -564,8 +708,8 @@ def _owned_ast_query_nodes(epoch, facts, module):
     facts.waiting.pop(module)
     if not all(epoch.index.validate(path) for path in epoch.owned[module]):
         return
-    nodes = facts.nodes
-    pending = [module]
+    nodes, pending = facts.nodes, [module]
+    stock = _stock_ast_fields()
     while pending:
         node = pending.pop()
         row = nodes.get(id(node))
@@ -573,7 +717,7 @@ def _owned_ast_query_nodes(epoch, facts, module):
         if module in owners:
             continue
         nodes[id(node)] = (node, *owners, module)
-        pending.extend(ast.iter_child_nodes(node))
+        _push_ast_children(node, pending, stock)
 
 
 def _owned_ast_query_covers(epoch, facts, roots):
@@ -655,8 +799,359 @@ def epoch_binding_occurrences(statements, name, per_pass_facts):
     return roots, names[name]
 
 
+_STOCK_SUBTREE_AST_SIZES = _subtree_ast_sizes
+_FP_LEAF_TYPES = frozenset(
+    sub
+    for cls in ast.AST.__subclasses__()
+    for sub in (
+        [cls]
+        + cls.__subclasses__()
+        + [s2 for s1 in cls.__subclasses__() for s2 in s1.__subclasses__()]
+    )
+    if getattr(sub, "_fields", None) == ()
+) | {ast.Constant}
+_FP_NAME_TYPE = ast.Name
+_FP_LOAD_STORE_DEL = frozenset((ast.Load, ast.Store, ast.Del))
+_FP_MISSING = object()
+_FP_FAST_META: dict[
+    type, tuple[str, str, tuple[tuple[str, str, bool], ...], bool, bool]
+] = {}
+_FP_EMPTY_EMITTERS = {ast.Load: "Load()", ast.Store: "Store()", ast.Del: "Del()"}
+
+
+def _fp_is_plain_leaf(
+    node, leaf_types=_FP_LEAF_TYPES, name_t=_FP_NAME_TYPE, lsd=_FP_LOAD_STORE_DEL
+) -> int:
+    """Return exact subtree size (1 or 2) for stdlib leaf AST nodes, else 0."""
+    t = type(node)
+    if t in leaf_types:
+        return 0 if "_fields" in node.__dict__ else 1
+    if t is name_t:
+        ndict = node.__dict__
+        if "_fields" in ndict:
+            return 0
+        ctx = ndict.get("ctx")
+        if type(ctx) in lsd and "_fields" not in ctx.__dict__:
+            return 2
+    return 0
+
+
+def _collect_subtree_children(node, sizes):
+    """Gather child AST work for postorder sizing without generator overhead."""
+    ast_cls, list_cls = ast.AST, list
+    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
+    ndict = node.__dict__
+    total = 1
+    cids = None
+    to_push = None
+    for field in node._fields:
+        val = ndict.get(field)
+        if isinstance(val, list_cls):
+            for item in val:
+                leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
+                if leaf_sz:
+                    total += leaf_sz
+                elif isinstance(item, ast_cls):
+                    iid = id(item)
+                    if iid in sizes:
+                        total += sizes[iid]
+                    else:
+                        cids = [iid] if cids is None else (cids.append(iid) or cids)
+                        to_push = (
+                            [(item, None, 0)]
+                            if to_push is None
+                            else (to_push.append((item, None, 0)) or to_push)
+                        )
+            continue
+        leaf_sz = _fp_is_plain_leaf(val, leaf_types, name_t, lsd)
+        if leaf_sz:
+            total += leaf_sz
+        elif isinstance(val, ast_cls):
+            iid = id(val)
+            if iid in sizes:
+                total += sizes[iid]
+            else:
+                cids = [iid] if cids is None else (cids.append(iid) or cids)
+                to_push = (
+                    [(val, None, 0)]
+                    if to_push is None
+                    else (to_push.append((val, None, 0)) or to_push)
+                )
+    return total, cids, to_push
+
+
+def _fast_subtree_ast_sizes(root) -> dict[int, int]:
+    """Iterative postorder subtree sizes up to 129, rejecting cycles."""
+    if not isinstance(root, ast.AST):
+        return {}
+    sizes, active = {}, set()
+    stack = [(root, None, 0)]
+    pop, append, extend = stack.pop, stack.append, stack.extend
+    while stack:
+        node, children, base_total = pop()
+        nid = id(node)
+        if children is not None:
+            active.remove(nid)
+            total = base_total
+            for cid in children:
+                total += sizes[cid]
+                if total >= 129:
+                    total = 129
+                    break
+            sizes[nid] = total
+            continue
+        if nid in sizes:
+            continue
+        leaf_sz = _fp_is_plain_leaf(node)
+        if leaf_sz:
+            sizes[nid] = leaf_sz
+            continue
+        if nid in active:
+            return {}
+        active.add(nid)
+        total, cids, to_push = _collect_subtree_children(node, sizes)
+        if to_push is None:
+            active.remove(nid)
+            sizes[nid] = 129 if total >= 129 else total
+        else:
+            append((node, cids, total))
+            extend(to_push)
+    return sizes
+
+
+def _fp_class_meta(t):
+    meta = _FP_FAST_META.get(t)
+    if meta is None and t.__module__ in _effects._STDLIB_AST_MODS:
+        fields, attrs = t._fields, t._attributes
+        defaults = frozenset(f for f in fields if getattr(t, f, _FP_MISSING) is None)
+        f_prefixes = tuple((f, f + "=", f in defaults) for f in fields)
+        meta = (
+            t.__name__ + "(",
+            t.__name__ + "()",
+            f_prefixes,
+            bool(attrs),
+            attrs == _effects._LOCATION,
+        )
+        _FP_FAST_META[t] = meta
+    return meta
+
+
+def _fp_loc_coords(ndict):
+    eln = ndict.get("end_lineno")
+    eco = ndict.get("end_col_offset")
+    if eln is None or eco is None or "lineno" not in ndict or "col_offset" not in ndict:
+        return None
+    return ndict["lineno"], ndict["col_offset"], eln, eco
+
+
+def _fp_emit_name(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "id" not in ndict or "ctx" not in ndict:
+        return False
+    ctx_v = ndict["ctx"]
+    ctx_t = type(ctx_v)
+    ctx_d = ctx_v.__dict__
+    if "_fields" in ctx_d or "_attributes" in ctx_d:
+        return False
+    ctx_s = _FP_EMPTY_EMITTERS.get(ctx_t)
+    if ctx_s is None:
+        return False
+    ln, co, eln, eco = coords
+    emit(
+        f"Name(id={ndict['id']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
+        f"end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_constant(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    kind = ndict.get("kind")
+    if kind is None and not _effects._SHOW_NONE:
+        emit(
+            f"Constant(value={ndict['value']!r}, lineno={ln!r}, col_offset={co!r}, "
+            f"end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    else:
+        emit(
+            f"Constant(value={ndict['value']!r}, kind={kind!r}, lineno={ln!r}, "
+            f"col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    return True
+
+
+def _fp_emit_attribute(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if (
+        coords is None
+        or "value" not in ndict
+        or "attr" not in ndict
+        or "ctx" not in ndict
+    ):
+        return False
+    ctx_v = ndict["ctx"]
+    ctx_d = ctx_v.__dict__
+    if "_fields" in ctx_d or "_attributes" in ctx_d:
+        return False
+    ctx_s = _FP_EMPTY_EMITTERS.get(type(ctx_v))
+    if ctx_s is None:
+        return False
+    ln, co, eln, eco = coords
+    emit("Attribute(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", attr={ndict['attr']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
+        f"end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_call(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if (
+        coords is None
+        or "func" not in ndict
+        or "args" not in ndict
+        or "keywords" not in ndict
+    ):
+        return False
+    ln, co, eln, eco = coords
+    emit("Call(func=")
+    _fp_emit_compact_node(ndict["func"], emit)
+    emit(", args=")
+    _fp_emit_compact_node(ndict["args"], emit)
+    emit(", keywords=")
+    _fp_emit_compact_node(ndict["keywords"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_expr(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    emit("Expr(value=")
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+def _fp_emit_keyword(ndict, emit) -> bool:
+    coords = _fp_loc_coords(ndict)
+    if coords is None or "value" not in ndict:
+        return False
+    ln, co, eln, eco = coords
+    arg_v = ndict.get("arg")
+    emit(
+        "keyword(value="
+        if arg_v is None and not _effects._SHOW_NONE
+        else f"keyword(arg={arg_v!r}, value="
+    )
+    _fp_emit_compact_node(ndict["value"], emit)
+    emit(
+        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+    )
+    return True
+
+
+_FP_EMITTERS = {
+    ast.Name: _fp_emit_name,
+    ast.Constant: _fp_emit_constant,
+    ast.Attribute: _fp_emit_attribute,
+    ast.Call: _fp_emit_call,
+    ast.Expr: _fp_emit_expr,
+    ast.keyword: _fp_emit_keyword,
+}
+
+
+def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
+    open_p, empty_r, f_prefixes, has_attrs, is_loc = meta
+    if not f_prefixes and not has_attrs:
+        emit(empty_r)
+        return
+    coords = None
+    if has_attrs:
+        coords = _fp_loc_coords(ndict) if is_loc else None
+        if coords is None:
+            emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+            return
+    emit(open_p)
+    first = True
+    show_none = _effects._SHOW_NONE
+    for name, pref, is_def in f_prefixes:
+        val = ndict.get(name, _FP_MISSING)
+        if val is _FP_MISSING:
+            val = getattr(node, name)
+        if val is None and not show_none and is_def:
+            continue
+        if not first:
+            emit(", ")
+        first = False
+        emit(pref)
+        _fp_emit_compact_node(val, emit)
+    if coords is not None:
+        if not first:
+            emit(", ")
+        ln, co, eln, eco = coords
+        emit(
+            f"lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+        )
+    else:
+        emit(")")
+
+
+def _fp_emit_compact_node(node, emit) -> None:
+    t = type(node)
+    if isinstance(node, list):
+        if not node:
+            emit("[]")
+            return
+        emit("[")
+        first = True
+        for item in node:
+            if not first:
+                emit(", ")
+            first = False
+            _fp_emit_compact_node(item, emit)
+        emit("]")
+        return
+    if not isinstance(node, ast.AST):
+        emit(repr(node))
+        return
+    ndict = node.__dict__
+    if "_fields" not in ndict and "_attributes" not in ndict:
+        empty = _FP_EMPTY_EMITTERS.get(t)
+        if empty is not None:
+            emit(empty)
+            return
+        spec = _FP_EMITTERS.get(t)
+        if spec is not None and spec(ndict, emit):
+            return
+        meta = _FP_FAST_META.get(t) or _fp_class_meta(t)
+        if meta is not None:
+            _fp_emit_standard_node(node, ndict, meta, emit)
+            return
+    emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
+
+
 def _bounded_dump_digest(value):
-    dump = _effects.bounded_ast_text(value)
+    if ast.dump is _effects._AST_DUMP:
+        out: list[str] = []
+        try:
+            _fp_emit_compact_node(value, out.append)
+            dump = "".join(out)
+        except (KeyError, AttributeError):
+            dump = ast.dump(value, include_attributes=True, **_effects._DUMP_OPTIONS)
+    else:
+        dump = _effects.bounded_ast_text(value)
     return hashlib.sha256(
         b"BOUNDED_DUMP\0" + dump.encode("utf-8", "surrogatepass")
     ).digest()
@@ -664,12 +1159,17 @@ def _bounded_dump_digest(value):
 
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
-    memo, active = OrderedDict(), set()
-    sizes = _subtree_ast_sizes(tree)
+    memo, active = {}, set()
+    sizes = (
+        _fast_subtree_ast_sizes(tree)
+        if _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        else _subtree_ast_sizes(tree)
+    )
     frames = [
         (iter((tree,)), hashlib.sha256(b"factory.structural-ast-digest.v3\0"), None)
     ]
     ast_cls, list_cls = ast.AST, list
+    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
     while frames:
         children, digest, identity = frames[-1]
         value = next(children, StopIteration)
@@ -679,24 +1179,30 @@ def _uncached_structural_ast_fingerprint(tree):
             active.discard(identity)
             memo[identity] = result
             if len(memo) > 512:
-                memo.popitem(last=False)
+                memo.pop(next(iter(memo)))
             if frames:
                 frames[-1][1].update(result)
             continue
-        is_ast = isinstance(value, ast_cls)
-        if is_ast or isinstance(value, list_cls):
+        vt = type(value)
+        is_list = vt is list_cls
+        is_ast = not is_list and isinstance(value, ast_cls)
+        if is_ast or is_list or isinstance(value, list_cls):
             identity = id(value)
-            if identity in memo:
-                digest.update(memo[identity])
+            cached = memo.get(identity)
+            if cached is not None:
+                digest.update(cached)
                 continue
             if identity in active:
                 raise ValueError("cyclic AST structural fields")
-            if is_ast and sizes.get(identity, 129) <= 128:
+            if is_ast and (
+                _fp_is_plain_leaf(value, leaf_types, name_t, lsd)
+                or sizes.get(identity, 129) <= 128
+            ):
                 # Reuse only within this traversal. AST objects may change between calls.
                 leaf = _bounded_dump_digest(value)
                 memo[identity] = leaf
                 if len(memo) > 512:
-                    memo.popitem(last=False)
+                    memo.pop(next(iter(memo)))
                 digest.update(leaf)
                 continue
             active.add(identity)
@@ -705,7 +1211,7 @@ def _uncached_structural_ast_fingerprint(tree):
                 (
                     children,
                     hashlib.sha256(
-                        (type(value).__name__.encode() if is_ast else b"list") + b"\0"
+                        (vt.__name__.encode() if is_ast else b"list") + b"\0"
                     ),
                     identity,
                 )
@@ -713,7 +1219,7 @@ def _uncached_structural_ast_fingerprint(tree):
         else:
             encoded = repr(value).encode("utf-8", "surrogatepass")
             digest.update(
-                type(value).__name__.encode()
+                vt.__name__.encode()
                 + b":"
                 + str(len(encoded)).encode()
                 + b":"
@@ -1642,13 +2148,7 @@ class _ImportProbeBatch(dict):
         self.code = getattr(self.helper, "__code__", None)
 
     def probe(self, path, root):
-        key = str(path)  # Preserve spelling on case-sensitive Windows volumes.
-        if key in self.probes:
-            return self.probes[key][1]
-        result = self.helper(path, root)
-        if len(self.probes) < 16384:
-            self.probes[key] = path, result
-        return result
+        return batch_probe_import_path(self, path, root, _STOCK_LIVE_IMPORT_CODE)
 
     def _stable(self):
         return (
@@ -1658,12 +2158,7 @@ class _ImportProbeBatch(dict):
         )
 
     def current(self):
-        if not self._stable():
-            return False
-        for path, expected in self.probes.values():
-            if self.helper(path, self.resolved) != expected:
-                return False
-        return self._stable()
+        return batch_probes_current(self, _STOCK_LIVE_IMPORT_CODE)
 
 
 def resolve_import_source(
@@ -2098,16 +2593,17 @@ def captured_relative_import(root, path, node):
 
 def live_import_path(choice, root):
     """Retain the existing bounded regular-file checks for live resolution."""
-    if not choice.is_file():
+    try:
+        if not stat.S_ISREG(os.lstat(choice).st_mode):
+            return None
+        resolved = choice.resolve()
+        regular = stat.S_ISREG(os.lstat(choice).st_mode)
+        return resolved if regular and resolved.is_relative_to(root) else None
+    except OSError:
         return None
-    resolved = choice.resolve()
-    return (
-        resolved
-        if resolved.is_relative_to(root)
-        and choice.is_file()
-        and not choice.is_symlink()
-        else None
-    )
+
+
+_STOCK_LIVE_IMPORT_CODE = live_import_path.__code__
 
 
 def unique_import_source(matches, *, strict):
@@ -3059,14 +3555,12 @@ def _security_scope_local_and_nonlocal_names(scope):
     """Collect local and nonlocal bindings in a single walk of the lexical scope."""
     body = getattr(scope, "body", [])
     statements = body if isinstance(body, list) else [body]
-    bound = set()
-    globals_declared = set()
-    nonlocals_declared = set()
+    bound, globals_declared, nonlocals_declared = set(), set(), set()
     nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
     pending = [s for s in statements if isinstance(s, ast.AST)]
     for statement in pending:
         bound.update(_bound_names(statement))
-    stack = list(pending)
+    stack, stock = list(pending), _stock_ast_fields()
     while stack:
         node = stack.pop()
         if isinstance(node, nested):
@@ -3076,7 +3570,7 @@ def _security_scope_local_and_nonlocal_names(scope):
         elif isinstance(node, ast.Nonlocal):
             nonlocals_declared.update(node.names)
         else:
-            stack.extend(ast.iter_child_nodes(node))
+            _push_ast_children(node, stack, stock)
     return bound - globals_declared - nonlocals_declared, nonlocals_declared
 
 
@@ -3589,6 +4083,29 @@ def _security_fixpoint_loop_findings(
 # Native database import, context and receiver proof helpers.
 
 
+def _db_python_collect_bounds(nodes, symbols):
+    bound, mutated_modules, star_import = set(), set(), False
+    effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
+    store_del = (ast.Store, ast.Del)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, defs):
+            bound.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            star_import = star_import or any(a.name == "*" for a in node.names)
+        elif isinstance(node, effects) and not _db_python_direct_module_effect(
+            node, symbols, bound, mutated_modules
+        ):
+            _db_python_reflective_module_effect(node, symbols, mutated_modules)
+    if star_import:
+        bound.update(symbols)
+    return bound, mutated_modules
+
+
 def _db_python_symbols(tree):
     scope = _DB_PROJECTION.get()
     if scope is not None and tree in scope.symbols:
@@ -3598,23 +4115,7 @@ def _db_python_symbols(tree):
         return {}, set()
     nodes = _db_module_nodes(tree)
     symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
-    bound = set()
-    mutated_modules = set()
-    if any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
-        for node in nodes
-    ):
-        bound.update(symbols)
-    for node in nodes:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bound.add(node.id)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(node.name)
-        elif not _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
-            _db_python_reflective_module_effect(node, symbols, mutated_modules)
+    bound, mutated_modules = _db_python_collect_bounds(nodes, symbols)
     bound.update(
         name for name, qualified in symbols.items() if qualified in mutated_modules
     )
@@ -3627,6 +4128,7 @@ def _db_python_symbols(tree):
             for module, member in (
                 ("sqlite3", "connect"),
                 ("contextlib", "contextmanager"),
+                ("contextlib", "closing"),
             )
             if module in mutated_modules
         }
@@ -3665,13 +4167,18 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
             ("sqlite3", "connect"),
             ("sqlite3", "Row"),
             ("contextlib", "contextmanager"),
+            ("contextlib", "closing"),
         }:
             bound.add(node.value.id)
             mutated_modules.add(symbols[node.value.id])
     elif (
         isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in {"setattr", "delattr"}
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id in {"setattr", "delattr"}
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"setattr", "delattr"}
+        )
         and node.args
         and isinstance(node.args[0], ast.Name)
     ):
@@ -3701,6 +4208,8 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
 
 
 def _db_python_reflective_module_effect(node, symbols, mutated_modules):
+    if not isinstance(node, (ast.Call, ast.Subscript)):
+        return
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -3787,6 +4296,14 @@ def _db_context_traversal_refactor_helpers():
         _db_python_guard_mode,
         _db_python_scope_assignment,
         _db_python_nested_scope,
+        _db_python_nested_class_scope,
+        _db_python_sqlite_module_safety,
+        _db_python_sqlite_attr_mutation,
+        _db_python_local_sqlite_bindings,
+        _db_python_apply_local_import,
+        _db_python_is_sqlite_connection_class,
+        _db_python_execute_receiver_name,
+        _db_node_has_db_activity,
         _db_python_comprehension_scope,
         _db_python_call_effects,
         _db_python_call_target,
@@ -4398,6 +4915,211 @@ def _db_python_closed_select(function, receiver_names):
     return None
 
 
+_SQLITE_SUPER_RECEIVER = ("__sqlite_super__",)
+_ATTR_MUTATORS = frozenset({"setattr", "delattr"})
+_SQLITE_DRIVERS = frozenset({"sqlite", "sqlite_memory", "sqlite_uncertain"})
+_EMPTY_SQLITE_BINDINGS = {
+    ("sqlite_safety",): (True, True, True),
+    ("sqlite_conn_modules",): frozenset(),
+    ("sqlite_conn_classes",): frozenset(),
+    ("sqlite_local_safe",): frozenset(),
+}
+
+
+def _db_python_sqlite_attr_mutation(node, sqlite_names):
+    """Return (connect_mutated, connection_mutated, module_unsafe) for one node."""
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        if isinstance(node.value, ast.Name) and node.value.id in sqlite_names:
+            return (node.attr in {"connect", "Row"}, node.attr == "Connection", False)
+    if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name):
+        fn = node.func
+        is_mut = (isinstance(fn, ast.Name) and fn.id in _ATTR_MUTATORS) or (
+            isinstance(fn, ast.Attribute) and fn.attr in _ATTR_MUTATORS
+        )
+        if is_mut and node.args[0].id in sqlite_names:
+            attr = node.args[1] if len(node.args) >= 2 else None
+            if isinstance(attr, ast.Constant) and isinstance(attr.value, str):
+                return (
+                    attr.value in {"connect", "Row"},
+                    attr.value == "Connection",
+                    False,
+                )
+            return (True, True, True)
+    is_dict_mut = (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "__dict__"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id in sqlite_names
+    )
+    is_alias = (
+        isinstance(node, (ast.Assign, ast.AnnAssign))
+        and isinstance(node.value, ast.Name)
+        and node.value.id in sqlite_names
+    )
+    return (True, True, True) if (is_dict_mut or is_alias) else (False, False, False)
+
+
+def _db_python_sqlite_module_safety(tree):
+    """Compute (connect_mutated, connection_mutated, super_shadowed) module-wide."""
+    nodes = _db_module_nodes(tree)
+    sqlite_imports = [
+        (loc, q)
+        for n in nodes
+        for loc, q in _db_import_bindings(n)
+        if q in {"sqlite3", "sqlite3.connect", "sqlite3.Connection"}
+    ]
+    if not sqlite_imports:
+        return (True, True, True)
+    sqlite_names = {loc for loc, q in sqlite_imports if q == "sqlite3"}
+    sym_map, mutated_modules = {n: "sqlite3" for n in sqlite_names}, set()
+    c_mut = cls_mut = sup_shad = False
+    for node in nodes:
+        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
+            return (True, True, True)
+        if (
+            (
+                isinstance(node, ast.Name)
+                and node.id == "super"
+                and isinstance(node.ctx, (ast.Store, ast.Del))
+            )
+            or (isinstance(node, ast.arg) and node.arg == "super")
+            or (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                and node.name == "super"
+            )
+            or (
+                isinstance(node, (ast.Import, ast.ImportFrom))
+                and "super" in _db_python_import_names(node)
+            )
+        ):
+            sup_shad = True
+        _db_python_reflective_module_effect(node, sym_map, mutated_modules)
+        cm, clm, uns = _db_python_sqlite_attr_mutation(node, sqlite_names)
+        c_mut |= cm or uns
+        cls_mut |= clm or uns
+    return (
+        (True, True, True)
+        if "sqlite3" in mutated_modules
+        else (c_mut, cls_mut, sup_shad)
+    )
+
+
+def _db_python_local_sqlite_bindings(statements, params, base_sql):
+    """Prepare scope-local SQLite metadata without mutating parent bindings."""
+    safety = base_sql.get(("sqlite_safety",), (True, True, True))
+    if safety == (True, True, True):
+        return dict(_EMPTY_SQLITE_BINDINGS)
+    written, counts = set(params), {}
+    for stmt in statements:
+        for node in _iter_ast_nodes(stmt):
+            if isinstance(node, ast.Name) and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                written.add(node.id)
+            elif isinstance(node, ast.arg):
+                written.add(node.arg)
+            elif isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                written.add(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for loc in _db_python_import_names(node):
+                    counts[loc] = counts.get(loc, 0) + 1
+    safe = frozenset(k for k, v in counts.items() if v == 1 and k not in written)
+    return {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): frozenset(base_sql.get(("sqlite_conn_modules",), ()))
+        - written,
+        ("sqlite_conn_classes",): frozenset(base_sql.get(("sqlite_conn_classes",), ()))
+        - written,
+        ("sqlite_local_safe",): safe,
+    }
+
+
+def _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings):
+    """Activate a verified local sqlite3 import at its statement point."""
+    safe = sql_bindings.get(("sqlite_local_safe",), ())
+    c_mut, cls_mut, _ = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    for loc, qual in _db_import_bindings(statement):
+        if loc not in safe:
+            continue
+        if qual in {"sqlite3", "sqlite3.connect"} and not c_mut:
+            symbols[loc] = qual
+            shadowed.discard(loc)
+        if qual == "sqlite3" and not cls_mut:
+            sql_bindings[("sqlite_conn_modules",)] = sql_bindings.get(
+                ("sqlite_conn_modules",), frozenset()
+            ) | {loc}
+        elif qual == "sqlite3.Connection" and not cls_mut:
+            sql_bindings[("sqlite_conn_classes",)] = sql_bindings.get(
+                ("sqlite_conn_classes",), frozenset()
+            ) | {loc}
+
+
+def _db_python_is_sqlite_connection_class(cls, sql_bindings):
+    """Verify a direct, single-base, unmutated sqlite3.Connection subclass."""
+    if (
+        not isinstance(cls, ast.ClassDef)
+        or cls.decorator_list
+        or cls.keywords
+        or len(cls.bases) != 1
+    ):
+        return False
+    _, cls_mut, sup_shad = sql_bindings.get(("sqlite_safety",), (True, True, True))
+    if cls_mut or sup_shad:
+        return False
+    b = cls.bases[0]
+    return (
+        isinstance(b, ast.Attribute)
+        and b.attr == "Connection"
+        and isinstance(b.value, ast.Name)
+        and b.value.id in sql_bindings.get(("sqlite_conn_modules",), ())
+    ) or (
+        isinstance(b, ast.Name)
+        and b.id in sql_bindings.get(("sqlite_conn_classes",), ())
+    )
+
+
+def _db_python_execute_receiver_name(receiver, connections):
+    """Resolve an execute receiver to a local name or verified super() sentinel."""
+    if isinstance(receiver, ast.Name):
+        return receiver.id
+    if (
+        isinstance(receiver, ast.Call)
+        and isinstance(receiver.func, ast.Name)
+        and receiver.func.id == "super"
+        and not receiver.args
+        and not receiver.keywords
+        and _SQLITE_SUPER_RECEIVER in connections
+    ):
+        return _SQLITE_SUPER_RECEIVER
+    return None
+
+
+_DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
+
+
+def _db_node_has_db_activity(node, symbols):
+    """Return True if a top-level def/class can possibly emit DB queries or gaps."""
+    for n in _iter_ast_nodes(node):
+        if (
+            isinstance(n, ast.Attribute)
+            and n.attr in _DB_EXEC_ATTRS
+            or isinstance(n, ast.Name)
+            and n.id in symbols
+            or isinstance(n, ast.Call)
+            and getattr(n, "_db_callee_context", None)
+            or isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and getattr(n, "_db_field_contexts", None)
+            or isinstance(n, (ast.Import, ast.ImportFrom))
+            and _db_import_bindings(n)
+        ):
+            return True
+    return False
+
+
 def _db_python_query_native(
     tree,
     path,
@@ -4413,83 +5135,98 @@ def _db_python_query_native(
     execute,
 ):
     engines, connections = ({}, {})
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    safety = _db_python_sqlite_module_safety(tree)
+    base_sql = {
+        ("sqlite_safety",): safety,
+        ("sqlite_conn_modules",): frozenset()
+        if safety[1]
+        else frozenset(
+            k for k, v in symbols.items() if v == "sqlite3" and k not in shadowed
+        ),
+        ("sqlite_conn_classes",): frozenset()
+        if safety[1]
+        else frozenset(
+            k
+            for k, v in symbols.items()
+            if v == "sqlite3.Connection" and k not in shadowed
+        ),
+    }
     _db_python_scope_native(
         tree.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
+        *common,
         engines,
         connections,
         queries,
         gaps,
+        dict(base_sql),
         nested_scope_checks=False,
         execute=execute,
     )
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                not engines
+                and not connections
+                and not _db_node_has_db_activity(node, symbols)
+            ):
+                continue
             local_names = _db_python_argument_names(node.args)
-            local_connections = {
-                key: value
-                for key, value in connections.items()
-                if key not in local_names
-            }
             _db_python_scope_native(
                 node.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                {
-                    key: value
-                    for key, value in engines.items()
-                    if key not in local_names
-                },
-                local_connections,
+                *common,
+                {k: v for k, v in engines.items() if k not in local_names},
+                {k: v for k, v in connections.items() if k not in local_names},
                 queries,
                 gaps,
+                _db_python_local_sqlite_bindings(node.body, local_names, base_sql),
                 execute=execute,
             )
         elif isinstance(node, ast.ClassDef):
-            _db_python_query_class(
-                node,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                queries,
-                gaps,
-                execute,
-            )
+            if not _db_python_is_sqlite_connection_class(
+                node, base_sql
+            ) and not _db_node_has_db_activity(node, symbols):
+                continue
+            _db_python_query_class(node, *common, queries, gaps, execute, base_sql)
 
 
 def _db_python_query_class(
-    node, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps, execute
+    node,
+    path,
+    digest,
+    symbols,
+    shadowed,
+    dialect,
+    sqlglot,
+    exp,
+    queries,
+    gaps,
+    execute,
+    base_sql=None,
 ):
+    base_sql = base_sql or {}
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+    is_sqlite_sub = _db_python_is_sqlite_connection_class(node, base_sql)
     for method in node.body:
         if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            method_conns = (
+                {_SQLITE_SUPER_RECEIVER: "sqlite"}
+                if is_sqlite_sub
+                and not method.decorator_list
+                and (method.args.posonlyargs or method.args.args)
+                else {}
+            )
+            method_sql = _db_python_local_sqlite_bindings(
+                method.body, _db_python_argument_names(method.args), base_sql
+            )
             _db_python_scope_native(
                 method.body,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
+                *common,
                 {},
-                {},
+                method_conns,
                 queries,
                 gaps,
+                method_sql,
                 execute=execute,
             )
             contexts = getattr(method, "_db_field_contexts", ())
@@ -4507,19 +5244,7 @@ def _db_python_query_class(
                 )
                 first = len(queries)
                 _db_python_scope_native(
-                    contextual.body,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    {},
-                    {},
-                    queries,
-                    gaps,
-                    execute=execute,
+                    contextual.body, *common, {}, {}, queries, gaps, execute=execute
                 )
                 for query in queries[first:]:
                     previous = query.get("source_context")
@@ -4588,7 +5313,24 @@ def _db_python_scope_native(
 ):
     if sql_bindings is None:
         sql_bindings = {}
+    symbols, shadowed = dict(symbols), set(shadowed)
+    call_ctx = (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+    )
     for statement in statements:
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            _db_python_apply_local_import(statement, symbols, shadowed, sql_bindings)
         value = (
             statement.value
             if isinstance(statement, (ast.Assign, ast.AnnAssign))
@@ -4604,42 +5346,12 @@ def _db_python_scope_native(
             )
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if nested_scope_checks:
-                _db_python_scope_calls_native(
-                    statement,
-                    path,
-                    digest,
-                    symbols,
-                    shadowed,
-                    dialect,
-                    sqlglot,
-                    exp,
-                    engines,
-                    connections,
-                    sql_bindings,
-                    queries,
-                    gaps,
-                    execute=execute,
-                )
+                _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
             continue
         _db_python_scope_assignment(
             statement, symbols, shadowed, engines, connections, sql_bindings
         )
-        _db_python_scope_calls_native(
-            statement,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+        _db_python_scope_calls_native(statement, *call_ctx, execute=execute)
 
 
 def _db_python_scope_assignment(
@@ -4694,103 +5406,45 @@ def _db_python_scope_calls_native(
     execute,
 ):
     """Visit execute calls and nested manager scopes without crossing functions."""
+    ctx = (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+    )
     pending = [(node, False, None)]
     while pending:
         current, evaluated, target = pending.pop()
         if evaluated:
-            _db_python_apply_evaluated_call(
-                current,
-                target,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_apply_evaluated_call(current, target, *ctx, execute)
             continue
         if isinstance(
             current, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
         ):
-            _db_python_nested_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_nested_scope(current, *ctx, execute)
             continue
         if _db_python_control_flow_branches(current) is not None:
             _db_python_isolated_control_flow_calls_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute=execute,
+                current, *ctx, execute=execute
             )
             continue
         if isinstance(current, (ast.With, ast.AsyncWith)):
             _db_python_with_scope_native(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                queries,
-                gaps,
-                sql_bindings,
-                execute=execute,
+                current, *ctx[:9], queries, gaps, sql_bindings, execute=execute
             )
             continue
         if isinstance(
             current, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
         ):
-            _db_python_comprehension_scope(
-                current,
-                path,
-                digest,
-                symbols,
-                shadowed,
-                dialect,
-                sqlglot,
-                exp,
-                engines,
-                connections,
-                sql_bindings,
-                queries,
-                gaps,
-                execute,
-            )
+            _db_python_comprehension_scope(current, *ctx, execute)
             continue
         if isinstance(current, ast.Call):
             pending.append(
@@ -4805,13 +5459,10 @@ def _db_python_scope_calls_native(
 def _db_python_call_target(call, connections):
     """Capture a direct execute receiver before evaluating its arguments."""
     target = None
-    if (
-        isinstance(call.func, ast.Attribute)
-        and call.func.attr == "execute"
-        and isinstance(call.func.value, ast.Name)
-    ):
-        name = call.func.value.id
-        target = name, connections.get(name)
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "execute":
+        name = _db_python_execute_receiver_name(call.func.value, connections)
+        if name is not None:
+            target = name, connections.get(name)
     return target, dict(connections)
 
 
@@ -4831,31 +5482,13 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
-def _db_python_apply_evaluated_call(
-    call,
-    target,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_apply_evaluated_call(call, target, *rest):
     """Apply a call once, after its callee and argument expressions were visited."""
-    target, before = target
-    _db_python_evaluated_argument_escapes(
-        call, before, connections, sql_bindings, gaps, path
-    )
-    _db_python_call_effects(
-        call,
+    (
         path,
+        digest,
+        symbols,
+        shadowed,
         dialect,
         sqlglot,
         exp,
@@ -4865,7 +5498,12 @@ def _db_python_apply_evaluated_call(
         queries,
         gaps,
         execute,
+    ) = rest
+    target, before = target
+    _db_python_evaluated_argument_escapes(
+        call, before, connections, sql_bindings, gaps, path
     )
+    _db_python_call_effects(call, path, *rest[4:])
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
         return
     if target is not None:
@@ -4875,7 +5513,7 @@ def _db_python_apply_evaluated_call(
             gaps.append("python_execute_target_changed_during_arguments:" + path)
             return
         arguments = call.args + [keyword.value for keyword in call.keywords]
-        if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and any(
+        if driver in _SQLITE_DRIVERS and any(
             isinstance(
                 node, (ast.Call, ast.Await, ast.Yield, ast.YieldFrom, ast.Starred)
             )
@@ -4885,40 +5523,11 @@ def _db_python_apply_evaluated_call(
             _db_python_forget_escaped_schema((name,), sql_bindings)
             gaps.append("python_execute_argument_effect_unproven:" + path)
             return
-    execute(
-        call,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-    )
+    execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
 
 
-def _db_python_call_effects(
-    current,
-    path,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
-    if not connections:
-        return
-    arguments = list(current.args) + [keyword.value for keyword in current.keywords]
-    handled, readonly = _db_python_transfer_call(
-        current,
+def _db_python_call_effects(current, path, *rest):
+    (
         dialect,
         sqlglot,
         exp,
@@ -4928,7 +5537,11 @@ def _db_python_call_effects(
         queries,
         gaps,
         execute,
-    )
+    ) = rest
+    if not connections:
+        return
+    arguments = list(current.args) + [keyword.value for keyword in current.keywords]
+    handled, readonly = _db_python_transfer_call(current, *rest)
     escaped = set().union(
         *(_db_python_escaped_receivers(arg, connections) for arg in arguments)
     )
@@ -4939,11 +5552,11 @@ def _db_python_call_effects(
         current.func.value, ast.Name
     ):
         receiver = current.func.value.id
-        if connections.get(receiver) in {
-            "sqlite",
-            "sqlite_memory",
-            "sqlite_uncertain",
-        } and current.func.attr in {"close", "executescript", "executemany"}:
+        if connections.get(receiver) in _SQLITE_DRIVERS and current.func.attr in {
+            "close",
+            "executescript",
+            "executemany",
+        }:
             if current.func.attr == "close":
                 _db_python_invalidate_names(
                     (receiver,), engines, connections, sql_bindings
@@ -4952,7 +5565,7 @@ def _db_python_call_effects(
                 gaps.append("python_connection_method_unsupported:" + path)
                 _db_python_forget_escaped_schema((receiver,), sql_bindings)
         elif (
-            connections.get(receiver) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
+            connections.get(receiver) in _SQLITE_DRIVERS
             and current.func.attr == "rollback"
         ):
             schemas = dict(sql_bindings.get(("sqlite_receiver_schemas",), {}))
@@ -4960,22 +5573,22 @@ def _db_python_call_effects(
             sql_bindings["sqlite_receiver_schemas",] = schemas
 
 
-def _db_python_comprehension_scope(
-    current,
-    path,
-    digest,
-    symbols,
-    shadowed,
-    dialect,
-    sqlglot,
-    exp,
-    engines,
-    connections,
-    sql_bindings,
-    queries,
-    gaps,
-    execute,
-):
+def _db_python_comprehension_scope(current, *rest):
+    (
+        path,
+        digest,
+        symbols,
+        shadowed,
+        dialect,
+        sqlglot,
+        exp,
+        engines,
+        connections,
+        sql_bindings,
+        queries,
+        gaps,
+        execute,
+    ) = rest
     escaped = set()
     first = current.generators[0].iter if current.generators else None
     nodes = tuple(_iter_ast_nodes(current))
@@ -5021,26 +5634,60 @@ def _db_python_comprehension_scope(
         and (candidate.func.attr == "execute")
     ]
     if executes and all(candidate in first_nodes for candidate in executes):
-        _db_python_scope_calls_native(
-            first,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            engines,
-            connections,
-            sql_bindings,
-            queries,
-            gaps,
-            execute=execute,
-        )
+        _db_python_scope_calls_native(first, *rest[:12], execute=execute)
         return
     if executes:
         gaps.append("python_execute_comprehension_scope_unsupported:" + path)
     return
+
+
+def _db_python_nested_class_scope(
+    current, symbols, engines, connections, sql_bindings, run
+):
+    """Analyze a clean nested class whose methods stay isolated from outer handles."""
+    if current.decorator_list or current.keywords:
+        return False
+    outer = {k for k in set(connections) | set(engines) if isinstance(k, str)}
+    if any(
+        isinstance(n, (ast.Global, ast.Nonlocal))
+        or isinstance(n, ast.Name)
+        and n.id in outer
+        for n in ast.walk(current)
+    ):
+        return False
+    methods = []
+    for stmt in current.body:
+        if isinstance(stmt, ast.FunctionDef):
+            if (
+                stmt.decorator_list
+                or stmt.args.defaults
+                or any(stmt.args.kw_defaults)
+                or _db_python_argument_names(stmt.args) & set(symbols)
+            ):
+                return False
+            methods.append(stmt)
+        elif any(
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "execute"
+            for n in ast.walk(stmt)
+        ):
+            return False
+    is_sub = _db_python_is_sqlite_connection_class(current, sql_bindings)
+    for m in methods:
+        conns = (
+            {_SQLITE_SUPER_RECEIVER: "sqlite"}
+            if is_sub and (m.args.posonlyargs or m.args.args)
+            else {}
+        )
+        run(
+            m.body,
+            conns,
+            _db_python_local_sqlite_bindings(
+                m.body, _db_python_argument_names(m.args), sql_bindings
+            ),
+        )
+    return True
 
 
 def _db_python_nested_scope(
@@ -5064,60 +5711,54 @@ def _db_python_nested_scope(
         for n in ast.walk(current)
         if isinstance(n, ast.Name)
         and isinstance(n.ctx, ast.Load)
-        and (connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"})
+        and connections.get(n.id) in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
     }
     if captured:
         _db_python_forget_escaped_schema(captured, sql_bindings)
         gaps.append("python_connection_escape_schema_unknown:" + path)
+
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
+
+    def run(body, conns, bindings):
+        _db_python_scope_native(
+            body, *common, {}, conns, queries, gaps, bindings, execute=execute
+        )
+
+    if isinstance(current, ast.ClassDef) and _db_python_nested_class_scope(
+        current, symbols, engines, connections, sql_bindings, run
+    ):
+        return
     if (
         isinstance(current, ast.FunctionDef)
-        and (not current.decorator_list)
-        and (not current.args.defaults)
-        and (not any(current.args.kw_defaults))
-        and (not _db_python_argument_names(current.args) & set(symbols))
-        and (
-            not any(
-                (
-                    isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
-                    or (
-                        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                        and n is not current
-                    )
-                    or (
-                        isinstance(n, ast.Name)
-                        and n.id in set(connections) | set(engines)
-                    )
-                    for n in ast.walk(current)
-                )
+        and not current.decorator_list
+        and not current.args.defaults
+        and not any(current.args.kw_defaults)
+        and not (_db_python_argument_names(current.args) & set(symbols))
+        and not any(
+            isinstance(n, (ast.Global, ast.Nonlocal, ast.Lambda, ast.ClassDef))
+            or (
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n is not current
             )
+            or (isinstance(n, ast.Name) and n.id in set(connections) | set(engines))
+            for n in ast.walk(current)
         )
     ):
-        _db_python_scope_native(
+        run(
             current.body,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
             {},
-            {},
-            queries,
-            gaps,
-            execute=execute,
+            _db_python_local_sqlite_bindings(
+                current.body, _db_python_argument_names(current.args), sql_bindings
+            ),
         )
         return
     if any(
-        (
-            isinstance(candidate, ast.Call)
-            and isinstance(candidate.func, ast.Attribute)
-            and (candidate.func.attr == "execute")
-            for candidate in ast.walk(current)
-        )
+        isinstance(c, ast.Call)
+        and isinstance(c.func, ast.Attribute)
+        and c.func.attr == "execute"
+        for c in ast.walk(current)
     ):
         gaps.append("python_execute_nested_scope_unsupported:" + path)
-    return
 
 
 def _db_python_isolated_control_flow_calls_native(
@@ -5138,24 +5779,16 @@ def _db_python_isolated_control_flow_calls_native(
     execute,
 ):
     """Scan each alternative with a private copy of facts that cannot escape."""
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
     for branch in _db_python_control_flow_branches(node):
-        branch_engines = dict(engines)
-        branch_connections = dict(connections)
-        branch_sql = dict(sql_bindings)
         _db_python_scope_native(
             branch,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
-            branch_engines,
-            branch_connections,
+            *common,
+            dict(engines),
+            dict(connections),
             queries,
             gaps,
-            branch_sql,
+            dict(sql_bindings),
             execute=execute,
         )
     changed, escaped = (set(), set())
@@ -5203,19 +5836,14 @@ def _db_python_with_scope_native(
     execute,
 ):
     """Analyze a with body using only statically proven SQLite aliases."""
+    common = (path, digest, symbols, shadowed, dialect, sqlglot, exp)
     for item in statement.items:
         _db_python_invalidate_nested_bindings(
             item.context_expr, engines, connections, sql_bindings
         )
         _db_python_scope_calls_native(
             item.context_expr,
-            path,
-            digest,
-            symbols,
-            shadowed,
-            dialect,
-            sqlglot,
-            exp,
+            *common,
             engines,
             connections,
             sql_bindings,
@@ -5249,13 +5877,7 @@ def _db_python_with_scope_native(
                     gaps.append("python_guarded_schema_effect_unknown:" + path)
     _db_python_scope_native(
         statement.body,
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
+        *common,
         engines,
         connections,
         queries,
@@ -5284,7 +5906,7 @@ def _db_python_execute_native(
     read_statement,
 ):
     receiver = call.func.value
-    name = receiver.id if isinstance(receiver, ast.Name) else None
+    name = _db_python_execute_receiver_name(receiver, connections)
     if not call.args:
         gaps.append("python_execute_sql_missing:" + path)
         return
@@ -5303,7 +5925,9 @@ def _db_python_execute_native(
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
     if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode\s*=\s*WAL|"
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
         r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
         r"BEGIN\s+IMMEDIATE)\s*;?\s*",
         query_text,

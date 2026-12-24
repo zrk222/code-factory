@@ -26,12 +26,21 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Any, NoReturn
-from . import import_context
+from . import (
+    PrefixedCodedError,
+    fast_ast_nodes,
+    import_context,
+)
 from .import_context import (
+    CapturedImportInventory,
     application_configuration_names,
+    application_profile_configuration,
     context_call_evidence,
     order_context_candidates as _order_selection_rows,
-    application_profile_configuration,
+    prepared_security_snapshot_batch,
+    presentation_role_helpers,
+    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
+    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
 )
 
 from .context_protocol_audit import (
@@ -110,14 +119,7 @@ from .type_intent_provider_provenance import (
     _capability_reflection_names as _capability_reflection_names,
 )
 
-from .import_context import (
-    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
-    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
-)
-from . import PrefixedCodedError, fast_ast_nodes
-from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
-from .import_context import prepared_security_snapshot_batch
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -617,9 +619,10 @@ def bind_django_fixture_context(
 
 
 def _fixture_literal_candidates(tree, audit):
+    assign_types = (ast.Assign, ast.AnnAssign)
     candidates = []
     for node in fast_ast_nodes(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        if not isinstance(node, assign_types):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         literal = audit._secret_literal(node)
@@ -673,23 +676,8 @@ def provider_context_cache_helpers(contracts):
         *presentation_role_helpers(),
         *(
             getattr(roles, name)
-            for name in (
-                "declaration_fact",
-                "function_bindings",
-                "binding_occurrences",
-                "binding_statements",
-                "declared_origins",
-                "resolve_class",
-                "_method_decorators_allowed",
-                "_scope",
-                "_assignment_target",
-                "_name_origins",
-                "_assigned_origins",
-                "_direct_origins",
-                "_imported_attribute",
-                "_container_origins",
-                "_scope_scope_bindings",
-                "_scope_bindings",
+            for name in tuple(
+                "declaration_fact function_bindings binding_occurrences binding_statements declared_origins resolve_class _method_decorators_allowed _scope _assignment_target _name_origins _assigned_origins _direct_origins _imported_attribute _container_origins _scope_scope_bindings _scope_bindings".split()
             )
         ),
         *(
@@ -771,34 +759,6 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
-def _scan_auth_key(workspace):
-    """Never trust a key in the checkout or in the configurable cache directory."""
-    home = Path.home().resolve() / ".factoryline"
-    if home.resolve() != home or home.is_relative_to(workspace):
-        return None
-    home.mkdir(mode=0o700, exist_ok=True, parents=True)
-    path = home / "python-scan-v1.key"
-    try:
-        with os.fdopen(
-            os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o600,
-            ),
-            "wb",
-        ) as f:
-            f.write(os.urandom(32))
-    except FileExistsError:
-        pass
-    meta = path.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
-        return None
-    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
-        return None
-    key = path.read_bytes() if meta.st_size == 32 else b""
-    return key if len(key) == 32 else None
-
-
 def _scan_input_key(root, options):
     """Bind shared inputs separately from the full list of source byte bindings."""
     audit = _review_backend()
@@ -853,6 +813,7 @@ def _scan_input_key(root, options):
 
 
 def _scan_memo(workspace, options):
+    from .context_protocol_audit import _scan_auth_key
     from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
 
     folder = _static_scan_cache_dir()
@@ -897,6 +858,7 @@ def _dispatch_security_scan_jobs(
             test_file_patterns,
             security_only,
             source_model_out,
+            scan_one,
         )
         if spawned is not None:
             return spawned
@@ -909,7 +871,7 @@ def _snapshot_reuse(files, snapshots, workspace, retained):
     """Only a complete parse can support reuse of previously finished rows."""
     start = (_SCAN_STATS.get() or {}).get("reuse_rows")
     complete = len(snapshots) == len(files)
-    return start(workspace, retained) if start and complete else None
+    return start(workspace, retained, snapshots) if start and complete else None
 
 
 def _consume_security_snapshots(
@@ -1180,7 +1142,8 @@ def _scan_security_source(
         )
         tree._oracle_source_sha256 = binding["sha256"]
         encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
-        tree._oracle_source_lines = data.decode(encoding).splitlines()
+        source_text = data.decode(encoding)
+        tree._oracle_source_lines = source_text.splitlines()
     except (OSError, UnicodeError, audit.RuntimeAuditError) as exc:
         return _security_source_failure(
             audit,
@@ -1225,6 +1188,7 @@ def _scan_security_source(
             oracle_context,
             test_file_patterns,
             (oracle_context or {}).get("_tenant_policy_applies", False),
+            source_text=source_text,
         )
     return binding, findings, "audited"
 
@@ -1753,11 +1717,7 @@ def _async_runner_snapshot_records(root, eligible, snapshots, audit):
     for path, tree in snapshots.items():
         if path not in eligible or not _async_runner_snapshot_candidate(path, tree):
             continue
-        oversized = False
-        for count, _node in enumerate(ast.walk(tree), start=1):
-            if count > MAX_AST_NODES:
-                oversized = True
-                break
+        oversized = fast_ast_nodes(tree, limit=MAX_AST_NODES) is None
         source_sha = getattr(tree, "_oracle_source_sha256", None)
         if not _is_sha256(source_sha):
             continue
@@ -2572,12 +2532,14 @@ def _database_workspace_context(
             "source_manifest": [],
         }
     else:
+        candidates = set()
+        if not (paths or released or config or gaps or config_binding):
+            candidates = iq._sqlite_only_sources(selected)
+        dialect = config.get("dialect", "sqlite" if candidates else "postgres")
+        order = config.get("migration_order")
         if oracle_snapshots is None and not released:
-            result = iq.database_structure(
-                selected,
-                config.get("dialect", "postgres"),
-                migration_order=config.get("migration_order"),
-            )
+            trees = None
+            result = iq.database_structure(selected, dialect, migration_order=order)
         else:
             trees = streamed.trees | {
                 path.relative_to(root).as_posix(): tree
@@ -2586,14 +2548,15 @@ def _database_workspace_context(
                 and getattr(tree, "_oracle_source_sha256", None)
                 == hashlib.sha256(raw).hexdigest()
             }
-            result = iq._database_structure(
-                selected,
-                config.get("dialect", "postgres"),
-                config.get("migration_order"),
-                trees,
-                released,
-            )
-        if "dialect" not in config:
+            result = iq._database_structure(selected, dialect, order, trees, released)
+        from . import database_context_audit as dca
+
+        imported_schemas = iq.resolve_imported_ddl_tables(
+            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+        )
+        if "dialect" not in config and not iq._sqlite_projection_confirmed(
+            result, candidates
+        ):
             gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:
@@ -2601,6 +2564,8 @@ def _database_workspace_context(
     result["discovery"] = _database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
+    if locals().get("imported_schemas"):
+        result["discovery"]["imported_schema_modules"] = imported_schemas
     if released:
         result["discovery"]["python_sources_streamed"] = len(released)
     result["configuration_sources"] = bindings

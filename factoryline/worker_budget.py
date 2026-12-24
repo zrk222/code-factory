@@ -729,9 +729,9 @@ def _worker_results(run, items, workers, kind):
 
 
 _SPAWN_POOL_LOCK = Lock()
-_SPAWN_POOL: tuple[Any, int] | None = None
+_SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
-_SPAWN_POOL_SIZE = 4
+_SPAWN_POOL_SIZE = 8  # The scan limit. Processes start on demand.
 
 
 def spawn_pool_failure() -> str | None:
@@ -752,74 +752,76 @@ def persistent_spawn_pool(workers: int):
 
     global _SPAWN_POOL
     with _SPAWN_POOL_LOCK:
-        current = _SPAWN_POOL
-        if current is not None and current[1] >= workers:
-            return current[0]
-        size = max(workers, _SPAWN_POOL_SIZE)
+        if _SPAWN_POOL is not None:
+            return _SPAWN_POOL
+        # Never retire the executor under a caller still preparing its first submission.
         context = multiprocessing.get_context("spawn")
-        _SPAWN_POOL = ProcessPoolExecutor(size, mp_context=context), size
-        pool = _SPAWN_POOL[0]
-    if current is None:
+        pool = ProcessPoolExecutor(_SPAWN_POOL_SIZE, mp_context=context)
+        _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)
-    else:
-        current[0].shutdown(wait=False, cancel_futures=True)
     return pool
 
 
-def retire_spawn_pool(reason: str | None = None) -> None:
+def retire_spawn_pool(reason: str | None = None, *, expected=...) -> None:
     """Stop the pool. A reason keeps spawn pools off for the rest of the process."""
     global _SPAWN_POOL, _SPAWN_POOL_FAILURE
     with _SPAWN_POOL_LOCK:
+        if expected is not ... and _SPAWN_POOL is not expected:
+            return
         current, _SPAWN_POOL = _SPAWN_POOL, None
         if reason is not None:
             _SPAWN_POOL_FAILURE = reason
     if current is not None:
-        current[0].shutdown(wait=False, cancel_futures=True)
+        current.shutdown(wait=False, cancel_futures=True)
 
 
 _NATIVE_ACCEL_FAILED: str | None = None
 
 
+def _note_native_failure(exc):
+    global _NATIVE_ACCEL_FAILED
+    with _SPAWN_POOL_LOCK:
+        _NATIVE_ACCEL_FAILED = type(exc).__name__
+
+
 def _native_mod():
     """Return optional compiled Rust `_cf_fast` extension if installed and healthy."""
-    global _NATIVE_ACCEL_FAILED
-    if _NATIVE_ACCEL_FAILED is not None:
-        return None
-
+    with _SPAWN_POOL_LOCK:
+        if _NATIVE_ACCEL_FAILED is not None:
+            return None
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
         if not all(
-            callable(getattr(mod, name, None))
-            for name in ("python_file_stats_parallel", "sha256_files_parallel")
+            callable(getattr(mod, n, None))
+            for n in ("python_file_stats_parallel", "sha256_files_parallel")
         ):
             raise AttributeError("Incomplete native API")
         return mod
-    except ModuleNotFoundError as exc:
-        if exc.name != "_cf_fast":
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
     except Exception as exc:
-        _NATIVE_ACCEL_FAILED = type(exc).__name__
+        if not isinstance(exc, ModuleNotFoundError) or exc.name != "_cf_fast":
+            _note_native_failure(exc)
     return None
 
 
 def native_accelerator_status() -> dict[str, Any]:
     """Report the actual runtime. Never leak loader diagnostics to a viewer."""
-    global _NATIVE_ACCEL_FAILED
     mod = _native_mod()
     try:
         ver = mod.version() if mod is not None else None
         if mod is not None and (not isinstance(ver, str) or not ver.strip()):
             raise ValueError("Invalid version")
     except Exception as exc:
-        _NATIVE_ACCEL_FAILED = type(exc).__name__
+        _note_native_failure(exc)
         mod = ver = None
+    with _SPAWN_POOL_LOCK:
+        reason = _NATIVE_ACCEL_FAILED
     return {
         "schema": "factory.native-accelerator.v1",
         "backend": "rust" if mod is not None else "python",
         "available": mod is not None,
         "version": str(ver) if ver else None,
-        "fallback_reason": _NATIVE_ACCEL_FAILED,
+        "fallback_reason": reason,
         "fail_closed_fallback": True,
     }
 
@@ -844,7 +846,6 @@ def _batch_value(value, stats):
 
 def _file_batch(paths, *, stats):
     """Require one ordered result per input. Recompute the entire batch on failure."""
-    global _NATIVE_ACCEL_FAILED
 
     names = list(dict.fromkeys(str(Path(p)) for p in paths))
     method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
@@ -858,7 +859,7 @@ def _file_batch(paths, *, stats):
                 result[path] = _batch_value(value, stats)
             return result
         except Exception as exc:
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
+            _note_native_failure(exc)
     result = {}
     for name in names:
         try:
@@ -887,8 +888,6 @@ def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
 # Tracked-file size scans used by the architecture size guard.
 
 SIZE_COVERAGE_MAX_LINES = 6_000
-
-
 SIZE_COVERAGE_MAX_BYTES = 240_000
 
 

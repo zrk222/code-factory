@@ -396,6 +396,13 @@
         "candidate_tag": "v0.56.0",
         "environment": "pypi",
         "owner_request": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED"
+      },
+      {
+        "version": "0.56.1",
+        "channel": "core",
+        "candidate_tag": "v0.56.1",
+        "environment": "pypi",
+        "owner_request": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this"
       }
     ]
   },

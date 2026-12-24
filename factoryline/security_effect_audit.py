@@ -432,15 +432,20 @@ def _writes_builtins_opaquely(nodes):
         for item in node.names
         if item.name == "builtins"
     }
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
-    return any(
-        _patches_built_name(node)
-        or _builtins_reference(node, aliases)
-        and _builtins_use_is_opaque(node, parents)
-        for node in nodes
-    )
+    parents = None
+    for node in nodes:
+        if _patches_built_name(node):
+            return True
+        if _builtins_reference(node, aliases):
+            if parents is None:
+                parents = {
+                    id(child): parent
+                    for parent in nodes
+                    for child in ast.iter_child_nodes(parent)
+                }
+            if _builtins_use_is_opaque(node, parents):
+                return True
+    return False
 
 
 def _writes_module_opaquely(node):
@@ -540,33 +545,70 @@ def bounded_ast_text(node):
     return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
 
 
+_MISSING = object()
+_STDLIB_AST_MODS = frozenset({"ast", "_ast"})
+_AST_CLASS_META: dict[
+    type, tuple[str, str, tuple[str, ...], bool, bool, frozenset[str]]
+] = {}
+
+
 def _compact_ast_text(node):
     if isinstance(node, list):
         return "[" + ", ".join(map(_compact_ast_text, node)) + "]"
     if not isinstance(node, ast.AST):
         return repr(node)
-    cls = type(node)
-    fields, attributes = node._fields, node._attributes
-    if not fields and not attributes:
-        return cls.__name__ + "()"
-    if attributes and (
-        attributes != _LOCATION
-        or node.end_lineno is None
-        or node.end_col_offset is None
-    ):
-        return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+    t, ndict = type(node), node.__dict__
+    if "_fields" not in ndict and "_attributes" not in ndict:
+        meta = _AST_CLASS_META.get(t)
+        if meta is None and t.__module__ in _STDLIB_AST_MODS:
+            fields, attrs = t._fields, t._attributes
+            defaults = frozenset(f for f in fields if getattr(t, f, _MISSING) is None)
+            meta = (
+                t.__name__,
+                t.__name__ + "()",
+                fields,
+                bool(attrs),
+                attrs == _LOCATION,
+                defaults,
+            )
+            _AST_CLASS_META[t] = meta
+        if meta is not None:
+            return _standard_ast_text(node, ndict, meta)
+    return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+
+
+def _standard_ast_text(node, ndict, meta, _missing=_MISSING, _show_none=_SHOW_NONE):
+    cls_name, empty_repr, fields, has_attrs, is_loc, none_defaults = meta
+    if not fields and not has_attrs:
+        return empty_repr
+    if has_attrs:
+        if not is_loc:
+            return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+        end_lineno = getattr(node, "end_lineno", None)
+        end_col_offset = getattr(node, "end_col_offset", None)
+        if (
+            end_lineno is None
+            or end_col_offset is None
+            or not {"lineno", "col_offset"} <= ndict.keys()
+        ):
+            return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
     parts = []
+    parts_append = parts.append
     for name in fields:
-        value = getattr(node, name)
-        if value is None and not _SHOW_NONE and getattr(cls, name, ...) is None:
+        value = ndict.get(name, _missing)
+        if value is _missing:
+            value = getattr(node, name)
+        if value is None and not _show_none and name in none_defaults:
             continue
-        parts.append(name + "=" + _compact_ast_text(value))
-    if attributes:
-        parts.append(
-            f"lineno={node.lineno!r}, col_offset={node.col_offset!r}, "
-            f"end_lineno={node.end_lineno!r}, end_col_offset={node.end_col_offset!r}"
+        parts_append(name + "=" + _compact_ast_text(value))
+    if has_attrs:
+        lineno = ndict["lineno"]
+        col_offset = ndict["col_offset"]
+        parts_append(
+            f"lineno={lineno!r}, col_offset={col_offset!r}, "
+            f"end_lineno={end_lineno!r}, end_col_offset={end_col_offset!r}"
         )
-    return cls.__name__ + "(" + ", ".join(parts) + ")"
+    return cls_name + "(" + ", ".join(parts) + ")"
 
 
 def _node_subtree_total(node, sizes: dict[int, int]) -> int:
@@ -602,42 +644,63 @@ def _queue_unmeasured_children(node, sizes: dict[int, int], stack: list) -> None
 
 
 def _subtree_ast_sizes(root) -> dict[int, int]:
-    """Single-pass O(N) DAG-safe bottom-up AST node counts capped at 129."""
+    """Iterative postorder, preserving repeated children and rejecting cycles."""
     if not isinstance(root, ast.AST):
         return {}
-    sizes: dict[int, int] = {}
-    active: set[int] = set()
-    stack: list[tuple[ast.AST, bool]] = [(root, False)]
+    sizes, active = {}, set()
+    stack = [(root, False)]
     while stack:
         node, done = stack.pop()
         nid = id(node)
         if done:
-            active.discard(nid)
-            sizes[nid] = _node_subtree_total(node, sizes)
-            continue
-        if nid in sizes:
-            continue
-        if nid in active:
-            return {}
-        active.add(nid)
-        stack.append((node, True))
-        _queue_unmeasured_children(node, sizes, stack)
+            active.remove(nid)
+            total = 1
+            for child in ast.iter_child_nodes(node):
+                total += sizes[id(child)]
+                if total >= 129:
+                    break
+            sizes[nid] = min(total, 129)
+        elif nid not in sizes:
+            if nid in active:
+                return {}
+            active.add(nid)
+            stack.append((node, True))
+            stack.extend(
+                (c, False) for c in ast.iter_child_nodes(node) if id(c) not in sizes
+            )
     return sizes
+
+
+def _set_direct_security_parents(parent, _AST, _list) -> list:
+    children = []
+    ndict = parent.__dict__
+    if "_fields" in ndict:
+        for child in _direct_ast_children(parent, _AST, _list):
+            child.__dict__["_security_parent"] = parent
+            children.append(child)
+        return children
+    for field in parent._fields:
+        val = ndict.get(field)
+        if type(val) is _list:
+            for child in val:
+                if isinstance(child, _AST):
+                    child.__dict__["_security_parent"] = parent
+                    children.append(child)
+        elif isinstance(val, _AST):
+            val.__dict__["_security_parent"] = parent
+            children.append(val)
+    return children
 
 
 def _bind_security_parents(tree: ast.AST, nodes=None) -> None:
     _AST, _list = ast.AST, list
-    if nodes is None:
-        stack = [tree]
-        while stack:
-            parent = stack.pop()
-            for child in _direct_ast_children(parent, _AST, _list):
-                child.__dict__["_security_parent"] = parent
-                stack.append(child)
+    if nodes is not None:
+        for parent in nodes:
+            _set_direct_security_parents(parent, _AST, _list)
         return
-    for parent in nodes:
-        for child in _direct_ast_children(parent, _AST, _list):
-            child.__dict__["_security_parent"] = parent
+    stack = [tree]
+    while stack:
+        stack.extend(_set_direct_security_parents(stack.pop(), _AST, _list))
 
 
 def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):

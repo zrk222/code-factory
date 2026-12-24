@@ -9,6 +9,9 @@ Deterministic: sorted walk, no network, no subprocess.
 from __future__ import annotations
 
 import hashlib
+import time
+from contextlib import contextmanager
+from threading import RLock
 import json
 import os
 import re
@@ -17,6 +20,51 @@ from itertools import chain, islice
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
+
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+    import fcntl
+
+_DISK_CACHE_LOCK = RLock()
+
+
+@contextmanager
+def _disk_cache_file_lock(cache_path: Path):
+    lock_path = cache_path.with_suffix(cache_path.suffix + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with _DISK_CACHE_LOCK:
+        fh = open(lock_path, "a+b")
+        locked = False
+        try:
+            deadline = time.monotonic() + 2.0
+            while True:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.01)
+            yield locked
+        finally:
+            if locked:
+                try:
+                    if msvcrt is not None:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
+
 
 # Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
 # regex that suppresses the finding when it matches the same line (e.g. an
@@ -526,32 +574,33 @@ def _scan_text(
 ) -> list[Finding]:
     findings: list[Finding] = []
     rules = RULES.get(lang, [])
-    if not rules:
-        return findings
-    if cached == []:
-        return findings
-    lines = text.splitlines()
-    if cached is not None and any(i >= len(lines) for i in cached):
-        cached = None
-    if lang in {"kotlin", "rust", "shell", "powershell"}:
-        hits = sorted(
-            _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
-        )
-    else:
-        hits = _line_hits(lines, rules, native, cached)
-    for index, rule in hits:
-        f = Finding(
-            rule_id=rule["rule_id"],
-            level=rule["severity"],
-            cwe=rule["cwe"],
-            message=rule["message"],
-            uri=rel,
-            line=index + 1,
-            snippet=lines[index].strip()[:240],
-            sha256="",
-        )
-        f.sha256 = f.evidence_digest()
-        findings.append(f)
+    if rules and cached != []:
+        lines = text.splitlines()
+        if cached is not None and any(i >= len(lines) for i in cached):
+            cached = None
+        if lang in {"kotlin", "rust", "shell", "powershell"}:
+            hits = sorted(
+                _config_hits(lines, lang, rules, native, cached), key=lambda hit: hit[0]
+            )
+        else:
+            hits = _line_hits(lines, rules, native, cached)
+        for index, rule in hits:
+            f = Finding(
+                rule_id=rule["rule_id"],
+                level=rule["severity"],
+                cwe=rule["cwe"],
+                message=rule["message"],
+                uri=rel,
+                line=index + 1,
+                snippet=lines[index].strip()[:240],
+                sha256="",
+            )
+            f.sha256 = f.evidence_digest()
+            findings.append(f)
+    from . import scan_enterprise_source
+
+    for row in scan_enterprise_source(text, lang, rel):
+        findings.append(Finding(**row))
     return findings
 
 
@@ -902,3 +951,44 @@ def compile_patterns() -> None:
 
 
 compile_patterns()
+
+
+def _yaml_documents(text):
+    """Parse without building objects, so tags and templates run nothing."""
+    import yaml
+
+    try:
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+    except yaml.YAMLError:
+        raise ValueError("invalid YAML") from None
+
+
+def _gitlab_job_has_script(job):
+    if job.id != "mapping":
+        return False
+    script = next((val for key, val in job.value if key.value == "script"), None)
+    if script is None:
+        return False
+    lines = script.value if script.id == "sequence" else [script]
+    return bool(lines) and all(
+        line.id == "scalar"
+        and line.tag == "tag:yaml.org,2002:str"
+        and line.value.strip()
+        for line in lines
+    )
+
+
+def _workflow_structure(documents, gitlab):
+    """Validate CI workflow shapes without constructing YAML objects."""
+    if len(documents) != 1:
+        raise ValueError("expected one workflow")
+    root = documents[0]
+    if gitlab:
+        if root.id != "mapping" or not any(
+            _gitlab_job_has_script(job) for _, job in root.value
+        ):
+            raise ValueError("GitLab template needs a job with script commands")
+        return
+    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
+    if not {"on", "jobs"} <= set(keys):
+        raise ValueError("workflow needs on and jobs")

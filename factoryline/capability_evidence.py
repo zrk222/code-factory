@@ -11,7 +11,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .runtime_audit_process import run_bounded_command
-from . import CodedError
+from . import CodedError, compat_sha, file_sha256
 
 SCHEMA = "factory.capability-evidence-manifest.v1"
 MATURITY = frozenset(
@@ -314,3 +314,116 @@ def audit_capability_evidence(
         if not source_unchanged or not _evidence_unchanged(workspace, claim):
             execution.update(passed=False, evidence_changed=True)
     return _report(source, claims, executions, execute)
+
+
+# Observed sessions are evidence. Reading one requires no execution runtime.
+SESSION_RECEIPT_SCHEMA = "factory.observed-session.v1"
+
+
+class SessionRecorderError(CodedError):
+    pass
+
+
+def session_relative(root: Path, path: Path, field: str) -> tuple[Path, str]:
+    """Resolve an observed file and reject paths outside the session workspace."""
+    resolved = path.resolve()
+    try:
+        relative = resolved.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise SessionRecorderError(
+            "SESSION_PATH_OUT_OF_SCOPE", f"{field} must stay inside the workspace"
+        ) from exc
+    return resolved, relative
+
+
+def load_session_input(
+    root: Path, path: Path, field: str
+) -> tuple[dict[str, Any], Path, str]:
+    """Read an object once and return both its absolute and workspace-relative paths."""
+    value, resolved, relative, _ = _session_document(root, path, field)
+    return value, resolved, relative
+
+
+def _session_document(root: Path, path: Path, field: str):
+    resolved, relative = session_relative(root, path, field)
+    try:
+        raw = resolved.read_bytes()
+        value = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SessionRecorderError(
+            "SESSION_INPUT_UNREADABLE", f"cannot read {field}: {relative}"
+        ) from exc
+    if not isinstance(value, dict):
+        raise SessionRecorderError(
+            "SESSION_INPUT_INVALID", f"{field} must be a JSON object"
+        )
+    return value, resolved, relative, raw
+
+
+def inside_session_scope(path: str, scopes: list[str]) -> bool:
+    """Match the full path or a descendant of a declared session directory."""
+    return any(
+        scope == "." or path == scope or path.startswith(scope.rstrip("/") + "/")
+        for scope in scopes
+    )
+
+
+def verify_session_receipt(root: Path, receipt_path: Path) -> dict[str, Any]:
+    """Verify the receipt digest and its bound result and validation files."""
+    verification, _, _ = session_evidence(root, receipt_path)
+    return verification
+
+
+def session_evidence(root: Path, receipt_path: Path):
+    """Verify and bind a single read so the projected facts cannot drift."""
+    workspace = Path(root).resolve()
+    value, _, relative, raw = _session_document(
+        workspace, receipt_path, "session receipt"
+    )
+    return (
+        _verify_session(workspace, value, relative),
+        value,
+        hashlib.sha256(raw).hexdigest(),
+    )
+
+
+def _verify_session(workspace: Path, value: dict, relative: str) -> dict:
+    digest = value.get("session_sha256")
+    core = {key: item for key, item in value.items() if key != "session_sha256"}
+    if value.get("schema") != SESSION_RECEIPT_SCHEMA or digest != compat_sha(core):
+        return {
+            "schema": SESSION_RECEIPT_SCHEMA,
+            "marker": "OBSERVED_SESSION_INVALID",
+            "ok": False,
+            "path": relative,
+        }
+    for name in ("result", "verification"):
+        binding = value.get(name)
+        if (
+            not isinstance(binding, dict)
+            or set(binding) != {"path", "sha256"}
+            or not isinstance(binding["path"], str)
+        ):
+            return {
+                "schema": SESSION_RECEIPT_SCHEMA,
+                "marker": "OBSERVED_SESSION_INVALID",
+                "ok": False,
+                "path": relative,
+            }
+        bound, _ = session_relative(workspace, workspace / binding["path"], name)
+        if not bound.is_file() or file_sha256(bound) != binding["sha256"]:
+            return {
+                "schema": SESSION_RECEIPT_SCHEMA,
+                "marker": "OBSERVED_SESSION_STALE",
+                "ok": False,
+                "path": relative,
+                "reason": name,
+            }
+    return {
+        "schema": SESSION_RECEIPT_SCHEMA,
+        "marker": "OBSERVED_SESSION_VERIFIED",
+        "ok": True,
+        "path": relative,
+        "session_sha256": digest,
+        "passed": value.get("passed"),
+    }

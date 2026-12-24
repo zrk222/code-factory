@@ -5718,3 +5718,147 @@ def test_timeout_kills_descendant_that_inherits_streams(tmp_path: Path):
     assert execution["timed_out"] is True
     assert execution["cleanup_confirmed"] is True
     assert __import__("time").monotonic() - started < 10
+
+
+def test_assemble_with_lock_closes_lock_fd_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from factoryline import assembly
+
+    closed: list[int] = []
+    real_close = assembly.os.close
+
+    def track_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(assembly.os, "close", track_close)
+    monkeypatch.setattr(
+        assembly,
+        "_assemble_locked_state",
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    result = assembly._assemble_with_lock(tmp_path, "fd-once", None, None, None, None)
+    assert result == {"ok": True}
+    assert len(closed) == 1
+
+
+def test_write_atomic_json_retries_transient_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from factoryline import contract
+
+    real_replace = contract.os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise PermissionError("transient reader lock")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(contract.os, "replace", flaky_replace)
+    target = tmp_path / "state.json"
+    contract.write_atomic_json(target, {"ok": True})
+    assert attempts == 3
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
+
+
+def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from factoryline import worker_budget
+
+    shutdown_calls: list[dict[str, object]] = []
+
+    class FakePool:
+        def __init__(self, size: int, **_kwargs):
+            self.size = size
+
+        def shutdown(self, wait: bool = True, cancel_futures: bool = False):
+            shutdown_calls.append(
+                {"size": self.size, "wait": wait, "cancel_futures": cancel_futures}
+            )
+
+    monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", FakePool)
+    monkeypatch.setattr(worker_budget, "_SPAWN_POOL", None)
+    try:
+        pool_small = worker_budget.persistent_spawn_pool(2)
+        pool_large = worker_budget.persistent_spawn_pool(8)
+        # A concurrent scan may still be between obtaining the pool and submitting.
+        assert not shutdown_calls
+        assert pool_large is pool_small and pool_large.size == 8
+        worker_budget.retire_spawn_pool("old worker", expected=object())
+        assert worker_budget.persistent_spawn_pool(2) is pool_large
+        assert not shutdown_calls
+    finally:
+        worker_budget.retire_spawn_pool()
+
+
+def test_verify_compiled_target_binds_inventory_and_ignores_project_cache(
+    tmp_path, monkeypatch
+):
+    from factoryline import target_compiler as tc
+
+    (tmp_path / ".factory").mkdir()
+    source = tmp_path / "main.py"
+    source.write_text("value = 1", encoding="utf-8")
+    scan = tc.scan_enterprise_tree
+
+    def trusted_scan(*args, **kwargs):
+        assert kwargs.get("cache_path") is None
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(tc, "scan_enterprise_tree", trusted_scan)
+    before = tc.verify_compiled_target(tmp_path)
+    assert before["verdict"] == "PASS"
+    assert before["build_execution_verified"] is False
+    source.write_text("value = 2", encoding="utf-8")
+    after = tc.verify_compiled_target(tmp_path)
+    assert before["verification_sha256"] != after["verification_sha256"]
+    assert before["source_inventory_sha256"] != after["source_inventory_sha256"]
+    assert (
+        tc.verify_compiled_target(tmp_path, candidate_abi={"x": "int"})["verdict"]
+        == "INCOMPLETE"
+    )
+
+
+def test_verify_compiled_target_rejects_missing_dependency_license_evidence(tmp_path):
+    from factoryline.target_compiler import verify_compiled_target
+
+    (tmp_path / "main.py").write_text("n = 2", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("demo==1.0", encoding="utf-8")
+    for licenses in (None, [], [{"name": "other", "license": "MIT"}]):
+        result = verify_compiled_target(tmp_path, package_licenses=licenses)
+        assert result["verdict"] == "INCOMPLETE"
+        assert result["unlicensed_packages"] == ["demo"]
+    good = verify_compiled_target(
+        tmp_path, package_licenses=[{"name": "demo", "license": "MIT"}]
+    )
+    assert good["verdict"] == "PASS"
+    assert good["sbom"]["cyclonedx_components"] == 1
+    assert good["sbom"]["spdx_packages"] == 1
+    assert good["release_approval"] is False
+
+
+def test_verify_compiled_target_ci_needs_sbom_and_licenses(tmp_path):
+    from factoryline.target_compiler import _verify_enterprise_ci
+
+    root = tmp_path / "target"
+    root.mkdir()
+    (root / "main.py").write_text("x=1", encoding="utf-8")
+    (root / "requirements.txt").write_text("demo==1", encoding="utf-8")
+    out = tmp_path / "result.json"
+    with pytest.raises(ValueError, match="INCOMPLETE"):
+        _verify_enterprise_ci(root, out)
+    policy = root / ".cf-licenses.json"
+    policy.write_text('[{"name":"demo","license":"MIT"}]', encoding="utf-8")
+    _verify_enterprise_ci(root, out)
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result["verdict"] == "PASS"
+    assert result["spdx"]["packages"][0]["name"] == "demo"
+    assert result["cyclonedx"]["components"][0]["name"] == "demo"
+    policy.write_text('[{"name":"demo","license":"GPL-3.0-only"}]', encoding="utf-8")
+    with pytest.raises(ValueError, match="BLOCK"):
+        _verify_enterprise_ci(root, out)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.56.0"
+version = "0.56.1"
 description = "Audit code locally, challenge tests and assemble features with security checks, SARIF review and evidence tied to each change."
 authors = [
   { name = "Richard Katz" },
@@ -236,4 +236,4 @@ factoryline = ["**/__pycache__/*", "**/*.py[cod]"]
 "share/code-factory/antigravity/rules" = ["plugins/code-factory-antigravity/rules/AGENTS.md"]
 "share/code-factory/antigravity/skills/cf-audit" = ["plugins/code-factory-antigravity/skills/cf-audit/SKILL.md"]
 "share/code-factory/antigravity/assets" = ["plugins/code-factory-antigravity/assets/logo.svg"]
-"share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs"]
+"share/code-factory/t3" = ["t3.json", "scripts/t3_checkpoint_projection.mjs", "scripts/cf-proof.ts"]

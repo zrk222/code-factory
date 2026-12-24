@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -161,6 +161,27 @@ test('receipt MAC creation is stable for the local key and rejects corrupt key b
   }
 });
 
+test('build audit refuses a hard-linked turn marker before writing or running checks', (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'muse-marker-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const state = path.join(directory, 'cf-build-audit');
+  mkdirSync(state);
+  const original = path.join(directory, 'original');
+  writeFileSync(original, 'unchanged');
+  const key = createHash('sha256').update(`s|t|${directory}`).digest('hex');
+  linkSync(original, path.join(state, `${key}.jsonl`));
+  const launcher = `import { buildAudit } from ${JSON.stringify(new URL('../hooks/audit.mjs', import.meta.url).href)};
+    buildAudit({ cwd: process.env.MUSE_PLUGIN_DATA_DIR, session_id: 's', turn_id: 't',
+      tool_name: 'Bash', tool_input: { command: 'npm run build' } },
+      { runRtk() { throw new Error('unexpected check'); }, emit: console.log });`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', launcher], {
+    encoding: 'utf8', timeout: 5000, env: { ...process.env, MUSE_PLUGIN_DATA_DIR: directory },
+  });
+  assert.equal(readFileSync(original, 'utf8'), 'unchanged');
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /could not create its timeout-enforcement marker/);
+});
+
 test('runHook honors explicit event matching and ignores unrelated hook events', () => {
   const audit = fileURLToPath(new URL('../hooks/audit.mjs', import.meta.url));
   const directory = mkdtempSync(path.join(os.tmpdir(), 'muse-run-hook-'));
@@ -175,5 +196,148 @@ test('runHook honors explicit event matching and ignores unrelated hook events',
     assert.ok(readFileSync(audit, 'utf8').includes('runHook(expectedEvent)'));
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('server skips blank stdin lines without emitting parse errors', () => {
+  const input = `\n   \r\n${JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping' })}\n\n`;
+  const child = spawnSync(process.execPath, [server], { input, encoding: 'utf8', timeout: 5_000 });
+  assert.equal(child.status, 0, child.stderr);
+  const lines = child.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].id, 42);
+  assert.deepEqual(lines[0].result, {});
+});
+
+test('batch replies preserve request IDs and omit notification responses', () => {
+  const input = JSON.stringify([
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 0, method: 'ping' },
+    { jsonrpc: '2.0', id: 'audit', method: 'tools/call', params: {name: 'cf_readiness', arguments: {workspace: 'relative'}} },
+  ]) + '\n';
+  const child = spawnSync(process.execPath, [server], { input, encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.status, 0, child.stderr);
+  const replies = JSON.parse(child.stdout);
+  assert.deepEqual(replies.map(reply => reply.id), [0, 'audit']);
+  assert.deepEqual(replies[0].result, {});
+  assert.ok(replies[1].error || replies[1].result?.isError);
+});
+
+test('stopCheck blocks corrupt, pending, invalid and mismatched state, and clears exact matches', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'muse-stop-check-'));
+  const stateDir = path.join(directory, 'cf-build-audit');
+  mkdirSync(stateDir, { recursive: true });
+  const key = createHash('sha256').update(`s|t|${directory}`).digest('hex');
+  const marker = path.join(stateDir, `${key}.jsonl`);
+  const auditUrl = JSON.stringify(new URL('../hooks/audit.mjs', import.meta.url).href);
+  const runStop = (message) => spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `import { runHook } from ${auditUrl}; runHook('Stop');`],
+    {
+      input: JSON.stringify({
+        hook_event_name: 'Stop',
+        cwd: directory,
+        session_id: 's',
+        turn_id: 't',
+        last_assistant_message: message,
+      }),
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { ...process.env, MUSE_PLUGIN_DATA_DIR: directory },
+    },
+  );
+  try {
+    // 1. Corrupt marker blocks.
+    writeFileSync(marker, '{not-json\n');
+    let res = runStop('Code Factory: pass');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block');
+    assert.match(JSON.parse(res.stdout).reason, /empty or corrupt/);
+
+    // 2. Pending started record without completed record forces incomplete reporting.
+    writeFileSync(marker, JSON.stringify({ phase: 'started', audit_id: 'a1' }) + '\n');
+    res = runStop('Code Factory: pass\nForgeLine: pass\nAppForge: pass\nSaaSForge: pass\nFull-depth penetration: incomplete');
+    assert.equal(JSON.parse(res.stdout).decision, 'block');
+    assert.match(JSON.parse(res.stdout).reason, /expected incomplete/);
+
+    // 3. Invalid outcomes block fail-closed.
+    writeFileSync(marker, JSON.stringify({ phase: 'completed', audit_id: 'a2', outcomes: { codeFactory: 'maybe' } }) + '\n');
+    res = runStop('Code Factory: pass');
+    assert.equal(JSON.parse(res.stdout).decision, 'block');
+    assert.match(JSON.parse(res.stdout).reason, /invalid/);
+
+    // 4. Exact matching labels pass and clear the marker file.
+    writeFileSync(
+      marker,
+      JSON.stringify({
+        phase: 'completed',
+        audit_id: 'a3',
+        summary: 'Verified local lanes.',
+        outcomes: {
+          codeFactory: 'passed',
+          forgeLine: 'passed',
+          appForge: 'not_routed',
+          saasForge: 'not_routed',
+          deepPenetration: 'incomplete',
+        },
+      }) + '\n',
+    );
+    const matching = [
+      'Code Factory: passed',
+      'ForgeLine: passed',
+      'AppForge: not_routed',
+      'SaaSForge: not_routed',
+      'Full-depth penetration: incomplete',
+    ].join('\n');
+    res = runStop(matching);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, '');
+
+    // 5. Missing marker is a clean no-op.
+    res = runStop('done');
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout, '');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('buildAudit runs isolated mocked lanes and rejects unrelated commands', () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'muse-build-audit-'));
+  const auditUrl = JSON.stringify(new URL('../hooks/audit.mjs', import.meta.url).href);
+  try {
+    const launcher = `import { buildAudit } from ${auditUrl};
+      const out = buildAudit(
+        { cwd: process.env.MUSE_PLUGIN_DATA_DIR, session_id: 's', turn_id: 't',
+          tool_name: 'Bash', tool_input: { command: 'npm run build' } },
+        {
+          runGit: () => ({ items: [], ok: false }),
+          runRtk: (args) => ({ exitCode: 0, stdout: JSON.stringify({ verdict: 'PASS', state: 'PASS', findings: [], args }), stderr: '' }),
+          runForge: () => ({ exitCode: 0, stdout: JSON.stringify({ verdict: 'PASS', grade: 'A' }), stderr: '' }),
+          emit: (payload) => console.log(JSON.stringify(payload)),
+        },
+      );
+      console.log('SUMMARY:' + (out?.summary ? 'ok' : 'none'));`;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e', launcher], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { ...process.env, MUSE_PLUGIN_DATA_DIR: directory },
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.match(child.stdout, /SUMMARY:ok/);
+
+    // Non-build commands return without emitting or creating markers.
+    const skipped = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', `import { buildAudit } from ${auditUrl};
+        const out = buildAudit({ cwd: process.env.MUSE_PLUGIN_DATA_DIR, session_id: 's', turn_id: 't2',
+          tool_name: 'Read', tool_input: { path: 'README.md' } }, {});
+        console.log('SKIPPED:' + String(out));`],
+      { encoding: 'utf8', timeout: 5_000, env: { ...process.env, MUSE_PLUGIN_DATA_DIR: directory } },
+    );
+    assert.equal(skipped.status, 0, skipped.stderr);
+    assert.match(skipped.stdout, /SKIPPED:undefined/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 });
   }
 });

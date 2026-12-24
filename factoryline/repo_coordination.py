@@ -7,10 +7,10 @@ from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import canonical_sha as _sha
@@ -41,6 +41,10 @@ AUTHORITY = {
 
 class RepoCoordinationError(CodedError):
     pass
+
+
+class UnknownCheckBase(ValueError):
+    """Git could not select a commit for --since."""
 
 
 class CheckDeadline(ValueError):
@@ -75,16 +79,22 @@ def install_local_ignore(marker: Path, contents: bytes) -> None:
         pending.unlink(missing_ok=True)
 
 
+_GIT = ("git", "--no-replace-objects", "-c", "core.fsmonitor=false")
+_BASE = ("rev-parse", "--verify", "-q", "--end-of-options")
+
+
 def _check_git(root, deadline, *args):
     try:
         result = subprocess.run(
-            ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args],
+            [*_GIT, *args],
             cwd=root,
             capture_output=True,
             timeout=_remaining(deadline),
             check=True,
         )
     except subprocess.SubprocessError as exc:
+        if args[:-1] == _BASE and getattr(exc, "returncode", None) == 1:
+            raise UnknownCheckBase("Check the --since base and retry.") from exc
         if b"not a git repository" in (getattr(exc, "stderr", None) or b""):
             raise ValueError(
                 "This folder is not a Git repository. Run this inside your project, or run git init first."
@@ -104,15 +114,8 @@ def _blob_reader(root, deadline, mode):
     """Bound even a blocked pipe read on Windows. Never fetch missing objects."""
 
     _remaining(deadline)
-    args = [
-        "git",
-        "--no-replace-objects",
-        "-c",
-        "core.fsmonitor=false",
-        "cat-file",
-        *(["--buffer"] if mode == "--batch-command" else []),
-        mode,
-    ]
+    buffer = ["--buffer"] if mode == "--batch-command" else []
+    args = [*_GIT, "cat-file", *buffer, mode]
     with subprocess.Popen(
         args,
         cwd=root,
@@ -444,9 +447,8 @@ def _snapshot_data(head, base, raw, staged_rows=None):
 
 def _staged_snapshot(root, deadline, head, staged_rows=None):
     """Reuse an already checked worktree HEAD when a mission brackets the read."""
-    return _snapshot_data(
-        head, head, _check_git(root, deadline, *_INDEX_DIFF), staged_rows
-    )
+    raw = _check_git(root, deadline, *_INDEX_DIFF)
+    return _snapshot_data(head, head, raw, staged_rows)
 
 
 def _check_snapshot(root, deadline, since, trust, staged_rows=None):
@@ -470,14 +472,9 @@ def _check_snapshot(root, deadline, since, trust, staged_rows=None):
     head = head_bytes.decode().strip()
     if raw is not None:
         return _snapshot_data(head, head, raw, staged_rows)
-    base = (
-        git("rev-parse", "--verify", "--end-of-options", since + "^{commit}")
-        .decode()
-        .strip()
-        if since
-        else head
-    )
+    base = head
     if since:
+        base = git(*_BASE, since + "^{commit}").decode().strip()
         try:
             git("merge-base", "--is-ancestor", base, head)
         except ValueError as exc:
@@ -943,7 +940,7 @@ def _read_scan_cache(disk_cache_key):
         payload = doc["payload"]
         valid = doc.get("payload_sha256") == ascii_compat_sha(payload)
         return payload if valid else None
-    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+    except (OSError, UnicodeError, ValueError, TypeError, RuntimeError):
         return None
 
 

@@ -1,11 +1,7 @@
 """Bounded, local-only activity state for Factory Studio live views.
 
-Meter rows are intentionally appended only after a stage has finished.  That is
-right for immutable measurement, but it leaves an operator looking at a quiet
-dashboard while a long-running stage is actually in flight.  This module adds
-an atomic *ephemeral state projection* alongside that ledger.  It is not a
-receipt. Host and stage counters stay separate from paired savings.
-Missing observations remain unknown.
+Live activity is ephemeral. Only completed stages enter the meter.
+Keep host and stage counters separate from paired savings.
 """
 
 from __future__ import annotations
@@ -18,10 +14,11 @@ from datetime import datetime, timezone
 from collections import Counter, deque
 import os
 import re
-from .worker_budget import strip_retry_budget
+from . import _editor_host, _shell_host, worker_budget
 from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
+    _failure_fields,
     _last_gates,
     _parse_time,
     _snapshot_key,
@@ -34,8 +31,11 @@ from .proof_delta_telemetry import (
     _clean_rerun,
     _supersede_flags,
     _supersede_summary,
+    _rechecked_scope,
+    _recheck_key as _recheck_key,
     _superseded_by_commit,
     activation_binding,
+    build_explain_help_recheck,
 )
 from .telemetry import live_deadline, project_usage
 from .telemetry import _audit_history, _daily_policy_counts, _language_summary
@@ -48,8 +48,9 @@ import json
 from pathlib import Path
 from statistics import median
 import tempfile
-import threading
+from threading import Condition, Event, Lock, Thread
 import time
+from time import monotonic as _real_monotonic
 from typing import Any
 from . import __version__, check_exit_code, compat_sha, utc_iso as _now
 from decimal import Decimal
@@ -95,25 +96,18 @@ def client_app(host: str) -> str:
         "codex": os.environ.get("CODEX_THREAD_ID"),
     }
     if host == "terminal":
-        host = next((name for name, value in ids.items() if value), host)
+        host = _recording_host(ids)
     if value := ids.get(host):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
-    return (
-        host
-        if host
-        in {
-            "muse",
-            "jetbrains",
-            "claude",
-            "junie",
-            "codex",
-            "opencode",
-            "deepseek",
-            "cursor",
-            "vscode",
-        }
-        else ""
-    )
+    return host if host in HOSTS and host != "terminal" else ""
+
+
+def _recording_host(ids):
+    selected = os.environ.get("FACTORY_LIVE_HOST")
+    if selected in HOSTS and selected != "terminal":
+        return selected
+    agent = next((name for name, value in ids.items() if value), None)
+    return agent or _shell_host(os.environ, _editor_host) or "terminal"
 
 
 def _scope() -> tuple[str, str]:
@@ -147,7 +141,15 @@ class LiveActivity:
 
     def _write(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        write_live_record(self.path, self._state)
+        payload = dict(self._state)
+        disk = live_record(self.path)
+        if (
+            disk.get("run_id") == self.run_id
+            and disk.get("cancel_requested_at")
+            and not payload.get("cancel_requested_at")
+        ):
+            payload["cancel_requested_at"] = disk["cancel_requested_at"]
+        write_live_record(self.path, payload)
 
     def start(self) -> None:
         """Initialize and persist the active local Assembly projection.
@@ -450,12 +452,7 @@ def _project_activity(value: dict, stale_after_seconds: float) -> dict[str, Any]
 
 
 def request_stop(root: Path) -> dict[str, Any]:
-    """Request a cooperative stop for the one active local assembly.
-
-    The assembly runner checks this request while it waits for a child stage.
-    It is intentionally not a process-kill API and cannot target arbitrary
-    programs.
-    """
+    """Request a cooperative stop for the one active local assembly."""
     path = _assembly_path(Path(root).resolve())
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -467,18 +464,9 @@ def request_stop(root: Path) -> dict[str, Any]:
         or value.get("status") != "active"
     ):
         raise ValueError("No active Factory assembly can be stopped.")
-    value["cancel_requested_at"] = _now()
-    value["updated_at"] = value["cancel_requested_at"]
+    value["cancel_requested_at"] = value["updated_at"] = _now()
     path.parent.mkdir(parents=True, exist_ok=True)
-    encoded = json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-    )
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        handle.write(encoded)
-        temporary = Path(handle.name)
-    temporary.replace(path)
+    write_live_record(path, value)
     return {
         "schema": ACTIVITY_SCHEMA,
         "marker": "LIVE_ACTIVITY_STOP_REQUESTED",
@@ -512,17 +500,8 @@ def _brick_name(name):
     return MODULE_ALIASES.get(key, key)
 
 
-HOSTS = (
-    "codex",
-    "claude",
-    "junie",
-    "jetbrains",
-    "muse",
-    "opencode",
-    "deepseek",
-    "cursor",
-    "vscode",
-    "terminal",
+HOSTS = tuple(
+    "codex claude junie jetbrains muse opencode deepseek cursor vscode terminal".split()
 )
 OPERATION_SCHEMA = "factory.live-operation.v1"
 OPERATION_LIMIT = 128
@@ -648,7 +627,7 @@ def live_record(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-_LIVE_EVENT_COND = threading.Condition()
+_LIVE_EVENT_COND = Condition()
 _LIVE_WRITE_GEN = 0
 
 
@@ -706,6 +685,29 @@ _OPERATION_FILE = re.compile(
 )
 
 
+def _directory_mtime(directory):
+    try:
+        return directory.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def bind_legacy_explain_sidecars(root, directory, operation, stdout_text):
+    """Bind legacy scan help records to matching captured output in the same workspace."""
+    rerun = live_record(operation.path)
+    for pattern in ("operation-*.json", "attention-*.json"):
+        for path in sorted(directory.glob(pattern)):
+            if path == operation.path:
+                continue
+            sidecar = build_explain_help_recheck(
+                root, live_record(path), operation.path.name, rerun, stdout_text
+            )
+            if sidecar:
+                write_live_record(
+                    directory / f"recheck-{sidecar['original']}.json", sidecar
+                )
+
+
 def _operation_paths(directory: Path) -> list[Path]:
     with os.scandir(directory) as entries:
         names = (
@@ -731,43 +733,48 @@ def _display_file(value: object) -> str | None:
     return value
 
 
+def _live_sampling_active(record):
+    state = live_record(record)
+    if not state:
+        raise OSError("Live record temporarily unavailable")
+    return state.get("status") == "running"
+
+
 def _sample_files(record: Path, active: dict) -> None:
     """Coalesce fast file switches without writes on the scan's critical path."""
     target = record.with_suffix(".current")
     previous, refresh, retries = None, 0.0, 0
-    while True:
-        time.sleep(0.15)
-        current = next(reversed(active.copy().values()), None)
-        if current == previous and time.monotonic() < refresh:
-            continue
-        try:
-            _local_directory(record.parent.parent)
-            _local_directory(record.parent)
-            state = live_record(record)
-            if not state:
-                raise OSError("Live record temporarily unavailable")
-            if state.get("status") != "running":
+    try:
+        while True:
+            time.sleep(0.15)
+            current = next(reversed(active.copy().values()), None)
+            if current == previous and time.monotonic() < refresh:
+                continue
+            try:
+                _local_directory(record.parent.parent)
+                _local_directory(record.parent)
+                if not _live_sampling_active(record):
+                    return
+                if current:
+                    if live_record(record).get("status") != "running":
+                        return
+                    write_live_record(target, {"name": current, "at": _now()})
+                elif previous:
+                    target.unlink(missing_ok=True)
+                previous, refresh, retries = current, time.monotonic() + 1, 0
+            except OSError:
+                retries += 1
+                if retries >= 8:
+                    return
+            except ValueError:
                 return
-            if current:
-                write_live_record(target, {"name": current, "at": _now()})
-            elif previous:
-                target.unlink(missing_ok=True)
-            previous, refresh, retries = current, time.monotonic() + 1, 0
-        except OSError:
-            # Windows readers can briefly deny replacement. Resample instead
-            # of publishing a queued name after the active file has changed.
-            retries += 1
-            if retries >= 8:
-                return
-        except ValueError:
-            return
+    finally:
+        target.unlink(missing_ok=True)
 
 
 @lru_cache(maxsize=1)
 def _file_channel(operation: str, pid: int, directory=None) -> dict | None:
     """Each wrapped process, including forked workers, owns its sampling thread."""
-    from threading import Thread
-
     if not _OPERATION_FILE.fullmatch(operation):
         return None
     try:
@@ -857,7 +864,7 @@ def retry_target(root, brick, action, arguments):
         return None
     args = list(arguments)
     if action in ("check", "scan"):
-        strip_retry_budget(args, action)
+        worker_budget.strip_retry_budget(args, action)
     return (str(root.resolve()), tuple(arg for arg in args if arg != "--json"))
 
 
@@ -996,10 +1003,7 @@ def _rotate_attention(old, row, marker):
         ):
             return  # A later timeout must never replace a real failure.
         if str(existing.get("heartbeat_at", "")) < str(row.get("heartbeat_at", "")):
-            if row.get("verdict") in ("INCOMPLETE", "BLOCK"):
-                write_live_record(marker, row)
-            else:
-                old.replace(marker)
+            write_live_record(marker, row)
     elif _successful_retry(row) or row.get("staged_attempt") == "review":
         prior_row = live_record(marker)
         if (
@@ -1034,8 +1038,9 @@ def _retire_if_finished(old):
     return True
 
 
-_ROTATE_RING_LOCK = threading.Lock()
+_ROTATE_RING_LOCK = Lock()
 _LIVE_OP_RINGS: dict[str, deque[Path]] = {}
+_LIVE_OP_MTIMES: dict[str, int] = {}
 _LIVE_OP_RINGS_MAX = 64
 
 
@@ -1055,10 +1060,8 @@ class LiveOperation:
     ):
         import uuid
 
-        # Windows can start a repair and unrelated work in the same wall-clock tick.
         order = f"{time.time_ns():020d}-{time.perf_counter_ns():016x}"
-        path = f"operation-{order}-{uuid.uuid4().hex}.json"
-        self.path = directory / path
+        self.path = directory / f"operation-{order}-{uuid.uuid4().hex}.json"
         self.started = time.monotonic()
         self.state = {
             "schema": OPERATION_SCHEMA,
@@ -1072,38 +1075,46 @@ class LiveOperation:
             self.state["input_file"] = name
         if target:
             self._bind_target(target, scan_scope)
+        pre_mtime = _directory_mtime(directory)
         self.record()
-        self._rotate_history_fast(directory, self.path)
+        self._rotate_history_fast(directory, self.path, pre_mtime=pre_mtime)
 
     @classmethod
-    def _rotate_history_fast(cls, directory: Path, new_path: Path) -> None:
+    def _rotate_history_fast(
+        cls, directory: Path, new_path: Path, *, pre_mtime: int | None = None
+    ) -> None:
         """O(1) amortized ring rotation preserving exact OPERATION_LIMIT retention on disk."""
         dir_key = str(directory)
         to_retire: list[Path] = []
         with _ROTATE_RING_LOCK:
             ring = _LIVE_OP_RINGS.get(dir_key)
-            if ring is None or len(ring) > OPERATION_LIMIT * 2:
-                existing = _operation_paths(directory)
-                ring = deque(reversed(existing))
+            stale_mtime = pre_mtime is None or _LIVE_OP_MTIMES.get(dir_key) != pre_mtime
+            if ring is None or stale_mtime or len(ring) > OPERATION_LIMIT * 2:
+                ring = deque(reversed(_operation_paths(directory)))
                 if not ring or ring[-1] != new_path:
                     ring.append(new_path)
                 _LIVE_OP_RINGS[dir_key] = ring
                 while len(_LIVE_OP_RINGS) > _LIVE_OP_RINGS_MAX:
-                    _LIVE_OP_RINGS.pop(next(iter(_LIVE_OP_RINGS)))
+                    evicted = next(iter(_LIVE_OP_RINGS))
+                    _LIVE_OP_RINGS.pop(evicted, None)
+                    _LIVE_OP_MTIMES.pop(evicted, None)
             else:
                 ring.append(new_path)
             limit = max(0, int(OPERATION_LIMIT))
             while len(ring) > limit:
                 to_retire.append(ring.popleft())
-        if not to_retire:
-            return
-        keep_back = [old for old in to_retire if not _retire_if_finished(old)]
-        if keep_back:
-            with _ROTATE_RING_LOCK:
-                ring = _LIVE_OP_RINGS.get(dir_key)
-                if ring is not None:
-                    for item in reversed(keep_back):
-                        ring.appendleft(item)
+        keep_back = (
+            [old for old in to_retire if not _retire_if_finished(old)]
+            if to_retire
+            else []
+        )
+        post_mtime = _directory_mtime(directory)
+        with _ROTATE_RING_LOCK:
+            ring = _LIVE_OP_RINGS.get(dir_key)
+            if ring is not None:
+                ring.extendleft(reversed(keep_back))
+                if post_mtime is not None:
+                    _LIVE_OP_MTIMES[dir_key] = post_mtime
 
     def _bind_target(self, target, scan_scope):
         self.state["target_sha256"] = compat_sha(target)
@@ -1167,8 +1178,6 @@ def observe_client(
     workspace=None,
 ):
     """Start recording before first paint. A viewer failure must never replay work."""
-    from threading import Event, Thread
-
     try:
         root = Path.cwd()
         if workspace:
@@ -1259,7 +1268,7 @@ def _live_file_identity(entry):
     )
 
 
-def _display_inputs_with_meta(directory):
+def _display_inputs_with_meta(directory, strict=False):
     """Keep inventory and operation cache keys on the same file identity."""
     operations, failures = [], []
     daily_stems: set[str] = set()
@@ -1274,6 +1283,8 @@ def _display_inputs_with_meta(directory):
                 continue
             identity = _live_file_identity(entry)
             if identity is None:
+                if strict:
+                    raise ValueError("Unreadable Live entry")
                 continue
             sig_parts.append((name, *identity))
             if daily:
@@ -1284,8 +1295,10 @@ def _display_inputs_with_meta(directory):
                 (entry.path, identity, archived)
             )
     sig_parts.sort()
-    paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
-        OPERATION_LIMIT, failures, key=lambda pair: pair[1]
+    # A display limit must not drop an older unresolved delivery failure.
+    paths = nlargest(len(operations) if strict else OPERATION_LIMIT * 2, operations)
+    paths += nlargest(
+        len(failures) if strict else OPERATION_LIMIT, failures, key=lambda pair: pair[1]
     )
     return paths, daily_stems, tuple(sig_parts)
 
@@ -1302,7 +1315,22 @@ def _display_operation(filename, identity, window):
     row = live_record(Path(filename))
     if not row:
         raise ValueError("Missing or unreadable operation")
-    return _operation_fields(row)
+    if row.get("action") == "check" and row.get("exit_code") == 2:
+        if daily := _daily_summary(Path(filename), row):
+            _bind_display_check(row, daily)
+    view = _operation_fields(row)
+    if view:
+        op = Path(filename)
+        ws = op.parent.parent.parent if op.parent.parent.name == ".factory" else None
+        view.update(
+            _rechecked_scope(
+                row,
+                lambda k: live_record(op.with_name(f"recheck-{k}.json")),
+                root=ws,
+                load_operation=lambda n: live_record(op.with_name(n)),
+            )
+        )
+    return view
 
 
 def _scan_summary(row):
@@ -1354,30 +1382,16 @@ def _operation_fields(row):
         return None
     elapsed, exit_code = row.get("elapsed_ms"), row.get("exit_code")
     filename = _display_file(row.get("input_file")) if status == "running" else None
+    fields = _scan_summary(row) if action == "scan" else {}
+    if action == "check":
+        fields.update(_failure_fields(row))
+    for key in ("target_sha256", "format_target_sha256", "review_target_sha256"):
+        if _weekly_digest(row.get(key)):
+            fields[key] = row[key]
     return {
-        **{
-            key: row[key]
-            for key in ("target_sha256", "format_target_sha256", "review_target_sha256")
-            if _weekly_digest(row.get(key))
-        },
+        **fields,
         **({"current_file": filename} if filename else {}),
-        **(
-            {"verdict": row["verdict"]}
-            if action == "check" and row.get("verdict") in ("INCOMPLETE", "BLOCK")
-            else {}
-        ),
-        **(_scan_summary(row) if action == "scan" else {}),
         **({"not_run": n} if (n := row.get("not_run")) in _NOT_RUN_NOTES else {}),
-        **(
-            {"staged_attempt": "scan_timeout"}
-            if action == "check" and row.get("staged_attempt") == "scan_timeout"
-            else {}
-        ),
-        **(
-            {"no_findings": True}
-            if action == "check" and row.get("no_findings") is True
-            else {}
-        ),
         "brick": row["brick"],
         "action": action
         if isinstance(action, str) and action in OPERATIONS
@@ -2161,7 +2175,8 @@ def _static_scope_complete(result):
 
 def _static_receipt_current(result):
     core = dict(result)
-    core.pop("gate", None)  # the CI gate is derived after the receipt
+    if "staged_scope" not in core:
+        core.pop("gate", None)  # only staged scans reseal the gate
     pin = core.pop("run_receipt_sha256", None)
     fast = core.pop("fast_checks", None)
     if fast is not None and (
@@ -2172,6 +2187,8 @@ def _static_receipt_current(result):
         or fast.get("launch", {}).get("omitted_count")
     ):
         return False
+    if "staged_scope" in core and fast is not None:
+        core["fast_checks"] = fast
     return pin == compat_sha(core)
 
 
@@ -2471,8 +2488,6 @@ def _dependency_input(key):
 
 def _change_impact(paths):
     """Aggregate review surfaces. Neither path names nor source leave the worktree."""
-    from collections import Counter
-
     groups = Counter()
     for path in paths:
         key = Path(path).name.lower()
@@ -2689,21 +2704,9 @@ def _valid_weekly_row(row):
         and row.get("repair") in (None, *REPAIR_ACTIONS)
         and type(row.get("reused")) is bool
         and set(row)
-        <= {
-            "verdict",
-            "elapsed_ms",
-            "receipt_sha256",
-            "started_at",
-            "finished_at",
-            "view",
-            "target",
-            "snapshot",
-            "proof",
-            "proposal",
-            "reused",
-            "priority",
-            "repair",
-        }
+        <= set(
+            "verdict elapsed_ms receipt_sha256 started_at finished_at view target snapshot proof proposal reused priority repair".split()
+        )
     )
 
 
@@ -2890,13 +2893,15 @@ def _read_reporting(root, read, endpoint, call_tool):
     return view
 
 
-def _project_operations(paths, now):
+def _project_operations(paths, now, strict=False):
     """Keep warm frames serial and overlap reads only on a cold inventory."""
     window = int(time.monotonic() // 30)
 
     def project(pair):
         name, identity, archived = pair
         row = _operation_view(name, identity, window, now)
+        if strict and row is None:
+            raise ValueError("Unreadable Live operation")
         if archived and row and (not _needs_review(row) or row["status"] != "finished"):
             row = None
         return name, row, archived
@@ -2911,40 +2916,48 @@ def _project_counters(paths, project, cache, *, batch_size=1):
     if len(paths) < 24 or cache.cache_info().misses - before < 6:
         yield from map(project, paths[8:])
         return
-    from .worker_budget import optimal_worker_count, ordered_work
-
-    yield from ordered_work(
-        project, paths[8:], optimal_worker_count(cap=6), batch_size=batch_size
+    yield from worker_budget.ordered_work(
+        project,
+        paths[8:],
+        worker_budget.optimal_worker_count(cap=6),
+        batch_size=batch_size,
     )
 
 
-_WORKSPACE_OPS_LOCK = threading.Lock()
+_WORKSPACE_OPS_LOCK = Lock()
 _WORKSPACE_OPS_CACHE: dict[
     tuple, tuple[list[dict[str, Any]], dict[str, Any] | None]
 ] = {}
 _WORKSPACE_OPS_MAX = 16
 
 
-def _workspace_operations(root: Path, *, locate=live_directory):
+def _workspace_operations(root: Path, *, locate=live_directory, strict=False):
     """Load scoped actions and the last daily check in the same snapshot."""
     key = None
     try:
         directory = locate(root)
-        paths, _, signature = _display_inputs_with_meta(directory)
+        paths, _, signature = _display_inputs_with_meta(directory, strict)
         if not os.getenv("T3CODE_THREAD_ID"):
-            key = (str(directory), _scope()[0], signature, int(time.monotonic() // 30))
+            key = (str(directory), strict, signature, int(time.monotonic() // 30))
             with _WORKSPACE_OPS_LOCK:
                 cached = _WORKSPACE_OPS_CACHE.get(key)
             if cached is not None:
                 return copy.deepcopy(cached)
     except (OSError, ValueError):
-        paths = []
+        if strict:
+            raise
+        return [], None
+    result = _read_operations(paths, strict)
+    _remember_finished(key, paths, result)
+    return result
+
+
+def _read_operations(paths, strict):
     now = datetime.now(timezone.utc)
     operations = []
-    check = None
+    check = first_proof = None
     t3 = bool(os.getenv("T3CODE_THREAD_ID"))
-    first_proof = None
-    for name, row, archived in _project_operations(paths, now):
+    for name, row, archived in _project_operations(paths, now, strict):
         if row is None:
             continue
         if (
@@ -2961,9 +2974,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
-    result = _display_bricks(operations, check, t3, first_proof)
-    _remember_finished(key, paths, result)
-    return result
+    return _display_bricks(operations, check, t3, first_proof)
 
 
 def _remember_finished(key, paths, result):
@@ -3476,6 +3487,9 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
             active_by_brick.setdefault(brick, row)
             continue
         identity = _retry_key(row)
+        if row.get("rechecked_scope"):
+            row.update(history_only=True, superseded=True, resolved=False)
+            continue
         if _not_run(row):  # Neither a success that resolves a retry nor an issue.
             continue
         if not _needs_review(row):
@@ -3601,26 +3615,21 @@ def t3_workspace_summary(activity):
             cost = f"${usd}" if usd is not None else "cost unreported"
             line = f"Thread usage · {thread['tokens_in']} in · {thread['tokens_out']} out · {cost}"
         lines.append(line)
-    return [
-        *lines,
+    lines += [
         f"Workspace bricks · {activity['running_bricks']} running · "
         f"{activity['attention_bricks']} need attention",
         f"Resolved · commands {activity['resolved_commands']} · stages {activity['resolved_stages']}",
         f"Worker budget {activity['subprocess_budget']} · {savings}",
-        *(
-            [
-                f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
-            ]
-            if measured
-            else []
-        ),
     ]
+    if measured:
+        lines.append(
+            f"Workspace usage · {activity['tokens_in']} in · {activity['tokens_out']} out · {measured} measured runs"
+        )
+    return lines
 
 
 def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> dict:
     """Advisory aggregates only. No workspace events become thread evidence."""
-    from .worker_budget import cpu_kernel_profile
-
     try:
         view = live_view_snapshot(root, summary_only=True)
         assembly = view["assembly"] or {}
@@ -3643,7 +3652,7 @@ def workspace_activity(root: Path, *, checkpoint=None, verified_head=None) -> di
             ),
             "resolved_commands": view["resolved_commands"],
             "resolved_stages": assembly.get("resolved_stages", 0),
-            "subprocess_budget": cpu_kernel_profile()["subprocess"],
+            "subprocess_budget": worker_budget.cpu_kernel_profile()["subprocess"],
             "measured_runs": usage["measured"],
             "tokens_in": usage["tokens_in"],
             "tokens_out": usage["tokens_out"],
@@ -3691,17 +3700,8 @@ def _pulse_sample(path, now):
     )
 
 
-_VIEWER_INPUTS = (
-    "studio_live.html",
-    "webmcp.py",
-    "appforge_gallery.html",
-    "studio.py",
-    "live_activity.py",
-    "telemetry.py",
-    "savings.py",
-    "cli_studio.py",
-    "cli_ops.py",
-    "repo_coordination.py",
+_VIEWER_INPUTS = tuple(
+    "studio_live.html webmcp.py appforge_gallery.html studio.py live_activity.py telemetry.py savings.py cli_studio.py cli_ops.py repo_coordination.py".split()
 )
 
 
@@ -3720,6 +3720,7 @@ def _viewer_bundle() -> tuple[str, dict[str, str]]:
     html = templates["studio_live.html"]
     templates["studio_live.html"] = (
         html.replace("<body data-unbound>", "<body>")
+        .replace("/*__LIVE_CORE__*/null", json.dumps(__version__))
         .replace('<script type="application/x-factory-live">', "<script>")
         .replace(
             "/*__LIVE_READ_CONTRACTS__*/[]", json.dumps(webmcp_manifest()["live_tools"])
@@ -3796,8 +3797,9 @@ def activity_identity(root: Path) -> dict:
     }
 
 
-_LIVE_SSE_LOCK = threading.Lock()
+_LIVE_SSE_LOCK = Lock()
 _LIVE_SSE_CLIENTS = 0
+_LIVE_SSE_MAX_CLIENTS = 16
 _LIVE_SSE_MAX_SECONDS = 55.0
 _LIVE_SSE_CONFIRM_SECONDS = 2.5  # Below the five-second read freshness limit.
 
@@ -3838,13 +3840,18 @@ def _package_view(root, persisted_intent_view):
 class _LiveTransport:
     """Live reads and opt-in policy changes on a token-checked Studio handler."""
 
-    def _serve_reporting(self):
+    def _allow_live_read(self):
         if (
             not self._has_local_host()
             or not self._has_valid_token()
             or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
         ):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+            return False
+        return True
+
+    def _serve_reporting(self):
+        if not self._allow_live_read():
             return
         self._json(
             200,
@@ -3852,14 +3859,7 @@ class _LiveTransport:
         )
 
     def _serve_ops_health(self) -> None:
-        from time import monotonic as _real_monotonic
-
-        if (
-            not self._has_local_host()
-            or not self._has_valid_token()
-            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
-        ):
-            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        if not self._allow_live_read():
             return
         t0 = _real_monotonic()
         try:
@@ -3883,65 +3883,68 @@ class _LiveTransport:
         }
         self._json(200, payload)
 
+    def _stream_frames(self):
+        started = last_sent = _real_monotonic()
+        last_etag: str | None = None
+        last_gen = live_generation()
+        stop_event = getattr(self.server, "shutdown_event", None)
+        while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
+            if stop_event is not None and stop_event.is_set():
+                break
+            if hasattr(self.server, "last_view"):
+                self.server.last_view = _real_monotonic()
+            try:
+                body, etag = self._shared_snapshot(self.studio_root, context=False)
+            except TimeoutError:
+                self.wfile.write(b": busy\n\n")
+                self.wfile.flush()
+                last_gen = wait_for_live_change(last_gen, timeout=0.5)
+                continue
+            if etag != last_etag:
+                self.wfile.write(
+                    f"event: frame\nid: {etag.strip(chr(34))}\ndata: ".encode("utf-8")
+                    + body
+                    + b"\n\n"
+                )
+                self.wfile.flush()
+                last_etag, last_sent = etag, _real_monotonic()
+            elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
+                self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
+                self.wfile.flush()
+                last_sent = _real_monotonic()
+            remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
+            if remaining <= 0 or (stop_event is not None and stop_event.is_set()):
+                break
+            last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+
     def _serve_live_stream(self) -> None:
         """Loopback token-authenticated Server-Sent Events push for instant Brick updates."""
         global _LIVE_SSE_CLIENTS
-        from time import monotonic as _real_monotonic
 
-        if (
-            not self._has_local_host()
-            or not self._has_valid_token()
-            or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
-        ):
-            self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
+        if not self._allow_live_read():
             return
-        self.close_connection = True
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Accel-Buffering", "no")
-        self.send_header("Connection", "close")
-        self.send_header(
-            "Content-Security-Policy",
-            f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
-        )
-        self.end_headers()
         with _LIVE_SSE_LOCK:
+            if _LIVE_SSE_CLIENTS >= _LIVE_SSE_MAX_CLIENTS:
+                self._error(503, "STREAM_LIMIT", "Too many active live streams")
+                return
             _LIVE_SSE_CLIENTS += 1
-        started = _real_monotonic()
-        last_sent = started
-        last_etag: str | None = None
-        last_gen = live_generation()
         try:
-            while _real_monotonic() - started < _LIVE_SSE_MAX_SECONDS:
-                try:
-                    body, etag = self._shared_snapshot(self.studio_root, context=False)
-                except TimeoutError:
-                    self.wfile.write(b": busy\n\n")
-                    self.wfile.flush()
-                    last_gen = wait_for_live_change(last_gen, timeout=0.5)
-                    continue
-                if etag != last_etag:
-                    clean_id = etag.strip('"')
-                    frame_bytes = (
-                        f"event: frame\nid: {clean_id}\ndata: ".encode("utf-8")
-                        + body
-                        + b"\n\n"
-                    )
-                    self.wfile.write(frame_bytes)
-                    self.wfile.flush()
-                    last_etag = etag
-                    last_sent = _real_monotonic()
-                elif _real_monotonic() - last_sent >= _LIVE_SSE_CONFIRM_SECONDS:
-                    # Only a successful identical snapshot can renew this frame.
-                    self.wfile.write(f": unchanged {etag}\n\n".encode("ascii"))
-                    self.wfile.flush()
-                    last_sent = _real_monotonic()
-                remaining = _LIVE_SSE_MAX_SECONDS - (_real_monotonic() - started)
-                if remaining <= 0:
-                    break
-                last_gen = wait_for_live_change(last_gen, timeout=min(1.5, remaining))
+            self.close_connection = True
+            self.send_response(200)
+            for k, v in (
+                ("Content-Type", "text/event-stream; charset=utf-8"),
+                ("Cache-Control", "no-store"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("X-Accel-Buffering", "no"),
+                ("Connection", "close"),
+                (
+                    "Content-Security-Policy",
+                    f"default-src 'none'; frame-ancestors {self.frame_ancestors}",
+                ),
+            ):
+                self.send_header(k, v)
+            self.end_headers()
+            self._stream_frames()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
         finally:

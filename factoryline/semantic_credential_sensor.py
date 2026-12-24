@@ -20,6 +20,7 @@ from . import (
     security_configuration as _configuration,
     security_effect_audit as _effects,
 )
+from .atomic_review_audit import cached_yaml_argument_escapes
 from .security_effect_audit import (
     HTTP_CLIENT_METHODS as _HTTP_CALLS,
     SECURITY_EFFECT_CONTRACTS as SECURITY_EFFECT_CONTRACTS,
@@ -200,6 +201,7 @@ def _provider_identity_uncertain(
     inventory_projector=None,
     inventory_dependencies=(),
     index_memo=None,
+    foreign_root=None,
 ):
     """Veto HTTP proofs if the full provider mutation index finds a relevant escape."""
 
@@ -225,6 +227,7 @@ def _provider_identity_uncertain(
             argument_predicate=argument_predicate,
             inventory_projector=inventory_projector,
             inventory_dependencies=inventory_dependencies,
+            foreign_root=foreign_root,
         )
         if index_memo is not None:
             cache[key] = mutations
@@ -327,27 +330,27 @@ def _yaml_readonly_builtin_use(node, aliases, parents, owner):
 def yaml_loader_provider_uncertain(module, aliases, selected):
     """Check typed YAML value uses and every modeled consumer against mutations."""
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
-    # Rebinding the module resets this cache. Share mutation facts only for
-    # identical aliases. The selected loader is checked separately each time.
+    root = "yaml" if all(r == "yaml" or r.startswith("yaml.") for r in roots) else None
     cache = getattr(module, "_security_builtin_identity_cache", {})
     sources = getattr(module, "_security_source_context", None)
     entry = cache.get("yaml_provider_mutations")
     if entry is None or entry[0] is not sources:
         entry = cache["yaml_provider_mutations"] = (sources, {})
-
-    def argument_escapes(node, local_aliases, parents):
-        consumer = yaml_loader_argument_consumer(node, local_aliases, parents)
-        return consumer is None and not _yaml_readonly_builtin_use(
-            node, local_aliases, parents, module
-        )
-
+    helpers = (
+        yaml_loader_argument_consumer,
+        _yaml_readonly_builtin_use,
+        _scan_replaces_builtin,
+        _remember_builtin_check,
+        source_replaces_builtin,
+    )
     return _provider_identity_uncertain(
         module,
         aliases,
         roots=roots,
         selected_paths=True,
-        argument_predicate=argument_escapes,
-        index_memo=(entry[1], frozenset(aliases.items())),
+        argument_predicate=cached_yaml_argument_escapes(module, helpers),
+        index_memo=(entry[1], (frozenset(aliases.items()), root)),
+        foreign_root=root,
     )
 
 
@@ -4491,16 +4494,28 @@ def _security_control_branch_possible(parent, child):
     return not (isinstance(parent, ast.BoolOp) and child is not parent.values[0])
 
 
+_TERMINATOR_NODES = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+
+def _list_has_prior_terminator(value, child):
+    seen_term = False
+    for item in value:
+        if item is child or item == child:
+            return seen_term
+        if isinstance(item, _TERMINATOR_NODES):
+            seen_term = True
+    return False
+
+
 def _security_no_prior_terminator(parent, child):
-    for _field, value in ast.iter_fields(parent):
-        if isinstance(value, list) and child in value:
-            previous = value[: value.index(child)]
-            if any(
-                isinstance(item, (ast.Return, ast.Raise, ast.Break, ast.Continue))
-                for item in previous
-            ):
-                return False
-    return True
+    if "_fields" in parent.__dict__ or type(parent).__module__ != "ast":
+        values = (value for _, value in ast.iter_fields(parent))
+    else:
+        values = map(parent.__dict__.get, parent._fields)
+    return not any(
+        isinstance(value, list) and _list_has_prior_terminator(value, child)
+        for value in values
+    )
 
 
 def _new_security_request_alias_memo(tree):

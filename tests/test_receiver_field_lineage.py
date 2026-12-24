@@ -68,8 +68,8 @@ def test_local_security_snapshot_batch_reuses_receiver_validation(
     monkeypatch.setattr(review_integrity, "local_security_snapshot_batch", batch)
     scan_tree = audit._security_scan_tree
 
-    def scan_then_mutate(root, source_path, tree, *args):
-        rows = scan_tree(root, source_path, tree, *args)
+    def scan_then_mutate(root, source_path, tree, *args, **kwargs):
+        rows = scan_tree(root, source_path, tree, *args, **kwargs)
         tree.body[0].name = "Changed"
         return rows
 

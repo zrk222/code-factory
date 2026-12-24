@@ -6401,6 +6401,8 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
     tmp_path, monkeypatch
 ):
     import ast
+    import os
+    import stat
     import factoryline.review_audits as module
 
     tests_dir = tmp_path / "tests"
@@ -6413,7 +6415,7 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
     index = {helper.resolve(): helper}
     path_type = type(helper)
     original_resolve = path_type.resolve
-    original_is_symlink = path_type.is_symlink
+    original_lstat = os.lstat
     resolved_candidate = False
     symlink_checks = []
 
@@ -6424,18 +6426,19 @@ def test_oracle_import_resolution_rejects_symlink_appearing_after_resolve(
             resolved_candidate = True
         return resolved
 
-    def observed_is_symlink(path):
+    def observed_lstat(path, *args, **kwargs):
+        info = original_lstat(path, *args, **kwargs)
         if path == helper:
             symlink_checks.append(resolved_candidate)
             if resolved_candidate:
-                return True
-        return original_is_symlink(path)
+                return os.stat_result((stat.S_IFLNK | 0o777, *info[1:]))
+        return info
 
     monkeypatch.setattr(path_type, "resolve", observed_resolve)
-    monkeypatch.setattr(path_type, "is_symlink", observed_is_symlink)
+    monkeypatch.setattr(os, "lstat", observed_lstat)
     assert module._oracle_imports(tmp_path, caller, tree, index) == {}
     assert resolved_candidate
-    assert symlink_checks == [True]
+    assert symlink_checks == [False, True]
 
 
 def test_oracle_context_cache_reuses_only_context_and_preserves_report(tmp_path):
@@ -7290,8 +7293,8 @@ def test_security_scan_rejects_concurrent_source_mutation(tmp_path, monkeypatch)
 
     original = module._security_scan_tree
 
-    def mutate(*args):
-        result = original(*args)
+    def mutate(*args, **kwargs):
+        result = original(*args, **kwargs)
         source.write_text("def ok():\n    return 2\n", encoding="utf-8")
         return result
 

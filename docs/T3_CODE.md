@@ -9,7 +9,7 @@ Keep the thread focused by sharing the verdict first. In a three-report CLI samp
 Install Code Factory and its bricks on the T3 Code environment that owns the
 project. Run `factory doctor --strict` there to check the active installation.
 
-1. Open the project in T3 Code v0.1.16 or v0.1.14. Import this repository’s actions from
+1. Open the project in T3 Code v0.1.17, v0.1.16 or v0.1.14. Import this repository’s actions from
    `t3.json` in **Settings → Projects → Actions**. The installed wheel ships
    that action file beside the watcher under `share/code-factory/t3`.
 2. Choose one of the worktree actions and press its Run button. **First Proof on
@@ -23,6 +23,36 @@ project. Run `factory doctor --strict` there to check the active installation.
 4. Run `factory assemble FEATURE` or `factory continue FEATURE` in that
    worktree. Each brick shows its observed stage. **Open evidence** opens Graph
    Ops for receipts and gate state.
+
+## Follow a thread in T3 Inbox
+
+Use the [T3 Workflows feature](https://github.com/pingdotgg/t3code/blob/v0.1.17/docs/user/workflows.md) to keep proof results beside the conversation that produced them. A test that misses a deliberate break creates a question in **Needs you**. A test that catches it creates a run in **All runs** without interrupting you. Select the linked thread to check the latest result before changing a test.
+
+Code Factory 0.56.1 bundles the checkpoint reader and Inbox workflow. The original 0.56.0 wheel predates the Inbox workflow. Use [the current reader](../scripts/t3_checkpoint_projection.mjs) and [the matching workflow](../scripts/cf-proof.ts) from the same trusted checkout for this setup.
+
+1. On the local T3 server enable **Settings → Labs → Workflows**. Put `cf-proof.ts` in the server’s workflows folder (normally `~/.t3/workflows/`). Confirm **cf-proof** appears in Definitions. The workflow is optional. Keep both files outside untrusted worktrees.
+2. Set the following variables in your private terminal environment. Keep session files and credentials out of the project. Use the T3 CLI and Node on that same host.
+
+   | Variable | Value |
+   | --- | --- |
+   | `CF_T3_URL` | Local origin, for example `http://127.0.0.1:3773` |
+   | `CF_T3_ENVIRONMENT_ID` | The server ID from `userdata/environment-id` inside T3’s base directory |
+   | `CF_T3_SESSION_FILE` | Absolute path to private browser storage state with that origin and a single matching T3 session cookie |
+   | `CF_T3_HOME` | Absolute T3 base directory containing that same `userdata` folder |
+
+   If your PATH only has a Windows command shim, set `CF_T3_CLI` to the absolute path of the trusted native `t3.exe`.
+
+3. From a trusted Code Factory checkout, generate the actions file below. Import it in **Settings → Projects → Actions**. Regenerate it if you move the reader. Omit `--inbox` for the four local actions alone.
+
+   ```sh
+   node scripts/t3_checkpoint_projection.mjs --project-actions --inbox > cf-actions.json
+   ```
+
+4. Open the root of a linked Git worktree in a T3 thread terminal. T3 supplies `T3CODE_THREAD_ID`. Use **CF · Current mission** to orient yourself. **CF · Run First Proof** executes project tests, so use it only on code you trust. **CF · Send recorded result to Inbox** shares an existing result without rerunning tests. **CF · Follow results in Inbox** follows the thread for up to one hour. Stop the terminal to end it earlier.
+
+Only a recorded `MISSED` or `CAUGHT` can start a workflow. It receives the thread ID, checkpoint generation, receipt hash and outcome. Retries reuse the same T3 key. Acknowledging a miss records your choice. It cannot run a repair, approve a release or turn a miss into a pass. After editing, run First Proof on the new checkpoint. Old questions remain attached to the original evidence.
+
+Check **Workflows → All runs** or use `t3 workflow list --tag code-factory` on the same server. If delivery is uncertain, check that the server, CLI and installed workflow match, then resend the same receipt. No chat message or model turn is needed. The watcher checks Git and T3 on each poll and skips repeated proof reads for up to 15 seconds while the completed checkpoint and snapshot sequence stay unchanged. A gap, rewind or changed identity invalidates that shortcut.
 
 ### From the next change to the next decision
 
@@ -100,7 +130,7 @@ A read-only mission checks the projection before and after reading the local
 receipt. Code execution retains the additional preflight. The watcher uses
 the already validated opening snapshot on its first tick. A conversation-only
 checkpoint cannot establish a code change. The adapter targets protocol 2
-on the two pinned versions. Loopback contract tests use local fixtures.
+on the three pinned versions. Loopback contract tests use local fixtures.
 
 ## Use Live evidence with the current T3 thread
 
@@ -207,7 +237,7 @@ produces advisory leads from existing captures.
 
 ## Review each completed turn
 
-Start the checkpoint watcher on the same machine as T3 Code v0.1.16 or v0.1.14 and the
+Start the checkpoint watcher on the same machine as T3 Code v0.1.17, v0.1.16 or v0.1.14 and the
 linked worktree. Use a local T3 browser session file stored outside the project.
 Keep that file private. First Proof runs the project's tests, so register only
 worktrees where you trust the test code.

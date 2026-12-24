@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -5023,7 +5024,10 @@ def _assert_live_summary_shortcuts(page, expect):
     page.keyboard.press("Enter")
     expect(page.locator("#operations-title")).to_be_focused()
     expect(page.locator("#op-search")).to_have_value("")
-    expect(page.locator("#attention-count")).to_have_text("2")
+    expect(page.locator("#attention-count")).to_have_text("3")
+    expect(page.locator("#attention-count")).to_have_attribute(
+        "aria-label", "3 open issues"
+    )
     expect(history.locator("li")).to_have_count(3)
     expect(history).to_contain_text("2 attempts")
     expect(history.locator('[data-tone="error"] .run-state')).to_have_count(3)
@@ -5053,6 +5057,19 @@ def _assert_live_summary_shortcuts(page, expect):
     page.locator('[data-show="open"]').click()
     assert page.evaluate("document.body.scrollWidth <= innerWidth")
     expect(page.locator("#issue-scope")).to_have_text("2 bricks · 3 open issues")
+    expect(page.locator("#foundry-now-cooking")).to_contain_text("3 open issues")
+    page.evaluate("""() => {
+      const gap = {...trailFixture.issue_history[0], action:"scan", exit_code:0,
+        observations:1, verdict:"INCOMPLETE", target_sha256:"f".repeat(64)};
+      paint({...trailFixture, issue_history:[...trailFixture.issue_history,gap]});
+    }""")
+    expect(page.locator("#foundry-now-cooking")).to_contain_text(
+        "3 failed checks · 1 coverage gap"
+    )
+    expect(page.locator("#issue-scope")).to_have_text(
+        "2 bricks · 3 failed checks · 1 coverage gap"
+    )
+    page.evaluate("() => paint(trailFixture)")
     top, bottom = page.evaluate("""() => [document.getElementById('operations-title')
         .getBoundingClientRect().top, document.querySelector('header.bar').getBoundingClientRect().bottom]""")
     assert top >= bottom
@@ -7316,7 +7333,6 @@ def test_live_stage_repairs_require_the_same_module_and_stage(tmp_path):
 def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     tmp_path, monkeypatch
 ):
-    import sqlite3
     import time
     from factoryline import savings, live_activity as live
 
@@ -7328,13 +7344,18 @@ def test_live_meter_automatic_host_counters_are_scoped_and_cached(
     monkeypatch.setenv("CODEX_THREAD_ID", session)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.delenv("FACTORY_LIVE_APP", raising=False)
-    with sqlite3.connect(home / "state_5.sqlite") as db:
-        db.execute("CREATE TABLE threads(id, cwd, tokens_used, updated_at)")
-        db.execute(
-            "INSERT INTO threads VALUES(?,?,?,?)",
-            (session, str(tmp_path), 507, int(time.time())),
-        )
-    db.close()
+    cwd, updated = str(tmp_path), int(time.time())
+    db = sqlite3.connect(home / "state_5.sqlite")
+    try:
+        with db:
+            db.execute(
+                "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, updated_at INTEGER)"
+            )
+            db.execute(
+                "INSERT INTO threads VALUES(?,?,?,?)", (session, cwd, 507, updated)
+            )
+    finally:
+        db.close()
     with live.app_scope(live.client_app("codex")):
         native = live._usage_views(tmp_path)["native_usage"]
         assert 0 <= time.time() - native.pop("reported_at") < 10
@@ -9335,6 +9356,64 @@ def test_live_record_retries_only_short_windows_sharing_conflicts(
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_live_explain_help_recheck_binds_exact_output_and_host(tmp_path):
+    from factoryline import compat_sha
+    from factoryline.proof_delta_telemetry import (
+        SCAN_LEGEND,
+        build_explain_help_recheck,
+        explain_help_legend_sha256,
+        explain_help_target,
+    )
+
+    target = explain_help_target(tmp_path / "child" / "..")
+    assert target == (str(tmp_path.resolve()), ("scan", "--explain"))
+    stdout = SCAN_LEGEND + "\n"
+    assert explain_help_legend_sha256() == compat_sha(stdout)
+    old = dict(
+        schema="factory.live-operation.v1",
+        brick="factory",
+        action="scan",
+        host="codex",
+        status="finished",
+        verdict="INCOMPLETE",
+        exit_code=0,
+        target_sha256=compat_sha(target),
+        receipt_sha256=None,
+        started_at="2026-01-01T00:00:00Z",
+        heartbeat_at="2026-01-01T00:00:01Z",
+    )
+    rerun = dict(
+        old,
+        action="help",
+        verdict=None,
+        started_at="2026-01-01T00:00:02Z",
+        heartbeat_at="2026-01-01T00:00:03Z",
+    )
+    args = (tmp_path, old, "operation-help.json")
+    proof = build_explain_help_recheck(*args, rerun, stdout.replace("\n", "\r\n"))
+    assert proof["release_approval"] is False
+    assert proof["help_sha256"] == compat_sha(stdout)
+    assert proof.pop("receipt_sha256") == compat_sha(proof)
+    assert build_explain_help_recheck(*args, rerun, stdout + "extra") is None
+    assert build_explain_help_recheck(*args, dict(rerun, host="other"), stdout) is None
+
+
+def test_run_live_explain_help_signal_skips_binding(tmp_path, monkeypatch, capsys):
+    import subprocess
+    from unittest.mock import Mock
+    from factoryline.cli_studio import run_live_explain_help
+
+    argv = ["factory", "scan", "--explain"]
+    operation, bind = Mock(), Mock()
+    monkeypatch.setattr("factoryline.live_activity.bind_legacy_explain_sidecars", bind)
+    result = subprocess.CompletedProcess(argv, -9, "partial", "killed")
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=result))
+    assert run_live_explain_help(tmp_path, tmp_path, argv, {}, operation) == 137
+    operation.record.assert_called_once_with(status="finished", exit_code=-9)
+    bind.assert_not_called()
+    assert capsys.readouterr() == ("partial", "killed")
+
+
 def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     tmp_path, monkeypatch
 ):
@@ -9345,6 +9424,9 @@ def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
     directory = live.live_directory(tmp_path, create=True)
     assert _live_action(["scan", "--output-contract"]) == "help"
     assert _live_action(["scan", "--pre-commit-config"]) == "help"
+    assert _live_action(["scan", "--explain"]) == "help"
+    for extra in (".", "--staged", "--json"):
+        assert _live_action(["scan", "--explain", extra]) == "scan"
 
     def scan(args, state=None, pin="f" * 64):
         target = live.retry_target(tmp_path, "factory", "scan", ["scan", *args])
@@ -11249,6 +11331,229 @@ _NO_FINDING_FAILURES = {
 }
 
 
+def test_live_recheck_receipt_staged_digest_includes_gate_and_checks():
+    from factoryline import live_activity as live
+
+    report = dict(
+        staged_scope={"kind": "git_index"},
+        gate={"decision": "PASS"},
+        fast_checks=dict(
+            findings=[], patterns=dict(state="OK"), dependencies=dict(state="SKIPPED")
+        ),
+    )
+    report["run_receipt_sha256"] = live.compat_sha(report)
+    assert live._static_receipt_current(report)
+    report["gate"]["decision"] = "BLOCK"
+    assert not live._static_receipt_current(report)
+
+
+def test_live_recheck_receipt_preserves_original_mission_and_ui(tmp_path, monkeypatch):
+    from factoryline import cli_bootstrap as boot, cli_first_lap as lap
+
+    old = dict(missions=["feature"], snapshot=dict(base="b", paths=["page.html"]))
+    monkeypatch.setattr(
+        lap, "_check_snapshot", lambda *_: dict(base="b", head="h", paths=["x.py"])
+    )
+    monkeypatch.setattr(lap, "_check_policy", lambda *_: {})
+    calls = []
+
+    def bricks(request, deadline):
+        calls.append(request[1:4])
+        return dict(lanes=[dict(lane="assembly", state="PASS")], actions=[])
+
+    monkeypatch.setattr(lap, "_bounded_bricks", bricks)
+    result = boot._recheck_prerequisite(tmp_path, 123, "b", old, "assembly")
+    assert calls == [[["feature"], True, "h"]]
+    assert result["lanes"][0]["state"] == "PASS"
+
+
+def test_live_recheck_receipt_requires_same_host_and_current_head(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        cli_studio,
+        live_activity as live,
+    )
+
+    root = tmp_path.resolve()
+    directory = live.live_directory(root, create=True)
+    old = root / "old.json"
+    current = root / "current.json"
+    base = "a" * 40
+    failed = dict(
+        scope="pr",
+        verdict="BLOCK",
+        lanes=[],
+        actions=[
+            "Proof needs a clean worktree matching the snapshot and a committed base."
+        ],
+    )
+    failed["receipt_sha256"] = live.compat_sha(failed)
+    live.write_live_record(old, failed)
+    target = live.retry_target(
+        root, "factory", "check", ["check", "--root", ".", "--since", base]
+    )
+    row = dict(
+        schema=live.OPERATION_SCHEMA,
+        brick="factory",
+        action="check",
+        host="claude",
+        status="finished",
+        started_at="2025-01-01T00:00:00+00:00",
+        heartbeat_at="2025-01-01T00:00:01+00:00",
+        verdict="BLOCK",
+        exit_code=2,
+        target_sha256=live.compat_sha(target),
+        receipt_sha256=failed["receipt_sha256"],
+    )
+    live.write_live_record(directory / "attention-x.json", row)
+    current_snapshot = dict(
+        base=base, head="c" * 40, paths=["one.py"], change_sha256="d" * 64
+    )
+    report = dict(
+        scope="pr", verdict="WARN", snapshot=current_snapshot, lanes=[_scan_lane()]
+    )
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.write_live_record(current, report)
+    live.write_live_record(
+        directory / "operation-0001.json",
+        dict(
+            row,
+            exit_code=0,
+            started_at="2025-01-02T00:00:00+00:00",
+            heartbeat_at="2025-01-02T00:00:01+00:00",
+            receipt_sha256=report["receipt_sha256"],
+            verdict="WARN",
+        ),
+    )
+    monkeypatch.setattr(
+        live, "_daily_summary", lambda *args: dict(report, clean_commit=True)
+    )
+    options, _ = cli_studio._live_options(
+        ["--host", "codex", "--recheck-receipt", str(old), str(current), base]
+    )
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: current_snapshot)
+    with pytest.raises(ValueError, match="workspace and host"):
+        boot.recheck_receipt(root, directory, options)
+    options.host = "claude"
+    monkeypatch.setattr(
+        lap, "_check_snapshot", lambda *_: dict(current_snapshot, head="f" * 40)
+    )
+    with pytest.raises(ValueError, match="clean HEAD"):
+        boot.recheck_receipt(root, directory, options)
+    assert not list(directory.glob("recheck-*.json"))
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: current_snapshot)
+    assert boot.recheck_receipt(root, directory, options) == 0
+    assert len(list(directory.glob("recheck-*.json"))) == 1
+
+
+def test_live_recheck_refuses_other_failures_and_incomplete_coverage():
+    from factoryline.cli_bootstrap import _failed_prerequisite, _staged_rechecked
+
+    dirty = "Proof needs a clean worktree matching the snapshot and a committed base."
+    block = dict(scope="pr", verdict="BLOCK", lanes=[], actions=[dirty])
+    assert _failed_prerequisite(block) == "snapshot"
+    assert not _failed_prerequisite(dict(block, actions=[dirty, "unresolved"]))
+    assert not _failed_prerequisite(dict(block, lanes=[{"lane": "scan"}]))
+    assert not _failed_prerequisite(dict(block, verdict="INCOMPLETE"))
+    assembly = dict(
+        block,
+        missions=["app"],
+        lanes=[dict(lane="assembly", feature="app", state="BLOCK")],
+        actions=["Refresh app evidence. Run factory verify app --strict-release."],
+    )
+    assert _failed_prerequisite(assembly) == "assembly"
+    assert not _failed_prerequisite(dict(assembly, missions=["different"]))
+    assert not _failed_prerequisite(dict(assembly, task="fix"))
+    packets = [{"path": "one.py", "sha256": "b" * 64}]
+    scan = dict(
+        staged_scope=dict(
+            captured=packets,
+            excluded=[],
+            excluded_factory_paths=[],
+            deleted_or_nonregular=[],
+        ),
+        text_integrity=dict(omitted_count=0, findings=[]),
+        gate=dict(decision="PASS"),
+    )
+    from factoryline.cli_bootstrap import _recheck_diagnostic
+
+    incomplete = dict(
+        scan,
+        state="INCOMPLETE",
+        static_security={
+            "findings": [{"message": "private row"}],
+            "database_context": {"gaps": ["private table name"]},
+            "audit_coverage": {"files_discovered": 2, "files_audited": 1},
+        },
+    )
+    reason = _recheck_diagnostic(incomplete, packets)
+    assert "files=1/2" in reason and "findings=1" in reason
+    assert "database gaps=1" in reason and "static clean=False" in reason
+    assert "private" not in reason and "one.py" not in reason
+    assert "capture=changed" in _recheck_diagnostic(incomplete, [])
+    assert _staged_rechecked(scan, packets)
+    assert not _staged_rechecked(scan, [])
+    assert not _staged_rechecked(dict(scan, gate={"decision": "BLOCK"}), packets)
+    assert not _staged_rechecked(
+        dict(scan, text_integrity={"omitted_count": 1}), packets
+    )
+    scan["staged_scope"]["excluded"] = ["lost.py"]
+    assert not _staged_rechecked(scan, packets)
+
+
+def test_live_recheck_is_history_only_and_bound_to_original(tmp_path):
+    from factoryline import live_activity as live
+    from factoryline.proof_delta_telemetry import _recheck_key
+
+    original = dict(
+        schema=live.OPERATION_SCHEMA,
+        brick="factory",
+        action="check",
+        host="codex",
+        status="finished",
+        started_at="2026-01-01T01:00:00+00:00",
+        heartbeat_at="2026-01-01T01:00:02+00:00",
+        target_sha256="1" * 64,
+        receipt_sha256="2" * 64,
+        verdict="BLOCK",
+        exit_code=2,
+    )
+    path = tmp_path / "attention-a.json"
+    live.write_live_record(path, original)
+
+    def project(i):
+        row = live._display_operation(str(path), i, 0).copy()
+        live._command_activity([row])
+        return row
+
+    assert not project(1).get("history_only")
+    pin = _recheck_key(original)
+    proof = dict(
+        schema="factory.live-recheck.v1",
+        original=pin,
+        scope="snapshot",
+        head="a" * 40,
+        current_check="3" * 64,
+        evidence="4" * 64,
+        release_approval=False,
+    )
+    marker = tmp_path / f"recheck-{pin}.json"
+    live.write_live_record(marker, proof)
+    assert not project(2).get("history_only")
+    live.write_live_record(marker, dict(proof, receipt_sha256=live.compat_sha(proof)))
+    row = project(3)
+    assert row["history_only"] and row["superseded"] and not row["resolved"]
+    assert row["verdict"] == "BLOCK" and not live._successful_retry(row)
+    for i, key in enumerate(
+        ["target_sha256", "host", "receipt_sha256", "started_at"], 4
+    ):
+        live.write_live_record(path, {**original, key: "c" * 64})
+        assert not project(i).get("history_only")
+
+
 @pytest.mark.parametrize("name", _NO_FINDING_FAILURES)
 def test_live_clean_committed_check_supersedes_a_failure_without_findings(
     tmp_path, name
@@ -11517,6 +11822,23 @@ def test_live_check_with_nothing_selected_is_not_run(tmp_path):
     assert row["exit_code"] == 2 and row["not_run"] == "empty"
     assert view["focus"]["situation"] == "IDLE" and view["daily_check"] is None
     assert not view["issue_history"] and view["failed_commands"] == 0
+
+
+def test_live_check_unresolved_since_never_creates_or_clears_a_failure(tmp_path):
+    _two_commit_repo(tmp_path, {"app.py": "value = 1\n"})
+    report, view = _checked(tmp_path, "--since", "missing-branch")
+    assert report["verdict"] == "BLOCK" and not report["lanes"]
+    assert "--since" in report["actions"][0]
+    (row,) = view["operations"]
+    assert row["exit_code"] == 2 and row["not_run"] == "empty"
+    assert not view["issue_history"] and view["failed_commands"] == 0
+
+    # A real snapshot error still blocks, even after a subsequent typo.
+    (tmp_path / "app.py").write_text("dirty = True\n", encoding="utf-8")
+    failed, view = _checked(tmp_path, "--since", "HEAD~1")
+    assert failed["verdict"] == "BLOCK" and view["failed_commands"] == 1
+    _, view = _checked(tmp_path, "--since", "missing-again")
+    assert view["failed_commands"] == 1 and not view["issue_history"][0]["resolved"]
 
 
 def test_only_an_empty_selection_counts_as_nothing_checked():
@@ -12888,8 +13210,31 @@ def test_live_factory_floor_ships_without_external_resources():
     html = (Path(__file__).parents[1] / "factoryline/studio_live.html").read_text(
         encoding="utf-8"
     )
-    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", html))
-    # Two link targets and the SVG namespace. None is fetched by the page.
+    # Only the confirmed share action may open these composer URLs.
+    composers = html[html.index("urls: {", html.index("const shareRepoUrl")) :]
+    composers = composers[: composers.index("},")]
+    template = re.compile(r"`https://([^/`]+)(/[^`]+)`")
+    assert template.findall(composers) == [
+        ("x.com", "/intent/tweet?text=${encodeURIComponent(x)}"),
+        (
+            "www.linkedin.com",
+            "/feed/?shareActive=true&text=${encodeURIComponent(linkedin)}",
+        ),
+        ("bsky.app", "/intent/compose?text=${encodeURIComponent(bluesky)}"),
+        (
+            "www.reddit.com",
+            "/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}",
+        ),
+    ]
+    assert re.search(
+        r'compose\.addEventListener\("click", \(\) => \{\s*openWithConfirmation\(\(\) => \{'
+        r"\s*if \(!currentShare\.urls\[sharePlat\]\) return;"
+        r'\s*window\.open\(currentShare\.urls\[sharePlat\], "_blank", "noopener,noreferrer"\)',
+        html,
+    )
+    # All other external references are links, the repository URL or SVG namespaces.
+    remaining = html.replace(composers, template.sub("", composers), 1)
+    hosts = set(re.findall(r"(?:https?:)?//((?:[\w-]+\.)+[a-z]{2,})", remaining))
     assert hosts == {"github.com", "buy.stripe.com", "www.w3.org"}
     assert not re.search(r"@import|@font-face|<link\b|<img\b|<script[^>]+src=", html)
     assert not re.findall(r"url\((?!#)", html)
@@ -14392,6 +14737,9 @@ def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
           paint();
         }""")
         expect(page.locator("#prior-checks")).to_have_text("1 earlier run unverified")
+        assert page.locator("#prior-checks").evaluate(
+            "el => !getComputedStyle(el,'::before').content.includes('+')"
+        )
         for width in (360, 410, 450, 768, 1280):
             page.set_viewport_size({"width": width, "height": 900})
             tile = page.evaluate("""() => {
@@ -14686,3 +15034,150 @@ def test_live_icon_returns_to_the_main_factory_view(tmp_path, start):
             page.wait_for_function("scrollY === 0")
             assert page.url == url  # stays in place, so the panel settings survive
             assert errors == []
+
+
+def test_agy_load_raises_on_corrupt_store_instead_of_wiping(tmp_path: Path):
+    from factoryline.agui import AguiError, _AGY_STORE, _agy_load
+
+    store = tmp_path / _AGY_STORE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{corrupt json", encoding="utf-8")
+    with pytest.raises(AguiError) as exc:
+        _agy_load(tmp_path)
+    assert exc.value.code == "AGY_STORE_CORRUPT"
+
+
+def test_webmcp_read_review_rejects_non_list_or_oversized_gaps():
+    from factoryline.webmcp import read_review
+
+    reasons = {"UNVERIFIED": "unverified"}
+    bad_type = {
+        "total": 0,
+        "files": 2,
+        "omitted": 0,
+        "items": [],
+        "gaps": {"UNVERIFIED": "not-a-list"},
+    }
+    assert read_review(bad_type, reasons) is None
+    oversized = {
+        "total": 0,
+        "files": 2,
+        "omitted": 0,
+        "items": [],
+        "gaps": {"UNVERIFIED": [1, 2, 1]},
+    }
+    assert read_review(oversized, reasons) is None
+
+
+def test_share_preview_rejects_stale_labels_and_empty_audits():
+    import re
+
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.route(
+                "**/*",
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html")
+                if r.request.resource_type == "document"
+                else r.abort(),
+            )
+            page.goto("http://127.0.0.1:12245/activity")
+            page.locator("#share-report-btn").click()
+            page.locator("#share-svg-preview svg").wait_for()
+            text = page.get_by_role("textbox", name="Text to share")
+            assert "NO CURRENT CHECK" in text.input_value()
+            assert page.locator("#share-compose").is_hidden()
+            assert page.locator("#share-modal").evaluate(
+                "e=>e.scrollWidth<=e.clientWidth"
+            )
+            page.locator("#share-anon-toggle").uncheck()
+            page.locator("#share-project-input").fill("TestProject")
+            api.expect(text).to_have_value(re.compile("TestProject.*", re.DOTALL))
+            page.eval_on_selector("#share-anon-toggle", "e=>e.checked=true")
+            page.locator("#share-download-svg").click()
+            api.expect(page.locator("#share-modal-status")).to_contain_text("changed")
+            assert "TestProject" not in text.input_value()
+            page.keyboard.press("Escape")
+            page.locator("#share-report-btn").click()
+            assert page.locator("#share-anon-toggle").is_checked()
+            assert not page.locator("#share-project-input").input_value()
+
+
+def test_live_gate_uses_the_recording_host_for_each_ide(monkeypatch):
+    from factoryline import live_activity as live
+
+    for name in ("FACTORY_LIVE_APP", "T3CODE_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "parent")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "child")
+    for host in live.HOSTS:
+        if host == "terminal":
+            continue
+        monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+        assert live.client_app("terminal") == live.client_app(host), host
+    monkeypatch.setenv("FACTORY_LIVE_APP", "shared-viewer")
+    assert live.client_app("terminal") == "shared-viewer"
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--staged"],
+        ["--root", ".", "--staged"],
+        ["--staged", "--root", "."],
+        ["--staged", "--root", "other"],
+        ["--staged", "--static-only"],
+        ["--root", "."],
+    ],
+)
+def test_live_recheck_staged_matches_only_same_root_and_profile(
+    tmp_path, monkeypatch, flags
+):
+    from types import SimpleNamespace
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        live_activity as live,
+    )
+
+    root = tmp_path.resolve()
+    old, current = root / "old.json", root / "current.json"
+    prior = {"staged_scope": {"kind": "git_index"}}
+    prior["run_receipt_sha256"] = live.compat_sha(prior)
+    snapshot = {
+        "base": "a" * 40,
+        "head": "b" * 40,
+        "paths": ["x.py"],
+        "change_sha256": "d" * 64,
+    }
+    report = dict(scope="pr", verdict="WARN", snapshot=snapshot, lanes=[_scan_lane()])
+    report["receipt_sha256"] = live.compat_sha(report)
+    live.write_live_record(old, prior)
+    live.write_live_record(current, report)
+    target = live.retry_target(root, "factory", "scan", ["scan", *flags])
+    failure = dict(
+        action="scan",
+        target_sha256=live.compat_sha(target),
+        receipt_sha256=prior["run_receipt_sha256"],
+        heartbeat_at="2026-01-01T00:00:00Z",
+    )
+    success = dict(
+        action="check",
+        clean_commit=True,
+        exit_code=0,
+        receipt_sha256=report["receipt_sha256"],
+        started_at="2026-01-02T00:00:00Z",
+    )
+    monkeypatch.setattr(boot, "_recheck_operations", lambda *_: [failure, success])
+    monkeypatch.setattr(lap, "_check_snapshot", lambda *_: snapshot)
+    opts = SimpleNamespace(host="codex", recheck_receipt=(old, current, "staged"))
+    if "other" in flags or "--static-only" in flags or "--staged" not in flags:
+        with pytest.raises(ValueError, match="original failure"):
+            boot._recheck_input(root, root, opts, 0)
+    else:
+        assert boot._recheck_input(root, root, opts, 0)[2] == failure

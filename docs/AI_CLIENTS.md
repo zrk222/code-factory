@@ -12,7 +12,7 @@ Install the published package in the same environment that the client can
 launch, then verify the workspace boundary:
 
 ```powershell
-python -m pip install factoryline-code-factory==0.56.0
+python -m pip install factoryline-code-factory==0.56.1
 factory mcp status --root C:\work\my-mvp --json
 factory mcp config --client generic --root C:\work\my-mvp --json
 ```
@@ -195,6 +195,27 @@ After an update, run the attach command from the same environment as the CLI you
 Run a local `factory check` in a trusted worktree. With the matching FactoryLine extension installed, VS Code, Cursor and JetBrains can open Live beside your editor. Trust the project first. The extension checks the local address, workspace identity and freshness of the activity signal before displaying it. A closed panel stays closed until you open **FactoryLine: Open Live Activity** or use the JetBrains Live action.
 
 Use the browser inside your IDE by default. In Codex or Claude Code, open the local address from `factory live --attach` in the project’s browser pane. Reuse that pane for the current workspace. Supported editor extensions open their own panels. A terminal without a browser can print the local address without opening another window.
+
+**Use the same results in your IDE, MCP server and terminal.** Open Live with
+`factory-live --root . --host opencode --attach`. Replace `opencode` with
+`claude`, `codex`, `jetbrains`, `junie`, `vscode`, `cursor`, `muse` or
+`deepseek` as appropriate. Set `FACTORY_LIVE_HOST` to that same value in
+the terminal and server environment. For Copilot in VS Code, use `vscode`.
+Keep the same app or thread for T3 and custom integrations. If a different
+IDE uses generic stdio, set the same `FACTORY_LIVE_APP` label on both sides.
+Keep session IDs private. If a host cannot supply the same session to its
+server, use an explicit shared app label for the pane and server.
+
+Preview the client configuration with `factory mcp config --client opencode --root . --json`.
+For existing installs, compare the generated environment with the current
+entry before updating it. Restart the local server after a change. Config
+generation leaves your editor settings intact.
+
+All Live panes require a current receipt before sharing a result. An open
+failure in the active session, including one from another worktree, blocks
+Code Factory delivery commands and MCP release decisions. Rerun the failed
+command on the repaired scope. An unchanged check never earns a new pass.
+Only hosts with the appropriate local hooks can also intercept shell commands.
 
 For a separate companion window, choose `factory live --popup`. To follow one app, use `factory live --app NAME --popup`. A graphical desktop is required.
 
@@ -439,6 +460,7 @@ OpenCode uses an `mcp` object in `opencode.json` (or
         "--root",
         "C:\\work\\my-mvp"
       ],
+      "environment": {"FACTORY_LIVE_HOST": "opencode"},
       "enabled": true,
       "timeout": 5000
     }
@@ -682,3 +704,46 @@ and provide outcome evidence in `comparison.txt`. Review and copy the generated
 command into the workspace terminal. The read-only page never submits it.
 The totals refresh from local receipts and remain workspace-wide. Missing
 usage does not count as zero.
+
+## Blitzy and Mastra coding agents
+
+Code Factory exposes first-class, secret-free stdio MCP setup snippets and
+proof-bridge provider identities for autonomous coding agents such as **Devin**,
+**Blitzy**, and **Mastra**:
+
+```bash
+factory mcp config --root . --client devin --json
+factory mcp config --root . --client blitzy --json
+factory mcp config --root . --client mastra --json
+```
+
+- **Devin**: uses `--profile devin` (eight bounded read-only evidence tools) and
+  `factory agent-bridge template --provider devin --json`.
+- **Blitzy**: connects via `mcpServers.code-factory` (`FACTORY_LIVE_APP=blitzy`)
+  and binds candidate handoffs with
+  `factory agent-bridge template --provider blitzy --json`, calling
+  `factory.agent_proof_mission`, `factory.graph_impact`, `factory.next_action`,
+  and `verify_claim`.
+- **Mastra (`@mastra/mcp`)**: `factory mcp config --client mastra --json`
+  renders a ready-to-paste TypeScript `MCPClient` configuration (`mastra_ts`)
+  and supports `factory agent-bridge template --provider mastra --json`.
+
+## Check an edit and share the result
+
+Start in your project folder. Run `factory doctor --root .` to check the setup.
+Stage the files you want reviewed, then run `factory check --staged`. Read the
+verdict and any coverage gaps. In a project you trust, `factory first-proof --mine`
+tries a change in a temporary copy to see whether a test catches it.
+
+In Antigravity, call `factory_audit_file` to check a saved file. The pane marks
+saved results as snapshots. For a wider review, use `factory.graph_impact` and
+`factory.next_action` in the full MCP profile. Use `factory live --root .`
+to follow the checks and open the receipt.
+
+Run `factory share --json` to preview an anonymous summary locally. For a
+public project, `factory share --project "Demo" --json` includes the label you
+supply. Inspect the preview before sharing. A clean verdict requires a matching
+current check. A report does not approve a release.
+
+When a feature needs a design or release plan, open
+[the assembly workflow](START_HERE.md) to choose which steps to run.

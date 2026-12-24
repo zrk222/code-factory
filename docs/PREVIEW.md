@@ -14,14 +14,17 @@ product brief to a test that can catch the failure, then see the working app.
 
 ## Code Factory Live
 
-Follow a change from **Prepare** to **Receipt**. Here, Codex has handed a
-repository check to ForgeLine. The arrow points to the active brick.
-**Need attention** shows zero open issues, while **Proof trail** still lists
-limits on nine earlier receipts. Open a receipt to see what it covered.
+Watch the **Check** station light up as Codex hands a quality check to ForgeLine. In your own project, select **Prepare**, **Check**, **Prove** or **Receipt** to learn what each step does. Follow the arrow to the active tool, then open the result to see what it found.
 
 <p align="center">
-  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="640" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
-  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+  <a href="assets/code-factory-live.png">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="assets/code-factory-in-action.png">
+      <img src="assets/code-factory-live.png" width="560" alt="Code Factory Live shows Codex handing QA to ForgeLine with Check lit on the factory line">
+    </picture>
+  </a>
+  <br><em>Live capture · Codex to ForgeLine · Time-lapse</em>
+  <br><a href="assets/code-factory-in-action.png">Watch the line (animated PNG)</a> · <a href="assets/code-factory-live.png">See the full dashboard (still PNG)</a>
 </p>
 
 [Open Live in your editor](AI_CLIENTS.md#live-brick-activity) ·

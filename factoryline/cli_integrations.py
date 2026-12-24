@@ -31,6 +31,8 @@ OWNER = "agent-integration-maintainers"
 
 def run(args: Any) -> int:
     """Execute one MCP or Junie integration command."""
+    if args.cmd == "share":
+        return _run_share(args)
     if args.cmd == "muse":
         return _run_muse(args)
     if args.cmd == "issues":
@@ -38,6 +40,38 @@ def run(args: Any) -> int:
     if args.cmd == "mcp":
         return _run_mcp(args)
     return _run_junie(args)
+
+
+def _run_share(args: Any) -> int:
+    from .mcp import McpError, project_share
+
+    try:
+        options = {
+            "project_name": args.project,
+            "platform": args.platform,
+            "include_project_name": not args.anonymous,
+        }
+        result = project_share(Path(args.root), options, out_dir=args.out_dir)
+    except (OSError, ValueError, McpError) as exc:
+        print(f"factory share failed: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        rep = result["report"]
+        lines = [
+            f"Code Factory Share Report — {rep['project']} [{rep['verdict']}]",
+            f"Files audited : {rep['files_audited']} | Blockers: {rep['blocking_findings']} | New: {rep['new_findings']}",
+            f"Evidence SHA  : {rep['evidence_sha256'][:16]}",
+            "Privacy       : zero source code, file paths, or secrets included",
+            f"Share on X    : {result['share_urls']['x']}",
+            f"LinkedIn      : {result['share_urls']['linkedin']}",
+            f"Bluesky       : {result['share_urls']['bluesky']}",
+        ]
+        if result.get("paths"):
+            lines.append("Saved files   : " + ", ".join(result["paths"].values()))
+        print("\n".join(lines))
+    return 0
 
 
 def _run_muse(args: Any) -> int:

@@ -66,7 +66,15 @@ import uuid
 
 from .attribution import Attribution, rollup_attributions
 from .protocol import RECEIPT_SCHEMA, package_version, provenance
-from . import file_sha256
+from . import file_sha256, _replace_with_retry
+
+
+def _fdopen_or_close(fd: int, mode: str, **kwargs: Any):
+    try:
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def write_atomic_bytes(
@@ -87,11 +95,11 @@ def write_atomic_bytes(
         prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
     )
     try:
-        with os.fdopen(handle, "wb") as stream:
+        with _fdopen_or_close(handle, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace_with_retry(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -155,9 +163,9 @@ def _publish_with_claim(source: Path, destination: Path) -> None:
     try:
         if os.path.lexists(destination):
             raise FileExistsError(destination)
-        os.replace(source, destination)
+        _replace_with_retry(source, destination)
     finally:
-        claim.unlink()
+        claim.unlink(missing_ok=True)
 
 
 def publish_file_exclusive(source: Path, destination: Path) -> None:
@@ -191,7 +199,7 @@ def write_atomic_json(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+        with _fdopen_or_close(fd, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(
                 payload, handle, ensure_ascii=ensure_ascii, indent=2, sort_keys=True
             )
@@ -202,7 +210,7 @@ def write_atomic_json(
         if exclusive:
             publish_file_exclusive(Path(temporary), path)
         else:
-            os.replace(temporary, path)
+            _replace_with_retry(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -312,7 +320,7 @@ class Receipt:
                 stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, p)
+            _replace_with_retry(temporary, p)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

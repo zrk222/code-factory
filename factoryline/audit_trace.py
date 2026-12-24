@@ -423,3 +423,52 @@ def build_audit_trace(
         "trace_id": trace_id,
         "trace_sha256": _digest(_canonical({**core, "trace_id": trace_id})),
     }
+
+
+def _agy_head_bytes(root: Path, relative: str, revision: str = "HEAD") -> bytes | None:
+    try:
+        completed = subprocess.run(
+            ["git", "show", f"{revision}:./{relative}"],
+            cwd=root,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def _agy_head_oid(root: Path) -> str | None:
+    try:
+        git = root / ".git"
+        if git.is_file():
+            line = git.read_text(encoding="utf-8").strip()
+            git = (root / line[7:].strip()) if line.startswith("gitdir:") else None
+        if not git or not git.is_dir():
+            return None
+        head = (git / "HEAD").read_text(encoding="utf-8").strip()
+        if head.startswith("ref:"):
+            rel_ref = head[4:].strip()
+            if (
+                not rel_ref.startswith("refs/")
+                or ".." in rel_ref
+                or "\\" in rel_ref
+                or ":" in rel_ref
+            ):
+                return None
+            ref = git / rel_ref
+            if not ref.is_file() and (git / "commondir").is_file():
+                ref = (
+                    git
+                    / (git / "commondir").read_text(encoding="utf-8").strip()
+                    / rel_ref
+                )
+            head = ref.read_text(encoding="utf-8").strip() if ref.is_file() else ""
+        return (
+            head
+            if len(head) == 40 and not (set(head) - set("0123456789abcdef"))
+            else None
+        )
+    except (OSError, ValueError):
+        return None

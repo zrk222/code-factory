@@ -8,7 +8,7 @@ Give an agent the verdict first and fetch details when needed. In a three-report
 
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
-`factoryline-code-factory==0.56.0` and starts the existing
+`factoryline-code-factory==0.56.1` and starts the existing
 local stdio adapter through `uvx`:
 
 **Use it to give an AI coding client read-only facts about declared intent,
@@ -16,7 +16,7 @@ test challenges, Graph Ops, and review evidence—without handing that client
 write or release authority.**
 
 ```text
-uvx --from factoryline-code-factory==0.56.0 factory mcp serve
+uvx --from factoryline-code-factory==0.56.1 factory mcp serve
 ```
 
 Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
@@ -63,7 +63,12 @@ service, add write authority, or access credentials.
 
 [See the Muse preview](https://cf.wizeme.app/meta-connector/). The native
 `code-factory-build-audit` plugin has its own version. Edition **2.0.2**
-uses Code Factory 0.56.0 for local review. Installing it leaves the core CLI version unchanged.
+calls the local Code Factory CLI. Installing it leaves the core CLI version unchanged.
+For core 0.56.1, run `python -m pip install --upgrade factoryline-code-factory==0.56.1`
+in the environment used by Muse Code and restart the host. Confirm with `factory --version`.
+Live WebMCP reports the running core in `factory.capabilities.core_version`.
+The stdio MCP server exposes it through `initialize` in `serverInfo.version`.
+The Muse ZIP keeps its own version and download URL.
 
 From the checkout, run `muse plugins validate plugins/muse-code-factory-audit`,
 then `muse plugins install plugins/muse-code-factory-audit --scope user`.

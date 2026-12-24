@@ -17,6 +17,7 @@ import ast
 import copy
 import io
 import tokenize
+import concurrent.futures
 from base64 import b64decode
 import json
 import os
@@ -290,7 +291,6 @@ def verify_e2e_proof(
     root: Path, manifest_path: Path, *, parallel: bool = False
 ) -> dict[str, Any]:
     """Run the exact approved E2E command pair and return a bounded receipt."""
-    from concurrent.futures import ThreadPoolExecutor
 
     workspace = Path(root).resolve()
     manifest = validate_e2e_proof_manifest(workspace, manifest_path)
@@ -298,7 +298,7 @@ def verify_e2e_proof(
         workspace, manifest["working_directory"], "working_directory", directory=True
     )
     if parallel and not manifest["artifact_paths"]:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             pos_future = pool.submit(
                 _run_command,
                 manifest["positive"]["argv"],
@@ -609,8 +609,6 @@ MAX_MAVEN_COPY_QUEUE = 64
 
 
 def _maven_reap(futures, *, block=False):
-    import concurrent.futures
-
     if not futures:
         return
     if block:
@@ -1073,8 +1071,6 @@ def _maven_windows_scan_directory(api, handle, relative, expected, volume, state
 
 
 def _maven_windows_repository(source, destination):
-    import concurrent.futures
-
     api = _maven_windows_api()
     try:
         root_handle, root_info = _maven_windows_open_root(api, source)
@@ -1204,8 +1200,6 @@ def _maven_posix_verify_directories(root, state):
 
 
 def _maven_posix_repository(source, destination):
-    import concurrent.futures
-
     if not all(hasattr(os, name) for name in ("O_NOFOLLOW", "O_DIRECTORY")):
         raise ValueError("safe Maven-cache isolation is unavailable on this platform")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -1782,7 +1776,6 @@ def _reviewed_native_change(files, manifest, hashes):
 
 
 def _run_reviewed_trials(files, manifest, mutant, phases):
-    from concurrent.futures import ThreadPoolExecutor
     from tempfile import TemporaryDirectory
 
     source = manifest["source_path"]
@@ -1797,7 +1790,7 @@ def _run_reviewed_trials(files, manifest, mutant, phases):
         ):
             mutant_inputs = {**files, source: mutant}
             if _native_trial is _DEFAULT_NATIVE_TRIAL:
-                with ThreadPoolExecutor(max_workers=2) as pool:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                     mut_fut = pool.submit(
                         _native_trial, base_dir, "mutant", mutant_inputs, manifest
                     )
@@ -2096,10 +2089,7 @@ def _first_proof_copy_one(
             dst_file.unlink()
         os.symlink(os.readlink(src_file), dst_file)
         return total
-    try:
-        st = src_file.stat()
-    except OSError:
-        return total
+    st = src_file.stat()
     total += st.st_size
     if total > max_bytes:
         raise AdoptionError(
@@ -2127,12 +2117,36 @@ def _first_proof_copy(
 ) -> None:
     """Copy ``root`` to ``dest``, never descending into ``exclude`` (the run's
     out dir, which may sit inside the repository) or ``dest`` itself."""
+
     total = 0
+    pending = []
     dest.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     skip = {
         os.path.normcase(str(p.resolve())) for p in (dest, exclude) if p is not None
     }
+
+    def flush():
+        if len(pending) < 16:
+            for src, dst, size in pending:
+                _first_proof_copy_one(src, dst, 0, hardlink=hardlink, max_bytes=size)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [
+                    pool.submit(
+                        _first_proof_copy_one,
+                        src,
+                        dst,
+                        0,
+                        hardlink=hardlink,
+                        max_bytes=size,
+                    )
+                    for src, dst, size in pending
+                ]
+                for future in futures:
+                    future.result()
+        pending.clear()
+
     for current, dirs, files in os.walk(root, topdown=True):
         dirs[:] = [
             d
@@ -2144,14 +2158,20 @@ def _first_proof_copy(
         target_dir = dest if rel == "." else dest / rel
         target_dir.mkdir(parents=True, exist_ok=True)
         for name in files:
-            if not name.endswith(".pyc"):
-                total = _first_proof_copy_one(
-                    Path(current) / name,
-                    target_dir / name,
-                    total,
-                    hardlink=hardlink,
-                    max_bytes=max_bytes,
+            if name.endswith(".pyc"):
+                continue
+            src = Path(current) / name
+            size = 0 if src.is_symlink() else src.stat().st_size
+            total += size
+            if total > max_bytes:
+                raise AdoptionError(
+                    "E_FIRST_PROOF_REPO_TOO_LARGE",
+                    "repository is too large to copy for a first proof",
                 )
+            pending.append((src, target_dir / name, size))
+            if len(pending) == 128:
+                flush()
+    flush()
 
 
 # Daily verification binds the E2E pair to the exact mission sources and criteria.

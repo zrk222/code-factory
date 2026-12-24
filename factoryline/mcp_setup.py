@@ -24,12 +24,19 @@ MCP_SETUP_MARKERS = (
 )
 _CLIENTS = (
     "generic",
+    "claude",
+    "deepseek",
+    "jetbrains",
+    "muse",
+    "vscode",
     "cursor",
     "opencode",
     "codex",
     "junie",
     "copilot",
     "devin",
+    "blitzy",
+    "mastra",
     "t3",
     "antigravity",
 )
@@ -78,8 +85,12 @@ def _command(root: Path, client: str = "generic") -> list[str]:
 def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
     exe, *args = _command(root, client)
     entry = {"command": exe, "args": args}
-    if client in {"cursor", "antigravity"}:
+    if client in {"cursor", "antigravity", "blitzy", "mastra"}:
         entry["env"] = {"FACTORY_LIVE_APP": client}
+    if client in {"claude", "deepseek", "jetbrains", "junie", "muse", "vscode"}:
+        entry["env"] = {"FACTORY_LIVE_HOST": client}
+    if client == "vscode":
+        return {"servers": {"code-factory": {"type": "stdio", **entry}}}
     if client == "t3":
         entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
     return {"mcpServers": {"code-factory": entry}}
@@ -92,6 +103,7 @@ def _opencode_config(root: Path) -> dict[str, object]:
             "code-factory": {
                 "type": "local",
                 "command": _command(root),
+                "environment": {"FACTORY_LIVE_HOST": "opencode"},
                 "enabled": True,
                 "timeout": 5000,
             }
@@ -164,15 +176,40 @@ def mcp_connection_config(
         "writes": False,
         "next_action": "Copy the rendered configuration into the named client, then approve its local MCP server under that client's own controls. Discover canonical worker profiles, versions, scope and evidence boundaries with factory.audit_taxonomy (CLI fallback: factory audit taxonomy --json); follow agent_usage_contract.operations_reference for current operational context. Capability inventory does not prove execution or coverage.",
     }
-    if normalized in {"generic", "cursor", "junie", "devin", "t3", "antigravity"}:
+    if normalized not in {"opencode", "codex", "copilot"}:
         payload["config"] = _json_config(workspace, normalized)
         payload["target"] = {
+            "claude": ".mcp.json",
+            "jetbrains": "JetBrains AI Assistant MCP settings",
+            "deepseek": "DeepSeek stdio MCP settings",
+            "muse": "Muse local stdio MCP settings",
+            "vscode": ".vscode/mcp.json",
             "cursor": ".cursor/mcp.json",
             "junie": ".junie/mcp/mcp.json",
             "t3": "T3 Code Settings > Tools",
             "antigravity": ".agents/plugins/code-factory/mcp_config.json (use factory mcp install for the hooks and pane)",
             "devin": "Devin MCP configuration in the Devin workspace (not this PC's loopback URL)",
+            "blitzy": "Blitzy MCP / Coding-Agent workspace configuration",
+            "mastra": "Mastra MCPClient (TypeScript/Node @mastra/mcp)",
         }.get(normalized, "any stdio MCP client")
+        if normalized == "blitzy":
+            payload["bridge_command"] = (
+                "factory agent-bridge template --provider blitzy --json"
+            )
+        elif normalized == "mastra":
+            exe, *args = command
+            payload["mastra_ts"] = (
+                'import { MCPClient } from "@mastra/mcp";\n'
+                "export const codeFactoryMcp = new MCPClient({\n"
+                "  servers: {\n"
+                "    codeFactory: {\n"
+                f"      command: {json.dumps(exe)},\n"
+                f"      args: {json.dumps(args)},\n"
+                '      env: { FACTORY_LIVE_APP: "mastra" },\n'
+                "    },\n"
+                "  },\n"
+                "});\n"
+            )
     elif normalized == "opencode":
         payload["config"] = _opencode_config(workspace)
         payload["target"] = "opencode.json or .opencode/opencode.json"
@@ -528,12 +565,20 @@ def _antigravity_source() -> Path:
     )
 
 
-def _antigravity_files(workspace: Path) -> dict[str, bytes]:
+def _antigravity_files(workspace: Path, *, shared: bool = False) -> dict[str, bytes]:
     """Render the plugin for this interpreter and workspace."""
     source = _antigravity_source()
     files = {name: (source / name).read_bytes() for name in _ANTIGRAVITY_FILES}
     config = _json_config(workspace, "antigravity")
-    config = {"mcpServers": {"cf": config["mcpServers"]["code-factory"]}}
+    entry = dict(config["mcpServers"]["code-factory"])
+    if shared:
+        args = list(entry["args"])
+        if "--root" in args:
+            root_idx = args.index("--root") + 1
+            if root_idx < len(args):
+                args[root_idx] = "."
+        entry["args"] = args
+    config = {"mcpServers": {"cf": entry}}
     files["mcp_config.json"] = (json.dumps(config, indent=2) + "\n").encode()
     plain = re.fullmatch(r"[\w:\\/.-]+", sys.executable)
     python = sys.executable if plain else f'"{sys.executable}"'
@@ -574,7 +619,7 @@ def _install_antigravity_plugin(workspace: Path, shared: bool) -> dict[str, obje
     base = Path.home() if shared else workspace
     folder = ".gemini/config/plugins" if shared else ".agents/plugins"
     directory = base / folder / "code-factory"
-    files = _antigravity_files(workspace)
+    files = _antigravity_files(workspace, shared=shared)
     owned = _antigravity_owned(directory)
     changed = []
     for name, content in files.items():
@@ -619,8 +664,8 @@ ANTIGRAVITY_APP_URI = "ui://code-factory/live.html"
 ANTIGRAVITY_APP_MIME = "text/html;profile=mcp-app"
 ANTIGRAVITY_INSTRUCTIONS = (
     " In Antigravity, Code Factory audits every file the agent edits and reports "
-    "new findings back into the conversation. Call factory.audit_file on the "
-    "files you changed before calling work done; open factory.live_panel to show "
+    "new findings back into the conversation. Call factory_audit_file on the "
+    "files you changed before calling work done; open factory_live_panel to show "
     "the Code Factory pane."
 )
 _AGY_PATHS_SCHEMA = {
@@ -676,27 +721,27 @@ def antigravity_tools() -> list[dict[str, object]]:
     }
     return [
         _agy_tool(
-            "factory.live_panel",
+            "factory_live_panel",
             "Code Factory",
             "Open the Code Factory pane: findings in files the agent edited, which are new since the last commit, and the next step. Read-only.",
             entrypoints=True,
         ),
         _agy_tool(
-            "factory.audit_file",
+            "factory_audit_file",
             "Audit files with Code Factory",
             "Check workspace files now (syntax, security patterns, credential leads) and mark each finding new or already in the last commit. Read-only.",
             schema=_AGY_PATHS_SCHEMA,
             ui=False,
         ),
         _agy_tool(
-            "factory.app_refresh",
+            "factory_app_refresh",
             "Refresh the pane",
             "Re-audit the files shown in the Code Factory pane. For the pane only.",
             schema=token,
             app_only=True,
         ),
         _agy_tool(
-            "factory.app_optimize_cpu",
+            "factory_app_optimize_cpu",
             "Optimize CPU",
             "Apply the Windows CPU plan after the user clicks the pane's button. For the pane only.",
             schema=token,
@@ -1670,6 +1715,25 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
             },
             required=["path"],
         ),
+    ),
+    (
+        "factory.share_report",
+        "Generate a privacy-safe, professionally formatted project audit report with 1200x630 OpenGraph SVG card, SHA-256 verification fingerprint, and social media posts for X, LinkedIn, Bluesky, Reddit, and Markdown. Read-only; never posts or leaks code, paths, or secrets.",
+        _obj(
+            {
+                "project_name": _opt_str(80),
+                "platform": {
+                    "type": "string",
+                    "enum": ["all", "x", "linkedin", "bluesky", "reddit", "markdown"],
+                },
+                "include_project_name": _BOOL,
+            }
+        ),
+    ),
+    (
+        "factory.context_brief",
+        "Return one ultra-compressed (<2 KB) workspace briefing combining audit blockers, open failures, discovered dependency manifests, and the single next safe action for high-velocity AI agent threads. Read-only.",
+        None,
     ),
 )
 

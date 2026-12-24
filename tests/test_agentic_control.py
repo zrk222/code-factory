@@ -27,7 +27,7 @@ from factoryline.cli_agent import (
     _strict_stop_response,
     _verification_name,
 )
-from factoryline.ide_playbook import _live_pane_hint as live_pane_hint
+from factoryline.ide_playbook import _live_pane_hint as live_pane_hint, _sibling_roots
 from factoryline.agentic_control import (
     AgenticControlError,
     audit_model_route_policy,
@@ -721,20 +721,23 @@ def test_coordinator_store_rejects_case_aliased_tracked_control_path(
     assert not store.path.exists()
 
 
-def test_coordinator_store_never_touches_existing_workflow_database(tmp_path):
-    import sqlite3
+def test_coordinator_store_never_touches_existing_workflow_database(
+    tmp_path, workflow_source
+):
     from factoryline.agentic_control import CoordinatorRequestStore
 
+    workflow = workflow_store(tmp_path)
     path = tmp_path / ".factory/workflow-runtime/runtime.sqlite3"
-    path.parent.mkdir(parents=True)
-    with sqlite3.connect(path) as database:
-        database.execute("CREATE TABLE user_data (value TEXT)")
-        database.execute("INSERT INTO user_data VALUES ('preserve original')")
+    assert workflow.path == path
+    event = workflow.intake("delivery-one", workflow_source)
+    assert event["status"] == "created"
     original = path.read_bytes()
     store = CoordinatorRequestStore(tmp_path)
     store.acquire(_coordinator_identity(), 300, 10)
     store.release(_coordinator_identity())
     assert path.read_bytes() == original
+    replay = workflow_store(tmp_path).intake("delivery-one", workflow_source)
+    assert replay["status"] == "duplicate" and replay["item"] == event["item"]
 
 
 def test_coordinator_store_rejects_reparse_directory(tmp_path, monkeypatch):
@@ -5152,6 +5155,11 @@ def test_review_events_are_deterministic_and_ordered() -> None:
         "RUN_FINISHED",
     ]
     assert [event["sequence"] for event in first] == [0, 1, 2, 3]
+    assert first[2]["payload"]["humanDecisionRequired"] is False
+    for state in ("BLOCKED", "READY"):
+        card = build_review_events({**status, "state": state})[2]["payload"]
+        assert card["state"] == state
+        assert card["humanDecisionRequired"] is True
 
 
 def test_review_events_reject_sensitive_fields() -> None:
@@ -5188,6 +5196,10 @@ def test_release_gate_interrupt_is_human_owned_and_bounded() -> None:
             "next_action": {"action": "inspect_receipt"},
         }
     )
+    for invalid in ({"type": "completed"}, {"context": None}, {"inputSchema": None}):
+        with pytest.raises(AguiError) as rejected:
+            build_release_interrupt_event({**envelope, **invalid}, run_id="gate-01")
+        assert rejected.value.code == "E_AGUI_INTERRUPT"
     event = build_release_interrupt_event(envelope, run_id="gate-01")
     assert event["type"] == "INTERRUPT"
     assert event["payload"]["humanOwned"] is True
@@ -7189,7 +7201,7 @@ def test_only_the_same_command_or_a_clean_commit_check_answers_a_failure(
         monkeypatch.setattr(
             live,
             "_workspace_operations",
-            lambda _, r=rows: ([dict(v) for v in r], None),
+            lambda _, r=rows, **kwargs: ([dict(v) for v in r], None),
         )
         found = ide_playbook._open_failure(captured.repo, "s1", "claude")
         assert (found is None) is answered
@@ -7469,8 +7481,6 @@ def test_ships_stays_fast_on_long_commands() -> None:
 
 
 def test_relative_worktree_links_are_found(tmp_path) -> None:
-    from factoryline.ide_playbook import _sibling_roots
-
     repo, other = tmp_path / "repo", tmp_path / "other"
     link = repo / ".git" / "worktrees" / "other"
     link.mkdir(parents=True)
@@ -7479,6 +7489,9 @@ def test_relative_worktree_links_are_found(tmp_path) -> None:
     (link / "gitdir").write_text("../../../../other/.git\n")
     assert _sibling_roots(repo) == [repo, other]
     assert set(_sibling_roots(other)) == {repo, other}
+    nested = other / "src"
+    nested.mkdir()
+    assert _sibling_roots(nested) == [other, repo]
 
 
 @pytest.mark.parametrize("host", ["codex", "cursor", "copilot", "junie"])
@@ -7527,3 +7540,110 @@ def test_code_state_sees_the_staging_area_and_a_moved_base(checked) -> None:
     git("branch", "-f", "base", "HEAD")
     seen.append(identity()[2])
     assert len(set(seen)) == len(seen)
+
+
+def test_worktree_discovery_reuses_only_unchanged_links(tmp_path, monkeypatch):
+    repo, first, second = tmp_path / "repo", tmp_path / "one", tmp_path / "second"
+    admin = repo / ".git" / "worktrees" / "first"
+    admin.mkdir(parents=True)
+    link = admin / "gitdir"
+    link.write_text(str(first / ".git"), encoding="utf8")
+    reads = []
+    read = type(link).read_text
+
+    def observe(path, *args, **kwargs):
+        if path == link:
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(link), "read_text", observe)
+    nested = repo / "src"
+    nested.mkdir()
+    assert _sibling_roots(repo) == [repo, first]
+    assert _sibling_roots(nested) == [repo, first]
+    assert reads == [link]
+    link.write_text(str(second / ".git"), encoding="utf8")
+    assert _sibling_roots(repo) == [repo, second]
+    link.unlink()
+    assert _sibling_roots(repo) == [repo]
+
+
+def test_local_failure_does_not_wait_for_sibling_discovery(captured, monkeypatch):
+    from factoryline import ide_playbook
+
+    captured.record()
+    monkeypatch.setattr(
+        ide_playbook, "_sibling_roots", lambda *_: pytest.fail("unneeded enumeration")
+    )
+    assert ide_playbook._open_failure(captured.repo, "s1", "claude")
+
+
+def test_broken_worktree_metadata_cannot_silence_a_failure(captured):
+    from factoryline import ide_playbook
+
+    bad = captured.repo / ".git" / "worktrees" / "broken"
+    bad.mkdir(parents=True)
+    (bad / "gitdir").write_bytes(bytes([255]))
+    found = ide_playbook._open_failure(captured.repo, "s1", "claude")
+    assert found and "worktree" in found[1]
+
+
+def test_linked_worktree_failure_blocks_both_delivery_paths_for_each_ide(
+    captured, monkeypatch
+):
+    import json
+
+    from factoryline import cli_bootstrap as cli, live_activity as live, mcp
+
+    monkeypatch.chdir(captured.repo)
+    monkeypatch.setenv("CODEX_THREAD_ID", "parent")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "child")
+    for host in live.HOSTS:
+        if host == "terminal":
+            continue
+        monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+        with live.app_scope(live.client_app(host)):
+            op = live.LiveOperation(
+                live.live_directory(captured.other, create=True),
+                "factory",
+                "check",
+                host,
+                target=live.retry_target(captured.other, "factory", "check", []),
+            )
+            op.record(status="finished", exit_code=2)
+        assert cli._gated(["release"], lambda: 0) == 2, host
+        answer = mcp._tools_call(captured.repo, {"name": "factory.release_decision"})
+        assert json.loads(answer["content"][0]["text"])["state"] == "BLOCK", host
+        assert "other" in answer["content"][0]["text"]
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "denied", "older_failures"])
+def test_delivery_refuses_incomplete_live_evidence(captured, monkeypatch, failure):
+    import hashlib
+
+    from factoryline import ide_playbook, live_activity as live
+
+    label = "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    with live.app_scope(label):
+        directory = live.live_directory(captured.other, create=True)
+        if failure == "denied":
+
+            def denied(*args, **kwargs):
+                raise PermissionError("private evidence path")
+
+            monkeypatch.setattr(live, "_display_inputs_with_meta", denied)
+        elif failure == "older_failures":
+            monkeypatch.setattr(live, "OPERATION_LIMIT", 1)
+            for i, code in enumerate([2, 0]):
+                op = live.LiveOperation(
+                    directory, "factory", "scan", "claude", target=(str(i), ("--json",))
+                )
+                op.record(status="finished", exit_code=code)
+                op.path.rename(directory / f"attention-{i}.json")
+        else:
+            (directory / "operation-test.json").write_text("{", encoding="utf8")
+        # The tolerant viewer must never prime a permissive delivery decision.
+        live._workspace_operations(captured.other)
+        result = ide_playbook._open_failure(captured.repo, "s1", "claude")
+        assert result and str(captured.other) in result[1]
+        assert "private evidence path" not in result[1]

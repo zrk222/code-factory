@@ -9450,3 +9450,52 @@ def test_polyglot_real_rust_mixed_attributes_and_custom_evidence(
         / ".rustup/toolchains/stable-x86_64-pc-windows-msvc/bin/cargo.exe",
     )
     assert result["status"] == "KILLED", result
+
+
+def test_disk_fingerprint_cannot_authorize_skipping_compile(tmp_path, monkeypatch):
+    from factoryline import import_context as ctx, ops_telemetry
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(ctx, "_AST_FP_CACHE", type(ctx._AST_FP_CACHE)())
+    for attr in ("_AST_FP_DISK_DIRTY", "_AST_FP_DISK_PATH", "_AST_FP_DISK_LOADED"):
+        monkeypatch.setattr(ctx, attr, getattr(ctx, attr))
+    data = b"return 922733"
+    digest = hashlib.sha256(data).hexdigest()
+    tree = ast.parse(data)
+    tree._oracle_source_sha256 = digest
+    fingerprint = ctx.captured_source_ast_fingerprint(tree, data, digest, flush=False)
+    ctx.flush_captured_ast_fingerprint_cache()
+    assert fingerprint in ctx._ast_fingerprint_cache_path().read_text()
+    ctx._AST_FP_CACHE.clear()
+    ctx._AST_FP_DISK_LOADED = False
+    ctx._ensure_ast_fingerprint_disk_loaded()
+    assert fingerprint in ctx._AST_FP_CACHE.values()
+    with pytest.raises(SyntaxError):
+        ops_telemetry._measure_parse(ast.parse, data, tmp_path, tmp_path / "mod.py")
+    valid = b"x = 922733"
+    ops_telemetry._measure_parse(ast.parse, valid, tmp_path, tmp_path / "mod.py")
+
+
+def test_cached_source_compile_respects_current_warnings_policy(tmp_path):
+    import warnings
+    from factoryline.ops_telemetry import _measure_parse
+
+    data = b"if x is 904581: pass"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        _measure_parse(ast.parse, data, tmp_path, tmp_path / "first.py")
+        warnings.simplefilter("error", SyntaxWarning)
+        with pytest.raises((SyntaxError, SyntaxWarning)):
+            _measure_parse(ast.parse, data, tmp_path, tmp_path / "second.py")
+
+
+def test_malformed_nested_ast_fingerprint_cache_is_a_miss(tmp_path, monkeypatch):
+    from factoryline import import_context as ctx
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(ctx, "_AST_FP_CACHE", type(ctx._AST_FP_CACHE)())
+    for attr in ("_AST_FP_DISK_DIRTY", "_AST_FP_DISK_PATH", "_AST_FP_DISK_LOADED"):
+        monkeypatch.setattr(ctx, attr, getattr(ctx, attr))
+    ctx._ast_fingerprint_cache_path().write_bytes(b"[" * 25000 + b"]" * 25000)
+    ctx._ensure_ast_fingerprint_disk_loaded()
+    assert not ctx._AST_FP_CACHE

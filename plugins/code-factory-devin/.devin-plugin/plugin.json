@@ -7,7 +7,7 @@
   "setup": {
     "notice": "Eight read-only tools inspect existing local evidence; they cannot run audits, approve, merge or release. Polyglot evidence requires separately configured native workers. To limit misuse, the private suite is for authorized reviews only. Free basic audit and two free deep reports per agent key.",
     "steps": [
-      "Install factoryline-code-factory 0.56.0 in the environment where Devin runs tools.",
+      "Install factoryline-code-factory 0.56.1 in the environment where Devin runs tools.",
       "Set FACTORY_WORKSPACE_ROOT to that environment's project directory.",
       "Start a new session and ask Devin to list the Code Factory audit rules and inspect a signed claim."
     ]

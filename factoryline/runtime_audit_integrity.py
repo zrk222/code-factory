@@ -815,26 +815,10 @@ def source_generated_eval_input_witness(
     }
 
 
-def _workspace_namespace_hazard(node, parent=None):
-    if isinstance(node, ast.Name) and node.id in {"eval", "exec"}:
-        return not (isinstance(parent, ast.Call) and parent.func is node)
-    if isinstance(
-        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    ) and node.name in {"eval", "exec"}:
-        return True
-    if isinstance(node, ast.arg) and node.arg in {"eval", "exec"}:
-        return True
-    if isinstance(node, ast.Import) and any(
-        alias.name.split(".", 1)[0] in {"builtins", "__builtin__"}
-        for alias in node.names
-    ):
-        return True
-    if isinstance(node, ast.ImportFrom) and (
-        node.module in {"builtins", "__builtin__"}
-        or any(a.name == "*" for a in node.names)
-    ):
-        return True
-    if isinstance(node, ast.Name) and node.id in {
+_WS_EXEC_NAMES = frozenset({"eval", "exec"})
+_WS_BUILTIN_MODS = frozenset({"builtins", "__builtin__"})
+_WS_HAZARD_NAMES = frozenset(
+    {
         "__builtins__",
         "globals",
         "locals",
@@ -843,11 +827,10 @@ def _workspace_namespace_hazard(node, parent=None):
         "setattr",
         "delattr",
         "__import__",
-    }:
-        return True
-    if not isinstance(node, ast.Attribute):
-        return False
-    if node.attr in {
+    }
+)
+_WS_HAZARD_ATTRS = frozenset(
+    {
         "__dict__",
         "__globals__",
         "__builtins__",
@@ -857,18 +840,46 @@ def _workspace_namespace_hazard(node, parent=None):
         "getattr",
         "setattr",
         "delattr",
-    }:
-        return True
-    return node.attr in {"exec", "eval", "AssertionError"} and isinstance(
-        node.ctx, (ast.Store, ast.Del)
-    )
+    }
+)
+_WS_WRITE_ATTRS = frozenset({"exec", "eval", "AssertionError"})
+_WS_DEF_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_WS_WRITE_CTX = (ast.Store, ast.Del)
+
+
+def _workspace_namespace_hazard(node, parent=None):
+    t = type(node)
+    if t is ast.Name:
+        nid = node.id
+        if nid in _WS_EXEC_NAMES:
+            return not (isinstance(parent, ast.Call) and parent.func is node)
+        return nid in _WS_HAZARD_NAMES
+    if t is ast.Attribute:
+        attr = node.attr
+        if attr in _WS_HAZARD_ATTRS:
+            return True
+        return attr in _WS_WRITE_ATTRS and isinstance(node.ctx, _WS_WRITE_CTX)
+    if t in _WS_DEF_NODES:
+        return node.name in _WS_EXEC_NAMES
+    if t is ast.arg:
+        return node.arg in _WS_EXEC_NAMES
+    if t is ast.Import:
+        return any(
+            alias.name.split(".", 1)[0] in _WS_BUILTIN_MODS for alias in node.names
+        )
+    if t is ast.ImportFrom:
+        return node.module in _WS_BUILTIN_MODS or any(a.name == "*" for a in node.names)
+    return False
+
+
+_STOCK_WS_HAZARD = _workspace_namespace_hazard
 
 
 def _workspace_dynamic_exec_risk(node, remaining_nodes):
     if not (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id in {"exec", "eval"}
+        and node.func.id in _WS_EXEC_NAMES
     ):
         return False, 0, True
     call = _fixed_literal_call(node, node.func.id)
@@ -884,6 +895,9 @@ def _workspace_dynamic_exec_risk(node, remaining_nodes):
         literal.value, normalized, node_limit=remaining_nodes
     )
     return kinds is None, examined, examined <= remaining_nodes
+
+
+_STOCK_WS_DYNAMIC_RISK = _workspace_dynamic_exec_risk
 
 
 def _workspace_source_hashes(snapshots, files):
@@ -910,6 +924,27 @@ def _workspace_source_hashes(snapshots, files):
     return source_hashes
 
 
+def _workspace_snapshot_nodes(snapshots):
+    ast_cls = ast.AST
+    for path in sorted(snapshots, key=str):
+        pending = [(snapshots[path], None)]
+        while pending:
+            node, parent = pending.pop()
+            yield node, parent
+            for field in node._fields:
+                value = getattr(node, field, None)
+                if isinstance(value, ast_cls):
+                    pending.append((value, node))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, ast_cls):
+                            pending.append((item, node))
+
+
+def _workspace_provider_mutation(snapshots):
+    return any(_fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values())
+
+
 def workspace_builtin_profile(snapshots, files):
     """Summarize namespace hazards over the complete verified AST index."""
     profile = {
@@ -923,21 +958,21 @@ def workspace_builtin_profile(snapshots, files):
     if source_hashes is None:
         return profile
     profile["source_hashes"] = source_hashes
-    eval_provider_mutation_risk = any(
-        _fixed_eval_builtin_provider_risk(tree) for tree in snapshots.values()
-    )
+    eval_provider_mutation_risk = _workspace_provider_mutation(snapshots)
     nodes_examined = 0
     namespace_mutation_risk = False
-    for path in sorted(snapshots, key=str):
-        pending = [(snapshots[path], None)]
-        while pending:
-            node, parent = pending.pop()
-            nodes_examined += 1
-            if nodes_examined > 200_000:
-                profile["nodes_examined"] = nodes_examined
-                return profile
-            if _workspace_namespace_hazard(node, parent):
-                namespace_mutation_risk = True
+    stock_calls = _workspace_dynamic_exec_risk is _STOCK_WS_DYNAMIC_RISK
+    for node, parent in _workspace_snapshot_nodes(snapshots):
+        nodes_examined += 1
+        if nodes_examined > 200_000:
+            profile["nodes_examined"] = nodes_examined
+            return profile
+        if (
+            not namespace_mutation_risk
+            or _workspace_namespace_hazard is not _STOCK_WS_HAZARD
+        ):
+            namespace_mutation_risk |= _workspace_namespace_hazard(node, parent)
+        if not stock_calls or isinstance(node, ast.Call):
             risk, extra_nodes, bounded = _workspace_dynamic_exec_risk(
                 node, 200_000 - nodes_examined
             )
@@ -946,7 +981,6 @@ def workspace_builtin_profile(snapshots, files):
                 profile["nodes_examined"] = nodes_examined
                 return profile
             namespace_mutation_risk |= risk
-            pending.extend((child, node) for child in ast.iter_child_nodes(node))
     return {
         "complete": True,
         "namespace_mutation_risk": namespace_mutation_risk,

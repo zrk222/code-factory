@@ -1,55 +1,35 @@
 // Install the supported standalone Muse Code surfaces for this package.
 // Use this when the host build does not expose the preview plugin commands.
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const args = process.argv.slice(2);
-let dryRun = false;
-let configHome = path.resolve(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'));
-for (let index = 0; index < args.length; index += 1) {
-  if (args[index] === '--dry-run') {
-    dryRun = true;
-  } else if (args[index] === '--config-home' && args[index + 1]) {
-    configHome = path.resolve(args[index + 1]);
-    index += 1;
-  } else {
-    throw new Error('usage: node scripts/install_muse_extensions.mjs [--dry-run] [--config-home PATH]');
-  }
-}
-
+const { values } = parseArgs({ options: { 'dry-run': { type: 'boolean' }, 'config-home': { type: 'string' } } });
+const dryRun = values['dry-run'] ?? false;
+if (values['config-home'] === '') throw new Error('--config-home needs a path');
+const configHome = path.resolve(values['config-home'] || process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'));
 const museHome = path.join(configHome, 'muse');
 const installRoot = path.join(museHome, 'extensions', 'code-factory');
-const hookSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'hooks', 'audit.mjs');
-const hookLauncherSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'hooks', 'standalone.mjs');
-const mcpSource = path.join(repoRoot, 'plugins', 'muse-expertise-agent-workflows', 'mcp', 'server.mjs');
-const auditMcpSource = path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'mcp', 'server.mjs');
-const readinessSource = path.join(path.dirname(auditMcpSource), 'readiness.mjs');
-const hookDirectory = path.join(installRoot, 'hooks');
-const hookTarget = path.join(hookDirectory, 'standalone.mjs');
+const audit = 'muse-code-factory-audit', expertise = 'muse-expertise-agent-workflows';
+const hookTarget = path.join(installRoot, 'hooks', 'standalone.mjs');
 const mcpTarget = path.join(installRoot, 'expertise', 'server.mjs');
 const auditMcpTarget = path.join(installRoot, 'audit', 'server.mjs');
-const skills = [
-  {
-    id: 'cf-fl-build-audit',
-    source: path.join(repoRoot, 'plugins', 'muse-code-factory-audit', 'skills', 'cf-fl-build-audit', 'SKILL.md'),
-  },
-  {
-    id: 'expertise-agent-workflows',
-    source: path.join(repoRoot, 'plugins', 'muse-expertise-agent-workflows', 'skills', 'expertise-agent-workflows', 'SKILL.md'),
-  },
-];
-for (const source of [hookSource, hookLauncherSource, mcpSource, auditMcpSource, readinessSource, ...skills.map((item) => item.source)]) {
-  if (!existsSync(source)) throw new Error(`Required Muse extension file is missing: ${source}`);
+const skillPlugins = { 'cf-fl-build-audit': audit, 'expertise-agent-workflows': expertise };
+const skills = Object.keys(skillPlugins);
+const skillPath = id => path.join('skills', id, 'SKILL.md');
+const files = [
+  [audit, 'hooks/audit.mjs', path.join(installRoot, 'hooks', 'audit.mjs')],
+  [audit, 'hooks/standalone.mjs', hookTarget],
+  [expertise, 'mcp/server.mjs', mcpTarget],
+  [audit, 'mcp/readiness.mjs', path.join(installRoot, 'audit', 'readiness.mjs')],
+  [audit, 'mcp/server.mjs', auditMcpTarget],
+  ...skills.map(id => [skillPlugins[id], skillPath(id), path.join(museHome, skillPath(id))]),
+].map(([plugin, file, target]) => [path.join(repoRoot, 'plugins', plugin, file), target]);
+for (const [source] of files) {
+  if (!existsSync(source)) throw new Error('Required Muse extension file is missing: ' + source);
 }
 
 function readSettings(settingsPath) {
@@ -72,49 +52,21 @@ function validateSettings(settings) {
   }
 }
 
-function loadSettings() {
-  const settings = readSettings(path.join(museHome, 'settings.json'));
-  validateSettings(settings);
-  return settings;
-}
-
-function hookGroups(settings, event) {
+function addHook(settings, event, matcher, statusMessage) {
   settings.hooks ||= {};
-  const groups = settings.hooks[event] ?? [];
-  if (!Array.isArray(groups)) throw new Error(`Refusing to replace malformed hooks.${event}.`);
-  return groups;
-}
-
-function findOrCreateGroup(groups, matcher, event) {
+  const groups = (settings.hooks[event] ??= []);
+  if (!Array.isArray(groups)) throw new Error('Refusing to replace malformed hooks.' + event + '.');
   let group = groups.find((item) => (item.matcher ?? '') === (matcher ?? ''));
   if (!group) {
     group = matcher ? { matcher, hooks: [] } : { hooks: [] };
     groups.push(group);
   }
   if (!Array.isArray(group.hooks)) throw new Error(`Refusing to replace malformed hooks.${event} matcher group.`);
-  return group;
-}
-
-function getHookGroup(settings, event, matcher) {
-  const groups = hookGroups(settings, event);
-  const group = findOrCreateGroup(groups, matcher, event);
-  return { groups, group };
-}
-
-function upsertHook(group, event, statusMessage) {
   const command = `node "${hookTarget.replaceAll('"', '\\"')}"`;
   const timeout = event === 'Stop' ? 10 : 240;
   const managedHook = group.hooks.find((handler) => handler.type === 'command' && handler.command === command);
-  if (managedHook) {
-    managedHook.timeout = timeout;
-    managedHook.statusMessage = statusMessage;
-  } else group.hooks.push({ type: 'command', command, timeout, statusMessage });
-}
-
-function addHook(settings, event, matcher, statusMessage) {
-  const { groups, group } = getHookGroup(settings, event, matcher);
-  upsertHook(group, event, statusMessage);
-  settings.hooks[event] = groups;
+  if (managedHook) Object.assign(managedHook, { timeout, statusMessage });
+  else group.hooks.push({ type: 'command', command, timeout, statusMessage });
 }
 
 function removeObsoleteHooks(settings) {
@@ -138,16 +90,8 @@ function configureHooks(settings) {
 
 function configureMcp(settings) {
   settings.mcpServers ||= {};
-  const desired = {
-    type: 'stdio',
-    command: process.execPath,
-    args: [mcpTarget],
-    cwd: installRoot,
-  };
-  for (const [id, config] of Object.entries({
-    'expertise-agent-workflows': desired,
-    'muse-code-factory-audit': { ...desired, args: [auditMcpTarget] },
-  })) {
+  for (const [id, target] of [['expertise-agent-workflows', mcpTarget], [audit, auditMcpTarget]]) {
+    const config = { type: 'stdio', command: process.execPath, args: [target], cwd: installRoot };
     const existing = settings.mcpServers[id];
     if (existing && JSON.stringify(existing) !== JSON.stringify(config)) {
       const pointsToManagedInstall = Array.isArray(existing.args) &&
@@ -160,55 +104,32 @@ function configureMcp(settings) {
   }
 }
 
-function configuredSettings() {
-  const settings = loadSettings();
-  removeObsoleteHooks(settings);
-  configureHooks(settings);
-  configureMcp(settings);
-  return settings;
-}
-
 const settingsPath = path.join(museHome, 'settings.json');
-const settings = configuredSettings();
+const settings = readSettings(settingsPath);
+validateSettings(settings);
+removeObsoleteHooks(settings);
+configureHooks(settings);
+configureMcp(settings);
 const plan = {
-  mode: 'standalone-muse-code',
+  mode: 'standalone-muse-code', installed: !dryRun,
   reason: 'This Muse build does not provide the plugin-management command; skills, user hooks, and a stdio MCP server are native supported extension points.',
-  settingsPath,
-  hookPath: hookTarget,
-  mcpServerPath: mcpTarget,
-  auditMcpServerPath: auditMcpTarget,
-  skills: skills.map(({ id }) => id),
+  settingsPath, hookPath: hookTarget, mcpServerPath: mcpTarget, auditMcpServerPath: auditMcpTarget, skills,
   hookEvents: ['PostToolUse:Bash|shell|Edit|Write|MultiEdit|NotebookEdit|ApplyPatch', 'PostToolUseFailure:Bash|shell|Edit|Write|MultiEdit|NotebookEdit|ApplyPatch', 'Stop'],
-  mcpServer: 'expertise-agent-workflows',
-  auditMcpServer: 'muse-code-factory-audit',
+  mcpServer: 'expertise-agent-workflows', auditMcpServer: 'muse-code-factory-audit',
   toolNames: [
-    'expertise_earnie_vendor_value_review',
-    'expertise_cluso_account_impact_review',
+    'expertise_earnie_vendor_value_review', 'expertise_cluso_account_impact_review',
     'expertise_surely_portfolio_watch',
     'cf_audit_run', 'cf_audit_status', 'cf_audit_findings', 'cf_audit_coverage', 'cf_pr_review_brief', 'cf_readiness',
   ],
 };
 
 if (!dryRun) {
-  mkdirSync(path.dirname(hookTarget), { recursive: true });
-  mkdirSync(path.dirname(mcpTarget), { recursive: true });
-  mkdirSync(path.dirname(auditMcpTarget), { recursive: true });
-  copyFileSync(hookSource, path.join(hookDirectory, 'audit.mjs'));
-  copyFileSync(hookLauncherSource, hookTarget);
-  copyFileSync(mcpSource, mcpTarget);
-  copyFileSync(readinessSource, path.join(path.dirname(auditMcpTarget), 'readiness.mjs'));
-  copyFileSync(auditMcpSource, auditMcpTarget);
-  for (const skill of skills) {
-    const directory = path.join(museHome, 'skills', skill.id);
-    mkdirSync(directory, { recursive: true });
-    copyFileSync(skill.source, path.join(directory, 'SKILL.md'));
+  for (const [source, target] of files) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    copyFileSync(source, target);
   }
-  mkdirSync(museHome, { recursive: true });
   const temporaryPath = `${settingsPath}.code-factory-tmp`;
   writeFileSync(temporaryPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
   renameSync(temporaryPath, settingsPath);
-  plan.installed = true;
-} else {
-  plan.installed = false;
 }
 process.stdout.write(`${JSON.stringify(plan)}\n`);

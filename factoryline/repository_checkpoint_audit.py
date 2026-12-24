@@ -175,9 +175,20 @@ def _full_repository_discovery_policy(audit) -> dict:
         RuntimeAuditError,
     )
 
-    constants = audit._security_source_files.__code__.co_consts
-    ignored = next((item for item in constants if isinstance(item, frozenset)), None)
-    pattern = next((item for item in constants if item == "*.py"), None)
+    ignored = getattr(audit, "SECURITY_SOURCE_IGNORED_DIRS", None) or getattr(
+        audit._security_source_files, "ignored_dirs", None
+    )
+    pattern = getattr(audit, "SECURITY_SOURCE_INCLUDE_PATTERN", None) or getattr(
+        audit._security_source_files, "include_pattern", None
+    )
+    if ignored is None or pattern is None:
+        constants = audit._security_source_files.__code__.co_consts
+        if ignored is None:
+            ignored = next(
+                (item for item in constants if isinstance(item, frozenset)), None
+            )
+        if pattern is None:
+            pattern = next((item for item in constants if item == "*.py"), None)
     if ignored is None or pattern is None:
         raise RuntimeAuditError(
             "SCANNER_DRIFT", "native source discovery policy is not inspectable"
@@ -253,7 +264,7 @@ def _full_repository_trusted_core_decision(generation, results):
             or len(ledger) != len(findings)
             or not isinstance(gate, dict)
             or gate.get("state")
-            not in {"DEFECTS_PRESENT", "NO_SUPPORTED_DEFECTS_OBSERVED"}
+            != ("DEFECTS_PRESENT" if supported > 0 else "NO_SUPPORTED_DEFECTS_OBSERVED")
             or gate.get("passed") is not False
             or gate.get("clean") is not False
             or gate.get("completeness_state") != expected_completeness

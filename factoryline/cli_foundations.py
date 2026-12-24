@@ -158,6 +158,20 @@ def _add_scaffold_arguments(parser, positional: str) -> None:
 def add_integrations_parser(sub: Any) -> None:
     """Register integration commands without loading adapters."""
     _add_issues_parser(sub)
+    share = sub.add_parser(
+        "share",
+        help="preview an anonymous local audit summary, or use --project for a public label",
+    )
+    for flag in ("--project", "--out-dir"):
+        share.add_argument(flag, default=None)
+    for flag in ("--anonymous", "--json"):
+        share.add_argument(flag, action="store_true")
+    share.add_argument("--root", default=".")
+    share.add_argument(
+        "--platform",
+        choices="all x linkedin bluesky reddit markdown".split(),
+        default="all",
+    )
     muse = sub.add_parser("muse", help="verify signed connector reads")
     muse_sub = muse.add_subparsers(required=True, dest="muse_cmd")
     status = muse_sub.add_parser("status", aliases=["doctor"])
@@ -189,7 +203,7 @@ def add_integrations_parser(sub: Any) -> None:
     mcp_config.add_argument("--root", default=".")
     mcp_config.add_argument(
         "--client",
-        choices="generic cursor opencode codex junie copilot devin t3 antigravity".split(),
+        choices="generic cursor opencode codex junie copilot devin blitzy mastra t3 antigravity claude jetbrains vscode deepseek muse".split(),
         default="generic",
     )
     mcp_config.add_argument("--json", action="store_true")
@@ -291,16 +305,7 @@ def _add_issues_parser(sub):
     )
     parser.add_argument(
         "action",
-        choices=[
-            "connect",
-            "status",
-            "disconnect",
-            "import",
-            "draft",
-            "publish",
-            "sync",
-            "manifest",
-        ],
+        choices="connect status disconnect import draft publish sync manifest".split(),
     )
     parser.add_argument(
         "--connection", help="your local Linear connection name, for example work"
@@ -742,15 +747,8 @@ def add_deep_audit_parser(sub: Any) -> None:
 
 
 def _add_deep_audit_execution_parsers(sub: Any) -> None:
-    for action in (
-        "inventory",
-        "scan",
-        "progress",
-        "cancel",
-        "pause",
-        "playback",
-        "review",
-        "repairs",
+    for action in tuple(
+        "inventory scan progress cancel pause playback review repairs".split()
     ):
         parser = sub.add_parser(
             action, help=f"{action} explicit isolated deep-audit execution"
@@ -1924,6 +1922,7 @@ def _check_options(sub: Any) -> None:
     )
     check.add_argument(
         "--budget",
+        "--budget-seconds",
         type=int,
         help="set a shared 1-300s deadline (default 10s per staged path or 128 KiB of Python, whichever is greater, up to 90s, 90s PR)",
     )

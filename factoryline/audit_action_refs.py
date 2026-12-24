@@ -5,9 +5,11 @@ import weakref
 import hashlib
 
 import ast
+import gc
+import sys
 import re
 import json
-from .worker_budget import _SCAN_STATS, scan_file_progress
+from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
@@ -3274,6 +3276,7 @@ _DUMP_DIGESTS = weakref.WeakKeyDictionary()
 
 
 _FORKED_JOB = None
+_FORKED_JOB_LOCK = threading.Lock()
 
 
 def ast_dump_digest(node):
@@ -3328,22 +3331,24 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
 
     global _FORKED_JOB
     workers = scan_workers(len(jobs))
-    if workers < 2:
+    if workers < 2 or not _FORKED_JOB_LOCK.acquire(blocking=False):
         return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     settle = settle or (lambda: None)
-    _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
     try:
-        context = multiprocessing.get_context("fork")
-        with ProcessPoolExecutor(workers, mp_context=context) as pool:
-            results = []
-            for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
-                if result[0]:
-                    scan_file_progress(job[0], result[1][0])
-                results.append(result)
-    except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
-        return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
+        _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
+        try:
+            context = multiprocessing.get_context("fork")
+            with ProcessPoolExecutor(workers, mp_context=context) as pool:
+                results = []
+                for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
+                    if result[0]:
+                        scan_file_progress(job[0], result[1][0])
+                    results.append(result)
+        except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
+            return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     finally:
         _FORKED_JOB = None
+        _FORKED_JOB_LOCK.release()
 
     if absorb is not None:
         absorb([result[1][1] for result in results if result[0]])
@@ -3414,13 +3419,37 @@ def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
 
 
 def _run_spawned_scan_chunk(payload):
+    """Spawn starts a fresh interpreter without the parent's scan GC budget."""
+    previous = gc.get_threshold()
+    tune = (
+        sys.implementation.name == "cpython"
+        and sys.version_info < (3, 14)
+        and previous == (700, 10, 10)
+    )
+    try:
+        if tune:
+            gc.set_threshold(20000, 50, 50)
+        return run_scan_child(_scan_chunk, payload)
+    finally:
+        if tune:
+            gc.set_threshold(*previous)
+
+
+def _scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
-    from .credential_role_constructor_provider import _own_security_snapshot
+    from .credential_role_constructor_provider import (
+        _own_security_snapshot,
+        _restore_scan_sources,
+        _rebind_worker_callbacks as rebind,
+    )
 
     workspace, retained, patterns, security_only, configs, model_paths, items = payload[
         :7
     ]
+    retained = _restore_scan_sources(retained)
+    if retained is None:
+        return None
     precomputed = payload[7] if len(payload) > 7 else None
     parse = model_paths if model_paths is not None else [item[0] for item in items]
     snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
@@ -3454,10 +3483,11 @@ def _run_spawned_scan_chunk(payload):
                 return None  # A digest did not match, so the batch rebuilt its trees.
             rows = []
             for path, calls, bindings, context in items:
-                if (tree := snapshots.get(path)) is None:
+                context = {**context, **shared}
+                tree = snapshots.get(path)
+                if tree is None or not rebind(context, snapshots, fingerprints):
                     return None
                 args = patterns, retained.get(path), tree, fingerprints.get(path)
-                context = {**context, **shared}
                 scan = audit._security_scan_file_snapshot
                 rows.append(
                     (path, scan(workspace, path, calls, bindings, context, *args))
@@ -3476,24 +3506,13 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _collect_spawned_parts(pool, chunks):
+def _collect_spawned_parts(pool, chunks, local=None):
     """Checkpoint ready chunks immediately, preserving deterministic batch order."""
-    from concurrent.futures import as_completed
+    from .credential_role_constructor_provider import _collect_scan_batches
 
-    pending = {}
-    parts = [None] * len(chunks)
-    try:
-        for index, chunk in enumerate(chunks):
-            pending[pool.submit(_run_spawned_scan_chunk, chunk)] = index
-        for future in as_completed(pending):
-            part = parts[pending.pop(future)] = future.result()
-            if part is not None:
-                for path, row in part[0]:
-                    scan_file_progress(path, row)
-    finally:
-        for future in pending:
-            future.cancel()
-    return parts
+    return _collect_scan_batches(
+        pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
+    )
 
 
 def _spawn_fallback(reason):
@@ -3503,7 +3522,9 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
-def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, model):
+def map_scan_jobs_spawned(
+    jobs, workspace, retained, patterns, security_only, model, scan=None
+):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .credential_role_constructor_provider import (
         _spawn_precomputed_fingerprints,
@@ -3528,11 +3549,14 @@ def map_scan_jobs_spawned(jobs, workspace, retained, patterns, security_only, mo
     )
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
+    pool = None
     try:
-        parts = _collect_spawned_parts(persistent_spawn_pool(workers), chunks)
-    except Exception as exc:  # noqa: BLE001 - recorded; this process stays serial
-        retire_spawn_pool(f"{type(exc).__name__}: {exc}"[:200])
-        return _spawn_fallback(spawn_pool_failure())
+        pool = persistent_spawn_pool(workers)
+        parts = _collect_spawned_parts(pool, chunks, (jobs, scan, retained))
+    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        retire_spawn_pool(reason, expected=pool)
+        return _spawn_fallback(reason)
     if any(part is None for part in parts):
         return _spawn_fallback("worker could not verify the full snapshot")
     note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
@@ -3589,25 +3613,23 @@ def provider_expr_root(expr):
     return expr.id if isinstance(expr, ast.Name) else None
 
 
-def provider_event_roots(node):
-    """Root names through which _provider_mutation_for_node could record a fact for node.
+_EMPTY_ROOTS = frozenset()
 
-    Facts come only from _provider_paths on the receiver or value below, and a
-    bare name resolves only through the alias map or its recorded bindings.
-    """
+
+def provider_event_roots(node):
+    """Root names through which _provider_mutation_for_node could record a fact for node."""
     if isinstance(node, ast.Call):
-        exprs = node.args[:1]
-        if isinstance(node.func, ast.Attribute):
-            exprs = [*exprs, node.func.value]
-    elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
-        node.ctx, (ast.Store, ast.Del)
+        first = provider_expr_root(node.args[0]) if node.args else None
+        receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+        return frozenset(filter(None, (first, provider_expr_root(receiver))))
+    if isinstance(node, ast.Name) or (
+        isinstance(node, ast.Attribute)
+        and not isinstance(node.ctx, (ast.Store, ast.Del))
     ):
-        exprs = [node.value]
-    elif isinstance(node, (ast.Name, ast.Attribute)):
-        exprs = [node]  # a provider passed as a call argument
+        root = provider_expr_root(node)
     else:
-        exprs = [getattr(node, "value", None)]
-    return frozenset(root for root in map(provider_expr_root, exprs) if root)
+        root = provider_expr_root(getattr(node, "value", None))
+    return frozenset((root,)) if root else _EMPTY_ROOTS
 
 
 def provider_reachable_names(aliases, binding_roots):
@@ -3801,46 +3823,11 @@ def _pure_argument_predicate_token(argument_predicate):
     )
 
 
-def _foreign_batch_file_facts(
-    fc,
-    module,
-    data,
-    source_hash,
-    audit,
-    alias_reader,
-    argument_predicate,
-    inventory_projector,
-):
-    try:
-        nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
-            module, data, source_hash, alias_reader
-        )
-    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
-        return None
-    nodes_f, bindings_f = fc._project_provider_inventory(
-        nodes_f, foreign_aliases, parents_f, bindings_f, inventory_projector
-    )
-    if inventory_projector is None:
-        nodes_f = fc._local_provider_events(
-            nodes_f, parents_f, foreign_aliases, audit, None, argument_predicate
-        )[0]
-    file_facts = set()
-    fc._provider_mutation_facts(
-        nodes_f,
-        foreign_aliases,
-        audit,
-        parents_f,
-        bindings_f,
-        file_facts,
-        None,
-        argument_predicate,
-    )
-    return frozenset(file_facts)
-
-
 def _build_foreign_provider_batch_entry(
     fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
 ):
+    from .source_provenance import _foreign_batch_file_facts
+
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
     wildcard_for_all, total = False, 0
     for source_path, source in sources.items():
@@ -3882,8 +3869,10 @@ def _build_foreign_provider_batch_entry(
     )
 
 
-def _provider_batch_index(module, sources, capture_predicate):
-    if capture_predicate is not None or len(sources) > 2048:
+def _provider_batch_index(module, sources, capture, argument, projector):
+    if len(sources) > 2048 or (
+        capture is not None and (argument is not None or projector is not None)
+    ):
         return None
     context = getattr(module, "_security_oracle_context", None)
     return (
@@ -3905,15 +3894,25 @@ def foreign_provider_batch_aggregate(
     argument_predicate,
     inventory_projector,
     inventory_dependencies,
+    foreign_root=None,
 ):
     """Share foreign facts while the source paths, bytes and resolver identity match."""
-    batch_index = _provider_batch_index(module, sources, capture_predicate)
-    if not isinstance(batch_index, dict):
+    from .source_provenance import (
+        _foreign_batch_file_facts,
+        _other_provider_facts,
+        foreign_provider_capture_batch,
+        foreign_provider_lazy_batch,
+    )
+
+    index = _provider_batch_index(
+        module, sources, capture_predicate, argument_predicate, inventory_projector
+    )
+    if not isinstance(index, dict):
         return None
-    arg_token = _pure_argument_predicate_token(argument_predicate)
-    if argument_predicate is not None and arg_token is None:
+    token = _pure_argument_predicate_token(argument_predicate)
+    if argument_predicate is not None and token is None:
         return None
-    cache, base_key = fc._foreign_provider_mutation_cache(
+    cache, key = fc._foreign_provider_mutation_cache(
         module,
         "",
         audit,
@@ -3923,33 +3922,68 @@ def foreign_provider_batch_aggregate(
         inventory_projector,
         inventory_dependencies,
     )
-    if cache is None or base_key is None:
+    if cache is None or key is None:
         return None
-    agg_key = _provider_batch_key(sources, base_key, arg_token)
-    val_snapshot = tuple(sources.items())
-    cached = batch_index.get(agg_key)
-    if cached is not None and cached[0] == val_snapshot:
-        entry = cached[1]
-    else:
-        entry = _build_foreign_provider_batch_entry(
-            fc,
-            module,
-            sources,
-            audit,
-            alias_reader,
+    shared = fc, module, sources, current_hash, audit, aliases, alias_reader
+    lookup = (
+        import_context._provider_source_digest,
+        import_context._foreign_source_silent,
+    )
+    if capture_predicate is not None:
+        return foreign_provider_capture_batch(
+            *shared,
+            capture_predicate,
+            foreign_root,
+            index,
+            key,
+            _current_ast_name_resolver(),
+            *lookup,
+        )
+    batch = _provider_batch_key(sources, key, token)
+    if foreign_root is not None:
+        return foreign_provider_lazy_batch(
+            *shared,
             argument_predicate,
             inventory_projector,
+            foreign_root,
+            index,
+            batch,
+            *lookup,
+            _foreign_batch_file_facts,
         )
-        if len(batch_index) < 512:
-            batch_index[agg_key] = (val_snapshot, entry)
-
+    entry = _provider_inventory_entry(
+        index,
+        batch,
+        sources,
+        fc,
+        module,
+        audit,
+        alias_reader,
+        argument_predicate,
+        inventory_projector,
+    )
     return _other_provider_facts(entry, current_hash, aliases)
 
 
-def _provider_batch_key(sources, base_key, arg_token):
+def _provider_inventory_entry(index, batch, sources, fc, module, *analysis):
+    snapshot = tuple(sources.items())
+    cached = index.get(batch)
+    if cached is not None and cached[0] == snapshot:
+        return cached[1]
+    entry = _build_foreign_provider_batch_entry(fc, module, sources, *analysis)
+    if len(index) < 512:
+        index[batch] = (snapshot, entry)
+    return entry
+
+
+def _current_ast_name_resolver():
     from . import review_audits
 
-    resolver = review_audits._resolved_ast_name if arg_token is not None else None
+    return review_audits._resolved_ast_name
+
+
+def _provider_batch_key(sources, base_key, arg_token):
+    resolver = _current_ast_name_resolver() if arg_token is not None else None
     return (
         id(sources),
         base_key,
@@ -3957,18 +3991,3 @@ def _provider_batch_key(sources, base_key, arg_token):
         resolver,
         getattr(resolver, "__code__", None),
     )
-
-
-def _other_provider_facts(entry, current_hash, aliases):
-    by_hash, fact_counts, all_facts, wildcard_for_all, error_hashes = entry
-    my_facts = by_hash.get(current_hash)
-    facts = (
-        set(all_facts)
-        if not my_facts
-        else {
-            fact for fact in all_facts if fact not in my_facts or fact_counts[fact] > 1
-        }
-    )
-    if wildcard_for_all or any(h != current_hash for h in error_hashes):
-        facts.update((path.partition(".")[0], "*") for path in aliases.values())
-    return facts

@@ -9,8 +9,14 @@ proof trail together. [Open the original PNG](assets/code-factory-live.png)
 or [review the measured Codex and Claude Code sample](SAVINGS_TRACKER.md#codex-and-claude-code).
 
 <p align="center">
-  <a href="assets/code-factory-live.png"><img src="assets/code-factory-live.png" width="724" alt="Code Factory Live shows Codex handing QA to ForgeLine, the token meter, all seven bricks and the proof trail"></a>
-  <br><em>Live capture · Codex to ForgeLine · Select to enlarge</em>
+  <a href="assets/code-factory-live.png">
+    <picture>
+      <source media="(prefers-reduced-motion: no-preference)" srcset="assets/code-factory-in-action.png">
+      <img src="assets/code-factory-live.png" width="560" alt="Code Factory Live shows Codex handing QA to ForgeLine with Check lit on the factory line">
+    </picture>
+  </a>
+  <br><em>Live capture · Codex to ForgeLine · Time-lapse</em>
+  <br><a href="assets/code-factory-in-action.png">Watch the line (animated PNG)</a> · <a href="assets/code-factory-live.png">See the full dashboard (still PNG)</a>
 </p>
 
 ## Prestige design review

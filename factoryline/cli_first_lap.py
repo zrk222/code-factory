@@ -9,16 +9,19 @@ import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from .repo_coordination import (
     CheckDeadline,
+    UnknownCheckBase,
     _INDEX_DIFF,
     _commit_diff,
     _check_digest,
     _check_dirty as _check_dirty,
     _check_git as _check_git,
     _check_snapshot,
+    _snapshot_data as _snapshot_data,
     _index_changes,
     _staged_blob_digests,
     _staged_work_units,
@@ -683,11 +686,12 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     other = first_lap.discharge_checked_markdown(
         _non_python_suffixes(paths), paths, row, policy
     )
-    return gaps + first_lap.staged_language_gaps(other, paths, row, scan, compiler)
+    return gaps + first_lap.staged_language_gaps(
+        other, paths, row, scan, compiler, policy
+    )
 
 
 def _reprove_once(root, deadline, args, activation):
-    from tempfile import TemporaryDirectory
     from .adoption import _first_proof_copy
     from .repair_loop import (
         assertion_candidate,
@@ -2286,6 +2290,10 @@ def _evaluate_check(args, *, preparing=False):
         report["verdict"] = _daily_check(
             args, Path(args.root).resolve(), start + budget, report, preparing=preparing
         )
+    except UnknownCheckBase as exc:
+        report["verdict"] = "BLOCK"
+        report["nothing_selected"] = "snapshot" not in report
+        report["actions"].append(str(exc))
     except CheckDeadline as exc:
         if lane := getattr(exc, "lane", None):
             report["timed_out_lane"] = lane
@@ -2528,7 +2536,6 @@ def _offline_scan_child():
 
 def _scan_staged(args: Any) -> dict:
     """Use the Janitor's bounded Git snapshot to scan index bytes offline."""
-    from tempfile import TemporaryDirectory
 
     from .adoption import run_repo_scan
     from .cli_ops import _janitor_capture, _janitor_git

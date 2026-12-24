@@ -1,7 +1,7 @@
 """Check captured constructor and selector providers without executing code."""
 
 import ast
-from collections import deque
+from concurrent.futures import as_completed
 from .database_context_audit import (
     database_project_exports as database_project_exports,
     _db_python_imported_bindings as _db_python_imported_bindings,
@@ -14,6 +14,7 @@ from .database_context_audit import (
     _db_python_model_assumptions as _db_python_model_assumptions,
 )
 import hashlib
+import zlib
 import copy
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
@@ -36,7 +37,9 @@ from importlib import import_module
 from . import intent_quality as iq
 from . import review_audits as audit
 from .import_context import binding_walker_epoch
+from .import_context import captured_source_ast_fingerprint
 from .import_context import epoch_binding_occurrences
+from .import_context import flush_captured_ast_fingerprint_cache
 from .import_context import provider_walk
 from .runtime_audit_integrity import _conditional_module_name
 from .security_configuration import _canonical
@@ -491,6 +494,18 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _binds(node, name):
+    nt = type(node)
+    if nt is ast.Name:
+        return node.id == name and (
+            type(node.ctx) in (ast.Store, ast.Del)
+            or isinstance(node.ctx, (ast.Store, ast.Del))
+        )
+    if nt in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
+        return node.name == name
+    if nt is ast.Import:
+        return any((a.asname or a.name.split(".")[0]) == name for a in node.names)
+    if nt is ast.ImportFrom:
+        return any(a.name == "*" or (a.asname or a.name) == name for a in node.names)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return node.name == name
     if isinstance(node, ast.Name):
@@ -1053,16 +1068,9 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            from .import_context import _direct_ast_children
+            from . import _fresh_tree_index
 
-            parents_map = {}
-            queue = deque([tree])
-            while queue:
-                node = queue.popleft()
-                for child in _direct_ast_children(node):
-                    parents_map[id(child)] = node
-                    queue.append(child)
-            self.parents[path] = parents_map
+            self.parents[path] = _fresh_tree_index(tree)[1]
         return valid
 
     def _matches_snapshot(self, path, tree, raw, digest):
@@ -2185,6 +2193,11 @@ def _provider_snapshot(provider):
 
 
 def _helper_identity(value):
+    vt = type(value)
+    if vt is FunctionType:
+        return (_FUNCTION, value, value.__code__)
+    if vt is MethodType:
+        return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, MethodType):
         return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, FunctionType):
@@ -5258,13 +5271,39 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
 
 
 _DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
+_STOCK_AST_PARSE = ast.parse
+_STOCK_ORACLE_TREE_FP_CODE = audit._oracle_tree_fingerprint.__code__
+_STOCK_MEASURE_PARSE = audit._measure_parse
 
 
-def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
+def _captured_security_snapshot_model(
+    audit, root, snapshots, sources, *, own, fresh_capture=False
+):
     """Fingerprint a just-captured generation once; own the model from those digests."""
-    fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
+    use_cache = (
+        fresh_capture
+        and ast.parse is _STOCK_AST_PARSE
+        and getattr(audit._oracle_tree_fingerprint, "__code__", None)
+        is _STOCK_ORACLE_TREE_FP_CODE
+        and getattr(audit, "_measure_parse", None) is _STOCK_MEASURE_PARSE
+    )
+    if use_cache:
+        fingerprints = {}
+        for path, tree in snapshots.items():
+            raw = sources.get(path)
+            digest = getattr(tree, "_oracle_source_sha256", None)
+            if isinstance(raw, bytes) and isinstance(digest, str):
+                fingerprints[path] = captured_source_ast_fingerprint(
+                    tree, raw, digest, flush=False
+                )
+            else:
+                fingerprints[path] = audit._oracle_tree_fingerprint(tree)
+        flush_captured_ast_fingerprint_cache()
+    else:
+        fingerprints = {
+            path: audit._oracle_tree_fingerprint(tree)
+            for path, tree in snapshots.items()
+        }
     selected = {path: sources.get(path) for path in snapshots}
     if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
         return fingerprints, None
@@ -5277,6 +5316,7 @@ def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
 
 _SPAWN_LOCAL_KEYS = frozenset(
     {
+        "_callback_source_trees",
         "_security_source_context",
         "_security_launch_configs",
         "_security_provider_mutation_cache",
@@ -5286,15 +5326,99 @@ _SPAWN_LOCAL_KEYS = frozenset(
 )
 
 
+_SPAWN_WIRE_BYTES = 8 * 1024 * 1024
+
+
+def _spawn_sources(retained, workers):
+    """Keep the wire limit per worker and bound total expanded bytes across workers."""
+    size = sum(map(len, retained.values()))
+    if size <= _SPAWN_WIRE_BYTES:
+        return workers, dict(retained)
+    slots = workers * _SPAWN_WIRE_BYTES // size
+    if slots < 2 or size > 32 * 1024 * 1024:
+        return 0, None
+    packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
+    if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
+        return 0, None
+    bindings = {
+        p: (len(raw), hashlib.sha256(raw).digest()) for p, raw in retained.items()
+    }
+    return slots, (bindings, packed)
+
+
+def _restore_scan_sources(payload):
+    if isinstance(payload, dict):
+        return payload
+    bindings, packed = payload
+    if (
+        bindings.keys() != packed.keys()
+        or len(bindings) > 1024
+        or sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES
+        or any(type(n) is not int or n < 0 for n, _ in bindings.values())
+        or sum(n for n, _ in bindings.values()) > 32 * 1024 * 1024
+    ):
+        return None
+    restored = {}
+    for path, (size, digest) in bindings.items():
+        stream = zlib.decompressobj()
+        try:
+            raw = stream.decompress(packed[path], size + 1)
+        except zlib.error:
+            return None
+        if not stream.eof or stream.unused_data or len(raw) != size:
+            return None
+        if hashlib.sha256(raw).digest() != digest:
+            return None
+        restored[path] = raw
+    return restored
+
+
+def _rebind_worker_callbacks(context, snapshots, fingerprints):
+    """Recreate callback context from the worker's verified model or fall back."""
+    callbacks = {}
+    for name, expected in context.pop("_spawn_callback_pins", {}).items():
+        path = Path(name)
+        if path not in snapshots or fingerprints.get(path) != expected:
+            return False
+        callbacks[name] = (snapshots[path], expected)
+    if callbacks:
+        context["_callback_source_trees"] = callbacks
+    return True
+
+
+def _spawn_scan_context(ctx, retained):
+    """Send callback identities, never the parent process's ASTs."""
+    kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
+    callbacks = ctx.get("_callback_source_trees", {})
+    if not isinstance(callbacks, dict):
+        return None
+    pins = {}
+    for name, entry in callbacks.items():
+        if not isinstance(name, str) or Path(name) not in retained:
+            return None
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return None
+        tree, fingerprint = entry
+        if not isinstance(tree, ast.Module) or not isinstance(fingerprint, str):
+            return None
+        pins[name] = fingerprint
+    if pins:
+        kept["_spawn_callback_pins"] = pins
+    return kept
+
+
 def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
-    if len(retained) > 1024 or sum(map(len, retained.values())) > 8 * 1024 * 1024:
+    if len(retained) > 1024:
+        return None
+    workers, sources = _spawn_sources(retained, workers)
+    if sources is None:
         return None
     cleaned = []
     for path, calls, bindings, ctx, _tree in jobs:
-        if ctx.get("_callback_source_trees"):
+        kept = _spawn_scan_context(ctx, retained)
+        if kept is None:
             return None
-        kept = {k: v for k, v in ctx.items() if k not in _SPAWN_LOCAL_KEYS}
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
     buckets = [[] for _ in range(bucket_count)]
@@ -5304,10 +5428,55 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
         slot = min(range(bucket_count), key=loads.__getitem__)
         buckets[slot].append(item)
         loads[slot] += len(retained.get(item[0]) or b"") or 1
-    head = (workspace, dict(retained), *settings)
+    head = (workspace, sources, *settings)
     if precomputed is not None:
         return [(*head, bucket, precomputed) for bucket in buckets if bucket]
     return [(*head, bucket) for bucket in buckets if bucket]
+
+
+def _local_scan_batch(chunks, local):
+    """Use the parent snapshot for one balanced bucket during worker startup."""
+    if not local or local[1] is None or len(chunks) < 3:
+        return []
+    jobs, _, retained = local
+    if len(jobs) < 2 * len(chunks):
+        return []
+    slot = max(range(len(chunks)), key=lambda i: len(chunks[i][6]))
+    paths = {job[0] for job in chunks.pop(slot)[6]}
+    selected = [job for job in jobs if job[0] in paths]
+    return sorted(selected, key=lambda job: len(retained[job[0]]))
+
+
+def _collect_scan_batches(pool, chunks, local, run_chunk, progress):
+    chunks = list(chunks)
+    selected = _local_scan_batch(chunks, local)
+    pending = {}
+    parts = [None] * len(chunks)
+
+    def drain(ready):
+        for future in ready:
+            part = parts[pending.pop(future)] = future.result()
+            if part is not None:
+                for path, row in part[0]:
+                    progress(path, row)
+
+    try:
+        for index, chunk in enumerate(chunks):
+            pending[pool.submit(run_chunk, chunk)] = index
+        if selected:
+            rows = []
+            for job in selected:
+                row = local[1](*job)
+                progress(job[0], row)
+                rows.append((job[0], row))
+                drain([f for f in pending if f.done()])
+            # Parent rows already share the enclosing batch's freshness checks.
+            parts.append((rows, None))
+        drain(as_completed(pending))
+    finally:
+        for future in pending:
+            future.cancel()
+    return parts
 
 
 def _spawn_precomputed_fingerprints(source):
@@ -5440,8 +5609,18 @@ def security_source_snapshots(
                 audit.MAX_BYTES,
             )
         )
+    native_parse = (
+        getattr(audit.contracts, "bound_snapshots", None) is iq.bound_snapshots
+        and getattr(audit.contracts, "_oracle_source_snapshots", None)
+        is iq._oracle_source_snapshots
+    )
     snapshot_fingerprints, model = _captured_security_snapshot_model(
-        audit, root, snapshots, source_bytes, own=model_out is not None
+        audit,
+        root,
+        snapshots,
+        source_bytes,
+        own=model_out is not None,
+        fresh_capture=native_parse,
     )
     if model_out is not None:
         model_out["source"] = model

@@ -172,7 +172,13 @@ def test_add_integrations_parser_keeps_sync_preview_and_legacy_alias():
     parser = argparse.ArgumentParser(prog="factory")
     add_integrations_parser(parser.add_subparsers(dest="command"))
     assert add_parser is add_integrations_parser
-    assert list(_parser_subcommands(parser)) == ["issues", "muse", "mcp", "junie"]
+    assert list(_parser_subcommands(parser)) == [
+        "issues",
+        "share",
+        "muse",
+        "mcp",
+        "junie",
+    ]
     muse = parser.parse_args(
         [
             "muse",
@@ -3162,7 +3168,9 @@ def test_a_failed_delivery_command_can_be_rerun(monkeypatch, tmp_path):
         "target_sha256": None,
     }
     monkeypatch.setattr(live, "live_directory", lambda *_: tmp_path)
-    monkeypatch.setattr(live, "_workspace_operations", lambda _: ([row], None))
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda _, **kwargs: ([row], None)
+    )
     (tmp_path / ".factory" / f"live{live._scope()[0]}").mkdir(parents=True)
     assert ide_playbook._first_open(live, tmp_path)
     assert ide_playbook._first_open(live, tmp_path, "pr-pack") is None
@@ -5714,6 +5722,97 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
 
 
+def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import shutil
+    import subprocess
+    import time
+    from factoryline import cli_first_lap as daily, first_lap as proc, sha256_hex
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+    node_path = Path(node_bin).resolve()
+    node_sha = hashlib.sha256(node_path.read_bytes()).hexdigest()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    staged_mjs = b"export const answer = 42;\n"
+    staged_cjs = b"module.exports = { answer: 42 };\n"
+    (tmp_path / "mod.mjs").write_bytes(staged_mjs)
+    (tmp_path / "mod.cjs").write_bytes(staged_cjs)
+    git("add", "mod.mjs", "mod.cjs")
+    # Working tree drift must NOT affect verification of the staged index blobs.
+    (tmp_path / "mod.mjs").write_text("export const answer = ;\n", encoding="utf-8")
+
+    scope = dict(
+        change_sha256=sha256_hex(git(*daily._INDEX_DIFF)),
+        captured=[
+            dict(path="mod.mjs", sha256=sha256_hex(staged_mjs)),
+            dict(path="mod.cjs", sha256=sha256_hex(staged_cjs)),
+        ],
+    )
+    scan = dict(staged_scope=scope)
+    row = dict(
+        static_state="CLEAN",
+        full_scan_state="INCOMPLETE",
+        audited=2,
+        complete=True,
+        omitted=0,
+        pattern_state="OK",
+        pattern_files=2,
+        pattern_matches=2,
+        leads=0,
+        worker_coverage=[dict(language="javascript", covered=0, state="NOT_RUN")],
+    )
+    deadline = time.monotonic() + 20
+
+    def actions(names=("mod.mjs", "mod.cjs")):
+        return daily._check_scan_actions(
+            row, scan, names, "warn", compiler=(tmp_path, deadline)
+        )
+
+    # Without pinned Node env vars, .mjs/.cjs remain reported as excluded.
+    monkeypatch.delenv("FACTORY_STAGED_NODE", raising=False)
+    monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256", raising=False)
+    assert ".mjs" in actions()[0] and ".cjs" in actions()[0]
+
+    # Pinned Node verifies staged index blobs without executing code or granting worker credit.
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", node_sha)
+    assert actions() == []
+    assert row["javascript"]["state"] == "PASS"
+    assert row["javascript"]["checked"] == 2
+    assert row["javascript"]["profile"] == "isolated-syntax-check"
+    assert row["javascript"]["worker_credit"] is False
+    assert row["worker_coverage"][0]["covered"] == 0
+    assert ".go" in actions(("mod.mjs", "mod.cjs", "extra.go"))[0]
+
+    # Syntax errors, bad pins, inside-repo binaries, and tampered blobs fail closed.
+    with pytest.raises(ValueError, match="syntax check failed"):
+        proc._check_staged_javascript(
+            {"bad.mjs": b"export const x = ;\n"}, tmp_path, time.monotonic() + 20
+        )
+    assert not proc._isolated_js_source("bad.mjs", b"const x = 1;\0")
+    assert not proc._isolated_js_source("bad.mjs", b"x" * 262145)
+    assert proc._isolated_js_source("ok.js", b"export const x = 1;\n")
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="pin"):
+        actions()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(tmp_path / "node"))
+    with pytest.raises(ValueError, match="outside"):
+        actions()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
+    monkeypatch.setenv("FACTORY_STAGED_NODE_SHA256", node_sha)
+    scope["captured"][0]["sha256"] = "c" * 64
+    with pytest.raises(ValueError, match="changed"):
+        actions()
+
+
 def _markdown_row(checked=1, **changes):
     row = {
         "omitted": 0,
@@ -7151,3 +7250,392 @@ def test_status_rejects_a_missing_folder(tmp_path, capsys):
     assert main(["status", "--root", str(missing)]) == 2
     assert "is not a folder" in capsys.readouterr().err
     assert not missing.exists()
+
+
+def test_moved_ref_recheck_binds_both_targets_scope_and_proof(tmp_path, monkeypatch):
+    from factoryline import (
+        cli_bootstrap as boot,
+        cli_first_lap as lap,
+        live_activity as live,
+    )
+    from factoryline.repo_coordination import _snapshot_data
+
+    base, old_head, head, remote = (ch * 40 for ch in "abcd")
+    raw = b":100644 100644 " + b"1" * 40 + b" " + b"2" * 40 + b" M\0test_case.py\0"
+    old_snap = _snapshot_data(old_head, base, raw)
+    argv = ["check", "--since", "origin/main", "--trust-tests", "--python", "python"]
+
+    def seal(**extra):
+        obj = dict(
+            scope="pr",
+            policy="warn",
+            required_security=[],
+            missions=[],
+            task=None,
+            **extra,
+        )
+        return dict(obj, receipt_sha256=live.compat_sha(obj))
+
+    old = seal(
+        snapshot=old_snap,
+        verdict="INCOMPLETE",
+        timed_out_lane="first-proof",
+        lanes=[{"lane": "scan", "state": "REVIEW"}],
+    )
+    current = seal(
+        snapshot=dict(old_snap, head=head),
+        verdict="WARN",
+        lanes=[
+            {"lane": "scan", "state": "REVIEW"},
+            {"lane": "first-proof", "state": "TEST_CAUGHT_BREAK"},
+        ],
+    )
+    failed = seal(verdict="BLOCK", lanes=[], actions=[boot._MOVED_BASE_ERROR])
+    plan = tmp_path / "retry.json"
+    anchor = tmp_path / "original.json"
+    live.write_live_record(anchor, old)
+    live.write_live_record(plan, {"argv": argv, "original": str(anchor)})
+
+    def event(report, seq, ref="origin/main"):
+        args = [*argv[:2], ref, *argv[3:]]
+        target = live.compat_sha(live.retry_target(tmp_path, "factory", "check", args))
+        return dict(
+            target_sha256=target,
+            action="check",
+            receipt_sha256=report["receipt_sha256"],
+            verdict=report["verdict"],
+            started_at=f"2026-01-01T00:00:0{seq}Z",
+            heartbeat_at=f"2026-01-01T00:00:0{seq}Z",
+            exit_code=2,
+        )
+
+    rows = [
+        event(old, 1),
+        event(failed, 2),
+        dict(event(current, 3, base), exit_code=0, clean_commit=True),
+    ]
+    monkeypatch.setattr(boot, "_recheck_operations", lambda *_: iter(rows))
+
+    def git(root, deadline, *args):
+        if args[0] == "rev-parse":
+            return remote.encode()
+        if args[0] == "diff":
+            return raw
+        if "--all" in args:
+            return base.encode()
+        return b""
+
+    monkeypatch.setattr(lap, "_check_git", git)
+
+    def invoke(prior, now=current):
+        return boot._moved_retry(tmp_path, tmp_path, "codex", plan, prior, now, 100)
+
+    assert invoke(old)[0] == rows[0]
+    assert invoke(failed)[0] == rows[1]
+    with pytest.raises(ValueError):
+        invoke(old, dict(current, lanes=current["lanes"][:1]))
+    with pytest.raises(ValueError):
+        invoke(old, dict(current, snapshot=dict(current["snapshot"], paths=[])))
+    with pytest.raises(ValueError):
+        invoke(dict(failed, actions=["another failure"]))
+    rows[-1]["target_sha256"] = rows[0]["target_sha256"]
+    with pytest.raises(ValueError):
+        invoke(old)
+    rows[-1]["target_sha256"] = event(current, 3, base)["target_sha256"]
+    rows[0]["heartbeat_at"] = "2026-01-01T00:00:04Z"
+    with pytest.raises(ValueError):
+        invoke(failed)
+    rows[0]["heartbeat_at"] = "2026-01-01T00:00:01Z"
+    rows.pop(0)
+    with pytest.raises(ValueError):
+        invoke(failed)
+
+
+def test_moved_ref_scan_repair_requires_complete_original_scope_and_no_new_gates():
+    from factoryline import cli_bootstrap as boot
+
+    old_scan = dict(
+        lane="scan",
+        state="BLOCK",
+        scan_scope="committed_changes",
+        audited=8,
+        omitted=0,
+        complete=True,
+        static_findings=1,
+    )
+    new_scan = dict(
+        old_scan,
+        state="REVIEW",
+        static_findings=0,
+        leads=0,
+        pattern_files=0,
+        pattern_matches=0,
+        pattern_state="OK",
+        review_index={"total": 0},
+    )
+    old = dict(
+        scope="pr",
+        policy="warn",
+        verdict="BLOCK",
+        lanes=[old_scan],
+        snapshot={"head": "a" * 40},
+    )
+    fixed = dict(old, snapshot={"head": "b" * 40}, verdict="WARN", lanes=[new_scan])
+    boot._moved_reports(old, old, fixed, trusted=False)
+    for change in (
+        {"verdict": "BLOCK"},
+        {"policy": "observe"},
+        {"scope": "staged"},
+        {"required_security": ["external"]},
+        {"missions": ["mobile"]},
+        {"task": "task"},
+        {"snapshot": old["snapshot"]},
+        {"snapshot_changed": True},
+        {"lanes": []},
+        {"lanes": [new_scan, {"lane": "other", "state": "PASS"}]},
+        *(
+            {"lanes": [dict(new_scan, **delta)]}
+            for delta in (
+                {"complete": False},
+                {"audited": 7},
+                {"omitted": 1},
+                {"static_findings": 1},
+                {"leads": 1},
+                {"scan_scope": "staged"},
+                {"state": "BLOCK"},
+                {"pattern_state": "INCOMPLETE"},
+                {"launch_gap": True},
+                {"text_integrity": {"omitted_count": 1}},
+            )
+        ),
+    ):
+        with pytest.raises(ValueError):
+            boot._moved_reports(old, old, dict(fixed, **change), trusted=False)
+    for delta in (
+        {"static_findings": 0},
+        {"audited": 0},
+        {"complete": False},
+        {"state": "REVIEW"},
+        {"omitted": 1},
+        {"scan_scope": "staged"},
+    ):
+        prior = dict(old, lanes=[dict(old_scan, **delta)])
+        with pytest.raises(ValueError):
+            boot._moved_reports(prior, prior, fixed, trusted=False)
+    with pytest.raises(ValueError):
+        boot._moved_reports(old, old, fixed, trusted=True)
+    with pytest.raises(ValueError):
+        boot._moved_reports(old, dict(old, actions=["other"]), fixed, trusted=False)
+
+
+def test_moved_ref_recheck_validates_real_git_graph_and_deletions(
+    tmp_path, monkeypatch
+):
+    import time
+    from factoryline import cli_bootstrap as boot
+
+    lap, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.invalid")
+    git("commit", "-qm", "root")
+    git("branch", "base")
+    git("checkout", "-qb", "upstream")
+    git("commit", "-qm", "remote", "--allow-empty")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("checkout", "-qb", "local", "base")
+    deadline = time.monotonic() + 45
+
+    def change(text):
+        (tmp_path / "value.py").write_text(text, encoding="utf8")
+        git("commit", "-qam", "change")
+        return lap._check_snapshot(tmp_path, deadline, "base", False)
+
+    old = change("value = 2\n")
+    new = change("value = 3\n")
+    assert boot._retry_graph(tmp_path, deadline, old, new) != old["base"]
+    with pytest.raises(ValueError, match="scope"):
+        boot._retry_graph(tmp_path, deadline, dict(old, change_sha256="1" * 64), new)
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    with pytest.raises(ValueError, match="fork"):
+        boot._retry_graph(tmp_path, deadline, old, new)
+    git("update-ref", "refs/remotes/origin/main", "upstream")
+    git("rm", "value.py")
+    git("commit", "-qm", "delete")
+    with pytest.raises(ValueError, match="deleted"):
+        boot._retry_graph(
+            tmp_path,
+            deadline,
+            old,
+            lap._check_snapshot(tmp_path, deadline, "base", False),
+        )
+
+
+def test_moved_ref_retry_rejects_missing_or_mutated_chain():
+    from factoryline import live_activity as live
+
+    row = dict(
+        brick="factory",
+        action="check",
+        status="finished",
+        verdict="INCOMPLETE",
+        exit_code=2,
+        receipt_sha256="1" * 64,
+    )
+    pins = dict(original="1" * 64, remote="a" * 40, base="b" * 40, target="2" * 64)
+    data = dict(
+        schema="factory.live-recheck.v1",
+        scope="pinned-pr",
+        original=live._recheck_key(row),
+        release_approval=False,
+        head="d" * 40,
+        current_check="c" * 64,
+        evidence=live.compat_sha(pins),
+        pins=pins,
+    )
+
+    def read(obj):
+        return live._rechecked_scope(
+            row, lambda key: dict(obj, receipt_sha256=live.compat_sha(obj))
+        )
+
+    assert read(data)["rechecked_scope"] == "pinned-pr"
+    assert not read(dict(data, pins=None))
+    assert not read(dict(data, pins=dict(pins, remote="c" * 40)))
+    assert not read(dict(data, release_approval=True))
+    missing = {k: v for k, v in pins.items() if k != "target"}
+    assert not read(dict(data, pins=missing, evidence=live.compat_sha(missing)))
+
+
+def test_qa_bridge_runs_only_strict_repo_qa_and_keeps_exit_code(monkeypatch):
+    from factoryline import cli_bootstrap as entry
+    from types import ModuleType
+
+    calls = []
+    fake = ModuleType("forgeline.cli")
+    fake.main = lambda args: calls.append(args) or 1
+    monkeypatch.setitem(sys.modules, "forgeline", ModuleType("forgeline"))
+    monkeypatch.setitem(sys.modules, "forgeline.cli", fake)
+    args = ["forge", "qa", "--repo-wide", "--strict", "--json"]
+    assert entry._run_command(args) == 1
+    assert calls == [["qa", "--repo-wide", "--strict"]]
+    assert args[-1] == "--json"
+    assert entry._run_command([*args, "--ship"]) == 2
+    assert len(calls) == 1
+
+
+def test_budget_seconds_alias_keeps_check_limits(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_bootstrap as entry
+
+    _daily_fixture(tmp_path, monkeypatch)
+    assert _workload_budget(tmp_path, capsys, "--budget-seconds", "12") == 12
+    assert (
+        _daily_verdict(tmp_path, capsys, "--budget-seconds", "0")["verdict"] == "BLOCK"
+    )
+    assert "--budget-seconds" in entry._PLAIN_CHECK
+
+
+def test_staged_workflow_gap_requires_pinned_checked_index(tmp_path):
+    import hashlib
+    import time
+    from factoryline import cli_first_lap as daily
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    name = ".github/workflows/build.yml"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    deadline = time.monotonic() + 30
+
+    def stage(ref):
+        raw = (
+            "on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - uses: actions/checkout@" + ref + "\n"
+        ).encode()
+        path.write_bytes(raw)
+        _git(tmp_path, "add", name)
+        digest = hashlib.sha256(raw).hexdigest()
+        files = [{"path": name, "handling": "yaml", "sha256": digest}]
+        row = dict(
+            full_scan_state="INCOMPLETE",
+            static_state="CLEAN",
+            complete=True,
+            audited=1,
+            omitted=0,
+            pattern_state="OK",
+            pattern_files=0,
+            pattern_matches=0,
+            leads=0,
+            text_integrity=check_staged_text(tmp_path, [name], 1),
+            file_policy=dict(state="OBSERVED", files=files, gaps=0, leads=[]),
+        )
+        delta = _check_git(tmp_path, deadline, *_INDEX_DIFF)
+        scan = dict(
+            staged_scope=dict(
+                change_sha256=hashlib.sha256(delta).hexdigest(), captured=files
+            )
+        )
+        return row, scan
+
+    def gaps(policy="warn", paths=(name,)):
+        return daily._check_scan_actions(
+            row, scan, list(paths), policy, compiler=(tmp_path, deadline)
+        )
+
+    row, scan = stage("v4")
+    assert gaps()
+    row, scan = stage("a" * 40)
+    path.write_text("invalid: [", encoding="utf8")
+    assert not gaps()
+    assert row["workflow_checks"]["files"] == {
+        name: scan["staged_scope"]["captured"][0]["sha256"]
+    }
+    assert gaps("block")
+    assert gaps(paths=(name, "values.yml"))
+    row["text_integrity"]["coverage"]["workflow"]["failed"] = 1
+    assert gaps()
+    row["text_integrity"]["coverage"]["workflow"]["failed"] = 0
+    row["file_policy"]["gaps"] = 1
+    assert gaps()
+    row["file_policy"]["gaps"] = 0
+    _git(tmp_path, "add", name)
+    with pytest.raises(ValueError, match="snapshot changed"):
+        gaps()
+
+
+def test_staged_workflow_reads_enterprise_gate_from_index(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    name = ".github/workflows/cf-enterprise-gate.yml"
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((Path(__file__).resolve().parents[1] / name).read_bytes())
+    git("add", name)
+    path.write_text("jobs: invalid", encoding="utf8")
+    report = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert report["verdict"] == "PASS", report["actions"]
+    evidence = report["lanes"][0]["workflow_checks"]
+    assert set(evidence["files"]) == {name}
+    assert evidence["executed"] is False
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        "{}",
+        "{steps: []}",
+        "{runs-on: ubuntu-latest, steps: [{}]}",
+        "{uses: org/project/.github/workflows/a.yml@main}",
+        "{runs-on: ubuntu-latest, steps: [{uses: actions/checkout@v4, run: echo}]}",
+    ],
+)
+def test_staged_workflow_rejects_invalid_jobs(job):
+    from factoryline.workflow_audit import staged_workflow_valid
+
+    assert not staged_workflow_valid(f"on: push\njobs:\n  build: {job}\n".encode())

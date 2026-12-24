@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { pollDelay, resolveCheckpoint, repairOnce } from "./t3_checkpoint_projection.mjs";
+import vm from "node:vm";
+import { inboxStart, pollDelay, publishInbox, resolveCheckpoint, repairOnce } from "./t3_checkpoint_projection.mjs";
 
 test("a repair requires one current miss and a direct successor with the same challenge", async () => {
   const prior = { generation: "a", candidate_commit: "1", run_id: "one" };
@@ -127,6 +128,10 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     resolveCheckpoint({ ...snapshot, hasMoreHistory: true }, registration), /full snapshot/,
   );
 
+  for (const partial of [{ historyGapCursor: "older" }, { historyCursor: "more" },
+    { turnItemsOmitLocalVisible: true }, { hasMoreHistory: "false" }]) {
+    await assert.rejects(resolveCheckpoint({ ...snapshot, ...partial }, registration), /full snapshot/);
+  }
   const reject = async (mutate, match) => {
     const changed = structuredClone(snapshot);
     mutate(changed.projection);
@@ -144,6 +149,8 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   assert.deepEqual(await resolveCheckpoint(snapshot, registration), receipt);
   await reject((p) => { p.thread.rollbackRequestId = "rewind:1"; }, /rewind requires/);
   await reject((p) => { p.thread.rollbackCompletedRequestId = "rewind:1"; }, /rewind requires/);
+  await reject((p) => { p.thread.rollbackUnrestored = ["old"]; }, /rewind requires/);
+  await reject((p) => { p.thread.rollbackFailure = "failed"; }, /rewind requires/);
   await reject((p) => { p.runs[0].status = "rolled_back"; }, /rewound/);
   await reject((p) => { p.checkpoints[1].status = "stale"; }, /rewound/);
   await reject((p) => { p.checkpoints.pop(); }, /missing, stale, or ambiguous/);
@@ -157,7 +164,7 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
   const preview = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/.well-known/t3/environment") {
-      response.end(JSON.stringify({ serverVersion: "0.1.16", orchestrationProtocolVersion: 2,
+      response.end(JSON.stringify({ serverVersion: "0.1.17", orchestrationProtocolVersion: 2,
         environmentId: "environment" }));
       return;
     }
@@ -230,6 +237,11 @@ test("T3 full projection resolves exact linked-worktree checkpoint pair", async 
     "--url", origin, "--session-file", session, ...args,
   ], { cwd: folder, env: { ...process.env, T3CODE_THREAD_ID: thread }, timeout: 15000 });
   assert.deepEqual(JSON.parse((await runCurrent(worktree)).stdout), receipt);
+  const envReader = await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url)), "--current-thread",
+  ], { cwd: worktree, env: { ...process.env, T3CODE_THREAD_ID: threadId,
+    CF_T3_ENVIRONMENT_ID: registration.environmentId, CF_T3_URL: origin, CF_T3_SESSION_FILE: session } });
+  assert.deepEqual(JSON.parse(envReader.stdout), receipt);
   const currentMission = await runCurrent(worktree, ["--mission", "--factory", process.execPath]);
   assert.deepEqual(JSON.parse(currentMission.stdout), mission);
   snapshotReads = 0;
@@ -317,12 +329,26 @@ test("live intake sends only the registered loopback session and rejects redirec
   await assert.rejects(run(origin), refused(/environment or version mismatch/));
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
 
+  serverVersion = "0.1.17";
+  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [{ ...cookie, expires: 1 }] }));
+  await assert.rejects(run(origin), refused(/session cookie/));
+  assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+  await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie] }));
+  for (serverVersion of ["0.1.16", "0.1.17"]) {
+    await assert.rejects(run(origin), refused(/projection read or checkpoint resolution failed/));
+    assert.equal(requests.splice(0).length, 2);
+  }
   serverVersion = "0.1.14";
   await writeFile(session, JSON.stringify({ origins: [{ origin: "http://127.0.0.1:1" }], cookies: [cookie] }));
   await assert.rejects(run(origin), refused(/not bound to this origin/));
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
 
   const nativeCookie = { ...cookie, name: `t3_session_${port}` };
+  for (const invalid of [{ ...cookie, name: [cookie.name] }, { ...cookie, value: "a".repeat(4097) }]) {
+    await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [invalid] }));
+    await assert.rejects(run(origin), refused(/session cookie/));
+    assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
+  }
   await writeFile(session, JSON.stringify({ origins: [{ origin }], cookies: [cookie, nativeCookie] }));
   await assert.rejects(run(origin), refused(/expected one T3 session cookie/));
   assert.deepEqual(requests.splice(0), [{ route: "/.well-known/t3/environment", cookie: undefined }]);
@@ -334,4 +360,108 @@ test("live intake sends only the registered loopback session and rejects redirec
       { route: "/api/orchestration/threads/thread", cookie: `${registered.name}=fixture-only` },
     ]);
   }
+});
+
+test("project actions bind to the installed reader without serializing secrets or turning on repairs", () => {
+  const script = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
+  const raw = execFileSync(process.execPath, [script, "--project-actions"], {
+    encoding: "utf8", env: { ...process.env, CF_T3_SESSION_FILE: "private-sentinel" },
+  });
+  const { scripts } = JSON.parse(raw);
+  assert.doesNotMatch(raw, /private-sentinel|--repair|--notify-home/);
+  assert.equal(scripts.length, 4);
+  const enabled = JSON.parse(execFileSync(process.execPath, [script, "--project-actions", "--inbox"]));
+  const actions = enabled.scripts.filter(item => item.command.includes("--inbox"));
+  assert.equal(actions.length, 2);
+  assert.ok(actions.every(item => item.command.includes("--status") && !item.command.includes("--proof")));
+  assert.ok(scripts.every(s => s.command.includes("--current-thread") && !s.runOnWorktreeCreate));
+  assert.ok(scripts.find(s => s.command.includes("--watch"))?.stopOnSettle);
+  assert.ok(scripts.some(s => s.command.endsWith("--status --json")));
+  assert.ok(scripts.some(s => s.command.endsWith("--mission --summary")));
+  assert.equal(scripts.filter(s => s.command.endsWith("--proof")).length, 1);
+});
+
+test("idle watch coalesces terminal results only inside a verified generation and sequence", async () => {
+  const { quietCheckpoint } = await import("./t3_checkpoint_projection.mjs");
+  const stamp = { generation: "a", sequence: 1, at: 1000 };
+  assert.equal(quietCheckpoint(stamp, "a", 1, 15999), true);
+  for (const args of [[stamp, "a", 1, 16000], [stamp, "b", 1, 1500], [stamp, "a", 2, 1500],
+    [null, "a", 1, 1100], [stamp, "a", 1, 999]]) assert.equal(quietCheckpoint(...args), false);
+});
+
+test("native Inbox submits one minimal thread-bound result with stable keys and no code or credentials", async () => {
+  const record = { thread_id: "thread:1", generation: "a".repeat(64), environment_id: "e", worktree: "/private" };
+  const miss = { status: "MISSED", receiptSha: "b".repeat(64), target: { test: "private.py" } };
+  const args = inboxStart(record, miss);
+  const payload = JSON.parse(args[args.indexOf("--input") + 1]);
+  assert.deepEqual(payload, { threadId: record.thread_id, generation: record.generation,
+    receipt: miss.receiptSha, status: "MISSED" });
+  assert.deepEqual(args, inboxStart(record, miss));
+  assert.doesNotMatch(JSON.stringify(args), /private|signal|thread","send/);
+  const key = (argv) => argv[argv.indexOf("--key") + 1];
+  assert.notEqual(key(args), key(inboxStart({ ...record, generation: "c".repeat(64) }, miss)));
+  assert.notEqual(key(args), key(inboxStart(record, { ...miss, status: "CAUGHT" })));
+  for (const value of [{ ...miss, status: "STALE" }, { ...miss, receiptSha: null }])
+    assert.throws(() => inboxStart(record, value), /recorded/);
+  let calls = 0;
+  const deps = { home: "/t3", envId: "e", execute: async (argv) => {
+    calls++;
+    assert.deepEqual(argv, ["workflow", "start", "--base-dir", "/t3", ...args]);
+    return JSON.stringify({ run: { workflow: "cf-proof", runId: "r1", status: "waiting" }, steps: [] });
+  } };
+  await assert.rejects(publishInbox(record, miss, { ...deps, envId: "other" }), /environment/);
+  assert.equal(calls, 0);
+  assert.equal(await publishInbox(record, miss, deps), "r1");
+  assert.equal(calls, 1);
+  for (const run of [{}, { workflow: "other", runId: "r1", status: "completed" },
+    { workflow: "cf-proof", runId: "r1", status: "cancelled" }])
+    await assert.rejects(publishInbox(record, miss, { ...deps, execute: async () => JSON.stringify({ run, steps: [] }) }), /Inbox/);
+});
+
+test("Inbox workflow links the original thread, asks only on misses, never runs repairs", async () => {
+  const source = await readFile(new URL("./cf-proof.ts", import.meta.url), "utf8");
+  const events = [];
+  const capture = name => function* (value, details) { events.push([name, value, details]); return { value: { choice: "Reviewed" } }; };
+  const { name, options, body } = vm.runInNewContext(source.replace("export default", ""), {
+    T3: { workflow: (name, options, body) => ({ name, options, body }),
+      subject: capture("subject"), title: capture("title"), tags: capture("tags"), ask: capture("ask") },
+    Effect: { fn: fn => fn }, Schema: { Struct: s => s, String: "string", Literals: xs => xs },
+    Option: { isNone: () => false },
+  });
+  assert.equal(name, "cf-proof");
+  assert.equal(options.version, 1);
+  for (const status of ["CAUGHT", "MISSED"]) {
+    events.length = 0;
+    const outcome = body({ threadId: "th", status, generation: "a".repeat(64), receipt: "b".repeat(64) }).next();
+    assert.equal(outcome.done, true);
+    assert.equal(events.find(([n]) => n === "subject")[1].threadId, "th");
+    const questions = events.filter(([n]) => n === "ask");
+    assert.equal(questions.length, status === "MISSED" ? 1 : 0);
+    assert.equal(outcome.value.releaseApproval, false);
+    if (questions.length) assert.ok(options.asks[questions[0][2].kind]);
+  }
+});
+
+test("CLI rejects unsafe --watch duration and missing snapshot flags cleanly", () => {
+  const script = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
+  for (const args of [
+    ["--status", "--watch", "0", "--url", "http://127.0.0.1:1"],
+    ["--status", "--watch", "3601", "--url", "http://127.0.0.1:1"],
+  ]) {
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [script, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      failed = error.status !== 0;
+    }
+    assert.equal(failed, true);
+  }
+  assert.throws(
+    () => inboxStart({ thread_id: "", generation: "a".repeat(64) }, { status: "CAUGHT", receiptSha: "b".repeat(64) }),
+    /recorded/,
+  );
+  assert.throws(
+    () => inboxStart({ thread_id: "thread:1", generation: "short" }, { status: "CAUGHT", receiptSha: "b".repeat(64) }),
+    /recorded/,
+  );
 });

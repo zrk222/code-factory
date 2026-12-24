@@ -55,10 +55,11 @@ async function readMarker(root: string, file: string, host: string, known?: Live
   const workspace = await fs.lstat(root);
   if (workspace.isSymbolicLink() || !workspace.isDirectory()) return;
   let current = root;
-  for (const part of relative.split(path.sep)) {
-    current = path.join(current, part);
+  const parts = relative.split(path.sep);
+  for (let i = 0; i < parts.length; i++) {
+    current = path.join(current, parts[i]);
     const entry = await fs.lstat(current);
-    if (entry.isSymbolicLink() || (current === file ? !entry.isFile() : !entry.isDirectory())) return;
+    if (entry.isSymbolicLink() || (i === parts.length - 1 ? !entry.isFile() : !entry.isDirectory())) return;
   }
   const resolvedRoot = await fs.realpath(root);
   if (path.relative(path.join(resolvedRoot, relative), await fs.realpath(file))) return;
@@ -84,8 +85,7 @@ async function readMarker(root: string, file: string, host: string, known?: Live
     if (marker.workspace_sha256 !== expected) return;
     const age = Date.now() - marker.started_ms;
     const continuing = known?.started_ms === marker.started_ms && known.port === marker.port &&
-      known.workspace_sha256 === marker.workspace_sha256 && known.viewer_sha256 === marker.viewer_sha256 &&
-      known.trigger === marker.trigger;
+      known.workspace_sha256 === marker.workspace_sha256 && known.viewer_sha256 === marker.viewer_sha256;
     if (age < 0 || (age > 30_000 && !continuing) ||
       (marker.trigger !== undefined && marker.trigger !== "check" && marker.trigger !== "scan")) return;
     return marker;
@@ -170,7 +170,7 @@ async function startLocalPane(root: string, host: string): Promise<boolean> {
 export function registerLivePanel(context: vscode.ExtensionContext, start = startLocalPane): void {
   const host = editorLiveHost();
   const available = () => !disposed && vscode.workspace.isTrusted && !vscode.env?.remoteName;
-  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker; root: string; offline?: boolean }>();
+  const panels = new Map<string, { panel: vscode.WebviewPanel; marker: LiveMarker; root: string; offline?: boolean; failures?: number }>();
   const systemDisposing = new Set<string>();
   const prior = new Map<string, LiveMarker>();
   const pending = new Set<string>();
@@ -287,8 +287,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
     if (automatic) pending.add(key);
     try {
       const previousMarker = prior.get(key);
-      const marker = await readMarker(root.fsPath, uri.fsPath, host,
-        !automatic || reason === "operation" ? previousMarker : undefined);
+      const marker = await readMarker(root.fsPath, uri.fsPath, host, previousMarker);
       if (!marker || (reason === "operation" && !marker.trigger && !pulses.has(key))) return false;
       const muted = () => automatic && (!autoAllowed() || dismissed.has(marker.workspace_sha256));
       const selected = isActiveWorkspace(root.fsPath);
@@ -301,7 +300,8 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
           const sample = pulses.get(key);
           const pulse = sample?.pulse;
           if (verified && marker.trigger && (!pulse || pulse.state === "running" || pulse.action !== marker.trigger)) {
-            settle(uri, until);
+            const nextUntil = pulse?.state === "running" ? Math.max(until, Date.now() + runningExpiryMs) : until;
+            settle(uri, nextUntil);
           }
           if (!verified || !sample || sample.expires <= Date.now() || pulse?.state !== "red" ||
             (marker.trigger && (pulse.action !== marker.trigger || pulse.started_ms + pulse.elapsed_ms < marker.started_ms)) ||
@@ -326,6 +326,7 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
           existing.marker.viewer_sha256 !== marker.viewer_sha256) {
           existing.marker = marker;
           existing.offline = false;
+          existing.failures = 0;
           existing.panel.webview.html = panelHtml(marker.port);
         }
         if (!automatic && !existing.panel.active) existing.panel.reveal(existing.panel.viewColumn);
@@ -455,17 +456,24 @@ export function registerLivePanel(context: vscode.ExtensionContext, start = star
   const healthWatchdog = setInterval(() => {
     if (!available() || !panels.size) return;
     for (const [key, entry] of [...panels.entries()]) {
-      void readViewer(entry.marker, "health", 500).then(view => {
-        if (disposed || !panels.has(key)) return;
+      const checkedMarker = entry.marker;
+      void readViewer(checkedMarker, "health", 500).then(view => {
+        if (disposed || panels.get(key)?.marker !== checkedMarker) return;
         const ok = view?.schema === "factory.live-view.v1";
-        if (!ok && !entry.offline) {
-          entry.offline = true;
-          entry.panel.webview.html = reconnectingHtml();
-        } else if (ok && entry.offline) {
-          entry.offline = false;
-          entry.panel.webview.html = panelHtml(entry.marker.port);
+        if (ok) {
+          entry.failures = 0;
+          if (entry.offline) {
+            entry.offline = false;
+            entry.panel.webview.html = panelHtml(entry.marker.port);
+          }
+        } else {
+          entry.failures = (entry.failures ?? 0) + 1;
+          if (entry.failures >= 2 && !entry.offline) {
+            entry.offline = true;
+            entry.panel.webview.html = reconnectingHtml();
+          }
+          void show(vscode.Uri.file(key), true);
         }
-        if (!ok) void show(vscode.Uri.file(key), true);
       }).catch(() => {});
     }
   }, 4_000);

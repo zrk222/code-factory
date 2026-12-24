@@ -1,0 +1,75 @@
+# Declare dependency licenses in .cf-licenses.json as an array of name and license objects.
+name: Code Factory Enterprise Gate
+
+on:
+  workflow_call:
+    inputs:
+      python_version:
+        description: "Python version used to run Code Factory"
+        required: false
+        type: string
+        default: "3.11"
+      factory_version:
+        description: "Pinned factoryline-code-factory version"
+        required: false
+        type: string
+        default: "0.56.1"
+      check_deps:
+        description: "Run online OSV checks in addition to the local SBOM and license checks"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  code-factory-gate:
+    name: Code Factory Strict Audit & Proof Gate
+    runs-on: ubuntu-latest
+    env:
+      CF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install Code Factory
+        env:
+          FACTORY_VERSION: ${{ inputs.factory_version }}
+        run: python -I -m pip install --upgrade "factoryline-code-factory==$FACTORY_VERSION"
+
+      - name: Run Code Factory strict check & require PASS evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory check --root . --since "$CF_BASE" --strict --budget 90 --json > "$RUNNER_TEMP/.cf-ci-check.json"
+          python -I -c "import os; from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json(os.environ['RUNNER_TEMP']+'/.cf-ci-check.json', label='factory-check')"
+
+      - name: Run Code Factory security audit & require PASS evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory audit security --root . --json > "$RUNNER_TEMP/.cf-ci-security.json"
+          python -I -c "import os; from factoryline.security_sensors import verify_ci_evidence_json; verify_ci_evidence_json(os.environ['RUNNER_TEMP']+'/.cf-ci-security.json', label='factory-audit-security')"
+
+      - name: Verify source, SBOM and declared dependency licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -c "import os; from pathlib import Path; from factoryline.target_compiler import _verify_enterprise_ci; _verify_enterprise_ci(Path.cwd(), Path(os.environ['RUNNER_TEMP'])/'.cf-ci-enterprise.json')"
+
+      - name: Run OSV dependency check (fail-closed)
+        if: ${{ inputs.check_deps }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I -m factoryline.security_sensors.library_breaches . --fail-closed > "$RUNNER_TEMP/.cf-ci-deps.json"
+          test -s "$RUNNER_TEMP/.cf-ci-deps.json"

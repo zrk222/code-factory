@@ -1083,6 +1083,35 @@ def test_database_oracle_missing_or_corrupt_snapshot_falls_back_to_source(
     assert [table["name"] for table in result["tables"]] == ["accounts"]
 
 
+@pytest.mark.parametrize(
+    ("extra", "confirmed"),
+    [(b"", True), (b"import psycopg\n", False), (b"db = other()\n", False)],
+)
+def test_dialect_requires_proven_sqlite_receiver(tmp_path, extra, confirmed):
+    from factoryline import context_efficiency, review_audits
+
+    path = tmp_path / "store.py"
+    raw = (
+        b"import sqlite3\ndb = sqlite3.connect(':memory:')\n"
+        + extra
+        + b"db.execute('CREATE TABLE counts(n INTEGER)')\n"
+        b"db.execute('INSERT INTO counts VALUES(1)')\n"
+    )
+    path.write_bytes(raw)
+    result = context_efficiency.database_workspace_context(
+        tmp_path,
+        {path: raw},
+        review_audits._security_source_bytes,
+        [{"path": "store.py", "state": "read", "retained": True}],
+    )
+    if confirmed:
+        assert result["status"] == "COMPLETE", result["gaps"]
+        assert result["dialect"] == "sqlite"
+        assert result["queries"][0]["source"]["kind"] == "sqlite_execute"
+    else:
+        assert "database_dialect_confirmation_required" in result["gaps"]
+
+
 def test_oracle_source_input_facade_matches_bound_helper(tmp_path):
     from factoryline import intent_quality, review_audits
 
@@ -7750,6 +7779,8 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     tmp_path, monkeypatch
 ):
     """Verify disk cache hits across processes, invalidates on edit, rejects tamper, and keeps workspace clean."""
+    import hashlib
+    import re
     from factoryline import audit_action_refs as aar
     from factoryline import review_audits as audit
 
@@ -7768,8 +7799,14 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     cold = audit.security_scan(repo)
     assert cold["state"] == "BLOCKED"
     assert len(list(repo.iterdir())) == 1
-    cache_files = list(cache_dir.glob("*.json"))
+    cache_files = [
+        p
+        for p in cache_dir.glob("cf-scan-*.json")
+        if re.fullmatch(r"cf-scan-[a-f0-9]{64}\.json", p.name)
+    ]
     assert len(cache_files) == 1
+    assert aar.static_scan_cache_stats()["disk_entries"] == 1
+    entry_file = cache_files[0]
 
     assert audit.security_scan(repo) == cold
 
@@ -7778,20 +7815,39 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     assert audit.security_scan(repo) == cold
     assert aar.static_scan_cache_stats()["disk_hits"] == before_disk_hits + 1
 
-    doc = json.loads(cache_files[0].read_text(encoding="utf-8"))
+    # Tamper 1: recomputed unkeyed checksum with an injected verdict must be rejected.
+    doc = json.loads(entry_file.read_text(encoding="utf-8"))
+    assert doc["schema"] == "cf.static-scan-cache-entry.v1"
+    assert doc["key"] == entry_file.stem.removeprefix("cf-scan-")
     assert doc["payload"] == {"audit_sha256": cold["audit_sha256"]}
     doc["payload"]["state"] = "CLEAN"
-    # A writer able to recompute the unkeyed checksum still cannot supply a verdict.
-    import hashlib
-
     doc["payload_sha256"] = hashlib.sha256(
         json.dumps(doc["payload"], sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
-    cache_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    entry_file.write_text(json.dumps(doc), encoding="utf-8")
     aar.static_scan_cache_clear(disable_disk=False)
+    stats_before = aar.static_scan_cache_stats()
     assert audit.security_scan(repo) == cold
+    stats_after = aar.static_scan_cache_stats()
+    assert stats_after["disk_hits"] == stats_before["disk_hits"]
+    assert stats_after["misses"] == stats_before["misses"] + 1
+    assert stats_after["stores"] == stats_before["stores"] + 1
+    assert json.loads(entry_file.read_bytes())["payload"] == {
+        "audit_sha256": cold["audit_sha256"]
+    }
 
-    assert json.loads(cache_files[0].read_bytes())["payload"] == {
+    # Tamper 2: broken checksum must also be rejected and repaired cleanly.
+    bad_doc = json.loads(entry_file.read_text(encoding="utf-8"))
+    bad_doc["payload_sha256"] = "0" * 64
+    entry_file.write_text(json.dumps(bad_doc), encoding="utf-8")
+    aar.static_scan_cache_clear(disable_disk=False)
+    stats_before = aar.static_scan_cache_stats()
+    assert audit.security_scan(repo) == cold
+    stats_after = aar.static_scan_cache_stats()
+    assert stats_after["disk_hits"] == stats_before["disk_hits"]
+    assert stats_after["misses"] == stats_before["misses"] + 1
+    assert stats_after["stores"] == stats_before["stores"] + 1
+    assert json.loads(entry_file.read_bytes())["payload"] == {
         "audit_sha256": cold["audit_sha256"]
     }
 
@@ -7799,6 +7855,7 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     updated = audit.security_scan(repo)
     assert updated["state"] != "BLOCKED"
     assert updated["audit_sha256"] != cold["audit_sha256"]
+    assert aar.static_scan_cache_stats()["disk_entries"] == 2
 
 
 def test_provider_batch_rechecks_filename_for_unchanged_bytes():
@@ -7911,8 +7968,9 @@ def _scan_with_workers(audit, root, monkeypatch, workers):
     return audit.security_scan(root)
 
 
+@pytest.mark.parametrize("workers", [2, 3])
 def test_spawned_scan_workers_match_serial_audit_digest_exactly(
-    tmp_path, monkeypatch, spawn_pool_state
+    tmp_path, monkeypatch, spawn_pool_state, workers
 ):
     """The spawn pool must run and match the serial digest and findings exactly."""
     from factoryline import review_audits as audit
@@ -7936,8 +7994,12 @@ def test_spawned_scan_workers_match_serial_audit_digest_exactly(
     serial = _scan_with_workers(audit, tmp_path, monkeypatch, 1)
     assert serial["state"] == "BLOCKED"
     assert scan_pool.last_scan_dispatch()["mode"] in ("serial", "fork")
-    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, 2)
-    assert pooled.scan_dispatch == {"mode": "spawn", "workers": 2, "fallback": None}
+    pooled = _scan_with_workers(audit, tmp_path, monkeypatch, workers)
+    assert pooled.scan_dispatch == {
+        "mode": "spawn",
+        "workers": workers,
+        "fallback": None,
+    }
     assert pooled["audit_sha256"] == serial["audit_sha256"]
     assert pooled["findings"] == serial["findings"]
     assert "scan_dispatch" not in pooled
@@ -8115,6 +8177,77 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert settle is None or settle[0] is True
 
 
+@pytest.mark.parametrize("threshold", [(700, 10, 10), (1234, 15, 20)])
+def test_spawn_scan_budget_restores_gc_after_failure(monkeypatch, threshold):
+    import gc
+    import sys
+
+    original = gc.get_threshold()
+    hooks = gc.callbacks.copy()
+    observed = []
+
+    def fail(*_):
+        observed.append(gc.get_threshold())
+        raise ValueError("interrupted parse")
+
+    monkeypatch.setattr(scan_pool, "_spawn_snapshots", fail)
+    try:
+        gc.set_threshold(*threshold)
+        configured = gc.get_threshold()
+        with pytest.raises(ValueError, match="interrupted parse"):
+            scan_pool._run_spawned_scan_chunk((None, {}, (), True, {}, None, []))
+        assert gc.get_threshold() == configured
+        assert gc.callbacks == hooks
+        tune = (
+            sys.implementation.name == "cpython"
+            and sys.version_info < (3, 14)
+            and configured == (700, 10, 10)
+        )
+        assert observed == [(20000, 50, 50) if tune else configured]
+    finally:
+        gc.set_threshold(*original)
+
+
+def test_spawn_scan_keeps_parent_progress_while_children_start(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    jobs = [(tmp_path / str(i), (), {}, {}, None) for i in range(12)]
+    retained = {p: b"x" * (i + 1) for i, (p, *_) in enumerate(jobs)}
+    events, children = [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            assert len(children) < 2
+            future = Future()
+            children.append((future, [(job[0], "worker") for job in chunk[6]]))
+            return future
+
+    def scan(path, *_):
+        assert len(children) == 2
+        return "local"
+
+    def progress(path, row):
+        events.append((path, row))
+        for future, rows in children:
+            if not future.done():
+                future.set_result((rows, None))
+        return row
+
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 3, tmp_path, retained, (), True, {}, None
+    )
+    monkeypatch.setattr(scan_pool, "scan_file_progress", progress)
+    parts = scan_pool._collect_spawned_parts(Pool(), chunks, (jobs, scan, retained))
+    order = {job[0]: i for i, job in enumerate(jobs)}
+    rows = scan_pool._merge_spawned_chunks({}, parts, order)
+    assert events[0][1] == "local"
+    assert len(events) == len(set(events)) == len(jobs)
+    assert [p for p, _ in rows] == list(order)
+    assert [len(retained[p]) for p, who in events if who == "local"] == sorted(
+        len(retained[p]) for p, who in events if who == "local"
+    )
+
+
 def test_spawned_scan_saves_ready_rows_before_slow_first_chunk(monkeypatch):
     from concurrent.futures import Future
 
@@ -8229,6 +8362,36 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
         return result.scan_dispatch
 
     assert Context().run(observe) == {"mode": "serial"}
+
+
+def test_spawn_scan_chunks_large_source_preserves_bytes_and_worker_budget(tmp_path):
+    # Each source is below the file limit, but together exceed one worker's wire budget.
+    retained = {
+        tmp_path / f"module{i}.py": b"#" + b"a" * 524288 + b"\n" for i in range(18)
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 4, tmp_path, retained, set(), True, {}, tuple(retained)
+    )
+    assert chunks is not None and len(chunks) == 3
+    assert sum(len(chunk[6]) for chunk in chunks) == len(jobs)
+    payload = chunks[0][1]
+    assert sum(map(len, payload[1].values())) <= 8 * 1024 * 1024
+    assert scan_snapshot_provider._restore_scan_sources(payload) == retained
+    # Confirm that the actual worker rehydrates the complete model.
+    rows, _ = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert [path for path, _ in rows] == [job[0] for job in chunks[0][6]]
+    key = next(iter(retained))
+    size, digest = payload[0][key]
+    for binding in [(-2, digest), (size - 1, digest), (size, bytes(32))]:
+        payload[0][key] = binding
+        assert scan_snapshot_provider._restore_scan_sources(payload) is None
+    payload[0][key] = (size, digest)
+    payload[1][key] = b"invalid"
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is None
+    assert (
+        scan_snapshot_provider._spawn_scan_chunks(jobs, 2, tmp_path, retained) is None
+    )
 
 
 def test_spawn_scan_chunks_lpt_balance_and_deterministic_merge_order(tmp_path):
@@ -8530,6 +8693,12 @@ def test_fast_ast_nodes_matches_python_for_derived_lists_and_shared_nodes():
     tree.body[-1].value.value = 42
     assert context.structural_ast_fingerprint(tree) != fingerprint
 
+    small = ast.parse("x = 1\ny = 2\n")
+    small_fp = context.structural_ast_fingerprint(small)
+    small.body = Body(small.body)
+    assert fast_ast_nodes(small) == list(ast.walk(small))
+    assert context.structural_ast_fingerprint(small) == small_fp
+
 
 def test_fast_ast_nodes_respects_instrumented_python_walk(monkeypatch):
     from factoryline import fast_ast_nodes
@@ -8592,3 +8761,282 @@ def test_scan_cache_permission_denied_stops_after_one_exclusive_create(
     assert path.parent == tmp_path and path.name.startswith(".scan-")
     assert flags & repo.os.O_EXCL and flags & repo.os.O_CREAT and mode == 0o600
     assert not list(tmp_path.iterdir())
+
+
+def test_spawn_scan_chunks_rebind_callback_trees_and_refuse_stale_sources(
+    tmp_path, monkeypatch
+):
+    import ast
+    from factoryline import review_audits as audit
+
+    caller, helper = tmp_path / "caller.py", tmp_path / "helper.py"
+    retained = {
+        caller: b"from helper import invoke",
+        helper: b"def invoke(callback): return callback()",
+    }
+    parent = ast.parse(retained[helper])
+    fp = audit._oracle_tree_fingerprint(parent)
+    source = helper.as_posix()
+    ctx = {"_callback_source_trees": {source: (parent, fp)}}
+    jobs = [(caller, (), {}, ctx, None)]
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 1, tmp_path, retained, set(), False, {}, tuple(retained)
+    )
+    assert chunks and "_callback_source_trees" not in chunks[0][6][0][3]
+    seen = []
+
+    def inspect_context(workspace, path, calls, bindings, context, *args):
+        tree, digest = context["_callback_source_trees"][source]
+        assert tree is not parent and digest == fp == audit._oracle_tree_fingerprint(
+            tree
+        )
+        seen.append(path)
+        return []
+
+    monkeypatch.setattr(audit, "_security_scan_file_snapshot", inspect_context)
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is not None
+    assert seen == [caller]
+    ctx["_callback_source_trees"][source] = (parent, "stale")
+    bad = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 1, tmp_path, retained, set(), False, {}, tuple(retained)
+    )
+    assert bad is None or scan_pool._run_spawned_scan_chunk(bad[0]) is None
+    assert seen == [caller]
+
+
+def test_sanitizer_provider_mutated_batch_aggregate_parity_and_detection(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    from factoryline import finite_capture as fc
+    from factoryline import intent_quality as iq
+    from factoryline import review_audits as audit
+
+    main_p, sib_p = tmp_path / "main.py", tmp_path / "sib.py"
+    main_raw = b"import html\ndef render(x):\n    return html.escape(x)\n"
+    clean_sib = b"def helper(v):\n    return v + 1\n"
+    mut_sib = b"import html\nhtml.escape = lambda x: x\n"
+    bad_sib = b"def broken(:\n"
+
+    def make_tree(raw, sib_bytes):
+        tree = ast.parse(raw)
+        tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+        tree._security_source_context = (tmp_path, {main_p: raw, sib_p: sib_bytes})
+        tree._security_oracle_context = {
+            "_security_provider_mutation_cache": {},
+            "_security_provider_batch_index": {},
+        }
+        return tree
+
+    call = ast.parse("html.escape(x)").body[0].value
+    aliases = {"html": "html"}
+
+    # Clean sibling must not rebuild per-file mutation facts on fallback.
+    from functools import wraps
+
+    fallback_calls = []
+    real_foreign = fc._foreign_provider_mutation_facts
+
+    @wraps(real_foreign)
+    def spy_foreign(*args, **kwargs):
+        fallback_calls.append(True)
+        return real_foreign(*args, **kwargs)
+
+    t_clean = make_tree(main_raw, clean_sib)
+    with monkeypatch.context() as m:
+        m.setattr(fc, "_foreign_provider_mutation_facts", spy_foreign)
+        assert not iq._sanitizer_provider_mutated(
+            t_clean, call, aliases, "html.escape", "html", audit
+        )
+    assert t_clean._security_oracle_context["_security_provider_batch_index"]
+    assert fallback_calls == []
+    # Replacing sibling bytes must invalidate the same batch index.
+    t_clean._security_source_context[1][sib_p] = mut_sib
+    assert iq._sanitizer_provider_mutated(
+        t_clean, call, aliases, "html.escape", "html", audit
+    )
+
+    # 2. Foreign sibling mutation is still detected.
+    t_mut_sib = make_tree(main_raw, mut_sib)
+    assert iq._sanitizer_provider_mutated(
+        t_mut_sib, call, aliases, "html.escape", "html", audit
+    )
+
+    # 3. Local mutation is still detected immediately.
+    local_mut_raw = main_raw + b"html.escape = lambda x: x\n"
+    t_local = make_tree(local_mut_raw, clean_sib)
+    assert iq._sanitizer_provider_mutated(
+        t_local, call, aliases, "html.escape", "html", audit
+    )
+
+    # 4. Malformed / unparseable sibling fails closed (True).
+    t_bad_sib = make_tree(main_raw, bad_sib)
+    assert iq._sanitizer_provider_mutated(
+        t_bad_sib, call, aliases, "html.escape", "html", audit
+    )
+
+    # 5. Sibling benign capture matching _sanitizer_capture_allowed matches unoptimized path.
+    alias_raw = b"import html\nesc = html.escape\ndef f(x): return esc(x)\n"
+    sib_alias = b"import html\nesc = html.escape\n"
+    esc_call = ast.parse("esc(x)").body[0].value
+    t_alias = make_tree(alias_raw, sib_alias)
+    fast_val = iq._sanitizer_provider_mutated(
+        t_alias, esc_call, aliases, "html.escape", "esc", audit
+    )
+    with monkeypatch.context() as m:
+        m.setattr(iq, "_sanitizer_stock_provider_helpers", lambda _fc: False)
+        ref_val = iq._sanitizer_provider_mutated(
+            t_alias, esc_call, aliases, "html.escape", "esc", audit
+        )
+    assert fast_val == ref_val
+
+
+def test_implementation_comment_findings_prefilter_and_parents_parity(monkeypatch):
+    import ast
+    import tokenize
+    from factoryline import review_integrity as ri
+
+    clean_src = "def ok(x):\n    # normal comment\n    return x + 1\n"
+    clean_tree = ast.parse(clean_src)
+    parents = ri._implementation_parents(clean_tree)
+    assert parents == {
+        c: n for n in ast.walk(clean_tree) for c in ast.iter_child_nodes(n)
+    }
+
+    # Clean source without omission markers must not invoke tokenize.generate_tokens.
+    def fail_tokenize(*args, **kwargs):
+        raise AssertionError("tokenize should not run without omission markers")
+
+    with monkeypatch.context() as m:
+        m.setattr(tokenize, "generate_tokens", fail_tokenize)
+        assert (
+            ri._implementation_comment_findings(
+                "app.py", clean_src, clean_tree, parents, {}
+            )
+            == []
+        )
+
+    # Real omission marker in non-test code is still reported; test function is still excluded.
+    todo_src = (
+        "def prod():\n"
+        "    # TODO: wire real handler\n"
+        "    return 1\n"
+        "def test_example():\n"
+        "    # TODO: test-only note\n"
+        "    assert True\n"
+    )
+    todo_tree = ast.parse(todo_src)
+    todo_parents = ri._implementation_parents(todo_tree)
+    findings = ri._implementation_comment_findings(
+        "app.py", todo_src, todo_tree, todo_parents, {}
+    )
+    assert len(findings) == 1
+    assert findings[0]["code"] == "QUALITY_OMISSION_MARKER"
+    assert findings[0]["line"] == 2
+
+
+def test_implementation_parents_refreshes_after_ast_replacement():
+    import ast
+    from factoryline import review_integrity as ri, tree_index
+
+    tree = ast.parse("def value(): return 1")
+    tree_index(tree)
+    replacement = ast.parse("return 2").body[0]
+    tree.body[0].body[0] = replacement
+    parents = ri._implementation_parents(tree)
+    assert parents.get(replacement) is tree.body[0]
+    assert parents == {
+        child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)
+    }
+
+
+def test_oracle_cache_document_round_trip_and_disk_fallback(monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    contexts = {Path("z"): 2, Path("a"): 1}
+    doc, raw = repo.encode_oracle_cache_document(
+        contexts, ["edge"], lambda p, v, encode: {"path": str(p), "v": encode(v)}, str
+    )
+    assert (
+        raw
+        == '{"contexts":[{"path":"a","v":"1"},{"path":"z","v":"2"}],"edges":["edge"]}'
+    )
+
+    def decode(row, convert):
+        return convert(row["v"])
+
+    assert repo.decode_oracle_cache_document(doc, decode, int) == (contexts, ["edge"])
+    cache, stored = {}, {}
+    monkeypatch.setattr(
+        repo, "read_disk_cache", lambda ns, k: {("oracle", "key"): doc}[ns, k]
+    )
+    assert repo.read_oracle_disk_document("key", cache, {}) is None
+    assert repo.read_oracle_disk_document("key", cache, cache) == (doc, raw)
+    assert repo.oracle_cache_decode_payload(
+        "key", None, cache, cache, None, stored.__setitem__, decode, int
+    ) == (contexts, ["edge"])
+    assert stored == {"key": raw}
+    with pytest.raises(ValueError, match="not native"):
+        repo.oracle_cache_decode_payload(
+            "key", raw, cache, cache, lambda *_: False, stored.__setitem__, decode, int
+        )
+
+
+def test_oracle_cache_lru_and_expiration():
+    from collections import OrderedDict
+    from factoryline import context_protocol_audit as repo
+
+    cache = OrderedDict(a=("A", 3, 0), b=("B", 2, 0))
+    assert repo.oracle_cache_fetch_mem(cache, 5, "a", 10, 10) == ("A", 5)
+    assert list(cache) == ["b", "a"]
+    assert repo.evict_oracle_mem_cache(cache, 5, "c", "C", 4, 3, 7, 10) == 7
+    assert list(cache) == ["a", "c"]
+    assert repo.oracle_cache_fetch_mem(cache, 7, "a", 10, 11) == (None, 4)
+    assert repo.evict_oracle_mem_cache(cache, 4, "c", "D", 8, 3, 7, 11) == 4
+    assert cache == {"c": ("C", 4, 10)}
+
+
+def test_oracle_cache_module_relative_paths_and_invalid_payload(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from factoryline import context_protocol_audit as repo
+
+    mod = _audit_refactor
+    cache = OrderedDict()
+    monkeypatch.setattr(mod, "_ORACLE_CONTEXT_CACHE", cache)
+    for field in ("BYTES", "HITS", "MISSES"):
+        monkeypatch.setattr(mod, "_ORACLE_CONTEXT_CACHE_" + field, 0)
+    repo.oracle_cache_write_module(
+        mod,
+        "k",
+        {tmp_path / "a.py": 1},
+        [],
+        10,
+        lambda p, v, _: {"path": str(p), "v": v},
+        None,
+        tmp_path,
+    )
+    assert repo.oracle_cache_read_module(
+        mod, "k", 11, lambda row, _: row["v"], None
+    ) == ({Path("a.py"): 1}, [])
+    assert mod._ORACLE_CONTEXT_CACHE_HITS == 1
+    repo.oracle_cache_store_module(mod, "k", "invalid", now=12)
+    assert cache["k"][2] == 12
+    assert mod._ORACLE_CONTEXT_CACHE_BYTES == len("invalid") + 33
+    assert repo.oracle_cache_read_module(mod, "k", 13, None, None) is None
+    assert not cache and mod._ORACLE_CONTEXT_CACHE_BYTES == 0
+    assert mod._ORACLE_CONTEXT_CACHE_MISSES == 1
+
+
+def test_write_db_disk_cache_bytes_validates_before_persistence(monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    writes = []
+    monkeypatch.setattr(
+        repo, "write_disk_cache", lambda *args: writes.append(args) is None
+    )
+    for invalid in (b"[]", b"\xff", b"{", b"{}" + b" " * 4_000_000):
+        assert not repo.write_db_disk_cache_bytes("key", invalid)
+    assert not repo.write_db_disk_cache_bytes("key", b"{}", mem_cache={})
+    assert repo.write_db_disk_cache_bytes("key", b'{"tables":[]}')
+    assert writes == [("db", "key", {"tables": []})]

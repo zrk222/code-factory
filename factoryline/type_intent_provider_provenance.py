@@ -3,11 +3,41 @@
 from __future__ import annotations
 
 import ast
-import json
+from collections import OrderedDict
 from copy import copy
 from functools import lru_cache
 from hashlib import sha256
+import json
+import os
 from pathlib import Path
+import sys
+import threading
+import time
+
+_STOCK_AST_PARSE = ast.parse
+_PROVIDER_CAP_MAX_ENTRIES = 4096
+_PROVIDER_CAP_MAX_DISK_BYTES = 512 * 1024
+_PROVIDER_CAP_LOCK = threading.RLock()
+_PROVIDER_CAP_CACHE: OrderedDict[str, bool] = OrderedDict()
+_PROVIDER_CAP_DISK_PATH: Path | None = None
+_PROVIDER_CAP_DISK_LOADED = False
+_PROVIDER_CAP_DISK_DIRTY = False
+_DYNAMIC_CAP_NAMES = frozenset(
+    {
+        "__builtins__",
+        "__import__",
+        "delattr",
+        "eval",
+        "exec",
+        "getattr",
+        "globals",
+        "locals",
+        "setattr",
+        "vars",
+    }
+)
+_DYNAMIC_CAP_ATTRS = _DYNAMIC_CAP_NAMES | frozenset({"import_module", "modules"})
+_DYNAMIC_CAP_MODS = frozenset({"builtins", "importlib", "sys"})
 
 _MAX_CLOSURE_MODULES = 64
 
@@ -537,7 +567,176 @@ def _fast_collect_ast_nodes(tree):
     return tuple(nodes)
 
 
-def _mock_provider_capability(raw):
+_NATIVE_CAPABILITY_FUNCS = (
+    (_capability_reflection_names, _capability_reflection_names.__code__),
+    (
+        _module_has_dynamic_capability_access,
+        _module_has_dynamic_capability_access.__code__,
+    ),
+    (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
+)
+
+
+def _capability_cache_native() -> bool:
+    return (
+        ast.parse is _STOCK_AST_PARSE
+        and (
+            (_capability_reflection_names, _capability_reflection_names.__code__),
+            (
+                _module_has_dynamic_capability_access,
+                _module_has_dynamic_capability_access.__code__,
+            ),
+            (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
+        )
+        == _NATIVE_CAPABILITY_FUNCS
+    )
+
+
+def _provider_capability_cache_path() -> Path | None:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
+        return None
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    if not base.is_absolute() or base.is_symlink():
+        return None
+    return base / "provider-capability-v1.json"
+
+
+def _ensure_provider_capability_disk_loaded() -> None:
+    global _PROVIDER_CAP_DISK_PATH, _PROVIDER_CAP_DISK_LOADED, _PROVIDER_CAP_DISK_DIRTY
+    path = _provider_capability_cache_path()
+    if _PROVIDER_CAP_DISK_LOADED and path == _PROVIDER_CAP_DISK_PATH:
+        return
+    _PROVIDER_CAP_DISK_PATH = path
+    _PROVIDER_CAP_DISK_LOADED = True
+    _PROVIDER_CAP_DISK_DIRTY = False
+    if path is None:
+        return
+    try:
+        if path.is_symlink() or not path.is_file():
+            return
+        if path.stat().st_size > _PROVIDER_CAP_MAX_DISK_BYTES:
+            return
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+        entries = (
+            doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 1 else None
+        )
+        if not isinstance(entries, dict):
+            return
+        for key, value in entries.items():
+            if isinstance(key, str) and type(value) is bool:
+                _PROVIDER_CAP_CACHE[key] = value
+                if len(_PROVIDER_CAP_CACHE) > _PROVIDER_CAP_MAX_ENTRIES:
+                    _PROVIDER_CAP_CACHE.popitem(last=False)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return
+
+
+def _flush_provider_capability_cache() -> None:
+    global _PROVIDER_CAP_DISK_DIRTY
+    with _PROVIDER_CAP_LOCK:
+        if not _PROVIDER_CAP_DISK_DIRTY:
+            return
+        path = _provider_capability_cache_path()
+        if path is None:
+            _PROVIDER_CAP_DISK_DIRTY = False
+            return
+        snapshot = dict(_PROVIDER_CAP_CACHE)
+        _PROVIDER_CAP_DISK_DIRTY = False
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps({"v": 1, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw) > _PROVIDER_CAP_MAX_DISK_BYTES:
+            return
+        tmp = path.parent / f".cap-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
+
+
+def _mock_import_capability(node, aliases):
+    if isinstance(node, ast.Import):
+        return any(a.name.partition(".")[0] == "unittest" for a in node.names)
+    mod = node.module
+    if mod and mod.partition(".")[0] == "unittest":
+        return True
+    for alias in node.names:
+        name = alias.name
+        if name == "*":
+            return True
+        if mod in _DYNAMIC_CAP_MODS and (
+            name in _DYNAMIC_CAP_NAMES
+            or (mod, name) in {("importlib", "import_module"), ("sys", "modules")}
+        ):
+            aliases.add(alias.asname or name)
+    return False
+
+
+def _scan_mock_provider_capability(tree) -> bool:
+    names, aliases = set(), set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id in _DYNAMIC_CAP_NAMES:
+                return True
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _DYNAMIC_CAP_ATTRS:
+                return True
+            pending.append(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if _mock_import_capability(node, aliases):
+                return True
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    return not aliases.isdisjoint(names)
+
+
+def _mock_provider_capability(raw, *, source_sha256=None, _flush=True):
+    global _PROVIDER_CAP_DISK_DIRTY
+    if _capability_cache_native():
+        digest = (
+            source_sha256 if isinstance(source_sha256, str) else sha256(raw).hexdigest()
+        )
+        ver = sys.version_info
+        key = f"{digest}:{ver[0]}.{ver[1]}.{ver[2]}"
+        with _PROVIDER_CAP_LOCK:
+            _ensure_provider_capability_disk_loaded()
+            cached = _PROVIDER_CAP_CACHE.get(key)
+            if cached is not None:
+                _PROVIDER_CAP_CACHE.move_to_end(key)
+                return cached
+        try:
+            result = _scan_mock_provider_capability(_STOCK_AST_PARSE(raw))
+        except (SyntaxError, ValueError, RecursionError, UnicodeDecodeError):
+            result = True
+        with _PROVIDER_CAP_LOCK:
+            _PROVIDER_CAP_CACHE[key] = result
+            _PROVIDER_CAP_CACHE.move_to_end(key)
+            if len(_PROVIDER_CAP_CACHE) > _PROVIDER_CAP_MAX_ENTRIES:
+                _PROVIDER_CAP_CACHE.popitem(last=False)
+            _PROVIDER_CAP_DISK_DIRTY = True
+        if _flush:
+            _flush_provider_capability_cache()
+        return result
     try:
         nodes = _fast_collect_ast_nodes(ast.parse(raw))
     except (SyntaxError, ValueError, RecursionError, UnicodeDecodeError):
@@ -563,21 +762,35 @@ def provider_source_inventory(root, source_bytes, manifest, output=None):
     retained = {
         path.relative_to(root).as_posix(): raw for path, raw in source_bytes.items()
     }
-    rows = [
-        {
-            "path": row["path"],
-            "state": row["state"],
-            "retained": row["path"] in retained,
-            "sha256": sha256(retained[row["path"]]).hexdigest()
-            if row["path"] in retained
-            else None,
-            "mock_provider_capability": _mock_provider_capability(retained[row["path"]])
-            if row["path"] in retained
-            else True,
-        }
-        for row in manifest
-        if row["path"].lower().endswith(".py")
-    ]
+    rows = []
+    for row in manifest:
+        path = row["path"]
+        if not path.lower().endswith(".py"):
+            continue
+        raw = retained.get(path)
+        if raw is not None:
+            digest = sha256(raw).hexdigest()
+            cap = _mock_provider_capability(raw, source_sha256=digest, _flush=False)
+            rows.append(
+                {
+                    "path": path,
+                    "state": row["state"],
+                    "retained": True,
+                    "sha256": digest,
+                    "mock_provider_capability": cap,
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "path": path,
+                    "state": row["state"],
+                    "retained": False,
+                    "sha256": None,
+                    "mock_provider_capability": True,
+                }
+            )
+    _flush_provider_capability_cache()
     if output is not None:
         output.extend(rows)
     return rows

@@ -264,10 +264,28 @@ def test_run_captured_command_preserves_binary_logs_and_receipt_hashes(
 
 def test_native_e2e_gate_proves_a_declared_negative_case_and_writes_explicit_artifacts(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from threading import get_ident
+
+    from factoryline import e2e_proof
+
     manifest = _manifest(tmp_path)
     validated_manifest = validate_e2e_proof_manifest(tmp_path, manifest)
-    receipt = verify_e2e_proof(tmp_path, manifest)
+    calls = []
+    run = e2e_proof._run_command
+
+    def observe(argv, **kwargs):
+        calls.append((argv, get_ident()))
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(e2e_proof, "_run_command", observe)
+    # Shared outputs require ordered commands even when parallelism is requested.
+    receipt = verify_e2e_proof(tmp_path, manifest, parallel=True)
+    assert calls == [
+        (validated_manifest[case]["argv"], get_ident())
+        for case in ("positive", "negative")
+    ]
 
     assert validated_manifest["approval"] == {
         "state": "approved",
@@ -568,7 +586,7 @@ def test_swift_native_trial_leaves_xctest_discovery_to_swiftpm(tmp_path, monkeyp
     assert result["observation"] == "incomplete"
 
 
-def test_maven_fixture_retries_only_transient_dependency_transfers():
+def test_maven_fixture_retries_only_transient_dependency_transfers(tmp_path):
     import shutil
     import subprocess
 
@@ -578,7 +596,7 @@ def test_maven_fixture_retries_only_transient_dependency_transfers():
     script = Path(__file__).with_name("qualify_native_first_proof.mjs").as_uri()
     source = """
 import assert from 'node:assert/strict';
-const { warmMaven } = await import(process.argv[1]);
+const { warmMaven } = await import(process.argv[2]);
 const transfer = Error('Could not transfer artifact from central: status code: 429');
 const waits = [];
 const pause = async (ms) => { waits.push(ms); };
@@ -592,14 +610,19 @@ assert.equal(calls, 3);
 calls = 0;
 await assert.rejects(warmMaven('.', () => { calls++; throw Error('TestShipping failed'); }, pause), /TestShipping failed/);
 assert.equal(calls, 1);
+console.log('warmup checks finished');
 """
+    # Some Windows launchers drop a multi-line --eval script and still exit 0.
+    program = tmp_path / "warmup.mjs"
+    program.write_text(source, encoding="utf-8")
     result = subprocess.run(
-        [node, "--input-type=module", "--eval", source, script],
+        [node, str(program), script],
         capture_output=True,
         text=True,
         timeout=20,
     )
     assert result.returncode == 0, result.stderr
+    assert "warmup checks finished" in result.stdout
 
 
 def test_java_native_trial_uses_bounded_disposable_maven_cache(tmp_path, monkeypatch):
@@ -5013,3 +5036,62 @@ def test_first_proof_changes_arithmetic_without_breaking_return_type(tmp_path, t
             chosen[0], broken
         )
     assert path.read_text() == source
+
+
+def test_first_proof_copy_parallelizes_large_batches(tmp_path, monkeypatch):
+    import threading
+    from factoryline import e2e_proof
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(32):
+        (root / f"{i}.txt").write_text(str(i))
+    original = e2e_proof.shutil.copy2
+    entered = threading.Event()
+    lock = threading.Lock()
+    threads = set()
+
+    def observed(src, dst):
+        with lock:
+            threads.add(threading.get_ident())
+            if len(threads) >= 2:
+                entered.set()
+        entered.wait(0.2)
+        return original(src, dst)
+
+    monkeypatch.setattr(e2e_proof.shutil, "copy2", observed)
+    e2e_proof._first_proof_copy(root, tmp_path / "dest")
+    assert len(threads) >= 2
+
+
+def test_first_proof_copy_preserves_limits_and_copy_errors(tmp_path, monkeypatch):
+    from factoryline import e2e_proof
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(32):
+        (root / f"{i}.txt").write_bytes(b"1234")
+    with pytest.raises(e2e_proof.AdoptionError, match="repository is too large"):
+        e2e_proof._first_proof_copy(root, tmp_path / "limited", max_bytes=127)
+
+    def fail_copy(src, dst):
+        raise OSError("copy failed")
+
+    monkeypatch.setattr(e2e_proof.shutil, "copy2", fail_copy)
+    with pytest.raises(OSError, match="copy failed"):
+        e2e_proof._first_proof_copy(root, tmp_path / "failed")
+
+
+def test_first_proof_parallel_copy_exact_limit_and_workspace_isolation(tmp_path):
+    from factoryline.e2e_proof import _first_proof_copy
+
+    root = tmp_path / "source"
+    root.mkdir()
+    for i in range(129):
+        (root / f"{i}.py").write_bytes(b"a=1")
+    out = tmp_path / "copy"
+    _first_proof_copy(root, out, max_bytes=387)
+    assert len(list(out.iterdir())) == 129
+    assert all((out / f"{i}.py").read_bytes() == b"a=1" for i in range(129))
+    (out / "128.py").write_bytes(b"a=2")
+    assert (root / "128.py").read_bytes() == b"a=1"

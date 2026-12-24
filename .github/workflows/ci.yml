@@ -449,7 +449,7 @@ jobs:
       - name: Exercise Muse receipts, Jev controls and T3 checkpoint rewinds in parallel
         working-directory: .
         run: >-
-          node --test
+          node --test --experimental-test-coverage
           plugins/muse-code-factory-audit/tests/mcp-server.test.mjs
           deploy/meta-connector/checkout.test.mjs
           scripts/evaluate_jev.test.mjs
@@ -568,7 +568,7 @@ jobs:
           if-no-files-found: error
 
   macos-shards:
-    name: macOS Python 3.12 shard ${{ matrix.shard }}/2
+    name: macOS Python 3.12 shard ${{ matrix.shard }}/4
     needs: registered-recall-scope
     if: ${{ !cancelled() && needs.registered-recall-scope.result == 'success' && needs.registered-recall-scope.outputs.test_scope == 'full' }}
     # Use the same Intel pool as native parity. Keep the required check name stable.
@@ -577,7 +577,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -614,7 +614,7 @@ jobs:
           echo "$checksums" >> "$GITHUB_PATH"
       - name: Test macOS shard without runtime coverage
         run: >-
-          python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/2 --factory-ci-shard-seed=35
+          python -m pytest -n 4 -q --dist=worksteal --factory-ci-shard=${{ matrix.shard }}/4 --factory-ci-shard-seed=35
           --junitxml=pytest-results.xml --durations=20
       - name: Upload macOS shard results
         if: always()
@@ -656,7 +656,7 @@ jobs:
           from xml.etree import ElementTree as ET
 
           report = ET.Element("testsuites")
-          for shard in range(1, 3):
+          for shard in range(1, 5):
               path = Path(f"macos-shard-reports/pytest-macos-latest-3.12-shard-{shard}/pytest-results.xml")
               root = ET.parse(path).getroot()
               suites = root.findall("testsuite")

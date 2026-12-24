@@ -2238,7 +2238,7 @@
         /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
         #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
         #foundry-floor #attention-card {overflow:visible}
-        #foundry-floor #summary #prior-checks::before {content:"+" attr(data-count) " old";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
+        #foundry-floor #summary #prior-checks::before {content:"History";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
         #foundry-floor #token-savings {padding:0 8px}
         #meter-table {line-height:1.5}
         #meter-table :is(td,th) {padding-block:0}
@@ -2390,6 +2390,39 @@
         main *,main *::before,main *::after {animation:none!important;transition:none!important}
       }
     }
+    #share-modal { width:min(880px,96vw); max-width:96vw; max-height:94dvh; overflow:auto; margin:auto; padding:clamp(12px,2vw,22px); border:1px solid var(--border-strong); border-radius:16px; background:var(--surface); color:var(--text); box-shadow:0 18px 56px #0006; font: 16px/1.4 system-ui,sans-serif; }
+    #share-modal::backdrop { background:#050d19a8; }
+    #share-modal [hidden] { display:none!important; }
+    #share-modal :focus-visible {outline:3px solid var(--cyan); outline-offset:2px}
+    #share-modal h2 {margin:0; font-size:1.15em; color:inherit}
+    #share-modal :is(button,a,select,#share-project-input,textarea) {color:inherit; background:var(--panel-2); border:1px solid var(--border-strong); border-radius:8px; padding:7px 10px; font:inherit; min-height:44px; box-shadow:none}
+    #share-modal :is(button,a,select) {cursor:pointer; text-decoration:none; font-weight:600}
+    #share-modal :is(button,a):hover {border-color:var(--cyan)}
+    #share-modal #share-copy-post {background:#125dd1; color:white}
+    #share-modal textarea {width:100%;resize:vertical; background:var(--bg); font:inherit; line-height:1.5; min-height:110px}
+    #share-modal #share-project-input {width:100%}
+    #share-modal fieldset {display:grid; grid-template-columns:1.07fr 1fr; align-items:start; gap:18px; border:0; padding:0; margin:12px 0 0; min-width:0}
+    #share-modal button:disabled {opacity:.6;cursor:wait}
+    #share-modal .share-stack {display:grid; gap:10px; min-width:0}
+    #share-modal .share-row {display:flex; flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+    #share-modal .spread {justify-content:space-between}
+    #share-modal .share-sub {color:var(--muted); font-size:16px}
+    #share-modal .share-actions > * {flex:auto; text-align:center}
+    #share-modal .share-summary {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+    #share-modal #share-verdict {font-weight:700;color:var(--cyan)}
+    #share-modal #share-verdict[data-state="BLOCKED"] {color:var(--red,#f87171)}
+    #share-modal #share-verdict[data-state="NEEDS REVIEW"] {color:var(--warm)}
+    #share-modal #share-verdict[data-state="CHECK PASSED"] {color:var(--accent)}
+    #share-modal #share-modal-status {margin:6px 0 0;min-height:1.4em;color:var(--text)}
+    #share-modal #share-svg-preview {width:100%;aspect-ratio:1200/630;overflow:hidden;border-radius:10px;background:#0b1120}
+    #share-modal #share-anon-toggle {width:18px;height:18px;accent-color:#1664de}
+    @media (max-width:760px) {
+      #share-modal fieldset {grid-template-columns:1fr; gap:10px}
+      #share-modal .share-stack {gap:8px}
+      #share-modal textarea {min-height:90px}
+      #share-modal #share-svg-preview {max-width:324px;justify-self:center}
+      #share-modal :is(button,a,select) {min-height:44px}
+    }
   </style>
 </head>
 <body data-unbound>
@@ -2442,6 +2475,10 @@
             <rect x="1" y="9.5" width="5.5" height="5.5" rx="1.2"/><rect x="9.5" y="9.5" width="5.5" height="5.5" rx="1.2"/>
           </svg><span>AppForge</span>
         </a>
+        <button id="share-report-btn" type="button" class="pill" title="Preview or export a local check summary" aria-haspopup="dialog" aria-controls="share-modal">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          <span>Share Report</span>
+        </button>
         <button id="optimize-cpu" type="button" hidden title="Optimize Windows CPU power plan and background CF workers" aria-label="Optimize Windows CPU">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/></svg><span>Optimize CPU</span>
         </button>
@@ -4967,8 +5004,18 @@
         return result;
       }
       if (!["attention","open","resolved"].includes(activeFilter)) return rows;
-      const failures = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
-      return issues.concat(failures);
+      return issueRows(live,issues);
+    }
+    function issueRows(live,issues) {
+      const failed = (live?.recent_stages || []).filter(s => s.status==="failed").reverse().map(s => stageEntry(s));
+      return issues.concat(failed);
+    }
+    function issueSummary(groups,fallback=0) {
+      const count=groups.length || fallback;
+      const gaps=groups.filter(limitedScan).length;
+      if (!gaps) return count+(count===1?" open issue":" open issues");
+      const failed=count-gaps;
+      return failed+(failed===1?" failed check":" failed checks")+" · "+gaps+(gaps===1?" coverage gap":" coverage gaps");
     }
     function groupAttempts(rows) {
       const groups = new Map();
@@ -4999,14 +5046,7 @@
       scope.hidden = !open || !display.length;
       if (!scope.hidden) {
         const count = new Set(display.map(row => row.brick)).size;
-        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + display.length
-          + (display.length === 1 ? " open issue" : " open issues");
-        const limits = display.filter(limitedScan).length;
-        if (limits) {
-          const failed=display.length-limits;
-          scope.textContent = count+(count===1?" brick":" bricks")+" · "+failed+(failed===1?" failed check":" failed checks")+
-            " · "+limits+(limits===1?" coverage gap":" coverage gaps");
-        }
+        scope.textContent = count + (count === 1 ? " brick" : " bricks") + " · " + issueSummary(display);
         const unknown = display.filter(missingScope).length;
         if (unknown) scope.textContent += " ("+unknown+" without original scope)";
       }
@@ -5154,12 +5194,19 @@
           : review ? (latest.observations ? "Review observations" : "Coverage limited")
           : latest ? (recoveredRow(latest) ? "Resolved" : outcome(latest)) + " · " + elapsed(latest.elapsed_ms) : reporting && !controls.hidden ? reportState() : "Idle";
       }
-      const label = `${attention} ${attention === 1 ? "brick needs" : "bricks need"} attention`;
-      if (attentionCount.textContent !== String(attention)) {
-        if (attention > Number(attentionCount.textContent || 0)) announce(label);
-        setCount(attentionCount, attention);
-        attentionCount.setAttribute("aria-label", label);
+      const openGroups=groupAttempts(issueRows(live,latestLive?.issue_history || latestLive?.operations || [])
+        .filter(row=>needsReview(row) && !row.resolved && !row.history_only));
+      attentionCount.dataset.summary=issueSummary(openGroups,attention);
+      attentionCount.dataset.hasGap=String(openGroups.some(limitedScan));
+      const currentGroups=openGroups.filter(row=>!earlierBricks.has(row.brick));
+      const failures=currentGroups.filter(row=>!limitedScan(row)).length;
+      const openCount=failures || currentGroups.length || attention;
+      const label=issueSummary(currentGroups,attention);
+      if (attentionCount.textContent !== String(openCount)) {
+        if (openCount > Number(attentionCount.textContent || 0)) announce(label);
+        setCount(attentionCount, openCount);
       }
+      attentionCount.setAttribute("aria-label", label);
       const limited = reviews>0 && reviews===attention;
       const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
         earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
@@ -5170,11 +5217,11 @@
       prior.hidden = !earlier;
       const hint = earlier + " earlier " + (earlier === 1 ? "run" : "runs") + " unverified";
       if (earlier && prior.textContent !== hint) prior.textContent = hint;
-      prior.dataset.count = earlier;
+      prior.title = hint;
       attentionBadge.textContent = attention ? "Review" : retained || earlier ? "Current" : "Clear";
       markRecovery(latestLive?.issue_history || [],live,attention,retained);
       attentionSummary.textContent = retained ? retained + (retained===1 ? " earlier issue still open" : " earlier issues still open") + " · Review"
-        : limited ? "Scan finished · verification incomplete" : attention ? "Bricks with open issues" :
+        : limited ? "Scan finished · verification incomplete" : openCount ? label :
         earlier ? "No active issues · Issue history" : "No open issues";
     }
     function latestAssemblyStages(live) {
@@ -7122,7 +7169,7 @@
       const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
       if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
       noteFinishedWork(data,stopped);
-      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,waiting,paused,failures>0,
+      const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,attentionCount.dataset.summary,waiting,paused,failures>0,
         transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
       if (line===lastLine) return paintScene();
       lastLine=line;
@@ -7137,12 +7184,12 @@
         waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
-      const advice=stopped?"Live updates stopped.":alert?issues+(issues===1?" open issue":" open issues"):
+      const advice=stopped?"Live updates stopped.":alert?attentionCount.dataset.summary:
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
         !check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
         currentCheck?"Check the evidence before continuing.":scopeData?.state==="changed"?"Changes since the last check.":"No current proof.";
       pilotNode("foundry-status-pill").textContent=label;
-      pilotNode("foundry-now-cooking").textContent=busy ?
+      pilotNode("foundry-now-cooking").textContent=busy && !(alert && attentionCount.dataset.hasGap==="true") ?
         (action.slice(0,2).join(" + ")||"Checking staged changes")+(action.length>2?" + "+(action.length-2)+" more":"")+(alert?" · "+advice:"") : advice;
       floor.dataset.line=busy||glimpse?"run":"still";
       const transfer=pilotNode("foundry-handoff-chip");
@@ -7788,7 +7835,8 @@
       const node=document.getElementById?.("agent-reads");
       if (!node) return;
       const times=[...readTimes].sort((a,b)=>a-b);
-      node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+Math.ceil(times[Math.ceil(.95*times.length)-1])+" ms";
+      const p95=times.length?Math.ceil(times[Math.ceil(.95*times.length)-1]):0;
+      node.textContent=entry.tool+" · "+entry.state+" · "+allowance+" reads left · p95 "+p95+" ms";
     }
     async function prepareReadReceipt(tool,result) {
       const record={tool,reader:"local_browser_session",at:new Date().toISOString(),state:result.state,
@@ -7798,18 +7846,20 @@
     function journalRead(record,result,start) {
       previousRead=record.sha256;
       readJournal.push(record);
+      if (readJournal.length>256) readJournal.shift();
       readTimes.push(performance.now()-start);
+      if (readTimes.length>256) readTimes.shift();
       bindRead(record);
       return {...result,read_receipt:readJournal.at(-1)};
     }
     async function queryEvidence(name,input,frame) {
       if (name==="factory.live_status") return frame;
       if (name==="factory.capabilities") {
-        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t)));
+        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t))).catch(err=>{schemaHashes=null;throw err;});
         const hashes=await schemaHashes;
         const tools=liveReads.map((t,i)=>({name:t.name,schema_sha256:hashes[i],enabled:enabledReads.has(t.name)}));
         ticket={value:globalThis.crypto.randomUUID(),revision:frame.revision,until:performance.now()+30000};
-        return {schema:"factory.live.read.v1",tools,ticket:ticket.value,remaining:allowance,
+        return {schema:"factory.live.read.v1",core_version:/*__LIVE_CORE__*/null,tools,ticket:ticket.value,remaining:Math.max(0,allowance-1),
           grants:{execution:false,approval:false,signing:false,publication:false,provider:false}};
       }
       if (!ticket || ticket.value!==input.ticket || ticket.revision!==frame.revision || performance.now()>=ticket.until) return {state:"STALE_TICKET"};
@@ -7828,6 +7878,7 @@
       const base={state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
       if (signal?.aborted) throw signal.reason;
       if (tool.epoch!==permissionEpoch || !enabledReads.has(name) || !readScope()) return base;
+      if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
       const frame=agentView(name==="factory.live_status"?input.since:null);
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
@@ -7840,6 +7891,7 @@
         revokeDetails();
         return base;
       }
+      allowance--;
       if (name==="factory.prepare" && result.state==="READY") showDraft(result);
       return journalRead(receipt,result,start);
     }
@@ -7866,25 +7918,38 @@
         label.append(box," "+name);controls.append(label);
       }
     }
+    let liveAgentContext=null;
     async function registerLiveAgent() {
       try {
         const manager=window.toolManager;
-        const context=typeof manager?.registerTool==="function"?manager:document.modelContext;
-        if (typeof context?.registerTool!=="function" || !readScope()) return;
+        const navCtx=typeof navigator!=="undefined"?navigator.modelContext:null;
+        const docCtx=typeof document!=="undefined"?document.modelContext:null;
+        const context=typeof manager?.registerTool==="function"?manager
+          :(typeof navCtx?.registerTool==="function" || typeof navCtx?.provideContext==="function")?navCtx
+          :docCtx;
+        const hasRegister=typeof context?.registerTool==="function";
+        const hasProvide=!hasRegister && typeof context?.provideContext==="function";
+        if ((!hasRegister && !hasProvide) || !readScope() || liveAgentContext===context) return;
         installReadControls();
+        const descriptors=[];
         for (const {name,...info} of liveReads) {
           const execute=async(input={}, {signal}={})=>{
             if (signal?.aborted) throw signal.reason;
             if (!readArgs(info.inputSchema,input)) throw new TypeError("Invalid read parameters");
             if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
-            allowance--;
             const epoch=permissionEpoch;
             const run=readChain.then(()=>performRead({name,epoch},input,signal));
             readChain=run.catch(()=>{});
             return run;
           };
-          await context.registerTool(context===manager?{name,naturalLanguageProperties:{title:name,...info},execute}:{name,title:name,...info,execute});
+          descriptors.push(context===manager?{name,naturalLanguageProperties:{title:name,...info},execute}:{name,title:name,...info,execute});
         }
+        if (hasRegister) {
+          for (const descriptor of descriptors) await context.registerTool(descriptor);
+        } else {
+          await context.provideContext({tools:descriptors});
+        }
+        liveAgentContext=context;
         agentStatus.textContent="WebMCP ready";
       } catch { agentStatus.textContent="WebMCP unavailable"; }
     }
@@ -8520,7 +8585,343 @@
         checkCpuOptimization();
         setInterval(() => { if (!paused) checkCpuOptimization(); }, 60_000);
       }
+
+      function initShareModal() {
+      const shareBtn = document.getElementById("share-report-btn");
+      const shareModal = document.getElementById("share-modal");
+      if (!shareBtn || !shareModal) return;
+        let sharePlat = "x";
+        let currentShare = null;
+        const shareRepoUrl = "https://github.com/zrk222/code-factory";
+        const xmlEsc = (v) => String(v ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+        const trimPost = (t, n) => t.length <= n ? t : t.slice(0, n - 1).trimEnd() + "…";
+        const shareBricks = [
+          ["factory", "Code Factory"], ["specline", "SpecLine"], ["forge", "ForgeLine"],
+          ["hsf", "HSF"], ["prestige", "Prestige"], ["appforge", "AppForge"], ["redteam", "RED-TEAM"]
+        ];
+        const shareImg = document.getElementById("share-svg-preview");
+        const shareProj = document.getElementById("share-project-input");
+        const shareAnon = document.getElementById("share-anon-toggle");
+        const shareText = document.getElementById("share-post-text");
+        const shareChars = document.getElementById("share-char-count");
+        const shareStatus = document.getElementById("share-modal-status");
+        const nativeBtn = document.getElementById("share-native-btn");
+        if (nativeBtn) nativeBtn.hidden = typeof navigator.share !== "function";
+
+        let shareRevision = 0;
+        function shareSnapshot() {
+          const label = shareProj?.value.trim() || "";
+          const project = !shareAnon?.checked && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(label) ? label : "Private Project";
+          const check = latestLive?.daily_check || {};
+          const bricks = {};
+          for (const {dataset:{brick,state}} of cards) {
+            if (brick) bricks[brick] = state || "idle";
+          }
+          const view = agentView();
+          const checkPin = view.check_sha256 || null;
+          const count = n => Number.isSafeInteger(n) && n >= 0 ? n : "—";
+          const openIssues = count(view.attention?.length);
+          const filesCount = checkPin ? count(check.evidence?.files) : "—";
+          const findingsCount = checkPin ? count(check.evidence?.total) : "—";
+          const verdict = !checkPin ? "NO CURRENT CHECK"
+            : check.verdict === "BLOCK" || view.verdict === "BLOCK" ? "BLOCKED"
+            : view.verdict === "PASS" && filesCount > 0 && findingsCount === 0
+              && !check.evidence?.omitted && !check.evidence?.gaps?.length ? "CHECK PASSED" : "NEEDS REVIEW";
+          return {project, bricks, openIssues, filesCount, findingsCount, verdict,
+            checkPin, labelHidden: Boolean(shareAnon.checked)};
+        }
+
+        async function buildLiveShare(snapshot) {
+          const {project, bricks, openIssues, filesCount, findingsCount, verdict} = snapshot;
+          const core = {schema:"factory.live-check-summary.v1", project, verdict, files_in_scope:filesCount,
+            bricks_needing_attention:openIssues, findings:findingsCount, bricks, check_receipt:snapshot.checkPin};
+          const sha = await hashRead(core);
+          const shaShort = sha.slice(0, 16);
+          const palette = {
+            "CHECK PASSED": ["#10b981", "#064e3b", "#6ee7b7"],
+            "NEEDS REVIEW": ["#f59e0b", "#78350f", "#fcd34d"],
+            "BLOCKED": ["#ef4444", "#7f1d1d", "#fca5a5"],
+            "NO CURRENT CHECK": ["#38bdf8", "#0c4a6e", "#bae6fd"],
+          }[verdict] || ["#38bdf8", "#0c4a6e", "#bae6fd"];
+          const [accent, pillBg, pillFg] = palette;
+          const symbol = {"CHECK PASSED":"✓", "NEEDS REVIEW":"!", "BLOCKED":"×"}[verdict] || "—";
+          const brickSvg = shareBricks.map(([k, lbl], idx) => {
+            const bx = 64 + idx * 154, st = bricks[k] || "idle";
+            const bf = st === "complete" ? "#064e3b" : st === "running" ? "#1e3a8a" : st === "error" ? "#7f1d1d" : "#1e293b";
+            const bs = st === "complete" ? "#10b981" : st === "running" ? "#38bdf8" : st === "error" ? "#ef4444" : "#334155";
+            return `<rect x="${bx}" y="456" width="142" height="44" rx="10" fill="${bf}" stroke="${bs}" stroke-width="1.5"/>` +
+              `<text x="${bx + 71}" y="483" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#e2e8f0">${xmlEsc(lbl)}</text>`;
+          }).join("");
+          const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">` +
+            `<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0b1120"/><stop offset="100%" stop-color="#111827"/></linearGradient></defs>` +
+            `<rect width="1200" height="630" rx="28" fill="url(#bg)"/>` +
+            `<rect x="24" y="24" width="1152" height="582" rx="22" fill="none" stroke="#1e293b" stroke-width="2"/>` +
+            `<text x="64" y="86" font-family="Segoe UI,Arial,sans-serif" font-size="20" font-weight="700" letter-spacing="2" fill="#94a3b8">CODE FACTORY · CHECK SUMMARY</text>` +
+            `<rect x="874" y="54" width="262" height="46" rx="23" fill="${pillBg}" stroke="${accent}" stroke-width="2"/>` +
+            `<text x="1005" y="84" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="800" fill="${pillFg}">${xmlEsc(verdict)}</text>` +
+            `<text x="64" y="168" font-family="Segoe UI,Arial,sans-serif" font-size="52" font-weight="800" fill="#f8fafc">${xmlEsc(project.length > 17 ? project.slice(0, 16) + "…" : project)}</text>` +
+            `<text x="64" y="206" font-family="Segoe UI,Arial,sans-serif" font-size="21" fill="#94a3b8">Local check summary</text>` +
+            `<circle cx="1010" cy="236" r="62" fill="none" stroke="#1e293b" stroke-width="12"/>` +
+            `<circle cx="1010" cy="236" r="62" fill="none" stroke="${accent}" stroke-width="12" stroke-linecap="round"/>` +
+            `<text x="1010" y="256" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="58" font-weight="800" fill="${accent}">${symbol}</text>` +
+            `<text x="1010" y="326" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing="1.5" fill="#94a3b8">STATUS</text>` +
+            `<rect x="64" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="86" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">FILES IN SCOPE</text><text x="86" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="#f8fafc">${filesCount}</text>` +
+            `<rect x="274" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="296" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">BRICKS TO REVIEW</text><text x="296" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${openIssues > 0 ? "#ef4444" : "#f8fafc"}">${openIssues}</text>` +
+            `<rect x="484" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="506" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">FINDINGS</text><text x="506" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${findingsCount > 0 ? "#f59e0b" : "#f8fafc"}">${findingsCount}</text>` +
+            `<rect x="694" y="254" width="194" height="122" rx="16" fill="#0f172a" stroke="#1e293b"/><text x="716" y="294" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" fill="#94a3b8">RECEIPT</text><text x="716" y="348" font-family="Segoe UI,Arial,sans-serif" font-size="42" font-weight="800" fill="${accent}">${snapshot.checkPin ? "Yes" : "—"}</text>` +
+            `<text x="64" y="434" font-family="Segoe UI,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing="1.5" fill="#94a3b8">VERIFICATION PIPELINE</text>${brickSvg}` +
+            `<line x1="64" y1="532" x2="1136" y2="532" stroke="#1e293b" stroke-width="1.5"/>` +
+            `<text x="64" y="572" font-family="Segoe UI,Arial,sans-serif" font-size="17" fill="#94a3b8">Local summary · Report SHA-256 prefix ${shaShort}</text>` +
+            `<text x="1136" y="572" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="17" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text></svg>`;
+          const summary = project + " · " + verdict;
+          const detail = snapshot.checkPin
+            ? filesCount + " files in scope · " + findingsCount + " findings · " + openIssues + " bricks to review"
+            : "No current receipt. Stage changes and run factory check --staged.";
+          const digest = "Report SHA-256 prefix " + shaShort;
+          const x = trimPost([summary, detail, digest, shareRepoUrl].join("\n"), 280);
+          const bluesky = x;
+          const linkedin = [summary, detail, digest, shareRepoUrl].join("\n\n");
+          const redditTitle = "Code Factory · " + summary;
+          const reddit = [detail, digest, shareRepoUrl].join("\n\n");
+          const markdown = ["# " + summary, detail, "Report SHA-256 " + sha, shareRepoUrl].join("\n\n");
+          const slug = project.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "project";
+          return {
+            project, slug, svg, snapshot: JSON.stringify(snapshot),
+            posts: { x, linkedin, bluesky, reddit, markdown },
+            urls: {
+              x: `https://x.com/intent/tweet?text=${encodeURIComponent(x)}`,
+              linkedin: `https://www.linkedin.com/feed/?shareActive=true&text=${encodeURIComponent(linkedin)}`,
+              bluesky: `https://bsky.app/intent/compose?text=${encodeURIComponent(bluesky)}`,
+              reddit: `https://www.reddit.com/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}`,
+            },
+          };
+        }
+
+        const format = document.getElementById("share-format");
+        const content = document.getElementById("share-content");
+        const compose = document.getElementById("share-compose");
+        const verdictLabel = document.getElementById("share-verdict");
+        const scopeLabel = document.getElementById("share-scope");
+        const labelRow = document.getElementById("share-label-row");
+        const exports = [...content.querySelectorAll("button")];
+
+        function paintPost() {
+          if (!currentShare) return;
+          sharePlat = format.value;
+          const text = currentShare.posts[sharePlat];
+          shareText.value = text;
+          const limit = {x:280, bluesky:300}[sharePlat];
+          const count = Array.from(text).length;
+          shareChars.textContent = limit ? count + " / " + limit : count + " characters";
+          const url = currentShare.urls[sharePlat];
+          compose.hidden = !url || !currentShare.bound;
+          if (!compose.hidden) compose.textContent = "Open " + format.selectedOptions[0].text;
+          nativeBtn.hidden = !currentShare.bound || typeof navigator.share !== "function";
+        }
+
+        async function refreshShareModal() {
+          const revision = ++shareRevision;
+          currentShare = null;
+          labelRow.hidden = shareAnon.checked;
+          content.setAttribute("aria-busy","true");
+          exports.forEach(button => button.disabled = true);
+          compose.hidden = true;
+
+          shareText.value = "";
+          shareChars.textContent = "";
+          shareImg.removeAttribute("aria-label");
+          shareImg.replaceChildren();
+          shareStatus.textContent = "Preparing preview…";
+          const snapshot = shareSnapshot();
+          const bound = Boolean(snapshot.checkPin);
+          verdictLabel.textContent = verdictLabel.dataset.state = snapshot.verdict;
+          scopeLabel.textContent = bound ? "Current check · totals only" : "Run a check on staged files to share a result.";
+          try {
+            const next = await buildLiveShare(snapshot);
+            if (revision !== shareRevision) return;
+            const svg = new DOMParser().parseFromString(next.svg, "image/svg+xml").documentElement;
+            if (svg.localName !== "svg") throw new Error("Preview unavailable");
+            svg.style.width = "100%";
+            svg.style.height = "auto";
+            svg.style.display = "block";
+            shareImg.replaceChildren(document.importNode(svg, true));
+            shareImg.setAttribute("aria-label", next.posts.x);
+            currentShare = {...next, bound};
+            paintPost();
+            exports.forEach(button => button.disabled = false);
+            shareStatus.textContent = !shareAnon.checked && snapshot.project === "Private Project"
+              ? "Name hidden. Use letters, numbers, spaces, dots, hyphens or underscores."
+              : bound ? "Review the text before opening a composer." : "Local preview only. No current receipt.";
+          } catch {
+            if (revision === shareRevision) shareStatus.textContent = "Preview unavailable. Close and reopen to retry.";
+          } finally {
+            if (revision === shareRevision) content.setAttribute("aria-busy","false");
+          }
+        }
+
+        function exportReady() {
+          if (!currentShare) return false;
+          if (currentShare.snapshot === JSON.stringify(shareSnapshot())) return true;
+          refreshShareModal().then(() => {
+            if (currentShare) shareStatus.textContent = "The audit changed. Review the new preview and try again.";
+          });
+          return false;
+        }
+
+        async function recheckExport() {
+          if (!exportReady()) return false;
+          const report = currentShare;
+          if (!report.bound) return true;
+          exports.forEach(button => button.disabled = true);
+          content.setAttribute("aria-busy", "true");
+          shareStatus.textContent = "Checking the latest staged files…";
+          try {
+            await refreshScope(true, false);
+            return report === currentShare && exportReady();
+          } finally {
+            if (report === currentShare) {
+              content.setAttribute("aria-busy", "false");
+              exports.forEach(button => button.disabled = false);
+            }
+          }
+        }
+
+        async function openWithConfirmation(open) {
+          const formatAtClick = sharePlat;
+          if (!currentShare?.bound || !await recheckExport()) return;
+          if (formatAtClick !== sharePlat || !currentShare?.bound) return;
+          if (navigator.userActivation?.isActive === false) {
+            shareStatus.textContent = "Browser permission expired. Use Copy text or try again.";
+            return;
+          }
+          open();
+        }
+
+        function triggerDownload(blob, filename) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = filename; a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        shareBtn.addEventListener("click", () => {
+          if (shareModal.open) return;
+          shareAnon.checked = true;
+          shareProj.value = "";
+          shareModal.showModal();
+          if (latestLive?.review_context) {
+            refreshScope(true, false).then(() => {
+              if (shareModal.open) refreshShareModal();
+            });
+          }
+          refreshShareModal();
+        });
+        document.getElementById("share-close-btn").addEventListener("click", () => shareModal.close());
+        shareModal.addEventListener("close", () => {
+          ++shareRevision;
+          currentShare = null;
+          shareProj.value = shareText.value = "";
+
+          shareImg.replaceChildren();
+          shareImg.removeAttribute("aria-label");
+        });
+        shareProj.addEventListener("input", refreshShareModal);
+        shareAnon.addEventListener("change", () => {
+          refreshShareModal();
+          if (!shareAnon.checked) shareProj.focus();
+        });
+        format.addEventListener("change", paintPost);
+        compose.addEventListener("click", () => {
+          openWithConfirmation(() => {
+            if (!currentShare.urls[sharePlat]) return;
+            window.open(currentShare.urls[sharePlat], "_blank", "noopener,noreferrer");
+            shareStatus.textContent = "If the composer stays closed, use Copy text.";
+          });
+        });
+        document.getElementById("share-copy-post").addEventListener("click", async () => {
+          if (!await recheckExport()) return;
+          try { await navigator.clipboard.writeText(shareText.value); shareStatus.textContent = "Text copied."; }
+          catch { shareText.select(); shareStatus.textContent = "Text selected. Use your keyboard to copy."; }
+        });
+        for (const [ext, type] of [["svg","image/svg+xml"], ["md","text/markdown"]]) {
+          document.getElementById("share-download-"+ext).addEventListener("click", async () => {
+            if (!await recheckExport()) return;
+            const data = ext === "svg" ? currentShare.svg : currentShare.posts.markdown;
+            triggerDownload(new Blob([data], { type:type+";charset=utf-8" }), "code-factory-"+currentShare.slug+"."+ext);
+            shareStatus.textContent = "Download requested.";
+          });
+        }
+        document.getElementById("share-download-png").addEventListener("click", async () => {
+          if (!await recheckExport()) return;
+          const report = currentShare;
+          const url = URL.createObjectURL(new Blob([report.svg], {type:"image/svg+xml"}));
+          try {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = 1200; canvas.height = 630;
+            canvas.getContext("2d").drawImage(image, 0, 0);
+            const blob = await new Promise(done => canvas.toBlob(done, "image/png"));
+            if (!blob) throw new Error("PNG unavailable");
+            if (report !== currentShare || !exportReady()) return;
+            triggerDownload(blob, "code-factory-"+report.slug+".png");
+            shareStatus.textContent = "PNG requested · 1200 × 630";
+          } catch {
+            if (report === currentShare) shareStatus.textContent = "PNG unavailable. Download the SVG instead.";
+          } finally { URL.revokeObjectURL(url); }
+        });
+        nativeBtn.addEventListener("click", () => openWithConfirmation(async () => {
+          try { await navigator.share({title:"Code Factory",text:shareText.value}); }
+          catch (error) { shareStatus.textContent = error.name === "AbortError" ? "Sharing canceled." : "Sharing unavailable. Use Copy text."; }
+        }));
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", initShareModal, { once: true });
+      } else {
+        initShareModal();
+      }
     })();
   </script>
+  <dialog id="share-modal" aria-labelledby="share-modal-title" aria-describedby="share-scope">
+    <div class="share-row spread">
+      <h2 id="share-modal-title">Share a check</h2>
+      <button id="share-close-btn" type="button" autofocus>Close</button>
+    </div>
+    <div class="share-summary">
+      <span id="share-verdict"></span><span id="share-scope" class="share-sub"></span>
+    </div>
+    <fieldset id="share-content" aria-label="Preview and export">
+      <div class="share-stack">
+        <div id="share-svg-preview" role="img" aria-label="Audit summary preview"></div>
+        <div class="share-row share-actions" role="group" aria-label="Download a local copy">
+          <button id="share-download-png" type="button" title="Download a 1200 by 630 PNG">PNG</button>
+          <button id="share-download-svg" type="button" title="Download a scalable image">SVG</button>
+          <button id="share-download-md" type="button" title="Download a Markdown report">Markdown</button>
+        </div>
+      </div>
+      <div class="share-stack">
+        <label class="share-row"><input id="share-anon-toggle" aria-label="Hide project name" type="checkbox" checked>Hide project name</label>
+        <label id="share-label-row" hidden>Public label
+          <input id="share-project-input" aria-label="Public label" type="text" maxlength="64" autocomplete="off" placeholder="Enter a public name, never a path">
+        </label>
+        <div class="share-row spread">
+          <select id="share-format" aria-label="Post format">
+            <option value="x">X</option><option value="linkedin">LinkedIn</option>
+            <option value="bluesky">Bluesky</option><option value="reddit">Reddit</option>
+            <option value="markdown">Markdown</option>
+          </select>
+          <span id="share-char-count" class="share-sub"></span>
+        </div>
+        <textarea id="share-post-text" aria-label="Text to share" rows="5" readonly></textarea>
+        <div class="share-row share-actions">
+          <button id="share-copy-post" type="button">Copy text</button>
+          <button id="share-compose" type="button" hidden>Open composer</button>
+          <button id="share-native-btn" type="button" hidden>Share…</button>
+        </div>
+      </div>
+    </fieldset>
+    <p id="share-modal-status" role="status" aria-live="polite"></p>
+  </dialog>
 </body>
 </html>

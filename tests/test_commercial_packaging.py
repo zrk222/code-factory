@@ -4958,6 +4958,10 @@ def test_monthly_cap_receipt_flag_rejects_wrong_tag(
             "0.56.0",
             "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
         ),
+        (
+            "0.56.1",
+            "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+        ),
     ],
 )
 def test_core_cadence_exception_is_owner_source_and_run_bound(

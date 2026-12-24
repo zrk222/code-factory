@@ -7,6 +7,7 @@ and keeps the per-session hook ledger that ``cli_agent`` reads.
 from __future__ import annotations
 
 import hashlib
+from functools import lru_cache
 import json
 import os
 import re
@@ -224,14 +225,7 @@ def ide_playbook() -> dict[str, Any]:
         "schema": "factory.ide-agent-playbook.v1",
         "marker": "FACTORY_IDE_AGENT_PLAYBOOK_READ_ONLY",
         "action_summary": "Give IDEs and coding agents a short plain-language map of when to use each Code Factory capability before action.",
-        "default_path": [
-            "start",
-            "prove",
-            "challenge",
-            "runtime_assurance",
-            "trace",
-            "handoff",
-        ],
+        "default_path": "start prove challenge runtime_assurance trace handoff".split(),
         "capability_packs": list(PLAYBOOK),
         "ui_contract": {
             "panels": [
@@ -241,15 +235,9 @@ def ide_playbook() -> dict[str, Any]:
                 "Review: blockers, unknowns, and explicit human decisions",
                 "History: sealed receipts and reopened incidents",
             ],
-            "action_card_required": [
-                "what_will_happen",
-                "why_now",
-                "inputs",
-                "risk_or_unknown",
-                "authority",
-                "evidence_after",
-                "next_safe_action",
-            ],
+            "action_card_required": (
+                "what_will_happen why_now inputs risk_or_unknown authority evidence_after next_safe_action"
+            ).split(),
             "progressive_disclosure": "Show the default path first; reveal advanced modules only when their trigger is true. Never hide a blocking gate or consequential action.",
         },
         "proof_moment": {
@@ -276,16 +264,9 @@ def ide_playbook() -> dict[str, Any]:
         },
         "external_agent_ingress": {
             "protocols": ["A2A", "MCP"],
-            "required_envelope_fields": [
-                "agent_identity",
-                "issuer",
-                "intent_digest",
-                "scope",
-                "allowed_capabilities",
-                "issued_at",
-                "expires_at",
-                "nonce",
-            ],
+            "required_envelope_fields": (
+                "agent_identity issuer intent_digest scope allowed_capabilities issued_at expires_at nonce"
+            ).split(),
             "admission_rules": [
                 "Verify the signed, time-limited envelope before exposing a capability.",
                 "Reject an unknown, expired, replayed, or scope-expanded request.",
@@ -750,46 +731,69 @@ def _pane_note(url: str, key: str) -> str:
     return note
 
 
-# --- Open failures come first -----------------------------------------------
-# A captured failure must be fixed before the agent moves on. This rule has no
-# setting: *_HOOKS=off and FACTORY_STOP_GATE=off pause the other hooks only.
+# Open failures remain blocking even with the optional hooks turned off.
 _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
 _STOP_QUIET_SECONDS = 600
 
 
+def _link_identity(link):
+    st = link.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+@lru_cache(maxsize=1024)
+def _worktree_location(link, identity):
+    """Cache Git admin pointers only. Never cache a decision or a Live record."""
+    raw = link.read_text(encoding="utf-8").strip()
+    target = link.parent / raw
+    if target.name != ".git" or "\0" in raw or _link_identity(link) != identity:
+        raise ValueError("invalid or changing Git worktree link")
+    return target.resolve().parent
+
+
 def _sibling_roots(folder: Path) -> list[Path]:
-    """This repository's worktrees, read from Git's own files, nearest first."""
+    """Read the current inventory on every call, nearest worktree first."""
     root = _repo_root(folder) or folder
     git = root / ".git"
+    if git.is_file():
+        link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        if not link:
+            raise ValueError("invalid Git worktree pointer")
+        git = (root / link).resolve().parent.parent
+    others = []
     try:
-        if git.is_file():
-            link = git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
-            git = (root / link).resolve().parent.parent
-        links = sorted((git / "worktrees").glob("*/gitdir"))
-        # A link may be relative to the folder that holds it.
-        targets = [(p.parent / p.read_text(encoding="utf-8").strip()) for p in links]
-        others = [target.resolve().parent for target in targets]
-    except OSError:
-        others = []
+        entries = sorted((git / "worktrees").iterdir())
+    except FileNotFoundError:
+        entries = []
+    for entry in entries:
+        pointer = entry / "gitdir"
+        try:
+            identity = _link_identity(pointer)
+        except FileNotFoundError:
+            continue
+        others.append(_worktree_location(pointer, identity))
     return list(dict.fromkeys([root, git.parent, *others]))
 
 
 def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
     """Use Live recovery semantics, allowing the failed action itself to rerun."""
-    if not (root / ".factory" / f"live{live._scope()[0]}").exists():
-        return None
     try:
-        live.live_directory(root)
-        # An older event without a finish time cannot prove a later retry.
+        try:
+            directory = live.live_directory(root)
+        except FileNotFoundError:
+            return None
+        events, _ = live._workspace_operations(
+            root, strict=True, locate=lambda _: directory
+        )
         rows = [
             {"heartbeat_at": None, **row}
-            for row in live._workspace_operations(root)[0]
+            for row in events
             if row["action"] != own and row["status"] != "running"
         ]
         live._command_activity(rows)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        problem = f"its Live record cannot be read ({type(exc).__name__})"
-        return f"{root}:unreadable", f"in {root}, {problem}"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        reason = f"Live record cannot be read ({type(exc).__name__})"
+        return f"{root}:unreadable", f"in {root}, {reason}"
     for row in rows:
         if live._needs_review(row) and not (
             row.get("resolved") or row.get("history_only")
@@ -809,14 +813,24 @@ def _open_failure(
     live = _live_module()
 
     label = live.client_app(host)
-    if session and host in ("claude", "codex") and not live.live_app():
-        if not os.environ.get("T3CODE_THREAD_ID"):
-            label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
+    explicit = live.live_app() or os.environ.get("T3CODE_THREAD_ID")
+    if session and host in ("claude", "codex") and not explicit:
+        label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
     with live.app_scope(label):
-        return next(
-            filter(None, (_first_open(live, r, own) for r in _sibling_roots(folder))),
-            None,
-        )
+        here = _repo_root(folder) or folder
+        if found := _first_open(live, here, own):
+            return found
+        try:
+            siblings = _sibling_roots(here)
+        except (OSError, ValueError) as exc:
+            return (
+                f"{here}:unreadable",
+                f"in {here}, unreadable worktree metadata ({type(exc).__name__})",
+            )
+        for other in siblings:
+            if other != here and (found := _first_open(live, other, own)):
+                return found
+    return None
 
 
 def _failure_stop(

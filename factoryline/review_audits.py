@@ -10,6 +10,7 @@ import ast
 from .atomic_review_audit import (
     FINGERPRINT_SCHEMA as FINGERPRINT_SCHEMA,
     ReviewAuditError as ReviewAuditError,
+    _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     retain_native_observations,
 )
@@ -26,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from .worker_budget import scan_file_progress, scan_progress
+from .worker_budget import scan_file_progress, scan_identity, scan_progress
 import operator
 import os
 from pathlib import Path, PureWindowsPath
@@ -148,6 +149,7 @@ ORACLE_CONTEXT_CACHE_TTL_SECONDS = 300
 DEFAULT_ORACLE_SOURCE_RETENTION_BYTES = 16 * 1024 * 1024
 MAX_ORACLE_SOURCE_RETENTION_BYTES = 64 * 1024 * 1024
 _ORACLE_CONTEXT_CACHE: OrderedDict[str, tuple[str, int, float]] = OrderedDict()
+_ORACLE_CONTEXT_CACHE_ORIGINAL = _ORACLE_CONTEXT_CACHE
 _ORACLE_CONTEXT_CACHE_BYTES = 0
 _ORACLE_CONTEXT_CACHE_HITS = 0
 _ORACLE_CONTEXT_CACHE_MISSES = 0
@@ -167,6 +169,9 @@ def _oracle_context_cache_clear() -> None:
         _ORACLE_CONTEXT_CACHE_MISSES = 0
 
     static_scan_cache_clear(disable_disk=True)
+    from .context_protocol_audit import project_context_cache_clear
+
+    project_context_cache_clear(disable_disk=True)
 
 
 def _oracle_context_cache_info() -> dict[str, int]:
@@ -181,70 +186,31 @@ def _oracle_context_cache_info() -> dict[str, int]:
 
 def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
     from .context_efficiency import oracle_context_cache_context
+    from .context_protocol_audit import oracle_cache_read_module
 
-    global _ORACLE_CONTEXT_CACHE_BYTES, _ORACLE_CONTEXT_CACHE_HITS
-    global _ORACLE_CONTEXT_CACHE_MISSES
-    with _ORACLE_CONTEXT_CACHE_LOCK:
-        if (cached := _ORACLE_CONTEXT_CACHE.get(key)) is None:
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-            return None
-        payload, size, created = cached
-        if time.monotonic() - created > ORACLE_CONTEXT_CACHE_TTL_SECONDS:
-            _ORACLE_CONTEXT_CACHE.pop(key, None)
-            _ORACLE_CONTEXT_CACHE_BYTES -= size
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-            return None
-        _ORACLE_CONTEXT_CACHE.move_to_end(key)
-    try:
-        if not integrity.NativeOraclePayload.valid(payload, key):
-            raise ValueError("oracle cache payload is not native or current")
-        document = json.loads(payload)
-        contexts = {
-            Path(item["path"]): oracle_context_cache_context(
-                item, decode_structural_context
-            )
-            for item in document["contexts"]
-        }
-        edges = document["edges"]
-        with _ORACLE_CONTEXT_CACHE_LOCK:
-            _ORACLE_CONTEXT_CACHE_HITS += 1
-        return contexts, edges
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-        with _ORACLE_CONTEXT_CACHE_LOCK:
-            removed = _ORACLE_CONTEXT_CACHE.pop(key, None)
-            if removed is not None:
-                _ORACLE_CONTEXT_CACHE_BYTES -= removed[1]
-            _ORACLE_CONTEXT_CACHE_MISSES += 1
-        return None
-
-
-def _oracle_context_cache_write(key: str, contexts: dict, edges: list) -> None:
-    from .context_efficiency import oracle_context_cache_record
-
-    global _ORACLE_CONTEXT_CACHE_BYTES
-    rows = [
-        oracle_context_cache_record(path, context, encode_structural_context)
-        for path, context in sorted(contexts.items(), key=lambda item: str(item[0]))
-    ]
-    document = {"contexts": rows, "edges": edges}
-    payload = integrity.NativeOraclePayload(
-        json.dumps(document, sort_keys=True, separators=(",", ":")), key
+    return oracle_cache_read_module(
+        sys.modules[__name__],
+        key,
+        time.monotonic(),
+        oracle_context_cache_context,
+        decode_structural_context,
     )
-    size = len(payload.encode("utf-8")) + len(key) + 32
-    with _ORACLE_CONTEXT_CACHE_LOCK:
-        if size > MAX_ORACLE_CONTEXT_CACHE_BYTES:
-            return
-        previous = _ORACLE_CONTEXT_CACHE.pop(key, None)
-        if previous is not None:
-            _ORACLE_CONTEXT_CACHE_BYTES -= previous[1]
-        _ORACLE_CONTEXT_CACHE[key] = (payload, size, time.monotonic())
-        _ORACLE_CONTEXT_CACHE_BYTES += size
-        while (
-            len(_ORACLE_CONTEXT_CACHE) > MAX_ORACLE_CONTEXT_CACHE_ENTRIES
-            or _ORACLE_CONTEXT_CACHE_BYTES > MAX_ORACLE_CONTEXT_CACHE_BYTES
-        ):
-            _, (_, removed_bytes, _) = _ORACLE_CONTEXT_CACHE.popitem(last=False)
-            _ORACLE_CONTEXT_CACHE_BYTES -= removed_bytes
+
+
+def _oracle_context_cache_write(key, contexts, edges, capture=None) -> None:
+    from .context_efficiency import oracle_context_cache_record
+    from .context_protocol_audit import oracle_cache_write_module
+
+    oracle_cache_write_module(
+        sys.modules[__name__],
+        key,
+        contexts,
+        edges,
+        time.monotonic(),
+        oracle_context_cache_record,
+        encode_structural_context,
+        capture,
+    )
 
 
 def _unique_fields(pairs: list) -> dict:
@@ -3535,6 +3501,7 @@ def _oracle_context_cache_key(
     config_identity: dict,
     *,
     captured: bool = False,
+    capture_identity: str | None = None,
     retention_limit: int = DEFAULT_ORACLE_SOURCE_RETENTION_BYTES,
 ) -> str:
     retention_limit = _validate_oracle_source_retention_limit(retention_limit)
@@ -3728,14 +3695,20 @@ def _oracle_context_cache_key(
     )
     from . import credential_endpoint_admission, security_effect_audit
     from .credential_role_identity_effects import security_value_helper_epoch
+    from .context_protocol_audit import (
+        mark_ephemeral_key,
+        stable_oracle_bindings_fingerprint,
+    )
 
     helpers += security_value_helper_epoch() + argument_role_proof_helpers()
-
+    helper_fps, binding_fps, disk_eligible = stable_oracle_bindings_fingerprint(
+        helpers, (credential_endpoint_admission, security_effect_audit)
+    )
     identity = {
-        "credential_bindings": [
-            (owner.__name__, name, id(value), id(getattr(value, "__code__", None)))
-            for owner in (credential_endpoint_admission, security_effect_audit)
-            for name, value in sorted(vars(owner).items())
+        "credential_bindings": binding_fps,
+        "secret_patterns": [
+            (pattern.pattern.hex(), pattern.flags)
+            for pattern in mock_fixture_provenance._APP_SECRET_INVENTORY_CACHE_TOKEN()
         ],
         "schema": integrity.credential_context_cache_schema(),
         "root": root.as_posix() if captured else root.resolve().as_posix(),
@@ -3745,12 +3718,13 @@ def _oracle_context_cache_key(
         "source_limit": MAX_BYTES,
         "source_retention_limit": retention_limit,
         "python": [sys.implementation.name, *sys.version_info[:3]],
-        "helpers": [
-            (id(helper), id(getattr(helper, "__code__", None))) for helper in helpers
-        ],
+        "helpers": helper_fps,
     }
+    if capture_identity:
+        identity["root"] = ["git-capture-v1", capture_identity]
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
-    return sha256(encoded).hexdigest()
+    digest = sha256(encoded).hexdigest()
+    return digest if disk_eligible else mark_ephemeral_key(digest)
 
 
 def _reachable_oracle_functions(tree, aliases):
@@ -3911,6 +3885,15 @@ def runtime_config_sources(workspace, core, row, schema):
     return bind_runtime_config_sources(workspace, core, row, selected)
 
 
+def _restore_capture(cached, root, files):
+    """Only restore paths from this invocation's complete file list."""
+    contexts, edges = cached
+    by_name = {path.relative_to(root): path for path in files}
+    if contexts.keys() != by_name.keys():
+        return None
+    return {by_name[key]: value for key, value in contexts.items()}, edges
+
+
 def _oracle_context_cache_eligible(cache_enabled, source_cacheable, config_cacheable):
     """Return whether both oracle input groups allow a reusable projection."""
     return cache_enabled and source_cacheable and config_cacheable
@@ -3961,11 +3944,17 @@ def _project_oracle_context(
     _verify_security_bindings(
         root, config_bindings, captured_out=configuration_owner["configuration_bytes"]
     )
-    cache_key = _oracle_context_cache_key(root, manifest, config_identity)
+    identity = scan_identity(root)
+    capture = root if identity != str(root) else None
+    cache_key = _oracle_context_cache_key(
+        root, manifest, config_identity, capture_identity=identity if capture else None
+    )
     if _oracle_context_cache_eligible(
         cache_enabled, source_cacheable, config_cacheable
     ):
         cached = _oracle_context_cache_read(cache_key)
+        if capture and cached is not None:
+            cached = _restore_capture(cached, root, files)
         if cached is not None:
             contexts, edges = cached
             bind_provider_inventory(contexts, python_inventory)
@@ -4076,7 +4065,7 @@ def _project_oracle_context(
     if _oracle_context_cache_eligible(
         cache_enabled, source_cacheable, config_cacheable
     ):
-        _oracle_context_cache_write(cache_key, contexts, edges)
+        _oracle_context_cache_write(cache_key, contexts, edges, capture)
     if security_snapshot_consumer is not None:
         try:
             security_snapshot_consumer(
@@ -5415,6 +5404,7 @@ def _security_scan_tree(
     tenant_policy_applies: bool = False,
     *,
     security_only: bool = False,
+    source_text: str | None = None,
 ) -> list[dict[str, Any]]:
     relative = path.relative_to(root).as_posix()
     tree._secondary_native_observations = None
@@ -5513,6 +5503,9 @@ def _security_scan_tree(
         )
     findings.extend(configuration_findings(tree, aliases, relative, nodes=nodes))
     findings.extend(redirect_source_findings(relative, tree, aliases, nodes))
+    from .security_sensors import enterprise_security_findings
+
+    findings.extend(enterprise_security_findings(path, relative, tree, source_text))
     retain_native_observations(tree, path, findings)
     return findings
 
@@ -5676,7 +5669,12 @@ def _security_snapshot_analysis_batch(model_out):
             model_out["source"] = None
 
 
-def _scan_security_sources(
+def _scan_security_sources(workspace, files, *args, **kwargs):
+    with _scan_gc_budget(len(files)):
+        return _scan_security_sources_inner(workspace, files, *args, **kwargs)
+
+
+def _scan_security_sources_inner(
     workspace: Path,
     files: list[Path],
     tenant_read_calls: tuple[str, ...],

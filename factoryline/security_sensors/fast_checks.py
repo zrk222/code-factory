@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 import base64
 import json
@@ -23,14 +23,19 @@ from typing import Any
 
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
-from . import library_breaches as lb
-from .core import EXT_LANG, iter_source_files, scan_tree
+from . import library_breaches as lb, staged_source_problem
+from .core import (
+    EXT_LANG,
+    iter_source_files,
+    scan_tree,
+    _workflow_structure,
+    _yaml_documents,
+)
 from .. import canonical_sha
 from .. import compat_sha
-from .. import sha256_hex
+from .. import read_bounded, sha256_hex
 from collections import Counter
 from io import StringIO
-from itertools import chain
 import codecs
 import hashlib
 
@@ -53,6 +58,7 @@ _TEXT_KINDS = {
     ".markdown": "markdown",
 }
 _WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
+_GITLAB_TEMPLATE = re.compile(r"(?:.*/)?gitlab-ci-[^/]+\.ya?ml", re.IGNORECASE)
 _CONFLICT = re.compile(r"(?m)^(?:<{7}|>{7}|\|{7})(?:[ \t]|\r?$)")
 
 
@@ -62,22 +68,23 @@ def _reject_json_constant(value: str) -> None:
 
 def _text_kind(name: str) -> str | None:
     """Other YAML may be a template, so only workflow files are parsed strictly."""
-    if _WORKFLOW.fullmatch(name.replace("\\", "/")):
+    path = name.replace("\\", "/")
+    if _WORKFLOW.fullmatch(path) or _GITLAB_TEMPLATE.fullmatch(path):
         return "workflow"
     return _TEXT_KINDS.get(Path(name).suffix.lower())
 
 
-def _check_workflow(text: str) -> None:
-    """Reject invalid YAML, repeated keys and files that GitHub cannot run."""
-    for _ in _policy_yaml(text):
+def _check_workflow(text: str, name: str = "") -> None:
+    """Reject invalid YAML, repeated keys and invalid GitHub or GitLab template structure."""
+    documents = _yaml_documents(text)
+    for _ in _yaml_policy_nodes(documents):
         pass
-    root = next(iter(_yaml_documents(text)), None)
-    keys = {key.value for key, _ in root.value} if root and root.id == "mapping" else ()
-    if not {"on", "jobs"} <= set(keys):
-        raise ValueError("workflow needs on and jobs")
+    _workflow_structure(documents, _GITLAB_TEMPLATE.fullmatch(name.replace("\\", "/")))
 
 
-def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
+def _staged_text_problem(
+    raw: bytes, kind: str, toml, name: str = ""
+) -> tuple[int, str] | None:
     try:
         text = raw.decode("utf-8-sig" if kind != "toml" else "utf-8")
     except UnicodeDecodeError as exc:
@@ -85,20 +92,20 @@ def _staged_text_problem(raw: bytes, kind: str, toml) -> tuple[int, str] | None:
     if "\0" in text:
         return text.count("\n", 0, text.index("\0")) + 1, "Remove the NUL byte."
     if marker := _CONFLICT.search(text):
-        return text.count(
-            "\n", 0, marker.start()
-        ) + 1, "Resolve the merge conflict markers."
+        line = text.count("\n", 0, marker.start()) + 1
+        return line, "Resolve the merge conflict markers."
     try:
         if kind == "json":
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
         elif kind == "workflow":
-            _check_workflow(text)
+            _check_workflow(text, name)
+        elif kind == "source":
+            return staged_source_problem(text, name)
     except (ValueError, RecursionError) as exc:
-        return getattr(
-            exc, "lineno", None
-        ) or 1, f"Fix {kind.upper()} syntax or parser limits."
+        line = getattr(exc, "lineno", None) or 1
+        return line, f"Fix {kind.upper()} syntax or parser limits."
     return None
 
 
@@ -146,7 +153,9 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         checked += 1
         row["checked"] += 1
-        if problem := _staged_text_problem((root / name).read_bytes(), kind, toml):
+        if problem := _staged_text_problem(
+            (root / name).read_bytes(), kind, toml, name
+        ):
             line, guidance = problem
             row["failed"] += 1
             findings.append(
@@ -316,16 +325,7 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
 
 # Launch Check: plain-English blockers that generated apps often ship with.
 _LAUNCH_SKIP = frozenset(
-    {
-        "node_modules",
-        ".git",
-        "dist",
-        "build",
-        "vendor",
-        ".venv",
-        "__pycache__",
-        ".factory",
-    }
+    "node_modules .git dist build vendor .venv __pycache__ .factory".split()
 )
 _LAUNCH_MAX_BYTES = 1_048_576
 _ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
@@ -388,8 +388,6 @@ def _launch_kind(rel: str) -> str | None:
 
 
 def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
-    from .. import read_bounded
-
     try:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
@@ -686,6 +684,12 @@ def _env_exposure(rel, line, name, ignored, staged, tracked):
     ]
 
 
+def _ignore_rules(text):
+    if text is None:
+        raise ValueError("unreadable ignore rules")
+    return filter(None, map(_ignore_rule, text.splitlines()))
+
+
 def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
     """Git's ignore check for one path, with nested .gitignore files."""
     rules_by_folder: dict[str, list] = {}
@@ -698,12 +702,11 @@ def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
                 text = captured.get(path.relative_to(root).as_posix(), "")
             else:
                 text = _launch_text(path) if path.exists() else ""
-            if text is None:
+            try:
+                rules_by_folder[folder] = list(_ignore_rules(text))
+            except (ValueError, re.error):
                 unreadable.add(f"{folder}/.gitignore".lstrip("/"))
-            lines = (text or "").splitlines()
-            rules_by_folder[folder] = [
-                rule for rule in map(_ignore_rule, lines) if rule
-            ]
+                rules_by_folder[folder] = []
         return rules_by_folder[folder]
 
     def ignored(rel: str) -> bool:
@@ -1036,18 +1039,12 @@ def _policy_mapping(data):
             todo.append(child)
 
 
-def _yaml_documents(text):
-    """Parse without building objects, so tags and templates run nothing."""
-    import yaml
-
-    try:
-        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
-    except yaml.YAMLError:
-        raise ValueError("invalid YAML") from None
-
-
 def _policy_yaml(text):
-    for root in _yaml_documents(text):
+    yield from _yaml_policy_nodes(_yaml_documents(text))
+
+
+def _yaml_policy_nodes(documents):
+    for root in documents:
         todo = [root]
         seen = set()
         while todo:
@@ -1132,19 +1129,9 @@ _PRIVATE_FIELDS = frozenset(
     "bankaccount bankaccountnumber accountnumber routingnumber iban cardnumber "
     "creditcardnumber cvv cvc password privatekey accesstoken apikey".split()
 )
-_RECORD_FIELDS = _PRIVATE_FIELDS | {
-    "account",
-    "accountid",
-    "currency",
-    "transactionid",
-    "journalid",
-    "debit",
-    "credit",
-    "gross",
-    "fee",
-    "net",
-    "amount",
-}
+_RECORD_FIELDS = _PRIVATE_FIELDS.union(
+    "account accountid currency transactionid journalid debit credit gross fee net amount".split()
+)
 _CREDENTIAL_FIELDS = {"password", "privatekey", "accesstoken", "apikey"}
 _MASKED = re.compile(r"(?:[*•xX#]{3,}(?:[ -]?\d{1,4})?)")
 _AMOUNT_SET = {"gross", "fee", "net"}
@@ -1430,6 +1417,12 @@ def _html_policy(text):
     return signals
 
 
+def _policy_toml(text):
+    if parser := _toml_parser():
+        return "toml", _policy_mapping(parser.loads(text))
+    return "missing_parser", ()
+
+
 def _policy_checks(text, language, suffix, row):
     if suffix in {".html", ".htm"}:
         return "html", _html_policy(text)
@@ -1439,12 +1432,12 @@ def _policy_checks(text, language, suffix, row):
         return _table_policy(text, suffix, row)
     if suffix in {".json", ".ipynb"}:
         return _json_policy(text, suffix, row)
+    if suffix == ".gitignore":
+        row["rules_checked"] = sum(1 for _ in _ignore_rules(text))
+        return "gitignore", ()
     if suffix == ".toml":
-        parser = _toml_parser()
-        if not parser:
-            return "missing_parser", ()
-        return "toml", _policy_mapping(parser.loads(text))
-    if suffix in {".yaml", ".yml"}:
+        return _policy_toml(text)
+    if suffix in {".yaml", ".yml", ".cff"}:
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
         return "xml", _policy_xml(text)
@@ -1552,6 +1545,13 @@ def _policy_format(raw, name, row):
         return "plist", _policy_plist(raw)
     if raw.startswith(_ARCHIVES) or raw[257:262] == b"ustar":
         return "archive", ()
+    if ext == ".png":
+        from ..appforge_store_media import _png_info
+
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+            raise ValueError("invalid PNG signature or first chunk")
+        _png_info(path, raw)
+        return "png_container", ()
     for prefix, encoding in (
         (codecs.BOM_UTF32_LE, "utf-32"),
         (codecs.BOM_UTF32_BE, "utf-32"),
@@ -1596,7 +1596,7 @@ def _policy_inspect(root, row, leads):
         kind, signals = _policy_format(raw, row["path"], row)
     except UnicodeError:
         kind, signals = "encoding", ()
-    except (ValueError, RecursionError, OverflowError) as exc:
+    except (ValueError, RecursionError, OverflowError, re.error) as exc:
         code = _policy_parse_reason(exc)
         row.update(handling="invalid", reason_code=code, reason=_POLICY_REASONS[code])
         if isinstance(getattr(exc, "lineno", None), int):
@@ -1663,9 +1663,8 @@ def _apply_python_coverage(inputs, bindings, errors, fallback):
 
 _TOOL_CACHES = (".forge/qa-cache", ".mypy_cache", ".ruff_cache", ".pytest_cache")
 _UNCHECKED_HANDLING = frozenset({"excluded", "python_lane"})
-_OPAQUE_SUFFIXES = (
-    *(".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".mp4"),
-    *(".zip", ".gz", ".jar", ".whl", ".vsix", ".db", ".sqlite", ".woff2"),
+_OPAQUE_SUFFIXES = tuple(
+    ".png .jpg .jpeg .gif .webp .ico .pdf .mp4 .zip .gz .jar .whl .vsix .db .sqlite .woff2".split()
 )
 
 

@@ -106,6 +106,28 @@ def _ast_node_fields_match(
     return True
 
 
+def _fast_parent_map(nodes):
+    """Build {id(child): parent} without generator overhead on stock AST nodes."""
+    ast_cls, list_cls = ast.AST, list
+    parents = {}
+    for node in nodes:
+        ndict = node.__dict__
+        if "_fields" in ndict:
+            for child in ast.iter_child_nodes(node):
+                parents[id(child)] = node
+            continue
+        for field in node._fields:
+            val = ndict.get(field)
+            vt = type(val)
+            if vt is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        parents[id(item)] = node
+            elif isinstance(val, ast_cls):
+                parents[id(val)] = node
+    return parents
+
+
 def _ast_matches_source(raw, tree):
     """Compare the parsed snapshot without serializing either AST."""
     try:
@@ -114,14 +136,12 @@ def _ast_matches_source(raw, tree):
             if isinstance(raw, bytes) and len(raw) <= 1_000_000
             else ast.parse(raw)
         )
-        pending, missing, ast_cls, list_cls = (
-            [(parsed_root, tree)],
-            object(),
-            ast.AST,
-            list,
-        )
+        pending = [(parsed_root, tree)]
+        pop = pending.pop
+        missing = object()
+        ast_cls, list_cls = ast.AST, list
         while pending:
-            parsed, captured = pending.pop()
+            parsed, captured = pop()
             if parsed is captured:
                 continue
             if type(parsed) is not type(captured):
@@ -179,6 +199,12 @@ class _LiteralConsumers(_FiniteInputCapture):
             return
         if (
             len(snapshots) > 2000
+            or any(not isinstance(raw, bytes) for raw in source_bytes.values())
+            or any(
+                not isinstance(tree, ast.Module)
+                or not isinstance(getattr(tree, "body", None), list)
+                for tree in snapshots.values()
+            )
             or sum(map(len, source_bytes.values())) > 32 * 1024 * 1024
         ):
             self._snapshot_incomplete()
@@ -194,18 +220,32 @@ class _LiteralConsumers(_FiniteInputCapture):
             self.complete = False
             return
         total = 0
+        pending_files = []
         for path, tree in snapshots.items():
             raw = source_bytes[path]
-            if not self._snapshot_valid(path, tree, raw):
+            if not self._snapshot_header_valid(path, tree, raw):
                 self._snapshot_incomplete()
                 return
             indexed = self._index_source_nodes(path, tree, total)
             if indexed is None:
                 return
             total, nodes, scope_nodes, load_names, provider_imports = indexed
-            self.parents.update(
-                {id(c): n for n in nodes for c in ast.iter_child_nodes(n)}
+            pending_files.append(
+                (path, tree, raw, nodes, scope_nodes, load_names, provider_imports)
             )
+        for (
+            path,
+            tree,
+            raw,
+            nodes,
+            scope_nodes,
+            load_names,
+            provider_imports,
+        ) in pending_files:
+            if not self._snapshot_valid(path, tree, raw):
+                self._snapshot_incomplete()
+                return
+            self.parents.update(_fast_parent_map(nodes))
             self.provider_attribute_writes.update(
                 finite_provider_attribute_write_index(
                     nodes, self.aliases[path], self.audit, self.parents
@@ -288,11 +328,9 @@ class _LiteralConsumers(_FiniteInputCapture):
                 self._snapshot_incomplete()
                 return False
             nodes = list(self._walk(tree))
-            parents = {
-                id(child): node
-                for node in nodes
-                for child in ast.iter_child_nodes(node)
-            }
+            if not self.snapshot_complete:
+                return False
+            parents = _fast_parent_map(nodes)
             self.provider_attribute_writes.update(
                 finite_provider_attribute_write_index(
                     nodes, self.aliases[path], self.audit, parents
@@ -963,20 +1001,31 @@ class _LiteralConsumers(_FiniteInputCapture):
             self.node_paths[id(node)] = path
             if isinstance(node, (ast.arg, ast.Global, ast.Nonlocal)) or (
                 isinstance(node, ast.Name)
-                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del))
             ):
                 scope_nodes.append(node)
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if isinstance(node, ast.Name) and isinstance(
+                getattr(node, "ctx", None), ast.Load
+            ):
                 load_names.append(node)
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 provider_imports.append(node)
+        if not self.snapshot_complete:
+            return None
         return total, nodes, scope_nodes, load_names, provider_imports
 
-    def _snapshot_valid(self, path, tree, raw):
-        digest = hashlib.sha256(raw).hexdigest()
-        if self.inventory[path] != digest or len(raw) > 1_000_000:
+    def _snapshot_header_valid(self, path, tree, raw):
+        if not isinstance(raw, bytes) or not isinstance(tree, ast.Module):
             return False
-        if digest != getattr(tree, "_oracle_source_sha256", None):
+        if len(raw) > 1_000_000:
+            return False
+        digest = hashlib.sha256(raw).hexdigest()
+        return self.inventory[path] == digest and digest == getattr(
+            tree, "_oracle_source_sha256", None
+        )
+
+    def _snapshot_valid(self, path, tree, raw):
+        if not self._snapshot_header_valid(path, tree, raw):
             return False
         return _ast_matches_source(raw, tree)
 
@@ -5572,3 +5621,287 @@ def literal_credential_consumer_evidence(finding, context):
         "claim": "A module-level credential literal is passed directly to an "
         "authentication consumer argument in the same non-test module.",
     }
+
+
+_CAPTURE_ASSIGN_NODES = (ast.Assign, ast.AnnAssign, ast.NamedExpr)
+
+
+def _capture_batch_file_parts(fc, module, data, source_hash, audit, alias_reader):
+    try:
+        nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
+            module, data, source_hash, alias_reader
+        )
+    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
+        return None
+    events = fc._local_provider_events(
+        nodes_f, parents_f, foreign_aliases, audit, True, None
+    )[0]
+    captures, non_assign = [], []
+    for node in events:
+        (captures if isinstance(node, _CAPTURE_ASSIGN_NODES) else non_assign).append(
+            node
+        )
+    base_facts = set()
+    fc._provider_mutation_facts(
+        tuple(non_assign),
+        foreign_aliases,
+        audit,
+        parents_f,
+        bindings_f,
+        base_facts,
+        None,
+        None,
+    )
+    return (
+        frozenset(base_facts),
+        tuple(captures),
+        foreign_aliases,
+        parents_f,
+        bindings_f,
+    )
+
+
+def _build_capture_manifest(fc, module, sources, digest_fn):
+    rows, wildcard_for_all, total = [], False, 0
+    for source_path, source in sources.items():
+        if not str(source_path).lower().endswith(".py"):
+            continue
+        data = fc._foreign_provider_source_bytes(source)
+        if data is None:
+            wildcard_for_all = True
+            continue
+        total += len(data)
+        if total > 64 * 1024 * 1024:
+            wildcard_for_all = True
+            break
+        rows.append((source_path, data, digest_fn(module, data)))
+    return tuple(rows), wildcard_for_all
+
+
+def _capture_batch_state(fc, module, sources, batch_index, agg_key, digest_fn):
+    val_snapshot = tuple(sources.items())
+    cached = batch_index.get(agg_key)
+    if cached is not None and cached[0] == val_snapshot:
+        return cached[1]
+    manifest, wildcard_for_all = _build_capture_manifest(fc, module, sources, digest_fn)
+    state = (manifest, wildcard_for_all, {})
+    if len(batch_index) < 512:
+        batch_index[agg_key] = (val_snapshot, state)
+    return state
+
+
+def _capture_batch_parts(
+    fc, module, data, source_hash, audit, alias_reader, parts_cache
+):
+    if source_hash in parts_cache:
+        return parts_cache[source_hash]
+    parts = _capture_batch_file_parts(
+        fc, module, data, source_hash, audit, alias_reader
+    )
+    if len(parts_cache) < 4096:
+        parts_cache[source_hash] = parts
+    return parts
+
+
+def _lazy_root_entries(
+    fc,
+    module,
+    manifest,
+    audit,
+    alias_reader,
+    argument_predicate,
+    inventory_projector,
+    foreign_root,
+    silent_fn,
+    file_facts_fn,
+    facts_cache,
+    by_root,
+):
+    rkey = (foreign_root, silent_fn, getattr(silent_fn, "__code__", None))
+    cached = by_root.get(rkey)
+    if cached is not None:
+        return cached
+    entries, error_hashes = [], set()
+    for source_path, data, source_hash in manifest:
+        if silent_fn(module, source_path, data, source_hash, foreign_root):
+            continue
+        if source_hash not in facts_cache:
+            facts = file_facts_fn(
+                fc,
+                module,
+                data,
+                source_hash,
+                audit,
+                alias_reader,
+                argument_predicate,
+                inventory_projector,
+            )
+            if len(facts_cache) < 4096:
+                facts_cache[source_hash] = facts
+        else:
+            facts = facts_cache[source_hash]
+        if facts is None:
+            error_hashes.add(source_hash)
+        else:
+            entries.append((source_hash, facts))
+    result = (tuple(entries), frozenset(error_hashes))
+    if len(by_root) < 256:
+        by_root[rkey] = result
+    return result
+
+
+def foreign_provider_lazy_batch(
+    fc,
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    argument_predicate,
+    inventory_projector,
+    foreign_root,
+    batch_index,
+    agg_key,
+    digest_fn,
+    silent_fn,
+    file_facts_fn,
+):
+    """Lazily compute per-file facts only for siblings not silent for `foreign_root`."""
+    manifest, wildcard, state_cache = _capture_batch_state(
+        fc, module, sources, batch_index, ("lazy-root", agg_key), digest_fn
+    )
+    facts_cache = state_cache.setdefault("facts", {})
+    by_root = state_cache.setdefault("by_root", {})
+    entries, error_hashes = _lazy_root_entries(
+        fc,
+        module,
+        manifest,
+        audit,
+        alias_reader,
+        argument_predicate,
+        inventory_projector,
+        foreign_root,
+        silent_fn,
+        file_facts_fn,
+        facts_cache,
+        by_root,
+    )
+    facts = set()
+    for source_hash, file_facts in entries:
+        if source_hash != current_hash:
+            facts.update(file_facts)
+    if wildcard or any(h != current_hash for h in error_hashes):
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts
+
+
+def foreign_provider_capture_batch(
+    fc,
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    foreign_root,
+    batch_index,
+    base_key,
+    resolver,
+    digest_fn,
+    silent_fn,
+):
+    """Lazily parse only non-silent siblings and reuse parts across capture_predicate calls."""
+    agg_key = (
+        "capture-lazy",
+        id(sources),
+        base_key,
+        resolver,
+        getattr(resolver, "__code__", None),
+    )
+    manifest, wildcard, parts_cache = _capture_batch_state(
+        fc, module, sources, batch_index, agg_key, digest_fn
+    )
+    facts = set()
+    for source_path, data, source_hash in manifest:
+        if source_hash == current_hash:
+            continue
+        if foreign_root is not None and silent_fn(
+            module, source_path, data, source_hash, foreign_root
+        ):
+            continue
+        parts = _capture_batch_parts(
+            fc, module, data, source_hash, audit, alias_reader, parts_cache
+        )
+        if parts is None:
+            wildcard = True
+            continue
+        base_facts, captures, foreign_aliases, parents_f, bindings_f = parts
+        facts.update(base_facts)
+        if captures:
+            fc._provider_mutation_facts(
+                captures,
+                foreign_aliases,
+                audit,
+                parents_f,
+                bindings_f,
+                facts,
+                capture_predicate,
+                None,
+            )
+    if wildcard:
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts
+
+
+def _foreign_batch_file_facts(
+    fc,
+    module,
+    data,
+    source_hash,
+    audit,
+    alias_reader,
+    argument_predicate,
+    inventory_projector,
+):
+    try:
+        nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
+            module, data, source_hash, alias_reader
+        )
+    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
+        return None
+    nodes_f, bindings_f = fc._project_provider_inventory(
+        nodes_f, foreign_aliases, parents_f, bindings_f, inventory_projector
+    )
+    if inventory_projector is None:
+        nodes_f = fc._local_provider_events(
+            nodes_f, parents_f, foreign_aliases, audit, None, argument_predicate
+        )[0]
+    file_facts = set()
+    fc._provider_mutation_facts(
+        nodes_f,
+        foreign_aliases,
+        audit,
+        parents_f,
+        bindings_f,
+        file_facts,
+        None,
+        argument_predicate,
+    )
+    return frozenset(file_facts)
+
+
+def _other_provider_facts(entry, current_hash, aliases):
+    by_hash, fact_counts, all_facts, wildcard_for_all, error_hashes = entry
+    my_facts = by_hash.get(current_hash)
+    facts = (
+        set(all_facts)
+        if not my_facts
+        else {
+            fact for fact in all_facts if fact not in my_facts or fact_counts[fact] > 1
+        }
+    )
+    if wildcard_for_all or any(h != current_hash for h in error_hashes):
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts

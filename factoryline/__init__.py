@@ -1,7 +1,8 @@
 import os
 import stat
+import time
 
-__version__ = "0.56.0"
+__version__ = "0.56.1"
 
 import ast
 import hashlib
@@ -14,6 +15,32 @@ SCAN_LEGEND = """Scan scope · Python static analysis, advisory local patterns a
 Run factory adopt --verify-workers to check the signed plan. Use factory scan . --explain to scan.
 Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid, high findings or unmet strict policy, 3=entitlement, 5=deadline.
 With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET."""
+
+
+def _shell_host(env, editor_host):
+    """Match local shell integrations without importing any IDE or browser SDK."""
+
+    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("DEEPSEEK_SESSION_ID"):
+        return "deepseek"
+    return editor_host(env)
+
+
+def _editor_host(env):
+    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
+        return "jetbrains"
+    if (
+        env.get("CURSOR_TRACE_ID")
+        or env.get("TERM_PROGRAM") == "cursor"
+        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
+    ):
+        return "cursor"
+    if env.get("TERM_PROGRAM") == "vscode":
+        return "vscode"
+    return None
 
 
 def check_exit_code(verdict: str) -> int:
@@ -189,20 +216,78 @@ def _walk_syntax(tree, limit, parents=None):
     # Keep repeated nodes and the last parent of each shared node, like ast.walk.
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
+    append = nodes.append
+    if limit is None:
+        if parents is None:
+            return _walk_unbounded(nodes, append, ast_cls, list_cls)
+        return _walk_with_parents(nodes, append, parents, ast_cls, list_cls)
+    if parents is None:
+        return _walk_bounded(nodes, append, limit, ast_cls, list_cls)
+    for parent in nodes:
+        for child in ast.iter_child_nodes(parent):
+            if len(nodes) >= limit:
+                return None
+            append(child)
+            parents[id(child)] = parent
+    return nodes
+
+
+_FIELD_MISSING = object()
+
+
+def _walk_bounded(nodes, append, limit, ast_cls, list_cls):
+    missing = _FIELD_MISSING
     for parent in nodes:
         ndict = parent.__dict__
         for field in parent._fields:
-            val = ndict.get(field)
+            val = ndict.get(field, missing)
+            if val is missing:
+                val = getattr(parent, field, None)
             if isinstance(val, ast_cls):
-                val = (val,)
-            elif not isinstance(val, list_cls):
-                continue
-            for child in val:
-                if isinstance(child, ast_cls):
-                    if limit is not None and len(nodes) >= limit:
-                        return None
-                    nodes.append(child)
-                    if parents is not None:
+                if len(nodes) >= limit:
+                    return None
+                append(val)
+            elif isinstance(val, list_cls):
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        if len(nodes) >= limit:
+                            return None
+                        append(child)
+    return nodes
+
+
+def _walk_unbounded(nodes, append, ast_cls, list_cls):
+    missing = _FIELD_MISSING
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field, missing)
+            if val is missing:
+                val = getattr(parent, field, None)
+            if isinstance(val, ast_cls):
+                append(val)
+            elif isinstance(val, list_cls):
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        append(child)
+    return nodes
+
+
+def _walk_with_parents(nodes, append, parents, ast_cls, list_cls):
+    missing = _FIELD_MISSING
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field, missing)
+            if val is missing:
+                val = getattr(parent, field, None)
+            if isinstance(val, ast_cls):
+                append(val)
+                parents[id(val)] = parent
+            elif isinstance(val, list_cls):
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        append(child)
                         parents[id(child)] = parent
     return nodes
 
@@ -365,3 +450,22 @@ def _bind_source_call(
 
 def _source_binding_helpers():
     return (_source_call_signature, _bind_source_call)
+
+
+def _replace_with_retry(
+    src: str | os.PathLike[str], dst: str | os.PathLike[str]
+) -> None:
+    for attempt in range(8):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if (
+                not (
+                    isinstance(exc, PermissionError)
+                    or getattr(exc, "winerror", None) in (5, 32, 33)
+                )
+                or attempt == 7
+            ):
+                raise
+            time.sleep(0.01 * (attempt + 1))

@@ -150,6 +150,8 @@ _STAGES: tuple[dict[str, object], ...] = (
             "factory.jetbrains_handshake_status",
             "factory.lease_status",
             "factory.verify_receipt",
+            "factory.share_report",
+            "factory.context_brief",
             "factory.agent_handoff_brief",
             "factory.agent_bridge_status",
             "factory.agent_license_status",

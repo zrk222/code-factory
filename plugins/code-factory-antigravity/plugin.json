@@ -1,12 +1,14 @@
 {
   "name": "code-factory",
   "displayName": "Code Factory",
-  "description": "Checks every file the agent edits, reports new findings back to it, and shows them in a side pane. Runs on this PC.",
+  "version": "0.56.1",
+  "description": "Superfast local auditor and target/contract compiler for Antigravity IDE. Audits every edit, blocks regressions, and compiles verified contracts in a live side pane.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/zrk222/code-factory",
   "suggestedPrompts": [
     "Open the Code Factory pane and explain any new findings.",
     "Audit the files you changed with Code Factory and fix what blocks.",
+    "Compile and verify this feature with Code Factory (SpecLine, ForgeLine, HSF, and staged check).",
     "What does Code Factory say I should do next in this workspace?"
   ]
 }

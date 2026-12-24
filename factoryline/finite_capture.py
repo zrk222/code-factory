@@ -4389,21 +4389,21 @@ def _foreign_provider_batch_aggregate(
     argument_predicate,
     inventory_projector,
     inventory_dependencies,
+    foreign_root=None,
 ):
     from .audit_action_refs import foreign_provider_batch_aggregate
 
+    source = sys.modules[__name__], module, sources, current_hash
+    predicates = capture_predicate, argument_predicate
     return foreign_provider_batch_aggregate(
-        sys.modules[__name__],
-        module,
-        sources,
-        current_hash,
+        *source,
         audit,
         aliases,
         alias_reader,
-        capture_predicate,
-        argument_predicate,
+        *predicates,
         inventory_projector,
         inventory_dependencies,
+        foreign_root,
     )
 
 
@@ -4437,6 +4437,7 @@ def _foreign_provider_mutation_facts(
                 argument_predicate,
                 inventory_projector,
                 inventory_dependencies,
+                foreign_root,
             )
             if fast is not None:
                 return fast
@@ -4589,14 +4590,56 @@ def _project_provider_inventory(nodes, aliases, parents, bindings, projector):
     return nodes, _provider_alias_bindings(nodes)
 
 
+def _provider_helper_identity(helpers):
+    return tuple(
+        (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
+        for fn in helpers
+    )
+
+
+def _provider_cache(module):
+    ctx = getattr(module, "_security_oracle_context", None)
+    if isinstance(ctx, dict):
+        return ctx.get("_security_provider_mutation_cache")
+    return None
+
+
+def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
+    """Reuse a verified snapshot tree only when object identity, bytes, digest, and AST fingerprint match."""
+    model = getattr(module, "_security_source_model", None)
+    if ast.parse is not import_context._STOCK_AST_PARSE or not getattr(
+        model, "bounded", False
+    ):
+        return None
+    inventory = getattr(model, "inventory", None)
+    snapshots = getattr(model, "snapshots", None)
+    source_bytes = getattr(model, "source_bytes", None)
+    fps = getattr(model, "producer_fingerprints", None)
+    if not all(isinstance(m, dict) for m in (inventory, snapshots, source_bytes, fps)):
+        return None
+    key = ("foreign_tree_by_sha", id(model))
+    owner, index = cache.get(key, (None, {})) if isinstance(cache, dict) else (None, {})
+    if owner is not model:
+        index = {sha: p for p, sha in inventory.items() if p in snapshots}
+        if isinstance(cache, dict) and len(cache) < 4096:
+            cache[key] = (model, index)
+    path = index.get(source_hash)
+    tree = snapshots.get(path)
+    if (
+        type(tree) is ast.Module
+        and inventory.get(path) == source_hash
+        and getattr(tree, "_oracle_source_sha256", None) == source_hash
+        and source_bytes.get(path) == data
+        and path in fps
+        and import_context.structural_ast_fingerprint(tree) == fps[path]
+    ):
+        return tree
+    return None
+
+
 def _foreign_provider_inputs(module, data, source_hash, aliases):
     """Reuse native parse inputs; predicates and mutation interpretation still run."""
-    context = getattr(module, "_security_oracle_context", {})
-    cache = (
-        context.get("_security_provider_mutation_cache")
-        if isinstance(context, dict)
-        else None
-    )
+    cache = _provider_cache(module)
     helpers = (
         ast.parse,
         ast.walk,
@@ -4605,20 +4648,13 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
         _provider_alias_bindings,
         _provider_call_argument,
     )
-    key = (
-        "parsed",
-        source_hash,
-        tuple(
-            (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
-            for fn in helpers
-        ),
-    )
+    key = ("parsed", source_hash, _provider_helper_identity(helpers))
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    nodes = tuple(ast.walk(ast.parse(data.decode("utf-8"))))
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
+    if tree is None:
+        tree = ast.parse(data.decode("utf-8"))
+    nodes, parents = _fresh_tree_index(tree)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
@@ -4638,12 +4674,7 @@ def _foreign_provider_mutation_cache(
     inventory_dependencies=(),
 ):
     """Reuse only unpredicated, content-bound facts inside one native scan."""
-    context = getattr(module, "_security_oracle_context", {})
-    cache = (
-        context.get("_security_provider_mutation_cache")
-        if isinstance(context, dict)
-        else None
-    )
+    cache = _provider_cache(module)
     if capture is not None or argument is not None or not isinstance(cache, dict):
         return None, None
     helpers = (
@@ -4663,14 +4694,7 @@ def _foreign_provider_mutation_cache(
         _foreign_provider_inputs,
         _project_provider_inventory,
     )
-    identity = tuple(
-        (
-            helper,
-            getattr(helper, "__code__", None),
-            id(getattr(helper, "__defaults__", None)),
-        )
-        for helper in helpers
-    )
+    identity = _provider_helper_identity(helpers)
     projector_identity = (
         inventory_projector,
         getattr(inventory_projector, "__code__", None),
@@ -5121,13 +5145,7 @@ def _fixed_eval_module_scope(tree, target, parents=None):
     if parents is None:
         parents = {}
     if not parents:
-        parents.update(
-            {
-                id(child): node
-                for node in ast.walk(tree)
-                for child in ast.iter_child_nodes(node)
-            }
-        )
+        parents.update(_fresh_tree_index(tree)[1])
     current = target
     while id(current) in parents:
         parent = parents[id(current)]
