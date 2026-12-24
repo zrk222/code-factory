@@ -2572,6 +2572,7 @@ def _database_workspace_context(
         dialect = config.get("dialect", "sqlite" if candidates else "postgres")
         order = config.get("migration_order")
         if oracle_snapshots is None and not released:
+            trees = None
             result = iq.database_structure(selected, dialect, migration_order=order)
         else:
             trees = streamed.trees | {
@@ -2582,6 +2583,12 @@ def _database_workspace_context(
                 == hashlib.sha256(raw).hexdigest()
             }
             result = iq._database_structure(selected, dialect, order, trees, released)
+        from . import database_context_audit as dca
+        from .repo_coordination import resolve_imported_ddl_tables
+
+        imported_schemas = resolve_imported_ddl_tables(
+            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+        )
         if "dialect" not in config and not iq._sqlite_projection_confirmed(
             result, candidates
         ):
@@ -2592,6 +2599,8 @@ def _database_workspace_context(
     result["discovery"] = _database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
+    if locals().get("imported_schemas"):
+        result["discovery"]["imported_schema_modules"] = imported_schemas
     if released:
         result["discovery"]["python_sources_streamed"] = len(released)
     result["configuration_sources"] = bindings

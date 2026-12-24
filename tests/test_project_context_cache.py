@@ -1,0 +1,216 @@
+"""Regression & security tests for cross-process persistent project context cache."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def test_project_context_cache_roundtrip_and_tamper_rejection(
+    tmp_path: Path, monkeypatch
+):
+    from factoryline.repo_coordination import (
+        project_context_cache_clear,
+        project_context_cache_stats,
+        read_disk_cache,
+        write_disk_cache,
+    )
+
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    project_context_cache_clear(disable_disk=False)
+
+    payload = {"contexts": [{"path": "a.py"}], "edges": [{"from": "a", "to": "b"}]}
+    assert read_disk_cache("oracle", "k1") is None
+    write_disk_cache("oracle", "k1", payload)
+    loaded = read_disk_cache("oracle", "k1")
+    assert loaded == payload
+
+    stats = project_context_cache_stats()
+    assert stats["oracle_disk_entries"] == 1
+    assert stats["disk_hits"] >= 1
+
+    # Tamper with stored payload: must reject and return None
+    entry_files = list((cache_dir / "oracle-v1").glob("cf-oracle-*.json"))
+    assert len(entry_files) == 1
+    doc = json.loads(entry_files[0].read_text(encoding="utf-8"))
+    doc["payload"]["edges"] = []
+    entry_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    assert read_disk_cache("oracle", "k1") is None
+
+    # Tamper with checksum: must reject
+    doc["payload"] = payload
+    doc["payload_sha256"] = "0" * 64
+    entry_files[0].write_text(json.dumps(doc), encoding="utf-8")
+    assert read_disk_cache("oracle", "k1") is None
+
+    # Corrupt JSON: must reject cleanly without raising
+    entry_files[0].write_text("{corrupt", encoding="utf-8")
+    assert read_disk_cache("oracle", "k1") is None
+
+
+def test_project_context_cache_respects_disable_env_and_clear(
+    tmp_path: Path, monkeypatch
+):
+    from factoryline.repo_coordination import (
+        project_context_cache_clear,
+        read_disk_cache,
+        write_disk_cache,
+    )
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+    project_context_cache_clear(disable_disk=False)
+    write_disk_cache("db", "k_off", {"status": "COMPLETE"})
+    assert read_disk_cache("db", "k_off") is None
+
+    cache_dir = tmp_path / "cache2"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    project_context_cache_clear(disable_disk=True)
+    write_disk_cache("db", "k_dis", {"status": "COMPLETE"})
+    assert read_disk_cache("db", "k_dis") is None
+
+
+def test_project_context_cache_cross_process_oracle_and_db_reuse_and_invalidation(
+    tmp_path: Path,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cache_dir = tmp_path / "cache"
+    app_py = repo / "app.py"
+    app_py.write_text(
+        "import sqlite3\n"
+        "def run(db_path):\n"
+        "    conn = sqlite3.connect(db_path)\n"
+        "    conn.execute('CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)')\n"
+        "    return conn.execute('SELECT id, name FROM items').fetchall()\n",
+        encoding="utf-8",
+    )
+
+    engine_root = Path(__file__).resolve().parents[1]
+    probe = (
+        "import json, sys; from pathlib import Path; "
+        "from factoryline import review_audits as ra; "
+        "from factoryline.repo_coordination import project_context_cache_stats; "
+        "ws = Path(sys.argv[1]); "
+        "res = ra.security_scan(ws); "
+        "print(json.dumps({'audited': res.get('audit_coverage', {}).get('files_audited'), "
+        "'db_status': res.get('database_context', {}).get('status'), "
+        "'stats': project_context_cache_stats()}))"
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(engine_root),
+        "FACTORY_SCAN_CACHE_DIR": str(cache_dir),
+    }
+
+    def run_proc():
+        proc = subprocess.run(
+            [sys.executable, "-c", probe, str(repo)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+            check=True,
+        )
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    p1 = run_proc()
+    assert p1["audited"] == 1
+    assert p1["stats"]["oracle_disk_entries"] >= 1
+    assert p1["stats"]["db_disk_entries"] >= 1
+
+    # Second fresh Python process hits disk cache for BOTH oracle context and DB projection!
+    p2 = run_proc()
+    assert p2["audited"] == 1
+    assert p2["stats"]["disk_hits"] >= 2
+
+    # Mutate source file: cache key MUST invalidate (no stale hit)
+    app_py.write_text(
+        "import sqlite3\n"
+        "def run(db_path):\n"
+        "    conn = sqlite3.connect(db_path)\n"
+        "    conn.execute('CREATE TABLE items2 (id INTEGER PRIMARY KEY, label TEXT)')\n"
+        "    return conn.execute('SELECT id, label FROM items2').fetchall()\n",
+        encoding="utf-8",
+    )
+    p3 = run_proc()
+    assert p3["audited"] == 1
+    assert p3["stats"]["oracle_disk_entries"] >= 2
+    assert p3["stats"]["db_disk_entries"] >= 2
+
+
+def test_project_context_cache_rejects_duplicate_keys_oversized_and_concurrent_writes(
+    tmp_path: Path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from factoryline.repo_coordination import (
+        project_context_cache_clear,
+        project_context_cache_stats,
+        read_disk_cache,
+        write_disk_cache,
+    )
+
+    cache_dir = tmp_path / "cache_sec"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    project_context_cache_clear(disable_disk=False)
+
+    payload = {"status": "COMPLETE", "gaps": []}
+    assert write_disk_cache("db", "sec_k", payload) is True
+    entry = next((cache_dir / "db-v1").glob("cf-db-*.json"))
+
+    # Duplicate JSON key must fail closed
+    raw = entry.read_text(encoding="utf-8")
+    dup = raw[:-1] + ',"schema":"cf.db-context-cache-entry.v1"}'
+    entry.write_text(dup, encoding="utf-8")
+    assert read_disk_cache("db", "sec_k") is None
+    assert project_context_cache_stats()["tamper_rejects"] >= 1
+
+    # Oversized payload (>4 MiB for db) must be rejected cleanly
+    big = {"blob": "x" * (4 * 1024 * 1024 + 1024)}
+    assert write_disk_cache("db", "big_k", big) is False
+    assert read_disk_cache("db", "big_k") is None
+
+    # Concurrent multi-threaded writers + readers must remain atomic and valid
+    def worker(idx: int) -> dict | None:
+        data = {"worker": idx, "ok": True}
+        write_disk_cache("db", "race_key", data)
+        return read_disk_cache("db", "race_key")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(16)))
+    assert all(isinstance(r, dict) and r.get("ok") is True for r in results)
+
+
+def test_oracle_cache_key_catches_monkeypatch_and_skips_disk_pollution(
+    tmp_path: Path, monkeypatch
+):
+    from factoryline import review_audits as ra
+    from factoryline.repo_coordination import (
+        project_context_cache_clear,
+        project_context_cache_stats,
+    )
+
+    cache_dir = tmp_path / "cache_mp"
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(cache_dir))
+    project_context_cache_clear(disable_disk=False)
+
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    (repo / "m.py").write_text("x = 1\n", encoding="utf-8")
+
+    base_key = ra._oracle_context_cache_key(repo, [], {"typecheck": {}})
+
+    def fake_helper(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(ra, "_completion_only_oracle", fake_helper)
+    patched_key = ra._oracle_context_cache_key(repo, [], {"typecheck": {}})
+    assert patched_key != base_key
+
+    # Ephemeral key from monkeypatched helper MUST NOT write to disk
+    ra.security_scan(repo)
+    assert project_context_cache_stats()["oracle_disk_entries"] == 0
