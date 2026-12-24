@@ -30,13 +30,7 @@ from .prd_grill import (
     require_clear as require_clear,
 )
 from . import database_context_audit, migration
-from . import (
-    _ORIG_AST_WALK,
-    _ORIG_ITER_CHILD_NODES,
-    _ORIG_ITER_FIELDS,
-    fast_ast_nodes,
-    tree_index,
-)
+from . import fast_ast_nodes
 from .database_context_audit import (
     _DB_PROJECTION,
     _db_module_nodes,
@@ -2733,6 +2727,7 @@ def _sanitizer_foreign_mutated(
             None,
             None,
             (),
+            expected.partition(".")[0] or None,
         )
         if fast_foreign is not None and not any(
             _sanitizer_path_overlaps(path, attribute, expected)
@@ -3771,15 +3766,7 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = sha256(data).hexdigest()
             for node in tree.body:
                 node._oracle_layout = None
-            if (
-                ast.walk is _ORIG_AST_WALK
-                and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
-                and ast.iter_fields is _ORIG_ITER_FIELDS
-            ):
-                nodes = tree_index(tree)[0]
-            else:
-                nodes = fast_ast_nodes(tree)
-            for node in nodes:
+            for node in fast_ast_nodes(tree):
                 node.__dict__["_scan_bound_names"] = None
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):

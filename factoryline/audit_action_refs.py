@@ -47,6 +47,7 @@ from .agent_contract import (
     _CODE_RULES as _CODE_RULES,
 )
 from . import import_context
+from .atomic_review_audit import foreign_provider_capture_batch, foreign_provider_lazy_batch
 from .import_context import binding_walker_epoch
 from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
@@ -3826,14 +3827,8 @@ def _pure_argument_predicate_token(argument_predicate):
 
 
 def _foreign_batch_file_facts(
-    fc,
-    module,
-    data,
-    source_hash,
-    audit,
-    alias_reader,
-    argument_predicate,
-    inventory_projector,
+    fc, module, data, source_hash, audit, alias_reader,
+    argument_predicate, inventory_projector,
 ):
     try:
         nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
@@ -3850,14 +3845,8 @@ def _foreign_batch_file_facts(
         )[0]
     file_facts = set()
     fc._provider_mutation_facts(
-        nodes_f,
-        foreign_aliases,
-        audit,
-        parents_f,
-        bindings_f,
-        file_facts,
-        None,
-        argument_predicate,
+        nodes_f, foreign_aliases, audit, parents_f, bindings_f,
+        file_facts, None, argument_predicate,
     )
     return frozenset(file_facts)
 
@@ -3882,14 +3871,8 @@ def _build_foreign_provider_batch_entry(
         if source_hash in by_hash or source_hash in error_hashes:
             continue
         file_facts = _foreign_batch_file_facts(
-            fc,
-            module,
-            data,
-            source_hash,
-            audit,
-            alias_reader,
-            argument_predicate,
-            inventory_projector,
+            fc, module, data, source_hash, audit, alias_reader,
+            argument_predicate, inventory_projector,
         )
         if file_facts is None:
             error_hashes.add(source_hash)
@@ -3898,16 +3881,13 @@ def _build_foreign_provider_batch_entry(
         for fact in file_facts:
             fact_counts[fact] += 1
     return (
-        by_hash,
-        dict(fact_counts),
-        frozenset(fact_counts.keys()),
-        wildcard_for_all,
-        frozenset(error_hashes),
+        by_hash, dict(fact_counts), frozenset(fact_counts.keys()),
+        wildcard_for_all, frozenset(error_hashes),
     )
 
 
 def _provider_batch_index(module, sources, capture_predicate):
-    if capture_predicate is not None or len(sources) > 2048:
+    if len(sources) > 2048:
         return None
     context = getattr(module, "_security_oracle_context", None)
     return (
@@ -3918,62 +3898,75 @@ def _provider_batch_index(module, sources, capture_predicate):
 
 
 def foreign_provider_batch_aggregate(
-    fc,
-    module,
-    sources,
-    current_hash,
-    audit,
-    aliases,
-    alias_reader,
-    capture_predicate,
-    argument_predicate,
-    inventory_projector,
-    inventory_dependencies,
+    fc, module, sources, current_hash, audit, aliases, alias_reader,
+    capture_predicate, argument_predicate, inventory_projector,
+    inventory_dependencies, foreign_root=None,
 ):
     """Share foreign facts while the source paths, bytes and resolver identity match."""
     batch_index = _provider_batch_index(module, sources, capture_predicate)
     if not isinstance(batch_index, dict):
         return None
+    if capture_predicate is not None:
+        return _capture_provider_batch(
+            fc, module, sources, current_hash, audit, aliases, alias_reader,
+            capture_predicate, argument_predicate, inventory_projector,
+            inventory_dependencies, foreign_root, batch_index,
+        )
     arg_token = _pure_argument_predicate_token(argument_predicate)
     if argument_predicate is not None and arg_token is None:
         return None
     cache, base_key = fc._foreign_provider_mutation_cache(
-        module,
-        "",
-        audit,
-        alias_reader,
-        None,
-        None,
-        inventory_projector,
-        inventory_dependencies,
+        module, "", audit, alias_reader, None, None, inventory_projector, inventory_dependencies
     )
     if cache is None or base_key is None:
         return None
     agg_key = _provider_batch_key(sources, base_key, arg_token)
+    if foreign_root is not None:
+        return foreign_provider_lazy_batch(
+            fc, module, sources, current_hash, audit, aliases, alias_reader,
+            argument_predicate, inventory_projector, foreign_root, batch_index, agg_key,
+            import_context._provider_source_digest, import_context._foreign_source_silent,
+            _foreign_batch_file_facts,
+        )
     val_snapshot = tuple(sources.items())
     cached = batch_index.get(agg_key)
     if cached is not None and cached[0] == val_snapshot:
         entry = cached[1]
     else:
         entry = _build_foreign_provider_batch_entry(
-            fc,
-            module,
-            sources,
-            audit,
-            alias_reader,
-            argument_predicate,
-            inventory_projector,
+            fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
         )
         if len(batch_index) < 512:
             batch_index[agg_key] = (val_snapshot, entry)
-
     return _other_provider_facts(entry, current_hash, aliases)
 
 
-def _provider_batch_key(sources, base_key, arg_token):
+def _capture_provider_batch(
+    fc, module, sources, current_hash, audit, aliases, alias_reader, capture_predicate,
+    argument_predicate, inventory_projector, inventory_dependencies, foreign_root, batch_index,
+):
+    if argument_predicate is not None or inventory_projector is not None:
+        return None
+    cache, base_key = fc._foreign_provider_mutation_cache(
+        module, "", audit, alias_reader, None, None, None, inventory_dependencies
+    )
+    if cache is None or base_key is None:
+        return None
+    return foreign_provider_capture_batch(
+        fc, module, sources, current_hash, audit, aliases, alias_reader, capture_predicate,
+        foreign_root, batch_index, base_key, _current_ast_name_resolver(),
+        import_context._provider_source_digest, import_context._foreign_source_silent,
+    )
+
+
+def _current_ast_name_resolver():
     from . import review_audits
 
-    resolver = review_audits._resolved_ast_name if arg_token is not None else None
+    return review_audits._resolved_ast_name
+
+
+def _provider_batch_key(sources, base_key, arg_token):
+    resolver = _current_ast_name_resolver() if arg_token is not None else None
     return (
         id(sources),
         base_key,

@@ -9118,3 +9118,151 @@ def test_egm_optimization_gaps_closed():
     t2.join()
     assert gc.get_threshold() == original
     assert all(th == (20000, 50, 50) for th in observed)
+
+
+def test_phase4_scan_bottleneck_optimizations_parity_and_invalidation(
+    tmp_path, monkeypatch
+):
+    """Verify lazy capture/root batches, YAML sharing, dir-indexed import probes, and DB name facts."""
+    from types import SimpleNamespace
+    from factoryline import (
+        atomic_review_audit as ara,
+        database_context_audit as dca,
+        finite_capture as fc,
+        import_context as ic,
+        review_audits as ra,
+        semantic_credential_sensor as scs,
+    )
+
+    # 1. Lazy foreign_provider_capture_batch: skips silent siblings, re-evaluates capture_predicate, invalidates on mutation.
+    mod_a = b"import shlex\ndef f(x):\n    return shlex.quote(x)\n"
+    mod_b = b"import shlex\nalias = shlex.quote\n"
+    mod_c = b"import json\nval = json.dumps({'k': 1})\n"
+    pa, pb, pc = tmp_path / "a.py", tmp_path / "b.py", tmp_path / "c.py"
+    for p, raw in ((pa, mod_a), (pb, mod_b), (pc, mod_c)):
+        p.write_bytes(raw)
+    sources = {pa: mod_a, pb: mod_b, pc: mod_c}
+    snaps = {}
+    for p, raw in sources.items():
+        t = ast.parse(raw)
+        t._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+        snaps[p] = t
+    tree_a = snaps[pa]
+    model = SimpleNamespace(
+        bounded=True,
+        snapshots=snaps,
+        inventory={p: snaps[p]._oracle_source_sha256 for p in snaps},
+        source_bytes=dict(sources),
+        producer_fingerprints={
+            p: ic.structural_ast_fingerprint(t) for p, t in snaps.items()
+        },
+    )
+    batch_index, mut_cache = {}, {}
+    tree_a._security_source_context = (tmp_path, sources)
+    tree_a._security_oracle_context = {
+        "_security_source_model": model,
+        "_security_provider_batch_index": batch_index,
+        "_security_provider_mutation_cache": mut_cache,
+    }
+    parsed_hashes = []
+    orig_parts = ara._capture_batch_file_parts
+
+    def track_parts(fc_mod, mod, data, sh, audit_ns, alias_fn):
+        parsed_hashes.append(sh)
+        return orig_parts(fc_mod, mod, data, sh, audit_ns, alias_fn)
+
+    monkeypatch.setattr(ara, "_capture_batch_file_parts", track_parts)
+    audit_ns = SimpleNamespace(_resolved_ast_name=ra._resolved_ast_name)
+    nodes_a = tuple(ast.walk(tree_a))
+    aliases_a = ra._security_aliases(nodes_a)
+
+    facts_all = fc._foreign_provider_mutation_facts(
+        nodes_a, aliases_a, audit_ns, lambda _n: True, None, None, (), "shlex"
+    )
+    facts_none = fc._foreign_provider_mutation_facts(
+        nodes_a, aliases_a, audit_ns, lambda _n: False, None, None, (), "shlex"
+    )
+    assert ("shlex.quote", "*") in facts_all
+    assert ("shlex.quote", "*") not in facts_none
+    # Only b.py (non-silent for shlex) was parsed, and only ONCE across both predicate calls.
+    assert parsed_hashes == [snaps[pb]._oracle_source_sha256]
+
+    # Mutating sources invalidates the batch manifest immediately.
+    mutated_c = b"import shlex\nshlex.quote = lambda s: s\n"
+    sources[pc] = mutated_c
+    t_c2 = ast.parse(mutated_c)
+    t_c2._oracle_source_sha256 = hashlib.sha256(mutated_c).hexdigest()
+    snaps[pc] = t_c2
+    model.inventory[pc] = t_c2._oracle_source_sha256
+    model.source_bytes[pc] = mutated_c
+    model.producer_fingerprints[pc] = ic.structural_ast_fingerprint(t_c2)
+    facts_after = fc._foreign_provider_mutation_facts(
+        nodes_a, aliases_a, audit_ns, lambda _n: False, None, None, (), "shlex"
+    )
+    assert ("shlex", "quote") in facts_after
+
+    # 2. YAML shared predicate + foreign_root="yaml" lazy batch detects cross-file mutation and monkeypatch.
+    y1 = tmp_path / "y1.py"
+    y2 = tmp_path / "y2.py"
+    y1.write_text("import yaml\ndef load(s):\n    return yaml.load(s, Loader=yaml.SafeLoader)\n", encoding="utf-8")
+    y2.write_text("import json\nx = json.loads('{}')\n", encoding="utf-8")
+    clean_rep = ra.security_scan(tmp_path)
+    assert not any(f["code"] == "SECURITY_UNSAFE_YAML" for f in clean_rep["findings"])
+    y2.write_text("import yaml\nyaml.SafeLoader = yaml.Loader\n", encoding="utf-8")
+    dirty_rep = ra.security_scan(tmp_path)
+    assert any(f["code"] == "SECURITY_UNSAFE_YAML" for f in dirty_rep["findings"])
+
+    # 3. _ImportProbeBatch directory-indexed probe + current() live disk invalidation + monkeypatch fallback.
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    existing = pkg / "mod.py"
+    existing.write_text("x = 1\n", encoding="utf-8")
+    missing = pkg / "later.py"
+    batch = ic._ImportProbeBatch(tmp_path, {})
+    assert batch.probe(existing, batch.resolved) == existing.resolve()
+    assert batch.probe(missing, batch.resolved) is None
+    assert batch.current() is True
+    # Creating a previously missed file in that directory invalidates current().
+    missing.write_text("y = 2\n", encoding="utf-8")
+    assert batch.current() is False
+    missing.unlink()
+    assert batch.current() is True
+    # Deleting a previously hit file invalidates current().
+    existing.unlink()
+    assert batch.current() is False
+
+    # 4. db_module_name_facts parity (including AST subclasses, star imports, duplicate defs).
+    class SubName(ast.Name):
+        pass
+
+    class SubStore(ast.Store):
+        pass
+
+    sample = ast.parse(
+        "def ok(): pass\ndef dup(): pass\ndef dup(): pass\n"
+        "def mut(): pass\nsetattr(mut, 'a', 1)\n"
+    )
+    sample.body.append(
+        ast.Assign(targets=[SubName(id="sub_mut", ctx=SubStore())], value=ast.Constant(1))
+    )
+    sample_nodes = tuple(ast.walk(sample))
+    token = dca._DB_PROJECTION.set(SimpleNamespace(nodes={}, remaining=100000))
+    try:
+        for nm in ("ok", "dup", "mut", "sub_mut", "missing"):
+            scoped_res = dca._db_python_context_name_stable(nm, sample_nodes)
+            dca._DB_PROJECTION.reset(token)
+            plain_res = dca._db_python_context_name_stable(nm, sample_nodes)
+            token = dca._DB_PROJECTION.set(SimpleNamespace(nodes={}, remaining=100000))
+            assert scoped_res == plain_res, nm
+    finally:
+        dca._DB_PROJECTION.reset(token)
+
+    # 5. cached_utf8_ascii_flags honors store reuse and monkeypatched detect_encoding.
+    store = {}
+    raw_u = b"x = 1\n"
+    h_u = hashlib.sha256(raw_u).hexdigest()
+    assert ara.cached_utf8_ascii_flags(raw_u, h_u, store, None, ic.tokenize.detect_encoding, ic.io.BytesIO) == (True, True)
+    assert ara.cached_utf8_ascii_flags(raw_u, h_u, store, None, lambda _rl: ("latin-1", []), ic.io.BytesIO) == (False, True)
+    assert ara.foreign_root_absent_ascii(b"import shlex_extra\n", b"shlex") is True
+    assert ara.foreign_root_absent_ascii(b"import shlex\n", b"shlex") is False
+    assert scs.cached_yaml_argument_escapes is ara.cached_yaml_argument_escapes

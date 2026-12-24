@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from . import _bind_source_call, fast_ast_nodes
+from .atomic_review_audit import db_module_name_facts
 from .migration import (
     _db_apply_column_constraint as _db_apply_column_constraint,
     _db_column_check_fact as _db_column_check_fact,
@@ -402,6 +403,12 @@ def _db_python_context_name_mutates(n, name):
 
 
 def _db_python_context_name_stable(name, nodes):
+    scope = _DB_PROJECTION.get()
+    if scope is not None:
+        defs, mutated, has_star = db_module_name_facts(
+            nodes, scope, _db_python_import_names
+        )
+        return not has_star and defs.get(name, 0) == 1 and name not in mutated
     defs = 0
     for n in nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name:

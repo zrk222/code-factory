@@ -28,12 +28,8 @@ from statistics import median
 from typing import Any, NoReturn
 from . import (
     PrefixedCodedError,
-    _ORIG_AST_WALK,
-    _ORIG_ITER_CHILD_NODES,
-    _ORIG_ITER_FIELDS,
     fast_ast_nodes,
     import_context,
-    tree_index,
 )
 from .import_context import (
     CapturedImportInventory,
@@ -623,17 +619,12 @@ def bind_django_fixture_context(
 
 
 def _fixture_literal_candidates(tree, audit):
-    stock = (
-        ast.walk is _ORIG_AST_WALK
-        and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
-        and ast.iter_fields is _ORIG_ITER_FIELDS
-    )
     assign_types = (ast.Assign, ast.AnnAssign)
     candidates = []
-    for node in tree_index(tree)[0] if stock else fast_ast_nodes(tree):
-        if type(node) not in assign_types:
+    for node in fast_ast_nodes(tree):
+        if not isinstance(node, assign_types):
             continue
-        targets = node.targets if type(node) is ast.Assign else [node.target]
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         literal = audit._secret_literal(node)
         target = targets[0] if len(targets) == 1 else None
         if literal is None or not audit._literal_credential_candidate(node, target):

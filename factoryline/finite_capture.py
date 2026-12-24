@@ -4379,31 +4379,16 @@ def _local_provider_events(nodes, parents, aliases, audit, capture=None, argumen
 
 
 def _foreign_provider_batch_aggregate(
-    module,
-    sources,
-    current_hash,
-    audit,
-    aliases,
-    alias_reader,
-    capture_predicate,
-    argument_predicate,
-    inventory_projector,
-    inventory_dependencies,
+    module, sources, current_hash, audit, aliases, alias_reader,
+    capture_predicate, argument_predicate, inventory_projector,
+    inventory_dependencies, foreign_root=None,
 ):
     from .audit_action_refs import foreign_provider_batch_aggregate
 
     return foreign_provider_batch_aggregate(
-        sys.modules[__name__],
-        module,
-        sources,
-        current_hash,
-        audit,
-        aliases,
-        alias_reader,
-        capture_predicate,
-        argument_predicate,
-        inventory_projector,
-        inventory_dependencies,
+        sys.modules[__name__], module, sources, current_hash, audit, aliases,
+        alias_reader, capture_predicate, argument_predicate, inventory_projector,
+        inventory_dependencies, foreign_root,
     )
 
 
@@ -4437,6 +4422,7 @@ def _foreign_provider_mutation_facts(
                 argument_predicate,
                 inventory_projector,
                 inventory_dependencies,
+                foreign_root,
             )
             if fast is not None:
                 return fast

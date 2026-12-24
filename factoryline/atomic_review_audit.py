@@ -7,15 +7,20 @@ correctness or release readiness.
 
 from __future__ import annotations
 
+import ast
 from contextlib import contextmanager
+from functools import lru_cache
 import gc
 from hashlib import sha256
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import re
+import stat
 import sys
 import tempfile
 from threading import RLock
+from types import SimpleNamespace
 import unicodedata
 import uuid
 from typing import Any
@@ -1603,3 +1608,415 @@ def _scan_gc_budget(file_count: int):
                 if _SCAN_GC_DEPTH == 0 and _SCAN_GC_PREVIOUS is not None:
                     gc.set_threshold(*_SCAN_GC_PREVIOUS)
                     _SCAN_GC_PREVIOUS = None
+
+
+_CAPTURE_ASSIGN_NODES = (ast.Assign, ast.AnnAssign, ast.NamedExpr)
+
+
+def _capture_batch_file_parts(fc, module, data, source_hash, audit, alias_reader):
+    try:
+        nodes_f, foreign_aliases, parents_f, bindings_f = fc._foreign_provider_inputs(
+            module, data, source_hash, alias_reader
+        )
+    except (SyntaxError, UnicodeError, AttributeError, TypeError, ValueError):
+        return None
+    events = fc._local_provider_events(
+        nodes_f, parents_f, foreign_aliases, audit, True, None
+    )[0]
+    captures, non_assign = [], []
+    for node in events:
+        (captures if isinstance(node, _CAPTURE_ASSIGN_NODES) else non_assign).append(
+            node
+        )
+    base_facts = set()
+    fc._provider_mutation_facts(
+        tuple(non_assign),
+        foreign_aliases,
+        audit,
+        parents_f,
+        bindings_f,
+        base_facts,
+        None,
+        None,
+    )
+    return (
+        frozenset(base_facts),
+        tuple(captures),
+        foreign_aliases,
+        parents_f,
+        bindings_f,
+    )
+
+
+def _build_capture_manifest(fc, module, sources, digest_fn):
+    rows, wildcard_for_all, total = [], False, 0
+    for source_path, source in sources.items():
+        if not str(source_path).lower().endswith(".py"):
+            continue
+        data = fc._foreign_provider_source_bytes(source)
+        if data is None:
+            wildcard_for_all = True
+            continue
+        total += len(data)
+        if total > 64 * 1024 * 1024:
+            wildcard_for_all = True
+            break
+        rows.append((source_path, data, digest_fn(module, data)))
+    return tuple(rows), wildcard_for_all
+
+
+def _capture_batch_state(fc, module, sources, batch_index, agg_key, digest_fn):
+    val_snapshot = tuple(sources.items())
+    cached = batch_index.get(agg_key)
+    if cached is not None and cached[0] == val_snapshot:
+        return cached[1]
+    manifest, wildcard_for_all = _build_capture_manifest(fc, module, sources, digest_fn)
+    state = (manifest, wildcard_for_all, {})
+    if len(batch_index) < 512:
+        batch_index[agg_key] = (val_snapshot, state)
+    return state
+
+
+def _capture_batch_parts(fc, module, data, source_hash, audit, alias_reader, parts_cache):
+    if source_hash in parts_cache:
+        return parts_cache[source_hash]
+    parts = _capture_batch_file_parts(fc, module, data, source_hash, audit, alias_reader)
+    if len(parts_cache) < 4096:
+        parts_cache[source_hash] = parts
+    return parts
+
+
+def cached_yaml_argument_escapes(module, helpers):
+    """Share the YAML argument-escape predicate across files sharing one scan source map."""
+    consumer_fn, readonly_fn = helpers[0], helpers[1]
+    ctx = getattr(module, "_security_oracle_context", None)
+    src_ctx = getattr(module, "_security_source_context", None)
+    batch_index = ctx.get("_security_provider_batch_index") if type(ctx) is dict else None
+    sources = src_ctx[1] if isinstance(src_ctx, tuple) and len(src_ctx) == 2 else None
+    if isinstance(batch_index, dict) and isinstance(sources, dict):
+        key = (
+            "yaml_arg_escapes",
+            id(sources),
+            tuple((fn, getattr(fn, "__code__", None)) for fn in helpers),
+        )
+        snap = tuple(sources.items())
+        hit = batch_index.get(key)
+        if hit is not None and hit[0] == snap:
+            return hit[1]
+        owner = SimpleNamespace(
+            _security_source_context=src_ctx,
+            _security_oracle_context=ctx,
+            _security_builtin_identity_cache={},
+        )
+
+        def argument_escapes(node, local_aliases, parents):
+            consumer = consumer_fn(node, local_aliases, parents)
+            return consumer is None and not readonly_fn(node, local_aliases, parents, owner)
+
+        argument_escapes._pure_provider_predicate = ("yaml_arg_escapes_v1", id(sources))
+        if len(batch_index) < 512:
+            batch_index[key] = (snap, argument_escapes)
+        return argument_escapes
+
+    def fallback_escapes(node, local_aliases, parents):
+        consumer = consumer_fn(node, local_aliases, parents)
+        return consumer is None and not readonly_fn(node, local_aliases, parents, module)
+
+    return fallback_escapes
+
+
+def _lazy_root_entries(
+    fc, module, manifest, audit, alias_reader, argument_predicate,
+    inventory_projector, foreign_root, silent_fn, file_facts_fn, facts_cache, by_root,
+):
+    rkey = (foreign_root, silent_fn, getattr(silent_fn, "__code__", None))
+    cached = by_root.get(rkey)
+    if cached is not None:
+        return cached
+    entries, error_hashes = [], set()
+    for source_path, data, source_hash in manifest:
+        if silent_fn(module, source_path, data, source_hash, foreign_root):
+            continue
+        if source_hash not in facts_cache:
+            facts = file_facts_fn(
+                fc, module, data, source_hash, audit, alias_reader,
+                argument_predicate, inventory_projector,
+            )
+            if len(facts_cache) < 4096:
+                facts_cache[source_hash] = facts
+        else:
+            facts = facts_cache[source_hash]
+        if facts is None:
+            error_hashes.add(source_hash)
+        else:
+            entries.append((source_hash, facts))
+    result = (tuple(entries), frozenset(error_hashes))
+    if len(by_root) < 256:
+        by_root[rkey] = result
+    return result
+
+
+def foreign_provider_lazy_batch(
+    fc, module, sources, current_hash, audit, aliases, alias_reader,
+    argument_predicate, inventory_projector, foreign_root, batch_index,
+    agg_key, digest_fn, silent_fn, file_facts_fn,
+):
+    """Lazily compute per-file facts only for siblings not silent for `foreign_root`."""
+    manifest, wildcard, state_cache = _capture_batch_state(
+        fc, module, sources, batch_index, ("lazy-root", agg_key), digest_fn
+    )
+    facts_cache = state_cache.setdefault("facts", {})
+    by_root = state_cache.setdefault("by_root", {})
+    entries, error_hashes = _lazy_root_entries(
+        fc, module, manifest, audit, alias_reader, argument_predicate,
+        inventory_projector, foreign_root, silent_fn, file_facts_fn, facts_cache, by_root,
+    )
+    facts = set()
+    for source_hash, file_facts in entries:
+        if source_hash != current_hash:
+            facts.update(file_facts)
+    if wildcard or any(h != current_hash for h in error_hashes):
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts
+
+
+def foreign_provider_capture_batch(
+    fc,
+    module,
+    sources,
+    current_hash,
+    audit,
+    aliases,
+    alias_reader,
+    capture_predicate,
+    foreign_root,
+    batch_index,
+    base_key,
+    resolver,
+    digest_fn,
+    silent_fn,
+):
+    """Lazily parse only non-silent siblings and reuse parts across capture_predicate calls."""
+    agg_key = (
+        "capture-lazy",
+        id(sources),
+        base_key,
+        resolver,
+        getattr(resolver, "__code__", None),
+    )
+    manifest, wildcard, parts_cache = _capture_batch_state(
+        fc, module, sources, batch_index, agg_key, digest_fn
+    )
+    facts = set()
+    for source_path, data, source_hash in manifest:
+        if source_hash == current_hash:
+            continue
+        if foreign_root is not None and silent_fn(
+            module, source_path, data, source_hash, foreign_root
+        ):
+            continue
+        parts = _capture_batch_parts(
+            fc, module, data, source_hash, audit, alias_reader, parts_cache
+        )
+        if parts is None:
+            wildcard = True
+            continue
+        base_facts, captures, foreign_aliases, parents_f, bindings_f = parts
+        facts.update(base_facts)
+        if captures:
+            fc._provider_mutation_facts(
+                captures,
+                foreign_aliases,
+                audit,
+                parents_f,
+                bindings_f,
+                facts,
+                capture_predicate,
+                None,
+            )
+    if wildcard:
+        facts.update((path.partition(".")[0], "*") for path in aliases.values())
+    return facts
+
+
+_IS_NT = os.name == "nt"
+
+
+def _scan_dir_names(parent: Path, root_resolved: Path) -> frozenset[str] | None:
+    """Return directory entry names for a real in-root directory, or None to fall back."""
+    try:
+        st = os.lstat(parent)
+        if not stat.S_ISDIR(st.st_mode):
+            return None
+        resolved = parent.resolve()
+        if not resolved.is_relative_to(root_resolved):
+            return None
+        if not stat.S_ISDIR(os.lstat(parent).st_mode):
+            return None
+        with os.scandir(parent) as it:
+            if _IS_NT:
+                return frozenset(entry.name.casefold() for entry in it)
+            return frozenset(entry.name for entry in it)
+    except OSError:
+        return None
+
+
+def batch_probe_import_path(batch, path: Path, root: Path, stock_code):
+    """Fast directory-indexed live probe preserving exact symlink/in-root checks."""
+    key = str(path)
+    if key in batch.probes:
+        return batch.probes[key][1]
+    name = path.name
+    if (
+        getattr(batch.helper, "__code__", None) is stock_code
+        and root == batch.resolved
+        and name not in {"", ".", ".."}
+    ):
+        dirs = getattr(batch, "_dir_cache", None)
+        if dirs is None:
+            dirs = {}
+            batch._dir_cache = dirs
+        parent = path.parent
+        pkey = str(parent)
+        if pkey not in dirs and len(dirs) < 2048:
+            dirs[pkey] = (parent, _scan_dir_names(parent, batch.resolved))
+        entry = dirs.get(pkey)
+        if entry is not None and entry[1] is not None:
+            lookup = name.casefold() if _IS_NT else name
+            if lookup not in entry[1]:
+                if len(batch.probes) < 16384:
+                    batch.probes[key] = (path, None)
+                    misses = getattr(batch, "_dir_misses", None)
+                    if misses is None:
+                        misses = {}
+                        batch._dir_misses = misses
+                    misses.setdefault(pkey, set()).add(lookup)
+                return None
+    result = batch.helper(path, root)
+    if len(batch.probes) < 16384:
+        batch.probes[key] = (path, result)
+    return result
+
+
+def _probe_is_verified_miss(path: Path, expected, misses_by_dir: dict) -> bool:
+    if expected is not None:
+        return False
+    missed = misses_by_dir.get(str(path.parent))
+    if not missed:
+        return False
+    lookup = path.name.casefold() if _IS_NT else path.name
+    return lookup in missed
+
+
+def batch_probes_current(batch, stock_code) -> bool:
+    """Verify no probed hit changed and no probed miss appeared on disk."""
+    if not batch._stable():
+        return False
+    misses_by_dir = getattr(batch, "_dir_misses", None)
+    if not misses_by_dir or getattr(batch.helper, "__code__", None) is not stock_code:
+        for path, expected in batch.probes.values():
+            if batch.helper(path, batch.resolved) != expected:
+                return False
+        return batch._stable()
+    dirs = getattr(batch, "_dir_cache", {})
+    for pkey, missing_names in misses_by_dir.items():
+        live_names = _scan_dir_names(dirs[pkey][0], batch.resolved)
+        if live_names is None or not missing_names.isdisjoint(live_names):
+            return False
+    for path, expected in batch.probes.values():
+        if _probe_is_verified_miss(path, expected, misses_by_dir):
+            continue
+        if batch.helper(path, batch.resolved) != expected:
+            return False
+    return batch._stable()
+
+
+def _db_collect_node_mutation(n, mutated, import_names_fn):
+    if isinstance(n, ast.Name):
+        if isinstance(n.ctx, (ast.Store, ast.Del)):
+            mutated.add(n.id)
+    elif isinstance(n, ast.arg):
+        mutated.add(n.arg)
+    elif isinstance(n, ast.Attribute):
+        if isinstance(n.ctx, (ast.Store, ast.Del)) and isinstance(n.value, ast.Name):
+            mutated.add(n.value.id)
+    elif isinstance(n, ast.Call):
+        if (
+            isinstance(n.func, ast.Name)
+            and n.func.id in {"setattr", "delattr"}
+            and n.args
+            and isinstance(n.args[0], ast.Name)
+        ):
+            mutated.add(n.args[0].id)
+    elif isinstance(n, (ast.Import, ast.ImportFrom)):
+        mutated.update(import_names_fn(n))
+        return isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)
+    elif isinstance(n, (ast.Global, ast.Nonlocal)):
+        mutated.update(n.names)
+    return False
+
+
+def db_module_name_facts(nodes, scope, import_names_fn):
+    """Build single-pass (def_counts, mutated_names, has_star) cached in _DB_PROJECTION."""
+    if scope is not None:
+        cache = getattr(scope, "name_facts", None)
+        if cache is None:
+            cache = {}
+            scope.name_facts = cache
+        hit = cache.get(id(nodes))
+        if hit is not None and hit[0] is nodes:
+            return hit[1]
+    def_counts, mutated, has_star = {}, set(), False
+    def_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for n in nodes:
+        if isinstance(n, def_types):
+            def_counts[n.name] = def_counts.get(n.name, 0) + 1
+        elif _db_collect_node_mutation(n, mutated, import_names_fn):
+            has_star = True
+    facts = (def_counts, frozenset(mutated), has_star)
+    if scope is not None:
+        scope.name_facts[id(nodes)] = (nodes, facts)
+    return facts
+
+
+@lru_cache(maxsize=256)
+def _compiled_root_word_re(literal: bytes) -> re.Pattern[bytes]:
+    return re.compile(rb"(?<![A-Za-z0-9_])" + re.escape(literal) + rb"(?![A-Za-z0-9_])")
+
+
+def foreign_root_absent_ascii(data: bytes, literal: bytes) -> bool:
+    """Return True when ASCII `literal` does not appear as a whole identifier in `data`."""
+    if literal not in data:
+        return True
+    return _compiled_root_word_re(literal).search(data) is None
+
+
+def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, bytes_io):
+    """Cache (is_utf8, is_ascii) inside a scan batch store or active fingerprint epoch."""
+    enc_cache = store if type(store) is dict else None
+    if enc_cache is None and getattr(epoch, "active", False):
+        enc_cache = getattr(epoch, "encoding_cache", None)
+        if enc_cache is None:
+            enc_cache = {}
+            epoch.encoding_cache = enc_cache
+    cache_key = None
+    if enc_cache is not None and type(data) is bytes:
+        cache_key = (
+            "__utf8_ascii__",
+            source_hash,
+            len(data),
+            detect_encoding,
+            getattr(detect_encoding, "__code__", None),
+            bytes_io,
+        )
+        hit = enc_cache.get(cache_key)
+        if hit is not None and hit[0] == data:
+            return hit[1]
+    try:
+        encoding, _ = detect_encoding(bytes_io(data).readline)
+    except SyntaxError:
+        return None
+    flags = (encoding == "utf-8", data.isascii())
+    if enc_cache is not None and cache_key is not None and len(enc_cache) < 4096:
+        enc_cache[cache_key] = (data, flags)
+    return flags

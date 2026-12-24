@@ -432,15 +432,20 @@ def _writes_builtins_opaquely(nodes):
         for item in node.names
         if item.name == "builtins"
     }
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
-    return any(
-        _patches_built_name(node)
-        or _builtins_reference(node, aliases)
-        and _builtins_use_is_opaque(node, parents)
-        for node in nodes
-    )
+    parents = None
+    for node in nodes:
+        if _patches_built_name(node):
+            return True
+        if _builtins_reference(node, aliases):
+            if parents is None:
+                parents = {
+                    id(child): parent
+                    for parent in nodes
+                    for child in ast.iter_child_nodes(parent)
+                }
+            if _builtins_use_is_opaque(node, parents):
+                return True
+    return False
 
 
 def _writes_module_opaquely(node):
