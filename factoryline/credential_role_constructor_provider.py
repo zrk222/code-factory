@@ -1,7 +1,6 @@
 """Check captured constructor and selector providers without executing code."""
 
 import ast
-from collections import deque
 from concurrent.futures import as_completed
 from .database_context_audit import (
     database_project_exports as database_project_exports,
@@ -495,6 +494,15 @@ _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _binds(node, name):
+    nt = type(node)
+    if nt is ast.Name:
+        return node.id == name and type(node.ctx) in (ast.Store, ast.Del)
+    if nt in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef):
+        return node.name == name
+    if nt is ast.Import:
+        return any((a.asname or a.name.split(".")[0]) == name for a in node.names)
+    if nt is ast.ImportFrom:
+        return any(a.name == "*" or (a.asname or a.name) == name for a in node.names)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return node.name == name
     if isinstance(node, ast.Name):
@@ -1057,16 +1065,9 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            from .import_context import _direct_ast_children
+            from . import _fresh_tree_index
 
-            parents_map = {}
-            queue = deque([tree])
-            while queue:
-                node = queue.popleft()
-                for child in _direct_ast_children(node):
-                    parents_map[id(child)] = node
-                    queue.append(child)
-            self.parents[path] = parents_map
+            self.parents[path] = _fresh_tree_index(tree)[1]
         return valid
 
     def _matches_snapshot(self, path, tree, raw, digest):
@@ -2189,6 +2190,11 @@ def _provider_snapshot(provider):
 
 
 def _helper_identity(value):
+    vt = type(value)
+    if vt is FunctionType:
+        return (_FUNCTION, value, value.__code__)
+    if vt is MethodType:
+        return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, MethodType):
         return (_BOUND_METHOD, value.__self__, value.__func__, value.__func__.__code__)
     if isinstance(value, FunctionType):

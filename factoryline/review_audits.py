@@ -24,6 +24,7 @@ from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+import gc
 from hashlib import sha256
 import json
 from .worker_budget import scan_file_progress, scan_progress
@@ -5644,6 +5645,19 @@ def _security_snapshot_analysis_batch(model_out):
             model_out["source"] = None
 
 
+@contextmanager
+def _scan_gc_budget(file_count: int):
+    previous = gc.get_threshold()
+    tune = file_count >= 8 and sys.implementation.name == "cpython" and sys.version_info < (3, 14) and previous == (700, 10, 10)
+    if tune:
+        gc.set_threshold(20000, 50, 50)
+    try:
+        yield
+    finally:
+        if tune:
+            gc.set_threshold(*previous)
+
+
 def _scan_security_sources(
     workspace: Path,
     files: list[Path],
@@ -5666,6 +5680,24 @@ def _scan_security_sources(
     list[dict[str, Any]],
     list[dict[str, Any]],
 ]:
+    with _scan_gc_budget(len(files)):
+        return _scan_security_sources_inner(
+            workspace, files, tenant_read_calls, tenant_read_bindings,
+            scoped_reads, cache_enabled=cache_enabled,
+            test_file_patterns=test_file_patterns, database_context=database_context,
+            primitive_source_bytes_out=primitive_source_bytes_out,
+            capture_all_sources=capture_all_sources,
+            producer_source_model_out=producer_source_model_out,
+            collection_identity_out=collection_identity_out,
+        )
+
+
+def _scan_security_sources_inner(
+    workspace, files, tenant_read_calls, tenant_read_bindings, scoped_reads=None,
+    *, cache_enabled=True, test_file_patterns=None, database_context=None,
+    primitive_source_bytes_out=None, capture_all_sources=False,
+    producer_source_model_out=None, collection_identity_out=None,
+):
     findings: list[dict[str, Any]] = []
     bindings: list[dict[str, Any]] = []
     outcomes = {"syntax_error": 0, "unreadable": 0, "too_large": 0, "audited": 0}

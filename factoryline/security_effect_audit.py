@@ -666,19 +666,36 @@ def _subtree_ast_sizes(root) -> dict[int, int]:
     return sizes
 
 
-def _bind_security_parents(tree: ast.AST, nodes=None) -> None:
-    _AST, _list = ast.AST, list
-    if nodes is None:
-        stack = [tree]
-        while stack:
-            parent = stack.pop()
-            for child in _direct_ast_children(parent, _AST, _list):
-                child.__dict__["_security_parent"] = parent
-                stack.append(child)
-        return
-    for parent in nodes:
+def _set_direct_security_parents(parent, _AST, _list) -> list:
+    children = []
+    ndict = parent.__dict__
+    if "_fields" in ndict:
         for child in _direct_ast_children(parent, _AST, _list):
             child.__dict__["_security_parent"] = parent
+            children.append(child)
+        return children
+    for field in parent._fields:
+        val = ndict.get(field)
+        if type(val) is _list:
+            for child in val:
+                if isinstance(child, _AST):
+                    child.__dict__["_security_parent"] = parent
+                    children.append(child)
+        elif isinstance(val, _AST):
+            val.__dict__["_security_parent"] = parent
+            children.append(val)
+    return children
+
+
+def _bind_security_parents(tree: ast.AST, nodes=None) -> None:
+    _AST, _list = ast.AST, list
+    if nodes is not None:
+        for parent in nodes:
+            _set_direct_security_parents(parent, _AST, _list)
+        return
+    stack = [tree]
+    while stack:
+        stack.extend(_set_direct_security_parents(stack.pop(), _AST, _list))
 
 
 def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):

@@ -102,6 +102,7 @@ from .database_context_audit import (
 from itertools import islice
 import json
 import os
+import stat
 import sys
 import threading
 from . import _replace_with_retry
@@ -699,8 +700,7 @@ def _owned_ast_query_nodes(epoch, facts, module):
     facts.waiting.pop(module)
     if not all(epoch.index.validate(path) for path in epoch.owned[module]):
         return
-    nodes = facts.nodes
-    pending = [module]
+    nodes, pending, ast_cls, list_cls = facts.nodes, [module], ast.AST, list
     while pending:
         node = pending.pop()
         row = nodes.get(id(node))
@@ -708,7 +708,13 @@ def _owned_ast_query_nodes(epoch, facts, module):
         if module in owners:
             continue
         nodes[id(node)] = (node, *owners, module)
-        pending.extend(ast.iter_child_nodes(node))
+        nd = node.__dict__
+        if "_fields" in nd:
+            pending.extend(ast.iter_child_nodes(node))
+            continue
+        for f in node._fields:
+            v = nd.get(f)
+            pending.extend(c for c in v if isinstance(c, ast_cls)) if type(v) is list_cls else (pending.append(v) if isinstance(v, ast_cls) else None)
 
 
 def _owned_ast_query_covers(epoch, facts, roots):
@@ -1150,7 +1156,7 @@ def _bounded_dump_digest(value):
 
 def _uncached_structural_ast_fingerprint(tree):
     """Hash declared syntax with bounded per-call reuse, excluding sidecars."""
-    memo, active = OrderedDict(), set()
+    memo, active = {}, set()
     sizes = (
         _fast_subtree_ast_sizes(tree)
         if _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
@@ -1170,7 +1176,7 @@ def _uncached_structural_ast_fingerprint(tree):
             active.discard(identity)
             memo[identity] = result
             if len(memo) > 512:
-                memo.popitem(last=False)
+                memo.pop(next(iter(memo)))
             if frames:
                 frames[-1][1].update(result)
             continue
@@ -1193,7 +1199,7 @@ def _uncached_structural_ast_fingerprint(tree):
                 leaf = _bounded_dump_digest(value)
                 memo[identity] = leaf
                 if len(memo) > 512:
-                    memo.popitem(last=False)
+                    memo.pop(next(iter(memo)))
                 digest.update(leaf)
                 continue
             active.add(identity)
@@ -2595,16 +2601,13 @@ def captured_relative_import(root, path, node):
 
 def live_import_path(choice, root):
     """Retain the existing bounded regular-file checks for live resolution."""
-    if not choice.is_file():
+    try:
+        if not stat.S_ISREG(os.lstat(choice).st_mode):
+            return None
+        resolved = choice.resolve()
+        return resolved if resolved.is_relative_to(root) and stat.S_ISREG(os.lstat(choice).st_mode) else None
+    except OSError:
         return None
-    resolved = choice.resolve()
-    return (
-        resolved
-        if resolved.is_relative_to(root)
-        and choice.is_file()
-        and not choice.is_symlink()
-        else None
-    )
 
 
 def unique_import_source(matches, *, strict):
@@ -3563,7 +3566,7 @@ def _security_scope_local_and_nonlocal_names(scope):
     pending = [s for s in statements if isinstance(s, ast.AST)]
     for statement in pending:
         bound.update(_bound_names(statement))
-    stack = list(pending)
+    stack, ast_cls, list_cls = list(pending), ast.AST, list
     while stack:
         node = stack.pop()
         if isinstance(node, nested):
@@ -3572,6 +3575,11 @@ def _security_scope_local_and_nonlocal_names(scope):
             globals_declared.update(node.names)
         elif isinstance(node, ast.Nonlocal):
             nonlocals_declared.update(node.names)
+        elif "_fields" not in node.__dict__:
+            nd = node.__dict__
+            for f in node._fields:
+                v = nd.get(f)
+                stack.extend(c for c in v if isinstance(c, ast_cls)) if type(v) is list_cls else (stack.append(v) if isinstance(v, ast_cls) else None)
         else:
             stack.extend(ast.iter_child_nodes(node))
     return bound - globals_declared - nonlocals_declared, nonlocals_declared
@@ -4086,6 +4094,26 @@ def _security_fixpoint_loop_findings(
 # Native database import, context and receiver proof helpers.
 
 
+def _db_python_collect_bounds(nodes, symbols):
+    bound, mutated_modules, star_import = set(), set(), False
+    effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
+    store_del, defs = (ast.Store, ast.Del), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, defs):
+            bound.add(node.name)
+        elif isinstance(node, ast.ImportFrom):
+            star_import = star_import or any(a.name == "*" for a in node.names)
+        elif isinstance(node, effects) and not _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
+            _db_python_reflective_module_effect(node, symbols, mutated_modules)
+    if star_import:
+        bound.update(symbols)
+    return bound, mutated_modules
+
+
 def _db_python_symbols(tree):
     scope = _DB_PROJECTION.get()
     if scope is not None and tree in scope.symbols:
@@ -4095,23 +4123,7 @@ def _db_python_symbols(tree):
         return {}, set()
     nodes = _db_module_nodes(tree)
     symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
-    bound = set()
-    mutated_modules = set()
-    if any(
-        isinstance(node, ast.ImportFrom)
-        and any(alias.name == "*" for alias in node.names)
-        for node in nodes
-    ):
-        bound.update(symbols)
-    for node in nodes:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            bound.add(node.id)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            bound.add(node.name)
-        elif not _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
-            _db_python_reflective_module_effect(node, symbols, mutated_modules)
+    bound, mutated_modules = _db_python_collect_bounds(nodes, symbols)
     bound.update(
         name for name, qualified in symbols.items() if qualified in mutated_modules
     )
@@ -4204,6 +4216,8 @@ def _db_python_direct_module_effect(node, symbols, bound, mutated_modules):
 
 
 def _db_python_reflective_module_effect(node, symbols, mutated_modules):
+    if not isinstance(node, (ast.Call, ast.Subscript)):
+        return
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)

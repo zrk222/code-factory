@@ -616,22 +616,41 @@ def _track_import_binding(node, unstable, module_calls, imports=None):
             unstable.add(node.value.id)
 
 
+def _push_ast_children(node, append, stock, ast_cls, list_cls):
+    if stock and "_fields" not in node.__dict__:
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                [append(item) for item in val if isinstance(item, ast_cls)]
+            elif isinstance(val, ast_cls):
+                append(val)
+        return
+    [append(item) for item in ast.iter_child_nodes(node)]
+
+
 @_measured_phase("source_index")
 def _stable_import_index(tree):
-    imports, unstable, module_calls = {}, set(), {}
+    from . import _ORIG_ITER_CHILD_NODES
+
+    imports, unstable, module_calls, pending = {}, set(), {}, [tree]
     for stmt in tree.body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             _track_import_binding(stmt, unstable, module_calls, imports)
-    pending = [tree]
-    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    relevant = (ast.Call, ast.Attribute, *definitions)
+    relevant = (ast.Call, ast.Attribute, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    ast_cls, list_cls, name_cls, store_del = ast.AST, list, ast.Name, (ast.Store, ast.Del)
+    stock = ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            unstable.add(node.id)
-        elif isinstance(node, relevant):
+        if type(node) is name_cls:
+            if isinstance(node.ctx, store_del):
+                unstable.add(node.id)
+            continue
+        if isinstance(node, relevant):
             _track_import_binding(node, unstable, module_calls)
-        pending.extend(ast.iter_child_nodes(node))
+        elif isinstance(node, name_cls) and isinstance(node.ctx, store_del):
+            unstable.add(node.id)
+        _push_ast_children(node, pending.append, stock, ast_cls, list_cls)
     return imports, unstable, module_calls
 
 

@@ -4589,6 +4589,37 @@ def _project_provider_inventory(nodes, aliases, parents, bindings, projector):
     return nodes, _provider_alias_bindings(nodes)
 
 
+def _verified_foreign_snapshot_tree(module, data, source_hash, cache=None):
+    """Reuse an already-verified snapshot tree only when bytes, digest and stock parser match."""
+    if ast.parse is not import_context._STOCK_AST_PARSE:
+        return None
+    model = getattr(module, "_security_source_model", None)
+    if model is None or not getattr(model, "bounded", False):
+        return None
+    inventory = getattr(model, "inventory", None)
+    snapshots = getattr(model, "snapshots", None)
+    source_bytes = getattr(model, "source_bytes", None)
+    if not (isinstance(inventory, dict) and isinstance(snapshots, dict) and isinstance(source_bytes, dict)):
+        return None
+    by_sha = cache.get(("foreign_tree_by_sha", id(model))) if isinstance(cache, dict) else None
+    if by_sha is None:
+        by_sha = {sha: (p, snapshots[p]) for p, sha in inventory.items() if p in snapshots}
+        if isinstance(cache, dict) and len(cache) < 4096:
+            cache[("foreign_tree_by_sha", id(model))] = by_sha
+    hit = by_sha.get(source_hash)
+    if hit is None:
+        return None
+    path, tree = hit
+    if (
+        type(tree) is ast.Module
+        and inventory.get(path) == source_hash
+        and getattr(tree, "_oracle_source_sha256", None) == source_hash
+        and source_bytes.get(path) == data
+    ):
+        return tree
+    return None
+
+
 def _foreign_provider_inputs(module, data, source_hash, aliases):
     """Reuse native parse inputs; predicates and mutation interpretation still run."""
     context = getattr(module, "_security_oracle_context", {})
@@ -4597,25 +4628,14 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
         if isinstance(context, dict)
         else None
     )
-    helpers = (
-        ast.parse,
-        ast.walk,
-        ast.iter_child_nodes,
-        aliases,
-        _provider_alias_bindings,
-        _provider_call_argument,
-    )
-    key = (
-        "parsed",
-        source_hash,
-        tuple(
-            (fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None)))
-            for fn in helpers
-        ),
-    )
+    helpers = (ast.parse, ast.walk, ast.iter_child_nodes, aliases, _provider_alias_bindings, _provider_call_argument)
+    key = ("parsed", source_hash, tuple((fn, getattr(fn, "__code__", None), id(getattr(fn, "__defaults__", None))) for fn in helpers))
     if isinstance(cache, dict) and key in cache:
         return cache[key]
-    nodes, parents = _fresh_tree_index(ast.parse(data.decode("utf-8")))
+    tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
+    if tree is None:
+        tree = ast.parse(data.decode("utf-8"))
+    nodes, parents = _fresh_tree_index(tree)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
