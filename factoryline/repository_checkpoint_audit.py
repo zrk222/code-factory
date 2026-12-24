@@ -264,9 +264,7 @@ def _full_repository_trusted_core_decision(generation, results):
             or len(ledger) != len(findings)
             or not isinstance(gate, dict)
             or gate.get("state")
-            != (
-                "DEFECTS_PRESENT" if supported > 0 else "NO_SUPPORTED_DEFECTS_OBSERVED"
-            )
+            != ("DEFECTS_PRESENT" if supported > 0 else "NO_SUPPORTED_DEFECTS_OBSERVED")
             or gate.get("passed") is not False
             or gate.get("clean") is not False
             or gate.get("completeness_state") != expected_completeness

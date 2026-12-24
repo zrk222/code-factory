@@ -756,8 +756,9 @@ def persistent_spawn_pool(workers: int):
         if current is not None and current[1] >= workers:
             return current[0]
         size = max(workers, _SPAWN_POOL_SIZE)
-        _SPAWN_POOL = ProcessPoolExecutor(size, mp_context=multiprocessing.get_context("spawn")), size
-        pool = _SPAWN_POOL[0]
+        context = multiprocessing.get_context("spawn")
+        pool = ProcessPoolExecutor(size, mp_context=context)
+        _SPAWN_POOL = pool, size
         if current is None:
             atexit.unregister(retire_spawn_pool)
             atexit.register(retire_spawn_pool)
@@ -780,38 +781,40 @@ def retire_spawn_pool(reason: str | None = None) -> None:
 _NATIVE_ACCEL_FAILED: str | None = None
 
 
+def _note_native_failure(exc):
+    global _NATIVE_ACCEL_FAILED
+    with _SPAWN_POOL_LOCK:
+        _NATIVE_ACCEL_FAILED = type(exc).__name__
+
+
 def _native_mod():
     """Return optional compiled Rust `_cf_fast` extension if installed and healthy."""
-    global _NATIVE_ACCEL_FAILED
     with _SPAWN_POOL_LOCK:
         if _NATIVE_ACCEL_FAILED is not None:
             return None
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
-        if not all(callable(getattr(mod, n, None)) for n in ("python_file_stats_parallel", "sha256_files_parallel")):
+        if not all(
+            callable(getattr(mod, n, None))
+            for n in ("python_file_stats_parallel", "sha256_files_parallel")
+        ):
             raise AttributeError("Incomplete native API")
         return mod
-    except ModuleNotFoundError as exc:
-        if exc.name != "_cf_fast":
-            with _SPAWN_POOL_LOCK:
-                _NATIVE_ACCEL_FAILED = type(exc).__name__
     except Exception as exc:
-        with _SPAWN_POOL_LOCK:
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
+        if not isinstance(exc, ModuleNotFoundError) or exc.name != "_cf_fast":
+            _note_native_failure(exc)
     return None
 
 
 def native_accelerator_status() -> dict[str, Any]:
     """Report the actual runtime. Never leak loader diagnostics to a viewer."""
-    global _NATIVE_ACCEL_FAILED
     mod = _native_mod()
     try:
         ver = mod.version() if mod is not None else None
         if mod is not None and (not isinstance(ver, str) or not ver.strip()):
             raise ValueError("Invalid version")
     except Exception as exc:
-        with _SPAWN_POOL_LOCK:
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
+        _note_native_failure(exc)
         mod = ver = None
     with _SPAWN_POOL_LOCK:
         reason = _NATIVE_ACCEL_FAILED
@@ -845,7 +848,6 @@ def _batch_value(value, stats):
 
 def _file_batch(paths, *, stats):
     """Require one ordered result per input. Recompute the entire batch on failure."""
-    global _NATIVE_ACCEL_FAILED
 
     names = list(dict.fromkeys(str(Path(p)) for p in paths))
     method = "python_file_stats_parallel" if stats else "sha256_files_parallel"
@@ -859,7 +861,7 @@ def _file_batch(paths, *, stats):
                 result[path] = _batch_value(value, stats)
             return result
         except Exception as exc:
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
+            _note_native_failure(exc)
     result = {}
     for name in names:
         try:
@@ -888,8 +890,6 @@ def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
 # Tracked-file size scans used by the architecture size guard.
 
 SIZE_COVERAGE_MAX_LINES = 6_000
-
-
 SIZE_COVERAGE_MAX_BYTES = 240_000
 
 

@@ -146,9 +146,7 @@ def _ensure_ast_fingerprint_disk_loaded() -> None:
             return
         doc = json.loads(path.read_bytes().decode("utf-8"))
         entries = (
-            doc.get("entries")
-            if isinstance(doc, dict) and doc.get("v") == 3
-            else None
+            doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 3 else None
         )
         if not isinstance(entries, dict):
             return
@@ -180,9 +178,9 @@ def flush_captured_ast_fingerprint_cache() -> None:
         _AST_FP_DISK_DIRTY = False
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps(
-            {"v": 3, "entries": snapshot}, separators=(",", ":")
-        ).encode("utf-8")
+        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
         if len(raw) > _AST_FP_MAX_DISK_BYTES:
             return
         tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"

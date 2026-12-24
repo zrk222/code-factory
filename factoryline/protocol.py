@@ -159,18 +159,9 @@ REQUIRED_COMMANDS = {
     "specline": {"challenge"},
     "forgeline": {"gate", "fill", "challenge", "handoff"},
     "hsf": {"compile", "goldens", "challenge"},
-    "prestige": {
-        "audit",
-        "render-audit",
-        "challenge",
-        "tokens",
-        "verify-tokens",
-        "init",
-        "report",
-        "pr",
-        "ci",
-        "benchmark",
-    },
+    "prestige": set(
+        "audit render-audit challenge tokens verify-tokens init report pr ci benchmark".split()
+    ),
 }
 
 
@@ -233,12 +224,23 @@ def cached_which(name: str) -> str | None:
     if _requires_native_lookup(name):
         return shutil.which(name)
     path = os.environ.get("PATH", os.defpath)
-    key = (shutil.which, name, path, os.environ.get("PATHEXT"), os.getcwd(), "NoDefaultCurrentDirectoryInExePath" in os.environ)
+    key = (
+        shutil.which,
+        name,
+        path,
+        os.environ.get("PATHEXT"),
+        os.getcwd(),
+        "NoDefaultCurrentDirectoryInExePath" in os.environ,
+    )
     with _WHICH_LOCK:
         cached = _WHICH_CACHE.get(key)
     if cached is not None:
         previous, hit = cached
-        if previous == _which_signature(name, path, hit) and os.path.isfile(hit) and os.access(hit, os.X_OK):
+        if (
+            previous == _which_signature(name, path, hit)
+            and os.path.isfile(hit)
+            and os.access(hit, os.X_OK)
+        ):
             return hit
         with _WHICH_LOCK:
             _WHICH_CACHE.pop(key, None)
@@ -843,14 +845,8 @@ def scan_output_contract() -> dict:
 def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
     coverage = result.get("static_security", {}).get("audit_coverage", {})
     coverage = coverage.get("python_ast_security", coverage)
-    keys = (
-        "complete",
-        "measurement_state",
-        "files_discovered",
-        "files_attempted",
-        "files_audited",
-        "inventory_complete",
-        "audit_rate",
+    keys = tuple(
+        "complete measurement_state files_discovered files_attempted files_audited inventory_complete audit_rate".split()
     )
     properties = {
         "state": result.get("state", "INVALID"),

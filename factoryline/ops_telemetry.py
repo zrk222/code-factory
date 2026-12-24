@@ -41,12 +41,9 @@ _PROVENANCE_CACHE_ENTRIES = 64  # installs and worktrees share one cache folder
 _ORIG_COMPILE = builtins.compile
 _ORIG_AST_PARSE = ast.parse
 _PHASE_NAMES = frozenset(
-    {
-        "entrypoint_startup", "cli_parse", "cli_dispatch", "source_inventory",
-        "source_audit", "proof_evaluation", "proof_verification", "child_execution",
-        "child_launch", "child_wait", "child_cleanup", "receipt_payload",
-        "source_read", "source_hash", "source_parse", "source_index",
-    }
+    set(
+        "entrypoint_startup cli_parse cli_dispatch source_inventory source_audit proof_evaluation proof_verification child_execution child_launch child_wait child_cleanup receipt_payload source_read source_hash source_parse source_index".split()
+    )
 )
 _SOURCE_PHASE_NAMES = frozenset(
     {"source_read", "source_hash", "source_parse", "source_index"}
@@ -151,8 +148,16 @@ def _measure_parse(parser, data: bytes, root: Path, path: Path):
     try:
         with _measure_phase("source_parse"):
             tree = parser(data, filename=filename)
-            if compile is _ORIG_COMPILE and builtins.compile is _ORIG_COMPILE and parser is _ORIG_AST_PARSE:
-                checker = getattr(sys.modules.get("factoryline.import_context"), "is_verified_source_compile", None)
+            if (
+                compile is _ORIG_COMPILE
+                and builtins.compile is _ORIG_COMPILE
+                and parser is _ORIG_AST_PARSE
+            ):
+                checker = getattr(
+                    sys.modules.get("factoryline.import_context"),
+                    "is_verified_source_compile",
+                    None,
+                )
                 if checker is not None and checker(hashlib.sha256(data).hexdigest()):
                     return tree
             compile(tree, filename, "exec", dont_inherit=True)

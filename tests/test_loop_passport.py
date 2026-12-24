@@ -1304,4 +1304,3 @@ def test_runtime_decimal_units_rejects_non_finite_values(raw):
 
     with pytest.raises(ValueError, match="must be finite"):
         _runtime_decimal_units(Decimal(raw), "cost_usd", 6)
-

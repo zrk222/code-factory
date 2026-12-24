@@ -5738,9 +5738,7 @@ def test_assemble_with_lock_closes_lock_fd_once(
         "_assemble_locked_state",
         lambda *_args, **_kwargs: {"ok": True},
     )
-    result = assembly._assemble_with_lock(
-        tmp_path, "fd-once", None, None, None, None
-    )
+    result = assembly._assemble_with_lock(tmp_path, "fd-once", None, None, None, None)
     assert result == {"ok": True}
     assert len(closed) == 1
 
@@ -5780,7 +5778,9 @@ def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
             self.size = size
 
         def shutdown(self, wait: bool = True, cancel_futures: bool = False):
-            shutdown_calls.append({"size": self.size, "wait": wait, "cancel_futures": cancel_futures})
+            shutdown_calls.append(
+                {"size": self.size, "wait": wait, "cancel_futures": cancel_futures}
+            )
 
     monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", FakePool)
     monkeypatch.setattr(worker_budget, "_SPAWN_POOL", None)
@@ -5791,4 +5791,3 @@ def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
         assert shutdown_calls == [{"size": 4, "wait": False, "cancel_futures": False}]
     finally:
         worker_budget.retire_spawn_pool()
-

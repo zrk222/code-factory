@@ -868,9 +868,7 @@ def _workspace_namespace_hazard(node, parent=None):
             alias.name.split(".", 1)[0] in _WS_BUILTIN_MODS for alias in node.names
         )
     if t is ast.ImportFrom:
-        return node.module in _WS_BUILTIN_MODS or any(
-            a.name == "*" for a in node.names
-        )
+        return node.module in _WS_BUILTIN_MODS or any(a.name == "*" for a in node.names)
     return False
 
 
@@ -944,93 +942,21 @@ def workspace_builtin_profile(snapshots, files):
     )
     nodes_examined = 0
     namespace_mutation_risk = False
-    fast = (
-        _workspace_namespace_hazard is _STOCK_WS_HAZARD
-        and _workspace_dynamic_exec_risk is _STOCK_WS_DYNAMIC_RISK
-    )
-    ast_cls, list_cls = ast.AST, list
-    name_cls, attr_cls, call_cls = ast.Name, ast.Attribute, ast.Call
-    arg_cls, imp_cls, impfrom_cls = ast.arg, ast.Import, ast.ImportFrom
-    def_nodes, write_ctx = _WS_DEF_NODES, _WS_WRITE_CTX
-    exec_names, builtin_mods = _WS_EXEC_NAMES, _WS_BUILTIN_MODS
-    hazard_names, hazard_attrs, write_attrs = (
-        _WS_HAZARD_NAMES,
-        _WS_HAZARD_ATTRS,
-        _WS_WRITE_ATTRS,
-    )
-    _type, _isinstance = type, isinstance
+    stock_calls = _workspace_dynamic_exec_risk is _STOCK_WS_DYNAMIC_RISK
     for path in sorted(snapshots, key=str):
         pending = [(snapshots[path], None)]
-        pop, append = pending.pop, pending.append
-        if fast:
-            while pending:
-                node, parent = pop()
-                nodes_examined += 1
-                if nodes_examined > 200_000:
-                    profile["nodes_examined"] = nodes_examined
-                    return profile
-                t = _type(node)
-                if not namespace_mutation_risk:
-                    if t is name_cls:
-                        nid = node.id
-                        if nid in exec_names:
-                            if not (_type(parent) is call_cls and parent.func is node):
-                                namespace_mutation_risk = True
-                        elif nid in hazard_names:
-                            namespace_mutation_risk = True
-                    elif t is attr_cls:
-                        attr = node.attr
-                        if attr in hazard_attrs or (
-                            attr in write_attrs and _isinstance(node.ctx, write_ctx)
-                        ):
-                            namespace_mutation_risk = True
-                    elif t in def_nodes:
-                        if node.name in exec_names:
-                            namespace_mutation_risk = True
-                    elif t is arg_cls:
-                        if node.arg in exec_names:
-                            namespace_mutation_risk = True
-                    elif t is imp_cls:
-                        if any(
-                            a.name.split(".", 1)[0] in builtin_mods for a in node.names
-                        ):
-                            namespace_mutation_risk = True
-                    elif t is impfrom_cls:
-                        if node.module in builtin_mods or any(
-                            a.name == "*" for a in node.names
-                        ):
-                            namespace_mutation_risk = True
-                if (
-                    t is call_cls
-                    and _type(node.func) is name_cls
-                    and node.func.id in exec_names
-                ):
-                    risk, extra_nodes, bounded = _STOCK_WS_DYNAMIC_RISK(
-                        node, 200_000 - nodes_examined
-                    )
-                    nodes_examined += extra_nodes
-                    if not bounded or nodes_examined > 200_000:
-                        profile["nodes_examined"] = nodes_examined
-                        return profile
-                    namespace_mutation_risk |= risk
-                ndict = node.__dict__
-                for field in node._fields:
-                    val = ndict.get(field)
-                    if _type(val) is list_cls:
-                        for child in val:
-                            if _isinstance(child, ast_cls):
-                                append((child, node))
-                    elif _isinstance(val, ast_cls):
-                        append((val, node))
-        else:
-            while pending:
-                node, parent = pop()
-                nodes_examined += 1
-                if nodes_examined > 200_000:
-                    profile["nodes_examined"] = nodes_examined
-                    return profile
-                if _workspace_namespace_hazard(node, parent):
-                    namespace_mutation_risk = True
+        while pending:
+            node, parent = pending.pop()
+            nodes_examined += 1
+            if nodes_examined > 200_000:
+                profile["nodes_examined"] = nodes_examined
+                return profile
+            if (
+                not namespace_mutation_risk
+                or _workspace_namespace_hazard is not _STOCK_WS_HAZARD
+            ):
+                namespace_mutation_risk |= _workspace_namespace_hazard(node, parent)
+            if not stock_calls or isinstance(node, ast.Call):
                 risk, extra_nodes, bounded = _workspace_dynamic_exec_risk(
                     node, 200_000 - nodes_examined
                 )
@@ -1039,7 +965,7 @@ def workspace_builtin_profile(snapshots, files):
                     profile["nodes_examined"] = nodes_examined
                     return profile
                 namespace_mutation_risk |= risk
-                pending.extend((child, node) for child in ast.iter_child_nodes(node))
+            pending.extend((child, node) for child in ast.iter_child_nodes(node))
     return {
         "complete": True,
         "namespace_mutation_risk": namespace_mutation_risk,

@@ -8,7 +8,7 @@ import json
 import os
 import re
 import sys
-import time
+from . import _replace_with_retry
 from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from threading import Lock
@@ -376,13 +376,9 @@ _DISK_CACHE_SCHEMA = f"cf.arch-imports.v6.py{sys.version_info[0]}.{sys.version_i
 
 
 def _import_disk_cache_path() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    cache_dir = Path(base) / "factoryline"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(cache_dir, 0o700)
-    except OSError:
-        pass
+    base = os.getenv("LOCALAPPDATA") or os.getenv("XDG_CACHE_HOME")
+    cache_dir = (Path(base) if base else Path.home() / ".cache") / "factoryline"
+    cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     return cache_dir / "arch-import-cache-v1.json"
 
 
@@ -412,10 +408,18 @@ def _load_import_disk_cache() -> None:
             return
         try:
             path = _import_disk_cache_path()
-            if not path.is_file() or path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+            if (
+                not path.is_file()
+                or path.is_symlink()
+                or path.stat().st_size > 16 * 1024 * 1024
+            ):
                 return
             doc = json.loads(path.read_text(encoding="utf-8"))
-            entries = doc.get("entries") if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA else None
+            entries = (
+                doc.get("entries")
+                if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA
+                else None
+            )
             if not isinstance(entries, dict):
                 return
             for hex_key, pair in entries.items():
@@ -439,19 +443,17 @@ def _flush_import_disk_cache() -> None:
             f"{pkg}:{digest.hex()}": [sorted(edges), locals_n]
             for (pkg, digest), (edges, locals_n) in _IMPORT_CACHE.items()
         }
-    target = _import_disk_cache_path()
-    payload = json.dumps({"schema": _DISK_CACHE_SCHEMA, "entries": snapshot}, separators=(",", ":"))
+    try:
+        target = _import_disk_cache_path()
+    except OSError:
+        return
+    payload = json.dumps(
+        {"schema": _DISK_CACHE_SCHEMA, "entries": snapshot}, separators=(",", ":")
+    )
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(payload, encoding="utf-8")
-        for attempt in range(8):
-            try:
-                os.replace(tmp, target)
-                break
-            except OSError as exc:
-                if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)) or attempt == 7:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
+        _replace_with_retry(tmp, target)
         with _IMPORT_LOCK:
             _DISK_CACHE_DIRTY = False
     except OSError:
@@ -923,7 +925,11 @@ def measure_import_coupling(
 
     _load_import_disk_cache()
     root = Path(package_root).resolve()
-    root_pkg = root.name if root.name.isidentifier() else (re.sub(r"\W+", "_", root.name).strip("_") or "_pkg")
+    root_pkg = (
+        root.name
+        if root.name.isidentifier()
+        else (re.sub(r"\W+", "_", root.name).strip("_") or "_pkg")
+    )
     modules = {
         ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__"): p
         for p in sorted(root.rglob("*.py"))

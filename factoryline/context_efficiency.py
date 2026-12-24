@@ -27,13 +27,22 @@ from pathlib import Path
 from statistics import median
 from typing import Any, NoReturn
 from . import (
-    PrefixedCodedError, _ORIG_AST_WALK, _ORIG_ITER_CHILD_NODES,
-    _ORIG_ITER_FIELDS, fast_ast_nodes, import_context, tree_index,
+    PrefixedCodedError,
+    _ORIG_AST_WALK,
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
+    fast_ast_nodes,
+    import_context,
+    tree_index,
 )
 from .import_context import (
-    CapturedImportInventory, application_configuration_names, application_profile_configuration,
-    context_call_evidence, order_context_candidates as _order_selection_rows,
-    prepared_security_snapshot_batch, presentation_role_helpers,
+    CapturedImportInventory,
+    application_configuration_names,
+    application_profile_configuration,
+    context_call_evidence,
+    order_context_candidates as _order_selection_rows,
+    prepared_security_snapshot_batch,
+    presentation_role_helpers,
     _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
     _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
 )
@@ -614,7 +623,11 @@ def bind_django_fixture_context(
 
 
 def _fixture_literal_candidates(tree, audit):
-    stock = ast.walk is _ORIG_AST_WALK and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES and ast.iter_fields is _ORIG_ITER_FIELDS
+    stock = (
+        ast.walk is _ORIG_AST_WALK
+        and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is _ORIG_ITER_FIELDS
+    )
     assign_types = (ast.Assign, ast.AnnAssign)
     candidates = []
     for node in tree_index(tree)[0] if stock else fast_ast_nodes(tree):
@@ -672,23 +685,8 @@ def provider_context_cache_helpers(contracts):
         *presentation_role_helpers(),
         *(
             getattr(roles, name)
-            for name in (
-                "declaration_fact",
-                "function_bindings",
-                "binding_occurrences",
-                "binding_statements",
-                "declared_origins",
-                "resolve_class",
-                "_method_decorators_allowed",
-                "_scope",
-                "_assignment_target",
-                "_name_origins",
-                "_assigned_origins",
-                "_direct_origins",
-                "_imported_attribute",
-                "_container_origins",
-                "_scope_scope_bindings",
-                "_scope_bindings",
+            for name in tuple(
+                "declaration_fact function_bindings binding_occurrences binding_statements declared_origins resolve_class _method_decorators_allowed _scope _assignment_target _name_origins _assigned_origins _direct_origins _imported_attribute _container_origins _scope_scope_bindings _scope_bindings".split()
             )
         ),
         *(

@@ -578,14 +578,18 @@ _NATIVE_CAPABILITY_FUNCS = (
 
 
 def _capability_cache_native() -> bool:
-    return ast.parse is _STOCK_AST_PARSE and (
-        (_capability_reflection_names, _capability_reflection_names.__code__),
-        (
-            _module_has_dynamic_capability_access,
-            _module_has_dynamic_capability_access.__code__,
-        ),
-        (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
-    ) == _NATIVE_CAPABILITY_FUNCS
+    return (
+        ast.parse is _STOCK_AST_PARSE
+        and (
+            (_capability_reflection_names, _capability_reflection_names.__code__),
+            (
+                _module_has_dynamic_capability_access,
+                _module_has_dynamic_capability_access.__code__,
+            ),
+            (_fast_collect_ast_nodes, _fast_collect_ast_nodes.__code__),
+        )
+        == _NATIVE_CAPABILITY_FUNCS
+    )
 
 
 def _provider_capability_cache_path() -> Path | None:
@@ -614,7 +618,9 @@ def _ensure_provider_capability_disk_loaded() -> None:
         if path.stat().st_size > _PROVIDER_CAP_MAX_DISK_BYTES:
             return
         doc = json.loads(path.read_bytes().decode("utf-8"))
-        entries = doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 1 else None
+        entries = (
+            doc.get("entries") if isinstance(doc, dict) and doc.get("v") == 1 else None
+        )
         if not isinstance(entries, dict):
             return
         for key, value in entries.items():
@@ -639,9 +645,9 @@ def _flush_provider_capability_cache() -> None:
         _PROVIDER_CAP_DISK_DIRTY = False
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps(
-            {"v": 1, "entries": snapshot}, separators=(",", ":")
-        ).encode("utf-8")
+        raw = json.dumps({"v": 1, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
         if len(raw) > _PROVIDER_CAP_MAX_DISK_BYTES:
             return
         tmp = path.parent / f".cap-{os.urandom(12).hex()}.tmp"
@@ -665,79 +671,50 @@ def _flush_provider_capability_cache() -> None:
         return
 
 
+def _mock_import_capability(node, aliases):
+    if isinstance(node, ast.Import):
+        return any(a.name.partition(".")[0] == "unittest" for a in node.names)
+    mod = node.module
+    if mod and mod.partition(".")[0] == "unittest":
+        return True
+    for alias in node.names:
+        name = alias.name
+        if name == "*":
+            return True
+        if mod in _DYNAMIC_CAP_MODS and (
+            name in _DYNAMIC_CAP_NAMES
+            or (mod, name) in {("importlib", "import_module"), ("sys", "modules")}
+        ):
+            aliases.add(alias.asname or name)
+    return False
+
+
 def _scan_mock_provider_capability(tree) -> bool:
-    ast_cls, list_cls = ast.AST, list
-    name_cls, attr_cls = ast.Name, ast.Attribute
-    imp_cls, impfrom_cls = ast.Import, ast.ImportFrom
-    dyn_names, dyn_attrs, dyn_mods = (
-        _DYNAMIC_CAP_NAMES,
-        _DYNAMIC_CAP_ATTRS,
-        _DYNAMIC_CAP_MODS,
-    )
-    _type, _isinstance = type, isinstance
-    seen_names: set[str] = set()
-    extra_aliases: set[str] = set()
-    seen_add, extra_add = seen_names.add, extra_aliases.add
+    names, aliases = set(), set()
     pending = [tree]
-    pop, append = pending.pop, pending.append
     while pending:
-        node = pop()
-        t = _type(node)
-        if t is name_cls:
-            nid = node.id
-            if nid in dyn_names:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            if node.id in _DYNAMIC_CAP_NAMES:
                 return True
-            seen_add(nid)
-            continue
-        if t is attr_cls:
-            if node.attr in dyn_attrs:
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _DYNAMIC_CAP_ATTRS:
                 return True
-            val = node.value
-            if _isinstance(val, ast_cls):
-                append(val)
-            continue
-        if t is imp_cls:
-            for alias in node.names:
-                aname = alias.name
-                if aname == "unittest" or aname.startswith("unittest."):
-                    return True
-            continue
-        if t is impfrom_cls:
-            mod = node.module
-            if mod == "unittest" or (mod is not None and mod.startswith("unittest.")):
+            pending.append(node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            if _mock_import_capability(node, aliases):
                 return True
-            for alias in node.names:
-                aname = alias.name
-                if aname == "*":
-                    return True
-                if mod in dyn_mods and (
-                    aname in dyn_names
-                    or mod == "importlib"
-                    and aname == "import_module"
-                    or mod == "sys"
-                    and aname == "modules"
-                ):
-                    extra_add(alias.asname or aname)
-            continue
-        ndict = node.__dict__
-        for field in node._fields:
-            val = ndict.get(field)
-            if _type(val) is list_cls:
-                for item in val:
-                    if _isinstance(item, ast_cls):
-                        append(item)
-            elif _isinstance(val, ast_cls):
-                append(val)
-    return bool(extra_aliases and not extra_aliases.isdisjoint(seen_names))
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    return not aliases.isdisjoint(names)
 
 
 def _mock_provider_capability(raw, *, source_sha256=None, _flush=True):
     global _PROVIDER_CAP_DISK_DIRTY
     if _capability_cache_native():
         digest = (
-            source_sha256
-            if isinstance(source_sha256, str)
-            else sha256(raw).hexdigest()
+            source_sha256 if isinstance(source_sha256, str) else sha256(raw).hexdigest()
         )
         ver = sys.version_info
         key = f"{digest}:{ver[0]}.{ver[1]}.{ver[2]}"

@@ -598,49 +598,38 @@ def _bind_imported_base(root, path, child, source, symbol, tree, contexts, edges
         )
 
 
+def _record_import_use(node, unstable, module_calls):
+    if isinstance(node, ast.Call):
+        fn = node.func
+        if isinstance(fn, ast.Name):
+            unstable.add(fn.id)
+        elif isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+            module_calls.setdefault(fn.value.id, set()).add(fn.attr)
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        unstable.add(node.name)
+    elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            unstable.add(node.value.id)
+
+
 @_measured_phase("source_index")
 def _stable_import_index(tree):
     imports, unstable, module_calls = {}, set(), {}
     for stmt in tree.body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             for a in stmt.names:
-                imports.setdefault(a.asname or a.name.split(".")[0], []).append(stmt.lineno)
-    ast_cls, list_cls, _type, _is = ast.AST, list, type, isinstance
-    name_cls, attr_cls, call_cls, const_cls, load_cls = ast.Name, ast.Attribute, ast.Call, ast.Constant, ast.Load
-    store_del, def_cls = (ast.Store, ast.Del), (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    unstable_add, pending = unstable.add, [tree]
-    pop, append = pending.pop, pending.append
+                name = a.asname or a.name.partition(".")[0]
+                imports.setdefault(name, []).append(stmt.lineno)
+    pending = [tree]
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    relevant = (ast.Call, ast.Attribute, *definitions)
     while pending:
-        node = pop()
-        t = _type(node)
-        if t is const_cls:
-            continue
-        if t is name_cls:
-            if _type(node.ctx) is not load_cls and _is(node.ctx, store_del):
-                unstable_add(node.id)
-            continue
-        if t is attr_cls:
-            val = node.value
-            if _type(node.ctx) is not load_cls and _is(node.ctx, store_del) and _type(val) is name_cls:
-                unstable_add(val.id)
-            if _is(val, ast_cls):
-                append(val)
-            continue
-        if t is call_cls:
-            fn = node.func
-            if _type(fn) is name_cls:
-                unstable_add(fn.id)
-            elif _type(fn) is attr_cls and _type(fn.value) is name_cls:
-                module_calls.setdefault(fn.value.id, set()).add(fn.attr)
-        elif t in def_cls:
-            unstable_add(node.name)
-        ndict = node.__dict__
-        for field in node._fields:
-            val = ndict.get(field)
-            if _type(val) is list_cls:
-                pending.extend(x for x in val if _is(x, ast_cls))
-            elif _is(val, ast_cls):
-                append(val)
+        node = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            unstable.add(node.id)
+        elif isinstance(node, relevant):
+            _record_import_use(node, unstable, module_calls)
+        pending.extend(ast.iter_child_nodes(node))
     return imports, unstable, module_calls
 
 
@@ -649,12 +638,18 @@ def _track_import_binding(node, unstable, module_calls):
         unstable.add(node.id)
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         unstable.add(node.name)
-    elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)) and isinstance(node.value, ast.Name):
+    elif (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        and isinstance(node.value, ast.Name)
+    ):
         unstable.add(node.value.id)
     elif isinstance(node, ast.Call):
         if isinstance(node.func, ast.Name):
             unstable.add(node.func.id)
-        elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+        elif isinstance(node.func, ast.Attribute) and isinstance(
+            node.func.value, ast.Name
+        ):
             module_calls.setdefault(node.func.value.id, set()).add(node.func.attr)
 
 
@@ -666,8 +661,15 @@ def _stable_import_contract(tree, local, before, index=None):
 
 def _stable_base_contract(tree, owner):
     return not any(
-        (isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == owner.name and n is not owner)
-        or (isinstance(n, ast.alias) and (n.asname or n.name.split(".")[0]) == owner.name)
+        (
+            isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name == owner.name
+            and n is not owner
+        )
+        or (
+            isinstance(n, ast.alias)
+            and (n.asname or n.name.split(".")[0]) == owner.name
+        )
         for n in ast.walk(tree)
     )
 

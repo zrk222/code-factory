@@ -1,5 +1,6 @@
 import os
 import stat
+import time
 
 __version__ = "0.56.1"
 
@@ -190,50 +191,47 @@ def _walk_syntax(tree, limit, parents=None):
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
     append = nodes.append
-    if limit is None and parents is None:
-        for parent in nodes:
-            ndict = parent.__dict__
-            for field in parent._fields:
-                val = ndict.get(field)
-                if isinstance(val, ast_cls):
-                    append(val)
-                elif type(val) is list_cls:
-                    for child in val:
-                        if isinstance(child, ast_cls):
-                            append(child)
-        return nodes
     if limit is None:
-        for parent in nodes:
-            ndict = parent.__dict__
-            for field in parent._fields:
-                val = ndict.get(field)
-                if isinstance(val, ast_cls):
-                    append(val)
-                    parents[id(val)] = parent
-                elif type(val) is list_cls:
-                    for child in val:
-                        if isinstance(child, ast_cls):
-                            append(child)
-                            parents[id(child)] = parent
-        return nodes
+        if parents is None:
+            return _walk_unbounded(nodes, append, ast_cls, list_cls)
+        return _walk_with_parents(nodes, append, parents, ast_cls, list_cls)
+    for parent in nodes:
+        for child in ast.iter_child_nodes(parent):
+            if len(nodes) >= limit:
+                return None
+            append(child)
+            if parents is not None:
+                parents[id(child)] = parent
+    return nodes
+
+
+def _walk_unbounded(nodes, append, ast_cls, list_cls):
     for parent in nodes:
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
             if isinstance(val, ast_cls):
-                if len(nodes) >= limit:
-                    return None
                 append(val)
-                if parents is not None:
-                    parents[id(val)] = parent
             elif type(val) is list_cls:
                 for child in val:
                     if isinstance(child, ast_cls):
-                        if len(nodes) >= limit:
-                            return None
                         append(child)
-                        if parents is not None:
-                            parents[id(child)] = parent
+    return nodes
+
+
+def _walk_with_parents(nodes, append, parents, ast_cls, list_cls):
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field)
+            if isinstance(val, ast_cls):
+                append(val)
+                parents[id(val)] = parent
+            elif type(val) is list_cls:
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        append(child)
+                        parents[id(child)] = parent
     return nodes
 
 
@@ -395,3 +393,22 @@ def _bind_source_call(
 
 def _source_binding_helpers():
     return (_source_call_signature, _bind_source_call)
+
+
+def _replace_with_retry(
+    src: str | os.PathLike[str], dst: str | os.PathLike[str]
+) -> None:
+    for attempt in range(8):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if (
+                not (
+                    isinstance(exc, PermissionError)
+                    or getattr(exc, "winerror", None) in (5, 32, 33)
+                )
+                or attempt == 7
+            ):
+                raise
+            time.sleep(0.01 * (attempt + 1))
