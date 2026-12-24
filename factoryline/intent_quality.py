@@ -30,7 +30,13 @@ from .prd_grill import (
     require_clear as require_clear,
 )
 from . import database_context_audit, migration
-from . import fast_ast_nodes
+from . import (
+    _ORIG_AST_WALK,
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
+    fast_ast_nodes,
+    tree_index,
+)
 from .database_context_audit import (
     _DB_PROJECTION,
     _db_module_nodes,
@@ -3681,7 +3687,15 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = sha256(data).hexdigest()
             for node in tree.body:
                 node._oracle_layout = None
-            for node in fast_ast_nodes(tree):
+            if (
+                ast.walk is _ORIG_AST_WALK
+                and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
+                and ast.iter_fields is _ORIG_ITER_FIELDS
+            ):
+                nodes = tree_index(tree)[0]
+            else:
+                nodes = fast_ast_nodes(tree)
+            for node in nodes:
                 node.__dict__["_scan_bound_names"] = None
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):

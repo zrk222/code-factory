@@ -7815,11 +7815,11 @@
     async function queryEvidence(name,input,frame) {
       if (name==="factory.live_status") return frame;
       if (name==="factory.capabilities") {
-        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t)));
+        schemaHashes??=Promise.all(liveReads.map(t=>hashRead(t))).catch(err=>{schemaHashes=null;throw err;});
         const hashes=await schemaHashes;
         const tools=liveReads.map((t,i)=>({name:t.name,schema_sha256:hashes[i],enabled:enabledReads.has(t.name)}));
         ticket={value:globalThis.crypto.randomUUID(),revision:frame.revision,until:performance.now()+30000};
-        return {schema:"factory.live.read.v1",core_version:/*__LIVE_CORE__*/null,tools,ticket:ticket.value,remaining:allowance,
+        return {schema:"factory.live.read.v1",core_version:/*__LIVE_CORE__*/null,tools,ticket:ticket.value,remaining:Math.max(0,allowance-1),
           grants:{execution:false,approval:false,signing:false,publication:false,provider:false}};
       }
       if (!ticket || ticket.value!==input.ticket || ticket.revision!==frame.revision || performance.now()>=ticket.until) return {state:"STALE_TICKET"};
@@ -7838,6 +7838,7 @@
       const base={state:"UNAVAILABLE",authority:"none",evidence_class:"deterministic"};
       if (signal?.aborted) throw signal.reason;
       if (tool.epoch!==permissionEpoch || !enabledReads.has(name) || !readScope()) return base;
+      if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
       const frame=agentView(name==="factory.live_status"?input.since:null);
       const data=frame.state==="READY"?await queryEvidence(name,input,frame):frame;
       if (data.rows || data.events) data.details_sha256=await hashRead(data.rows||data.events);
@@ -7850,6 +7851,7 @@
         revokeDetails();
         return base;
       }
+      allowance--;
       if (name==="factory.prepare" && result.state==="READY") showDraft(result);
       return journalRead(receipt,result,start);
     }
@@ -7887,7 +7889,6 @@
             if (signal?.aborted) throw signal.reason;
             if (!readArgs(info.inputSchema,input)) throw new TypeError("Invalid read parameters");
             if (allowance<=0) return {state:"LIMIT",authority:"none",evidence_class:"deterministic"};
-            allowance--;
             const epoch=permissionEpoch;
             const run=readChain.then(()=>performRead({name,epoch},input,signal));
             readChain=run.catch(()=>{});

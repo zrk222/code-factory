@@ -11,6 +11,11 @@ import sys
 
 STORE = os.path.join(".factory", "agy-findings.json")
 EVENTS = ("post-tool-use", "pre-invocation", "stop")
+SUBPROCESS_TIMEOUTS = {
+    "post-tool-use": 8,
+    "pre-invocation": 8,
+    "stop": 16,
+}
 
 
 def nothing_waiting(payload):
@@ -38,13 +43,15 @@ def answer(event, raw):
         from factoryline.agui import antigravity_hook
     except ImportError:
         # This interpreter has no Code Factory. Use the command on PATH.
+        import shutil
         import subprocess
 
+        executable = shutil.which("factory") or "factory"
         done = subprocess.run(
-            ["factory", "mcp", "hook", event],
+            [executable, "mcp", "hook", event],
             input=raw,
             capture_output=True,
-            timeout=18,
+            timeout=SUBPROCESS_TIMEOUTS.get(event, 8),
             check=True,
         )
         return json.loads(done.stdout)

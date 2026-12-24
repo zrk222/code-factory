@@ -5718,3 +5718,77 @@ def test_timeout_kills_descendant_that_inherits_streams(tmp_path: Path):
     assert execution["timed_out"] is True
     assert execution["cleanup_confirmed"] is True
     assert __import__("time").monotonic() - started < 10
+
+
+def test_assemble_with_lock_closes_lock_fd_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from factoryline import assembly
+
+    closed: list[int] = []
+    real_close = assembly.os.close
+
+    def track_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(assembly.os, "close", track_close)
+    monkeypatch.setattr(
+        assembly,
+        "_assemble_locked_state",
+        lambda *_args, **_kwargs: {"ok": True},
+    )
+    result = assembly._assemble_with_lock(
+        tmp_path, "fd-once", None, None, None, None
+    )
+    assert result == {"ok": True}
+    assert len(closed) == 1
+
+
+def test_write_atomic_json_retries_transient_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from factoryline import contract
+
+    real_replace = contract.os.replace
+    attempts = 0
+
+    def flaky_replace(src, dst):
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise PermissionError("transient reader lock")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(contract.os, "replace", flaky_replace)
+    monkeypatch.setattr(contract.time, "sleep", lambda _s: None)
+    target = tmp_path / "state.json"
+    contract.write_atomic_json(target, {"ok": True})
+    assert attempts == 3
+    assert json.loads(target.read_text(encoding="utf-8")) == {"ok": True}
+
+
+def test_persistent_spawn_pool_resize_does_not_cancel_in_flight_futures(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from factoryline import worker_budget
+
+    shutdown_calls: list[dict[str, object]] = []
+
+    class FakePool:
+        def __init__(self, size: int, **_kwargs):
+            self.size = size
+
+        def shutdown(self, wait: bool = True, cancel_futures: bool = False):
+            shutdown_calls.append({"size": self.size, "wait": wait, "cancel_futures": cancel_futures})
+
+    monkeypatch.setattr("concurrent.futures.ProcessPoolExecutor", FakePool)
+    monkeypatch.setattr(worker_budget, "_SPAWN_POOL", None)
+    try:
+        pool_small = worker_budget.persistent_spawn_pool(2)
+        pool_large = worker_budget.persistent_spawn_pool(8)
+        assert pool_large is not pool_small
+        assert shutdown_calls == [{"size": 4, "wait": False, "cancel_futures": False}]
+    finally:
+        worker_budget.retire_spawn_pool()
+

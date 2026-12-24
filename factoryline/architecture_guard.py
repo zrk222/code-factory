@@ -8,7 +8,7 @@ import json
 import os
 import re
 import sys
-import tempfile
+import time
 from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from threading import Lock
@@ -376,7 +376,14 @@ _DISK_CACHE_SCHEMA = f"cf.arch-imports.v6.py{sys.version_info[0]}.{sys.version_i
 
 
 def _import_disk_cache_path() -> Path:
-    return Path(tempfile.gettempdir()) / "factoryline-arch-import-cache-v1.json"
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    cache_dir = Path(base) / "factoryline"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cache_dir, 0o700)
+    except OSError:
+        pass
+    return cache_dir / "arch-import-cache-v1.json"
 
 
 def _parse_disk_import_entry(
@@ -403,30 +410,24 @@ def _load_import_disk_cache() -> None:
     with _IMPORT_LOCK:
         if _DISK_CACHE_LOADED:
             return
-        _DISK_CACHE_LOADED = True
-    path = _import_disk_cache_path()
-    if not path.is_file() or path.is_symlink():
-        return
-    try:
-        if path.stat().st_size > 16 * 1024 * 1024:
+        try:
+            path = _import_disk_cache_path()
+            if not path.is_file() or path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+                return
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            entries = doc.get("entries") if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA else None
+            if not isinstance(entries, dict):
+                return
+            for hex_key, pair in entries.items():
+                parsed = _parse_disk_import_entry(hex_key, pair)
+                if parsed is not None:
+                    _IMPORT_CACHE[parsed[0]] = parsed[1]
+                if len(_IMPORT_CACHE) >= _IMPORT_CACHE_LIMIT:
+                    break
+        except (OSError, ValueError, TypeError, RecursionError):
             return
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        entries = (
-            doc.get("entries")
-            if isinstance(doc, dict) and doc.get("schema") == _DISK_CACHE_SCHEMA
-            else None
-        )
-    except (OSError, ValueError, TypeError, RecursionError):
-        return
-    if not isinstance(entries, dict):
-        return
-    with _IMPORT_LOCK:
-        for hex_key, pair in entries.items():
-            parsed = _parse_disk_import_entry(hex_key, pair)
-            if parsed is not None:
-                _IMPORT_CACHE[parsed[0]] = parsed[1]
-            if len(_IMPORT_CACHE) >= _IMPORT_CACHE_LIMIT:
-                break
+        finally:
+            _DISK_CACHE_LOADED = True
 
 
 def _flush_import_disk_cache() -> None:
@@ -434,19 +435,25 @@ def _flush_import_disk_cache() -> None:
     with _IMPORT_LOCK:
         if not _DISK_CACHE_DIRTY:
             return
-        _DISK_CACHE_DIRTY = False
         snapshot = {
             f"{pkg}:{digest.hex()}": [sorted(edges), locals_n]
             for (pkg, digest), (edges, locals_n) in _IMPORT_CACHE.items()
         }
     target = _import_disk_cache_path()
-    payload = json.dumps(
-        {"schema": _DISK_CACHE_SCHEMA, "entries": snapshot}, separators=(",", ":")
-    )
+    payload = json.dumps({"schema": _DISK_CACHE_SCHEMA, "entries": snapshot}, separators=(",", ":"))
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, target)
+        for attempt in range(8):
+            try:
+                os.replace(tmp, target)
+                break
+            except OSError as exc:
+                if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)) or attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
+        with _IMPORT_LOCK:
+            _DISK_CACHE_DIRTY = False
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
@@ -846,7 +853,7 @@ def _qualified(module: str, function: str) -> str:
 
 
 def _graph_with_wrapper_calls(
-    parsed: dict[str, frozenset[str]], modules: dict[str, Path], root: Path
+    parsed: dict[str, frozenset[str]], modules: dict[str, Path], root_pkg: str
 ) -> dict[str, set[str]]:
     """Resolve edges, counting literal calls bound to a package import wrapper's def."""
     wrappers = {
@@ -862,7 +869,7 @@ def _graph_with_wrapper_calls(
             origin, _, module = edge.removeprefix(_CALL_MARK).partition("|")
             local = origin.startswith(".")
             if (_qualified(name, origin[1:]) if local else origin) in wrappers:
-                plain.add(module.removeprefix(root.name + ".").lstrip("."))
+                plain.add(module.removeprefix(root_pkg + ".").lstrip("."))
         graph[name] = _resolved_edges(plain, modules, name)
     return graph
 
@@ -916,6 +923,7 @@ def measure_import_coupling(
 
     _load_import_disk_cache()
     root = Path(package_root).resolve()
+    root_pkg = root.name if root.name.isidentifier() else (re.sub(r"\W+", "_", root.name).strip("_") or "_pkg")
     modules = {
         ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__"): p
         for p in sorted(root.rglob("*.py"))
@@ -928,7 +936,7 @@ def measure_import_coupling(
     sizes: dict[str, int] = {}
     for name, path in modules.items():
         # Identical source bytes can resolve a relative import to different siblings.
-        package = ".".join((root.name, *path.parent.relative_to(root).parts))
+        package = ".".join((root_pkg, *path.parent.relative_to(root).parts))
         cached_stat = fast_stats.get(str(path))
         if cached_stat is not None:
             line_count, hex_digest = cached_stat
@@ -944,7 +952,7 @@ def measure_import_coupling(
         parsed[name] = edges
         local_imports += locals_n
     _flush_import_disk_cache()
-    graph = _graph_with_wrapper_calls(parsed, modules, root)
+    graph = _graph_with_wrapper_calls(parsed, modules, root_pkg)
     largest = _tarjan_largest_scc(graph, sizes if report is not None else None)
     if report is not None:
         report.update(_score_modules(rows, graph, sizes))

@@ -1295,3 +1295,13 @@ def test_loop_contract_rejects_ambiguous_or_excessive_bytes(tmp_path):
     with pytest.raises(ValueError, match="duplicate field"):
         load_manifest(manifest)
     assert not verify_loop_passport(path)["valid"]
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity"])
+def test_runtime_decimal_units_rejects_non_finite_values(raw):
+    from decimal import Decimal
+    from factoryline.loop_passport import _runtime_decimal_units
+
+    with pytest.raises(ValueError, match="must be finite"):
+        _runtime_decimal_units(Decimal(raw), "cost_usd", 6)
+

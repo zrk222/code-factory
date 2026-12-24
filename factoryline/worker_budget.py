@@ -756,14 +756,13 @@ def persistent_spawn_pool(workers: int):
         if current is not None and current[1] >= workers:
             return current[0]
         size = max(workers, _SPAWN_POOL_SIZE)
-        context = multiprocessing.get_context("spawn")
-        _SPAWN_POOL = ProcessPoolExecutor(size, mp_context=context), size
+        _SPAWN_POOL = ProcessPoolExecutor(size, mp_context=multiprocessing.get_context("spawn")), size
         pool = _SPAWN_POOL[0]
-    if current is None:
-        atexit.unregister(retire_spawn_pool)
-        atexit.register(retire_spawn_pool)
-    else:
-        current[0].shutdown(wait=False, cancel_futures=True)
+        if current is None:
+            atexit.unregister(retire_spawn_pool)
+            atexit.register(retire_spawn_pool)
+    if current is not None:
+        current[0].shutdown(wait=False, cancel_futures=False)
     return pool
 
 
@@ -784,22 +783,21 @@ _NATIVE_ACCEL_FAILED: str | None = None
 def _native_mod():
     """Return optional compiled Rust `_cf_fast` extension if installed and healthy."""
     global _NATIVE_ACCEL_FAILED
-    if _NATIVE_ACCEL_FAILED is not None:
-        return None
-
+    with _SPAWN_POOL_LOCK:
+        if _NATIVE_ACCEL_FAILED is not None:
+            return None
     try:
         mod = sys.modules.get("_cf_fast") or importlib.import_module("_cf_fast")
-        if not all(
-            callable(getattr(mod, name, None))
-            for name in ("python_file_stats_parallel", "sha256_files_parallel")
-        ):
+        if not all(callable(getattr(mod, n, None)) for n in ("python_file_stats_parallel", "sha256_files_parallel")):
             raise AttributeError("Incomplete native API")
         return mod
     except ModuleNotFoundError as exc:
         if exc.name != "_cf_fast":
-            _NATIVE_ACCEL_FAILED = type(exc).__name__
+            with _SPAWN_POOL_LOCK:
+                _NATIVE_ACCEL_FAILED = type(exc).__name__
     except Exception as exc:
-        _NATIVE_ACCEL_FAILED = type(exc).__name__
+        with _SPAWN_POOL_LOCK:
+            _NATIVE_ACCEL_FAILED = type(exc).__name__
     return None
 
 
@@ -812,14 +810,17 @@ def native_accelerator_status() -> dict[str, Any]:
         if mod is not None and (not isinstance(ver, str) or not ver.strip()):
             raise ValueError("Invalid version")
     except Exception as exc:
-        _NATIVE_ACCEL_FAILED = type(exc).__name__
+        with _SPAWN_POOL_LOCK:
+            _NATIVE_ACCEL_FAILED = type(exc).__name__
         mod = ver = None
+    with _SPAWN_POOL_LOCK:
+        reason = _NATIVE_ACCEL_FAILED
     return {
         "schema": "factory.native-accelerator.v1",
         "backend": "rust" if mod is not None else "python",
         "available": mod is not None,
         "version": str(ver) if ver else None,
-        "fallback_reason": _NATIVE_ACCEL_FAILED,
+        "fallback_reason": reason,
         "fail_closed_fallback": True,
     }
 

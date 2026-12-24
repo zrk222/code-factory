@@ -1529,7 +1529,16 @@ def _build_parser(
     agent_bridge_template.add_argument(
         "--provider",
         required=True,
-        choices=["eve", "junie", "grok_build", "coderabbit", "devin", "generic"],
+        choices=[
+            "eve",
+            "junie",
+            "grok_build",
+            "coderabbit",
+            "devin",
+            "blitzy",
+            "mastra",
+            "generic",
+        ],
     )
     agent_bridge_template.add_argument("--json", action="store_true")
     agent_bridge_mission = agent_bridge_sub.add_parser(

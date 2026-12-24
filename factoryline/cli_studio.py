@@ -926,25 +926,14 @@ def _attach_activity(root: Path, directory: Path) -> str:
 
 
 def _reuse_or_start(root: Path, directory: Path) -> str:
-    lock = directory / "viewer.lock"
-    # Keep the fast path immediate. A cold import can outlast five seconds
-    # under CPU contention. Give the single launch owner a bounded grace period.
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
         if url := _activity_url(root, directory):
             return url
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > 15:
-                    lock.unlink()
-            except FileNotFoundError:
-                pass
-            time.sleep(0.1)
-            continue
-        os.close(fd)
-        try:
+        with _claim_staged_check(directory, "viewer.lock", unlink=True) as locked:
+            if not locked:
+                time.sleep(0.1)
+                continue
             if url := _activity_url(root, directory):
                 return url
             child = _spawn_live(
@@ -958,8 +947,14 @@ def _reuse_or_start(root: Path, directory: Path) -> str:
                     return url
                 time.sleep(delay)
                 delay = min(0.4, delay * 1.5)
-        finally:
-            lock.unlink(missing_ok=True)
+            if child.poll() is None:
+                if callable(terminate := getattr(child, "terminate", None)):
+                    terminate()
+                if callable(wait := getattr(child, "wait", None)):
+                    try:
+                        wait(timeout=2)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
     raise OSError("The local activity viewer could not be reached")
 
 
@@ -1227,32 +1222,40 @@ def _terminal_view(root, directory):
 
 
 @contextmanager
-def _claim_staged_check(directory):
+def _claim_staged_check(directory, name: str = "recheck.lock", *, unlink: bool = False):
     """Hold a kernel lock for the check, even when a session outlives a lease TTL."""
-
-    path = directory / "recheck.lock"
+    path = directory / name
     if path.is_symlink():
-        raise ValueError("Linked recheck lock")
+        raise ValueError(f"Linked {name}")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "r+b"):
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("Invalid recheck lock")
-        try:
-            if os.name == "nt":
-                import msvcrt
+    locked = False
+    try:
+        with os.fdopen(fd, "r+b"):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"Invalid {name}")
+            try:
+                if os.name == "nt":
+                    import msvcrt
 
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                yield False
             else:
-                import fcntl
-
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
-            if exc.errno not in (errno.EACCES, errno.EAGAIN):
-                raise
-            yield False
-        else:
-            yield True
+                yield True
+    finally:
+        if unlink and locked:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _local_check_policy(root, update=None):

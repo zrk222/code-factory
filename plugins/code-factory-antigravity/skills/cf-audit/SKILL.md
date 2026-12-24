@@ -1,43 +1,60 @@
 ---
 name: cf-audit
-description: Audit changed files with Code Factory, read its findings, and open its side pane. Use after editing code, when Code Factory reports a finding, or when the user asks for a Code Factory check.
+description: Unified Code Factory auditor and contract compiler workflow for Antigravity IDE. Use after editing code, when Code Factory reports findings, before committing staged changes, or when compiling targets and contracts.
 ---
 
-# Code Factory audit
+# Code Factory — Auditor & Compiler Workflow
 
-## Check files
+## 1. Fast Per-Edit Audit Loop
 
-Call `factory.audit_file` with up to 25 workspace paths. For each finding, read:
+Call `factory.audit_file` with up to 25 changed workspace paths. Antigravity hooks (`PostToolUse`, `PreInvocation`, `Stop`) automatically audit agent edits and surface new findings.
 
-- `new`: `true` means the last commit did not have it. Fix these first.
-- `severity`: `error` blocks. `warning` and `note` need a look.
-- `line` and `message`: where it is and what to do.
+For each returned file:
 
-If `state` is not `audited`, the file was not checked. Say so.
+- Quote `source_sha256` so the exact audited revision is clear.
+- If `state` is not `audited` (e.g., `missing`, `outside_workspace`, or skipped binary/large file), state explicitly that the file was not checked.
+- Inspect every finding:
+  - `new: true` + `severity: "error"` — **Blocking**. Fix before finishing.
+  - `new: true` + `warning` / `note` — Review and address or explain.
+  - `new: false` — Present in the last commit; do not silently introduce regressions.
+  - `line`, `lane`, `rule`, and `message` — Exact location and remediation guidance.
 
-## False positives
+### False positives
 
-Tell the user which finding is wrong and why. Do not reword code only to hide it.
-Code Factory asks about each finding once, then lets you finish.
+Tell the user which finding is wrong and why. Never obfuscate or reword code merely to hide a finding. Code Factory asks about each blocking finding once, then lets you finish.
 
-## Wider checks
+## 2. Workspace & Staged Verification
 
-- `factory check` in a terminal checks the whole staged change and saves a receipt.
-- `factory.next_action` gives the next step for the workspace.
+Per-file static checks cover syntax, security patterns, and credentials, not full runtime behavior. Always run the repository's test suite and use Code Factory's workspace tools:
 
-## Pane
+- `factory check --staged` (terminal) — Checks the full staged change set and writes a verifiable receipt.
+- `factory.next_action` — Returns the single highest-priority next step for the workspace.
+- `factory.status` — Summarizes workspace gate, receipt, and readiness state.
+- `factory.graph_impact` — Maps blast radius and affected symbols/files before or after edits.
+- `factory.verify_claim` — Verifies whether a concrete claim is backed by current receipts and evidence.
 
-Call `factory.live_panel` to open the side pane. It shows the edited files, their
-findings and the Optimize CPU button.
+## 3. Target & Contract Compilation
 
-## CPU settings
+Use Code Factory's compiler pipeline when turning requirements into verified code:
 
-- `factory doctor --optimize-cpu` previews the Windows CPU steps.
-- `factory doctor --optimize-cpu --revert` restores the earlier power plan.
+- `factory prd grill` — Interrogate and seal PRD/specification ambiguities before coding.
+- `factory target` — Compile and validate target contracts and scope definitions.
+- `factory assemble` — Assemble and verify contract-bound deliverables.
+- `factory studio` — Launch the local interactive review surface for contracts and receipts.
 
-Change CPU settings only when the user asks.
+**Evidence boundaries:** Never invent pass states, never hide `unsupported`/`unavailable`/`not_run` outcomes, and never claim approval, merge, or production readiness without independently verified receipts.
 
-## Turn off the stop gate
+## 4. Live Side Pane
 
-Set `FACTORY_AGY_GATE=off` before starting Antigravity. Findings still show, but
-they no longer hold the agent.
+Call `factory.live_panel` to open the Antigravity side pane. It provides:
+
+- Live metric pills (`Files`, `Blocking`, `New`, `Clean`) and last-checked timestamp.
+- Instant client-side severity filters (`All`, `Blocking`, `New`, `Known`) and search by path, rule, lane, or message.
+- One-click **Fix all blocking**, per-finding **Fix with agent** / **Attach**, and per-file **Open file**.
+- Unified **Workflow** quick-actions (**Check staged**, **Next action**, **Compile / Assemble**).
+- **Optimize CPU** when Windows CPU power settings need tuning.
+
+## 5. CPU Settings & Stop Gate
+
+- `factory doctor --optimize-cpu` previews Windows CPU optimization steps; `--revert` restores the prior power plan. Change CPU settings only when the user asks.
+- Set `FACTORY_AGY_GATE=off` before starting Antigravity to disable the stop gate while keeping live findings visible.

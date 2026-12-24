@@ -110,8 +110,39 @@ def _tail(target: Path) -> tuple[int, str | None]:
         )
     if not name:
         return 0, None
-    prior = json.loads((target / name).read_text(encoding="utf-8"))
-    return index, prior["event_sha256"]
+    try:
+        prior = json.loads((target / name).read_text(encoding="utf-8"))
+        sha = prior["event_sha256"] if isinstance(prior, dict) else None
+        if not isinstance(sha, str):
+            raise ValueError("missing event_sha256")
+        return index, sha
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(
+            f"Code Factory session recorder: ignoring corrupt tail {name}: {exc!r}",
+            file=sys.stderr,
+        )
+        return index, None
+
+
+_LINK_FALLBACK_ERRNOS = {
+    code
+    for name in ("EXDEV", "EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EINVAL")
+    if (code := getattr(errno, name, None)) is not None
+}
+
+
+def _commit_record(temporary: str, path: Path, data: bytes) -> None:
+    try:
+        os.link(temporary, path)
+        return
+    except OSError as exc:
+        if exc.errno not in _LINK_FALLBACK_ERRNOS and not getattr(exc, "winerror", None):
+            raise
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def main() -> int:
@@ -122,58 +153,65 @@ def main() -> int:
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
-    root = Path(os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())).resolve()
-    session_id = str(payload.get("session_id", "unidentified"))
-    session_key = hashlib.sha256(
-        session_id.encode("utf-8", errors="replace")
-    ).hexdigest()[:24]
-    target = root / ".factory" / "session-recorder" / "claude-hooks" / session_key
-    target.mkdir(parents=True, exist_ok=True)
-    with session_lock(target):
-        index, previous = _tail(target)
-        tool_name = (
-            payload.get("tool_name")
-            if isinstance(payload.get("tool_name"), str)
-            else None
+    try:
+        root = Path(os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())).resolve()
+        session_id = str(payload.get("session_id", "unidentified"))
+        session_key = hashlib.sha256(
+            session_id.encode("utf-8", errors="replace")
+        ).hexdigest()[:24]
+        target = root / ".factory" / "session-recorder" / "claude-hooks" / session_key
+        target.mkdir(parents=True, exist_ok=True)
+        with session_lock(target):
+            index, previous = _tail(target)
+            tool_name = (
+                payload.get("tool_name")
+                if isinstance(payload.get("tool_name"), str)
+                else None
+            )
+            tool_input = (
+                payload.get("tool_input")
+                if isinstance(payload.get("tool_input"), dict)
+                else {}
+            )
+            core = {
+                "schema": "factory.claude-hook-event.v1",
+                "event": event,
+                "recorded_at": datetime.now(timezone.utc)
+                .isoformat()
+                .replace("+00:00", "Z"),
+                "session_key": session_key,
+                "tool_name": tool_name,
+                "tool_input_sha256": digest(tool_input),
+                "previous_event_sha256": previous,
+                "authority": {
+                    "observation": True,
+                    "execution": False,
+                    "approval": False,
+                    "sandboxing": False,
+                },
+                "scope_limits": [
+                    "No prompt, tool input, tool output, credential, or environment value is retained.",
+                    "This hook trace is not a governed run receipt; use factory wrap for admission, validation, and licensing.",
+                ],
+            }
+            record = {**core, "event_sha256": digest(core)}
+            event_name = re.sub(r"[^a-z0-9-]+", "-", event.lower())
+            path = target / f"{index + 1:06d}-{event_name}.json"
+            data = canonical(record) + b"\n"
+            fd, temporary = tempfile.mkstemp(prefix=".event-", dir=target)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                _commit_record(temporary, path, data)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+    except Exception as exc:  # noqa: BLE001 - a broken hook must never block Claude Code
+        print(
+            f"Code Factory session recorder skipped {event}: {exc!r}",
+            file=sys.stderr,
         )
-        tool_input = (
-            payload.get("tool_input")
-            if isinstance(payload.get("tool_input"), dict)
-            else {}
-        )
-        core = {
-            "schema": "factory.claude-hook-event.v1",
-            "event": event,
-            "recorded_at": datetime.now(timezone.utc)
-            .isoformat()
-            .replace("+00:00", "Z"),
-            "session_key": session_key,
-            "tool_name": tool_name,
-            "tool_input_sha256": digest(tool_input),
-            "previous_event_sha256": previous,
-            "authority": {
-                "observation": True,
-                "execution": False,
-                "approval": False,
-                "sandboxing": False,
-            },
-            "scope_limits": [
-                "No prompt, tool input, tool output, credential, or environment value is retained.",
-                "This hook trace is not a governed run receipt; use factory wrap for admission, validation, and licensing.",
-            ],
-        }
-        record = {**core, "event_sha256": digest(core)}
-        event_name = re.sub(r"[^a-z0-9-]+", "-", event.lower())
-        path = target / f"{index + 1:06d}-{event_name}.json"
-        fd, temporary = tempfile.mkstemp(prefix=".event-", dir=target)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(canonical(record) + b"\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.link(temporary, path)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
     return 0
 
 

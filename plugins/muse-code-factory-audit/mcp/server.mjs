@@ -2,14 +2,12 @@
 // Read-only access to bounded Muse audit receipts. Scanner text is data only.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { spawnSync } from 'node:child_process';
 import { readinessArgs, readinessReport } from './readiness.mjs';
 
-const STATE_DIR = path.join(process.env.MUSE_PLUGIN_DATA_DIR || os.tmpdir(), 'cf-build-audit', 'receipts');
 const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
 const MAX_FINDINGS_PAGE = 50;
 const MAX_MESSAGE_BYTES = 32_768;
@@ -64,10 +62,10 @@ function isAuthenticatedReceipt(receipt, root, state) {
 }
 
 function readReceipt(workspace) {
-  const root = realpathSync(workspace);
+  const root = realpathSync(projectRoot(realpathSync(workspace)));
   const state = gitState(root);
   if (!state) return { status: 'unavailable', reason: 'Git state could not be verified within bounds; rerun the audit after restoring a readable workspace.' };
-  const file = path.join(STATE_DIR, `${createHash('sha256').update(root).digest('hex')}.json`);
+  const file = path.join(STATE_DIR, 'receipts', `${createHash('sha256').update(root).digest('hex')}.json`);
   let receipt;
   try {
     receipt = JSON.parse(readBoundedFile(file, MAX_RECEIPT_BYTES).toString('utf8'));
@@ -119,7 +117,7 @@ function handleToolCall(message) {
   const args = params.arguments;
   if (!validToolArguments(params.name, args)) return error(message.id, -32602, 'Invalid workspace or pagination');
   let root;
-  try { root = realpathSync(args.workspace); } catch { return result(message.id, toolResult({ status: 'unavailable', reason: 'Workspace cannot be resolved.' })); }
+  try { root = realpathSync(projectRoot(realpathSync(args.workspace))); } catch { return result(message.id, toolResult({ status: 'unavailable', reason: 'Workspace cannot be resolved.' })); }
   if (params.name === 'cf_readiness') {
     const run = spawnSync(process.platform === 'win32' ? 'factory.exe' : 'factory', [...readinessArgs, root], {
       shell: false, windowsHide: true, timeout: 10000, maxBuffer: 16384, encoding: 'utf8',
@@ -177,18 +175,30 @@ function handleMessage(message) {
 
 // Keep ping and discovery responsive while one local worker serializes disk reads
 // and audits. Each request still validates the workspace and its own receipt.
-const { buildAudit, gitState, readBoundedFile, receiptMac } = isMainThread ? {} : await import('../hooks/audit.mjs');
+const { STATE_DIR, buildAudit, gitState, projectRoot, readBoundedFile, receiptMac } = isMainThread ? {} : await import('../hooks/audit.mjs');
 let worker;
 const waiting = [];
 function send(reply) {
   if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`);
 }
+function failureReplyFor(message, code, text) {
+  if (!Array.isArray(message)) {
+    if (typeof message?.method === 'string' && message.method.startsWith('notifications/')) return null;
+    return error(message?.id, code, text);
+  }
+  const replies = message
+    .filter((item) => !(typeof item?.method === 'string' && item.method.startsWith('notifications/')))
+    .map((item) => error(item?.id, code, text));
+  return replies.length ? replies : null;
+}
 function failPending() {
   worker = undefined;
-  for (const id of waiting.splice(0)) send(error(id, -32603, 'Audit worker unavailable.'));
+  for (const pendingMessage of waiting.splice(0)) {
+    send(failureReplyFor(pendingMessage, -32603, 'Audit worker unavailable.'));
+  }
 }
 function enqueue(message) {
-  if (waiting.length >= 8) return send(error(message.id, -32000, 'Local audit queue full.'));
+  if (waiting.length >= 8) return send(failureReplyFor(message, -32000, 'Local audit queue full.'));
   if (!worker) {
     worker = new Worker(new URL(import.meta.url), { execArgv: [] });
     worker.on('message', (reply) => {
@@ -200,17 +210,21 @@ function enqueue(message) {
     worker.once('exit', failPending);
   }
   worker.ref();
-  waiting.push(message.id);
+  waiting.push(message);
   worker.postMessage(message);
 }
 
 function dispatchLine(line) {
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(line); }
+  catch { process.stdout.write(`${JSON.stringify(error(null, -32700, 'Parse error'))}\n`); return; }
+  if (!text.trim()) return;
   let message;
-  try { message = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line)); }
+  try { message = JSON.parse(text); }
   catch { process.stdout.write(`${JSON.stringify(error(null, -32700, 'Parse error'))}\n`); return; }
   if (message?.method === 'tools/call' ||
       (Array.isArray(message) && message.some(item => item?.method === 'tools/call'))) {
-    try { enqueue(message); } catch { send(error(message?.id, -32603, 'Audit unavailable.')); }
+    try { enqueue(message); } catch { send(failureReplyFor(message, -32603, 'Audit unavailable.')); }
   } else send(handleMessage(message));
 }
 

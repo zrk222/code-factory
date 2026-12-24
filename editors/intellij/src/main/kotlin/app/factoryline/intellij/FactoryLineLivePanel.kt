@@ -70,7 +70,7 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
     companion object {
         private val digest = Regex("[0-9a-f]{64}")
 
-        fun parse(json: String, now: Long, reopen: String? = null): LivePanelSignal? = runCatching {
+        fun parse(json: String, now: Long, reopen: String? = null, continuing: String? = null): LivePanelSignal? = runCatching {
             val marker = JsonParser.parseString(json).asJsonObject
             if (marker.get("schema")?.asString != "factory.live-panel.v1" ||
                 marker.get("host")?.asString !in setOf("jetbrains", "junie")
@@ -85,16 +85,22 @@ internal data class LivePanelSignal(val port: Int, val workspace: String, val st
                 it.asString
             }
             LivePanelSignal(port, workspace, started, viewer).takeIf {
-                // Only a manual health probe may revisit an older marker for the already loaded URL.
+                // Only a manual health probe or reconnect to a previously attached stream
+                // may revisit an older marker for the already known URL.
                 port in 1..65_535 && digest.matches(workspace) &&
-                    if (reopen == null) it.isFresh(now) else started in 0..now && it.activity == reopen
+                    if (reopen == null) {
+                        it.isFresh(now) || (continuing != null && started in 0..now && it.activity == continuing)
+                    } else {
+                        started in 0..now && it.activity == reopen
+                    }
             }
         }.getOrNull()
 
-        fun allowsNavigation(url: String, port: Int): Boolean = runCatching {
-            val uri = URI(url)
-            uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == port && uri.userInfo == null
-        }.getOrDefault(false)
+        fun allowsNavigation(url: String, port: Int): Boolean =
+            url == "about:blank" || runCatching {
+                val uri = URI(url)
+                uri.scheme == "http" && uri.host == "127.0.0.1" && uri.port == port && uri.userInfo == null
+            }.getOrDefault(false)
     }
 }
 
@@ -112,6 +118,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     @Volatile private var pending = false
     private var browser: JBCefBrowser? = null
     @Volatile private var loadedUrl: String? = null
+    @Volatile private var lastLoadedUrl: String? = null
     @Volatile private var allowedPort = 0
 
     @Synchronized
@@ -119,12 +126,15 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         if (watcher != null || project.isDisposed) return
         watcher = AppExecutorUtil.getAppScheduledExecutorService().scheduleWithFixedDelay({
             if (!userDismissed && !pending && canOpenAutomatically()) {
-                val signal = runCatching { currentSignal() }.getOrNull()
+                val prior = lastLoadedUrl
+                val signal = runCatching { currentSignal(continuing = prior) }.getOrNull()
                 if (signal != null && signal.activity != loadedUrl) {
                     pending = true
                     ApplicationManager.getApplication().invokeLater {
                         try {
-                            if (!userDismissed && canOpenAutomatically() && signal.isFresh(System.currentTimeMillis())) {
+                            if (!userDismissed && canOpenAutomatically() &&
+                                (signal.isFresh(System.currentTimeMillis()) || signal.activity == prior)
+                            ) {
                                 show(signal.activity, manual = false)
                             }
                         } finally {
@@ -140,7 +150,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
             FactoryLineSettings.instance().autoOpenLive() && JBCefApp.isSupported()
 
-    private fun currentSignal(reopen: String? = null): LivePanelSignal? {
+    private fun currentSignal(reopen: String? = null, continuing: String? = null): LivePanelSignal? {
         val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
         val factory = root.resolve(".factory")
         if (!Files.isDirectory(factory, NOFOLLOW_LINKS) || factory.toRealPath() != factory) return null
@@ -148,7 +158,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         return Files.newDirectoryStream(factory, "live*").use { directories ->
             directories.asSequence().take(32)
                 .filter { liveDirectoryName.matches(it.fileName.toString()) }
-                .mapNotNull { readSignal(it, now, reopen) }
+                .mapNotNull { readSignal(it, now, reopen, continuing) }
                 .sortedByDescending { it.started }
                 // An attached pane checks its own stream. Never replace it with an
                 // older marker merely because a newer workspace is starting up.
@@ -156,13 +166,13 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         }
     }
 
-    private fun readSignal(directory: Path, now: Long, reopen: String?): LivePanelSignal? = runCatching {
+    private fun readSignal(directory: Path, now: Long, reopen: String?, continuing: String?): LivePanelSignal? = runCatching {
         if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || directory.toRealPath() != directory) return null
         val marker = directory.resolve("panel.json")
         if (!Files.isRegularFile(marker, NOFOLLOW_LINKS) || marker.toRealPath() != marker) return null
         Files.newInputStream(marker, NOFOLLOW_LINKS).use { input ->
             val bytes = input.readNBytes(4_097)
-            if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now, reopen)
+            if (bytes.size > 4_096) null else LivePanelSignal.parse(bytes.toString(Charsets.UTF_8), now, reopen, continuing)
                 ?.takeIf { it.matchesProject(directory.parent.parent.toString(), directory.fileName.toString()) }
         }
     }.getOrNull()
@@ -221,20 +231,26 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
             ContentFactory.getInstance().createContent(view.component, "Code Factory Live", false).also {
                 it.setDisposer(view)
                 manager.addContent(it)
-                manager.addContentManagerListener(object : ContentManagerListener {
+                val listener = object : ContentManagerListener {
                     override fun contentRemoved(event: ContentManagerEvent) {
-                        if (event.content === it && !project.isDisposed) {
-                            userDismissed = true
-                            loadedUrl = null
-                            browser = null
+                        if (event.content === it) {
+                            manager.removeContentManagerListener(this)
+                            if (!project.isDisposed) {
+                                userDismissed = true
+                                loadedUrl = null
+                                lastLoadedUrl = null
+                                browser = null
+                            }
                         }
                     }
-                })
+                }
+                manager.addContentManagerListener(listener)
             }
         }
         if (activity != loadedUrl) {
             browser?.loadURL(activity)
             loadedUrl = activity
+            lastLoadedUrl = activity
         }
         manager.setSelectedContent(content, false)
         toolWindow.show()

@@ -14920,3 +14920,25 @@ def test_live_icon_returns_to_the_main_factory_view(tmp_path, start):
             page.wait_for_function("scrollY === 0")
             assert page.url == url  # stays in place, so the panel settings survive
             assert errors == []
+
+
+def test_agy_load_raises_on_corrupt_store_instead_of_wiping(tmp_path: Path):
+    from factoryline.agui import AguiError, _AGY_STORE, _agy_load
+
+    store = tmp_path / _AGY_STORE
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{corrupt json", encoding="utf-8")
+    with pytest.raises(AguiError) as exc:
+        _agy_load(tmp_path)
+    assert exc.value.code == "AGY_STORE_CORRUPT"
+
+
+def test_webmcp_read_review_rejects_non_list_or_oversized_gaps():
+    from factoryline.webmcp import read_review
+
+    reasons = {"UNVERIFIED": "unverified"}
+    bad_type = {"total": 0, "files": 2, "omitted": 0, "items": [], "gaps": {"UNVERIFIED": "not-a-list"}}
+    assert read_review(bad_type, reasons) is None
+    oversized = {"total": 0, "files": 2, "omitted": 0, "items": [], "gaps": {"UNVERIFIED": [1, 2, 1]}}
+    assert read_review(oversized, reasons) is None
+

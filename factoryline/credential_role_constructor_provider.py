@@ -38,7 +38,9 @@ from importlib import import_module
 from . import intent_quality as iq
 from . import review_audits as audit
 from .import_context import binding_walker_epoch
+from .import_context import captured_source_ast_fingerprint
 from .import_context import epoch_binding_occurrences
+from .import_context import flush_captured_ast_fingerprint_cache
 from .import_context import provider_walk
 from .runtime_audit_integrity import _conditional_module_name
 from .security_configuration import _canonical
@@ -5260,13 +5262,39 @@ def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=
 
 
 _DEFAULT_SNAPSHOT_MODEL = security_snapshot_model
+_STOCK_AST_PARSE = ast.parse
+_STOCK_ORACLE_TREE_FP_CODE = audit._oracle_tree_fingerprint.__code__
+_STOCK_MEASURE_PARSE = audit._measure_parse
 
 
-def _captured_security_snapshot_model(audit, root, snapshots, sources, *, own):
+def _captured_security_snapshot_model(
+    audit, root, snapshots, sources, *, own, fresh_capture=False
+):
     """Fingerprint a just-captured generation once; own the model from those digests."""
-    fingerprints = {
-        path: audit._oracle_tree_fingerprint(tree) for path, tree in snapshots.items()
-    }
+    use_cache = (
+        fresh_capture
+        and ast.parse is _STOCK_AST_PARSE
+        and getattr(audit._oracle_tree_fingerprint, "__code__", None)
+        is _STOCK_ORACLE_TREE_FP_CODE
+        and getattr(audit, "_measure_parse", None) is _STOCK_MEASURE_PARSE
+    )
+    if use_cache:
+        fingerprints = {}
+        for path, tree in snapshots.items():
+            raw = sources.get(path)
+            digest = getattr(tree, "_oracle_source_sha256", None)
+            if isinstance(raw, bytes) and isinstance(digest, str):
+                fingerprints[path] = captured_source_ast_fingerprint(
+                    tree, raw, digest, flush=False
+                )
+            else:
+                fingerprints[path] = audit._oracle_tree_fingerprint(tree)
+        flush_captured_ast_fingerprint_cache()
+    else:
+        fingerprints = {
+            path: audit._oracle_tree_fingerprint(tree)
+            for path, tree in snapshots.items()
+        }
     selected = {path: sources.get(path) for path in snapshots}
     if not own or not all(isinstance(raw, bytes) for raw in selected.values()):
         return fingerprints, None
@@ -5537,8 +5565,18 @@ def security_source_snapshots(
                 audit.MAX_BYTES,
             )
         )
+    native_parse = (
+        getattr(audit.contracts, "bound_snapshots", None) is iq.bound_snapshots
+        and getattr(audit.contracts, "_oracle_source_snapshots", None)
+        is iq._oracle_source_snapshots
+    )
     snapshot_fingerprints, model = _captured_security_snapshot_model(
-        audit, root, snapshots, source_bytes, own=model_out is not None
+        audit,
+        root,
+        snapshots,
+        source_bytes,
+        own=model_out is not None,
+        fresh_capture=native_parse,
     )
     if model_out is not None:
         model_out["source"] = model

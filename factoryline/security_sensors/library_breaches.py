@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import sys
+import threading
 import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
@@ -40,6 +41,7 @@ ECOSYSTEM_NAMES = {
 
 Fetch = Callable[[list[dict]], list[dict]]
 _CACHE: dict[tuple[str, str, str], tuple[str, ...]] = {}
+_CACHE_LOCK = threading.Lock()
 
 _REQ_LINE = re.compile(
     r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?P<spec>[^;#]*)"
@@ -201,7 +203,8 @@ def _query_chunk(chunk: list, fetch: Fetch, entries: dict) -> None:
         except ValueError as exc:
             entries[key] = _entry(key, "UNKNOWN", error=str(exc))
             continue
-        _CACHE[key] = ids
+        with _CACHE_LOCK:
+            _CACHE[key] = ids
         entries[key] = _from_ids(key, ids)
 
 
@@ -214,10 +217,13 @@ def _classify(uniq: list, max_pkgs: int) -> tuple[dict, list]:
             entries[key] = _entry(key, "UNPINNED")
         elif i >= max_pkgs:
             entries[key] = _entry(key, "UNKNOWN", error="over package cap")
-        elif key in _CACHE:
-            entries[key] = _from_ids(key, _CACHE[key])
         else:
-            todo.append(key)
+            with _CACHE_LOCK:
+                cached = _CACHE.get(key)
+            if cached is not None:
+                entries[key] = _from_ids(key, cached)
+            else:
+                todo.append(key)
     return entries, todo
 
 

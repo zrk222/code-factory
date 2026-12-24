@@ -11,16 +11,21 @@ const LEVEL = { error: vscode.DiagnosticSeverity.Error, warning: vscode.Diagnost
 const SCAN_TIMEOUT_MS = 20_000;
 const MAX_CONCURRENT_SCANS = 2;
 const inFlight = new Set<string>();
-const rescan = new Map<string, vscode.TextDocument>();
+const rescan = new Map<string, { document: vscode.TextDocument; manual: boolean }>();
 let running = 0;
 
 function runScan(root: string, workspace?: vscode.Uri): Promise<string> {
-  const command = vscode.workspace.getConfiguration("factoryline").get<string>("command", "factory");
+  const command = vscode.workspace.getConfiguration("factoryline", workspace).get<string>("command", "factory");
+  const executable = factoryExecutable(command);
   const host = workspace?.scheme === "file" ? nativeLiveHost() : undefined;
   const live = workspace && host ? { root: workspace.fsPath, host } : undefined;
   return new Promise((resolve, reject) => {
-    childProcess.execFile(factoryExecutable(command), singleFileScanArgs(root, live), { timeout: SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
-      (error, out) => (scanCompleted(error as never) ? resolve(out) : reject(error ?? new Error("FactoryLine scan failed"))));
+    childProcess.execFile(
+      executable,
+      singleFileScanArgs(root, live, executable),
+      { cwd: workspace?.fsPath, timeout: SCAN_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, windowsHide: true },
+      (error, out) => (scanCompleted(error as never) ? resolve(out) : reject(error ?? new Error("FactoryLine scan failed"))),
+    );
   });
 }
 
@@ -30,12 +35,17 @@ async function scanDocument(diagnostics: vscode.DiagnosticCollection, document: 
     return;
   }
   const key = document.uri.toString();
-  if (inFlight.has(key) || running >= MAX_CONCURRENT_SCANS) { rescan.set(key, document); return; }
+  if (inFlight.has(key) || running >= MAX_CONCURRENT_SCANS) {
+    const queued = rescan.get(key);
+    rescan.set(key, { document, manual: manual || Boolean(queued?.manual) });
+    return;
+  }
   inFlight.add(key);
   running += 1;
   const version = document.version;
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-scan-"));
+  let dir: string | undefined;
   try {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "factoryline-scan-"));
     await fs.writeFile(path.join(dir, path.basename(document.fileName)), document.getText(), "utf8");
     const workspace = vscode.workspace.getWorkspaceFolder(document.uri)?.uri;
     const specs = scanDiagnosticSpecs(await runScan(dir, workspace), document.fileName);
@@ -53,9 +63,14 @@ async function scanDocument(diagnostics: vscode.DiagnosticCollection, document: 
   } finally {
     inFlight.delete(key);
     running -= 1;
-    await fs.rm(dir, { recursive: true, force: true });
-    const next = rescan.entries().next().value as [string, vscode.TextDocument] | undefined;
-    if (next) { rescan.delete(next[0]); if (!next[1].isClosed) void scanDocument(diagnostics, next[1], false); }
+    if (dir) {
+      const cleanupDir = dir;
+      await fs.rm(cleanupDir, { recursive: true, force: true }).catch(() => {
+        setTimeout(() => { void fs.rm(cleanupDir, { recursive: true, force: true }).catch(() => {}); }, 2_000).unref?.();
+      });
+    }
+    const next = rescan.entries().next().value as [string, { document: vscode.TextDocument; manual: boolean }] | undefined;
+    if (next) { rescan.delete(next[0]); if (!next[1].document.isClosed) void scanDocument(diagnostics, next[1].document, next[1].manual); }
   }
 }
 
@@ -65,7 +80,9 @@ export function registerScanOnSave(context: vscode.ExtensionContext): void {
   const enabled = () => vscode.workspace.getConfiguration("factoryline").get<boolean>("scanOnSave", false);
   if (enabled() && vscode.workspace.isTrusted) {
     // Pay the CLI's cold start once, before the first save.
-    void fs.mkdtemp(path.join(os.tmpdir(), "factoryline-warm-")).then(dir => runScan(dir).catch(() => "").finally(() => fs.rm(dir, { recursive: true, force: true })));
+    void fs.mkdtemp(path.join(os.tmpdir(), "factoryline-warm-")).then(dir =>
+      runScan(dir).catch(() => "").finally(() => fs.rm(dir, { recursive: true, force: true }).catch(() => {})),
+    ).catch(() => {});
   }
   context.subscriptions.push(
     diagnostics,

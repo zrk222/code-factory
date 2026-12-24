@@ -8,49 +8,307 @@
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 body {
-  margin: 0; padding: 16px;
+  margin: 0; padding: 14px;
   background: var(--color-background-primary, #fff);
   color: var(--color-text-primary, #1f1f1f);
-  font: 13px/1.5 var(--font-sans, system-ui, sans-serif);
+  font: 13px/1.45 var(--font-sans, system-ui, -apple-system, sans-serif);
 }
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-h1 { font-size: 15px; margin: 0; flex: 1 1 auto; }
-h2 { font-size: 13px; margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.title-group { display: flex; align-items: baseline; gap: 8px; flex: 1 1 130px; min-width: 0; }
+h1 { font-size: 15px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+h2 {
+  font-size: 12.5px; margin: 0; overflow-wrap: anywhere; font-weight: 600;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
 p { margin: 0; }
+.muted { color: var(--color-text-secondary, #5c5c5c); }
+#updated { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
 button {
-  font: inherit; color: inherit; cursor: pointer; min-height: 28px; padding: 3px 10px;
+  font: inherit; font-size: 12px; color: inherit; cursor: pointer;
+  min-height: 26px; padding: 3px 9px;
   background: var(--color-background-secondary, #f3f3f3);
-  border: 1px solid var(--color-border-primary, #c9c9c9); border-radius: 6px;
+  border: 1px solid var(--color-border-primary, #c9c9c9);
+  border-radius: 6px;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
 }
 button:hover:not(:disabled) { background: var(--color-background-tertiary, #e7e7e7); }
-button:focus-visible { outline: 2px solid var(--color-ring-primary, #2563eb); outline-offset: 1px; }
-button:disabled { opacity: .6; cursor: progress; }
-.muted { color: var(--color-text-secondary, #5c5c5c); }
-#summary { margin: 10px 0 14px; font-weight: 600; }
-#status { min-height: 20px; }
-.file { border-top: 1px solid var(--color-border-secondary, #e2e2e2); padding: 12px 0; }
-.file > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.file > div h2 { flex: 1 1 160px; }
-ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+button:active:not(:disabled) { transform: scale(0.97); }
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--color-ring-primary, #2563eb);
+  outline-offset: 1px;
+}
+button:disabled { opacity: 0.55; cursor: progress; }
+button.danger {
+  border-color: var(--color-border-danger, #c62828);
+  color: var(--color-text-danger, var(--color-border-danger, #c62828));
+  font-weight: 600;
+}
+button.primary { font-weight: 600; }
+button.sent {
+  border-color: #16a34a;
+  color: #15803d;
+}
+#refresh.checking {
+  background-image: linear-gradient(
+    110deg,
+    transparent 25%,
+    rgba(37, 99, 235, 0.14) 50%,
+    transparent 75%
+  );
+  background-size: 200% 100%;
+  animation: cf-sheen 1s linear infinite;
+}
+
+.hero {
+  position: relative;
+  display: flex; align-items: center; gap: 10px;
+  margin: 10px 0 8px; padding: 9px 11px; border-radius: 9px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border: 1px solid var(--color-border-secondary, #e2e2e2);
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+.hero[data-state="clean"] {
+  border-color: #16a34a;
+  background: color-mix(in srgb, #16a34a 9%, var(--color-background-secondary, #f6f6f6));
+}
+.hero[data-state="blocking"] {
+  border-color: var(--color-border-danger, #c62828);
+  background: color-mix(in srgb, #c62828 8%, var(--color-background-secondary, #f6f6f6));
+}
+.hero[data-state="review"] {
+  border-color: var(--color-border-warning, #b26a00);
+  background: color-mix(in srgb, #b26a00 8%, var(--color-background-secondary, #f6f6f6));
+}
+.ring-wrap { position: relative; width: 38px; height: 38px; flex: 0 0 38px; }
+.ring-wrap svg { width: 38px; height: 38px; transform: rotate(-90deg); display: block; }
+.ring-track { fill: none; stroke: var(--color-border-secondary, #dcdcdc); stroke-width: 3.5; }
+.ring-arc {
+  fill: none; stroke: var(--color-ring-primary, #2563eb); stroke-width: 3.5;
+  stroke-linecap: round; stroke-dasharray: 100.53; stroke-dashoffset: 100.53;
+  transition: stroke-dashoffset 0.38s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.2s ease;
+}
+.hero[data-state="clean"] .ring-arc { stroke: #16a34a; }
+.hero[data-state="blocking"] .ring-arc { stroke: var(--color-border-danger, #c62828); }
+.hero[data-state="review"] .ring-arc { stroke: var(--color-border-warning, #b26a00); }
+.ring-label {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 10.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.hero[data-state="clean"] .ring-label { color: #16a34a; font-size: 14px; }
+.hero-copy { flex: 1 1 auto; min-width: 0; }
+.hero-title { font-size: 13px; font-weight: 700; line-height: 1.25; }
+.momentum { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.chip {
+  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  background: var(--color-background-primary, #fff);
+  border: 1px solid var(--color-border-secondary, #dcdcdc);
+  font-variant-numeric: tabular-nums;
+}
+.chip.good { border-color: #16a34a; color: #15803d; }
+
+.burst-layer { position: absolute; left: 30px; top: 28px; pointer-events: none; }
+.burst-dot {
+  position: absolute; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--dot-color, #16a34a);
+  animation: cf-burst 640ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.metric.pop .value { animation: cf-pop 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+
+@keyframes cf-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+@keyframes cf-sheen {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes cf-burst {
+  0% { transform: translate(0, 0) scale(1); opacity: 1; }
+  100% { transform: translate(var(--dx, 0px), var(--dy, 0px)) scale(0.2); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .burst-dot { display: none !important; }
+}
+
+.metrics {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px; margin: 10px 0 8px;
+}
+.metric {
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 6px 8px; border-radius: 7px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border: 1px solid var(--color-border-secondary, #e2e2e2);
+}
+.metric .label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+.metric .value { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric[data-tone="danger"] {
+  border-color: var(--color-border-danger, #c62828);
+}
+.metric[data-tone="danger"] .value {
+  color: var(--color-text-danger, var(--color-border-danger, #c62828));
+}
+.metric[data-tone="warning"] {
+  border-color: var(--color-border-warning, #b26a00);
+}
+.metric[data-tone="warning"] .value {
+  color: var(--color-text-warning, var(--color-border-warning, #b26a00));
+}
+
+.quick-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 8px 0; padding: 7px 8px; border-radius: 7px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border: 1px solid var(--color-border-secondary, #e2e2e2);
+}
+.quick-label {
+  font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.04em; margin-right: 2px;
+}
+
+.filter-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 8px 0 6px;
+}
+.pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.pill {
+  min-height: 24px; padding: 2px 8px; font-size: 11.5px; border-radius: 999px;
+}
+.pill[aria-pressed="true"] {
+  background: var(--color-ring-primary, #2563eb);
+  border-color: var(--color-ring-primary, #2563eb);
+  color: #fff;
+  font-weight: 600;
+}
+#filter {
+  flex: 1 1 140px; min-width: 120px; min-height: 26px; padding: 3px 8px;
+  font: inherit; font-size: 12px; color: inherit;
+  background: var(--color-background-primary, #fff);
+  border: 1px solid var(--color-border-primary, #c9c9c9);
+  border-radius: 6px;
+}
+
+#summary { margin: 4px 0 2px; font-weight: 600; font-size: 12.5px; }
+#status { min-height: 18px; font-size: 12px; margin-bottom: 6px; }
+
+.file { border-top: 1px solid var(--color-border-secondary, #e2e2e2); padding: 10px 0; }
+.file-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.file-head h2 { flex: 1 1 150px; }
+.badge {
+  font-size: 11px; padding: 1px 6px; border-radius: 999px;
+  background: var(--color-background-secondary, #f3f3f3);
+  border: 1px solid var(--color-border-secondary, #dcdcdc);
+  font-variant-numeric: tabular-nums;
+}
+.badge[data-tone="danger"] {
+  border-color: var(--color-border-danger, #c62828);
+  color: var(--color-text-danger, var(--color-border-danger, #c62828));
+}
+
+ul { list-style: none; margin: 7px 0 0; padding: 0; display: grid; gap: 6px; }
 li {
-  padding: 8px 10px; border-radius: 6px;
+  padding: 7px 9px; border-radius: 6px;
   background: var(--color-background-secondary, #f6f6f6);
   border-left: 3px solid var(--color-border-primary, #9a9a9a);
 }
 li[data-level="blocking"] { border-left-color: var(--color-border-danger, #c62828); }
 li[data-level="new"] { border-left-color: var(--color-border-warning, #b26a00); }
 li p { overflow-wrap: anywhere; }
+.meta {
+  font-size: 11.5px; margin-bottom: 2px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.empty { padding: 12px 0; font-size: 12.5px; }
+.mode-toggle { display: inline-flex; gap: 3px; }
+.guide-card {
+  margin: 8px 0; padding: 8px 10px; border-radius: 7px;
+  background: var(--color-background-secondary, #f6f6f6);
+  border: 1px solid var(--color-border-secondary, #e2e2e2);
+  font-size: 12px;
+}
+.guide-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.guide-step { padding: 2px 7px; border-radius: 999px; background: var(--color-background-primary, #fff); border: 1px solid var(--color-border-secondary, #dcdcdc); }
+.sha-badge { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 10.5px; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <header>
-  <h1>Code Factory</h1>
-  <button id="cpu" type="button" hidden>Optimize CPU</button>
-  <button id="refresh" type="button" disabled>Check again</button>
+  <div class="title-group">
+    <h1>Code Factory</h1>
+    <span id="updated" class="muted" aria-live="off"></span>
+  </div>
+  <div class="header-actions">
+    <div class="mode-toggle" role="group" aria-label="View mode">
+      <button id="mode-guided" type="button" class="pill" data-mode="guided" aria-pressed="false">Guided</button>
+      <button id="mode-pro" type="button" class="pill" data-mode="pro" aria-pressed="true">Pro</button>
+    </div>
+    <button id="fix-all" type="button" class="danger" hidden>Fix all blocking</button>
+    <button id="cpu" type="button" hidden>Optimize CPU</button>
+    <button id="refresh" type="button" class="primary" disabled>Check again</button>
+  </div>
 </header>
-<p id="summary">Loading…</p>
+
+<section id="hero" class="hero" data-state="ready" aria-label="Workspace readiness">
+  <div class="ring-wrap" aria-hidden="true">
+    <svg viewBox="0 0 38 38">
+      <circle class="ring-track" cx="19" cy="19" r="16"></circle>
+      <circle id="ring-arc" class="ring-arc" cx="19" cy="19" r="16"></circle>
+    </svg>
+    <span id="ring-label" class="ring-label">·</span>
+  </div>
+  <div class="hero-copy">
+    <div id="hero-title" class="hero-title">Ready to guard</div>
+    <p id="summary" class="muted">Loading…</p>
+    <div id="momentum" class="momentum" hidden></div>
+  </div>
+  <div id="burst-layer" class="burst-layer" aria-hidden="true"></div>
+</section>
+
+<section id="guide-card" class="guide-card" aria-label="Guided workflow" hidden>
+  <strong>3-step Code Factory loop</strong>
+  <div class="guide-steps muted">
+    <span class="guide-step">1. Edit → Auto-audited</span>
+    <span class="guide-step">2. Fix blocking issues</span>
+    <span class="guide-step">3. Verify &amp; Compile</span>
+  </div>
+</section>
+
+<section class="metrics" aria-label="Audit metrics">
+  <div class="metric" id="m-files"><span class="label muted">Files</span><span class="value">0</span></div>
+  <div class="metric" id="m-blocking"><span class="label muted">Blocking</span><span class="value">0</span></div>
+  <div class="metric" id="m-new"><span class="label muted">New</span><span class="value">0</span></div>
+  <div class="metric" id="m-clean"><span class="label muted">Clean</span><span class="value">0</span></div>
+</section>
+
+<section id="quick-actions" class="quick-actions" aria-label="Auditor and compiler actions" hidden>
+  <span class="quick-label muted">Workflow</span>
+  <button id="act-staged" type="button">Check staged</button>
+  <button id="act-impact" type="button" data-pro-only="true">Graph impact</button>
+  <button id="act-proof" type="button" data-pro-only="true">Mutation proof</button>
+  <button id="act-compile" type="button">Compile / Assemble</button>
+  <button id="act-next" type="button">Next action</button>
+</section>
+
+<section class="filter-bar" aria-label="Filter findings">
+  <div class="pills" role="group" aria-label="Severity filter">
+    <button class="pill" type="button" data-filter="all" aria-pressed="true">All</button>
+    <button class="pill" type="button" data-filter="blocking" aria-pressed="false">Blocking</button>
+    <button class="pill" type="button" data-filter="new" aria-pressed="false">New</button>
+    <button class="pill" type="button" data-filter="known" aria-pressed="false">Known</button>
+  </div>
+  <input id="filter" type="search" placeholder="Filter file, rule, lane, message…" aria-label="Filter findings by path, rule, lane, or message">
+</section>
+
 <p id="status" class="muted" role="status" aria-live="polite"></p>
 <main id="files"></main>
 <script>/*__BUNDLE__*/</script>

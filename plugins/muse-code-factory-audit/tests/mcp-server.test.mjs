@@ -177,3 +177,14 @@ test('runHook honors explicit event matching and ignores unrelated hook events',
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('server skips blank stdin lines without emitting parse errors', () => {
+  const input = `\n   \r\n${JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping' })}\n\n`;
+  const child = spawnSync(process.execPath, [server], { input, encoding: 'utf8', timeout: 5_000 });
+  assert.equal(child.status, 0, child.stderr);
+  const lines = child.stdout.trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].id, 42);
+  assert.deepEqual(lines[0].result, {});
+});
+

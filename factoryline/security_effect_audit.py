@@ -540,17 +540,88 @@ def bounded_ast_text(node):
     return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
 
 
-def _compact_ast_text(node):
-    if isinstance(node, list):
+_MISSING = object()
+_STDLIB_AST_MODS = frozenset({"ast", "_ast"})
+_AST_CLASS_META: dict[
+    type, tuple[str, str, tuple[str, ...], bool, bool, frozenset[str]]
+] = {}
+
+
+def _compact_ast_text(
+    node,
+    _list_cls=list,
+    _ast_cls=ast.AST,
+    _type=type,
+    _isinstance=isinstance,
+    _repr=repr,
+    _meta_cache=_AST_CLASS_META,
+    _missing=_MISSING,
+    _show_none=_SHOW_NONE,
+    _location=_LOCATION,
+    _stdlib_mods=_STDLIB_AST_MODS,
+):
+    t = _type(node)
+    if t is _list_cls:
+        if not node:
+            return "[]"
         return "[" + ", ".join(map(_compact_ast_text, node)) + "]"
-    if not isinstance(node, ast.AST):
-        return repr(node)
-    cls = type(node)
+    if not _isinstance(node, _ast_cls):
+        if _isinstance(node, _list_cls):
+            return "[" + ", ".join(map(_compact_ast_text, node)) + "]"
+        return _repr(node)
+    ndict = node.__dict__
+    if "_fields" not in ndict and "_attributes" not in ndict:
+        meta = _meta_cache.get(t)
+        if meta is None and t.__module__ in _stdlib_mods:
+            fields = t._fields
+            attrs = t._attributes
+            name = t.__name__
+            meta = (
+                name,
+                name + "()",
+                fields,
+                bool(attrs),
+                attrs == _location,
+                frozenset(f for f in fields if getattr(t, f, _missing) is None),
+            )
+            _meta_cache[t] = meta
+        if meta is not None:
+            cls_name, empty_repr, fields, has_attrs, is_loc, none_defaults = meta
+            if not fields and not has_attrs:
+                return empty_repr
+            if has_attrs:
+                if not is_loc:
+                    return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+                end_lineno = ndict.get("end_lineno", _missing)
+                end_col_offset = ndict.get("end_col_offset", _missing)
+                if end_lineno is _missing:
+                    end_lineno = node.end_lineno
+                if end_col_offset is _missing:
+                    end_col_offset = node.end_col_offset
+                if end_lineno is None or end_col_offset is None:
+                    return ast.dump(node, include_attributes=True, **_DUMP_OPTIONS)
+            parts = []
+            parts_append = parts.append
+            for name in fields:
+                value = ndict.get(name, _missing)
+                if value is _missing:
+                    value = getattr(node, name)
+                if value is None and not _show_none and name in none_defaults:
+                    continue
+                parts_append(name + "=" + _compact_ast_text(value))
+            if has_attrs:
+                lineno = ndict["lineno"]
+                col_offset = ndict["col_offset"]
+                parts_append(
+                    f"lineno={lineno!r}, col_offset={col_offset!r}, "
+                    f"end_lineno={end_lineno!r}, end_col_offset={end_col_offset!r}"
+                )
+            return cls_name + "(" + ", ".join(parts) + ")"
     fields, attributes = node._fields, node._attributes
     if not fields and not attributes:
-        return cls.__name__ + "()"
+        return t.__name__ + "()"
     if attributes and (
-        attributes != _LOCATION
+        attributes != _location
         or node.end_lineno is None
         or node.end_col_offset is None
     ):
@@ -558,7 +629,7 @@ def _compact_ast_text(node):
     parts = []
     for name in fields:
         value = getattr(node, name)
-        if value is None and not _SHOW_NONE and getattr(cls, name, ...) is None:
+        if value is None and not _show_none and getattr(t, name, ...) is None:
             continue
         parts.append(name + "=" + _compact_ast_text(value))
     if attributes:
@@ -566,7 +637,7 @@ def _compact_ast_text(node):
             f"lineno={node.lineno!r}, col_offset={node.col_offset!r}, "
             f"end_lineno={node.end_lineno!r}, end_col_offset={node.end_col_offset!r}"
         )
-    return cls.__name__ + "(" + ", ".join(parts) + ")"
+    return t.__name__ + "(" + ", ".join(parts) + ")"
 
 
 def _node_subtree_total(node, sizes: dict[int, int]) -> int:
@@ -603,25 +674,69 @@ def _queue_unmeasured_children(node, sizes: dict[int, int], stack: list) -> None
 
 def _subtree_ast_sizes(root) -> dict[int, int]:
     """Single-pass O(N) DAG-safe bottom-up AST node counts capped at 129."""
-    if not isinstance(root, ast.AST):
+    ast_cls, list_cls = ast.AST, list
+    _id, _type, _isinstance = id, type, isinstance
+    if not _isinstance(root, ast_cls):
         return {}
     sizes: dict[int, int] = {}
     active: set[int] = set()
     stack: list[tuple[ast.AST, bool]] = [(root, False)]
+    stack_pop, stack_append = stack.pop, stack.append
+    active_add, active_discard = active.add, active.discard
     while stack:
-        node, done = stack.pop()
-        nid = id(node)
+        node, done = stack_pop()
+        nid = _id(node)
         if done:
-            active.discard(nid)
-            sizes[nid] = _node_subtree_total(node, sizes)
+            active_discard(nid)
+            total = 1
+            ndict = node.__dict__
+            for field in node._fields:
+                val = ndict.get(field)
+                if _type(val) is list_cls:
+                    for item in val:
+                        if _isinstance(item, ast_cls):
+                            total += sizes[_id(item)]
+                            if total > 128:
+                                total = 129
+                                break
+                    if total > 128:
+                        break
+                elif _isinstance(val, ast_cls):
+                    total += sizes[_id(val)]
+                    if total > 128:
+                        total = 129
+                        break
+                elif _isinstance(val, list_cls):
+                    for item in val:
+                        if _isinstance(item, ast_cls):
+                            total += sizes[_id(item)]
+                            if total > 128:
+                                total = 129
+                                break
+                    if total > 128:
+                        break
+            sizes[nid] = total
             continue
         if nid in sizes:
             continue
         if nid in active:
             return {}
-        active.add(nid)
-        stack.append((node, True))
-        _queue_unmeasured_children(node, sizes, stack)
+        active_add(nid)
+        stack_append((node, True))
+        ndict = node.__dict__
+        for field in node._fields:
+            val = ndict.get(field)
+            if _type(val) is list_cls:
+                for item in val:
+                    if _isinstance(item, ast_cls) and _id(item) not in sizes:
+                        stack_append((item, False))
+            elif _isinstance(val, ast_cls):
+                if _id(val) not in sizes:
+                    stack_append((val, False))
+            elif _isinstance(val, list_cls):
+                for item in val:
+                    if _isinstance(item, ast_cls) and _id(item) not in sizes:
+                        stack_append((item, False))
     return sizes
 
 

@@ -129,21 +129,24 @@ def developer_memory_snapshot(root: Path) -> dict[str, Any]:
     """Return a cache-bounded local next-proof projection for Studio surfaces."""
     workspace = Path(root).resolve()
     key = str(workspace)
-    now = monotonic()
     with _developer_memory_cache_lock:
+        now = monotonic()
         cached = _developer_memory_cache.get(key)
         if (
             cached is not None
             and (now - cached[0]) * 1000 < DEVELOPER_MEMORY_REFRESH_INTERVAL_MS
         ):
-            brief = cached[1]
-            cache_state = "reused"
-            age_ms = int((now - cached[0]) * 1000)
+            brief, cache_state = cached[1], "reused"
+            age_ms = max(0, int((now - cached[0]) * 1000))
         else:
-            brief = developer_memory_brief(workspace)
-            _developer_memory_cache[key] = (now, brief)
-            cache_state = "fresh"
-            age_ms = 0
+            brief = None
+    if brief is None:
+        brief = developer_memory_brief(workspace)
+        with _developer_memory_cache_lock:
+            _developer_memory_cache[key] = (monotonic(), brief)
+            while len(_developer_memory_cache) > 64:
+                _developer_memory_cache.pop(next(iter(_developer_memory_cache)))
+        cache_state, age_ms = "fresh", 0
     return {
         "schema": "factory.studio.developer-memory.v1",
         "marker": "DEVELOPER_MEMORY_STUDIO_CACHED",
@@ -3313,28 +3316,25 @@ class _StudioHandler(BaseHTTPRequestHandler):
         api_routes: dict[str, Callable[[], None]] = {
             "/api/status": self._serve_status,
             "/api/dashboard": lambda: self._serve_token_json(studio_dashboard),
-            "/api/delivery-evidence": lambda: self._serve_token_json(
-                studio_delivery_evidence
-            ),
+            "/api/delivery-evidence": lambda: self._serve_token_json(studio_delivery_evidence),
             "/api/activity": lambda: self._serve_token_json(activity_snapshot),
             "/api/savings": lambda: self._serve_token_json(public_savings_report),
-            "/api/developer-memory": lambda: self._serve_token_json(
-                developer_memory_snapshot
-            ),
+            "/api/developer-memory": lambda: self._serve_token_json(developer_memory_snapshot),
             "/api/graph-ops": lambda: self._serve_token_json(self._graph_ops_payload),
             "/api/janitor": lambda: self._serve_token_json(self._janitor_payload),
-            "/api/studio-audit": lambda: self._serve_token_json(
-                lambda root: deep_scan_projection(root)[0]
-            ),
+            "/api/studio-audit": lambda: self._serve_token_json(lambda r: deep_scan_projection(r)[0]),
             "/api/test-report": lambda: self._serve_token_json(read_junit_report),
             "/api/coverage-report": lambda: self._serve_token_json(
-                lambda root: read_runtime_coverage_report(root, include_files=True)
+                lambda r: read_runtime_coverage_report(r, include_files=True)
             ),
         }
         return api_routes.get(self.path)
 
     def do_GET(self) -> None:
         """Serve only the Studio shell and its public boundary status."""
+        if not self._has_local_host():
+            self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            return
         handler = self._get_route_handler()
         if handler is None:
             self._error(404, "NOT_FOUND", "route not found")
@@ -3367,10 +3367,10 @@ class _StudioHandler(BaseHTTPRequestHandler):
         }
 
     def _drain_rejected_body(self, content_length: int) -> None:
-        if 0 < content_length <= MAX_BODY_BYTES:
+        if content_length > 0:
             self.connection.settimeout(UNAUTHORIZED_DRAIN_TIMEOUT_SECONDS)
             try:
-                self.rfile.read(content_length)
+                self.rfile.read(min(content_length, MAX_BODY_BYTES))
             except (TimeoutError, socket.timeout, OSError):
                 pass
 
@@ -3388,13 +3388,12 @@ class _StudioHandler(BaseHTTPRequestHandler):
             return None
         if length <= 0 or length > MAX_BODY_BYTES:
             self.close_connection = True
+            self._drain_rejected_body(length)
             self._error(413, "BODY_LIMIT", f"body must be 1-{MAX_BODY_BYTES} bytes")
             return None
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(payload, dict):
-            raise StudioRequestError(
-                "JSON_OBJECT_REQUIRED", "request must be a JSON object"
-            )
+            raise StudioRequestError("JSON_OBJECT_REQUIRED", "request must be a JSON object")
         return payload
 
     def _stop_activity_from_studio(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3436,21 +3435,16 @@ class _StudioHandler(BaseHTTPRequestHandler):
         if not self._is_post_route():
             self._reject_post(404, "NOT_FOUND", "route not found")
             return
+        if not self._has_local_host():
+            self._reject_post(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            return
         if not self._has_valid_token():
-            self._reject_post(
-                403, "TOKEN_REQUIRED", "valid Studio session token required"
-            )
+            self._reject_post(403, "TOKEN_REQUIRED", "valid Studio session token required")
             return
         if self.path in {"/api/integrations/linear", "/api/integrations/issues"}:
             origins = self.headers.get_all("Origin")
-            if not self._has_local_host() or (
-                origins and origins != [f"http://{self.headers['Host']}"]
-            ):
-                self.close_connection = True
-                length = self._content_length()
-                if length is not None:
-                    self._drain_rejected_body(length)
-                    self._error(403, "ORIGIN_REJECTED", "Use the local Studio URL")
+            if origins and origins != [f"http://{self.headers['Host']}"]:
+                self._reject_post(403, "ORIGIN_REJECTED", "Use the local Studio URL")
                 return
         try:
             payload = self._read_post_payload()
@@ -3458,25 +3452,13 @@ class _StudioHandler(BaseHTTPRequestHandler):
                 return
             result = self._dispatch_post_payload(payload)
         except StudioRequestError as exc:
-            self._json(
-                exc.status,
-                {
-                    "schema": "factory.studio.error.v1",
-                    "code": exc.code,
-                    "message": exc.message,
-                    "failure": exc.guidance,
-                },
-            )
+            self._json(exc.status, {"schema": "factory.studio.error.v1", "code": exc.code, "message": exc.message, "failure": exc.guidance})
             return
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._error(400, "JSON_INVALID", "request body must be valid UTF-8 JSON")
             return
         except Exception as exc:
-            self._error(
-                500,
-                "INTERNAL_ERROR",
-                f"{type(exc).__name__}: request failed before an artifact was committed",
-            )
+            self._error(500, "INTERNAL_ERROR", f"{type(exc).__name__}: request failed before an artifact was committed")
             return
         self._json(201, result)
 
@@ -3550,8 +3532,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _scope_pulse(self):
         """A local invalidation hint. Only a fresh Git comparison can confirm scope."""
-
-        paths = getattr(self.server, "review_paths", ())
+        with _FRAME_LOCK:
+            paths = getattr(self.server, "review_paths", ())
         if not paths:
             return None
         stamps = tuple(map(_review_marker, paths))
@@ -3560,34 +3542,38 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
     def _staged_pin(self, root, daily):
         if daily.get("scope", "staged") != "staged":
             return None
-        pin = _staged_review_pin(root, self.server.review_paths)
+        with _FRAME_LOCK:
+            paths = getattr(self.server, "review_paths", ())
+        pin = _staged_review_pin(root, paths)
         return (pin, self._scope_pulse(), daily) if pin else None
 
     def _conditional_scope(self, root):
-        saved = getattr(self.server, "staged_view", None)
+        with _FRAME_LOCK:
+            saved = getattr(self.server, "staged_view", None)
         if not saved or monotonic() >= saved[0]:
             return None
         _, pin, response = saved
         if self.headers.get("If-None-Match") != response[1]:
             return None
         _, daily = live._workspace_operations(root)
-        if (
-            pin == self._staged_pin(root, daily or {})
-            and saved is self.server.staged_view
-        ):
-            return response
+        if pin == self._staged_pin(root, daily or {}):
+            with _FRAME_LOCK:
+                if saved is getattr(self.server, "staged_view", None):
+                    return response
         return None
 
     def _context(self, root):
         from .repo_coordination import _review_git_state
 
-        self.server.staged_view = self._verified_pin = None
+        self._verified_pin = None
+        with _FRAME_LOCK:
+            self.server.staged_view = None
         try:
-            self.server.review_paths, initial_head = _review_git_state(
-                root, monotonic() + 0.8
-            )
+            paths, initial_head = _review_git_state(root, monotonic() + 0.8)
         except (OSError, ValueError):
-            self.server.review_paths, initial_head = (), None
+            paths, initial_head = (), None
+        with _FRAME_LOCK:
+            self.server.review_paths = paths
         _, daily = live._workspace_operations(root)
         start = self._scope_pulse()
         pin = self._staged_pin(root, daily or {})
@@ -3636,7 +3622,8 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             body = json.dumps(data, sort_keys=True).encode("utf-8")
             result = body, f'"{hashlib.sha256(body).hexdigest()}"'
             if context and self._verified_pin:
-                self.server.staged_view = (monotonic() + 60, self._verified_pin, result)
+                with _FRAME_LOCK:
+                    self.server.staged_view = (monotonic() + 60, self._verified_pin, result)
         except BaseException as exc:
             frame.set_exception(exc)
             raise
@@ -3891,22 +3878,21 @@ def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
     verify_after = monotonic() + 10
-    while monotonic() - server.last_view < server.idle_seconds:
-        server.handle_request()
-        if monotonic() >= verify_after:
-            if _viewer_outdated():
-                break
-            verify_after = monotonic() + 10
+    try:
+        while monotonic() - server.last_view < server.idle_seconds:
+            server.handle_request()
+            if monotonic() >= verify_after:
+                if _viewer_outdated():
+                    break
+                verify_after = monotonic() + 10
+    finally:
+        if (ev := getattr(server, "shutdown_event", None)) is not None:
+            ev.set()
+        live._notify_live_change()
 
 
 def serve_activity(
-    root: Path,
-    directory: Path,
-    port: int,
-    *,
-    background: bool,
-    assistant=None,
-    finished=None,
+    root: Path, directory: Path, port: int, *, background: bool, assistant=None, finished=None
 ) -> None:
     """Serve local activity. Only foreground assisted sessions permit staged checks."""
     if background and assistant is not None:
@@ -3915,16 +3901,13 @@ def serve_activity(
     handler = type(
         "LocalActivity",
         (base,),
-        {
-            "studio_root": root,
-            "studio_token": secrets.token_urlsafe(32),
-            "assistant": assistant,
-        },
+        {"studio_root": root, "studio_token": secrets.token_urlsafe(32), "assistant": assistant},
     )
     with _activity_listener(root, directory, port, handler) as server:
         server.workflow_scope = live_app()
         server.daemon_threads = True
         server.last_view = monotonic()
+        server.shutdown_event = threading.Event()
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
             if background:
@@ -3937,6 +3920,9 @@ def serve_activity(
                 server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            server.shutdown_event.set()
+            live._notify_live_change()
 
 
 def make_handler(

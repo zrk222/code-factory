@@ -3276,6 +3276,7 @@ _DUMP_DIGESTS = weakref.WeakKeyDictionary()
 
 
 _FORKED_JOB = None
+_FORKED_JOB_LOCK = threading.Lock()
 
 
 def ast_dump_digest(node):
@@ -3330,22 +3331,24 @@ def map_scan_jobs(jobs, scan, settle=None, absorb=None):
 
     global _FORKED_JOB
     workers = scan_workers(len(jobs))
-    if workers < 2:
+    if workers < 2 or not _FORKED_JOB_LOCK.acquire(blocking=False):
         return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     settle = settle or (lambda: None)
-    _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
     try:
-        context = multiprocessing.get_context("fork")
-        with ProcessPoolExecutor(workers, mp_context=context) as pool:
-            results = []
-            for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
-                if result[0]:
-                    scan_file_progress(job[0], result[1][0])
-                results.append(result)
-    except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
-        return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
+        _FORKED_JOB = lambda index: (scan(*jobs[index]), settle())  # noqa: E731
+        try:
+            context = multiprocessing.get_context("fork")
+            with ProcessPoolExecutor(workers, mp_context=context) as pool:
+                results = []
+                for job, result in zip(jobs, pool.map(_run_forked, range(len(jobs)))):
+                    if result[0]:
+                        scan_file_progress(job[0], result[1][0])
+                    results.append(result)
+        except Exception:  # noqa: BLE001 - dead worker or unpicklable result: rerun serially
+            return [(job[0], scan_file_progress(job[0], scan(*job))) for job in jobs]
     finally:
         _FORKED_JOB = None
+        _FORKED_JOB_LOCK.release()
 
     if absorb is not None:
         absorb([result[1][1] for result in results if result[0]])

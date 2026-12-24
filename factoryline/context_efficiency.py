@@ -26,12 +26,16 @@ from math import ceil
 from pathlib import Path
 from statistics import median
 from typing import Any, NoReturn
-from . import import_context
+from . import (
+    PrefixedCodedError, _ORIG_AST_WALK, _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS, fast_ast_nodes, import_context, tree_index,
+)
 from .import_context import (
-    application_configuration_names,
-    context_call_evidence,
-    order_context_candidates as _order_selection_rows,
-    application_profile_configuration,
+    CapturedImportInventory, application_configuration_names, application_profile_configuration,
+    context_call_evidence, order_context_candidates as _order_selection_rows,
+    prepared_security_snapshot_batch, presentation_role_helpers,
+    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
+    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
 )
 
 from .context_protocol_audit import (
@@ -110,14 +114,7 @@ from .type_intent_provider_provenance import (
     _capability_reflection_names as _capability_reflection_names,
 )
 
-from .import_context import (
-    _full_repository_workspace_cached_source_entry as _full_repository_workspace_cached_source_entry,
-    _full_repository_workspace_cache_load_source as _full_repository_workspace_cache_load_source,
-)
-from . import PrefixedCodedError, fast_ast_nodes
-from .import_context import CapturedImportInventory, presentation_role_helpers
 from .runtime_audit_integrity import captured_sink_evidence
-from .import_context import prepared_security_snapshot_batch
 
 _FULL_REPOSITORY_WORKSPACE_PREFIX_CACHE = None
 # 64 MiB source retention plus 16 MiB for measured cache rows and containers.
@@ -617,11 +614,13 @@ def bind_django_fixture_context(
 
 
 def _fixture_literal_candidates(tree, audit):
+    stock = ast.walk is _ORIG_AST_WALK and ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES and ast.iter_fields is _ORIG_ITER_FIELDS
+    assign_types = (ast.Assign, ast.AnnAssign)
     candidates = []
-    for node in fast_ast_nodes(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+    for node in tree_index(tree)[0] if stock else fast_ast_nodes(tree):
+        if type(node) not in assign_types:
             continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        targets = node.targets if type(node) is ast.Assign else [node.target]
         literal = audit._secret_literal(node)
         target = targets[0] if len(targets) == 1 else None
         if literal is None or not audit._literal_credential_candidate(node, target):

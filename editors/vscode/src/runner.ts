@@ -1,5 +1,6 @@
 export function factoryExecutable(command: string, platform = process.platform): string {
-  return platform === "win32" && command === "factory" ? "factory.exe" : command;
+  const trimmed = command.trim() || "factory";
+  return platform === "win32" && trimmed === "factory" ? "factory.exe" : trimmed;
 }
 
 export function isFeatureName(value: string): boolean {
@@ -28,19 +29,37 @@ function humanCheckpoint(status: string, checkpoint: unknown): string {
   return checkpoint.replace(/_/g, " ") + ". ";
 }
 
+function parseLastJson(output: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(output);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // Fall back to scanning non-empty lines in reverse when wrappers emit prefix/suffix noise.
+  }
+  const lines = output.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
 export function persistedIntentStatus(output: string, feature: string): { label: string; detail?: string; existing?: true } {
   const unavailable = { label: "Status unavailable" };
-  try {
-    const result = JSON.parse(output);
-    if (result?.state === "not_started") return { label: "Not started" };
-    if (result?.state === "stale") return { label: "Stale", detail: "Restore the verified inputs and check status again.", existing: true };
-    if (!result || !verifiedIntent(result, feature)) return unavailable;
-    const status = result.status as keyof typeof intentStates;
-    const { label, detail } = intentStates[status];
-    return { label, detail: humanCheckpoint(status, result.checkpoint) + detail, existing: true };
-  } catch {
-    return unavailable;
-  }
+  const result = parseLastJson(output);
+  if (!result) return unavailable;
+  if (result.state === "not_started") return { label: "Not started" };
+  if (result.state === "stale") return { label: "Stale", detail: "Restore the verified inputs and check status again.", existing: true };
+  if (!verifiedIntent(result, feature)) return unavailable;
+  const status = result.status as keyof typeof intentStates;
+  const { label, detail } = intentStates[status];
+  return { label, detail: humanCheckpoint(status, result.checkpoint) + detail, existing: true };
 }
 
 export function validIntentPath(value: string): boolean {

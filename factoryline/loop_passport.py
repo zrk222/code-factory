@@ -130,6 +130,8 @@ def _runtime_fraction_units(
 
 
 def _runtime_decimal_units(amount: Decimal, field: str, scale_digits: int) -> int:
+    if not amount.is_finite():
+        raise ValueError(f"{field} must be finite")
     decimal_tuple = amount.as_tuple()
     digits = decimal_tuple.digits
     coefficient_digits = "".join(map(str, digits)).lstrip("0")

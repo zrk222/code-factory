@@ -2551,11 +2551,12 @@ def _assembly_resume_blocked(root: Path, feature: str, blocked) -> dict:
     }
 
 
-def _remove_assembly_lock(lock_path: Path, descriptor: int) -> None:
-    try:
-        os.close(descriptor)
-    except OSError:
-        pass
+def _remove_assembly_lock(lock_path: Path, descriptor: int | None) -> None:
+    if descriptor is not None:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
     try:
         lock_path.unlink(missing_ok=True)
     except OSError:
@@ -2575,7 +2576,9 @@ def _assemble_with_lock(
     feature_digest = hashlib.sha256(feature.encode("utf-8")).hexdigest()
     lock_path = lock_directory / f"assembly-{feature_digest}.lock"
     try:
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        descriptor: int | None = os.open(
+            lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
     except FileExistsError as exc:
         raise ValueError(
             "release-contract assembly is already active for this feature"
@@ -2583,6 +2586,7 @@ def _assemble_with_lock(
     try:
         os.write(descriptor, str(os.getpid()).encode("ascii"))
         os.close(descriptor)
+        descriptor = None
         return _assemble_locked_state(
             workspace,
             feature,

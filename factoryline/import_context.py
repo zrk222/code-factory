@@ -100,10 +100,154 @@ from .database_context_audit import (
     _db_witness_identity_functions,
 )
 from itertools import islice
+import json
+import os
 import sys
+import threading
+import time
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
+_STOCK_AST_PARSE = ast.parse
+_AST_FP_MAX_ENTRIES = 4096
+_AST_FP_MAX_DISK_BYTES = 1024 * 1024
+_AST_FP_LOCK = threading.RLock()
+_AST_FP_CACHE: OrderedDict[str, str] = OrderedDict()
+_AST_FP_DISK_PATH: Path | None = None
+_AST_FP_DISK_LOADED = False
+_AST_FP_DISK_DIRTY = False
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _ast_fingerprint_cache_path() -> Path | None:
+    raw = os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip()
+    if raw in {"0", "false", "off", "none"}:
+        return None
+    base = Path(raw) if raw else Path.home() / ".cache" / "factoryline" / "scan-v2"
+    if not base.is_absolute() or base.is_symlink():
+        return None
+    return base / "ast-fingerprints-v3.json"
+
+
+def _ensure_ast_fingerprint_disk_loaded() -> None:
+    global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
+    path = _ast_fingerprint_cache_path()
+    if _AST_FP_DISK_LOADED and path == _AST_FP_DISK_PATH:
+        return
+    _AST_FP_DISK_PATH = path
+    _AST_FP_DISK_LOADED = True
+    _AST_FP_DISK_DIRTY = False
+    if path is None:
+        return
+    try:
+        if path.is_symlink() or not path.is_file():
+            return
+        if path.stat().st_size > _AST_FP_MAX_DISK_BYTES:
+            return
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+        entries = (
+            doc.get("entries")
+            if isinstance(doc, dict) and doc.get("v") == 3
+            else None
+        )
+        if not isinstance(entries, dict):
+            return
+        for key, value in entries.items():
+            if (
+                isinstance(key, str)
+                and isinstance(value, str)
+                and len(value) == 64
+                and not (set(value) - _HEX_CHARS)
+            ):
+                _AST_FP_CACHE[key] = value
+                if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+                    _AST_FP_CACHE.popitem(last=False)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return
+
+
+def flush_captured_ast_fingerprint_cache() -> None:
+    """Atomically persist content-addressed initial capture fingerprints to disk."""
+    global _AST_FP_DISK_DIRTY
+    with _AST_FP_LOCK:
+        if not _AST_FP_DISK_DIRTY:
+            return
+        path = _ast_fingerprint_cache_path()
+        if path is None:
+            _AST_FP_DISK_DIRTY = False
+            return
+        snapshot = dict(_AST_FP_CACHE)
+        _AST_FP_DISK_DIRTY = False
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps(
+            {"v": 3, "entries": snapshot}, separators=(",", ":")
+        ).encode("utf-8")
+        if len(raw) > _AST_FP_MAX_DISK_BYTES:
+            return
+        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
+
+
+def is_verified_source_compile(source_sha256: str) -> bool:
+    """Return True when this exact source digest passed parse+compile for this Python."""
+    if not isinstance(source_sha256, str) or len(source_sha256) != 64:
+        return False
+    ver = sys.version_info
+    key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"
+    with _AST_FP_LOCK:
+        _ensure_ast_fingerprint_disk_loaded()
+        return key in _AST_FP_CACHE
+
+
+def captured_source_ast_fingerprint(tree, raw, source_sha256, *, flush=True):
+    """Cache initial capture digests for freshly parsed verified bytes only."""
+    global _AST_FP_DISK_DIRTY
+    if (
+        type(tree) is not ast.Module
+        or not isinstance(raw, bytes)
+        or not isinstance(source_sha256, str)
+        or getattr(tree, "_oracle_source_sha256", None) != source_sha256
+        or ast.parse is not _STOCK_AST_PARSE
+        or ast.dump is not _effects._AST_DUMP
+        or structural_ast_fingerprint is not _STOCK_STRUCTURAL_AST_FINGERPRINT
+    ):
+        return structural_ast_fingerprint(tree)
+    ver = sys.version_info
+    key = f"{source_sha256}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(_effects._SHOW_NONE)}"
+    with _AST_FP_LOCK:
+        _ensure_ast_fingerprint_disk_loaded()
+        cached = _AST_FP_CACHE.get(key)
+        if cached is not None:
+            _AST_FP_CACHE.move_to_end(key)
+            return cached
+    digest = structural_ast_fingerprint(tree)
+    with _AST_FP_LOCK:
+        _AST_FP_CACHE[key] = digest
+        _AST_FP_CACHE.move_to_end(key)
+        if len(_AST_FP_CACHE) > _AST_FP_MAX_ENTRIES:
+            _AST_FP_CACHE.popitem(last=False)
+        _AST_FP_DISK_DIRTY = True
+    if flush:
+        flush_captured_ast_fingerprint_cache()
+    return digest
 
 
 def structural_ast_fingerprint(tree):
@@ -119,6 +263,9 @@ def structural_ast_fingerprint(tree):
             return _uncached_structural_ast_fingerprint(tree)
         epoch.fingerprints[tree] = _uncached_structural_ast_fingerprint(tree)
     return epoch.fingerprints[tree]
+
+
+_STOCK_STRUCTURAL_AST_FINGERPRINT = structural_ast_fingerprint
 
 
 @contextmanager

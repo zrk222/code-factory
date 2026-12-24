@@ -189,21 +189,51 @@ def _walk_syntax(tree, limit, parents=None):
     # Keep repeated nodes and the last parent of each shared node, like ast.walk.
     ast_cls, list_cls = ast.AST, list
     nodes = [tree]
+    append = nodes.append
+    if limit is None and parents is None:
+        for parent in nodes:
+            ndict = parent.__dict__
+            for field in parent._fields:
+                val = ndict.get(field)
+                if isinstance(val, ast_cls):
+                    append(val)
+                elif type(val) is list_cls:
+                    for child in val:
+                        if isinstance(child, ast_cls):
+                            append(child)
+        return nodes
+    if limit is None:
+        for parent in nodes:
+            ndict = parent.__dict__
+            for field in parent._fields:
+                val = ndict.get(field)
+                if isinstance(val, ast_cls):
+                    append(val)
+                    parents[id(val)] = parent
+                elif type(val) is list_cls:
+                    for child in val:
+                        if isinstance(child, ast_cls):
+                            append(child)
+                            parents[id(child)] = parent
+        return nodes
     for parent in nodes:
         ndict = parent.__dict__
         for field in parent._fields:
             val = ndict.get(field)
             if isinstance(val, ast_cls):
-                val = (val,)
-            elif not isinstance(val, list_cls):
-                continue
-            for child in val:
-                if isinstance(child, ast_cls):
-                    if limit is not None and len(nodes) >= limit:
-                        return None
-                    nodes.append(child)
-                    if parents is not None:
-                        parents[id(child)] = parent
+                if len(nodes) >= limit:
+                    return None
+                append(val)
+                if parents is not None:
+                    parents[id(val)] = parent
+            elif type(val) is list_cls:
+                for child in val:
+                    if isinstance(child, ast_cls):
+                        if len(nodes) >= limit:
+                            return None
+                        append(child)
+                        if parents is not None:
+                            parents[id(child)] = parent
     return nodes
 
 

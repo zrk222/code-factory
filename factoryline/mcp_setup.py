@@ -30,6 +30,8 @@ _CLIENTS = (
     "junie",
     "copilot",
     "devin",
+    "blitzy",
+    "mastra",
     "t3",
     "antigravity",
 )
@@ -78,7 +80,7 @@ def _command(root: Path, client: str = "generic") -> list[str]:
 def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
     exe, *args = _command(root, client)
     entry = {"command": exe, "args": args}
-    if client in {"cursor", "antigravity"}:
+    if client in {"cursor", "antigravity", "blitzy", "mastra"}:
         entry["env"] = {"FACTORY_LIVE_APP": client}
     if client == "t3":
         entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
@@ -164,7 +166,16 @@ def mcp_connection_config(
         "writes": False,
         "next_action": "Copy the rendered configuration into the named client, then approve its local MCP server under that client's own controls. Discover canonical worker profiles, versions, scope and evidence boundaries with factory.audit_taxonomy (CLI fallback: factory audit taxonomy --json); follow agent_usage_contract.operations_reference for current operational context. Capability inventory does not prove execution or coverage.",
     }
-    if normalized in {"generic", "cursor", "junie", "devin", "t3", "antigravity"}:
+    if normalized in {
+        "generic",
+        "cursor",
+        "junie",
+        "devin",
+        "blitzy",
+        "mastra",
+        "t3",
+        "antigravity",
+    }:
         payload["config"] = _json_config(workspace, normalized)
         payload["target"] = {
             "cursor": ".cursor/mcp.json",
@@ -172,7 +183,27 @@ def mcp_connection_config(
             "t3": "T3 Code Settings > Tools",
             "antigravity": ".agents/plugins/code-factory/mcp_config.json (use factory mcp install for the hooks and pane)",
             "devin": "Devin MCP configuration in the Devin workspace (not this PC's loopback URL)",
+            "blitzy": "Blitzy MCP / Coding-Agent workspace configuration",
+            "mastra": "Mastra MCPClient (TypeScript/Node @mastra/mcp)",
         }.get(normalized, "any stdio MCP client")
+        if normalized == "blitzy":
+            payload["bridge_command"] = (
+                "factory agent-bridge template --provider blitzy --json"
+            )
+        elif normalized == "mastra":
+            exe, *args = command
+            payload["mastra_ts"] = (
+                'import { MCPClient } from "@mastra/mcp";\n'
+                "export const codeFactoryMcp = new MCPClient({\n"
+                "  servers: {\n"
+                "    codeFactory: {\n"
+                f"      command: {json.dumps(exe)},\n"
+                f"      args: {json.dumps(args)},\n"
+                '      env: { FACTORY_LIVE_APP: "mastra" },\n'
+                "    },\n"
+                "  },\n"
+                "});\n"
+            )
     elif normalized == "opencode":
         payload["config"] = _opencode_config(workspace)
         payload["target"] = "opencode.json or .opencode/opencode.json"
@@ -528,12 +559,20 @@ def _antigravity_source() -> Path:
     )
 
 
-def _antigravity_files(workspace: Path) -> dict[str, bytes]:
+def _antigravity_files(workspace: Path, *, shared: bool = False) -> dict[str, bytes]:
     """Render the plugin for this interpreter and workspace."""
     source = _antigravity_source()
     files = {name: (source / name).read_bytes() for name in _ANTIGRAVITY_FILES}
     config = _json_config(workspace, "antigravity")
-    config = {"mcpServers": {"cf": config["mcpServers"]["code-factory"]}}
+    entry = dict(config["mcpServers"]["code-factory"])
+    if shared:
+        args = list(entry["args"])
+        if "--root" in args:
+            root_idx = args.index("--root") + 1
+            if root_idx < len(args):
+                args[root_idx] = "."
+        entry["args"] = args
+    config = {"mcpServers": {"cf": entry}}
     files["mcp_config.json"] = (json.dumps(config, indent=2) + "\n").encode()
     plain = re.fullmatch(r"[\w:\\/.-]+", sys.executable)
     python = sys.executable if plain else f'"{sys.executable}"'
@@ -574,7 +613,7 @@ def _install_antigravity_plugin(workspace: Path, shared: bool) -> dict[str, obje
     base = Path.home() if shared else workspace
     folder = ".gemini/config/plugins" if shared else ".agents/plugins"
     directory = base / folder / "code-factory"
-    files = _antigravity_files(workspace)
+    files = _antigravity_files(workspace, shared=shared)
     owned = _antigravity_owned(directory)
     changed = []
     for name, content in files.items():

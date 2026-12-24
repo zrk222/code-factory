@@ -682,3 +682,47 @@ and provide outcome evidence in `comparison.txt`. Review and copy the generated
 command into the workspace terminal. The read-only page never submits it.
 The totals refresh from local receipts and remain workspace-wide. Missing
 usage does not count as zero.
+
+## Blitzy and Mastra coding agents
+
+Code Factory exposes first-class, secret-free stdio MCP setup snippets and
+proof-bridge provider identities for autonomous coding agents such as **Devin**,
+**Blitzy**, and **Mastra**:
+
+```bash
+factory mcp config --root . --client devin --json
+factory mcp config --root . --client blitzy --json
+factory mcp config --root . --client mastra --json
+```
+
+- **Devin**: uses `--profile devin` (eight bounded read-only evidence tools) and
+  `factory agent-bridge template --provider devin --json`.
+- **Blitzy**: connects via `mcpServers.code-factory` (`FACTORY_LIVE_APP=blitzy`)
+  and binds candidate handoffs with
+  `factory agent-bridge template --provider blitzy --json`, calling
+  `factory.agent_proof_mission`, `factory.graph_impact`, `factory.next_action`,
+  and `verify_claim`.
+- **Mastra (`@mastra/mcp`)**: `factory mcp config --client mastra --json`
+  renders a ready-to-paste TypeScript `MCPClient` configuration (`mastra_ts`)
+  and supports `factory agent-bridge template --provider mastra --json`.
+
+## Newbie guided loop vs. senior high-velocity loop
+
+Code Factory and its bricks serve both first-time users and senior engineers
+without changing the underlying verification boundary:
+
+- **Guided (newbie) 3-step loop**:
+  1. `factory doctor --root .` — check environment readiness and IDE/plugin setup.
+  2. `factory check --staged` — audit your staged changes with plain-English fix guidance.
+  3. `factory first-proof --root .` — prove your tests actually catch a real bug.
+- **High-velocity (senior) loop**:
+  - Edit in Antigravity/VSCode/Cursor/IntelliJ with sub-2ms cached per-file hooks
+    (`factory.audit_file`) and Live side-pane monitoring (`factory live --root .`).
+  - Query `factory.graph_impact`, `factory.developer_memory`, `factory.next_action`,
+    and `factory.search_audit_rules` over MCP before touching shared modules.
+  - Run the full brick pipeline on demand: **SpecLine** (spec & intent gates),
+    **ForgeLine** (mutation & QA proof), **HSF** (compiled decision contracts),
+    **Prestige** (UI/design proof), **AppForge** (mobile/storefront evidence),
+    **RED-TEAM** (optional private security bridge), and **Studio / Target Compiler**
+    (`factory target`, `factory assemble`, `factory studio`).
+

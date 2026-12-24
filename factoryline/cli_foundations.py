@@ -189,7 +189,7 @@ def add_integrations_parser(sub: Any) -> None:
     mcp_config.add_argument("--root", default=".")
     mcp_config.add_argument(
         "--client",
-        choices="generic cursor opencode codex junie copilot devin t3 antigravity".split(),
+        choices="generic cursor opencode codex junie copilot devin blitzy mastra t3 antigravity".split(),
         default="generic",
     )
     mcp_config.add_argument("--json", action="store_true")

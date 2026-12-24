@@ -6,9 +6,13 @@ export type DiagnosticSpec = { startLine: number; startColumn: number; endLine: 
 const LEVELS: Record<string, DiagnosticSpec["level"]> = { CRITICAL: "error", HIGH: "warning", MEDIUM: "warning" };
 
 /** Arguments for a static scan of one saved file copied into an otherwise empty directory. */
-export function singleFileScanArgs(root: string, live?: { root: string; host: "vscode" | "cursor" }): string[] {
+export function singleFileScanArgs(
+  root: string,
+  live?: { root: string; host: "vscode" | "cursor" },
+  executable = "factory",
+): string[] {
   const args = ["scan", "--root", root, "--static-only", "--json"];
-  return live ? ["live", "--root", live.root, "--host", live.host, "--", "factory", ...args] : args;
+  return live ? ["live", "--root", live.root, "--host", live.host, "--", executable, ...args] : args;
 }
 
 function specFor(item: ScanFinding, base: string): DiagnosticSpec | null {

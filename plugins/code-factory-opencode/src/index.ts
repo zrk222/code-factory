@@ -1,7 +1,8 @@
 import { type Plugin, tool } from "@opencode-ai/plugin";
 import { createHash, randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readinessArgs, readinessReport } from "../../muse-code-factory-audit/mcp/readiness.mjs";
 import {
   LANES,
@@ -21,6 +22,16 @@ function validTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function samePath(left: string, right: string): boolean {
+  return process.platform === "win32"
+    ? left.toLowerCase() === right.toLowerCase()
+    : left === right;
+}
+
+function normalizePathForCompare(value: string): string {
+  return process.platform === "win32" ? value.toLowerCase() : value;
+}
+
 async function writeUsage(root: string, snapshot: string): Promise<boolean> {
   const directory = join(root, ".factory");
   const destination = join(directory, "opencode-usage.json");
@@ -28,7 +39,7 @@ async function writeUsage(root: string, snapshot: string): Promise<boolean> {
   let created = false;
   try {
     await mkdir(directory, { recursive: true });
-    if (!(await lstat(directory)).isDirectory() || await realpath(directory) !== directory) return false;
+    if (!(await lstat(directory)).isDirectory() || !samePath(await realpath(directory), directory)) return false;
     const existing = await lstat(destination).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return undefined;
@@ -93,9 +104,15 @@ function usageObserver(root: string) {
     await writes;
   };
 }
+type ReadinessPending = {
+  revision: number;
+  controller: AbortController;
+  waiters: Set<AbortSignal>;
+  promise: Promise<ReturnType<typeof readinessReport>>;
+};
 type ReadinessObservation = {
   revision: number;
-  pending?: Promise<ReturnType<typeof readinessReport>>;
+  pending?: ReadinessPending;
   report?: ReturnType<typeof readinessReport>;
 };
 type State = {
@@ -169,7 +186,7 @@ function makeText(state: State) {
       observation ? observation.revision !== state.revision : false,
     );
     const readiness = state.readiness.get(sessionID);
-    if (!readiness) return auditSummary;
+    if (!readiness || !readiness.report) return auditSummary;
     if (readiness.revision !== state.revision) return auditSummary + "\nRecent local proof history: STALE.";
     const report = readiness.report;
     if (report?.schema !== "factory.project-readiness.v1") return auditSummary + "\nRecent local proof history: INCOMPLETE.";
@@ -189,7 +206,22 @@ function invalidate(state: State): void {
 }
 
 function isSourceFile(root: string, file: string): boolean {
-  const normalized = (isAbsolute(file) ? relative(root, file) : file).replace(/\\/g, "/");
+  let resolvedRoot = root;
+  try {
+    resolvedRoot = realpathSync(root);
+  } catch {
+    // Keep provided root if unavailable.
+  }
+  const candidate = isAbsolute(file) ? file : resolve(resolvedRoot, file);
+  let resolvedFile = candidate;
+  try {
+    resolvedFile = realpathSync(candidate);
+  } catch {
+    // Deleted or not-yet-created files fall back to the lexically resolved path.
+  }
+  const rel = relative(normalizePathForCompare(resolvedRoot), normalizePathForCompare(resolvedFile));
+  if (!rel || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return false;
+  const normalized = rel.replace(/\\/g, "/");
   // A counter flush must not invalidate the audit it measured.
   if (normalized === ".factory/opencode-usage.json" || normalized === "./.factory/opencode-usage.json") return false;
   if (/(?:^|\/)\.(?:factory|forge)\/(?:[^/]+\.(?:json|toml|yaml|yml)|operator\/.*)$/.test(normalized)) return true;
@@ -230,7 +262,7 @@ async function runAutomaticAudit(
   state: State,
   sessionID: string,
   options: Options,
-): Promise<void> {
+): Promise<boolean> {
   const controller = new AbortController();
   state.automatic = { sessionID, controller };
   state.busy = true;
@@ -249,8 +281,10 @@ async function runAutomaticAudit(
         await runLane(state, lane, options, controller.signal, 60_000),
       );
     }
+    return !controller.signal.aborted && observation.revision === state.revision;
   } catch {
     // Missing lanes stay visible as missing evidence in the summary.
+    return false;
   } finally {
     delete state.automatic;
     state.busy = false;
@@ -362,19 +396,56 @@ function readinessTool(state: State, options: Options) {
       const revision = state.revision;
       const sessionID = context.sessionID;
       let observation = state.readiness.get(sessionID);
-      if (!observation?.pending || observation.revision !== revision) {
-        if (!observation && state.readiness.size >= 100) state.readiness.delete(state.readiness.keys().next().value!);
+      if (!observation) {
+        if (state.readiness.size >= 100) state.readiness.delete(state.readiness.keys().next().value!);
         observation = { revision };
-        observation.pending = runCommand(commandFor(options, "factoryCommand", "factory"),
-          [...readinessArgs, root], { root, liveHost: "opencode", signal: context.abort, timeoutMs: 10000, maxBytes: 16384 }).then(run =>
-          readinessReport(run.state === "OBSERVED" ? run.exitCode : null, run.stdout));
         state.readiness.set(sessionID, observation);
       }
-      const report = await observation.pending;
-      delete observation.pending;
-      if (revision !== state.revision) return JSON.stringify({ status: "STALE", release_approval: false });
-      observation.report = report;
-      return JSON.stringify(report);
+      let pending = observation.pending;
+      if (!pending || pending.revision !== revision) {
+        const controller = new AbortController();
+        const waiters = new Set<AbortSignal>();
+        const promise = runCommand(commandFor(options, "factoryCommand", "factory"),
+          [...readinessArgs, root], { root, liveHost: "opencode", signal: controller.signal, timeoutMs: 10000, maxBytes: 16384 }).then(run =>
+          readinessReport(run.state === "OBSERVED" ? run.exitCode : null, run.stdout));
+        pending = { revision, controller, waiters, promise };
+        observation.pending = pending;
+        void promise.finally(() => {
+          if (observation?.pending === pending) delete observation.pending;
+        });
+      }
+      const activePending = pending;
+      const onCallerAbort = () => {
+        activePending.waiters.delete(context.abort);
+        if (activePending.waiters.size === 0) activePending.controller.abort();
+      };
+      if (!context.abort.aborted) {
+        activePending.waiters.add(context.abort);
+        context.abort.addEventListener("abort", onCallerAbort, { once: true });
+      } else if (activePending.waiters.size === 0) {
+        activePending.controller.abort();
+      }
+      try {
+        const report = await new Promise<ReturnType<typeof readinessReport> | null>((resolvePromise, rejectPromise) => {
+          if (context.abort.aborted) { resolvePromise(null); return; }
+          const onAbort = () => resolvePromise(null);
+          context.abort.addEventListener("abort", onAbort, { once: true });
+          activePending.promise.then(
+            value => { context.abort.removeEventListener("abort", onAbort); resolvePromise(value); },
+            error => { context.abort.removeEventListener("abort", onAbort); rejectPromise(error); },
+          );
+        });
+        if (report === null || context.abort.aborted) {
+          return JSON.stringify({ status: "INCOMPLETE", release_approval: false });
+        }
+        if (revision !== state.revision) return JSON.stringify({ status: "STALE", release_approval: false });
+        observation.revision = revision;
+        observation.report = report;
+        return JSON.stringify(report);
+      } finally {
+        context.abort.removeEventListener("abort", onCallerAbort);
+        activePending.waiters.delete(context.abort);
+      }
     },
   });
 }
@@ -590,8 +661,11 @@ function drainIdle(state: State, options: Options, client: any): void {
   const sessionID = state.idle.values().next().value;
   if (!sessionID) return;
   state.idle.delete(sessionID);
-  state.pending.delete(sessionID);
-  void runAutomaticAudit(state, sessionID, options).then(() => {
+  void runAutomaticAudit(state, sessionID, options).then((completed) => {
+    if (completed) {
+      state.pending.delete(sessionID);
+      state.idle.delete(sessionID);
+    }
     drainIdle(state, options, client);
     if (options.notifications === false || !state.observations.has(sessionID)) return;
     return notifyEvidence(state, sessionID, options, client, makeText(state));

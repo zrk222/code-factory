@@ -352,11 +352,15 @@ def read_review(index, reasons):
             return None
         if len(index["items"]) != min(total, _LIMIT):
             return None
-        gaps = [
-            {"file": i, "reason": reasons[code]}
-            for code, ids in index["gaps"].items()
-            for i in ids
-        ]
+        raw_gaps = index["gaps"]
+        if not isinstance(raw_gaps, dict):
+            return None
+        gaps = []
+        for code, ids in raw_gaps.items():
+            if not isinstance(ids, list) or len(ids) > count or len(gaps) + len(ids) > count:
+                return None
+            reason = reasons[code]
+            gaps.extend({"file": i, "reason": reason} for i in ids)
         if not all(type(g["file"]) is int and 1 <= g["file"] <= count for g in gaps):
             return None
         return {

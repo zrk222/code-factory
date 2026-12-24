@@ -62,11 +62,31 @@ import errno
 import json
 import os
 import tempfile
+import time
 import uuid
 
 from .attribution import Attribution, rollup_attributions
 from .protocol import RECEIPT_SCHEMA, package_version, provenance
 from . import file_sha256
+
+
+def _replace_with_retry(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+    for attempt in range(8):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if not (isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32, 33)) or attempt == 7:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
+def _fdopen_or_close(fd: int, mode: str, **kwargs: Any):
+    try:
+        return os.fdopen(fd, mode, **kwargs)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def write_atomic_bytes(
@@ -83,15 +103,13 @@ def write_atomic_bytes(
             return path
         if not force:
             raise on_exists()
-    handle, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-    )
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(handle, "wb") as stream:
+        with _fdopen_or_close(handle, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace_with_retry(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -155,9 +173,9 @@ def _publish_with_claim(source: Path, destination: Path) -> None:
     try:
         if os.path.lexists(destination):
             raise FileExistsError(destination)
-        os.replace(source, destination)
+        _replace_with_retry(source, destination)
     finally:
-        claim.unlink()
+        claim.unlink(missing_ok=True)
 
 
 def publish_file_exclusive(source: Path, destination: Path) -> None:
@@ -187,14 +205,10 @@ def write_atomic_json(
 ) -> None:
     """Write sorted, indented JSON with LF termination using atomic publication."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(
-                payload, handle, ensure_ascii=ensure_ascii, indent=2, sort_keys=True
-            )
+        with _fdopen_or_close(fd, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(payload, handle, ensure_ascii=ensure_ascii, indent=2, sort_keys=True)
             handle.write("\n")
             if durable:
                 handle.flush()
@@ -202,7 +216,7 @@ def write_atomic_json(
         if exclusive:
             publish_file_exclusive(Path(temporary), path)
         else:
-            os.replace(temporary, path)
+            _replace_with_retry(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -312,7 +326,7 @@ class Receipt:
                 stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, p)
+            _replace_with_retry(temporary, p)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)

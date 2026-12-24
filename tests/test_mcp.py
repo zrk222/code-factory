@@ -5705,3 +5705,30 @@ def test_mcp_puts_an_open_failure_before_every_answer(tmp_path, monkeypatch):
     assert "still open" in note["text"] and "Users" not in note["text"]
     monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
     assert len(mcp._tools_call(tmp_path, {"name": "verify_claim"})["content"]) == 1
+
+
+def test_blitzy_and_mastra_mcp_configs_and_global_antigravity_root(tmp_path):
+    from factoryline import mcp_setup
+
+    blitzy = mcp_connection_config(tmp_path, "blitzy")
+    assert blitzy["client"] == "blitzy"
+    assert blitzy["config"]["mcpServers"]["code-factory"]["env"] == {
+        "FACTORY_LIVE_APP": "blitzy"
+    }
+    assert "agent-bridge template --provider blitzy" in blitzy["bridge_command"]
+
+    mastra = mcp_connection_config(tmp_path, "mastra")
+    assert mastra["client"] == "mastra"
+    assert mastra["config"]["mcpServers"]["code-factory"]["env"] == {
+        "FACTORY_LIVE_APP": "mastra"
+    }
+    assert 'import { MCPClient } from "@mastra/mcp";' in mastra["mastra_ts"]
+
+    local_files = mcp_setup._antigravity_files(tmp_path, shared=False)
+    local_args = json.loads(local_files["mcp_config.json"])["mcpServers"]["cf"]["args"]
+    assert local_args[local_args.index("--root") + 1] == str(tmp_path)
+
+    global_files = mcp_setup._antigravity_files(tmp_path, shared=True)
+    global_args = json.loads(global_files["mcp_config.json"])["mcpServers"]["cf"]["args"]
+    assert global_args[global_args.index("--root") + 1] == "."
+
