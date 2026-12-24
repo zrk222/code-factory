@@ -1808,8 +1808,11 @@ def oracle_cache_write_module(
     now: float,
     encode_context: Any,
     encode_structural: Any,
+    capture: Path | None = None,
 ) -> None:
     """Encode, persist to disk if runtime is clean, and store in memory cache."""
+    if capture is not None:
+        contexts = {path.relative_to(capture): row for path, row in contexts.items()}
     encoded = write_oracle_disk_document(
         key,
         contexts,
@@ -1818,8 +1821,10 @@ def oracle_cache_write_module(
         encode_structural,
         mod._ORACLE_CONTEXT_CACHE,
         mod._ORACLE_CONTEXT_CACHE_ORIGINAL,
+        capture,
     )
-    oracle_cache_store_module(mod, key, encoded, now)
+    if encoded is not None:
+        oracle_cache_store_module(mod, key, encoded, now)
 
 
 def evict_oracle_mem_cache(
@@ -1853,11 +1858,15 @@ def write_oracle_disk_document(
     encode_structural: Any,
     mem_cache: Any,
     expected_mem_cache: Any,
-) -> str:
+    capture: Path | None = None,
+) -> str | None:
     """Encode oracle cache document, persist to disk if runtime is clean, return JSON."""
     document, encoded = encode_oracle_cache_document(
         contexts, edges, encode_context, encode_structural
     )
+    # A nested absolute path could point at a deleted previous capture.
+    if capture is not None and capture.name in encoded:
+        return None
     if disk_runtime_clean(mem_cache, expected_mem_cache):
         write_disk_cache("oracle", key, document)
     return encoded

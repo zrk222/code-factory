@@ -269,3 +269,96 @@ def test_context_ephemeral_keys_never_age_into_disk(tmp_path, monkeypatch):
     for index in range(300):
         cache.mark_ephemeral_key(str(index))
     assert not cache.write_disk_cache("oracle", key, {"edges": []})
+
+
+def test_oracle_capture_reuse_binds_checkout_and_rebases_paths(tmp_path, monkeypatch):
+    from collections import OrderedDict
+    from factoryline import review_audits as audit
+    from factoryline.worker_budget import _SCAN_STATS
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(audit, "_ORACLE_CONTEXT_CACHE", OrderedDict())
+    monkeypatch.setattr(audit, "_ORACLE_CONTEXT_CACHE_BYTES", 0)
+
+    def project(name, identity, source, config=None):
+        root = tmp_path / name
+        root.mkdir()
+        path = root / "a.py"
+        path.write_text(source, encoding="utf-8")
+        token = _SCAN_STATS.set({"workspace": identity})
+        before = audit._oracle_context_cache_info()["hits"]
+        try:
+            contexts, _, edges, _ = audit._project_oracle_context(
+                root, [path], collection_identity=config
+            )
+        finally:
+            _SCAN_STATS.reset(token)
+        assert set(contexts) == {path}
+        return audit._oracle_context_cache_info()["hits"] - before, edges
+
+    code = "def value(x): return x + 1"
+    cold, edges = project("capture-a", "True:one", code)
+    assert cold == 0
+    assert project("capture-b", "True:one", code) == (1, edges)
+    assert project("capture-c", "True:one", code + "0")[0] == 0
+    assert project("capture-d", "True:two", code)[0] == 0
+    assert project("capture-e", "False:one", code)[0] == 0
+    assert (
+        project("capture-f", "True:one", code, {"python_files": ["unit*.py"]})[0] == 0
+    )
+
+
+def test_capture_disk_reuse_across_processes(tmp_path):
+    env = {
+        **os.environ,
+        "FACTORY_SCAN_CACHE_DIR": str(tmp_path / "cache"),
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+    }
+    code = """
+import json, sys
+from pathlib import Path
+from factoryline import review_audits as audit
+from factoryline.worker_budget import _SCAN_STATS
+root = Path(sys.argv[1])
+_SCAN_STATS.set({"workspace": "True:workspace"})
+contexts, _, edges, _ = audit._project_oracle_context(root, [root/'test_a.py',root/'b.py'])
+assert set(contexts) == {root/'test_a.py', root/'b.py'}
+print(json.dumps([audit._oracle_context_cache_info()["hits"], edges]))
+"""
+    results = []
+    for name in ("stage-first", "stage-second"):
+        root = tmp_path / name
+        root.mkdir()
+        (root / "test_a.py").write_text(
+            "from b import assert_value\ndef test_value(): assert_value(42)\n",
+            encoding="utf-8",
+        )
+        (root / "b.py").write_text(
+            "def assert_value(value): assert value == 42\n", encoding="utf-8"
+        )
+        raw = subprocess.check_output(
+            [sys.executable, "-c", code, str(root)], env=env, timeout=25
+        )
+        results.append(json.loads(raw))
+    assert results[0][0] == 0
+    assert results[1] == [1, results[0][1]]
+    assert results[0][1]
+    assert not any(
+        b"stage-first" in p.read_bytes()
+        for p in (tmp_path / "cache").rglob("cf-oracle-*.json")
+    )
+
+
+def test_capture_rejects_unlisted_or_nested_absolute_paths(tmp_path):
+    from factoryline import repo_coordination as cache, review_audits as audit
+
+    root = tmp_path / "capture-folder"
+    files = [root / "a.py"]
+    for path in [files[0], Path("../a.py"), Path("b.py")]:
+        assert audit._restore_capture(({path: {}}, []), root, files) is None
+    assert (
+        cache.write_oracle_disk_document(
+            "key", {}, [{"source": str(files[0])}], None, None, {}, {}, root
+        )
+        is None
+    )

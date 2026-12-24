@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from .worker_budget import scan_file_progress, scan_progress
+from .worker_budget import scan_file_progress, scan_identity, scan_progress
 import operator
 import os
 from pathlib import Path, PureWindowsPath
@@ -196,7 +196,7 @@ def _oracle_context_cache_read(key: str) -> tuple[dict, list] | None:
     )
 
 
-def _oracle_context_cache_write(key: str, contexts: dict, edges: list) -> None:
+def _oracle_context_cache_write(key, contexts, edges, capture=None) -> None:
     from .context_efficiency import oracle_context_cache_record
     from .repo_coordination import oracle_cache_write_module
 
@@ -208,6 +208,7 @@ def _oracle_context_cache_write(key: str, contexts: dict, edges: list) -> None:
         time.monotonic(),
         oracle_context_cache_record,
         encode_structural_context,
+        capture,
     )
 
 
@@ -3499,6 +3500,7 @@ def _oracle_context_cache_key(
     config_identity: dict,
     *,
     captured: bool = False,
+    capture_identity: str | None = None,
     retention_limit: int = DEFAULT_ORACLE_SOURCE_RETENTION_BYTES,
 ) -> str:
     retention_limit = _validate_oracle_source_retention_limit(retention_limit)
@@ -3713,6 +3715,8 @@ def _oracle_context_cache_key(
         "python": [sys.implementation.name, *sys.version_info[:3]],
         "helpers": helper_fps,
     }
+    if capture_identity:
+        identity["root"] = ["git-capture-v1", capture_identity]
     encoded = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
     digest = sha256(encoded).hexdigest()
     return digest if disk_eligible else mark_ephemeral_key(digest)
@@ -3876,6 +3880,15 @@ def runtime_config_sources(workspace, core, row, schema):
     return bind_runtime_config_sources(workspace, core, row, selected)
 
 
+def _restore_capture(cached, root, files):
+    """Only restore paths from this invocation's complete file list."""
+    contexts, edges = cached
+    by_name = {path.relative_to(root): path for path in files}
+    if contexts.keys() != by_name.keys():
+        return None
+    return {by_name[key]: value for key, value in contexts.items()}, edges
+
+
 def _oracle_context_cache_eligible(cache_enabled, source_cacheable, config_cacheable):
     """Return whether both oracle input groups allow a reusable projection."""
     return cache_enabled and source_cacheable and config_cacheable
@@ -3926,11 +3939,17 @@ def _project_oracle_context(
     _verify_security_bindings(
         root, config_bindings, captured_out=configuration_owner["configuration_bytes"]
     )
-    cache_key = _oracle_context_cache_key(root, manifest, config_identity)
+    identity = scan_identity(root)
+    capture = root if identity != str(root) else None
+    cache_key = _oracle_context_cache_key(
+        root, manifest, config_identity, capture_identity=identity if capture else None
+    )
     if _oracle_context_cache_eligible(
         cache_enabled, source_cacheable, config_cacheable
     ):
         cached = _oracle_context_cache_read(cache_key)
+        if capture and cached is not None:
+            cached = _restore_capture(cached, root, files)
         if cached is not None:
             contexts, edges = cached
             bind_provider_inventory(contexts, python_inventory)
@@ -4041,7 +4060,7 @@ def _project_oracle_context(
     if _oracle_context_cache_eligible(
         cache_enabled, source_cacheable, config_cacheable
     ):
-        _oracle_context_cache_write(cache_key, contexts, edges)
+        _oracle_context_cache_write(cache_key, contexts, edges, capture)
     if security_snapshot_consumer is not None:
         try:
             security_snapshot_consumer(
