@@ -2651,6 +2651,15 @@ def test_pr_cockpit_treats_input_as_text():
     assert "&#124;" in markdown and "&#96;" in markdown
 
 
+def _lease_snapshot(dump):
+    """Capture the schema and data, including the single persisted lease."""
+    leases = [
+        line for line in dump if line.startswith('INSERT INTO "agent_leases" VALUES(')
+    ]
+    assert len(leases) == 1
+    return dump
+
+
 def test_lease_status_is_read_only_even_when_expired(tmp_path):
     import sqlite3
     from factoryline.ops_telemetry import (
@@ -2664,9 +2673,10 @@ def test_lease_status_is_read_only_even_when_expired(tmp_path):
     assert acquire_workspace_lease(
         tmp_path, "ide", ["./src"], now_ts=1, ttl_seconds=10
     )["acquired"]
-    assert active_workspace_leases(tmp_path, now_ts=11)["active_count"] == 0
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as reader:
-        assert reader.execute("SELECT COUNT(*) FROM agent_leases").fetchone() == (1,)
+        before = _lease_snapshot(tuple(reader.iterdump()))
+        assert active_workspace_leases(tmp_path, now_ts=11)["active_count"] == 0
+        assert _lease_snapshot(tuple(reader.iterdump())) == before
     assert active_workspace_leases(tmp_path, now_ts=9)["active_count"] == 1
 
 
@@ -2774,14 +2784,21 @@ assert ops.acquire_workspace_lease(root, 'same', ['other'])['acquired']
     assert "owner_token" not in str(status)
 
 
-def _scoped_ops_sqlite(monkeypatch, ops, factory, *, trace_callback=None):
+def _scoped_ops_sqlite(monkeypatch, ops, intercept, *, trace_callback=None):
     import sqlite3
     from types import SimpleNamespace
+
+    from unittest.mock import Mock
+
+    class Instrumented(sqlite3.Connection):
+        """Allow a per-connection spy without modifying the global SQLite driver."""
 
     real_connect = sqlite3.connect
 
     def scoped_connect(*args, **kwargs):
-        conn = real_connect(*args, **kwargs, factory=factory)
+        conn = real_connect(*args, **kwargs, factory=Instrumented)
+        # DEFAULT delegates untouched statements and parameters to the real driver.
+        conn.execute = Mock(wraps=conn.execute, side_effect=intercept)
         if trace_callback is not None:
             conn.set_trace_callback(trace_callback)
         return conn
@@ -2807,16 +2824,17 @@ def test_lease_journal_fallback_and_immediate_transaction(tmp_path, monkeypatch)
 
     trace = []
 
-    class RollbackOnly(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
-                raise sqlite3.OperationalError("WAL unavailable")
-            return super().execute(sql, *args)
+    from unittest.mock import DEFAULT
+
+    def intercept(sql, *args):
+        if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
+            raise sqlite3.OperationalError("WAL unavailable")
+        return DEFAULT
 
     real_connect = _scoped_ops_sqlite(
         monkeypatch,
         ops,
-        RollbackOnly,
+        intercept,
         trace_callback=lambda sql: trace.append(sql.upper()),
     )
     assert sqlite3.connect is real_connect
@@ -2845,15 +2863,16 @@ def test_lease_wal_contention_never_downgrades_journal(
 
     attempts = []
 
-    class Busy(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
-                attempts.append(sql)
-                if persistent or len(attempts) == 1:
-                    raise sqlite3.OperationalError("database is locked")
-            return super().execute(sql, *args)
+    from unittest.mock import DEFAULT
 
-    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Busy)
+    def intercept(sql, *args):
+        if sql.upper() == "PRAGMA JOURNAL_MODE=WAL":
+            attempts.append(sql)
+            if persistent or len(attempts) == 1:
+                raise sqlite3.OperationalError("database is locked")
+        return DEFAULT
+
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, intercept)
     assert sqlite3.connect is real_connect
     if persistent:
         with pytest.raises(sqlite3.OperationalError, match="locked"):
@@ -2892,12 +2911,13 @@ def test_lease_schema_upgrade_and_future_refusal(tmp_path):
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
         conn.execute("PRAGMA user_version=999")
+        before = _lease_snapshot(tuple(conn.iterdump()))
     with pytest.raises(ValueError, match="schema"):
         ops.acquire_workspace_lease(tmp_path, "same", ["src/y"])
     assert ops.active_workspace_leases(tmp_path)["state"] == "UNAVAILABLE"
     with sqlite3.connect(db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 999
-        assert conn.execute("SELECT COUNT(*) FROM agent_leases").fetchone()[0] == 1
+        assert _lease_snapshot(tuple(conn.iterdump())) == before
 
 
 @pytest.mark.parametrize("journal", ["wal", "delete"])
@@ -2909,17 +2929,18 @@ def test_lease_simultaneous_writers_have_one_winner(tmp_path, monkeypatch, journ
 
     barrier = Barrier(4, timeout=15)
 
-    class Connection(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql.upper() == "PRAGMA JOURNAL_MODE=WAL" and journal == "delete":
-                return super().execute("PRAGMA journal_mode")
-            return super().execute(sql, *args)
+    from unittest.mock import DEFAULT
+
+    def intercept(sql, *args):
+        if sql.upper() == "PRAGMA JOURNAL_MODE=WAL" and journal == "delete":
+            raise sqlite3.OperationalError("WAL unavailable")
+        return DEFAULT
 
     def race(n):
         barrier.wait()
         return ops.acquire_workspace_lease(tmp_path, f"worker-{n}", ["src"])
 
-    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Connection)
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, intercept)
     assert sqlite3.connect is real_connect
     with ThreadPoolExecutor(max_workers=4) as pool:
         attempts = list(pool.map(race, range(4)))
@@ -2944,13 +2965,14 @@ def test_lease_migration_failure_is_atomic(tmp_path, monkeypatch):
 
     db = ops._telemetry_db_path(tmp_path)
 
-    class Broken(sqlite3.Connection):
-        def execute(self, sql, *args):
-            if sql.upper().startswith("PRAGMA USER_VERSION="):
-                raise sqlite3.OperationalError("migration interrupted")
-            return super().execute(sql, *args)
+    from unittest.mock import DEFAULT
 
-    real_connect = _scoped_ops_sqlite(monkeypatch, ops, Broken)
+    def intercept(sql, *args):
+        if sql.upper().startswith("PRAGMA USER_VERSION="):
+            raise sqlite3.OperationalError("migration interrupted")
+        return DEFAULT
+
+    real_connect = _scoped_ops_sqlite(monkeypatch, ops, intercept)
     assert sqlite3.connect is real_connect
     with pytest.raises(sqlite3.OperationalError, match="migration interrupted"):
         ops.acquire_workspace_lease(tmp_path, "ide", ["src"])
