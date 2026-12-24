@@ -10,10 +10,15 @@ from __future__ import annotations
 
 import ast
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
+from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 from threading import RLock
+import time
 from typing import Any, Iterable
 
 from .core import RULES, Finding, scan_file, scan_tree, to_sarif
@@ -30,6 +35,8 @@ __all__ = [
     "scan_python_ast_ffi",
     "scan_polyglot_ffi",
     "scan_enterprise_source",
+    "scan_enterprise_tree",
+    "enterprise_cache_stats",
     "enterprise_security_findings",
     "staged_source_problem",
     "attach_code_provenance",
@@ -42,7 +49,40 @@ __all__ = [
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ENTERPRISE_CACHE: OrderedDict[tuple[str, str, str], tuple[dict[str, Any], ...]] = OrderedDict()
 _ENTERPRISE_CACHE_LOCK = RLock()
-_ENTERPRISE_CACHE_LIMIT = 2048
+_ENTERPRISE_CACHE_LIMIT = 16384
+_ENTERPRISE_CACHE_STATS = {"hits": 0, "misses": 0}
+_ENTERPRISE_DISK_CACHE_SCHEMA = "factory.enterprise-scan-cache.v1"
+_MAX_ENTERPRISE_FILE_BYTES = 2 * 1024 * 1024
+_ENTERPRISE_EXT_LANG = {
+    ".py": "python",
+    ".pyi": "python",
+    ".rs": "rust",
+    ".go": "go",
+    ".c": "c_cpp",
+    ".cc": "c_cpp",
+    ".cpp": "c_cpp",
+    ".h": "c_cpp",
+    ".hpp": "c_cpp",
+    ".ts": "ts_js",
+    ".tsx": "ts_js",
+    ".mts": "ts_js",
+    ".cts": "ts_js",
+    ".js": "ts_js",
+    ".jsx": "ts_js",
+    ".mjs": "ts_js",
+    ".cjs": "ts_js",
+}
+
+
+def enterprise_cache_stats() -> dict[str, int]:
+    """Return live LRU hit/miss/size telemetry for the enterprise static engine."""
+    with _ENTERPRISE_CACHE_LOCK:
+        return {
+            "entries": len(_ENTERPRISE_CACHE),
+            "limit": _ENTERPRISE_CACHE_LIMIT,
+            "hits": _ENTERPRISE_CACHE_STATS["hits"],
+            "misses": _ENTERPRISE_CACHE_STATS["misses"],
+        }
 
 # Trojan Source BiDi override/isolate controls + Unicode Tag smuggling (U+E0000-E007F)
 _BIDI_AND_TAG_RE = re.compile(
@@ -209,6 +249,75 @@ def scan_python_ast_ffi(text: str, rel: str, *, tree: ast.AST | None = None) -> 
                 for alias in node.names:
                     imported_ffi_aliases.add(alias.asname or alias.name)
 
+    # Pass 1: Build interprocedural function summaries (which param indices reach FFI sinks)
+    fn_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_defs[node.name] = node
+
+    fn_sink_params: dict[str, set[int]] = {name: set() for name in fn_defs}
+    fn_tainted_returns: set[str] = set()
+
+    def _fn_calls_ffi(fn_node: ast.FunctionDef | ast.AsyncFunctionDef, tainted: set[str]) -> bool:
+        t = set(tainted)
+        cdll_local: set[str] = set()
+        raw_local: set[str] = set()
+        for sub in ast.walk(fn_node):
+            if isinstance(sub, ast.Assign):
+                if isinstance(sub.value, ast.Call):
+                    cn = _call_dotted_name(sub.value.func)
+                    if cn.endswith(("CDLL", "WinDLL", "PyDLL", "dlopen", "FFI")):
+                        for tgt in sub.targets:
+                            if isinstance(tgt, ast.Name):
+                                cdll_local.add(tgt.id)
+                    if cn.split(".")[-1] in _RAW_PTR_CALLS:
+                        for tgt in sub.targets:
+                            if isinstance(tgt, ast.Name):
+                                raw_local.add(tgt.id)
+                if _is_tainted_expr(sub.value, t):
+                    for tgt in sub.targets:
+                        if isinstance(tgt, ast.Name):
+                            t.add(tgt.id)
+            elif isinstance(sub, ast.Call):
+                cn = _call_dotted_name(sub.func)
+                parts = cn.split(".")
+                leaf, root_obj = parts[-1], (parts[0] if parts else "")
+                at = any(_is_tainted_expr(a, t) for a in sub.args) or any(
+                    _is_tainted_expr(kw.value, t) for kw in sub.keywords
+                )
+                ap = any(
+                    (_call_dotted_name(a.func).split(".")[-1] in _RAW_PTR_CALLS if isinstance(a, ast.Call) else False)
+                    or (isinstance(a, ast.Name) and a.id in raw_local)
+                    for a in sub.args
+                )
+                if ((root_obj in {"ctypes"} or root_obj in imported_ffi_aliases) and leaf in _CTYPES_SINKS and (at or ap)) or (
+                    (root_obj in {"ffi"} or root_obj in cdll_local) and leaf in _CFFI_SINKS and (at or ap)
+                ):
+                    return True
+                if leaf in fn_sink_params and fn_sink_params[leaf]:
+                    for idx, arg_expr in enumerate(sub.args):
+                        if idx in fn_sink_params[leaf] and _is_tainted_expr(arg_expr, t):
+                            return True
+        return False
+
+    # Fixed-point interprocedural summary propagation (up to 4 hops)
+    for _ in range(4):
+        changed = False
+        for fname, fnode in fn_defs.items():
+            for idx, arg in enumerate(fnode.args.args):
+                if idx not in fn_sink_params[fname] and _fn_calls_ffi(fnode, {arg.arg}):
+                    fn_sink_params[fname].add(idx)
+                    changed = True
+            if fname not in fn_tainted_returns:
+                t_params = {arg.arg for arg in fnode.args.args if _TAINTED_PARAM_RE.match(arg.arg)}
+                for sub in ast.walk(fnode):
+                    if isinstance(sub, ast.Return) and sub.value is not None and _is_tainted_expr(sub.value, t_params):
+                        fn_tainted_returns.add(fname)
+                        changed = True
+                        break
+        if not changed:
+            break
+
     def _scan_scope(stmts: list[ast.stmt], initial_taint: set[str]) -> None:
         tainted = set(initial_taint)
         cdll_vars: set[str] = set()
@@ -226,6 +335,10 @@ def scan_python_ast_ffi(text: str, rel: str, *, tree: ast.AST | None = None) -> 
                             for tgt in node.targets:
                                 if isinstance(tgt, ast.Name):
                                     raw_ptr_vars.add(tgt.id)
+                        if cname.split(".")[-1] in fn_tainted_returns:
+                            for tgt in node.targets:
+                                if isinstance(tgt, ast.Name):
+                                    tainted.add(tgt.id)
                     if _is_tainted_expr(node.value, tainted):
                         for tgt in node.targets:
                             if isinstance(tgt, ast.Name):
@@ -281,14 +394,29 @@ def scan_python_ast_ffi(text: str, rel: str, *, tree: ast.AST | None = None) -> 
                                 snip,
                             )
                         )
+                    elif leaf in fn_sink_params and fn_sink_params[leaf]:
+                        if any(
+                            idx in fn_sink_params[leaf] and _is_tainted_expr(arg_expr, tainted)
+                            for idx, arg_expr in enumerate(node.args)
+                        ):
+                            findings.append(
+                                _make_hit(
+                                    "FFI-PY-CTYPES-001",
+                                    "error",
+                                    "119",
+                                    f"Interprocedural tainted flow into FFI helper `{cname}`",
+                                    rel,
+                                    lineno,
+                                    snip,
+                                )
+                            )
 
     _scan_scope(tree.body, set())
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            tainted_params = {
-                arg.arg for arg in node.args.args if _TAINTED_PARAM_RE.match(arg.arg)
-            }
-            _scan_scope(node.body, tainted_params)
+    for fnode in fn_defs.values():
+        tainted_params = {
+            arg.arg for arg in fnode.args.args if _TAINTED_PARAM_RE.match(arg.arg)
+        }
+        _scan_scope(fnode.body, tainted_params)
     seen: set[tuple[str, int]] = set()
     unique: list[dict[str, Any]] = []
     for item in findings:
@@ -402,7 +530,9 @@ def scan_enterprise_source(
         cached = _ENTERPRISE_CACHE.get(key)
         if cached is not None:
             _ENTERPRISE_CACHE.move_to_end(key)
+            _ENTERPRISE_CACHE_STATS["hits"] += 1
             return [dict(row) for row in cached]
+        _ENTERPRISE_CACHE_STATS["misses"] += 1
     hits = scan_prompt_injection_and_bidi(text, rel)
     if lang == "python":
         hits.extend(scan_python_ast_ffi(text, rel, tree=tree))
@@ -415,6 +545,123 @@ def scan_enterprise_source(
         while len(_ENTERPRISE_CACHE) > _ENTERPRISE_CACHE_LIMIT:
             _ENTERPRISE_CACHE.popitem(last=False)
     return hits
+
+
+def _load_disk_cache(cache_path: Path | None) -> dict[str, list[dict[str, Any]]]:
+    if cache_path is None or not cache_path.is_file():
+        return {}
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if data.get("schema") == _ENTERPRISE_DISK_CACHE_SCHEMA and isinstance(data.get("entries"), dict):
+            return {k: v for k, v in data["entries"].items() if isinstance(k, str) and isinstance(v, list)}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_disk_cache(cache_path: Path | None, entries: dict[str, list[dict[str, Any]]]) -> None:
+    if cache_path is None:
+        return
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        bounded = dict(list(entries.items())[-_ENTERPRISE_CACHE_LIMIT:])
+        payload = json.dumps({"schema": _ENTERPRISE_DISK_CACHE_SCHEMA, "entries": bounded}, separators=(",", ":"))
+        with NamedTemporaryFile("w", encoding="utf-8", dir=cache_path.parent, prefix=".cf-ec-", delete=False) as h:
+            tmp = Path(h.name)
+            h.write(payload)
+        try:
+            tmp.replace(cache_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def scan_enterprise_tree(
+    root: Path | str,
+    *,
+    max_workers: int | None = None,
+    max_files: int = 50_000,
+    cache_path: Path | None = None,
+) -> dict[str, Any]:
+    """High-capacity parallel enterprise scanner with disk+memory content-addressed caching."""
+    t0 = time.perf_counter()
+    workspace = Path(root).resolve()
+    skip = {".git", ".factory", "node_modules", "__pycache__", "dist", "build", ".venv", "venv", "vendor"}
+    targets: list[tuple[str, str, Path]] = []
+    skipped = 0
+    for path in sorted(workspace.rglob("*")):
+        if len(targets) >= max_files:
+            skipped += 1
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel_parts = path.relative_to(workspace).parts
+        if any(part in skip for part in rel_parts[:-1]):
+            continue
+        lang = _ENTERPRISE_EXT_LANG.get(path.suffix.lower())
+        if not lang:
+            continue
+        targets.append((path.relative_to(workspace).as_posix(), lang, path))
+
+    disk = _load_disk_cache(cache_path)
+    new_disk: dict[str, list[dict[str, Any]]] = dict(disk)
+    disk_hits = 0
+
+    def _scan_one(item: tuple[str, str, Path]) -> tuple[list[dict[str, Any]], bool, tuple[str, list[dict[str, Any]]] | None]:
+        rel, lang, fpath = item
+        try:
+            raw = fpath.read_bytes()
+        except OSError:
+            return [], False, None
+        if len(raw) > _MAX_ENTERPRISE_FILE_BYTES or b"\x00" in raw:
+            return [], False, None
+        sha = hashlib.sha256(raw).hexdigest()
+        dkey = f"{lang}:{rel}:{sha}"
+        if dkey in disk:
+            return [dict(r) for r in disk[dkey]], True, None
+        text = raw.decode("utf-8-sig", errors="replace")
+        found = scan_enterprise_source(text, lang, rel)
+        return found, False, (dkey, found)
+
+    workers = max(1, min(max_workers or (os.cpu_count() or 4), 16, max(1, len(targets))))
+    findings: list[dict[str, Any]] = []
+    if workers == 1 or len(targets) < 16:
+        results = [_scan_one(t) for t in targets]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_scan_one, targets))
+
+    disk_dirty = False
+    for found, was_disk_hit, cache_item in results:
+        if was_disk_hit:
+            disk_hits += 1
+        if cache_item is not None:
+            new_disk[cache_item[0]] = cache_item[1]
+            disk_dirty = True
+        findings.extend(found)
+    if disk_dirty and cache_path is not None:
+        _save_disk_cache(cache_path, new_disk)
+
+    findings.sort(key=lambda r: (r["uri"], r["line"], r["rule_id"]))
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    fps = round(len(targets) / max(elapsed_ms / 1000.0, 1e-6), 1)
+    core = {
+        "schema": "factory.enterprise-scan.v1",
+        "verdict": "BLOCK" if findings else "PASS",
+        "files_scanned": len(targets),
+        "files_skipped": skipped,
+        "finding_count": len(findings),
+        "findings": findings,
+    }
+    return {
+        **core,
+        "workers": workers,
+        "disk_cache_hits": disk_hits,
+        "elapsed_ms": elapsed_ms,
+        "files_per_sec": fps,
+        "scan_sha256": hashlib.sha256(_canonical(core).encode("utf-8")).hexdigest(),
+    }
 
 
 def enterprise_security_findings(

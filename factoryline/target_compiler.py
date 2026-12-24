@@ -1403,7 +1403,7 @@ def verify_compiled_target(
 ) -> dict[str, Any]:
     """Run fast static/FFI/BiDi/prompt-injection, SBOM/license, and ABI checks on a compiled target."""
     from .security_sensors import (
-        scan_enterprise_source,
+        scan_enterprise_tree,
         verify_abi_compatibility,
     )
     from .security_sensors.library_breaches import (
@@ -1417,38 +1417,10 @@ def verify_compiled_target(
     root = Path(out_dir).resolve()
     if not root.is_dir():
         raise TargetCompileError("TARGET_DIR_MISSING", f"target directory not found: {root}")
-    skip = {".git", ".factory", "node_modules", "__pycache__", "dist", "build", ".venv"}
-    lang_by_ext = {
-        ".py": "python",
-        ".rs": "rust",
-        ".go": "go",
-        ".c": "c_cpp",
-        ".cc": "c_cpp",
-        ".cpp": "c_cpp",
-        ".h": "c_cpp",
-        ".hpp": "c_cpp",
-        ".ts": "ts_js",
-        ".tsx": "ts_js",
-        ".js": "ts_js",
-        ".mjs": "ts_js",
-    }
-    findings: list[dict[str, Any]] = []
-    files_scanned = 0
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(root).parts
-        if any(part in skip for part in rel_parts[:-1]):
-            continue
-        lang = lang_by_ext.get(path.suffix.lower())
-        if not lang:
-            continue
-        files_scanned += 1
-        try:
-            text = path.read_text(encoding="utf-8-sig")
-        except OSError:
-            continue
-        findings.extend(scan_enterprise_source(text, lang, path.relative_to(root).as_posix()))
+    cache_file = root / ".factory" / "enterprise-scan-cache.json" if (root / ".factory").is_dir() else None
+    tree_scan = scan_enterprise_tree(root, cache_path=cache_file)
+    findings = tree_scan["findings"]
+    files_scanned = tree_scan["files_scanned"]
 
     manifests = discover_manifests(root)
     checked_pkgs: list[dict[str, Any]] = []

@@ -164,6 +164,25 @@ def parse_go_sum(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def parse_poetry_lock(text: str) -> list[tuple[str, str, str]]:
+    """Python poetry.lock: extract pinned PyPI package name/version pairs."""
+    out: list[tuple[str, str, str]] = []
+    name, version = "", ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line == "[[package]]":
+            if name and version:
+                out.append(("PyPI", name, version))
+            name, version = "", ""
+        elif line.startswith("name = "):
+            name = line.split("=", 1)[1].strip().strip('"')
+        elif line.startswith("version = "):
+            version = _locked_version(line.split("=", 1)[1].strip().strip('"'))
+    if name and version:
+        out.append(("PyPI", name, version))
+    return out
+
+
 def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
     return _parse_text(path.name.lower(), path.read_text(encoding="utf-8"))
 
@@ -173,6 +192,8 @@ def _parse_text(name: str, text: str):
         return parse_package_lock(text)
     if name == "pipfile.lock":
         return parse_pipfile_lock(text)
+    if name == "poetry.lock":
+        return parse_poetry_lock(text)
     if name == "cargo.lock":
         return parse_cargo_lock(text)
     if name == "go.sum":
@@ -181,7 +202,7 @@ def _parse_text(name: str, text: str):
 
 
 def discover_manifests(root: Path) -> list[Path]:
-    """requirements*.txt, package-lock.json, Pipfile.lock, Cargo.lock and go.sum under root
+    """requirements*.txt, package-lock.json, Pipfile.lock, poetry.lock, Cargo.lock and go.sum under root
     (skipping vendored and build directories), in sorted order."""
     skip = {"node_modules", ".git", ".venv", "venv", "dist", "build", "__pycache__"}
     found = []
@@ -191,7 +212,7 @@ def discover_manifests(root: Path) -> list[Path]:
         if not p.is_file() or any(part in skip for part in inner):
             continue
         n = p.name.lower()
-        if n in ("package-lock.json", "pipfile.lock", "cargo.lock", "go.sum") or (
+        if n in ("package-lock.json", "pipfile.lock", "poetry.lock", "cargo.lock", "go.sum") or (
             n.startswith("requirements") and n.endswith(".txt")
         ):
             found.append(p)
@@ -295,7 +316,7 @@ def check_dependencies(
 
 
 def _complete_manifest(name, text, parsed):
-    if name in ("package-lock.json", "pipfile.lock", "cargo.lock", "go.sum"):
+    if name in ("package-lock.json", "pipfile.lock", "poetry.lock", "cargo.lock", "go.sum"):
         return True
     # Includes, editable/path declarations and unparsed lines require review.
     declarations = sum(
@@ -455,26 +476,99 @@ def generate_spdx_sbom(report: dict, *, project_name: str = "workspace") -> dict
     }
 
 
+_SPDX_TOKEN_RE = re.compile(r"\(|\)|\bAND\b|\bOR\b|\bWITH\b|[A-Za-z0-9.+-]+", re.IGNORECASE)
+
+
+def _eval_spdx_atom(token: str, commercial_or_permissive: bool) -> str:
+    norm = token.strip().upper()
+    if not norm or norm in {"UNKNOWN", "NOASSERTION", "NONE"}:
+        return "UNKNOWN"
+    if commercial_or_permissive and norm in _STRONG_COPYLEFT_LICENSES:
+        return "BLOCK"
+    if norm in _PERMISSIVE_LICENSES or norm in _WEAK_COPYLEFT_LICENSES or not commercial_or_permissive:
+        return "PASS"
+    return "UNKNOWN"
+
+
+def _eval_spdx_expression(expr: str, commercial_or_permissive: bool) -> str:
+    """Evaluate compound SPDX expressions supporting parentheses, WITH, AND, and OR."""
+    tokens = _SPDX_TOKEN_RE.findall(expr)
+    if not tokens:
+        return "UNKNOWN"
+    pos = 0
+
+    def parse_or() -> str:
+        nonlocal pos
+        res = parse_and()
+        while pos < len(tokens) and tokens[pos].upper() == "OR":
+            pos += 1
+            rhs = parse_and()
+            if res == "PASS" or rhs == "PASS":
+                res = "PASS"
+            elif res == "UNKNOWN" or rhs == "UNKNOWN":
+                res = "UNKNOWN"
+            else:
+                res = "BLOCK"
+        return res
+
+    def parse_and() -> str:
+        nonlocal pos
+        res = parse_atom()
+        while pos < len(tokens) and tokens[pos].upper() == "AND":
+            pos += 1
+            rhs = parse_atom()
+            if res == "BLOCK" or rhs == "BLOCK":
+                res = "BLOCK"
+            elif res == "UNKNOWN" or rhs == "UNKNOWN":
+                res = "UNKNOWN"
+            else:
+                res = "PASS"
+        return res
+
+    def parse_atom() -> str:
+        nonlocal pos
+        if pos >= len(tokens):
+            return "UNKNOWN"
+        tok = tokens[pos]
+        if tok == "(":
+            pos += 1
+            val = parse_or()
+            if pos < len(tokens) and tokens[pos] == ")":
+                pos += 1
+            return val
+        pos += 1
+        base = _eval_spdx_atom(tok, commercial_or_permissive)
+        if pos < len(tokens) and tokens[pos].upper() == "WITH":
+            pos += 2  # skip WITH <exception-id>
+        return base
+
+    return parse_or()
+
+
 def evaluate_license_compliance(
     packages: Iterable[dict],
     *,
     project_license: str = "MIT",
     allow_unknown: bool = False,
+    allowlist: Iterable[str] | None = None,
 ) -> dict:
-    """Flag strong-copyleft leaks (GPL/AGPL/SSPL) in permissive/commercial repositories."""
+    """Flag strong-copyleft leaks (GPL/AGPL/SSPL) across simple & compound SPDX expressions."""
     proj_norm = str(project_license or "MIT").strip().upper()
     commercial_or_permissive = proj_norm in _PERMISSIVE_LICENSES or proj_norm == "PROPRIETARY"
+    exempt = {str(p).lower() for p in (allowlist or ())}
     violations = []
     unknown = []
     checked = 0
     for pkg in packages:
         checked += 1
         name = str(pkg.get("name", "unknown"))
+        if name.lower() in exempt:
+            continue
         lic = str(pkg.get("license") or "").strip()
-        norm = lic.upper()
-        if not norm or norm in {"UNKNOWN", "NOASSERTION", "NONE"}:
+        outcome = _eval_spdx_expression(lic, commercial_or_permissive)
+        if outcome == "UNKNOWN":
             unknown.append({"name": name, "license": lic or "NOASSERTION", "reason": "unknown_license"})
-        elif commercial_or_permissive and norm in _STRONG_COPYLEFT_LICENSES:
+        elif outcome == "BLOCK":
             violations.append(
                 {
                     "name": name,
