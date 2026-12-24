@@ -1307,10 +1307,14 @@ def _display_operation(filename, identity, window):
             _bind_display_check(row, daily)
     view = _operation_fields(row)
     if view:
+        op = Path(filename)
+        ws = op.parent.parent.parent if op.parent.parent.name == ".factory" else None
         view.update(
             _rechecked_scope(
                 row,
-                lambda k: live_record(Path(filename).with_name(f"recheck-{k}.json")),
+                lambda k: live_record(op.with_name(f"recheck-{k}.json")),
+                root=ws,
+                load_operation=lambda n: live_record(op.with_name(n)),
             )
         )
     return view

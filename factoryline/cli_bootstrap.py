@@ -639,6 +639,61 @@ def _recheck_input(root, directory, options, deadline):
     return prior, current, row, None
 
 
+def _bind_legacy_explain_sidecars(
+    root: Path, directory: Path, operation, stdout_text: str
+) -> None:
+    from . import live_activity as live
+    from .proof_delta_telemetry import build_explain_help_recheck
+
+    rerun_row = live.live_record(operation.path)
+    rerun_name = operation.path.name
+    for pattern in ("operation-*.json", "attention-*.json"):
+        for path in sorted(directory.glob(pattern)):
+            if path.name == rerun_name:
+                continue
+            sidecar = build_explain_help_recheck(
+                root, live.live_record(path), rerun_name, rerun_row, stdout_text
+            )
+            if sidecar is not None:
+                live.write_live_record(
+                    directory / f"recheck-{sidecar['original']}.json", sidecar
+                )
+
+
+def run_live_explain_help(
+    root: Path, directory: Path | None, argv: list[str], env: dict[str, str], operation
+) -> int:
+    """Run literal `factory scan --explain`, verify help output, and bind legacy sidecars."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=root,
+            env={**env, "PYTHONUTF8": "1"},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        if operation is not None:
+            operation.record(status="finished", exit_code=127)
+        print(f"Could not start factory: {error}", file=sys.stderr)
+        return 127
+    if proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    rc = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+    if operation is not None:
+        operation.record(status="finished", exit_code=proc.returncode)
+        if rc == 0 and directory is not None:
+            _bind_legacy_explain_sidecars(root, directory, operation, proc.stdout)
+    return rc
+
+
 def recheck_receipt(root, directory, options):
     """Revisit only the failed prerequisite or exact staged files. Never grant a full check."""
     from . import cli_first_lap as lap, live_activity as live
