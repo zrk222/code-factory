@@ -160,7 +160,7 @@ _AGENT_ENV = (
 
 # Any other option may read evidence that Git does not track.
 _PLAIN_CHECK = frozenset(
-    "--root --since --staged --json --trust-tests --python --budget".split()
+    "--root --since --staged --json --trust-tests --python --budget --budget-seconds".split()
 )
 
 
@@ -850,12 +850,30 @@ def _run_command(values: list[str]) -> int:
     return _gated(values, lambda: _start_command(values))
 
 
+def _strict_repo_qa(flags):
+    """The companion emits JSON natively. Never forward arbitrary subcommands."""
+    if sorted(flags) not in (
+        ["--repo-wide", "--strict"],
+        ["--json", "--repo-wide", "--strict"],
+    ):
+        print("Usage: factory forge qa --repo-wide --strict [--json]", file=sys.stderr)
+        return 2
+    try:
+        from forgeline.cli import main as qa
+    except ImportError:
+        print("ForgeLine unavailable. Run factory doctor --strict.", file=sys.stderr)
+        return 2
+    return qa(["qa", "--repo-wide", "--strict"])
+
+
 def _start_command(values: list[str]) -> int:
     # Launch default: from 2027-02-02 the CLI enforces the commercial policy
     # unless the operator set FACTORY_COMMERCIAL_MODE explicitly. Before
     # the launch date this is a no-op. Applied here (not in main) so the
     # --help / --version quick paths stay free of commercial imports.
     apply_launch_default_mode()
+    if values[:2] == ["forge", "qa"]:
+        return _strict_repo_qa(values[2:])
     if values and values[0] in {"blame", "ir-runbook"}:
         from .cli_ops import janitor_command
 

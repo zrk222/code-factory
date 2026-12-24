@@ -1922,6 +1922,7 @@ def _check_options(sub: Any) -> None:
     )
     check.add_argument(
         "--budget",
+        "--budget-seconds",
         type=int,
         help="set a shared 1-300s deadline (default 10s per staged path or 128 KiB of Python, whichever is greater, up to 90s, 90s PR)",
     )

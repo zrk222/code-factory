@@ -7413,3 +7413,31 @@ def test_moved_ref_retry_rejects_missing_or_mutated_chain():
     assert not read(dict(data, release_approval=True))
     missing = {k: v for k, v in pins.items() if k != "target"}
     assert not read(dict(data, pins=missing, evidence=live.compat_sha(missing)))
+
+
+def test_qa_bridge_runs_only_strict_repo_qa_and_keeps_exit_code(monkeypatch):
+    from factoryline import cli_bootstrap as entry
+    from types import ModuleType
+
+    calls = []
+    fake = ModuleType("forgeline.cli")
+    fake.main = lambda args: calls.append(args) or 1
+    monkeypatch.setitem(sys.modules, "forgeline", ModuleType("forgeline"))
+    monkeypatch.setitem(sys.modules, "forgeline.cli", fake)
+    args = ["forge", "qa", "--repo-wide", "--strict", "--json"]
+    assert entry._run_command(args) == 1
+    assert calls == [["qa", "--repo-wide", "--strict"]]
+    assert args[-1] == "--json"
+    assert entry._run_command([*args, "--ship"]) == 2
+    assert len(calls) == 1
+
+
+def test_budget_seconds_alias_keeps_check_limits(tmp_path, monkeypatch, capsys):
+    from factoryline import cli_bootstrap as entry
+
+    _daily_fixture(tmp_path, monkeypatch)
+    assert _workload_budget(tmp_path, capsys, "--budget-seconds", "12") == 12
+    assert (
+        _daily_verdict(tmp_path, capsys, "--budget-seconds", "0")["verdict"] == "BLOCK"
+    )
+    assert "--budget-seconds" in entry._PLAIN_CHECK
