@@ -254,3 +254,228 @@ def test_cross_module_ddl_resolves_real_continuity_tables_and_catches_bad_column
     assert (
         "query_column_unresolved:continuity_records.non_existent_col" in res_bad["gaps"]
     )
+
+
+def test_cross_module_ddl_ignores_docstring_only_and_unexecuted_create_table(
+    tmp_path: Path,
+):
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema": "factory.database-context-config.v1", "dialect": "sqlite"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "schema.py").write_text(
+        '"""CREATE TABLE things(id INTEGER)"""\n'
+        "def helper():\n"
+        '    """CREATE TABLE things(id INTEGER)"""\n'
+        "    unused = 'CREATE TABLE things(id INTEGER)'\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    query_py = tmp_path / "query.py"
+    query_src = (
+        "import sqlite3\n"
+        "import schema\n"
+        "def run(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    query_py.write_text(query_src, encoding="utf-8")
+
+    res = database_workspace_context(
+        tmp_path,
+        {query_py: query_src.encode("utf-8")},
+        _read_source,
+        [{"path": "query.py", "state": "read", "retained": True}],
+    )
+    assert res["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:things" in res["gaps"]
+
+
+def test_cross_module_ddl_ignores_dead_branch_and_type_checking_imports(
+    tmp_path: Path,
+):
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema": "factory.database-context-config.v1", "dialect": "sqlite"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "schema.py").write_text(
+        "import sqlite3\n"
+        "def init_db(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    conn.execute('CREATE TABLE things(id INTEGER)')\n",
+        encoding="utf-8",
+    )
+    for idx, guard in enumerate(
+        (
+            "if False:\n    import schema\n",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import schema\n",
+            "if 0:\n    import schema\n",
+        )
+    ):
+        query_py = tmp_path / f"dead_{idx}.py"
+        query_src = (
+            "import sqlite3\n"
+            f"{guard}"
+            "def run(path):\n"
+            "    conn = sqlite3.connect(path)\n"
+            "    return conn.execute('SELECT id FROM things').fetchall()\n"
+        )
+        query_py.write_text(query_src, encoding="utf-8")
+        res = database_workspace_context(
+            tmp_path,
+            {query_py: query_src.encode("utf-8")},
+            _read_source,
+            [{"path": f"dead_{idx}.py", "state": "read", "retained": True}],
+        )
+        assert res["status"] == "INCOMPLETE", f"guard {guard!r} falsely resolved"
+        assert "query_table_unresolved:things" in res["gaps"]
+
+
+def test_cross_module_ddl_keeps_conflicting_imported_schemas_incomplete(tmp_path: Path):
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema": "factory.database-context-config.v1", "dialect": "sqlite"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "schema.py").write_text(
+        "import sqlite3\n"
+        "def init_a(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    conn.execute('CREATE TABLE things(id INTEGER)')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "z.py").write_text(
+        "import sqlite3\n"
+        "def init_b(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    conn.execute('CREATE TABLE things(other TEXT)')\n",
+        encoding="utf-8",
+    )
+    query_py = tmp_path / "query.py"
+    query_src = (
+        "import sqlite3\n"
+        "import schema\n"
+        "import z\n"
+        "def run(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    query_py.write_text(query_src, encoding="utf-8")
+
+    res = database_workspace_context(
+        tmp_path,
+        {query_py: query_src.encode("utf-8")},
+        _read_source,
+        [{"path": "query.py", "state": "read", "retained": True}],
+    )
+    assert res["status"] == "INCOMPLETE"
+    assert any(
+        g in res["gaps"]
+        for g in (
+            "query_table_unresolved:things",
+            "query_table_schema_conflict:things",
+        )
+    )
+
+
+def test_cross_module_ddl_scopes_imports_per_query_file(tmp_path: Path):
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema": "factory.database-context-config.v1", "dialect": "sqlite"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "schema.py").write_text(
+        "import sqlite3\n"
+        "def init_db(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    conn.execute('CREATE TABLE things(id INTEGER)')\n",
+        encoding="utf-8",
+    )
+    q1 = tmp_path / "q_with_import.py"
+    q1_src = (
+        "import sqlite3\n"
+        "import schema\n"
+        "def run_a(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    q2 = tmp_path / "q_without_import.py"
+    q2_src = (
+        "import sqlite3\n"
+        "def run_b(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    q1.write_text(q1_src, encoding="utf-8")
+    q2.write_text(q2_src, encoding="utf-8")
+
+    res = database_workspace_context(
+        tmp_path,
+        {q1: q1_src.encode("utf-8"), q2: q2_src.encode("utf-8")},
+        _read_source,
+        [
+            {"path": "q_with_import.py", "state": "read", "retained": True},
+            {"path": "q_without_import.py", "state": "read", "retained": True},
+        ],
+    )
+    assert res["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:things" in res["gaps"]
+
+
+def test_cross_module_ddl_ignores_dead_branch_execute_and_supports_sql_constant(
+    tmp_path: Path,
+):
+    (tmp_path / "factory.database.json").write_text(
+        '{"schema": "factory.database-context-config.v1", "dialect": "sqlite"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "dead_schema.py").write_text(
+        "import sqlite3\n"
+        "def init_db(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    if False:\n"
+        "        conn.execute('CREATE TABLE things(id INTEGER)')\n",
+        encoding="utf-8",
+    )
+    q_dead = tmp_path / "q_dead.py"
+    q_dead_src = (
+        "import sqlite3\n"
+        "import dead_schema\n"
+        "def run(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    q_dead.write_text(q_dead_src, encoding="utf-8")
+    res_dead = database_workspace_context(
+        tmp_path,
+        {q_dead: q_dead_src.encode("utf-8")},
+        _read_source,
+        [{"path": "q_dead.py", "state": "read", "retained": True}],
+    )
+    assert res_dead["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:things" in res_dead["gaps"]
+
+    # Live module-level constant actually passed to executescript MUST still resolve!
+    (tmp_path / "const_schema.py").write_text(
+        "import sqlite3\n"
+        "DDL = 'CREATE TABLE things(id INTEGER PRIMARY KEY)'\n"
+        "def init_db(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    conn.executescript(DDL)\n",
+        encoding="utf-8",
+    )
+    q_live = tmp_path / "q_live.py"
+    q_live_src = (
+        "import sqlite3\n"
+        "import const_schema\n"
+        "def run(path):\n"
+        "    conn = sqlite3.connect(path)\n"
+        "    return conn.execute('SELECT id FROM things').fetchall()\n"
+    )
+    q_live.write_text(q_live_src, encoding="utf-8")
+    res_live = database_workspace_context(
+        tmp_path,
+        {q_live: q_live_src.encode("utf-8")},
+        _read_source,
+        [{"path": "q_live.py", "state": "read", "retained": True}],
+    )
+    assert res_live["status"] == "COMPLETE"
+    assert "const_schema.py" in res_live["discovery"].get("imported_schema_modules", [])

@@ -1841,11 +1841,31 @@ _DDL_IGNORED_PARTS = frozenset(
         "node_modules",
     }
 )
+_DDL_DB_IMPORTS = frozenset(
+    {
+        "sqlite3",
+        "aiosqlite",
+        "apsw",
+        "sqlalchemy",
+        "sqlmodel",
+        "psycopg",
+        "psycopg2",
+        "asyncpg",
+        "pymysql",
+        "mysql",
+        "duckdb",
+        "peewee",
+        "tortoise",
+        "django",
+    }
+)
+_DDL_EXEC_METHODS = frozenset({"execute", "executescript", "executemany"})
 _MAX_IMPORT_DEPTH = 2
 _MAX_MODULES = 16
 _MAX_TOTAL_BYTES = 2 * 1024 * 1024
 _MAX_SINGLE_BYTES = 1 * 1024 * 1024
 _UNRESOLVED_PREFIX = "query_table_unresolved:"
+_CONFLICT_PREFIX = "query_table_schema_conflict:"
 
 
 def _safe_candidate_file(root: Path, root_resolved: Path, rel: str) -> bool:
@@ -1856,6 +1876,76 @@ def _safe_candidate_file(root: Path, root_resolved: Path, rel: str) -> bool:
         return target.resolve().is_relative_to(root_resolved)
     except OSError:
         return False
+
+
+def _type_checking_aliases(tree: ast.AST) -> set[str]:
+    names = {"TYPE_CHECKING"}
+    for node in getattr(tree, "body", ()):
+        if isinstance(node, ast.ImportFrom) and node.module in {
+            "typing",
+            "typing_extensions",
+        }:
+            for alias in node.names:
+                if alias.name == "TYPE_CHECKING":
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _static_bool_condition(test: ast.AST, tc_names: set[str]) -> bool | None:
+    if isinstance(test, ast.Constant):
+        return bool(test.value)
+    if isinstance(test, ast.Name) and test.id in tc_names:
+        return False
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return False
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _static_bool_condition(test.operand, tc_names)
+        return None if inner is None else (not inner)
+    if isinstance(test, ast.BoolOp):
+        vals = [_static_bool_condition(v, tc_names) for v in test.values]
+        if isinstance(test.op, ast.And):
+            if any(v is False for v in vals):
+                return False
+            return True if all(v is True for v in vals) else None
+        if isinstance(test.op, ast.Or):
+            if any(v is True for v in vals):
+                return True
+            return False if all(v is False for v in vals) else None
+    return None
+
+
+def _child_statement_lists(stmt: ast.AST, tc_names: set[str]) -> list[list[ast.stmt]]:
+    if isinstance(stmt, ast.If):
+        cond = _static_bool_condition(stmt.test, tc_names)
+        if cond is False:
+            return [stmt.orelse]
+        return [stmt.body] if cond is True else [stmt.body, stmt.orelse]
+    if isinstance(stmt, ast.While):
+        cond = _static_bool_condition(stmt.test, tc_names)
+        return [stmt.orelse] if cond is False else [stmt.body, stmt.orelse]
+    lists = [
+        sub
+        for attr in ("body", "orelse", "finalbody")
+        if isinstance((sub := getattr(stmt, attr, None)), list)
+    ]
+    for group in ("handlers", "cases"):
+        for item in getattr(stmt, group, ()) or ():
+            if isinstance(getattr(item, "body", None), list):
+                lists.append(item.body)
+    return lists
+
+
+def _iter_live_statements(stmts: list[ast.stmt], tc_names: set[str]) -> list[ast.stmt]:
+    out: list[ast.stmt] = []
+    stack: list[list[ast.stmt]] = [list(stmts)]
+    while stack:
+        block = stack.pop()
+        for stmt in block:
+            out.append(stmt)
+            for child in reversed(_child_statement_lists(stmt, tc_names)):
+                if child:
+                    stack.append(child)
+    return out
 
 
 def _import_stems(
@@ -1915,29 +2005,29 @@ def _static_imports(
             parsed = ast.parse(raw.decode("utf-8", errors="strict"))
         except (UnicodeDecodeError, SyntaxError):
             return []
+    tc_names = _type_checking_aliases(parsed)
     found: list[str] = []
     seen: set[str] = set()
-    for node in ast.walk(parsed):
-        for cand in _node_import_candidates(root, rel, node):
+    for stmt in _iter_live_statements(list(getattr(parsed, "body", ())), tc_names):
+        for cand in _node_import_candidates(root, rel, stmt):
             if cand not in seen:
                 seen.add(cand)
                 found.append(cand)
     return found
 
 
-def _collect_imported_ddl_modules(
+def _collect_imported_ddl_for_file(
     root: Path,
-    seed_files: list[str],
+    seed_rel: str,
     selected: dict[str, bytes],
     trees: dict[str, ast.AST] | None,
     read_source: Callable[[Path, str], bytes],
     iq: Any,
+    read_cache: dict[str, tuple[bytes, str] | None],
 ) -> dict[str, tuple[bytes, str]]:
-    visited = set(selected.keys())
+    visited = {seed_rel}
     queue: list[tuple[str, bytes, ast.AST | None, int]] = [
-        (rel, selected[rel], (trees or {}).get(rel), 0)
-        for rel in seed_files
-        if rel in selected
+        (seed_rel, selected[seed_rel], (trees or {}).get(seed_rel), 0)
     ]
     ddl_modules: dict[str, tuple[bytes, str]] = {}
     examined, total_bytes = 0, 0
@@ -1946,82 +2036,227 @@ def _collect_imported_ddl_modules(
         if depth >= _MAX_IMPORT_DEPTH:
             continue
         for cand in _static_imports(root, rel, raw, tree):
-            if cand in visited or examined >= _MAX_MODULES:
+            if cand in visited or cand in selected or examined >= _MAX_MODULES:
                 continue
             visited.add(cand)
-            try:
-                cand_raw = read_source(root, cand)
-            except Exception:  # noqa: BLE001 - safe bounded skip of unreadable candidate
+            if cand not in read_cache:
+                read_cache[cand] = _read_bounded_candidate(root, cand, read_source)
+            entry = read_cache[cand]
+            if entry is None:
                 continue
-            if not isinstance(cand_raw, bytes) or len(cand_raw) > _MAX_SINGLE_BYTES:
-                continue
+            cand_raw, digest = entry
             if total_bytes + len(cand_raw) > _MAX_TOTAL_BYTES:
                 continue
             examined += 1
             total_bytes += len(cand_raw)
             if iq._db_source_creates_table(cand_raw):
-                digest = hashlib.sha256(cand_raw).hexdigest()
                 ddl_modules[cand] = (cand_raw, digest)
             elif depth + 1 < _MAX_IMPORT_DEPTH:
                 queue.append((cand, cand_raw, None, depth + 1))
     return ddl_modules
 
 
+def _read_bounded_candidate(
+    root: Path, cand: str, read_source: Callable[[Path, str], bytes]
+) -> tuple[bytes, str] | None:
+    try:
+        cand_raw = read_source(root, cand)
+    except Exception:  # noqa: BLE001 - safe bounded skip of unreadable candidate
+        return None
+    if not isinstance(cand_raw, bytes) or len(cand_raw) > _MAX_SINGLE_BYTES:
+        return None
+    return cand_raw, hashlib.sha256(cand_raw).hexdigest()
+
+
+def _module_imports_db_driver(live_stmts: list[ast.stmt]) -> bool:
+    for stmt in live_stmts:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.name.split(".", 1)[0] in _DDL_DB_IMPORTS:
+                    return True
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module:
+            if stmt.module.split(".", 1)[0] in _DDL_DB_IMPORTS:
+                return True
+    return False
+
+
+def _static_str_expr(
+    expr: ast.AST, str_vars: dict[str, str], depth: int = 0
+) -> str | None:
+    if depth > 8:
+        return None
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name):
+        return str_vars.get(expr.id)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left = _static_str_expr(expr.left, str_vars, depth + 1)
+        right = _static_str_expr(expr.right, str_vars, depth + 1)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+def _collect_str_assignments(live_stmts: list[ast.stmt]) -> dict[str, str]:
+    bindings: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for stmt in live_stmts:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target = stmt.targets[0]
+            if isinstance(target, ast.Name):
+                val = _static_str_expr(stmt.value, bindings)
+                if val is not None and target.id not in ambiguous:
+                    if target.id in bindings and bindings[target.id] != val:
+                        bindings.pop(target.id, None)
+                        ambiguous.add(target.id)
+                    else:
+                        bindings[target.id] = val
+    return bindings
+
+
+def _stmt_direct_expr_roots(stmt: ast.stmt) -> list[ast.AST]:
+    """Return expression subtrees directly owned by stmt without child statement bodies."""
+    if isinstance(stmt, ast.Expr):
+        return [] if isinstance(stmt.value, ast.Constant) else [stmt.value]
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Return)):
+        return [stmt.value] if stmt.value is not None else []
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return [item.context_expr for item in stmt.items]
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return [stmt.iter]
+    if isinstance(stmt, (ast.If, ast.While, ast.Assert)):
+        return [stmt.test]
+    return []
+
+
+def _call_ddl_literal(node: ast.AST, str_vars: dict[str, str], iq: Any) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr in _DDL_EXEC_METHODS):
+        return None
+    arg = node.args[0] if node.args else _sql_keyword_arg(node)
+    if arg is None:
+        return None
+    text = _static_str_expr(arg, str_vars)
+    if text is None or len(text) > 256 * 1024 or not iq._DB_CREATES_TABLE.search(text):
+        return None
+    return text
+
+
+def _executed_ddl_literals(live_stmts: list[ast.stmt], iq: Any) -> list[str]:
+    str_vars = _collect_str_assignments(live_stmts)
+    sqls: list[str] = []
+    seen: set[str] = set()
+    for stmt in live_stmts:
+        for root_expr in _stmt_direct_expr_roots(stmt):
+            for node in ast.walk(root_expr):
+                text = _call_ddl_literal(node, str_vars, iq)
+                if text is not None and text not in seen:
+                    seen.add(text)
+                    sqls.append(text)
+    return sqls
+
+
+def _sql_keyword_arg(call: ast.Call) -> ast.AST | None:
+    for kw in call.keywords:
+        if kw.arg in {"sql", "statement", "sql_script"}:
+            return kw.value
+    return None
+
+
+def _table_signature(table: dict[str, Any]) -> tuple[tuple[str, str, bool], ...]:
+    cols = table.get("columns") or []
+    return tuple(
+        sorted(
+            (
+                str(c.get("name") or ""),
+                str(c.get("type") or "").upper(),
+                bool(c.get("nullable", True)),
+            )
+            for c in cols
+            if isinstance(c, dict)
+        )
+    )
+
+
 def _extract_module_ddl_tables(
     rel: str, raw: bytes, digest: str, dialect: str, iq: Any
-) -> dict[str, dict[str, Any]]:
-    """Extract validated CREATE TABLE schemas from static SQL literals in one module."""
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Extract validated CREATE TABLE schemas from proven executed DDL calls only."""
     parser = iq._db_load_parser()
     if parser is None:
-        return {}
+        return {}, set()
     sqlglot, exp, _version = parser
     try:
         tree = ast.parse(raw.decode("utf-8", errors="strict"), filename=rel)
     except (UnicodeDecodeError, SyntaxError):
-        return {}
+        return {}, set()
+    tc_names = _type_checking_aliases(tree)
+    live_stmts = _iter_live_statements(list(tree.body), tc_names)
+    if not _module_imports_db_driver(live_stmts):
+        return {}, set()
     tables: dict[str, dict[str, Any]] = {}
-    operations: list[dict[str, Any]] = []
-    queries: list[dict[str, Any]] = []
-    gaps: list[str] = []
-    seen_literals: set[str] = set()
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
-            continue
-        text = node.value
-        if len(text) > 256 * 1024 or text in seen_literals:
-            continue
-        if not iq._DB_CREATES_TABLE.search(text):
-            continue
-        seen_literals.add(text)
+    sigs: dict[str, tuple[tuple[str, str, bool], ...]] = {}
+    conflicts: set[str] = set()
+    for text in _executed_ddl_literals(live_stmts, iq):
+        call_tables: dict[str, dict[str, Any]] = {}
         iq._db_read_sql(
-            rel, text, digest, sqlglot, exp, dialect, tables, operations, queries, gaps
+            rel, text, digest, sqlglot, exp, dialect, call_tables, [], [], []
         )
-    return tables
+        for tname, table in call_tables.items():
+            sig = _table_signature(table)
+            if tname in sigs and sigs[tname] != sig:
+                conflicts.add(tname)
+                tables.pop(tname, None)
+            elif tname not in conflicts:
+                sigs[tname] = sig
+                tables[tname] = table
+    return tables, conflicts
 
 
-def _merge_imported_tables(
+def _resolve_file_tables(
     ddl_modules: dict[str, tuple[bytes, str]],
     unresolved: set[str],
-    known_tables: dict[str, dict[str, Any]],
+    base_tables: dict[str, dict[str, Any]],
     dialect: str,
-    bindings: list[dict[str, Any]],
     iq: Any,
-) -> list[str]:
-    consulted: list[str] = []
-    seen_bound = {b["path"] for b in bindings if isinstance(b, dict) and "path" in b}
+    extract_cache: dict[tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]],
+) -> tuple[dict[str, dict[str, Any]], set[str], list[tuple[str, bytes, str]]]:
+    candidates: dict[str, list[tuple[str, bytes, str, dict[str, Any]]]] = {}
+    conflicts: set[str] = set()
     for rel, (raw, digest) in sorted(ddl_modules.items()):
-        extracted = _extract_module_ddl_tables(rel, raw, digest, dialect, iq)
-        matched_here = False
-        for tname, table in extracted.items():
-            if tname in unresolved and tname not in known_tables:
-                known_tables[tname] = table
-                matched_here = True
-        if matched_here:
-            consulted.append(rel)
-            if rel not in seen_bound:
-                seen_bound.add(rel)
-                bindings.append({"path": rel, "sha256": digest, "bytes": len(raw)})
-    return consulted
+        ckey = (rel, digest)
+        if ckey not in extract_cache:
+            extract_cache[ckey] = _extract_module_ddl_tables(
+                rel, raw, digest, dialect, iq
+            )
+        mod_tables, mod_conflicts = extract_cache[ckey]
+        conflicts.update(mod_conflicts & unresolved)
+        for tname, table in mod_tables.items():
+            if tname in unresolved:
+                candidates.setdefault(tname, []).append((rel, raw, digest, table))
+    resolved = dict(base_tables)
+    used_modules: dict[str, tuple[bytes, str]] = {}
+    for tname, defs in sorted(candidates.items()):
+        if tname in conflicts:
+            continue
+        all_sigs = {_table_signature(tbl) for _, _, _, tbl in defs}
+        if tname in base_tables:
+            all_sigs.add(_table_signature(base_tables[tname]))
+        if len(all_sigs) > 1:
+            conflicts.add(tname)
+            resolved.pop(tname, None)
+            continue
+        rel, raw, digest, table = defs[0]
+        resolved[tname] = table
+        for mrel, mraw, mdig, _ in defs:
+            used_modules[mrel] = (mraw, mdig)
+    return (
+        resolved,
+        conflicts,
+        [(r, b, d) for r, (b, d) in sorted(used_modules.items())],
+    )
 
 
 def _seed_files_for_unresolved(
@@ -2041,6 +2276,88 @@ def _seed_files_for_unresolved(
     )
 
 
+def _group_queries_by_path(queries: list[Any]) -> dict[str, list[Any]]:
+    grouped: dict[str, list[Any]] = {}
+    for query in queries:
+        src = query.get("source") if isinstance(query, dict) else None
+        path = src.get("path", "") if isinstance(src, dict) else ""
+        grouped.setdefault(path, []).append(query)
+    return grouped
+
+
+def _collect_per_file_ddl_resolutions(
+    root: Path,
+    seed_files: list[str],
+    selected: dict[str, bytes],
+    trees: dict[str, ast.AST] | None,
+    unresolved: set[str],
+    base_tables: dict[str, dict[str, Any]],
+    dialect: str,
+    read_source: Callable[[Path, str], bytes],
+    iq: Any,
+) -> tuple[
+    dict[str, dict[str, dict[str, Any]]],
+    dict[str, set[str]],
+    dict[str, tuple[bytes, str]],
+    dict[str, dict[str, Any]],
+    set[str],
+]:
+    read_cache: dict[str, tuple[bytes, str] | None] = {}
+    extract_cache: dict[
+        tuple[str, str], tuple[dict[str, dict[str, Any]], set[str]]
+    ] = {}
+    file_tables: dict[str, dict[str, dict[str, Any]]] = {}
+    file_conflicts: dict[str, set[str]] = {}
+    consulted_map: dict[str, tuple[bytes, str]] = {}
+    all_resolved = dict(base_tables)
+    all_conflicts: set[str] = set()
+    for seed_rel in seed_files:
+        ddl_mods = _collect_imported_ddl_for_file(
+            root, seed_rel, selected, trees, read_source, iq, read_cache
+        )
+        if not ddl_mods:
+            continue
+        ftables, fconflicts, used = _resolve_file_tables(
+            ddl_mods, unresolved, base_tables, dialect, iq, extract_cache
+        )
+        file_tables[seed_rel] = ftables
+        file_conflicts[seed_rel] = fconflicts
+        all_conflicts.update(fconflicts)
+        for mrel, mraw, mdig in used:
+            consulted_map[mrel] = (mraw, mdig)
+        for tname, tbl in ftables.items():
+            if tname not in all_resolved and tname not in all_conflicts:
+                all_resolved[tname] = tbl
+    return file_tables, file_conflicts, consulted_map, all_resolved, all_conflicts
+
+
+def _bind_consulted_modules(
+    bindings: list[dict[str, Any]], consulted_map: dict[str, tuple[bytes, str]]
+) -> None:
+    seen_bound = {b["path"] for b in bindings if isinstance(b, dict) and "path" in b}
+    for mrel, (mraw, mdig) in sorted(consulted_map.items()):
+        if mrel not in seen_bound:
+            seen_bound.add(mrel)
+            bindings.append({"path": mrel, "sha256": mdig, "bytes": len(mraw)})
+
+
+def _revalidate_scoped_queries(
+    queries: list[Any],
+    base_tables: dict[str, dict[str, Any]],
+    file_tables: dict[str, dict[str, dict[str, Any]]],
+    file_conflicts: dict[str, set[str]],
+    dca: Any,
+) -> list[str]:
+    revalidated_gaps: list[str] = []
+    for fpath, fqueries in _group_queries_by_path(queries).items():
+        dca._db_validate_queries(
+            file_tables.get(fpath, base_tables), fqueries, revalidated_gaps
+        )
+        for tname in sorted(file_conflicts.get(fpath, ())):
+            revalidated_gaps.append(f"{_CONFLICT_PREFIX}{tname}")
+    return revalidated_gaps
+
+
 def resolve_imported_ddl_tables(
     root: Path,
     selected: dict[str, bytes],
@@ -2053,7 +2370,7 @@ def resolve_imported_ddl_tables(
     iq: Any,
     dca: Any,
 ) -> list[str]:
-    """Resolve missing query tables via statically imported local DDL modules."""
+    """Resolve missing query tables per file via live statically imported DDL modules."""
     if not result or any("limit" in g or "discovery" in g for g in gaps):
         return []
     result_gaps = list(result.get("gaps") or [])
@@ -2068,25 +2385,30 @@ def resolve_imported_ddl_tables(
     seed_files = _seed_files_for_unresolved(queries, selected, unresolved)
     if not seed_files:
         return []
-    ddl_modules = _collect_imported_ddl_modules(
-        root, seed_files, selected, trees, read_source, iq
-    )
-    if not ddl_modules:
-        return []
-
-    known_tables: dict[str, dict[str, Any]] = {
+    base_tables: dict[str, dict[str, Any]] = {
         t["name"]: t
         for t in (result.get("tables") or [])
         if isinstance(t, dict) and "name" in t
     }
-    consulted = _merge_imported_tables(
-        ddl_modules, unresolved, known_tables, dialect, bindings, iq
+    file_tables, file_conflicts, consulted_map, all_resolved, all_conflicts = (
+        _collect_per_file_ddl_resolutions(
+            root,
+            seed_files,
+            selected,
+            trees,
+            unresolved,
+            base_tables,
+            dialect,
+            read_source,
+            iq,
+        )
     )
-    if not consulted:
+    if not consulted_map and not all_conflicts:
         return []
-
-    revalidated_gaps: list[str] = []
-    dca._db_validate_queries(known_tables, queries, revalidated_gaps)
+    _bind_consulted_modules(bindings, consulted_map)
+    revalidated_gaps = _revalidate_scoped_queries(
+        queries, base_tables, file_tables, file_conflicts, dca
+    )
     preserved = [
         g
         for g in result_gaps
@@ -2095,11 +2417,14 @@ def resolve_imported_ddl_tables(
             and (
                 g.startswith(_UNRESOLVED_PREFIX)
                 or g.startswith("query_column_unresolved:")
+                or g.startswith(_CONFLICT_PREFIX)
             )
         )
     ]
     merged_gaps = sorted(set(preserved + revalidated_gaps))
+    for tname in all_conflicts:
+        all_resolved.pop(tname, None)
     result["gaps"] = merged_gaps
-    result["tables"] = [known_tables[k] for k in sorted(known_tables)]
+    result["tables"] = [all_resolved[k] for k in sorted(all_resolved)]
     result["status"] = "INCOMPLETE" if merged_gaps else "COMPLETE"
-    return consulted
+    return sorted(consulted_map)
