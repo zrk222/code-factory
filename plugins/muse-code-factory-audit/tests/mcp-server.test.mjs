@@ -188,3 +188,16 @@ test('server skips blank stdin lines without emitting parse errors', () => {
   assert.deepEqual(lines[0].result, {});
 });
 
+test('batch replies preserve request IDs and omit notification responses', () => {
+  const input = JSON.stringify([
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 0, method: 'ping' },
+    { jsonrpc: '2.0', id: 'audit', method: 'tools/call', params: {name: 'cf_readiness', arguments: {workspace: 'relative'}} },
+  ]) + '\n';
+  const child = spawnSync(process.execPath, [server], { input, encoding: 'utf8', timeout: 5000 });
+  assert.equal(child.status, 0, child.stderr);
+  const replies = JSON.parse(child.stdout);
+  assert.deepEqual(replies.map(reply => reply.id), [0, 'audit']);
+  assert.deepEqual(replies[0].result, {});
+  assert.ok(replies[1].error || replies[1].result?.isError);
+});

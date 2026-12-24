@@ -706,23 +706,22 @@ factory mcp config --root . --client mastra --json
   renders a ready-to-paste TypeScript `MCPClient` configuration (`mastra_ts`)
   and supports `factory agent-bridge template --provider mastra --json`.
 
-## Newbie guided loop vs. senior high-velocity loop
+## Check an edit and share the result
 
-Code Factory and its bricks serve both first-time users and senior engineers
-without changing the underlying verification boundary:
+Start in your project folder. Run `factory doctor --root .` to check the setup.
+Stage the files you want reviewed, then run `factory check --staged`. Read the
+verdict and any coverage gaps. In a project you trust, `factory first-proof --mine`
+tries a change in a temporary copy to see whether a test catches it.
 
-- **Guided (newbie) 3-step loop**:
-  1. `factory doctor --root .` — check environment readiness and IDE/plugin setup.
-  2. `factory check --staged` — audit your staged changes with plain-English fix guidance.
-  3. `factory first-proof --root .` — prove your tests actually catch a real bug.
-- **High-velocity (senior) loop**:
-  - Edit in Antigravity/VSCode/Cursor/IntelliJ with sub-2ms cached per-file hooks
-    (`factory_audit_file` in Antigravity / `factory.audit_file` in generic MCP) and Live side-pane monitoring (`factory live --root .`).
-  - Query `factory.graph_impact`, `factory.developer_memory`, `factory.next_action`,
-    and `factory.search_audit_rules` over MCP before touching shared modules.
-  - Run the full brick pipeline on demand: **SpecLine** (spec & intent gates),
-    **ForgeLine** (mutation & QA proof), **HSF** (compiled decision contracts),
-    **Prestige** (UI/design proof), **AppForge** (mobile/storefront evidence),
-    **RED-TEAM** (optional private security bridge), and **Studio / Target Compiler**
-    (`factory target`, `factory assemble`, `factory studio`).
+In Antigravity, call `factory_audit_file` to check a saved file. The pane marks
+saved results as snapshots. For a wider review, use `factory.graph_impact` and
+`factory.next_action` in the full MCP profile. Use `factory live --root .`
+to follow the checks and open the receipt.
 
+Run `factory share --json` to preview an anonymous summary locally. For a
+public project, `factory share --project "Demo" --json` includes the label you
+supply. Inspect the preview before sharing. A clean verdict requires a matching
+current check. A report does not approve a release.
+
+When a feature needs a design or release plan, open
+[the assembly workflow](START_HERE.md) to choose which steps to run.
