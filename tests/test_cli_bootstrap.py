@@ -7260,6 +7260,83 @@ def test_moved_ref_recheck_binds_both_targets_scope_and_proof(tmp_path, monkeypa
         invoke(failed)
 
 
+def test_moved_ref_scan_repair_requires_complete_original_scope_and_no_new_gates():
+    from factoryline import cli_bootstrap as boot
+
+    old_scan = dict(
+        lane="scan",
+        state="BLOCK",
+        scan_scope="committed_changes",
+        audited=8,
+        omitted=0,
+        complete=True,
+        static_findings=1,
+    )
+    new_scan = dict(
+        old_scan,
+        state="REVIEW",
+        static_findings=0,
+        leads=0,
+        pattern_files=0,
+        pattern_matches=0,
+        pattern_state="OK",
+        review_index={"total": 0},
+    )
+    old = dict(
+        scope="pr",
+        policy="warn",
+        verdict="BLOCK",
+        lanes=[old_scan],
+        snapshot={"head": "a" * 40},
+    )
+    fixed = dict(old, snapshot={"head": "b" * 40}, verdict="WARN", lanes=[new_scan])
+    boot._moved_reports(old, old, fixed, trusted=False)
+    for change in (
+        {"verdict": "BLOCK"},
+        {"policy": "observe"},
+        {"scope": "staged"},
+        {"required_security": ["external"]},
+        {"missions": ["mobile"]},
+        {"task": "task"},
+        {"snapshot": old["snapshot"]},
+        {"snapshot_changed": True},
+        {"lanes": []},
+        {"lanes": [new_scan, {"lane": "other", "state": "PASS"}]},
+        *(
+            {"lanes": [dict(new_scan, **delta)]}
+            for delta in (
+                {"complete": False},
+                {"audited": 7},
+                {"omitted": 1},
+                {"static_findings": 1},
+                {"leads": 1},
+                {"scan_scope": "staged"},
+                {"state": "BLOCK"},
+                {"pattern_state": "INCOMPLETE"},
+                {"launch_gap": True},
+                {"text_integrity": {"omitted_count": 1}},
+            )
+        ),
+    ):
+        with pytest.raises(ValueError):
+            boot._moved_reports(old, old, dict(fixed, **change), trusted=False)
+    for delta in (
+        {"static_findings": 0},
+        {"audited": 0},
+        {"complete": False},
+        {"state": "REVIEW"},
+        {"omitted": 1},
+        {"scan_scope": "staged"},
+    ):
+        prior = dict(old, lanes=[dict(old_scan, **delta)])
+        with pytest.raises(ValueError):
+            boot._moved_reports(prior, prior, fixed, trusted=False)
+    with pytest.raises(ValueError):
+        boot._moved_reports(old, old, fixed, trusted=True)
+    with pytest.raises(ValueError):
+        boot._moved_reports(old, dict(old, actions=["other"]), fixed, trusted=False)
+
+
 def test_moved_ref_recheck_validates_real_git_graph_and_deletions(
     tmp_path, monkeypatch
 ):

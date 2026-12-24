@@ -470,7 +470,33 @@ def _retry_graph(root, deadline, old, new):
     return remote
 
 
-def _moved_reports(original, prior, current):
+def _repaired_scan(old, new):
+    """A changed commit must cover the entire original scan without a finding."""
+    from .live_activity import _supersede_flags
+
+    if (
+        old["verdict"] != "BLOCK"
+        or old["policy"] != new["policy"]
+        or old["snapshot"]["head"] == new["snapshot"]["head"]
+        or len(old["lanes"]) != 1
+        or len(new["lanes"]) != 1
+        or not _supersede_flags(new).get("clean_commit")
+    ):
+        return False
+    before, after = old["lanes"][0], new["lanes"][0]
+    return (
+        before["lane"] == "scan"
+        and before["state"] == "BLOCK"
+        and before["complete"] is True
+        and before["omitted"] == 0
+        and before["static_findings"] > 0
+        and before["audited"] == after["audited"]
+        and before["scan_scope"] == after["scan_scope"] == "committed_changes"
+        and after["state"] in ("PASS", "REVIEW")
+    )
+
+
+def _moved_reports(original, prior, current, *, trusted):
     if any(
         r["scope"] != "pr"
         or r.get("task")
@@ -479,6 +505,10 @@ def _moved_reports(original, prior, current):
         for r in (original, prior, current)
     ):
         raise ValueError("Need ordinary PR checks.")
+    if not trusted:
+        if prior != original or not _repaired_scan(original, current):
+            raise ValueError("Need a repaired scan over the original committed scope.")
+        return
     if (
         original["verdict"] != "INCOMPLETE"
         or original.get("timed_out_lane") != "first-proof"
@@ -545,7 +575,8 @@ def _moved_retry(root, directory, host, plan, prior, current, deadline):
         ["check", "--since", "origin/main"],
         ["check", "--root", ".", "--since", "origin/main"],
     ]
-    if (
+    trusted = argv not in valid
+    if trusted and (
         not isinstance(argv, list)
         or argv[:-3] not in valid
         or argv[-3:-1] != ["--trust-tests", "--python"]
@@ -556,10 +587,11 @@ def _moved_retry(root, directory, host, plan, prior, current, deadline):
         raise ValueError("Need the original plain trusted PR check arguments.")
     original = live.live_record(Path(request["original"]))
     lap._check_digest(original, "receipt_sha256")
-    _moved_reports(original, prior, current)
+    _moved_reports(original, prior, current, trusted=trusted)
     snapshot = current["snapshot"]
     remote = _retry_graph(root, deadline, original["snapshot"], snapshot)
-    pinned = [*argv[:-4], snapshot["base"], *argv[-3:]]
+    pinned = argv.copy()
+    pinned[argv.index("--since") + 1] = snapshot["base"]
 
     def target(args):
         return live.compat_sha(live.retry_target(root, "factory", "check", args))
