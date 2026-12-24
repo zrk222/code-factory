@@ -23,6 +23,7 @@ from .fixture_scope_value_audit import (
 )
 import json
 import string
+from . import _fresh_tree_index
 from . import credential_role_identity_effects as effects
 from . import review_audits
 from . import review_audits as audit
@@ -209,8 +210,10 @@ def _pytest_fixture_provider_safe(module, audit):
         for n, target in audit._security_aliases(imports).items()
         if target == "pytest"
     }
-    parents = {id(c): p for p in ast.walk(module) for c in ast.iter_child_nodes(p)}
-    for node in ast.walk(module):
+    if not roots:
+        return True
+    nodes, parents = _fresh_tree_index(module)
+    for node in nodes:
         if (
             isinstance(node, ast.Name)
             and node.id in roots
