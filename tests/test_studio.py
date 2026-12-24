@@ -14969,3 +14969,58 @@ def test_webmcp_read_review_rejects_non_list_or_oversized_gaps():
         "gaps": {"UNVERIFIED": [1, 2, 1]},
     }
     assert read_review(oversized, reasons) is None
+
+
+def test_share_preview_rejects_stale_labels_and_empty_audits():
+    import re
+
+    from factoryline.studio import _activity_html
+
+    api = pytest.importorskip("playwright.sync_api")
+    with api.sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("Live panel verification requires Chromium")
+        with pw.chromium.launch() as browser:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.route(
+                "**/*",
+                lambda r: r.fulfill(body=_activity_html("t"), content_type="text/html")
+                if r.request.resource_type == "document"
+                else r.abort(),
+            )
+            page.goto("http://127.0.0.1:12245/activity")
+            page.locator("#share-report-btn").click()
+            page.locator("#share-svg-preview svg").wait_for()
+            text = page.get_by_role("textbox", name="Text to share")
+            assert "NO CURRENT CHECK" in text.input_value()
+            assert page.locator("#share-compose").is_hidden()
+            assert page.locator("#share-modal").evaluate(
+                "e=>e.scrollWidth<=e.clientWidth"
+            )
+            page.locator("#share-anon-toggle").uncheck()
+            page.locator("#share-project-input").fill("TestProject")
+            api.expect(text).to_have_value(re.compile("TestProject.*", re.DOTALL))
+            page.eval_on_selector("#share-anon-toggle", "e=>e.checked=true")
+            page.locator("#share-download-svg").click()
+            api.expect(page.locator("#share-modal-status")).to_contain_text("changed")
+            assert "TestProject" not in text.input_value()
+            page.keyboard.press("Escape")
+            page.locator("#share-report-btn").click()
+            assert page.locator("#share-anon-toggle").is_checked()
+            assert not page.locator("#share-project-input").input_value()
+
+
+def test_live_gate_uses_the_recording_host_for_each_ide(monkeypatch):
+    from factoryline import live_activity as live
+
+    for name in ("FACTORY_LIVE_APP", "T3CODE_THREAD_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "parent")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "child")
+    for host in live.HOSTS:
+        if host == "terminal":
+            continue
+        monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+        assert live.client_app("terminal") == live.client_app(host), host
+    monkeypatch.setenv("FACTORY_LIVE_APP", "shared-viewer")
+    assert live.client_app("terminal") == "shared-viewer"

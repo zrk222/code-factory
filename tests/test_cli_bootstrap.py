@@ -3168,7 +3168,9 @@ def test_a_failed_delivery_command_can_be_rerun(monkeypatch, tmp_path):
         "target_sha256": None,
     }
     monkeypatch.setattr(live, "live_directory", lambda *_: tmp_path)
-    monkeypatch.setattr(live, "_workspace_operations", lambda _: ([row], None))
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda _, **kwargs: ([row], None)
+    )
     (tmp_path / ".factory" / f"live{live._scope()[0]}").mkdir(parents=True)
     assert ide_playbook._first_open(live, tmp_path)
     assert ide_playbook._first_open(live, tmp_path, "pr-pack") is None

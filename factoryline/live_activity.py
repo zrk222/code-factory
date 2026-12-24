@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from collections import Counter, deque
 import os
 import re
+from . import _editor_host, _shell_host
 from .worker_budget import strip_retry_budget
 from .proof_delta_telemetry import (
     _daily_milestone,
@@ -94,17 +95,18 @@ def client_app(host: str) -> str:
         "codex": os.environ.get("CODEX_THREAD_ID"),
     }
     if host == "terminal":
-        host = next((name for name, value in ids.items() if value), host)
+        host = _recording_host(ids)
     if value := ids.get(host):
         return host + "-" + sha256(value.encode()).hexdigest()[:12]
-    return (
-        host
-        if host
-        in set(
-            "muse jetbrains claude junie codex opencode deepseek cursor vscode".split()
-        )
-        else ""
-    )
+    return host if host in HOSTS and host != "terminal" else ""
+
+
+def _recording_host(ids):
+    selected = os.environ.get("FACTORY_LIVE_HOST")
+    if selected in HOSTS and selected != "terminal":
+        return selected
+    agent = next((name for name, value in ids.items() if value), None)
+    return agent or _shell_host(os.environ, _editor_host) or "terminal"
 
 
 def _scope() -> tuple[str, str]:
@@ -1253,7 +1255,7 @@ def _live_file_identity(entry):
     )
 
 
-def _display_inputs_with_meta(directory):
+def _display_inputs_with_meta(directory, strict=False):
     """Keep inventory and operation cache keys on the same file identity."""
     operations, failures = [], []
     daily_stems: set[str] = set()
@@ -1268,6 +1270,8 @@ def _display_inputs_with_meta(directory):
                 continue
             identity = _live_file_identity(entry)
             if identity is None:
+                if strict:
+                    raise ValueError("Unreadable Live entry")
                 continue
             sig_parts.append((name, *identity))
             if daily:
@@ -1278,8 +1282,10 @@ def _display_inputs_with_meta(directory):
                 (entry.path, identity, archived)
             )
     sig_parts.sort()
-    paths = nlargest(OPERATION_LIMIT * 2, operations) + nlargest(
-        OPERATION_LIMIT, failures, key=lambda pair: pair[1]
+    # A display limit must not drop an older unresolved delivery failure.
+    paths = nlargest(len(operations) if strict else OPERATION_LIMIT * 2, operations)
+    paths += nlargest(
+        len(failures) if strict else OPERATION_LIMIT, failures, key=lambda pair: pair[1]
     )
     return paths, daily_stems, tuple(sig_parts)
 
@@ -2872,13 +2878,15 @@ def _read_reporting(root, read, endpoint, call_tool):
     return view
 
 
-def _project_operations(paths, now):
+def _project_operations(paths, now, strict=False):
     """Keep warm frames serial and overlap reads only on a cold inventory."""
     window = int(time.monotonic() // 30)
 
     def project(pair):
         name, identity, archived = pair
         row = _operation_view(name, identity, window, now)
+        if strict and row is None:
+            raise ValueError("Unreadable Live operation")
         if archived and row and (not _needs_review(row) or row["status"] != "finished"):
             row = None
         return name, row, archived
@@ -2907,26 +2915,33 @@ _WORKSPACE_OPS_CACHE: dict[
 _WORKSPACE_OPS_MAX = 16
 
 
-def _workspace_operations(root: Path, *, locate=live_directory):
+def _workspace_operations(root: Path, *, locate=live_directory, strict=False):
     """Load scoped actions and the last daily check in the same snapshot."""
     key = None
     try:
         directory = locate(root)
-        paths, _, signature = _display_inputs_with_meta(directory)
+        paths, _, signature = _display_inputs_with_meta(directory, strict)
         if not os.getenv("T3CODE_THREAD_ID"):
-            key = (str(directory), _scope()[0], signature, int(time.monotonic() // 30))
+            key = (str(directory), strict, signature, int(time.monotonic() // 30))
             with _WORKSPACE_OPS_LOCK:
                 cached = _WORKSPACE_OPS_CACHE.get(key)
             if cached is not None:
                 return copy.deepcopy(cached)
     except (OSError, ValueError):
-        paths = []
+        if strict:
+            raise
+        return [], None
+    result = _read_operations(paths, strict)
+    _remember_finished(key, paths, result)
+    return result
+
+
+def _read_operations(paths, strict):
     now = datetime.now(timezone.utc)
     operations = []
-    check = None
+    check = first_proof = None
     t3 = bool(os.getenv("T3CODE_THREAD_ID"))
-    first_proof = None
-    for name, row, archived in _project_operations(paths, now):
+    for name, row, archived in _project_operations(paths, now, strict):
         if row is None:
             continue
         if (
@@ -2943,9 +2958,7 @@ def _workspace_operations(root: Path, *, locate=live_directory):
             if daily:
                 _bind_display_check(row, daily)
         operations.append(row)
-    result = _display_bricks(operations, check, t3, first_proof)
-    _remember_finished(key, paths, result)
-    return result
+    return _display_bricks(operations, check, t3, first_proof)
 
 
 def _remember_finished(key, paths, result):

@@ -7189,7 +7189,7 @@ def test_only_the_same_command_or_a_clean_commit_check_answers_a_failure(
         monkeypatch.setattr(
             live,
             "_workspace_operations",
-            lambda _, r=rows: ([dict(v) for v in r], None),
+            lambda _, r=rows, **kwargs: ([dict(v) for v in r], None),
         )
         found = ide_playbook._open_failure(captured.repo, "s1", "claude")
         assert (found is None) is answered
@@ -7574,3 +7574,64 @@ def test_broken_worktree_metadata_cannot_silence_a_failure(captured):
     (bad / "gitdir").write_bytes(bytes([255]))
     found = ide_playbook._open_failure(captured.repo, "s1", "claude")
     assert found and "worktree" in found[1]
+
+
+def test_linked_worktree_failure_blocks_both_delivery_paths_for_each_ide(
+    captured, monkeypatch
+):
+    import json
+
+    from factoryline import cli_bootstrap as cli, live_activity as live, mcp
+
+    monkeypatch.chdir(captured.repo)
+    monkeypatch.setenv("CODEX_THREAD_ID", "parent")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "child")
+    for host in live.HOSTS:
+        if host == "terminal":
+            continue
+        monkeypatch.setenv("FACTORY_LIVE_HOST", host)
+        with live.app_scope(live.client_app(host)):
+            op = live.LiveOperation(
+                live.live_directory(captured.other, create=True),
+                "factory",
+                "check",
+                host,
+                target=live.retry_target(captured.other, "factory", "check", []),
+            )
+            op.record(status="finished", exit_code=2)
+        assert cli._gated(["release"], lambda: 0) == 2, host
+        answer = mcp._tools_call(captured.repo, {"name": "factory.release_decision"})
+        assert json.loads(answer["content"][0]["text"])["state"] == "BLOCK", host
+        assert "other" in answer["content"][0]["text"]
+
+
+@pytest.mark.parametrize("failure", ["corrupt", "denied", "older_failures"])
+def test_delivery_refuses_incomplete_live_evidence(captured, monkeypatch, failure):
+    import hashlib
+
+    from factoryline import ide_playbook, live_activity as live
+
+    label = "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    with live.app_scope(label):
+        directory = live.live_directory(captured.other, create=True)
+        if failure == "denied":
+
+            def denied(*args, **kwargs):
+                raise PermissionError("private evidence path")
+
+            monkeypatch.setattr(live, "_display_inputs_with_meta", denied)
+        elif failure == "older_failures":
+            monkeypatch.setattr(live, "OPERATION_LIMIT", 1)
+            for i, code in enumerate([2, 0]):
+                op = live.LiveOperation(
+                    directory, "factory", "scan", "claude", target=(str(i), ("--json",))
+                )
+                op.record(status="finished", exit_code=code)
+                op.path.rename(directory / f"attention-{i}.json")
+        else:
+            (directory / "operation-test.json").write_text("{", encoding="utf8")
+        # The tolerant viewer must never prime a permissive delivery decision.
+        live._workspace_operations(captured.other)
+        result = ide_playbook._open_failure(captured.repo, "s1", "claude")
+        assert result and str(captured.other) in result[1]
+        assert "private evidence path" not in result[1]

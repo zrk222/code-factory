@@ -73,7 +73,7 @@ function wireAction(node, label, action) {
     const original = node.textContent;
     node.disabled = true;
     try {
-      await action();
+      if ((await action()) === false) return;
       node.classList.add("sent");
       node.textContent = "Sent ✓";
       window.setTimeout(() => {
@@ -276,14 +276,14 @@ function renderHero(files, fresh, blocking, clean, isRealUpdate) {
       state = "blocking";
       title.textContent = `${plural(blocking, "blocker")} to clear`;
       label.textContent = `${Math.round(ratio * 100)}%`;
-    } else if (fresh > 0) {
+    } else if (fresh > 0 || clean !== files || latest.totals.findings) {
       state = "review";
-      title.textContent = `Zero blockers · ${plural(fresh, "new note")}`;
+      title.textContent = fresh ? `Review ${plural(fresh, "new note")}` : "Review findings and coverage";
       label.textContent = `${Math.round(ratio * 100)}%`;
     } else {
       state = "clean";
       ratio = 1;
-      title.textContent = "All Clear · Verified Clean";
+      title.textContent = "No findings at the last check";
       label.textContent = "✓";
     }
   } else {
@@ -297,10 +297,10 @@ function renderHero(files, fresh, blocking, clean, isRealUpdate) {
     if (prevBlocking !== null && prevBlocking > 0 && blocking < prevBlocking) {
       const delta = prevBlocking - blocking;
       momentum.resolved += delta;
-      if (blocking === 0) {
+      if (state === "clean") {
         momentum.streak += 1;
         fireClearBurst();
-        say(`All blockers cleared (+${delta}) · Ship-ready!`);
+        say(`All blockers cleared (+${delta}) at last check`);
       } else {
         say(`Cleared +${delta} blocking · ${blocking} left`);
       }
@@ -363,11 +363,27 @@ function renderList(state) {
 }
 
 function render(state, { stamp = true } = {}) {
-  if (!state?.totals) return false;
+  if (!["files", "new", "blocking", "findings"].every(key =>
+        Number.isSafeInteger(state?.totals?.[key]) && state.totals[key] >= 0) ||
+      !Array.isArray(state.files) || state.files.length > state.totals.files ||
+      !state.files.every(file => typeof file?.path === "string" && Array.isArray(file.findings))) {
+    latest = prevBlocking = null;
+    for (const id of ["m-files", "m-clean", "m-new", "m-blocking"]) setMetric(id, "—");
+    for (const id of ["fix-all", "cpu", "momentum", "share-export"]) byId(id).hidden = true;
+    byId("files").replaceChildren();
+    byId("updated").textContent = "";
+    byId("hero").dataset.state = "ready";
+    byId("ring-arc").style.strokeDashoffset = String(RING_CIRCUMFERENCE);
+    byId("ring-label").textContent = "—";
+    byId("hero-title").textContent = "Check unavailable";
+    byId("summary").textContent = "Refresh to get the latest results.";
+    renderShareDrawer();
+    return false;
+  }
   const { files, new: fresh, blocking } = state.totals;
   const list = state.files ?? [];
   const clean = list.filter(
-    (file) => file.state === "audited" && !(file.findings?.length),
+    (file) => file.state === "audited" && !file.omitted && !file.findings.length,
   ).length;
 
   setMetric("m-files", files);
@@ -383,7 +399,7 @@ function render(state, { stamp = true } = {}) {
   }
 
   byId("quick-actions").hidden = !can.message;
-  byId("share-export").hidden = !can.message;
+  byId("share-export").hidden = !can.message || !latest?.files?.some(f => f.state === "audited");
   if (!byId("share-drawer").hidden) renderShareDrawer();
 
   byId("summary").textContent = files
@@ -428,8 +444,8 @@ function buildShareData() {
         ? "NEEDS REVIEW"
         : files > 0
           ? "SNAPSHOT"
-          : "AUDIT READY";
-  const rateStr = rate !== null ? `${rate}% at last audit` : verdict;
+          : "NO AUDIT";
+  const rateStr = rate === null ? "Partial coverage" : rate + "% of audited files had no findings";
   const accent =
     verdict === "SNAPSHOT"
       ? "#10b981"
@@ -445,10 +461,10 @@ function buildShareData() {
     `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420" viewBox="0 0 800 420">`,
     `<rect width="800" height="420" rx="20" fill="#0b1120"/>`,
     `<rect x="16" y="16" width="768" height="388" rx="14" fill="#111827" stroke="#1e293b" stroke-width="2"/>`,
-    `<text x="42" y="58" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" letter-spacing="1.5" fill="#94a3b8">CODE FACTORY · PROJECT AUDIT REPORT</text>`,
+    `<text x="42" y="58" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" letter-spacing="1.5" fill="#94a3b8">CODE FACTORY · LOCAL SNAPSHOT</text>`,
     `<rect x="572" y="34" width="186" height="34" rx="17" fill="#0f172a" stroke="${accent}" stroke-width="2"/>`,
     `<text x="665" y="56" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="800" fill="${accent}">${xmlEsc(verdict)}</text>`,
-    `<text x="42" y="114" font-family="Segoe UI,Arial,sans-serif" font-size="34" font-weight="800" fill="#f8fafc">${xmlEsc(project)}</text>`,
+    `<text x="42" y="114" font-family="Segoe UI,Arial,sans-serif" font-size="34" font-weight="800" fill="#f8fafc">${xmlEsc(project.length > 16 ? project.slice(0, 15) + "…" : project)}</text>`,
     `<circle cx="668" cy="176" r="44" fill="none" stroke="#1e293b" stroke-width="9"/>`,
     `<circle cx="668" cy="176" r="44" fill="none" stroke="${accent}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${circ.toFixed(2)}" stroke-dashoffset="${offset}" transform="rotate(-90 668 176)"/>`,
     `<text x="668" y="185" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="22" font-weight="800" fill="#f8fafc">${rate !== null ? `${rate}%` : "·"}</text>`,
@@ -467,46 +483,16 @@ function buildShareData() {
     `<text x="758" y="370" text-anchor="end" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="700" fill="#38bdf8">github.com/zrk222/code-factory</text>`,
     `</svg>`,
   ].join("");
-  const x = trimPost(
-    `Audited ${project} with Code Factory: ${verdict} (${files} files, ${blocking} blockers, ${rateStr}). Local audit summary ${SHARE_REPO} #CodeFactory #DevSecOps`,
-    280,
-  );
-  const bluesky = trimPost(
-    `Code Factory audit for ${project}: ${verdict} — ${files} files audited, ${blocking} blockers, ${rateStr}. Local summary. ${SHARE_REPO} #CodeFactory`,
-    300,
-  );
-  const linkedin = [
-    `Project Audit Report — ${project} (${verdict})`,
-    "",
-    "Ran deterministic local verification with Code Factory in Antigravity IDE:",
-    `• Status: ${verdict} (${rateStr})`,
-    `• Files audited: ${files} | Blockers: ${blocking} | New findings: ${fresh}`,
-    "• Privacy boundary: Includes any public label you choose",
-    "",
-    `${SHARE_REPO} #CodeFactory #DevSecOps #CleanCode`,
-  ].join("\n");
-  const redditTitle = `[Code Factory Audit] ${project}: ${verdict} (${files} files, ${blocking} blockers)`;
-  const reddit = [
-    `### Code Factory Audit Report — ${project}`,
-    `- **Verdict:** \`${verdict}\` (${rateStr})`,
-    `- **Files audited:** \`${files}\` | **Blockers:** \`${blocking}\` | **New findings:** \`${fresh}\``,
-    "- **Privacy:** Metrics only — zero source code, file paths, or secrets.",
-    `Tool: ${SHARE_REPO}`,
-  ].join("\n");
-  const markdown = [
-    `# Code Factory Audit Report — ${project}`,
-    "",
-    `> **Verdict:** \`${verdict}\` · **Clean Score:** \`${rateStr}\``,
-    "",
-    "| Metric | Value |",
-    "| --- | ---: |",
-    `| Files audited | \`${files}\` |`,
-    `| Blockers | \`${blocking}\` |`,
-    `| New findings | \`${fresh}\` |`,
-    `| Clean rate | \`${rateStr}\` |`,
-    "",
-    `_Privacy-safe summary · Review the optional label before sharing · [Code Factory](${SHARE_REPO})_`,
-  ].join("\n");
+  const title = "Code Factory · " + project + " · " + verdict;
+  const detail = files
+    ? [files + " files audited", blocking + " blockers", fresh + " new findings", rateStr].join(" · ")
+    : "No audited files. Run a local check to get a result.";
+  const x = trimPost([title, detail, SHARE_REPO].join("\n"), 280);
+  const bluesky = x;
+  const linkedin = [title, detail, SHARE_REPO].join("\n\n");
+  const redditTitle = title;
+  const reddit = [detail, SHARE_REPO].join("\n\n");
+  const markdown = "# " + linkedin;
   const posts = { x, linkedin, bluesky, reddit, markdown };
   const urls = {
     x: `https://x.com/intent/tweet?text=${encodeURIComponent(x)}`,
@@ -514,7 +500,7 @@ function buildShareData() {
     bluesky: `https://bsky.app/intent/compose?text=${encodeURIComponent(bluesky)}`,
     reddit: `https://www.reddit.com/submit?title=${encodeURIComponent(redditTitle)}&text=${encodeURIComponent(reddit)}`,
   };
-  return { svg, posts, urls };
+  return { svg, posts, urls: files ? urls : {} };
 }
 
 function renderShareDrawer() {
@@ -527,14 +513,14 @@ function renderShareDrawer() {
     ? `${text.length} / ${limit} chars`
     : `${text.length} chars`;
   const labels = {
-    x: "Post on X",
-    linkedin: "Share on LinkedIn",
-    bluesky: "Post on Bluesky",
-    reddit: "Share on Reddit",
+    x: "Open X",
+    linkedin: "Open LinkedIn",
+    bluesky: "Open Bluesky",
+    reddit: "Open Reddit",
   };
   const openBtn = byId("share-open");
   openBtn.hidden = !urls[sharePlatform];
-  if (labels[sharePlatform]) openBtn.textContent = labels[sharePlatform];
+  if (labels[sharePlatform]) openBtn.textContent = can.openLinks ? labels[sharePlatform] : "Copy share link";
 }
 
 byId("share-toggle").addEventListener("click", () => {
@@ -573,22 +559,23 @@ wireAction(byId("share-copy-svg"), "Copy SVG", async () => {
 wireAction(byId("share-open"), "Open social share", async () => {
   const { urls } = buildShareData();
   const url = urls[sharePlatform];
-  if (!url) return;
+  if (!url) return false;
   if (can.openLinks) {
     await app.openLink({ url });
-    say("Opened share composer.");
+    say("Composer requested. If it stays closed, use Copy Post.");
   } else {
     await navigator.clipboard.writeText(url);
     say("Share URL copied to clipboard.");
   }
 });
 
-wireAction(byId("share-export"), "Export Pack", () =>
-  sendPrompt(
-    "Run `factory share --root . --out-dir .factory/share --json` (or call `factory_share_report`) to export the 1200x630 OpenGraph SVG card, Markdown audit report, and social media posts for this project.",
+wireAction(byId("share-export"), "Export Pack", () => {
+  if (!can.message || !latest?.files?.some(f => f.state === "audited")) return false;
+  return sendPrompt(
+    "Run `factory share --root . --anonymous --out-dir .factory/share --json` (or call `factory_share_report` with include_project_name=false) to export the 1200x630 OpenGraph SVG card, Markdown audit report, and social media posts for this project.",
     "Sent share-pack export request to the agent.",
-  ),
-);
+  );
+});
 
 async function callPanelTool(name) {
   const result = await app.callServerTool({
@@ -622,7 +609,10 @@ async function guarded(busyText, work) {
 
 byId("refresh").addEventListener("click", () =>
   guarded("Checking…", async () => {
-    const next = await callPanelTool("factory_app_refresh");
+    const next = await callPanelTool("factory_app_refresh").catch(error => {
+      render(null);
+      throw error;
+    });
     latest = next;
     if (render(next)) {
       say("Up to date.");
@@ -716,6 +706,7 @@ function applyHost(context) {
 
 app.ontoolresult = (result) => {
   if (result?.isError) {
+    render(null);
     say("Code Factory could not load findings.");
     return;
   }
@@ -732,5 +723,6 @@ try {
   byId("quick-actions").hidden = !can.message;
   if (latest) render(latest);
 } catch {
+  render(null);
   byId("summary").textContent = "Code Factory could not connect to this app.";
 }

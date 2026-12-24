@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from . import SCAN_LEGEND
+from . import SCAN_LEGEND, _editor_host, _shell_host
 import os
 
 if TYPE_CHECKING:
@@ -563,30 +563,7 @@ def _dispatch_local(values, host):
 
 
 def _terminal_host():
-    """Match local shell integrations without importing any IDE or browser SDK."""
-
-    env = os.environ
-    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude"
-    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
-        return "opencode"
-    if env.get("DEEPSEEK_SESSION_ID"):
-        return "deepseek"
-    return _editor_host(env)
-
-
-def _editor_host(env):
-    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
-        return "jetbrains"
-    if (
-        env.get("CURSOR_TRACE_ID")
-        or env.get("TERM_PROGRAM") == "cursor"
-        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
-    ):
-        return "cursor"
-    if env.get("TERM_PROGRAM") == "vscode":
-        return "vscode"
-    return None
+    return _shell_host(os.environ, _editor_host)
 
 
 def _auto_panel(values, host):

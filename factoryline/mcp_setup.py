@@ -24,6 +24,11 @@ MCP_SETUP_MARKERS = (
 )
 _CLIENTS = (
     "generic",
+    "claude",
+    "deepseek",
+    "jetbrains",
+    "muse",
+    "vscode",
     "cursor",
     "opencode",
     "codex",
@@ -82,6 +87,10 @@ def _json_config(root: Path, client: str = "generic") -> dict[str, object]:
     entry = {"command": exe, "args": args}
     if client in {"cursor", "antigravity", "blitzy", "mastra"}:
         entry["env"] = {"FACTORY_LIVE_APP": client}
+    if client in {"claude", "deepseek", "jetbrains", "junie", "muse", "vscode"}:
+        entry["env"] = {"FACTORY_LIVE_HOST": client}
+    if client == "vscode":
+        return {"servers": {"code-factory": {"type": "stdio", **entry}}}
     if client == "t3":
         entry = {"enabled": True, "transport": {"type": "stdio", **entry, "env": []}}
     return {"mcpServers": {"code-factory": entry}}
@@ -94,6 +103,7 @@ def _opencode_config(root: Path) -> dict[str, object]:
             "code-factory": {
                 "type": "local",
                 "command": _command(root),
+                "environment": {"FACTORY_LIVE_HOST": "opencode"},
                 "enabled": True,
                 "timeout": 5000,
             }
@@ -166,18 +176,14 @@ def mcp_connection_config(
         "writes": False,
         "next_action": "Copy the rendered configuration into the named client, then approve its local MCP server under that client's own controls. Discover canonical worker profiles, versions, scope and evidence boundaries with factory.audit_taxonomy (CLI fallback: factory audit taxonomy --json); follow agent_usage_contract.operations_reference for current operational context. Capability inventory does not prove execution or coverage.",
     }
-    if normalized in {
-        "generic",
-        "cursor",
-        "junie",
-        "devin",
-        "blitzy",
-        "mastra",
-        "t3",
-        "antigravity",
-    }:
+    if normalized not in {"opencode", "codex", "copilot"}:
         payload["config"] = _json_config(workspace, normalized)
         payload["target"] = {
+            "claude": ".mcp.json",
+            "jetbrains": "JetBrains AI Assistant MCP settings",
+            "deepseek": "DeepSeek stdio MCP settings",
+            "muse": "Muse local stdio MCP settings",
+            "vscode": ".vscode/mcp.json",
             "cursor": ".cursor/mcp.json",
             "junie": ".junie/mcp/mcp.json",
             "t3": "T3 Code Settings > Tools",

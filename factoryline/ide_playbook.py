@@ -731,9 +731,7 @@ def _pane_note(url: str, key: str) -> str:
     return note
 
 
-# --- Open failures come first -----------------------------------------------
-# A captured failure must be fixed before the agent moves on. This rule has no
-# setting: *_HOOKS=off and FACTORY_STOP_GATE=off pause the other hooks only.
+# Open failures remain blocking even with the optional hooks turned off.
 _STOP_REFUSALS = 3  # per failure and turn, so a fix that needs the user can reach them
 _STOP_QUIET_SECONDS = 600
 
@@ -779,20 +777,23 @@ def _sibling_roots(folder: Path) -> list[Path]:
 
 def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
     """Use Live recovery semantics, allowing the failed action itself to rerun."""
-    if not (root / ".factory" / f"live{live._scope()[0]}").exists():
-        return None
     try:
-        live.live_directory(root)
-        # An older event without a finish time cannot prove a later retry.
+        try:
+            directory = live.live_directory(root)
+        except FileNotFoundError:
+            return None
+        events, _ = live._workspace_operations(
+            root, strict=True, locate=lambda _: directory
+        )
         rows = [
             {"heartbeat_at": None, **row}
-            for row in live._workspace_operations(root)[0]
+            for row in events
             if row["action"] != own and row["status"] != "running"
         ]
         live._command_activity(rows)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        problem = f"its Live record cannot be read ({type(exc).__name__})"
-        return f"{root}:unreadable", f"in {root}, {problem}"
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        reason = f"Live record cannot be read ({type(exc).__name__})"
+        return f"{root}:unreadable", f"in {root}, {reason}"
     for row in rows:
         if live._needs_review(row) and not (
             row.get("resolved") or row.get("history_only")
@@ -812,9 +813,9 @@ def _open_failure(
     live = _live_module()
 
     label = live.client_app(host)
-    if session and host in ("claude", "codex") and not live.live_app():
-        if not os.environ.get("T3CODE_THREAD_ID"):
-            label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
+    explicit = live.live_app() or os.environ.get("T3CODE_THREAD_ID")
+    if session and host in ("claude", "codex") and not explicit:
+        label = f"{host}-{hashlib.sha256(session.encode()).hexdigest()[:12]}"
     with live.app_scope(label):
         here = _repo_root(folder) or folder
         if found := _first_open(live, here, own):

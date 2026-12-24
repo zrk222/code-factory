@@ -196,6 +196,27 @@ Run a local `factory check` in a trusted worktree. With the matching FactoryLine
 
 Use the browser inside your IDE by default. In Codex or Claude Code, open the local address from `factory live --attach` in the project’s browser pane. Reuse that pane for the current workspace. Supported editor extensions open their own panels. A terminal without a browser can print the local address without opening another window.
 
+**Use the same results in your IDE, MCP server and terminal.** Open Live with
+`factory-live --root . --host opencode --attach`. Replace `opencode` with
+`claude`, `codex`, `jetbrains`, `junie`, `vscode`, `cursor`, `muse` or
+`deepseek` as appropriate. Set `FACTORY_LIVE_HOST` to that same value in
+the terminal and server environment. For Copilot in VS Code, use `vscode`.
+Keep the same app or thread for T3 and custom integrations. If a different
+IDE uses generic stdio, set the same `FACTORY_LIVE_APP` label on both sides.
+Keep session IDs private. If a host cannot supply the same session to its
+server, use an explicit shared app label for the pane and server.
+
+Preview the client configuration with `factory mcp config --client opencode --root . --json`.
+For existing installs, compare the generated environment with the current
+entry before updating it. Restart the local server after a change. Config
+generation leaves your editor settings intact.
+
+All Live panes require a current receipt before sharing a result. An open
+failure in the active session, including one from another worktree, blocks
+Code Factory delivery commands and MCP release decisions. Rerun the failed
+command on the repaired scope. An unchanged check never earns a new pass.
+Only hosts with the appropriate local hooks can also intercept shell commands.
+
 For a separate companion window, choose `factory live --popup`. To follow one app, use `factory live --app NAME --popup`. A graphical desktop is required.
 
 - Set `FACTORY_LIVE_AUTO=popup` to prefer the companion in a terminal IDE without the extension. Set `FACTORY_LIVE_AUTO=off` to stop automatic opening. `factory live --attach` still returns the local address.
@@ -439,6 +460,7 @@ OpenCode uses an `mcp` object in `opencode.json` (or
         "--root",
         "C:\\work\\my-mvp"
       ],
+      "environment": {"FACTORY_LIVE_HOST": "opencode"},
       "enabled": true,
       "timeout": 5000
     }

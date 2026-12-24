@@ -6038,3 +6038,16 @@ def test_project_share_report_privacy_formats_and_cli_and_mcp(tmp_path, capsys):
         "https://www.reddit.com/submit",
     ):
         assert token in live_html
+
+
+def test_mcp_configuration_preserves_live_host_for_editor_gates(tmp_path):
+    for host in ("junie", "jetbrains", "claude", "deepseek", "muse"):
+        config = mcp_connection_config(tmp_path, host)["config"]
+        assert config["mcpServers"]["code-factory"]["env"]["FACTORY_LIVE_HOST"] == host
+    entry = mcp_connection_config(tmp_path, "opencode")["config"]["mcp"]["code-factory"]
+    assert entry["environment"]["FACTORY_LIVE_HOST"] == "opencode"
+    vscode = mcp_connection_config(tmp_path, "vscode")["config"]["servers"][
+        "code-factory"
+    ]
+    assert vscode["env"]["FACTORY_LIVE_HOST"] == "vscode"
+    assert vscode["type"] == "stdio"

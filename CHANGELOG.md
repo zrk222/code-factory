@@ -4,6 +4,7 @@
 
 ## 0.56.1 (2026-12-23)
 
+- **IDE checks** — The terminal and MCP server now follow the selected Live host. Generate settings for Claude Code, JetBrains, VS Code, OpenCode, Junie, DeepSeek or Muse with `factory mcp config`. Existing installations keep their settings. [Match your editor and server](docs/AI_CLIENTS.md).
 - **Antigravity and Live** — Review a local audit summary before sharing it. The preview hides the project label by default. Antigravity identifies saved results as snapshots. Live rechecks the scope before exporting a clean result and asks you to review the preview again if the evidence changed.
 - **CLI and MCP reports** — `factory share --json` and `factory.share_report` use the same evidence checks. A clean verdict requires current file contents and a matching, receipt-bound daily check. An optional public label appears in exports. No report grants permission to release.
 - **Scanner reliability** — Warm scans keep validating Python compilation under the current warning settings. The scanner ignores malformed fingerprint caches, keeps the worker pool available across changes in concurrency and retains eligible completed work after an interruption. Large scans can still exceed the 90-second budget.
@@ -11,7 +12,7 @@
 
 - Local file checks parse citation YAML and validate PNG container structure and chunk checksums. Corrupt, truncated and trailing data remain visible as gaps. Image contents and animation playback need separate review.
 
-- **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. A repeated check on unchanged code still cannot earn a new pass.
+- **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. Unreadable Live records block delivery. The release check looks beyond the visible history for unresolved failures. A repeated check on unchanged code still cannot earn a new pass.
 - **T3 Code Inbox** — Send a recorded First Proof result to your local T3 workflow. A missed break opens one question for review. Sending the same receipt again keeps the same run. [Set up Inbox](docs/T3_CODE.md).
 - **Learn by watching** — Follow the Live animation from preparation to receipt, or choose reduced motion for the still preview. The [beginner guide](docs/OVERVIEW.md) follows a small project from a first change to a repeatable test.
 - **Check your running version** — Live WebMCP now reports the core version in `factory.capabilities`. The [Muse setup guide](docs/MCP_REGISTRY.md#muse-code-plugin-catalog) shows how to match the local CLI to the registry.

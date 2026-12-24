@@ -17,6 +17,32 @@ Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid,
 With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET."""
 
 
+def _shell_host(env, editor_host):
+    """Match local shell integrations without importing any IDE or browser SDK."""
+
+    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("DEEPSEEK_SESSION_ID"):
+        return "deepseek"
+    return editor_host(env)
+
+
+def _editor_host(env):
+    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
+        return "jetbrains"
+    if (
+        env.get("CURSOR_TRACE_ID")
+        or env.get("TERM_PROGRAM") == "cursor"
+        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
+    ):
+        return "cursor"
+    if env.get("TERM_PROGRAM") == "vscode":
+        return "vscode"
+    return None
+
+
 def check_exit_code(verdict: str) -> int:
     """Only completed advisory outcomes and an explicit no-op may exit zero."""
     return 0 if verdict in ("PASS", "WARN", "NO_CHANGES") else 2
