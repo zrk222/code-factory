@@ -48,7 +48,9 @@ jobs:
     needs: resolve-source
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # The fixed two-worker command runs both halves of the 21k-test suite.
+    # The separate three-worker Linux shards each took ~16 minutes on #973.
+    timeout-minutes: ${{ matrix.check == 'tests' && 60 || 25 }}
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +134,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$CHECK_NAME" == tests ]]; then
+            # Report only numeric pytest progress. Keep the signed command in
+            # the foreground so the observer cannot mask a failing exit.
+            : > ci-tests.log
+            tail --pid=$$ -n +1 -f ci-tests.log |
+              awk 'match($0, /\[ *[0-9]+%\]$/) {
+                pct = substr($0, RSTART + 1, RLENGTH - 3) + 0
+                if (pct >= last + 5 && pct <= 100) {
+                  printf "Test progress: %d%%\n", pct
+                  fflush()
+                  last = pct
+                }
+              }' &
+          fi
           case "$CHECK_NAME" in
             tests) python -m pytest -n 2 -q --junitxml=ci-tests.xml > ci-tests.log 2>&1 ;;
             architecture) python -m factoryline.cli architecture health --root . --json > ci-architecture.log 2>&1 ;;
