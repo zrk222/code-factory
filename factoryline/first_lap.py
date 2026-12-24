@@ -1643,6 +1643,9 @@ process.stdout.write('CHECKED:'+checked);
 """
 
 
+_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
 def _isolated_ts_source(name, data):
     return (
         name.endswith(".ts")
@@ -1651,6 +1654,31 @@ def _isolated_ts_source(name, data):
         and b"\0" not in data
         and b"@ts-" not in data.lower()
     )
+
+
+def _isolated_js_source(name, data):
+    return (
+        Path(name).suffix.lower() in _JS_SUFFIXES
+        and 0 < len(data) <= 262144
+        and b"\0" not in data
+    )
+
+
+def _pinned_staged_node(root, *extra_paths):
+    """Verify pinned Node binary (and optional toolchain paths) live outside the project."""
+    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
+    if any(
+        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
+        for p in (*extra_paths, node)
+    ):
+        raise ValueError(
+            "Set trusted absolute compiler and Node paths outside the project."
+        )
+    node = node.resolve(strict=True)
+    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
+    if not node.is_file() or not pin or _file_sha(node) != pin:
+        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+    return node, pin
 
 
 def _copy_ts_lib(lib, target):
@@ -1682,18 +1710,7 @@ def _compile_staged_typescript(blobs, root, deadline):
     from .repo_coordination import _remaining
 
     lib = Path(os.environ["FACTORY_STAGED_TS_LIB"])
-    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
-    if any(
-        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
-        for p in (lib, node)
-    ):
-        raise ValueError(
-            "Set trusted absolute compiler and Node paths outside the project."
-        )
-    node = node.resolve(strict=True)
-    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
-    if not node.is_file() or not pin or _file_sha(node) != pin:
-        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+    node, pin = _pinned_staged_node(root, lib)
     with tempfile.TemporaryDirectory(prefix="cf-ts-") as folder:
         target = Path(folder).resolve()
         _copy_ts_lib(lib, target)
@@ -1738,29 +1755,88 @@ def _compile_staged_typescript(blobs, root, deadline):
     )
 
 
-def _staged_ts_blobs(root, deadline, paths, scope):
+def _check_staged_javascript(blobs, root, deadline):
+    """Syntax-check exact staged JS/MJS/CJS blobs with pinned isolated Node; zero execution."""
+    from .assembly_process import run_cli_detailed
+    from .repo_coordination import _remaining
+
+    node, pin = _pinned_staged_node(root)
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    with tempfile.TemporaryDirectory(prefix="cf-js-") as folder:
+        target = Path(folder).resolve()
+        for i, (name, raw) in enumerate(blobs.items()):
+            suffix = Path(name).suffix.lower()
+            unit = target / f"unit{i}{suffix}"
+            unit.write_bytes(raw)
+            child = run_cli_detailed(
+                str(node),
+                [
+                    "--permission",
+                    f"--allow-fs-read={target}",
+                    "--no-global-search-paths",
+                    "--no-addons",
+                    "--max-old-space-size=256",
+                    "--check",
+                    str(unit),
+                ],
+                target,
+                env=env,
+                timeout=min(10, _remaining(deadline)),
+                max_stream_bytes=4096,
+            )
+            if (
+                not child["ok"]
+                or not child["cleanup_confirmed"]
+                or _file_sha(node) != pin
+            ):
+                raise ValueError(
+                    f"Staged JavaScript syntax check failed for {name}. Check Node permissions and syntax."
+                )
+    return dict(
+        state="PASS",
+        checked=len(blobs),
+        node_sha256=pin,
+        profile="isolated-syntax-check",
+        worker_credit=False,
+        inputs={p: sha256(data).hexdigest() for p, data in blobs.items()},
+    )
+
+
+def _staged_source_blobs(root, deadline, paths, scope, predicate, label):
     from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
 
     raw = _check_git(root, deadline, *_INDEX_DIFF)
     if sha256(raw).hexdigest() != scope.get("change_sha256"):
-        raise ValueError("Staged TypeScript snapshot changed.")
+        raise ValueError(f"Staged {label} snapshot changed.")
     _, entries = _index_changes(raw)
     objects = dict(entries)
     expected = {p["path"]: p["sha256"] for p in scope["captured"]}
     blobs = {}
     for name in paths:
         if name not in objects or name not in expected:
-            raise ValueError("Staged TypeScript capture changed.")
+            raise ValueError(f"Staged {label} capture changed.")
         data = _check_git(root, deadline, "cat-file", "blob", objects[name])
         if sha256(data).hexdigest() != expected[name]:
-            raise ValueError("Staged TypeScript content changed.")
-        if not _isolated_ts_source(name, data):
+            raise ValueError(f"Staged {label} content changed.")
+        if not predicate(name, data):
             raise ValueError(
-                "Review declaration files, suppressed diagnostics and oversized TypeScript inputs separately."
+                f"Review declaration files, suppressed diagnostics or oversized {label} inputs separately."
             )
         data.decode("utf8")
         blobs[name] = data
     return blobs
+
+
+def _staged_ts_blobs(root, deadline, paths, scope):
+    return _staged_source_blobs(
+        root, deadline, paths, scope, _isolated_ts_source, "TypeScript"
+    )
+
+
+def _staged_js_blobs(root, deadline, paths, scope):
+    return _staged_source_blobs(
+        root, deadline, paths, scope, _isolated_js_source, "JavaScript"
+    )
 
 
 _MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
@@ -1815,20 +1891,37 @@ def discharge_checked_markdown(other, paths, row, policy):
     return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
 
 
+def _staged_language_ready(names, row):
+    return (
+        0 < len(names) <= 32
+        and not row["omitted"]
+        and row["pattern_state"] == "OK"
+        and row["pattern_files"] >= len(names)
+    )
+
+
 def staged_language_gaps(other, paths, row, scan, compiler):
     """Discharge only the matching language check. All other gates remain independent."""
     if compiler and ".ts" in other and os.getenv("FACTORY_STAGED_TS_LIB"):
         root, deadline = compiler
         names = [p for p in paths if Path(p).suffix.lower() == ".ts"]
-        if (
-            0 < len(names) <= 32
-            and not row["omitted"]
-            and row["pattern_state"] == "OK"
-            and row["pattern_files"] >= len(names)
-        ):
+        if _staged_language_ready(names, row):
             blobs = _staged_ts_blobs(root, deadline, names, scan["staged_scope"])
             row["typescript"] = _compile_staged_typescript(blobs, root, deadline)
             other = [ext for ext in other if ext != ".ts"]
+    js_exts = [ext for ext in other if ext in _JS_SUFFIXES]
+    if (
+        compiler
+        and js_exts
+        and os.getenv("FACTORY_STAGED_NODE")
+        and os.getenv("FACTORY_STAGED_NODE_SHA256")
+    ):
+        root, deadline = compiler
+        names = [p for p in paths if Path(p).suffix.lower() in _JS_SUFFIXES]
+        if _staged_language_ready(names, row):
+            blobs = _staged_js_blobs(root, deadline, names, scan["staged_scope"])
+            row["javascript"] = _check_staged_javascript(blobs, root, deadline)
+            other = [ext for ext in other if ext not in _JS_SUFFIXES]
     if other:
         return [
             "Python static coverage excludes "

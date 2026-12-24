@@ -436,3 +436,27 @@ test("Inbox workflow links the original thread, asks only on misses, never runs 
     if (questions.length) assert.ok(options.asks[questions[0][2].kind]);
   }
 });
+
+test("CLI rejects unsafe --watch duration and missing snapshot flags cleanly", () => {
+  const script = fileURLToPath(new URL("./t3_checkpoint_projection.mjs", import.meta.url));
+  for (const args of [
+    ["--status", "--watch", "0", "--url", "http://127.0.0.1:1"],
+    ["--status", "--watch", "3601", "--url", "http://127.0.0.1:1"],
+  ]) {
+    let failed = false;
+    try {
+      execFileSync(process.execPath, [script, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      failed = error.status !== 0;
+    }
+    assert.equal(failed, true);
+  }
+  assert.throws(
+    () => inboxStart({ thread_id: "", generation: "a".repeat(64) }, { status: "CAUGHT", receiptSha: "b".repeat(64) }),
+    /recorded/,
+  );
+  assert.throws(
+    () => inboxStart({ thread_id: "thread:1", generation: "short" }, { status: "CAUGHT", receiptSha: "b".repeat(64) }),
+    /recorded/,
+  );
+});

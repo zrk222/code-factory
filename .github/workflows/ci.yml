@@ -449,7 +449,7 @@ jobs:
       - name: Exercise Muse receipts, Jev controls and T3 checkpoint rewinds in parallel
         working-directory: .
         run: >-
-          node --test
+          node --test --experimental-test-coverage
           plugins/muse-code-factory-audit/tests/mcp-server.test.mjs
           deploy/meta-connector/checkout.test.mjs
           scripts/evaluate_jev.test.mjs
