@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache, lru_cache, partial
+from functools import lru_cache, partial
 from html.parser import HTMLParser
 from io import StringIO
 from itertools import chain, islice
@@ -20,7 +20,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from xml.parsers import expat
-import base64
 import codecs
 import csv
 import hashlib
@@ -29,7 +28,6 @@ import os
 import plistlib
 import posixpath
 import re
-import stat
 import time
 from typing import Any
 
@@ -45,9 +43,31 @@ from .core import (
     scan_tree,
     _workflow_structure,
 )
+from ..launch_check_audit import (
+    _client_rows,
+    _env_rows,
+    _gitignored,
+    _ignore_rules,
+    _launch_inputs,
+    _launch_summary,
+    _private_env_name as _private_env_name,
+    _launch_env_finding as _launch_env_finding,
+    _rls_rows,
+    _render_launch_pr_comment as _render_launch_pr_comment,
+    standalone_launch_check as standalone_launch_check,
+    _launch_text as _launch_text,
+    _launch_paths as _launch_paths,
+    launch_headline as launch_headline,
+)
+from ..polyglot_policy_audit import (
+    _JS_IMPORT_EXTS,
+    _POLICY_RULES,
+    _policy_code_analyze,
+    _policy_option,
+)
 from .. import canonical_sha
 from .. import compat_sha
-from .. import read_bounded, sha256_hex
+from .. import sha256_hex
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -178,27 +198,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         row["checked"] += 1
         scheduled.append((name, kind))
 
-    def inspect_one(item: tuple[str, str]) -> tuple[str, str, tuple[int, str] | None]:
-        name, kind = item
-        return (
-            name,
-            kind,
-            _staged_text_problem((root / name).read_bytes(), kind, toml, name),
-        )
-
-    workers = (
-        optimal_worker_count(
-            "io_bound", items=len(scheduled), env_var="FACTORY_SCAN_WORKERS", cap=12
-        )
-        if len(scheduled) >= 16
-        else 1
-    )
-    results = (
-        ordered_work(inspect_one, scheduled, workers)
-        if workers > 1
-        else map(inspect_one, scheduled)
-    )
-    for name, kind, problem in results:
+    for name, kind, problem in _inspect_staged_text(root, scheduled, toml):
         if problem:
             line, guidance = problem
             coverage[kind]["failed"] += 1
@@ -220,6 +220,21 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         "omitted_count": len(omitted),
         "toml_parser_available": toml is not None,
     }
+
+
+def _inspect_staged_text(root, scheduled, toml):
+    def inspect_one(item):
+        name, kind = item
+        problem = _staged_text_problem((root / name).read_bytes(), kind, toml, name)
+        return name, kind, problem
+
+    if len(scheduled) >= 16:
+        workers = optimal_worker_count(
+            "io_bound", items=len(scheduled), env_var="FACTORY_SCAN_WORKERS", cap=12
+        )
+        if workers > 1:
+            return ordered_work(inspect_one, scheduled, workers)
+    return map(inspect_one, scheduled)
 
 
 def _sensor_cache_path(root: Path) -> Path | None:
@@ -367,493 +382,9 @@ def _dependency_section(root: Path) -> tuple[dict, list[dict]]:
     }, rows
 
 
-# Launch Check: plain-English blockers that generated apps often ship with.
-_LAUNCH_SKIP = frozenset(
-    "node_modules .git dist build vendor .venv __pycache__ .factory".split()
-)
-_LAUNCH_MAX_BYTES = 1_048_576
-_ENV_TEMPLATES = (".example", ".sample", ".template", ".dist")
-_CLIENT_SUFFIXES = frozenset(
-    {ext for ext, lang in EXT_LANG.items() if lang == "ts_js"}
-    | {".vue", ".svelte", ".astro"}
-)
-_PUBLIC_PREFIX = (
-    r"(NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_|GATSBY_|PUBLIC_)"
-)
-_PUBLIC_NAME = re.compile(rf"^{_PUBLIC_PREFIX}\w+$")
-_SECRET_NAME = re.compile(
-    rf"^{_PUBLIC_PREFIX}\w*?(?:SERVICE_ROLE|SECRET|PRIVATE_KEY|PASSWORD)\w*$"
-)
-_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$")
-_CLIENT_PUBLIC_HINT = re.compile(
-    r"(?:NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_|GATSBY_|PUBLIC_)"
-)
-_CLIENT_ENV = re.compile(
-    rf"(?:process\.env|import\.meta\.env)(?:\??\.|\??\[\s*['\"])((?:{_PUBLIC_PREFIX[1:-1]})\w+)"
-)
-_CLIENT_DESTRUCTURE = re.compile(
-    r"\{([^{}]*)\}\s*=\s*(?:process\.env|import\.meta\.env)\b",
-    re.S,
-)
-_CLIENT_DESTRUCTURE_KEY = re.compile(
-    rf"(?:^|[,{{])\s*((?:{_PUBLIC_PREFIX[1:-1]})\w+)\b"
-)
-_CLIENT_CODE_TOKEN = re.compile(
-    r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
-    r"|(?P<env>(?:process\.env|import\.meta\.env)\s*(?:\?\.)?\s*\[\s*['\"][^'\"\n]+['\"]\s*\])"
-    r"|'(?:\\.|[^'\\\n])*(?:'|\Z)|\"(?:\\.|[^\"\\\n])*(?:\"|\Z)|\x60(?:\\[\s\S]|[^\x60\\])*(?:\x60|\Z)"
-)
-_JWT = re.compile(r"eyJ[\w-]+\.([\w-]+)\.[\w-]*")
-_STRIPE_SECRET = re.compile(r"\b(?:sk|rk)_(?:live|test)_\w{8,}")
-_SQL_NAME = r'(?:"[^"]+"|\w+)(?:\s*\.\s*(?:"[^"]+"|\w+))?'
-_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-_SQL_TABLE = re.compile(
-    rf"\b(?:(create)\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?({_SQL_NAME})"
-    rf"|(drop)\s+table\s+(?:if\s+exists\s+)?({_SQL_NAME})"
-    rf"|alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?({_SQL_NAME})\s+"
-    r"(enable|disable)\s+row\s+level\s+security)",
-    re.I,
-)
-
-
-def _launch_row(rule, rel, line, message, severity="error", **extra) -> dict:
-    cwe = {"LAUNCH-RLS-001": "862", "LAUNCH-KEY-002": "200"}.get(rule, "538")
-    return {
-        "source": "launch",
-        "rule_id": rule,
-        "severity": severity,
-        "path": rel,
-        "line": line,
-        "message": message,
-        "cwe": cwe,
-        **extra,
-    }
-
-
-def _private_env_name(name: str) -> bool:
-    return not name.endswith(_ENV_TEMPLATES) and bool(
-        re.fullmatch(r"\.env(?:\.[A-Za-z0-9_-]+)*", name)
-    )
-
-
-def _launch_kind(rel: str) -> str | None:
-    name = rel.rsplit("/", 1)[-1]
-    suffix = os.path.splitext(name)[1].lower()
-    if suffix == ".sql":
-        return "sql"
-    if name.startswith(".env"):
-        return "env"
-    return "client" if suffix in _CLIENT_SUFFIXES else None
-
-
-def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
-    try:
-        info = path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-            return None
-        with path.open("rb") as stream:
-            data = read_bounded(stream, limit)
-        return data.decode("utf-8-sig") if len(data) <= limit else None
-    except (OSError, UnicodeError):
-        return None
-
-
-def _launch_paths(root, skip, errors, *, hidden=True):
-    """Prune before descending and account for directories we could not inspect."""
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    root_str = os.fspath(root)
-    root_prefix = root_str.rstrip("\\/") + os.sep
-
-    def descend(folder_str: str, name: str) -> bool:
-        if name in skip or (not hidden and name.startswith(".")):
-            return False
-        try:
-            info = os.lstat(os.path.join(folder_str, name))
-            if stat.S_ISDIR(info.st_mode) and not (
-                getattr(info, "st_file_attributes", 0) & reparse_flag
-            ):
-                return True
-        except OSError:
-            pass
-        errors.append(None)
-        return False
-
-    for current, dirs, files in os.walk(root, onerror=errors.append):
-        cur_str = os.fspath(current)
-        dirs[:] = sorted(d for d in dirs if descend(cur_str, d))
-        if cur_str == root_str:
-            prefix = ""
-        elif cur_str.startswith(root_prefix):
-            prefix = cur_str[len(root_prefix) :].replace("\\", "/") + "/"
-        else:
-            rel = Path(cur_str).relative_to(root).as_posix()
-            prefix = "" if rel == "." else rel + "/"
-        for name in sorted(files):
-            yield prefix + name
-
-
-def _launch_inputs(root: Path, names) -> tuple[dict, int, bool]:
-    errors = []
-    if names is None:
-        names = _launch_paths(root, _LAUNCH_SKIP, errors, hidden=False)
-    relevant = sorted((n, kind) for n in names if (kind := _launch_kind(n)) is not None)
-    files: dict[str, list[tuple[str, str]]] = {"sql": [], "env": [], "client": []}
-    omitted = len(errors) + max(0, len(relevant) - MAX_SENSOR_FILES)
-    batch = relevant[:MAX_SENSOR_FILES]
-    if len(batch) >= 16:
-        workers = optimal_worker_count(
-            "io_bound", items=len(batch), env_var="FACTORY_SCAN_WORKERS", cap=12
-        )
-        loaded = ordered_work(
-            lambda item: (item[0], item[1], _launch_text(root / item[0])),
-            batch,
-            workers,
-        )
-    else:
-        loaded = ((rel, kind, _launch_text(root / rel)) for rel, kind in batch)
-    for rel, kind, text in loaded:
-        if text is None:
-            omitted += 1
-        else:
-            files[kind].append((rel, text))
-    manifest = _launch_text(root / "package.json")
-    if manifest is None and (root / "package.json").exists():
-        omitted += 1
-    supabase = '"@supabase/' in (manifest or "") or any(
-        f"/{rel}".find("/supabase/") >= 0 for rel, _ in relevant
-    )
-    return files, omitted, supabase
-
-
-def _sql_table(name: str) -> str:
-    parts = [part.strip() for part in name.split(".")]
-    parts = [p[1:-1] if p.startswith('"') else p.lower() for p in parts]
-    return ".".join(parts if len(parts) == 2 else ["public", *parts])
-
-
-def _creates_table(text: str) -> bool:
-    clean = _SQL_COMMENT.sub("", text)
-    return any(match[1] for match in _SQL_TABLE.finditer(clean))
-
-
-def _rls_rows(sql_files: list[tuple[str, str]]) -> tuple[list[dict], int]:
-    """Track each public table across migrations in path order."""
-    tables: dict[str, list] = {}
-    created: set[str] = set()
-    migrations = [f for f in sql_files if "supabase/migrations/" in f"/{f[0]}"]
-    others = [f for f in sql_files if f not in migrations]
-    # Migrations that create tables are the history; alter-only ones are later steps.
-    history = any(_creates_table(text) for _rel, text in migrations)
-    for rel, text in migrations if history else others + migrations:
-        clean = _SQL_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
-        line, position = 1, 0
-        for match in _SQL_TABLE.finditer(clean):
-            line += clean.count("\n", position, match.start())
-            position = match.start()
-            if match[1]:
-                name = _sql_table(match[2])
-                created.add(name)
-                tables[name] = [rel, line, False]
-            elif match[3]:
-                tables.pop(_sql_table(match[4]), None)
-            elif (name := _sql_table(match[5])) in tables:
-                tables[name][2] = match[6].lower() == "enable"
-    rows = [
-        _launch_row(
-            "LAUNCH-RLS-001",
-            rel,
-            line,
-            f"Anyone with your app's public key can read and change the {name} "
-            "table, because row level security is never turned on for it. Add "
-            f"`alter table {name} enable row level security;` and policies that "
-            "say who may read and write it.",
-            table=name,
-        )
-        for name, (rel, line, enabled) in tables.items()
-        if not enabled and name.startswith("public.")
-    ]
-    return rows, sum(name.startswith("public.") for name in created)
-
-
-def _service_role(value: str) -> bool:
-    for match in _JWT.finditer(value):
-        payload = match[1] + "=" * (-len(match[1]) % 4)
-        try:
-            data = json.loads(base64.urlsafe_b64decode(payload))
-        except ValueError:
-            continue
-        if isinstance(data, dict) and data.get("role") == "service_role":
-            return True
-    return False
-
-
-def _exposed_secret(name: str, value: str) -> str | None:
-    if not _PUBLIC_NAME.match(name):
-        return None
-    if _STRIPE_SECRET.search(value):
-        return "a Stripe secret key"
-    if _service_role(value):
-        return "a Supabase service-role key"
-    return "a secret" if _SECRET_NAME.match(name) else None
-
-
-def _key_message(name: str, kind: str, reader: str) -> str:
-    prefix = _PUBLIC_NAME.match(name)[1]
-    return (
-        f"{reader} {name}, which holds {kind}, but the {prefix} prefix builds it "
-        "into the browser bundle, so every visitor can read it. Use a server-only "
-        "variable instead and rotate the key."
-    )
-
-
-def _env_warning(rel: str, name: str, staged: bool) -> str:
-    base = rel.rsplit("/", 1)[-1]
-    if staged:
-        return (
-            f"{rel} holds server keys such as {name} and is staged for commit, so "
-            f"they would be pushed to GitHub. Run `git rm --cached {rel}`, add "
-            f"{base} to .gitignore and rotate any key that was already pushed."
-        )
-    return (
-        f"{rel} holds server keys such as {name}, but .gitignore does not cover "
-        f"it, so they would be pushed to GitHub. Add {base} to .gitignore and "
-        "rotate any key that was already pushed."
-    )
-
-
-def _env_rows(
-    rel: str, text: str, ignored, staged: bool = False, tracked: bool = False
-) -> list[dict]:
-    rows, server_line, server_name = [], 0, ""
-    for number, line in enumerate(text.splitlines(), 1):
-        match = None if line.lstrip().startswith("#") else _ENV_LINE.match(line)
-        if not match:
-            continue
-        name, value = match[1], match[2].strip("'\"")
-        if kind := _exposed_secret(name, value):
-            message = _key_message(name, kind, "This file sets")
-            rows.append(_launch_row("LAUNCH-KEY-002", rel, number, message))
-        elif value and not server_line and not _PUBLIC_NAME.match(name):
-            server_line, server_name = number, name
-    if server_line and not rel.endswith(_ENV_TEMPLATES):
-        rows.extend(
-            _env_exposure(rel, server_line, server_name, ignored, staged, tracked)
-        )
-    return rows
-
-
-def _mask_client_code(text: str) -> str:
-    """Strip comments and non-index string literals while preserving line numbers."""
-
-    def replace(match: re.Match[str]) -> str:
-        if match["env"]:
-            return match["env"]
-        raw = match.group(0)
-        newlines = raw.count("\n")
-        return "\n" * newlines if newlines else " "
-
-    return _CLIENT_CODE_TOKEN.sub(replace, text)
-
-
-def _client_rows(rel: str, text: str) -> list[dict]:
-    if (
-        "process.env" not in text and "import.meta.env" not in text
-    ) or not _CLIENT_PUBLIC_HINT.search(text):
-        return []
-    masked = _mask_client_code(text)
-    if (
-        "process.env" not in masked and "import.meta.env" not in masked
-    ) or not _CLIENT_PUBLIC_HINT.search(masked):
-        return []
-    hits: list[tuple[int, str]] = []
-    seen: set[tuple[int, str]] = set()
-    for match in _CLIENT_ENV.finditer(masked):
-        name = match[1]
-        if _SECRET_NAME.match(name):
-            line = masked.count("\n", 0, match.start()) + 1
-            key = (line, name)
-            if key not in seen:
-                seen.add(key)
-                hits.append(key)
-    for block in _CLIENT_DESTRUCTURE.finditer(masked):
-        body = block[1]
-        base_pos = block.start(1)
-        for item in _CLIENT_DESTRUCTURE_KEY.finditer(body):
-            name = item[1]
-            if _SECRET_NAME.match(name):
-                line = masked.count("\n", 0, base_pos + item.start(1)) + 1
-                key = (line, name)
-                if key not in seen:
-                    seen.add(key)
-                    hits.append(key)
-    hits.sort()
-    return [
-        _launch_row(
-            "LAUNCH-KEY-002",
-            rel,
-            number,
-            _key_message(name, "a secret", "Browser code reads"),
-        )
-        for number, name in hits
-    ]
-
-
-def _glob_char(pattern: str, i: int) -> tuple[str, int]:
-    char = pattern[i]
-    if char in "*?":
-        return ("[^/]*" if char == "*" else "[^/]"), i + 1
-    if char == "\\" and i + 1 < len(pattern):
-        return re.escape(pattern[i + 1]), i + 2
-    end = pattern.find("]", i + 2)
-    if char == "[" and end > 0:
-        body = pattern[i + 1 : end].replace("\\", "\\\\").replace("[", "\\[")
-        return "[" + ("^" + body[1:] if body[0] in "!^" else body) + "]", end + 1
-    return re.escape(char), i + 1
-
-
-def _glob_regex(pattern: str) -> re.Pattern:
-    """Git wildmatch: * and ? stop at /, **/ spans zero or more folders."""
-    out, i = [], 0
-    while i < len(pattern):
-        whole = i == 0 or pattern[i - 1] == "/"
-        if whole and pattern.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-        elif whole and pattern[i:] == "**":
-            out.append(".*")
-            i += 2
-        else:
-            part, i = _glob_char(pattern, i)
-            out.append(part)
-    return re.compile("".join(out))
-
-
-def _ignore_rule(line: str):
-    line = line.rstrip()
-    if not line or line.startswith("#"):
-        return None
-    negate = line.startswith("!")
-    pattern = line[negate:]
-    directory = pattern.endswith("/")
-    pattern = pattern.rstrip("/")
-    return negate, "/" in pattern, directory, _glob_regex(pattern.lstrip("/"))
-
-
-def _ignore_state(path: str, is_dir: bool, layers) -> bool | None:
-    """Last matching rule wins; deeper .gitignore files come later."""
-    state = None
-    for base, rules in layers:
-        if base and not path.startswith(base + "/"):
-            continue
-        rel = path[len(base) + 1 :] if base else path
-        for negate, anchored, directory, regex in rules:
-            if (is_dir or not directory) and regex.fullmatch(
-                rel if anchored else rel.rsplit("/", 1)[-1]
-            ):
-                state = not negate
-    return state
-
-
-def _launch_env_finding(rel: str, *, tracked: bool = False) -> dict:
-    if tracked:
-        return dict(
-            id="tracked_env",
-            category="secrets",
-            blocker=True,
-            severity_label="Must fix before launch",
-            title=f"Secret file '{rel}' is tracked by Git",
-            consequence="Ignore rules do not remove files from the Git index.",
-            where=rel,
-            fix_label="Untrack the file and rotate any exposed keys",
-            fix_preview="Use git rm --cached to keep the local file. Keep its path ignored.",
-            undoable=False,
-        )
-    return dict(
-        id="unignored_env",
-        category="secrets",
-        blocker=True,
-        severity_label="Must fix before launch",
-        title=f"Secret file '{rel}' is not protected by .gitignore",
-        consequence="Pushing to GitHub will expose your private keys.",
-        where=rel,
-        fix_label="Add .env files to .gitignore",
-        fix_preview=f"{Path(rel).name}\n",
-        undoable=True,
-    )
-
-
-def _env_exposure(rel, line, name, ignored, staged, tracked):
-    covered = not staged and ignored(rel)
-    if covered and not tracked:
-        return []
-    message = (
-        f"{rel} is tracked by Git. Ignore rules cannot remove it from the index. "
-        "Untrack the file, keep it ignored and rotate any exposed keys."
-        if tracked
-        else _env_warning(rel, name, staged)
-    )
-    return [
-        _launch_row(
-            "LAUNCH-ENV-003",
-            rel,
-            line,
-            message,
-            "warning",
-            tracked=tracked,
-            already_ignored=covered,
-        )
-    ]
-
-
-def _ignore_rules(text):
-    if text is None:
-        raise ValueError("unreadable ignore rules")
-    return filter(None, map(_ignore_rule, text.splitlines()))
-
-
-def _gitignored(root: Path, *, captured=None) -> tuple[Any, set[str], Any]:
-    """Git's ignore check for one path, with nested .gitignore files."""
-    rules_by_folder: dict[str, list] = {}
-    unreadable: set[str] = set()
-
-    def rules(folder: str) -> list:
-        if folder not in rules_by_folder:
-            path = root / folder / ".gitignore"
-            if captured is not None:
-                text = captured.get(path.relative_to(root).as_posix(), "")
-            else:
-                text = _launch_text(path) if path.exists() else ""
-            try:
-                rules_by_folder[folder] = list(_ignore_rules(text))
-            except (ValueError, re.error):
-                unreadable.add(f"{folder}/.gitignore".lstrip("/"))
-                rules_by_folder[folder] = []
-        return rules_by_folder[folder]
-
-    def ignored(rel: str) -> bool:
-        parts = rel.split("/")
-        folders = ["/".join(parts[:end]) for end in range(len(parts))]
-        layers = [(folder, rules(folder)) for folder in folders]
-        if any(_ignore_state(folder, True, layers) for folder in folders[1:]):
-            return True
-        return bool(_ignore_state(rel, False, layers))
-
-    @cache
-    def index():
-        if not any(os.path.lexists(p / ".git") for p in (root, *root.parents)):
-            return set()
-        try:
-            return git_inventory_names(root, True, pathspecs=(".env*", "*/.env*"))
-        except (ValueError, OSError):
-            unreadable.add(".git/index")
-            return set()
-
-    return ignored, unreadable, lambda rel: rel in index()
-
-
 def _launch_section(root: Path, names=None) -> tuple[dict, list[dict]]:
     """Open Supabase tables, browser-exposed secrets and unignored env files."""
-    files, omitted, supabase = _launch_inputs(root, names)
+    files, omitted, supabase = _launch_inputs(root, names, MAX_SENSOR_FILES)
     rls, tables = _rls_rows(files["sql"]) if supabase else ([], 0)
     staged = names is not None
     ignored, unreadable, tracked = _gitignored(root)
@@ -987,40 +518,6 @@ def _pattern_summary(patterns, limit):
     return lines
 
 
-def launch_headline(fc: dict | None) -> str | None:
-    """The scan headline when Launch Check found blockers other lanes do not judge."""
-    launch = (fc or {}).get("launch") or {}
-    count = launch.get("finding_count", 0)
-    partial = launch.get("state") in {"INCOMPLETE", "ERROR"}
-    if not count:
-        return (
-            "Launch Check incomplete. See coverage limits below." if partial else None
-        )
-    suffix = " Launch Check incomplete." if partial else ""
-    return f"{count} problem{'s' if count != 1 else ''} to fix before you launch your app; see launch below.{suffix}"
-
-
-def _launch_summary(launch: dict, rows: list[dict]) -> list[str]:
-    state = launch.get("state")
-    if state == "ERROR":
-        return [f"launch   : could not run ({launch.get('message', 'error')})."]
-    if state not in {"OK", "INCOMPLETE"}:
-        return []
-    count = sum(row["source"] == "launch" for row in rows)
-    text = (
-        f"{count} problem{'s' if count != 1 else ''} to fix before you launch your app."
-        if count
-        else "no open Supabase tables or browser-exposed keys found."
-    )
-    lines = [f"launch   : {text}"]
-    if state == "INCOMPLETE":
-        lines.append(
-            f"launch   : {launch['omitted_count']} file(s) or folders skipped "
-            "(size or count limit, linked path, or unreadable input)."
-        )
-    return lines
-
-
 def _display_level(row):
     """Keep machine severity and proof inputs intact when grouping test harness noise."""
     if (
@@ -1056,22 +553,6 @@ def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
 # An offline configuration policy pass. No project modules, plugins or build scripts run.
 _POLICY_MAX = 1_048_576
 _POLICY_TOTAL = 32 * _POLICY_MAX
-_POLICY_RULES = {
-    "rejectunauthorized": False,
-    "verifyssl": False,
-    "sslverify": False,
-    "strictssl": False,
-    "curloptsslverifypeer": False,
-    "checkcertificaterevocationlist": False,
-    "insecureskipverify": True,
-    "dangeracceptinvalidcerts": True,
-    "skipsslverification": True,
-    "allowinsecureprotocol": True,
-    "isallowinsecureprotocol": True,
-    "nsallowsarbitraryloads": True,
-    "usescleartexttraffic": True,
-    "debuggable": True,
-}
 _POLICY_TEXT = {
     "duplicate_id": "An HTML ID is repeated. Give each element a unique ID.",
     "duplicate_attribute": "An HTML attribute is repeated. Keep one intended value.",
@@ -1091,191 +572,6 @@ _POLICY_TEXT = {
     "direction": "Review Unicode direction controls in the original file before approving it.",
 }
 _POLICY_CONTROL = re.compile("[\u202a-\u202e\u2066-\u2069]")
-_POLICY_HINT_TOKENS = (
-    "unauthorized",
-    "ssl",
-    "verifypeer",
-    "curlopt",
-    "revocation",
-    "insecure",
-    "invalid",
-    "cleartext",
-    "debuggable",
-    "arbitrary",
-)
-
-
-def _has_policy_key_hint(text: str) -> bool:
-    low = text.lower()
-    return any(tok in low for tok in _POLICY_HINT_TOKENS)
-
-
-_XREF_HINT_TOKENS = (
-    "export",
-    "import",
-    "require",
-    "package ",
-    "readonly",
-    "declare",
-    "typeset",
-    "source ",
-    "exports.",
-)
-
-
-def _has_shell_xref_hint(text: str) -> bool:
-    return (
-        "readonly" in text
-        or "declare" in text
-        or "typeset" in text
-        or "source " in text
-        or "source\t" in text
-        or "\n. " in text
-        or text.startswith(". ")
-        or "; . " in text
-        or ";. " in text
-    )
-
-
-_HASH_COMMENT_LANGS = frozenset({"shell", "powershell", "ruby", "php", "configuration"})
-_NESTED_COMMENT_LANGS = frozenset({"kotlin", "rust", "swift"})
-_JS_LANGS = frozenset({"javascript", "typescript"})
-_XREF_LANGS = frozenset({"javascript", "typescript", "kotlin", "shell"})
-_BOOL_LITERALS = frozenset({"true", "false", "0", "1"})
-_BLOCK_MARK = re.compile(r"/\*|\*/")
-_JS_REGEX_BODY = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n])+/[a-z]*")
-_REGEX_PRECEDE_KW = frozenset(
-    "return case throw in of typeof void delete await yield new else do".split()
-)
-_CONTROL_KW = frozenset("if elif while for switch when with synchronized catch".split())
-_FUNC_PARAMS_BEFORE_BRACE = re.compile(
-    r"(?:(\b[A-Za-z_]\w*)\s*)?\(([^()]{1,200})\)\s*(?:=>|:\s*[A-Za-z0-9_<>,?.|\s]{1,60})?\s*\Z"
-)
-_PARAM_MODIFIERS = frozenset(
-    "val var final readonly public private protected internal".split()
-)
-_POLICY_TOKENS_HASH = re.compile(
-    r"""(?P<skip>//[^\n]*|/\*.*?(?:\*/|\Z)|\#[^\n]*|"""
-    r"""'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
-    r"""|(?P<brace>[{}])"""
-    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
-    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val|final))\s+(?:(?:boolean|bool|int)\s+)?"""
-    r"""(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
-    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
-    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
-    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
-    re.I | re.S,
-)
-_POLICY_TOKENS_CLIQUE = re.compile(
-    r"""(?P<block>/\*)|(?P<skip>//[^\n]*|"""
-    r"""'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
-    r"""|(?P<brace>[{}])"""
-    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
-    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val|final))\s+(?:(?:boolean|bool|int)\s+)?"""
-    r"""(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
-    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
-    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
-    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
-    re.I | re.S,
-)
-_POLICY_TOKENS_JS = re.compile(
-    r"""(?P<skip>//[^\n]*|/\*.*?(?:\*/|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
-    r"""|(?P<qprop>(?:"(?P<dqkey>[a-z_][a-z0-9_-]*)"|'(?P<sqkey>[a-z_][a-z0-9_-]*)')\s*:\s*"""
-    r"""(?P<qval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z))"""
-    r"""|(?P<qstr>'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z))"""
-    r"""|(?P<slash>/)"""
-    r"""|(?P<brace>[{}])"""
-    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
-    r"""|(?<![a-z0-9_-])(?P<decl>const)\s+(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])"""
-    r"""(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
-    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z)"""
-    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
-    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z)""",
-    re.I | re.S,
-)
-_DECL_BOOL_COUNT = re.compile(
-    r"\b(?:const|val|final)\b[^\n=;]{1,80}=\s*(?:true|false|0|1)\b", re.I
-)
-_BRACES_ONLY = re.compile(r"[{}]")
-_POLICY_TOKENS_KOTLIN = re.compile(
-    r"""(?P<skip>//[^\n]*|/\*[^/*]*(?:\*(?!/)[^/*]*|/(?!\*)[^/*]*)*\*/|\"\"\"[\s\S]*?(?:\"\"\"|\Z)|\x60[^\x60\n]*\x60|"""
-    r"""'(?:\\.|[^'\\\n])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z))"""
-    r"""|(?P<block>/\*)"""
-    r"""|(?P<brace>[{}])"""
-    r"""|(?<![a-z0-9_-])(?P<mut>var\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
-    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val))\s+(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])"""
-    r"""(?:\s*:\s*[a-z_][a-z0-9_.<>?]{0,32})?\s*=(?!=)\s*"""
-    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
-    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=(?!=)|:|\()\s*"""
-    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
-    re.I | re.S,
-)
-_POLICY_TOKENS = _POLICY_TOKENS_HASH
-_JS_EXPORT_CONST = re.compile(
-    r"\bexport\s+const\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w.<>?|]{0,32})?\s*=\s*(true|false|0|1)\b",
-    re.I,
-)
-_JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]+)\}")
-_JS_CJS_PROP = re.compile(
-    r"\b(?:module\.)?exports\.([A-Za-z_]\w*)\s*=\s*(true|false|0|1)\b",
-    re.I,
-)
-_JS_CJS_OBJ = re.compile(r"\bmodule\.exports\s*=\s*\{([^}]+)\}", re.S)
-_JS_IMPORT_NAMED = re.compile(
-    r"""\bimport\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]""",
-    re.S,
-)
-_JS_IMPORT_NS = re.compile(
-    r"""\bimport\s*\*\s*as\s+([A-Za-z_]\w*)\s+from\s*['"](\.[^'"]+)['"]"""
-)
-_JS_REQ_NAMED = re.compile(
-    r"""\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)""",
-    re.S,
-)
-_JS_REQ_NS = re.compile(
-    r"""\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)"""
-)
-_KT_PACKAGE = re.compile(r"(?m)^\s*package\s+([A-Za-z_][\w.]*)")
-_KT_IMPORT = re.compile(
-    r"(?m)^\s*import\s+([A-Za-z_][\w.*]*)(?:\s+as\s+([A-Za-z_]\w*))?"
-)
-_KT_EXPORT_VAL = re.compile(
-    r"(?m)^\s*(?:(private|internal|public)\s+)?(?:const\s+)?val\s+([A-Za-z_]\w*)"
-    r"(?:\s*:\s*[A-Za-z_][\w.<>?]{0,32})?\s*=\s*(true|false|0|1)\b",
-    re.I,
-)
-_KT_OBJECT = re.compile(
-    r"\b(?:(private)\s+)?object\s+([A-Za-z_]\w*)\s*\{([^{}]*)\}",
-    re.S,
-)
-_SH_HEREDOC = re.compile(
-    r"<<(-?)\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_-]*))"
-)
-_SH_ASSIGN_TOKEN = re.compile(
-    r"""^([A-Za-z_][A-Za-z0-9_]*)=("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()]+)$"""
-)
-_SH_VAR_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
-_SH_SOURCE_CMD = re.compile(
-    r"""^(?:source|\.)\s+(?:'([^']+)'|"([^"]+)"|([^\s;|&()#]+))(?:\s|$)"""
-)
-_SH_PREFIX_WORDS = frozenset(
-    {"export", "readonly", "local", "declare", "typeset", "env"}
-)
-_JS_IMPORT_EXTS = (
-    "",
-    ".js",
-    ".ts",
-    ".mjs",
-    ".cjs",
-    ".mts",
-    ".cts",
-    ".jsx",
-    ".tsx",
-    "/index.js",
-    "/index.ts",
-    "/index.mjs",
-    "/index.cjs",
-)
 _CODE_KINDS = frozenset(
     "javascript typescript java kotlin go rust swift c cpp csharp ruby php shell powershell configuration dart scala objective-c".split()
 )
@@ -1296,23 +592,6 @@ _ARCHIVES = (
     b"7z\xbc\xaf\x27\x1c",
     b"Rar!\x1a",
 )
-
-
-@lru_cache(maxsize=4096)
-def _normalize_policy_key(key: str) -> str:
-    return key.rsplit(":", 1)[-1].lower().replace("_", "").replace("-", "")
-
-
-def _policy_option(key, value):
-    normalized = _normalize_policy_key(str(key))
-    if normalized not in _POLICY_RULES:
-        return None
-    setting = {"true": True, "false": False, "1": True, "0": False}.get(
-        str(value).lower()
-    )
-    if setting is _POLICY_RULES[normalized]:
-        return "debuggable" if normalized == "debuggable" else "transport"
-    return None
 
 
 def _policy_pairs(pairs):
@@ -1390,685 +669,6 @@ def _policy_xml(text):
     except expat.ExpatError:
         raise ValueError("invalid XML") from None
     return result
-
-
-def _skip_nested_block(text: str, start: int) -> int:
-    depth = 1
-    for mark in _BLOCK_MARK.finditer(text, start):
-        depth += 1 if mark[0] == "/*" else -1
-        if not depth:
-            return mark.end()
-    return len(text)
-
-
-def _can_precede_js_regex(text: str, pos: int) -> bool:
-    before = text[max(0, pos - 40) : pos].rstrip()
-    if not before:
-        return True
-    last = before[-1]
-    if last in "(=[{,;:!?&|^~+-*%<>":
-        return True
-    word = re.search(r"([A-Za-z_]\w*)\Z", before)
-    return bool(word and word[1] in _REGEX_PRECEDE_KW)
-
-
-def _is_ternary_colon(text: str, key_start: int) -> bool:
-    prefix = text[max(0, key_start - 80) : key_start].rstrip()
-    while prefix.endswith("."):
-        prefix = re.sub(r"[A-Za-z0-9_$]+\s*\??\.\Z", "", prefix).rstrip()
-        if prefix.endswith("."):
-            break
-    return prefix.endswith("?") and not prefix.endswith("?.")
-
-
-def _extract_brace_params(text: str, brace_pos: int) -> dict[str, None]:
-    window = text[max(0, brace_pos - 220) : brace_pos]
-    if ")" not in window:
-        return {}
-    match = _FUNC_PARAMS_BEFORE_BRACE.search(window)
-    if not match or (match[1] and match[1].lower() in _CONTROL_KW):
-        return {}
-    params: dict[str, None] = {}
-    for raw_item in match[2].split(","):
-        head = raw_item.split("=", 1)[0].split(":", 1)[0].strip()
-        if not head:
-            continue
-        tokens = [
-            tok
-            for tok in re.findall(r"[A-Za-z_]\w*", head)
-            if tok.lower() not in _PARAM_MODIFIERS
-        ]
-        if tokens:
-            params[tokens[-1]] = None
-    return params
-
-
-def _scope_lookup(
-    scopes: list[dict[str, str | None]], name: str
-) -> tuple[bool, str | None]:
-    for frame in reversed(scopes):
-        if name in frame:
-            return True, frame[name]
-    return False, None
-
-
-def _strip_shell_heredocs(lines: list[str]) -> list[str]:
-    out: list[str] = []
-    pending: list[tuple[str, bool]] = []
-    for line in lines:
-        if pending:
-            delim, strip_tabs = pending[0]
-            candidate = line.lstrip("\t") if strip_tabs else line
-            out.append("")
-            if candidate == delim:
-                pending.pop(0)
-            continue
-        out.append(line)
-        if "<<" not in line:
-            continue
-        uncommented = _strip_shell_comment(line)
-        for m in _SH_HEREDOC.finditer(uncommented):
-            delim = m[2] or m[3] or m[4]
-            if delim:
-                pending.append((delim, bool(m[1])))
-    return out
-
-
-def _strip_shell_comment(line: str) -> str:
-    in_sq = in_dq = escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and not in_sq:
-            escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif ch == "#" and not in_sq and not in_dq:
-            if idx == 0 or line[idx - 1] in " \t;|&()":
-                return line[:idx]
-    return line
-
-
-def _split_shell_segments(line: str) -> list[str]:
-    segments: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    i, n = 0, len(line)
-    while i < n:
-        ch = line[i]
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            i += 1
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            i += 1
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            i += 1
-            continue
-        if not in_sq and not in_dq:
-            if ch in ";|&":
-                if buf:
-                    segments.append("".join(buf).strip())
-                    buf.clear()
-                i += 2 if i + 1 < n and line[i + 1] == ch and ch in "|&" else 1
-                continue
-        buf.append(ch)
-        i += 1
-    if buf:
-        segments.append("".join(buf).strip())
-    return [seg for seg in segments if seg]
-
-
-def _shell_words(segment: str) -> list[str]:
-    words: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    for ch in segment:
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            continue
-        if ch in " \t" and not in_sq and not in_dq:
-            if buf:
-                words.append("".join(buf))
-                buf.clear()
-            continue
-        buf.append(ch)
-    if buf:
-        words.append("".join(buf))
-    return words
-
-
-def _unquote_shell_value(raw: str) -> str:
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
-        return raw[1:-1]
-    return raw
-
-
-def _policy_shell_analyze(text: str) -> tuple[list[tuple[str, int]], dict | None]:
-    if (
-        not _has_policy_key_hint(text)
-        and not _has_shell_xref_hint(text)
-        and text.count("{") <= 128
-    ):
-        return [], None
-    raw_lines = text.splitlines()
-    cleaned_lines = _strip_shell_heredocs(raw_lines) if "<<" in text else raw_lines
-    scopes: list[dict[str, str | None]] = [{}]
-    exports: dict[str, str] = {}
-    sources: list[str] = []
-    pending: list[list] = []
-    signals: list[tuple[str, int]] = []
-    for line_no, raw_line in enumerate(cleaned_lines, 1):
-        if (
-            "=" not in raw_line
-            and "{" not in raw_line
-            and "}" not in raw_line
-            and "source" not in raw_line
-            and ". " not in raw_line
-            and ".\t" not in raw_line
-        ):
-            continue
-        line = (
-            _strip_shell_comment(raw_line).strip()
-            if "#" in raw_line
-            else raw_line.strip()
-        )
-        if not line:
-            continue
-        for seg in _split_shell_segments(line):
-            for lead in (
-                "if ",
-                "elif ",
-                "while ",
-                "until ",
-                "then ",
-                "do ",
-                "else ",
-                "! ",
-            ):
-                while seg.startswith(lead):
-                    seg = seg[len(lead) :].lstrip()
-            if not seg:
-                continue
-            if seg == "{":
-                if len(scopes) > 128:
-                    raise RecursionError
-                scopes.append({})
-                continue
-            if seg == "}":
-                if len(scopes) > 1:
-                    scopes.pop()
-                continue
-            if seg.startswith(
-                ("[ ", "[[ ", "test ", "[\t", "[[\t", "test\t")
-            ) or seg in {"[", "[[", "test"}:
-                continue
-            if src_match := _SH_SOURCE_CMD.match(seg):
-                target = src_match[1] or src_match[2] or src_match[3]
-                if target and not any(ch in target for ch in "$`*?[]"):
-                    if len(sources) < 64:
-                        sources.append(target)
-                continue
-            words = _shell_words(seg)
-            if not words:
-                continue
-            idx = 0
-            readonly = False
-            saw_prefix = False
-            while idx < len(words):
-                w = words[idx]
-                if w in _SH_PREFIX_WORDS:
-                    saw_prefix = True
-                    if w == "readonly":
-                        readonly = True
-                    idx += 1
-                    while (
-                        idx < len(words)
-                        and words[idx].startswith("-")
-                        and len(words[idx]) > 1
-                    ):
-                        if "r" in words[idx][1:]:
-                            readonly = True
-                        idx += 1
-                    continue
-                break
-            while idx < len(words):
-                tok = words[idx]
-                if tok == "{":
-                    if len(scopes) > 128:
-                        raise RecursionError
-                    scopes.append({})
-                    idx += 1
-                    continue
-                if tok == "}":
-                    if len(scopes) > 1:
-                        scopes.pop()
-                    idx += 1
-                    continue
-                assign = _SH_ASSIGN_TOKEN.match(tok)
-                if not assign:
-                    break
-                key, raw_val = assign[1], assign[2]
-                val = _unquote_shell_value(raw_val)
-                val_low = val.lower()
-                if val_low in _BOOL_LITERALS:
-                    if readonly:
-                        if len(scopes[-1]) >= 1024:
-                            raise ValueError("policy symbols")
-                        scopes[-1][key] = val_low
-                        if len(scopes) == 1 and len(exports) < 256:
-                            exports[key] = val_low
-                    else:
-                        scopes[-1][key] = None
-                        if len(scopes) == 1:
-                            exports.pop(key, None)
-                    if rule := _policy_option(key, val_low):
-                        signals.append((rule, line_no))
-                elif ref := _SH_VAR_REF.match(val):
-                    ref_name = ref[1] or ref[2]
-                    found, resolved = _scope_lookup(scopes, ref_name)
-                    if found:
-                        if resolved is not None:
-                            if readonly and len(scopes[-1]) < 1024:
-                                scopes[-1][key] = resolved
-                                if len(scopes) == 1 and len(exports) < 256:
-                                    exports[key] = resolved
-                            if rule := _policy_option(key, resolved):
-                                signals.append((rule, line_no))
-                        else:
-                            scopes[-1][key] = None
-                    elif (
-                        _normalize_policy_key(key) in _POLICY_RULES
-                        and len(pending) < 256
-                    ):
-                        pending.append([line_no, key, ref_name])
-                else:
-                    scopes[-1][key] = None
-                    if len(scopes) == 1:
-                        exports.pop(key, None)
-                idx += 1
-                if not saw_prefix:
-                    continue
-    xref = (
-        {
-            "lang": "shell",
-            "exports": exports,
-            "sources": sources,
-            "pending": pending,
-        }
-        if (exports or sources or pending)
-        else None
-    )
-    return signals, xref
-
-
-_KT_COMMENT_RAW = re.compile(r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)')
-_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)")
-_KT_BOOL_VAL_HINT = re.compile(r"\bval\b[^\n=]{0,80}=\s*(?:true|false|0|1)\b", re.I)
-
-
-def _strip_js_comments_for_xref(text: str) -> str:
-    if "//" not in text and "/*" not in text:
-        return text
-    return _JS_COMMENT_RE.sub(lambda m: "\n" * m[0].count("\n"), text)
-
-
-def _extract_js_xref(
-    text: str, top_consts: dict[str, str], pending: list[list]
-) -> dict | None:
-    exports: dict[str, str] = {}
-    imports: dict[str, list[str]] = {}
-    ns_imports: dict[str, str] = {}
-    has_export = "export" in text or "exports." in text or "module.exports" in text
-    has_import = "import" in text or "require(" in text or "require (" in text
-    if has_export or has_import:
-        clean = _strip_js_comments_for_xref(text)
-        if has_export:
-            for m in _JS_EXPORT_CONST.finditer(clean):
-                if len(exports) < 256:
-                    exports[m[1]] = m[2].lower()
-            if top_consts and "export" in clean:
-                for m in _JS_EXPORT_LIST.finditer(clean):
-                    for part in m[1].split(","):
-                        pieces = [p.strip() for p in re.split(r"\bas\b", part.strip())]
-                        if pieces and pieces[0] in top_consts and len(exports) < 256:
-                            exports[pieces[-1]] = top_consts[pieces[0]]
-            if "exports." in clean:
-                for m in _JS_CJS_PROP.finditer(clean):
-                    if len(exports) < 256:
-                        exports[m[1]] = m[2].lower()
-            if "module.exports" in clean:
-                for m in _JS_CJS_OBJ.finditer(clean):
-                    for part in m[1].split(","):
-                        item = part.strip()
-                        if not item:
-                            continue
-                        if ":" in item:
-                            k, v = (p.strip() for p in item.split(":", 1))
-                            v_low = v.lower()
-                            if v_low in _BOOL_LITERALS and len(exports) < 256:
-                                exports[k] = v_low
-                            elif v in top_consts and len(exports) < 256:
-                                exports[k] = top_consts[v]
-                        elif item in top_consts and len(exports) < 256:
-                            exports[item] = top_consts[item]
-        if has_import:
-            for m in _JS_IMPORT_NAMED.finditer(clean):
-                spec = m[2]
-                for part in m[1].split(","):
-                    pieces = [
-                        p.strip()
-                        for p in re.split(r"\bas\b", part.strip())
-                        if p.strip()
-                    ]
-                    if pieces:
-                        imports[pieces[-1]] = [spec, pieces[0]]
-            for m in _JS_IMPORT_NS.finditer(clean):
-                ns_imports[m[1]] = m[2]
-            if "require" in clean:
-                for m in _JS_REQ_NAMED.finditer(clean):
-                    spec = m[2]
-                    for part in m[1].split(","):
-                        pieces = [p.strip() for p in part.split(":", 1) if p.strip()]
-                        if pieces:
-                            imports[pieces[-1]] = [spec, pieces[0]]
-                for m in _JS_REQ_NS.finditer(clean):
-                    ns_imports[m[1]] = m[2]
-    if not (exports or imports or ns_imports or pending):
-        return None
-    return {
-        "lang": "js",
-        "exports": exports,
-        "imports": imports,
-        "ns_imports": ns_imports,
-        "pending": pending,
-    }
-
-
-def _strip_kotlin_comments_and_raw(text: str) -> str:
-    if "//" not in text and "/*" not in text and '"""' not in text:
-        return text
-    parts: list[str] = []
-    pos = 0
-    while m := _KT_COMMENT_RAW.search(text, pos):
-        parts.append(text[pos : m.start()])
-        val = m[0]
-        end = _skip_nested_block(text, m.end()) if val == "/*" else m.end()
-        parts.append("\n" * text.count("\n", m.start(), end))
-        pos = end
-    parts.append(text[pos:])
-    return "".join(parts)
-
-
-def _extract_kotlin_xref(text: str, pending: list[list]) -> dict | None:
-    has_val = bool(_KT_BOOL_VAL_HINT.search(text))
-    has_import = "import " in text
-    if not has_val and not pending and not has_import:
-        return None
-    clean = _strip_kotlin_comments_and_raw(text)
-    pkg_m = _KT_PACKAGE.search(clean) if "package " in clean else None
-    package = pkg_m[1] if pkg_m else ""
-    exports: dict[str, str] = {}
-    imports: dict[str, str] = {}
-    wildcards: list[str] = []
-    if has_import:
-        for m in _KT_IMPORT.finditer(clean):
-            target, alias = m[1], m[2]
-            if target.endswith(".*"):
-                wildcards.append(target[:-2])
-            else:
-                local = alias or target.rsplit(".", 1)[-1]
-                imports[local] = target
-    if has_val:
-        for m in _KT_EXPORT_VAL.finditer(clean):
-            if m[1] == "private":
-                continue
-            if len(exports) < 256:
-                exports[m[2]] = m[3].lower()
-        if "object " in clean:
-            for obj in _KT_OBJECT.finditer(clean):
-                if obj[1] == "private":
-                    continue
-                obj_name = obj[2]
-                for m in _KT_EXPORT_VAL.finditer(obj[3]):
-                    if m[1] == "private":
-                        continue
-                    if len(exports) < 256:
-                        exports[f"{obj_name}.{m[2]}"] = m[3].lower()
-    if not (exports or imports or wildcards or pending):
-        return None
-    return {
-        "lang": "kotlin",
-        "package": package,
-        "exports": exports,
-        "imports": imports,
-        "wildcards": wildcards,
-        "pending": pending,
-    }
-
-
-def _max_brace_depth_exceeded(text: str, limit: int = 128) -> bool:
-    if text.count("{") <= limit:
-        return False
-    depth = 0
-    for ch in _BRACES_ONLY.findall(text):
-        if ch == "{":
-            depth += 1
-            if depth > limit:
-                return True
-        elif depth > 0:
-            depth -= 1
-    return False
-
-
-def _policy_code_analyze(
-    text: str, language: str = ""
-) -> tuple[list[tuple[str, int]], dict | None]:
-    """Review literal options, lexical immutable aliases, and bounded cross-file hooks."""
-    if language == "shell":
-        return _policy_shell_analyze(text)
-    has_key_hint = _has_policy_key_hint(text)
-    is_js = language in _JS_LANGS
-    is_kt = language == "kotlin"
-    if not has_key_hint:
-        decl_mentions = text.count("const") + text.count("val") + text.count("final")
-        low_decl_count = (
-            decl_mentions < 1024 or len(_DECL_BOOL_COUNT.findall(text)) < 1024
-        )
-        if not _max_brace_depth_exceeded(text, 128) and low_decl_count:
-            if is_js:
-                if "export" in text or "exports." in text or "module.exports" in text:
-                    clean = _strip_js_comments_for_xref(text)
-                    top_c = {
-                        m[1]: m[2].lower()
-                        for m in re.finditer(
-                            r"\bconst\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w.<>?|]{0,32})?\s*=\s*(true|false|0|1)\b",
-                            clean,
-                            re.I,
-                        )
-                    }
-                    return [], _extract_js_xref(text, top_c, [])
-                return [], None
-            if is_kt:
-                return [], _extract_kotlin_xref(text, [])
-            return [], None
-
-    if is_js:
-        pattern = _POLICY_TOKENS_JS
-    elif is_kt:
-        pattern = _POLICY_TOKENS_KOTLIN
-    elif language in _HASH_COMMENT_LANGS:
-        pattern = _POLICY_TOKENS_HASH
-    else:
-        pattern = _POLICY_TOKENS_CLIQUE
-
-    nested_comments = language in _NESTED_COMMENT_LANGS
-    can_xref = language in _XREF_LANGS
-    has_xref_import = can_xref and (
-        ("import" in text or "require" in text) if is_js else True
-    )
-    scopes: list[dict[str, str | None]] = [{}]
-    const_count = 0
-    top_consts: dict[str, str] = {}
-    pending: list[list] = []
-    signals: list[tuple[str, int]] = []
-    pos = text.find("\n") + 1 if text.startswith("#!") and "\n" in text else 0
-    last, line = 0, 1
-    end_pos = len(text)
-    finditer = pattern.finditer
-
-    while pos < end_pos:
-        jumped = False
-        for match in finditer(text, pos):
-            pos = match.end()
-            lg = match.lastgroup
-            if lg == "skip" or lg == "qstr":
-                continue
-            if lg == "block":
-                if nested_comments:
-                    pos = _skip_nested_block(text, pos)
-                else:
-                    close = text.find("*/", pos)
-                    pos = close + 2 if close >= 0 else end_pos
-                jumped = True
-                break
-            if lg == "slash":
-                if _can_precede_js_regex(text, match.start()):
-                    if rx := _JS_REGEX_BODY.match(text, match.start()):
-                        pos = rx.end()
-                        jumped = True
-                        break
-                continue
-            if lg == "brace":
-                if match.group(0) == "{":
-                    if len(scopes) > 128:
-                        raise RecursionError
-                    scopes.append(
-                        _extract_brace_params(text, match.start())
-                        if (const_count or has_xref_import)
-                        else {}
-                    )
-                elif len(scopes) > 1:
-                    scopes.pop()
-                continue
-            if lg == "mut" or lg == "mkey":
-                scopes[-1][match["mkey"]] = None
-                continue
-            if lg == "dval" or lg == "decl":
-                key = match["dkey"]
-                value = match["dval"]
-                decl = match["decl"]
-                sep = "="
-            elif lg == "qval" or lg == "qprop":
-                key = match["dqkey"] or match["sqkey"]
-                value = match["qval"]
-                decl = None
-                sep = ":"
-            else:
-                key = match["key"]
-                if not key:
-                    continue
-                value = match["value"]
-                decl = None
-                sep = match["sep"]
-            if sep == ":" and not decl and _is_ternary_colon(text, match.start()):
-                continue
-            if decl:
-                val_low = value.lower()
-                if val_low in _BOOL_LITERALS:
-                    if len(scopes[-1]) >= 1024:
-                        raise ValueError("policy symbols")
-                    scopes[-1][key] = val_low
-                    const_count += 1
-                    if len(scopes) == 1 and len(top_consts) < 256:
-                        top_consts[key] = val_low
-                else:
-                    found_rhs, resolved_rhs = _scope_lookup(scopes, value)
-                    if found_rhs and resolved_rhs is not None:
-                        if len(scopes[-1]) >= 1024:
-                            raise ValueError("policy symbols")
-                        scopes[-1][key] = resolved_rhs
-                        const_count += 1
-                        if len(scopes) == 1 and len(top_consts) < 256:
-                            top_consts[key] = resolved_rhs
-                    else:
-                        scopes[-1][key] = None
-            else:
-                if key in scopes[-1] and sep == "=":
-                    scopes[-1][key] = None
-            val_low = value.lower()
-            if val_low in _BOOL_LITERALS:
-                resolved = val_low
-            else:
-                found, resolved = _scope_lookup(scopes, value)
-                if not found:
-                    if (
-                        can_xref
-                        and _normalize_policy_key(key) in _POLICY_RULES
-                        and len(pending) < 256
-                    ):
-                        line += text.count("\n", last, match.start())
-                        last = match.start()
-                        pending.append([line, key, value])
-                    resolved = None
-            if resolved is not None and (rule := _policy_option(key, resolved)):
-                line += text.count("\n", last, match.start())
-                last = match.start()
-                signals.append((rule, line))
-        if not jumped:
-            break
-
-    xref = None
-    if is_js:
-        xref = _extract_js_xref(text, top_consts, pending)
-    elif is_kt:
-        xref = _extract_kotlin_xref(text, pending)
-    return signals, xref
-
-
-def _policy_code(text, language: str = ""):
-    """Review literal options and simple immutable aliases in lexical brace scopes."""
-    signals, _xref = _policy_code_analyze(text, language)
-    yield from signals
-
-
-def _policy_assignment(match, symbols):
-    key, value = match["key"], match["value"]
-    if key in symbols:
-        symbols.pop(key)
-    if match["decl"] and value.lower() in {"true", "false", "0", "1"}:
-        if len(symbols) >= 1024:
-            raise ValueError("policy symbols")
-        symbols[key] = value
-    return _policy_option(key, symbols.get(value, value))
 
 
 _PRIVATE_FIELDS = frozenset(
@@ -2390,6 +990,10 @@ def _policy_checks(text, language, suffix, row):
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
         return "xml", _policy_xml(text)
+    return _source_policy(text, language, row)
+
+
+def _source_policy(text, language, row):
     if language in _CODE_KINDS:
         code_signals, xref = _policy_code_analyze(text, language)
         if xref:
@@ -2511,17 +1115,29 @@ def _policy_cache_key(name: str, digest: str) -> str:
 
 
 def _policy_cache_path(root: Path) -> Path | None:
-    factory_dir = root / ".factory"
-    if not factory_dir.is_dir():
+    """Never consume a project-supplied parse cache or share it between roots."""
+    if os.environ.get("FACTORY_SCAN_CACHE_DIR", "").strip().lower() in {
+        "0",
+        "false",
+        "off",
+        "none",
+    }:
         return None
-    cache_dir = factory_dir / "cache"
     try:
-        if cache_dir.resolve() != cache_dir:
+        workspace = root.resolve(strict=True)
+        if not (workspace / ".factory").is_dir():
             return None
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = Path.home() / ".cache" / "factoryline" / "file-policy"
+        if cache_dir.resolve() != cache_dir or cache_dir.is_relative_to(workspace):
+            return None
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.name != "nt":
+            info = cache_dir.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return None
     except (OSError, RuntimeError):
         return None
-    return cache_dir / "file-policy.v1.json"
+    return cache_dir / (hashlib.sha256(os.fsencode(workspace)).hexdigest() + ".json")
 
 
 def _load_policy_disk_cache(cache_path: Path | None) -> dict[str, dict[str, Any]]:
@@ -2654,20 +1270,19 @@ def _resolve_relative_path(origin: str, spec: str) -> str | None:
     return joined
 
 
-def _resolve_policy_xrefs(
+def _policy_exports(
     inspected: list[tuple[dict[str, Any], dict[str, Any] | None]],
-) -> None:
-    """Resolve bounded 1-hop cross-file immutable boolean constants for JS, Kotlin, and shell."""
+) -> tuple[
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str]],
+    dict[str, dict[str, str | None]],
+]:
     js_exports: dict[str, dict[str, str]] = {}
     sh_exports: dict[str, dict[str, str]] = {}
     kt_pkg_exports: dict[str, dict[str, str | None]] = {}
 
     for row, parsed in inspected:
-        if not parsed:
-            continue
-        xref = parsed.get("xref")
-        if not xref:
-            continue
+        xref = (parsed or {}).get("xref") or {}
         lang = xref.get("lang")
         exports = xref.get("exports") or {}
         if not exports:
@@ -2684,7 +1299,103 @@ def _resolve_policy_xrefs(
                     bucket[sym] = None
                 else:
                     bucket[sym] = val
+    return js_exports, sh_exports, kt_pkg_exports
 
+
+def _js_policy_value(
+    origin: str, xref: dict[str, Any], ref: str, exports: dict[str, dict[str, str]]
+) -> str | None:
+    if "." in ref:
+        namespace, member = ref.split(".", 1)
+        spec = (xref.get("ns_imports") or {}).get(namespace)
+        if not spec:
+            return None
+    elif binding := (xref.get("imports") or {}).get(ref):
+        spec, member = binding
+    else:
+        return None
+    base = _resolve_relative_path(origin, spec)
+    if base:
+        for ext in _JS_IMPORT_EXTS:
+            target = exports.get(base + ext, {})
+            if member in target:
+                return target[member]
+    return None
+
+
+def _kotlin_import_value(
+    qualified: str, exports: dict[str, dict[str, str | None]]
+) -> str | None:
+    # Try package.Sym and package.Object.Sym splits.
+    parts = qualified.split(".")
+    for index in (len(parts) - 1, len(parts) - 2):
+        if index < 0:
+            continue
+        target = exports.get(".".join(parts[:index]), {})
+        symbol = ".".join(parts[index:])
+        if symbol in target:
+            return target[symbol]
+    return None
+
+
+def _kotlin_policy_value(
+    xref: dict[str, Any], ref: str, exports: dict[str, dict[str, str | None]]
+) -> str | None:
+    imports = xref.get("imports") or {}
+    local = exports.get(xref.get("package", ""), {})
+    resolved = None
+    if qualified := imports.get(ref):
+        resolved = _kotlin_import_value(qualified, exports)
+    elif "." in ref:
+        obj, member = ref.split(".", 1)
+        if imported := imports.get(obj):
+            package, _, name = imported.rpartition(".")
+            resolved = exports.get(package, {}).get(f"{name}.{member}")
+        else:
+            resolved = local.get(ref)
+    if resolved is not None:
+        return resolved
+    for package in xref.get("wildcards") or ():
+        value = exports.get(package, {}).get(ref)
+        if value is not None:
+            return value
+    return local.get(ref)
+
+
+def _shell_policy_values(
+    origin: str, xref: dict[str, Any], exports: dict[str, dict[str, str]]
+) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for source in xref.get("sources") or ():
+        candidate = _resolve_relative_path(origin, source)
+        if candidate and candidate in exports:
+            values.update(exports[candidate])
+            continue
+        path = posixpath.normpath(source)
+        if path != ".." and not path.startswith(("../", "/")) and path in exports:
+            values.update(exports[path])
+    return values
+
+
+def _merge_policy_signals(parsed: dict[str, Any], extra: list[list[Any]]) -> None:
+    if not extra:
+        return
+    existing = list(parsed["signals"])
+    seen = {(r, ln) for r, ln in existing}
+    for item in extra:
+        pair = (item[0], item[1])
+        if pair not in seen:
+            seen.add(pair)
+            existing.append(item)
+    existing.sort(key=lambda item: (item[1] or 0, item[0]))
+    parsed["signals"] = existing[:33]
+
+
+def _resolve_policy_xrefs(
+    inspected: list[tuple[dict[str, Any], dict[str, Any] | None]],
+) -> None:
+    """Resolve bounded 1-hop cross-file immutable boolean constants for JS, Kotlin, and shell."""
+    js_exports, sh_exports, kt_pkg_exports = _policy_exports(inspected)
     if not (js_exports or sh_exports or kt_pkg_exports):
         return
 
@@ -2697,109 +1408,23 @@ def _resolve_policy_xrefs(
         lang = xref.get("lang")
         origin = row["path"]
         extra: list[list[Any]] = []
-        if lang == "js" and js_exports:
-            imports = xref.get("imports") or {}
-            ns_imports = xref.get("ns_imports") or {}
-            for line_no, key, ref in xref["pending"]:
-                resolved = None
-                if "." in ref:
-                    ns, member = ref.split(".", 1)
-                    if spec := ns_imports.get(ns):
-                        base = _resolve_relative_path(origin, spec)
-                        if base:
-                            for ext in _JS_IMPORT_EXTS:
-                                target = base + ext
-                                if (
-                                    target in js_exports
-                                    and member in js_exports[target]
-                                ):
-                                    resolved = js_exports[target][member]
-                                    break
-                elif binding := imports.get(ref):
-                    spec, orig = binding
-                    base = _resolve_relative_path(origin, spec)
-                    if base:
-                        for ext in _JS_IMPORT_EXTS:
-                            target = base + ext
-                            if target in js_exports and orig in js_exports[target]:
-                                resolved = js_exports[target][orig]
-                                break
-                if resolved is not None and (rule := _policy_option(key, resolved)):
-                    extra.append([rule, line_no])
-        elif lang == "kotlin" and kt_pkg_exports:
-            pkg = xref.get("package", "")
-            imports = xref.get("imports") or {}
-            wildcards = xref.get("wildcards") or []
-            for line_no, key, ref in xref["pending"]:
-                resolved = None
-                if fq := imports.get(ref):
-                    # Try package.Sym and package.Object.Sym splits.
-                    parts = fq.split(".")
-                    for split_idx in (len(parts) - 1, len(parts) - 2):
-                        if split_idx < 0:
-                            continue
-                        tpkg = ".".join(parts[:split_idx])
-                        tsym = ".".join(parts[split_idx:])
-                        if tpkg in kt_pkg_exports and tsym in kt_pkg_exports[tpkg]:
-                            resolved = kt_pkg_exports[tpkg][tsym]
-                            break
-                elif "." in ref:
-                    obj, member = ref.split(".", 1)
-                    if fq_obj := imports.get(obj):
-                        parts = fq_obj.split(".")
-                        tpkg = ".".join(parts[:-1])
-                        tsym = f"{parts[-1]}.{member}"
-                        if tpkg in kt_pkg_exports and tsym in kt_pkg_exports[tpkg]:
-                            resolved = kt_pkg_exports[tpkg][tsym]
-                    elif pkg in kt_pkg_exports and ref in kt_pkg_exports[pkg]:
-                        resolved = kt_pkg_exports[pkg][ref]
-                if resolved is None:
-                    for wpkg in wildcards:
-                        if wpkg in kt_pkg_exports and ref in kt_pkg_exports[wpkg]:
-                            val = kt_pkg_exports[wpkg][ref]
-                            if val is not None:
-                                resolved = val
-                                break
-                if (
-                    resolved is None
-                    and pkg in kt_pkg_exports
-                    and ref in kt_pkg_exports[pkg]
-                ):
-                    resolved = kt_pkg_exports[pkg][ref]
-                if resolved is not None and (rule := _policy_option(key, resolved)):
-                    extra.append([rule, line_no])
-        elif lang == "shell" and sh_exports:
-            sourced_vals: dict[str, str] = {}
-            for src_path in xref.get("sources") or ():
-                cand = _resolve_relative_path(origin, src_path)
-                if cand and cand in sh_exports:
-                    sourced_vals.update(sh_exports[cand])
-                else:
-                    norm = posixpath.normpath(src_path)
-                    if (
-                        norm != ".."
-                        and not norm.startswith("../")
-                        and not norm.startswith("/")
-                        and norm in sh_exports
-                    ):
-                        sourced_vals.update(sh_exports[norm])
-            if sourced_vals:
-                for line_no, key, ref in xref["pending"]:
-                    if ref in sourced_vals and (
-                        rule := _policy_option(key, sourced_vals[ref])
-                    ):
-                        extra.append([rule, line_no])
-
-        if extra:
-            existing = list(parsed["signals"])
-            seen = {(r, ln) for r, ln in existing}
-            for item in extra:
-                pair = (item[0], item[1])
-                if pair not in seen:
-                    seen.add(pair)
-                    existing.append(item)
-            existing.sort(key=lambda item: (item[1] or 0, item[0]))
-            parsed["signals"] = existing[:33]
+        sourced = (
+            _shell_policy_values(origin, xref, sh_exports)
+            if lang == "shell" and sh_exports
+            else {}
+        )
+        if not {"shell": sourced, "js": js_exports, "kotlin": kt_pkg_exports}.get(lang):
+            continue
+        for line_no, key, ref in xref["pending"]:
+            if lang == "js":
+                resolved = _js_policy_value(origin, xref, ref, js_exports)
+            elif lang == "kotlin":
+                resolved = _kotlin_policy_value(xref, ref, kt_pkg_exports)
+            else:
+                resolved = sourced.get(ref)
+            if resolved is not None and (rule := _policy_option(key, resolved)):
+                extra.append([rule, line_no])
+        _merge_policy_signals(parsed, extra)
 
 
 def _apply_policy_result(
@@ -3050,17 +1675,7 @@ def check_file_policy(
     )
 
 
-def _policy_rows(
-    root,
-    inputs,
-    remaining,
-    byte_limit,
-    files,
-    leads,
-    *,
-    records_required=False,
-    tracked=None,
-):
+def _policy_batch(inputs, remaining, byte_limit, files, tracked):
     # Keep the same file and byte ceilings. Generated reports must not starve
     # source checks merely because their directory sorts before the code. Tracked
     # files go before untracked ones of the same kind, small before bulky, and
@@ -3088,11 +1703,50 @@ def _policy_rows(
         remaining -= 1
         byte_limit -= row["bytes"]
         to_inspect.append(row)
+    return to_inspect
+
+
+def _policy_rows(
+    root,
+    inputs,
+    remaining,
+    byte_limit,
+    files,
+    leads,
+    *,
+    records_required=False,
+    tracked=None,
+):
+    to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
 
     cache_path = _policy_cache_path(root) if to_inspect else None
-    disk_cache = _load_policy_disk_cache(cache_path) if cache_path else None
+    results = _read_policy_batch(root, to_inspect, _load_policy_disk_cache(cache_path))
     disk_updates: dict[str, dict[str, Any]] = {}
+    inspected = []
+    for row, parsed, ckey, entry in results:
+        if ckey is not None and entry is not None:
+            disk_updates[ckey] = entry
+        if "handling" in parsed and "sha256" not in parsed:
+            row.update(parsed)
+            inspected.append((row, None))
+        else:
+            inspected.append((row, parsed))
 
+    _resolve_policy_xrefs(inspected)
+    for row, parsed in inspected:
+        if parsed is not None:
+            _apply_policy_result(row, parsed, leads)
+        if (
+            records_required
+            and not row.get("records_checked")
+            and not row.get("reason_code")
+        ):
+            row.update(reason_code="no_records", reason=_POLICY_REASONS["no_records"])
+    _save_policy_disk_cache(cache_path, disk_updates)
+    return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
+
+
+def _read_policy_batch(root, to_inspect, disk_cache):
     def read_chunk(chunk: list[dict[str, Any]]):
         out = []
         for row in chunk:
@@ -3118,32 +1772,7 @@ def _policy_rows(
     else:
         results = read_chunk(to_inspect)
 
-    inspected: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
-    for row, parsed, ckey, entry in results:
-        if ckey is not None and entry is not None:
-            disk_updates[ckey] = entry
-        if "handling" in parsed and "sha256" not in parsed:
-            row.update(parsed)
-            inspected.append((row, None))
-        else:
-            inspected.append((row, parsed))
-
-    _resolve_policy_xrefs(inspected)
-
-    for row, parsed in inspected:
-        if parsed is not None:
-            _apply_policy_result(row, parsed, leads)
-        if (
-            records_required
-            and not row.get("records_checked")
-            and not row.get("reason_code")
-        ):
-            row.update(reason_code="no_records", reason=_POLICY_REASONS["no_records"])
-
-    if disk_updates and cache_path is not None:
-        _save_policy_disk_cache(cache_path, disk_updates)
-
-    return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
+    return results
 
 
 def policy_receipt(files, leads):
@@ -3204,156 +1833,3 @@ def index_policy(root, policy, packets, omitted, limit):
         rows,
         list(policy["leads"]),
     )
-
-
-def _is_standalone_test_file(rel: str, name: str) -> bool:
-    low = rel.lower()
-    return (
-        low.startswith(("test/", "tests/"))
-        or ".test." in low
-        or name.startswith("test_")
-    )
-
-
-def _standalone_summary(files, tests, blockers, skipped):
-    n = len(blockers)
-    partial = skipped or not files
-    headline = (
-        "Launch Check incomplete — review coverage before launch"
-        if partial
-        else "Ready to launch"
-    )
-    limits = [
-        "Live preview URL and hosted dashboard secrets cannot be checked locally."
-    ]
-    if partial:
-        limits.append(
-            f"Checked {files} files. Skipped {skipped} input(s) due to limits, links, or unreadable data."
-        )
-    return dict(
-        schema="factory.launch-check.v1",
-        coverage="INCOMPLETE" if partial else "OK",
-        skipped_files=skipped,
-        verdict="not_ready" if n else "review" if partial else "ready",
-        headline=f"Not ready to launch — {n} blocker(s)" if n else headline,
-        blocker_count=n,
-        warning_count=0,
-        blockers=blockers,
-        warnings=[],
-        stack=dict(
-            stacks=[],
-            has_tests=bool(tests),
-            test_file_count=tests,
-            source_file_count=files,
-            routes=[],
-        ),
-        no_tests_detected=not tests,
-        what_we_checked=[
-            f"Checked {files} local workspace files and .gitignore secret protection."
-        ],
-        what_we_could_not_check=limits,
-        authority=dict(
-            auto_apply=False, workspace_modified=False, publish=False, deploy=False
-        ),
-    )
-
-
-def standalone_launch_check(root: Path) -> dict:
-    """Bounded read-only local Launch Check fallback when no-tests lane is standalone."""
-    ws = Path(root).resolve()
-    ignored, unreadable, tracked = _gitignored(ws)
-    errors, blockers = [], []
-    files = tests = skipped = 0
-    for rel in _launch_paths(ws, _LAUNCH_SKIP | {"venv"}, errors):
-        name = rel.rsplit("/", 1)[-1]
-        if _is_standalone_test_file(rel, name) and not name.startswith(".env"):
-            tests += 1
-        elif files >= 256:
-            skipped += 1
-        else:
-            files += 1
-            if _private_env_name(name) and (tracked(rel) or not ignored(rel)):
-                blockers.append(_launch_env_finding(rel, tracked=tracked(rel)))
-    return _standalone_summary(
-        files, tests, blockers, skipped + len(errors) + len(unreadable)
-    )
-
-
-def _launch_row_lines(items: list[dict], heading: str, md_cell) -> list[str]:
-    if not items:
-        return []
-    out = [
-        f"### {heading}",
-        "",
-        "| What will happen | Where | Suggested fix |",
-        "| --- | --- | --- |",
-    ]
-    for item in items[:12]:
-        title = md_cell(str(item.get("title") or "Issue"))
-        consequence = md_cell(str(item.get("consequence") or ""))
-        where = md_cell(str(item.get("where") or "workspace"))
-        fix = md_cell(str(item.get("fix_label") or "Review before launch"))
-        out.append(f"| **{title}** — {consequence} | `{where}` | {fix} |")
-    out.append("")
-    return out
-
-
-def _launch_header_lines(
-    report: dict, app_name: str | None, md_cell, marker
-) -> list[str]:
-    verdict = str(report.get("verdict") or "review")
-    icon = {"ready": "READY", "not_ready": "NOT READY"}.get(verdict, "REVIEW")
-    headline = str(report.get("headline") or "Launch Check summary")
-    title = f"{app_name} — {headline}" if app_name else headline
-    lines = [marker, f"## [{icon}] Launch Check: {md_cell(title)}", ""]
-    tags = [md_cell(s) for s in ((report.get("stack") or {}).get("stacks") or [])]
-    if tags:
-        lines.append(f"**Detected stack:** {', '.join(tags)}")
-    if report.get("no_tests_detected"):
-        lines.append(
-            "**Tests:** No automated tests were found yet — this check still ran full static, secret, and database-rule checks."
-        )
-    lines.append("")
-    return lines
-
-
-def _launch_bullet_section(heading: str, items: list, md_cell) -> list[str]:
-    return [f"### {heading}", *(f"- {md_cell(item)}" for item in items[:6]), ""]
-
-
-def _render_launch_pr_comment(
-    report: dict,
-    *,
-    md_cell,
-    marker,
-    smoke: dict | None = None,
-    app_name: str | None = None,
-) -> str:
-    """Render a plain-English, zero-jargon sticky GitHub PR Launch Check comment."""
-    blockers = list(report.get("blockers") or [])
-    warnings = list(report.get("warnings") or [])
-    lines = _launch_header_lines(report, app_name, md_cell, marker)
-    lines.extend(_launch_row_lines(blockers, "Must fix before launch", md_cell))
-    lines.extend(_launch_row_lines(warnings, "Worth reviewing", md_cell))
-    if not blockers and not warnings:
-        lines.extend(
-            ["No launch blockers or warnings were found in the checked files.", ""]
-        )
-    if smoke and smoke.get("target_path"):
-        lines.extend(
-            [
-                "### Starter smoke test ready to preview",
-                f"Add `{md_cell(str(smoke['target_path']))}` and run `{md_cell(str(smoke.get('run_command') or ''))}` to guard desktop & mobile (`390x844`) routes.",
-                "",
-            ]
-        )
-    for heading, key in (
-        ("What we checked", "what_we_checked"),
-        ("What we couldn't check", "what_we_could_not_check"),
-    ):
-        items = list(report.get(key) or [])
-        lines.extend(_launch_bullet_section(heading, items, md_cell))
-    lines.append(
-        "_Proof report generated read-only by Code Factory. Fixes are never applied or deployed without your approval, and every applied fix can be undone._\n"
-    )
-    return "\n".join(lines)

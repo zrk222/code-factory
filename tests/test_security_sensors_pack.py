@@ -1525,7 +1525,7 @@ def test_launch_batches_index_reads_per_scan_and_skips_staged_snapshots(
         calls.append((path, tracked, pathspecs))
         return {".env.1"} if len(calls) == 1 else set()
 
-    monkeypatch.setattr(checks, "git_inventory_names", inventory)
+    monkeypatch.setattr("factoryline.launch_check_audit.git_inventory_names", inventory)
     assert [r["path"] for r in checks._launch_section(root)[1]] == [".env.1"]
     assert calls == [(root, True, (".env*", "*/.env*"))]
     assert checks._launch_section(root)[1] == []
@@ -2148,9 +2148,15 @@ def test_cross_file_polyglot_changes_and_cache_invalidation(tmp_path):
     ]
 
 
-def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path):
+def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path, monkeypatch):
+    from factoryline.security_sensors import fast_checks as checks
     from factoryline.security_sensors.fast_checks import check_file_policy
 
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.delenv("FACTORY_SCAN_CACHE_DIR", raising=False)
+    tmp_path = tmp_path / "project"
+    tmp_path.mkdir()
     (tmp_path / ".factory").mkdir()
     files = {
         "cfg.yaml": "release:\n  verify_ssl: false\n",
@@ -2159,10 +2165,25 @@ def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path):
         "app.js": "const opts = { rejectUnauthorized: false };\n",
     }
     rows = _policy_rows_from_files(tmp_path, files)
+    monkeypatch.setattr(checks, "_POLICY_MEM_CACHE", checks.OrderedDict())
     first = check_file_policy(tmp_path, rows, 50)
+    cache_path = checks._policy_cache_path(tmp_path)
+    assert cache_path.is_file()
+    cache = json.loads(cache_path.read_text(encoding="utf8"))
+    checks._POLICY_MEM_CACHE.clear()
     second = check_file_policy(tmp_path, rows, 50)
     assert first == second
-    assert (tmp_path / ".factory" / "cache" / "file-policy.v1.json").is_file()
+    local = tmp_path / ".factory" / "cache" / "file-policy.v1.json"
+    local.parent.mkdir(exist_ok=True)
+    for entry in cache["entries"].values():
+        entry["signals"] = []
+    local.write_text(json.dumps(cache), encoding="utf8")
+    checks._POLICY_MEM_CACHE.clear()
+    assert first["leads"]
+    assert check_file_policy(tmp_path, rows, 50) == first
+    assert cache_path.is_relative_to(home)
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "0")
+    assert checks._policy_cache_path(tmp_path) is None
 
     # Same byte length edit ("false" -> "true ") must invalidate cache by sha256.
     (tmp_path / "app.js").write_bytes(b"const opts = { rejectUnauthorized: true  };\n")
