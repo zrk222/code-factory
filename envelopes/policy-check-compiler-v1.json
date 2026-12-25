@@ -380,7 +380,7 @@
         "repair_loop.py": "aa67a579677a605a0831cc240d6c25d41f61936edc7b2c8c8519724a392dc567",
         "repair_sandbox.py": "bdb2ecc05e2c4b01b15135ce5653b740000f61476e731f7818e4a8d9da86c84a",
         "repo_coordination.py": "c122eb529b769b51399f558ca8efbc7e024063fd9096434b8f41d1f7d147eca0",
-        "repo_scan_lanes.py": "4aa59f67a0f9d9b241a766e4434f76fd1f3a30778fdf28d05b3e33914383bba4",
+        "repo_scan_lanes.py": "40fc3a941c7539e11449121639c567bdb880a955f1c4d2300ae748f398a5d3a2",
         "repository_checkpoint_audit.py": "00b77522759e447c83622df8877a88488eac623e13488c7c10f45f3124b9533d",
         "resilience.py": "d2a736bdf26999912e4b3d5f70f6501323bf539c49abe6cb937e6dde66fb7038",
         "revenue_evidence.py": "aadb0af85e4376919921b6dd17f4dc20c2927d1242468b3b4e1f98f1d1c6481f",
@@ -455,5 +455,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "3efc25323061dd0858a4dffbb7b54eb63b0b3cbafc68afd4496ca0d9e2372701"
+  "sealed_hash": "939fecc77d2a63b66aca58e46f9556e81356f5061b11012f27ba20b724967c28"
 }
