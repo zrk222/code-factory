@@ -880,7 +880,7 @@ def _failure_stop(
         refused = 0
     if refused >= _STOP_REFUSALS:
         return (
-            f"Code Factory: the turn ended with a failure still open. {found[1]}. "
+            f"[P0] Code Factory: the turn ended with a failure still open. {found[1]}. "
             "Fix it before anything else.",
             "",
         )
@@ -891,13 +891,17 @@ def _failure_stop(
     )
 
 
-def _open_failure_stop(event: dict[str, Any], host: str) -> dict[str, Any]:
+def _open_failure_stop(
+    event: dict[str, Any], host: str, *, post: bool = False
+) -> dict[str, Any]:
     """Refuse to end a turn on an open failure. No setting turns this off."""
     keys = ("session_id", "sessionId", "conversation_id")
     session = str(next((event[k] for k in keys if event.get(k)), ""))
     folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
     if not (found := _open_failure(folder, session, host)):
         return {}
+    if post:
+        return _host_reply(host, "post-tool", _failure_text())
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))

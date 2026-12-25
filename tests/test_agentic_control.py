@@ -4349,11 +4349,11 @@ def test_verification_name_sees_through_timeout_and_factory_live() -> None:
     assert _verification_name("git status") is None
 
 
-def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass() -> None:
+def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass(tmp_path) -> None:
     event = {
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
-        "cwd": str(Path("work") / "demo"),
+        "cwd": str(tmp_path / "demo"),
         "tool_input": {"command": "factory scan --json"},
         "tool_response": {"stdout": '{"verdict": "PASS"}', "stderr": ""},
     }
@@ -4875,7 +4875,7 @@ def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:
     return reply["hookSpecificOutput"]["additionalContext"]
 
 
-def test_verified_detail_names_scope_lanes_and_time() -> None:
+def test_verified_detail_names_scope_lanes_and_time(tmp_path) -> None:
     report = {
         "verdict": "PASS",
         "scope": "pr",
@@ -4890,7 +4890,7 @@ def test_verified_detail_names_scope_lanes_and_time() -> None:
     event = {
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
-        "cwd": str(Path("work") / "demo"),
+        "cwd": str(tmp_path / "demo"),
         "tool_input": {"command": "factory check --json"},
         "tool_response": {"stdout": json.dumps(report), "stderr": ""},
     }
@@ -7269,6 +7269,15 @@ def test_open_failure_leaves_the_fix_possible_and_names_it(
 
 def test_a_passing_rerun_lifts_the_block(captured, capsys, monkeypatch) -> None:
     captured.record()
+    event = dict(
+        hook_event_name="PostToolUse",
+        tool_name="Bash",
+        session_id="s1",
+        cwd=str(captured.repo),
+        tool_input={"command": "factory check"},
+        tool_response={"exit_code": 2},
+    )
+    assert "[P0]" in _claude_post_tool(event)["systemMessage"]
     captured.record(exit_code=0, measured=False)
     assert _end_turn(captured, capsys, monkeypatch)["decision"] == "block"
     captured.record(exit_code=0)
@@ -7384,6 +7393,25 @@ def test_other_hosts_cannot_end_a_turn_on_an_open_failure(
     )
     reply = _host(host, "stop", {"cwd": str(repo), "session_id": "s1"})
     assert "ended BLOCK" in (reply.get("followup_message") or reply["reason"])
+
+
+@pytest.mark.parametrize("host", ["claude", "codex", "cursor", "copilot", "junie"])
+def test_open_red_preempts_post_tool_pass(host, host_repo, monkeypatch):
+    from factoryline import ide_playbook
+
+    repo, _ = host_repo
+    _, check, _ = _host_calls("codex" if host == "claude" else host, repo)
+    monkeypatch.setattr(
+        ide_playbook, "_open_failure", lambda *_: ("id", "unsafe log text")
+    )
+    if host == "claude":
+        reply = _claude_post_tool(dict(check, hook_event_name="PostToolUse"))
+    else:
+        reply = _host(host, "post-tool", check)
+    text = json.dumps(reply)
+    assert "[P0]" in text and "fix the cause" in text
+    assert "unsafe log text" not in text and "CF VERIFIED" not in text
+    assert "decision" not in reply and "followup_message" not in reply
 
 
 # --- A check that already has its answer is not run again ------------------

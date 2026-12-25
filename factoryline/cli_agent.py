@@ -783,14 +783,15 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     command = str(inputs.get("command") or "")
     name = _verification_name(command)
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
-    if off or event.get("tool_name") not in _SHELL_TOOLS or not name:
+    if off or event.get("tool_name") not in _SHELL_TOOLS:
         return {}
-    if _host_output(event.get("tool_response"), _FAILED)[0]:
+    if alert := _open_failure_stop(event, "claude", post=True):
+        return alert
+    if not name or _host_output(event.get("tool_response"), _FAILED)[0]:
         return {}
     _remember_run(event, name, _check_passed)
-    if name.split()[0] not in _CF_CHECK_TOOLS:
-        return {}
-    if inputs.get("run_in_background") or "|" in command:
+    background = inputs.get("run_in_background")
+    if name.split()[0] not in _CF_CHECK_TOOLS or background or "|" in command:
         return {}
     response = event.get("tool_response")
     output = response
@@ -806,13 +807,10 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     return {"systemMessage": message}
 
 
-# --- Codex, Cursor, Copilot and Junie hooks -------------------------------
-# After every tool call a per-session ledger records code edits and CF checks, so
-# the stop hook needs no host transcript. The rules match Claude's.
 def _host_events(raw: dict[str, Any]) -> list[tuple]:
     """Classify one host tool call with the rules the Claude stop gate uses."""
-    inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
-    tool = tool.lower()
+    inputs = _host_inputs(raw)
+    tool = str(raw.get("tool_name") or raw.get("toolName")).lower()
     if tool == "apply_patch":
         patch = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
         paths = _PATCH_FILES.findall(patch) or [""]
@@ -904,6 +902,8 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
         return _host_stop(args.host, raw, events, root, ledger)
     new = _host_events(raw)
     _ledger_add(ledger, new)
+    if alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True):
+        return alert
     notes = []
     if any(_code_edit(e, root) for e in new) and not any(
         _code_edit(e, root) for e in events

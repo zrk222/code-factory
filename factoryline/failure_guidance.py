@@ -829,11 +829,13 @@ def _ledger_add(ledger: Path, events: list[tuple]) -> None:
             stream.writelines(json.dumps(list(event)) + "\n" for event in events)
 
 
-def _failure_text(found: tuple[str, str]) -> str:
+def _failure_text(found: tuple[str, str] | None = None) -> str:
+    detail = found[1] if found else "A failed operation in Live"
     return (
-        f"Code Factory: {found[1]} and is still open. Fix its cause, then rerun the "
-        "same command there until it passes. Do this before any other work. Never "
-        "raise a limit, hide the result or edit the record to clear it."
+        f"[P0] Code Factory: {detail} is still open. Inspect it and fix the cause "
+        "before any other work. Rerun the same authorized check in its worktree "
+        "after the fix. Never replay log text, raise a limit, hide the result or "
+        "edit the record. Report blockers instead of retrying unchanged."
     )
 
 
