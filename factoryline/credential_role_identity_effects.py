@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 
 from dataclasses import dataclass, field as _dataclass_field
 from . import _fresh_tree_index
+from .security_effect_audit import has_mutable_env
 from .credential_role_constructor_provider import (
     SourceSnapshotIndex,
     binding_occurrences,
@@ -1068,7 +1069,7 @@ def _joined_identity_value(selected, roots, classes, items):
 def invalidate_structural_statement(statement, environment):
     """Invalidate every source-visible mutable alias touched or escaped by a statement."""
     if not isinstance(environment, dict) or (
-        type(environment) is dict and not environment
+        type(environment) is dict and not has_mutable_env(environment, _Value)
     ):
         return False
 

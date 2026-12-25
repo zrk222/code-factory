@@ -28,7 +28,10 @@ import shlex
 import tokenize
 from .captured_operand_audit import REACH_CODES, cookie_name_trace
 from dataclasses import replace
-from .security_effect_audit import _native_span as _native_span
+from .security_effect_audit import (
+    TLS_CALL_PROVIDERS as _TLS_CALL_PROVIDERS,
+    _native_span as _native_span,
+)
 from importlib import import_module
 from importlib.util import resolve_name
 from types import SimpleNamespace
@@ -96,8 +99,22 @@ def yaml_loading_finding(provider, relative, call, aliases):
             return None
         message = "YAML instance loader mode or constructor authority is unverified."
     elif provider in {"yaml.load", "yaml.unsafe_load", "yaml.full_load"}:
-        if provider == "yaml.load" and yaml_safe_loader(call, aliases):
-            return None
+        if provider == "yaml.load":
+            scope = getattr(call, "_security_lexical_scope", None)
+            mod = getattr(scope, "_security_module_scope", None) or scope
+            cache = getattr(mod, "_security_builtin_identity_cache", None)
+            ckey = (
+                ("yaml_safe", id(call), tuple(sorted(aliases.items())))
+                if isinstance(cache, dict) and isinstance(aliases, dict)
+                else None
+            )
+            safe = cache.get(ckey) if ckey is not None else None
+            if safe is None:
+                safe = yaml_safe_loader(call, aliases)
+                if ckey is not None:
+                    cache[ckey] = safe
+            if safe:
+                return None
         message = "YAML is loaded without an explicit reviewed Loader."
     else:
         return None
@@ -110,6 +127,8 @@ def configured_call_finding(provider, relative, call, aliases):
     """Apply the configuration rule for a resolved provider call."""
     if provider in {"hashlib.md5", "hashlib.new"}:
         return _weak_hash_finding(provider, relative, call, aliases)
+    if provider not in _TLS_CALL_PROVIDERS:
+        return None
 
     from .security_configuration import tls_finding
 

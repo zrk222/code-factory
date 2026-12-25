@@ -6,7 +6,7 @@ import sys
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
-from . import _fresh_tree_index, import_context
+from . import _fresh_tree_index, import_context, tree_index
 from .import_context import _SecurityFlowState as _SecurityFlowState
 from .import_context import _security_structural_bounded
 import copy
@@ -273,9 +273,12 @@ def _security_helper_binding(call, function):
     module = flow._security_module_scope(function)
     if module is None or getattr(module, "_security_helper_flow_depth", 0) >= 8:
         return None
-    if next(islice(ast.walk(function), 512, None), None) is not None:
-        return None
-    if not _security_helper_definition_supported(function):
+    cache = module.__dict__.setdefault("_security_sanitizer_provider_cache", {})
+    key = ("native-helper-supported", id(function))
+    if key not in cache:
+        under = next(islice(ast.walk(function), 512, None), None) is None
+        cache[key] = under and _security_helper_definition_supported(function)
+    if not cache[key]:
         return None
     try:
         actuals = flow.bind_source_call(call, function, apply_defaults=True)
@@ -344,50 +347,50 @@ def _security_store_structural_targets(statement, environment, value):
 
 
 def _effects_mod():
-    eff = sys.modules.get("factoryline.credential_role_identity_effects")
-    if eff is None:
-        from . import credential_role_identity_effects as eff
-    return eff
+    mod = sys.modules.get("factoryline.credential_role_identity_effects")
+    return (
+        __import__("factoryline.credential_role_identity_effects", fromlist=("_Value",))
+        if mod is None
+        else mod
+    )
 
 
 def _normalize_structural_env(environment, value_cls):
+    if not environment:
+        return {}
+    if all(type(v) is value_cls and type(k) is str for k, v in environment.items()):
+        return environment
     return {
-        name: value
-        if type(value) is value_cls
-        else _structural_compat_value(value, name)
-        for name, value in environment.items()
-        if isinstance(name, str)
+        n: v if type(v) is value_cls else _structural_compat_value(v, n)
+        for n, v in environment.items()
+        if isinstance(n, str)
     }
 
 
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
-    """Project an expression into the shared source-origin value domain.
-
-    Environment entries may already be `_Value`s. Legacy scalar tags are
-    accepted as compatibility inputs but are marked UNKNOWN because their
-    source identity was not retained.
-    """
+    """Project an expression into the shared source-origin value domain."""
     eff = _effects_mod()
     _Value, identity_value = eff._Value, eff.identity_value
-
     if not isinstance(expression, ast.expr) or not isinstance(environment, dict):
         return _Value(unknown=True)
     if isinstance(expression, ast.Constant):
-        value = identity_value(expression, {}, strict_calls=True, material_values=True)
-        return _security_structural_receiver_value(expression, {}, value)
-    request_aliases = dict(
-        request_aliases if request_aliases is not None else aliases or {}
-    )
+        return identity_value(expression, {}, strict_calls=True, material_values=True)
+    request_aliases = (aliases or {}) if request_aliases is None else request_aliases
     aliases = _normalize_structural_env(environment, _Value)
-    builtin = _security_structural_builtin_value(expression, aliases, request_aliases)
-    if builtin is not None:
-        return builtin
-    if isinstance(expression, ast.Call):
-        result = _security_structural_helper_call(expression, aliases, request_aliases)
-        if result is not None:
-            return result
+    if (
+        b := _security_structural_builtin_value(expression, aliases, request_aliases)
+    ) is not None:
+        return b
+    if (
+        isinstance(expression, ast.Call)
+        and (
+            r := _security_structural_helper_call(expression, aliases, request_aliases)
+        )
+        is not None
+    ):
+        return r
     leaf_known, leaf = _security_flow_request_leaf(
         expression, environment, request_aliases
     )
@@ -397,42 +400,37 @@ def security_structural_value(
     return _security_structural_receiver_value(expression, aliases, value)
 
 
-def _getter_mod():
-    mod = sys.modules.get("factoryline.credential_role_method_use_getter_audit")
-    if mod is None:
-        from . import credential_role_method_use_getter_audit as mod
-    return mod
-
-
 def _security_structural_receiver_value(expression, aliases, value):
     """Preserve proven values; bind receiver fields only for uncertain expressions."""
     scope = getattr(expression, "_security_lexical_scope", None)
     if (
-        not (value.unknown or value.content_unknown)
+        isinstance(expression, (ast.Name, ast.Constant))
+        or not (value.unknown or value.content_unknown)
         or getattr(scope, "_security_class_scope", None) is None
     ):
         return value
-    identity_value = _effects_mod().identity_value
-    selected_receiver_field_value = _getter_mod().selected_receiver_field_value
-    ast_cls, list_cls = ast.AST, list
-    pending = [expression]
-    while pending:
-        field = pending.pop()
-        if isinstance(field, ast.Attribute) and isinstance(field.ctx, ast.Load):
-            _module, index, path = _security_helper_source_context(field, None)
-            projected = selected_receiver_field_value(field, index, path)
-            if projected is not None:
-                aliases[("expression", id(field))] = projected
-        ndict = field.__dict__
-        for fname in field._fields:
-            val = ndict.get(fname)
-            if type(val) is list_cls:
-                for item in val:
-                    if isinstance(item, ast_cls):
-                        pending.append(item)
-            elif isinstance(val, ast_cls):
-                pending.append(val)
-    return identity_value(expression, aliases, strict_calls=True, material_values=True)
+    getter = (
+        sys.modules.get("factoryline.credential_role_method_use_getter_audit")
+        or __import__(
+            "factoryline.credential_role_method_use_getter_audit", fromlist=("x",)
+        )
+    ).selected_receiver_field_value
+    walk = (
+        sys.modules.get("factoryline.security_effect_audit")
+        or __import__("factoryline.security_effect_audit", fromlist=("x",))
+    ).walk_load_attributes
+    updated = None
+    for field in walk(expression):
+        _module, index, path = _security_helper_source_context(field, None)
+        projected = getter(field, index, path)
+        if projected is not None:
+            updated = dict(aliases) if updated is None else updated
+            updated[("expression", id(field))] = projected
+    if updated is None:
+        return value
+    return _effects_mod().identity_value(
+        expression, updated, strict_calls=True, material_values=True
+    )
 
 
 def _builtin_child_exprs(expression):
@@ -506,49 +504,37 @@ def _security_structural_builtin_value(expression, environment, request_aliases)
 
 
 def _security_structural_helper_call(expression, aliases, request_aliases):
-    from .credential_role_identity_effects import _Value, resolve_source_identity_call
-    from . import review_integrity as flow
-
-    function = flow._security_local_helper_definition(expression)
-    module, source_index, source_path = _security_helper_source_context(
-        expression, function
+    eff = _effects_mod()
+    _Value, resolve = eff._Value, eff.resolve_source_identity_call
+    flow = sys.modules.get("factoryline.review_integrity") or __import__(
+        "factoryline.review_integrity", fromlist=("x",)
     )
-    if function is not None and source_index is not None and source_path is not None:
-        summary = security_structural_helper_summary(
-            expression,
-            function,
-            aliases,
-            path=source_path,
-            index=source_index,
-            request_aliases=request_aliases,
+    fn = flow._security_local_helper_definition(expression)
+    _, idx, sp = _security_helper_source_context(expression, fn)
+    if idx is None or sp is None:
+        return None
+    if fn is not None:
+        s = security_structural_helper_summary(
+            expression, fn, aliases, path=sp, index=idx, request_aliases=request_aliases
         )
-        return _security_summary_value(summary, _Value)
-    if source_index is None or source_path is None:
+        return _security_summary_value(s, _Value)
+    res = resolve(expression, sp, idx, defer_negative_binding=True)
+    if res is None:
         return None
-    resolved = resolve_source_identity_call(
-        expression, source_path, source_index, defer_negative_binding=True
-    )
-    if resolved is None:
-        return None
-    summary = security_structural_helper_summary(
+    s = security_structural_helper_summary(
         expression,
-        resolved.function,
+        res.function,
         aliases,
-        path=source_path,
-        index=source_index,
-        callee_path=resolved.path,
+        path=sp,
+        index=idx,
+        callee_path=res.path,
         source_resolved=True,
-        negative_binding_closed=resolved.negative_binding_closed,
-        negative_binding_check=resolved.negative_binding_check,
+        negative_binding_closed=res.negative_binding_closed,
+        negative_binding_check=res.negative_binding_check,
         request_aliases=request_aliases,
-        resolve_call=lambda candidate, candidate_path: resolve_source_identity_call(
-            candidate,
-            candidate_path,
-            source_index,
-            defer_negative_binding=True,
-        ),
+        resolve_call=lambda c, p: resolve(c, p, idx, defer_negative_binding=True),
     )
-    return _security_summary_value(summary, _Value)
+    return _security_summary_value(s, _Value)
 
 
 def _security_summary_value(summary, value_type):
@@ -4292,8 +4278,11 @@ def _provider_mutation_for_node(
     elif isinstance(node, (ast.Name, ast.Attribute)) and _provider_call_argument(
         node, parents
     ):
-        if argument_predicate is None or argument_predicate(node, aliases, parents):
-            _record_provider_paths(node, "*", aliases, audit, bindings, facts)
+        paths, _ = _provider_paths(node, aliases, audit, bindings)
+        if paths and (
+            argument_predicate is None or argument_predicate(node, aliases, parents)
+        ):
+            facts.update((path, "*") for path in paths)
     elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)):
         _record_provider_paths(node.value, "*", aliases, audit, bindings, facts)
 
@@ -4654,7 +4643,9 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
     tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
     if tree is None:
         tree = ast.parse(data.decode("utf-8"))
-    nodes, parents = _fresh_tree_index(tree)
+        nodes, parents = _fresh_tree_index(tree)
+    else:
+        nodes, parents = tree_index(tree)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))

@@ -276,27 +276,7 @@ def _remember_builtin_check(module, check, name):
 
 def _scan_replaces_builtin(owner, name):
     """Check every captured source, since any file can patch a shared builtin."""
-    context = getattr(owner, "_security_source_context", None)
-    sources = context[1] if isinstance(context, tuple) and len(context) == 2 else None
-    if not isinstance(sources, dict):
-        return False
-    shared = getattr(owner, "_security_oracle_context", None)
-    cache = shared.get("_security_provider_mutation_cache") if shared else None
-    for path, source in sources.items():
-        if not str(path).lower().endswith(".py"):
-            continue
-        data = source.encode() if isinstance(source, str) else source
-        if not isinstance(data, bytes):
-            return True
-        key = ("replaces_builtin", name, sha256(data).hexdigest())
-        replaced = cache.get(key) if isinstance(cache, dict) else None
-        if replaced is None:
-            replaced = source_replaces_builtin(data, name)
-            if isinstance(cache, dict) and len(cache) < 4096:
-                cache[key] = replaced
-        if replaced:
-            return True
-    return False
+    return _effects.scan_replaces_builtin(owner, name, sha256, source_replaces_builtin)
 
 
 def _yaml_readonly_builtin_use(node, aliases, parents, owner):

@@ -3469,25 +3469,28 @@ def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
 
 
 def _bind_security_scope_node(node, scope, shadowed, tree, flow_statement=None):
-    kind = type(node)
-    if kind is ast.FunctionDef or kind is ast.AsyncFunctionDef or kind is ast.Lambda:
-        _bind_security_function(node, scope, shadowed, tree, flow_statement)
-        return
-    if kind is ast.ClassDef:
-        _bind_security_class(node, scope, shadowed, tree, flow_statement)
-        return
-    if kind is ast.Call:
-        _record_security_scope_call(node, scope, shadowed, flow_statement)
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.expr)):
-        node._security_lexical_scope = scope
-    if kind is ast.Attribute:
-        node._security_lexical_scope = scope
-        node._security_flow_statement = flow_statement
-    is_scope = node is scope
-    for child in _direct_ast_children(node):
-        _bind_security_scope_node(
-            child, scope, shadowed, tree, child if is_scope else flow_statement
-        )
+    scope_expr = (ast.Assign, ast.AnnAssign, ast.expr)
+    func_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    stack = [(node, flow_statement)]
+    while stack:
+        cur, fstmt = stack.pop()
+        kind = type(cur)
+        if kind in func_types:
+            _bind_security_function(cur, scope, shadowed, tree, fstmt)
+        elif kind is ast.ClassDef:
+            _bind_security_class(cur, scope, shadowed, tree, fstmt)
+        else:
+            if kind is ast.Call:
+                _record_security_scope_call(cur, scope, shadowed, fstmt)
+            if isinstance(cur, scope_expr):
+                cur._security_lexical_scope = scope
+            if kind is ast.Attribute:
+                cur._security_lexical_scope, cur._security_flow_statement = scope, fstmt
+            is_scope, ndict = cur is scope, cur.__dict__
+            for val in (ndict.get(f) for f in reversed(cur._fields)):
+                for c in reversed(val) if type(val) is list else (val,):
+                    if isinstance(c, ast.AST):
+                        stack.append((c, c if is_scope else fstmt))
 
 
 def _bind_security_function(node, scope, shadowed, tree, flow_statement):
@@ -3615,30 +3618,33 @@ def _collect_comp_targets(node: ast.AST, targets: set[int]) -> None:
 
 
 def _bound_names_uncached(statement: ast.AST) -> set[str]:
-    if isinstance(statement, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
+    skip = (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)
+    if isinstance(
+        statement, (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal)
+    ):
+        return set()
+    if isinstance(statement, skip):
         return {statement.name} if hasattr(statement, "name") else set()
     sidecars = _FINGERPRINT_EPOCH.get() is None
-    if (
-        sidecars
-        and (cached := getattr(statement, "_scan_bound_names", None)) is not None
-    ):
-        return set(cached)
-    comprehension_targets: set[int] = set()
-    names: set[str] = set()
-    pending = [statement]
-    comp_types = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    if sidecars and (c := getattr(statement, "_scan_bound_names", None)) is not None:
+        return set(c)
+    comp_targets, names, pending = set(), set(), [statement]
+    comp = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     while pending:
         child = pending.pop()
-        if isinstance(child, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
+        if isinstance(child, skip):
             continue
-        if isinstance(child, comp_types):
-            _collect_comp_targets(child, comprehension_targets)
-        pending.extend(_direct_ast_children(child))
+        if isinstance(child, comp):
+            _collect_comp_targets(child, comp_targets)
+        for val in (child.__dict__.get(f) for f in child._fields):
+            if type(val) is list:
+                pending.extend(x for x in val if isinstance(x, ast.AST))
+            elif isinstance(val, ast.AST):
+                pending.append(val)
         if isinstance(child, (ast.Import, ast.ImportFrom)):
             _collect_import_bound_names(child, names)
-            continue
-        if id(child) not in comprehension_targets and (name := _binding_name(child)):
-            names.add(name)
+        elif id(child) not in comp_targets and (n := _binding_name(child)):
+            names.add(n)
     if sidecars and hasattr(statement, "_scan_bound_names"):
         statement._scan_bound_names = frozenset(names)
     return names
@@ -3987,38 +3993,40 @@ def _security_observable_scopes(nodes, aliases):
 def _security_call_observable(call, aliases, forwards):
     """Whether any flow state could make this call report or carry evidence."""
     flow = sys.modules["factoryline.review_integrity"]
-    # Read the method itself: `connect().cursor().execute` has no dotted name.
-    leaves = {
-        getattr(call.func, "attr", None) or getattr(call.func, "id", ""),
-        flow.security_call_name(call, aliases).rpartition(".")[2],
-    }
-    if not leaves.isdisjoint(_SECURITY_OBSERVED_LEAVES):
-        return True
-    if _security_primitive_call(call, aliases):
-        return True
-    function = flow._security_local_helper_definition(call)
-    if function is None:
-        return False
-    if id(function) not in forwards:
-        # A tainted argument is walked into the callee to bind its primitive calls.
-        forwards[id(function)] = any(
-            isinstance(node, ast.Call)
-            and (
-                _security_primitive_call(node, aliases)
-                or getattr(node.func, "attr", None) == "execute"
-            )
-            for node in ast.walk(function)
-        )
-    return forwards[id(function)]
-
-
-def _security_primitive_call(call, aliases):
-    flow = sys.modules["factoryline.review_integrity"]
     name = flow.security_call_name(call, aliases)
+    leaf = getattr(call.func, "attr", None) or getattr(call.func, "id", "")
+    if (
+        leaf in _SECURITY_OBSERVED_LEAVES
+        or name.rpartition(".")[2] in _SECURITY_OBSERVED_LEAVES
+        or _security_primitive_call(call, aliases, name)
+    ):
+        return True
+    fn = flow._security_local_helper_definition(call)
+    if fn is None:
+        return False
+    if id(fn) not in forwards:
+        forwards[id(fn)] = any(
+            isinstance(n, ast.Call)
+            and (
+                _security_primitive_call(n, aliases)
+                or getattr(n.func, "attr", None) == "execute"
+            )
+            for n in _iter_ast_nodes(fn)
+        )
+    return forwards[id(fn)]
+
+
+def _security_primitive_call(call, aliases, name=None):
+    flow = sys.modules["factoryline.review_integrity"]
+    name = flow.security_call_name(call, aliases) if name is None else name
     return (
         name.startswith("requests.")
-        or name in flow._mod("finite_capture").shell_execution_calls()
-        or flow._mod("review_audits")._security_call_finding(name, "", call) is not None
+        or name in _effects.SHELL_EXECUTION_CALLS
+        or (
+            name in _effects.SECURITY_CALL_NAMES
+            and flow._mod("review_audits")._security_call_finding(name, "", call)
+            is not None
+        )
     )
 
 
