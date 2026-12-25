@@ -661,15 +661,13 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    from . import audit_action_refs, first_lap
+    from . import audit_action_refs, contract, first_lap
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
-    other = first_lap.discharge_checked_markdown(
-        _non_python_suffixes(paths), paths, row, policy, scan, compiler
-    )
-    languages = first_lap.staged_language_gaps(
-        other, paths, row, scan, compiler, policy
+    other = _non_python_suffixes(paths)
+    languages = first_lap.document_and_language_gaps(
+        other, paths, row, policy, scan, compiler, contract._validated_forge_acceptance
     )
     gaps = [] if noted else _check_static_actions(row, scan, paths)
     policy_report = row.get("file_policy", {})

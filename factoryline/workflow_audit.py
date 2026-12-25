@@ -81,12 +81,12 @@ def _is_plain_document(path):
     return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
 
 
-def _markdown_fully_checked(row, total):
+def _document_fully_checked(row, total, kind="markdown"):
     """Both text checks must have read every document and reported nothing."""
     integrity = row.get("text_integrity") or {}
     structure = row.get("file_policy") or {}
-    text = integrity.get("coverage", {}).get("markdown", {})
-    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
+    text = integrity.get("coverage", {}).get(kind, {})
+    counted = {text.get("checked"), structure.get("counts", {}).get(kind)}
     problems = (
         text.get("failed"),
         integrity.get("omitted_count"),
@@ -175,11 +175,63 @@ def _verify_guides(names, row, scope, compiler, capture):
     return True
 
 
-def checked_markdown(other, paths, row, policy, scan, compiler, capture):
-    """Remove Markdown suffixes only when the policy covers every staged document."""
+def _distinct_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate acceptance field")
+    return fields
+
+
+def _checked_acceptance(name, row, scope, compiler, capture, validate):
+    """Validate one staged SpecLine record against its current local evidence."""
+    match = re.fullmatch(r"envelopes/([a-zA-Z0-9][\w-]*)\.json", name)
+    policy = row.get("file_policy") or {}
+    if not match or not scope or policy.get("state") != "OBSERVED":
+        return False
+    files = policy.get("files", [])
+    if len(files) != 1 or not _document_fully_checked(row, 1, "json"):
+        return False
+    item = files[0]
+    if item.get("handling") != "json" or item.get("path") != name:
+        return False
+    raw = capture(*compiler, [name], scope, None, "acceptance")[name]
+    digest = sha256(raw).hexdigest()
+    if digest != item.get("sha256"):
+        return False
+    try:
+        record = json.loads(raw.decode("utf8"), object_pairs_hook=_distinct_fields)
+    except (ValueError, RecursionError):
+        return False
+    seal = record.get("sealed_hash") if isinstance(record, dict) else None
+    if not isinstance(seal, str) or not re.fullmatch("[0-9a-f]{64}", seal):
+        return False
+    if not validate(compiler[0], match[1], record, seal):
+        return False
+    row["document_checks"] = {
+        "files": {name: digest},
+        "checks": ["text_integrity", "json", "acceptance_envelope"],
+        "sealed_hash": seal,
+        "executed": False,
+    }
+    return True
+
+
+def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
+    """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
+    if (
+        other == [".json"]
+        and len(paths) == 1
+        and validate
+        and compiler
+        and policy in ("warn", "observe")
+        and _checked_acceptance(
+            paths[0], row, (scan or {}).get("staged_scope"), compiler, capture, validate
+        )
+    ):
+        return []
     names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
-    if not names or policy == "block" or not _markdown_fully_checked(row, len(names)):
+    if not names or policy == "block" or not _document_fully_checked(row, len(names)):
         return other
     if compiler and policy in ("warn", "observe"):
         if not _verify_guides(

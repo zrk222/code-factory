@@ -5999,6 +5999,43 @@ def test_staged_guide_checks_bind_index_and_preserve_instruction_review(
         assert proof is None
 
 
+@pytest.mark.parametrize(
+    "name,body,expected",
+    [
+        ("demo", '{"sealed_hash":"' + "a" * 64 + '"}', "PASS"),
+        ("demo", '{"sealed_hash":"' + "b" * 64 + '"}', "WARN"),
+        ("other", '{"sealed_hash":"' + "a" * 64 + '"}', "WARN"),
+        ("demo", '{"sealed_hash":"x","sealed_hash":"' + "a" * 64 + '"}', "WARN"),
+        ("demo", '{"sealed_hash":', "BLOCK"),
+    ],
+)
+def test_staged_acceptance_checks_require_current_seal(
+    tmp_path, monkeypatch, capsys, name, body, expected
+):
+    from factoryline import cli_first_lap as daily, contract
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    monkeypatch.setattr(
+        contract,
+        "_validated_forge_acceptance",
+        lambda root, feature, data, pin: root == tmp_path
+        and feature == "demo"
+        and data == {"sealed_hash": "a" * 64}
+        and pin == "a" * 64,
+    )
+    git("rm", "--cached", "value.py")
+    target = tmp_path / "envelopes" / f"{name}.json"
+    target.parent.mkdir()
+    target.write_bytes(body.encode())
+    git("add", "envelopes")
+    target.write_text('{"sealed_hash":"' + "a" * 64 + '"}', encoding="utf8")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == expected, result["actions"]
+    assert bool(result["lanes"][0].get("document_checks")) == (expected == "PASS")
+
+
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
     tmp_path, monkeypatch
 ):
