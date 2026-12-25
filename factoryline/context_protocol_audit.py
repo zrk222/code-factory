@@ -1742,10 +1742,14 @@ def decode_oracle_cache_document(
     document: dict[str, Any], decode_context: Any, decode_structural: Any
 ) -> tuple[dict[Path, Any], list[Any]]:
     """Decode one verified oracle context cache payload into live structures."""
-    contexts = {
-        Path(item["path"]): decode_context(item, decode_structural)
-        for item in document["contexts"]
-    }
+    contexts = {}
+    field = "mock_provider_capability_paths"
+    for item in document["contexts"]:
+        if field in document:
+            if field in item or not isinstance(document[field], list):
+                raise ValueError("Invalid shared provider paths")
+            item = {**item, field: document[field]}
+        contexts[Path(item["path"])] = decode_context(item, decode_structural)
     return contexts, document["edges"]
 
 
@@ -1761,6 +1765,15 @@ def encode_oracle_cache_document(
         for path, context in sorted(contexts.items(), key=lambda item: str(item[0]))
     ]
     document = {"contexts": rows, "edges": edges}
+    # bind_provider_inventory gives every module the same workspace list.
+    # Keep it once, without modifying the caller's records or combining distinct lists.
+    field = "mock_provider_capability_paths"
+    shared = rows[0].get(field) if len(rows) > 1 else None
+    if isinstance(shared, list) and all(row.get(field) is shared for row in rows):
+        document[field] = shared
+        document["contexts"] = [
+            {k: v for k, v in row.items() if k != field} for row in rows
+        ]
     return document, json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 

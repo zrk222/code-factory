@@ -8983,6 +8983,38 @@ def test_oracle_cache_document_round_trip_and_disk_fallback(monkeypatch):
         )
 
 
+def test_oracle_cache_shares_only_common_provider_paths(tmp_path, monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    field = "mock_provider_capability_paths"
+    paths = [f"src/provider_{i:04d}.py" for i in range(1024)]
+    rows = {Path(str(i)): {field: paths, "n": i} for i in range(413)}
+    cache = {}
+
+    def encode(path, row, _):
+        return {"path": str(path), **row}
+
+    def decode(row, _):
+        return {field: row[field], "n": row["n"]}
+
+    raw = repo.write_oracle_disk_document(
+        "shared", rows, [], encode, None, cache, cache
+    )
+    assert raw.count("src/provider_0000.py") == 1
+    assert all(row[field] is paths for row in rows.values())
+    doc, _ = repo.read_oracle_disk_document("shared", cache, cache)
+    restored, edges = repo.decode_oracle_cache_document(doc, decode, None)
+    assert restored == rows and not edges
+    assert restored[Path("0")][field] is not paths
+    doc["contexts"][0][field] = ["different.py"]
+    with pytest.raises(ValueError):
+        repo.decode_oracle_cache_document(doc, decode, None)
+    distinct = {Path("one"): rows[Path("0")], Path("two"): {field: [], "n": 2}}
+    doc, _ = repo.encode_oracle_cache_document(distinct, [], encode, None)
+    assert repo.decode_oracle_cache_document(doc, decode, None) == (distinct, [])
+
+
 def test_oracle_cache_lru_and_expiration():
     from collections import OrderedDict
     from factoryline import context_protocol_audit as repo
