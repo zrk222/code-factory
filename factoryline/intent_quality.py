@@ -4750,6 +4750,9 @@ def _db_python_declarations(
 
 
 def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
+    # Resolution only appends dotted attributes to a bound root.
+    if not any(str(value).startswith("sqlalchemy") for value in symbols.values()):
+        return
     supported = {
         "sqlalchemy.Column",
         "sqlalchemy.Table",
