@@ -919,3 +919,79 @@ def _policy_assignment(match, symbols):
             raise ValueError("policy symbols")
         symbols[key] = value
     return _policy_option(key, symbols.get(value, value))
+
+
+_REQUIREMENT_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_REQUIREMENT_EXTRAS = rf"\[{_REQUIREMENT_NAME}(?:,{_REQUIREMENT_NAME})*\]"
+_REQUIREMENT = re.compile(
+    rf"(?:\.{_REQUIREMENT_EXTRAS}|{_REQUIREMENT_NAME}(?:{_REQUIREMENT_EXTRAS})?"
+    r"(?:\s*(?:==|!=|>=|<=|>|<)\s*[0-9]+(?:\.[0-9]+)*)?)"
+    r"(?:\s+--hash=sha256:[0-9a-f]{64})*"
+)
+
+
+def _requirements_policy(text, row):
+    """Check the local subset only. Never follow includes or fetch packages."""
+    count, buf, start = 0, "", 0
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not buf and (not line or line.startswith("#")):
+            continue
+        if not buf:
+            start = number
+        if line.endswith("\\"):
+            buf = f"{buf} {line[:-1].strip()}".strip()
+            continue
+        full, buf = f"{buf} {line}".strip(), ""
+        if not _REQUIREMENT.fullmatch(full):
+            row["line"] = start
+            return "unsupported_dependency", ()
+        count += 1
+    if buf:
+        row["line"] = start
+        return "unsupported_dependency", ()
+    row["rules_checked"] = count
+    return "requirements", ()
+
+
+def _valid_lock_packages(packages):
+    return bool(packages) and all(
+        isinstance(p, dict)
+        and all(isinstance(p.get(k), str) and p[k].strip() for k in ("name", "version"))
+        for p in packages
+    )
+
+
+def _cargo_lock_policy(text, row, toml_parser, policy_mapping):
+    parser = toml_parser()
+    if not parser:
+        return "missing_parser", ()
+    data = parser.loads(text)
+    version, packages = data.get("version"), data.get("package")
+    if (
+        type(version) is not int
+        or version not in range(1, 5)
+        or not isinstance(packages, list)
+        or not _valid_lock_packages(packages)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(packages)
+    return "cargo_lock", policy_mapping(data)
+
+
+def _composer_lock_policy(text, row, parse_json, policy_mapping):
+    data = parse_json(text)
+    if not isinstance(data, dict):
+        return "unsupported_dependency", ()
+    chash, pkgs, dev = (
+        data.get("content-hash"),
+        data.get("packages"),
+        data.get("packages-dev", []),
+    )
+    all_pkgs = [*pkgs, *dev] if isinstance(pkgs, list) and isinstance(dev, list) else []
+    if not (
+        isinstance(chash, str) and chash.strip() and _valid_lock_packages(all_pkgs)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(all_pkgs)
+    return "composer_lock", policy_mapping(data)

@@ -54,6 +54,8 @@ from ..launch_check_audit import (
     _launch_env_finding as _launch_env_finding,
     _rls_rows,
     _render_launch_pr_comment as _render_launch_pr_comment,
+    _text_format_policy,
+    _txt_format_tag,
     standalone_launch_check as standalone_launch_check,
     _launch_text as _launch_text,
     _launch_paths as _launch_paths,
@@ -62,7 +64,10 @@ from ..launch_check_audit import (
 from ..polyglot_policy_audit import (
     _JS_IMPORT_EXTS,
     _POLICY_RULES,
+    _cargo_lock_policy,
+    _composer_lock_policy,
     _policy_code_analyze,
+    _requirements_policy,
     _policy_option,
 )
 from .. import canonical_sha
@@ -584,6 +589,8 @@ _POLICY_KINDS = {
     ".conf": "configuration",
     ".npmrc": "configuration",
     ".properties": "configuration",
+    ".bat": "powershell",
+    ".cmd": "powershell",
 }
 _ARCHIVES = (
     b"PK\x03\x04",
@@ -799,7 +806,7 @@ def _record_signals(records, row):
         row["records_checked"] = row.get("records_checked", 0) + count
 
 
-def _table_records(reader, headers, columns, row):
+def _table_records(reader, headers, columns, row, cred_rows):
     try:
         for values in reader:
             if not values:
@@ -809,6 +816,10 @@ def _table_records(reader, headers, columns, row):
                 continue
             if columns:
                 yield reader.line_num, {key: values[i].strip() for i, key in columns}
+            else:
+                cred_rows[0] += 1
+                if any(_DOCUMENT_CREDENTIAL.search(v) for v in values):
+                    cred_rows[1].append(("credential", reader.line_num))
     except csv.Error:
         row.setdefault("line", reader.line_num)
 
@@ -830,13 +841,21 @@ def _table_policy(text, suffix, row):
         raise ValueError("duplicate setting")
     if not _record_applicable(key for _, key in columns):
         columns = []
-    records = _table_records(reader, headers, columns, row)
-    return "records" if columns else "text_integrity", _record_signals(records, row)
+    cred_rows: list[Any] = [0, []]
+    records = _table_records(reader, headers, columns, row, cred_rows)
+    if columns:
+        return "records", _record_signals(records, row)
+    for _ in records:
+        pass
+    if cred_rows[0]:
+        row["rules_checked"] = cred_rows[0]
+        return "table", cred_rows[1]
+    return "text_integrity", ()
 
 
 def _bounded_signals(pairs, signals, row, kind):
     """Bound output separately from validation of the captured record stream."""
-    if kind not in {"records", "json", "text_integrity"}:
+    if kind not in {"records", "json", "text_integrity", "table"}:
         signals.extend(islice(pairs, 33))
         return kind, signals
     try:
@@ -1003,50 +1022,6 @@ def _policy_toml(text):
     return "missing_parser", ()
 
 
-_REQUIREMENT_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
-_REQUIREMENT_EXTRAS = rf"\[{_REQUIREMENT_NAME}(?:,{_REQUIREMENT_NAME})*\]"
-_REQUIREMENT = re.compile(
-    rf"(?:\.{_REQUIREMENT_EXTRAS}|{_REQUIREMENT_NAME}(?:{_REQUIREMENT_EXTRAS})?"
-    r"(?:\s*(?:==|!=|>=|<=|>|<)\s*[0-9]+(?:\.[0-9]+)*)?)"
-)
-
-
-def _requirements_policy(text, row):
-    """Check the local subset only. Never follow includes or fetch packages."""
-    count = 0
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if not _REQUIREMENT.fullmatch(line):
-            row["line"] = number
-            return "unsupported_dependency", ()
-        count += 1
-    row["rules_checked"] = count
-    return "requirements", ()
-
-
-def _cargo_lock_policy(text, row):
-    parser = _toml_parser()
-    if not parser:
-        return "missing_parser", ()
-    data = parser.loads(text)
-    version = data.get("version")
-    if type(version) is not int or version not in range(1, 5):
-        return "unsupported_dependency", ()
-    packages = data.get("package")
-    if not isinstance(packages, list) or not packages:
-        return "unsupported_dependency", ()
-    for package in packages:
-        if not isinstance(package, dict) or not all(
-            isinstance(package.get(k), str) and package[k].strip()
-            for k in ("name", "version")
-        ):
-            return "unsupported_dependency", ()
-    row["rules_checked"] = len(packages)
-    return "cargo_lock", _policy_mapping(data)
-
-
 def _policy_checks(text, language, suffix, row):
     if suffix in {".html", ".htm"}:
         return "html", _html_policy(text)
@@ -1165,7 +1140,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v1"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v3", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v5", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1176,9 +1151,9 @@ _POLICY_DISK_LIMIT = 8192
 _POLICY_SPECIAL_NAMES = frozenset(
     "dockerfile makefile justfile procfile gemfile .npmrc .vscodeignore "
     "manifest.in env.example .gitignore .gitattributes .dockerignore "
-    ".editorconfig license license-apache license-mit sha256sums notice "
+    ".editorconfig license license-apache license-mit sha256sums sha256sums.txt notice "
     "authors codeowners requirements.txt poetry.lock uv.lock package-lock.json "
-    "yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+    "yarn.lock go.mod go.sum cargo.lock composer.lock packages.config packages.lock.json".split()
 )
 
 
@@ -1186,7 +1161,12 @@ def _policy_cache_key(name: str, digest: str) -> str:
     path = Path(name)
     base = path.name.lower()
     ext = path.suffix.lower() or base
-    special = base if base in _POLICY_SPECIAL_NAMES else ""
+    special = (
+        base
+        if base in _POLICY_SPECIAL_NAMES
+        or base.startswith(("requirements-", "license-"))
+        else _txt_format_tag(base)
+    )
     return f"{ext}:{special}:{digest}"
 
 
@@ -1582,10 +1562,28 @@ def _policy_format(raw, name, row):
 def _named_policy(name, text, language, ext, row):
     if ext == ".jsonl":
         return "json", _json_lines_policy(text, row)
-    if name == "requirements.txt":
+    if name == "requirements.txt" or (
+        name.startswith("requirements-") and ext == ".txt"
+    ):
         return _requirements_policy(text, row)
     if name == "cargo.lock":
-        return _cargo_lock_policy(text, row)
+        return _cargo_lock_policy(text, row, _toml_parser, _policy_mapping)
+    if name == "composer.lock":
+        return _composer_lock_policy(text, row, _parse_policy_json, _policy_mapping)
+    if matched := _text_format_policy(
+        name,
+        text,
+        ext,
+        row,
+        (
+            _policy_yaml,
+            _markdown_policy,
+            _html_policy,
+            _policy_xml,
+            _DOCUMENT_CREDENTIAL,
+        ),
+    ):
+        return matched
     return _policy_checks(text, language, ext, row)
 
 
@@ -1675,10 +1673,12 @@ def _apply_python_coverage(inputs, bindings, errors, fallback):
         )
 
 
-_TOOL_CACHES = (".forge/qa-cache", ".mypy_cache", ".ruff_cache", ".pytest_cache")
+_TOOL_CACHES = tuple(
+    ".forge/qa-cache .mypy_cache .ruff_cache .pytest_cache .hypothesis .tox .nox htmlcov .gradle".split()
+)
 _UNCHECKED_HANDLING = frozenset({"excluded", "python_lane"})
 _OPAQUE_SUFFIXES = tuple(
-    ".png .jpg .jpeg .gif .webp .ico .pdf .mp4 .zip .gz .jar .whl .vsix .db .sqlite .woff2".split()
+    ".png .jpg .jpeg .gif .webp .ico .pdf .mp4 .mp3 .wav .mov .webm .zip .gz .tar .tgz .7z .rar .jar .whl .vsix .db .sqlite .woff .woff2 .ttf .otf .pyc .so .dll .exe .class".split()
 )
 
 
@@ -1776,9 +1776,9 @@ def _policy_batch(inputs, remaining, byte_limit, files, tracked):
     ordered = sorted(
         inputs,
         key=lambda r: (
-            not polyglot_language(r["path"]),
-            r["path"].lower().endswith(_OPAQUE_SUFFIXES),
             tracked is not None and not _is_tracked(r["path"], tracked),
+            r["path"].lower().endswith(_OPAQUE_SUFFIXES),
+            not polyglot_language(r["path"]),
             r.get("bytes", 0),
             r["path"],
         ),
