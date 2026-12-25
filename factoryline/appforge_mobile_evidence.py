@@ -848,7 +848,7 @@ def _validate_reports(
 def _verify_mobile_spec(
     root: Path, ref: object, contract: dict, verified: dict
 ) -> None:
-    from .specforge_packet import delivery_packet_findings, validate_delivery_packet
+    from .revenueforge import delivery_packet_findings, validate_delivery_packet
 
     source = _tool_artifact(root, ref, MAX_BYTES, verified)
     spec, _ = _read(root, source, "factory.specline.delivery-packet.v1")

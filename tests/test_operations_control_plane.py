@@ -8,7 +8,7 @@ import subprocess
 import sys
 from threading import Barrier
 import pytest
-from factoryline.domain_ontology import validate_domain_ontology
+from factoryline.cli_domain import validate_domain_ontology
 from factoryline.e2e_proof import verify_e2e_proof
 from factoryline.journey_proof import create_failure_capsule
 from factoryline.lifecycle_ledger import (
@@ -32,7 +32,7 @@ from factoryline.repair_loop import (
     repair_loop_projection,
 )
 from factoryline.repo_coordination import coordinate_repositories
-from factoryline.service_boundaries import check_service_boundaries
+from factoryline.cli_coordination import check_service_boundaries
 from factoryline.cli import main
 from factoryline.ops_telemetry import lifecycle_inventory
 from hashlib import sha256

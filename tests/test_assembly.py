@@ -32,7 +32,7 @@ from factoryline.blueprint import (
 )
 from factoryline.signal_loop import capture_signal
 import hashlib
-from factoryline.candidate_lineage import (
+from factoryline.assembly import (
     CandidateLineageError,
     verify_candidate_lineage,
 )
@@ -5373,7 +5373,7 @@ def test_canonical_json_preserves_supported_unicode(value: object) -> None:
         "release_contract",
         "repair_sandbox",
         "repo_coordination",
-        "service_boundaries",
+        "cli_coordination",
         "verifier_plane",
     ],
 )
@@ -5447,7 +5447,7 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("developer_memory", "unicode", "value"),
         ("e2e_proof", "unicode", "value"),
         ("evidence_frontier", "unicode", "value"),
-        ("gauntlet_draft", "unicode", "value"),
+        ("gauntlet:_draft_canonical", "unicode", "value"),
         ("github_assurance_dossier", "unicode", "value"),
         ("github_plan_proof_review", "unicode", "value"),
         ("github_proof_review", "unicode", "value"),
@@ -5456,7 +5456,7 @@ def test_shared_canonical_preserves_bytes_errors_and_deletes_duplicate_bodies(
         ("graph_ops", "unicode", "value"),
         ("graph_portfolio", "ascii", "value"),
         ("guardrails", "unicode", "value"),
-        ("index_continuity", "unicode", "value"),
+        ("cli_review_surfaces", "unicode", "value"),
         ("intent_ledger", "unicode", "value"),
         ("journey_proof", "unicode", "value"),
         ("judgment", "ascii", "value"),

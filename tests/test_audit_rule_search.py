@@ -69,7 +69,7 @@ from factoryline.contract import sha_of
 from factoryline.deep_audit_contract import _adapter_sources
 from factoryline.deep_audit_io import LIMIT, bound_bytes, source_language
 from factoryline.deep_audit_loop import deep_scan_projection
-from factoryline.domain_ontology import domain_ontology_template
+from factoryline.cli_domain import domain_ontology_template
 from factoryline.enterprise_receipts import dsse_pae
 from factoryline.lifecycle_ledger import lifecycle_template
 from factoryline.operations_control import operations_control_template
@@ -81,7 +81,7 @@ from factoryline.release_contract import release_readiness_projection
 from factoryline.repair_loop import repair_loop_template
 from factoryline.revenue_evidence import revenue_evidence_projection
 from factoryline.repo_coordination import repo_coordination_template
-from factoryline.service_boundaries import service_boundary_template
+from factoryline.cli_coordination import service_boundary_template
 from factoryline.continuous_proof import continuous_proof_projection
 from factoryline.judgment import judgment_projection
 import time

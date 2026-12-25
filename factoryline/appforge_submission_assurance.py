@@ -1447,7 +1447,7 @@ def _dossier_lane(
 
 
 def _dossier_intent_binding(root: Path, lanes: dict) -> None:
-    from .specforge_packet import (
+    from .revenueforge import (
         delivery_state_findings,
         specforge_digest as spec_sha,
         delivery_packet_findings,

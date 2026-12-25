@@ -8,7 +8,7 @@ import subprocess
 import sys
 import pytest
 from factoryline.cli import main
-from factoryline.gauntlet_draft import draft_gauntlet
+from factoryline.gauntlet import draft_gauntlet
 from factoryline.loop_passport import build_loop_passport, init_loop
 from factoryline.run_admission import prepare_admission
 from factoryline.session_recorder import run_observed_session, verify_session_receipt
@@ -32,7 +32,7 @@ from factoryline.habituation import (
     record_resample_outcome,
     record_review,
 )
-from factoryline.index_continuity import (
+from factoryline.cli_review_surfaces import (
     INDEX_CONTINUITY_BASELINE_SCHEMA,
     INDEX_CONTINUITY_MARKER,
     IndexContinuityError,
