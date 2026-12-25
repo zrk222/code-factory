@@ -5332,13 +5332,13 @@ _SPAWN_LOCAL_KEYS = frozenset(
 _SPAWN_WIRE_BYTES = 8 * 1024 * 1024
 
 
-def _spawn_sources(retained, workers):
+def _spawn_sources(retained, workers, parent=False):
     """Keep the wire limit per worker and bound total expanded bytes across workers."""
     size = sum(map(len, retained.values()))
     if size <= _SPAWN_WIRE_BYTES:
         return workers, dict(retained)
     slots = workers * _SPAWN_WIRE_BYTES // size
-    if slots < 2 or size > 32 * 1024 * 1024:
+    if slots < (1 if parent else 2) or size > 32 * 1024 * 1024:
         return 0, None
     packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
     if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
@@ -5346,7 +5346,8 @@ def _spawn_sources(retained, workers):
     bindings = {
         p: (len(raw), hashlib.sha256(raw).digest()) for p, raw in retained.items()
     }
-    return slots, (bindings, packed)
+    # One child can share the scan with the parent's already owned snapshot.
+    return max(2, slots), (bindings, packed)
 
 
 def _restore_scan_sources(payload):
@@ -5410,11 +5411,13 @@ def _spawn_scan_context(ctx, retained):
     return kept
 
 
-def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
+def _spawn_scan_chunks(
+    jobs, workers, workspace, retained, *settings, precomputed=None, parent=False
+):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
         return None
-    workers, sources = _spawn_sources(retained, workers)
+    workers, sources = _spawn_sources(retained, workers, parent and len(jobs) >= 4)
     if sources is None:
         return None
     cleaned = []
@@ -5439,7 +5442,7 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
 
 def _local_scan_batch(chunks, local):
     """Use the parent snapshot for one balanced bucket during worker startup."""
-    if not local or local[1] is None or len(chunks) < 3:
+    if not local or local[1] is None or len(chunks) < 2:
         return []
     jobs, _, retained = local
     if len(jobs) < 2 * len(chunks):

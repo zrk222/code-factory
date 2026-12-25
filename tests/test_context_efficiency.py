@@ -8364,6 +8364,41 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
     assert Context().run(observe) == {"mode": "serial"}
 
 
+def test_spawn_scan_parent_covers_second_bucket_with_one_child(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    from factoryline import worker_budget
+
+    retained = {tmp_path / f"{i}.py": b"#" * 900_000 for i in range(32)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    submitted, local = [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            submitted.append(chunk)
+            assert scan_snapshot_provider._restore_scan_sources(chunk[1]) == retained
+            future = Future()
+            future.set_result(([(job[0], "worker") for job in chunk[6]], None))
+            return future
+
+    def scan(path, *_):
+        local.append(path)
+        return "parent"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "scan_file_progress", lambda path, row: row)
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    args = jobs, tmp_path, retained, (), True, {}
+    assert scan_pool.map_scan_jobs_spawned(*args) is None
+    rows = scan_pool.map_scan_jobs_spawned(*args, scan)
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 1 and len(local) == 16
+    assert sum(row == "worker" for _, row in rows) == 16
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 3)
+    assert scan_pool.map_scan_jobs_spawned(*args, scan) is None
+
+
 def test_spawn_scan_chunks_large_source_preserves_bytes_and_worker_budget(tmp_path):
     # Each source is below the file limit, but together exceed one worker's wire budget.
     retained = {
