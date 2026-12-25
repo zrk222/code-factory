@@ -2223,6 +2223,57 @@ def test_dependency_policy_distinguishes_parsed_inputs_from_unsupported_syntax(
         assert rows[name]["reason_code"]
 
 
+def test_gitleaks_digest_requires_current_ruleset_and_exact_reproduction(tmp_path):
+    from hashlib import sha256
+    from factoryline.repo_scan_lanes import _bind_file_policy
+
+    first = '[[rules]]\nid = "private-key"\n'
+    rest = '[[rules]]\nid = "other"\n'
+    config = first + rest
+    digest = sha256(rest.encode()).hexdigest()
+    lane = dict(
+        engine="gitleaks",
+        family="secrets",
+        rule_ids=["private-key", "other"],
+        ruleset_sha256=sha256(config.encode()).hexdigest(),
+        mutation_config_sha256={
+            "private-key": digest,
+            "other": sha256(first.encode()).hexdigest(),
+        },
+    )
+    plan = dict(schema="factory.deep-execution.v2", lanes=[lane])
+
+    def scan():
+        rows = _policy_rows_from_files(
+            tmp_path, {"rules.toml": config, "plan.json": json.dumps(plan)}
+        )
+        result = {
+            "state": "PASS",
+            "assessment": {"files_truncated": False},
+            "static_security": {},
+        }
+        _bind_file_policy(tmp_path, result, rows, 10, None)
+        return result["file_policy"]
+
+    clean = scan()
+    assert not clean["leads"]
+    assert any(
+        row.get("verified_rule_config_sha256") == lane["ruleset_sha256"]
+        for row in clean["files"]
+    )
+    lane["engine"] = "other"
+    assert scan()["leads"][0]["code"] == "POLICY_SENSITIVE_FIELD"
+    lane["engine"] = "gitleaks"
+    config = config.replace("other", "after")
+    assert scan()["leads"][0]["code"] == "POLICY_SENSITIVE_FIELD"
+    config = first + rest
+    lane["mutation_config_sha256"]["private-key"] = "a" * 64
+    assert scan()["leads"][0]["code"] == "POLICY_SENSITIVE_FIELD"
+    lane["mutation_config_sha256"]["private-key"] = digest
+    plan["private-key"] = digest
+    assert len(scan()["leads"]) == 1
+
+
 def test_policy_report_formats_validate_every_record(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

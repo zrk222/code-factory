@@ -1870,13 +1870,13 @@ def _validate_scan_profile(
 def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
     if source_partition:
         return
+    from .deep_audit_contract import _gitleaks_disable_rule as disable
     from .security_sensors.fast_checks import check_file_policy
 
     if result["assessment"]["files_truncated"]:
         file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
-    report = check_file_policy(
-        workspace, file_inputs, max_files, static=result["static_security"]
-    )
+    options = dict(static=result["static_security"], disable_rule=disable)
+    report = check_file_policy(workspace, file_inputs, max_files, **options)
     result["file_policy"] = report
     if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")

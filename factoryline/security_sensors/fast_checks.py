@@ -1740,7 +1740,13 @@ def _policy_skip(row, remaining, byte_limit):
 
 
 def check_file_policy(
-    root: Path, inputs: list[dict], limit: int, *, static=None, records_required=False
+    root: Path,
+    inputs: list[dict],
+    limit: int,
+    *,
+    static=None,
+    records_required=False,
+    disable_rule=None,
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
     tracked = None
@@ -1758,6 +1764,7 @@ def check_file_policy(
         [],
         records_required=records_required,
         tracked=tracked,
+        disable_rule=disable_rule,
     )
 
 
@@ -1792,6 +1799,72 @@ def _policy_batch(inputs, remaining, byte_limit, files, tracked):
     return to_inspect
 
 
+def _mutation_ruleset(root, lane, configs, disable_rule):
+    if lane.get("engine") != "gitleaks" or lane.get("family") != "secrets":
+        return None
+    mutations = lane.get("mutation_config_sha256")
+    if not isinstance(mutations, dict) or "private-key" not in mutations:
+        return None
+    source = configs.get(lane.get("ruleset_sha256"))
+    if not source:
+        return None
+    raw = _policy_bytes(root, source["path"], source["bytes"])
+    if not isinstance(raw, bytes) or sha256_hex(raw) != lane["ruleset_sha256"]:
+        return None
+    if sha256_hex(disable_rule(raw, "private-key")) != mutations["private-key"]:
+        return None
+    del mutations["private-key"]
+    return lane["ruleset_sha256"]
+
+
+def _verify_rule_digest(root, row, parsed, configs, disable_rule):
+    """Recompute from both current files outside the single-file cache."""
+    raw = _policy_bytes(root, row["path"], row["bytes"])
+    if not isinstance(raw, bytes) or sha256_hex(raw) != parsed["sha256"]:
+        return parsed
+    if b"\x00" in raw:
+        return parsed
+    try:
+        data = _parse_policy_json(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return parsed
+    if not isinstance(data, dict) or data.get("schema") != "factory.deep-execution.v2":
+        return parsed
+    lanes = data.get("lanes")
+    if not isinstance(lanes, list) or len(lanes) > 64:
+        return parsed
+    try:
+        for lane in lanes:
+            if isinstance(lane, dict) and (
+                verified := _mutation_ruleset(root, lane, configs, disable_rule)
+            ):
+                rules = chain(_policy_mapping(data), _json_records(data, {}))
+                remaining = list(islice(rules, 33))
+                row["verified_rule_config_sha256"] = verified
+                return {**parsed, "signals": remaining}
+    except (
+        ValueError,
+        TypeError,
+        RecursionError,
+        _runtime_audit_common.RuntimeAuditError,
+    ):
+        pass
+    return parsed
+
+
+def _resolve_digest_records(root, inspected, disable_rule):
+    configs = {p["sha256"]: r for r, p in inspected if p and p.get("kind") == "toml"}
+    if not configs:
+        return
+    for i, (row, parsed) in enumerate(inspected):
+        signals = parsed.get("signals") if parsed and parsed["kind"] == "json" else None
+        if not signals or len(signals) > 32 or not row["path"].endswith(".json"):
+            continue
+        if all(rule == "sensitive_field" for rule, _ in signals):
+            checked = _verify_rule_digest(root, row, parsed, configs, disable_rule)
+            inspected[i] = (row, checked)
+
+
 def _policy_rows(
     root,
     inputs,
@@ -1802,6 +1875,7 @@ def _policy_rows(
     *,
     records_required=False,
     tracked=None,
+    disable_rule=None,
 ):
     to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
 
@@ -1819,6 +1893,8 @@ def _policy_rows(
             inspected.append((row, parsed))
 
     _resolve_policy_xrefs(inspected)
+    if disable_rule:
+        _resolve_digest_records(root, inspected, disable_rule)
     for row, parsed in inspected:
         if parsed is not None:
             _apply_policy_result(row, parsed, leads)
