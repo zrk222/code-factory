@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from . import compat_sha
 from .runtime_audit_common import (
     canonical_bytes,
     exact_keys,
@@ -870,16 +871,39 @@ def generate_scan_corpus(root: Path, count: int) -> None:
         (root / f"prices_{index}.py").write_bytes(source.encode())
 
 
+def _cold_output_digest(report: dict[str, Any]) -> str:
+    """Validate the timed receipt, then compare all non-clock output across trials."""
+    core = dict(report)
+    receipt = core.pop("run_receipt_sha256", None)
+    timing = core.get("timing")
+    if not isinstance(timing, dict) or timing.get("python_files_reused") != 0:
+        raise ValueError("missing timing or unexpected cache reuse in cold scan")
+    # Workspace scans attach these fields outside the timed receipt.
+    sealed = {k: v for k, v in core.items() if k not in ("gate", "fast_checks")}
+    if compat_sha(sealed) != receipt:
+        raise ValueError("invalid timed scan receipt")
+    core["timing"] = {
+        k: v
+        for k, v in timing.items()
+        if k not in ("elapsed_ms", "python_ms", "other_ms")
+    }
+    return compat_sha(core)
+
+
 def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
     import subprocess
 
     start = time.perf_counter()
     run = subprocess.run(
         [sys.executable, "-c", _SCAN_PROCESS, str(root)],
-        env={**os.environ, "FACTORY_SCAN_WORKERS": str(workers)},
+        env={
+            **os.environ,
+            "FACTORY_SCAN_WORKERS": str(workers),
+            "FACTORY_SCAN_CACHE_DIR": "0",
+        },
         capture_output=True,
         check=True,
-        timeout=300,
+        timeout=90,
     )
     seconds = time.perf_counter() - start
     peak = re.search(rb"^CF_PEAK_BYTES (\d+) ([\d.]+)\r?$", run.stderr, re.M)
@@ -889,7 +913,7 @@ def _cold_scan(root: Path, workers: int) -> dict[str, Any]:
         raise ValueError("missing peak RSS or incomplete static coverage")
     return dict(
         seconds=seconds,
-        digest=sha256(run.stdout).hexdigest(),
+        digest=_cold_output_digest(report),
         peak=int(peak[1]),
         version=peak[2].decode(),
         state=report["state"],
