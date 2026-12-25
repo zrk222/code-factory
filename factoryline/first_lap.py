@@ -1831,6 +1831,7 @@ def _staged_js_blobs(root, deadline, paths, scope):
 
 
 def discharge_checked_markdown(other, paths, row, policy, scan=None, compiler=None):
+    """Check Markdown coverage against the staged bytes before clearing its warning."""
     from .workflow_audit import checked_markdown
 
     return checked_markdown(

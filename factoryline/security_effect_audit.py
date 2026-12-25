@@ -581,6 +581,7 @@ def _captured_builtin_replaced(owner, sources, name, sha256_fn, replaces_fn, cac
 
 
 def has_mutable_env(environment, value_cls):
+    """Report whether structural flow must track containers or indexed bindings."""
     return any(
         isinstance(v, value_cls)
         and (v.container_id or v.items or (type(k) is tuple and len(k) == 2))
@@ -589,6 +590,7 @@ def has_mutable_env(environment, value_cls):
 
 
 def walk_load_attributes(expression):
+    """Yield attribute reads beneath an expression without recursive traversal."""
     ast_cls, list_cls, pending = ast.AST, list, [expression]
     while pending:
         node = pending.pop()

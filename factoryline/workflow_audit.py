@@ -176,6 +176,7 @@ def _verify_guides(names, row, scope, compiler, capture):
 
 
 def checked_markdown(other, paths, row, policy, scan, compiler, capture):
+    """Remove Markdown suffixes only when the policy covers every staged document."""
     row.pop("document_checks", None)
     names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
     if not names or policy == "block" or not _markdown_fully_checked(row, len(names)):
