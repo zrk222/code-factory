@@ -776,7 +776,10 @@ def test_polyglot_coverage_requires_unique_current_inventory():
 
     group = dict(
         language="swift",
-        sources=[{"path": "s.swift"}, {"path": "t.swift"}],
+        sources=[
+            {"path": "s.swift", "sha256": "a" * 64},
+            {"path": "t.swift", "sha256": "b" * 64},
+        ],
         covered=1,
         covered_paths=["s.swift"],
         state="INCOMPLETE",
@@ -786,6 +789,9 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     scan = dict(
         assessment=inventory,
         static_security={"languages": [group]},
+        file_policy={
+            "files": [dict(files[0], sha256="a" * 64), dict(files[1], sha256="b" * 64)]
+        },
         deep_audit={
             "lanes": [
                 dict(measurement_id="native_worker_execution", state="REVIEW_REQUIRED")
@@ -795,6 +801,25 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     assert _polyglot_coverage(scan, None, files) == [
         dict(language="swift", sources=2, covered=1, state="INCOMPLETE")
     ]
+    # A same-size replacement after the native snapshot cannot inherit its credit.
+    policy = scan["file_policy"]["files"]
+    for change in (
+        {"sha256": "c" * 64},
+        {"sha256": None},
+        {"reason_code": "budget"},
+        {"truncated": True},
+    ):
+        tampered = dict(
+            scan, file_policy={"files": [dict(policy[0], **change), policy[1]]}
+        )
+        assert _polyglot_coverage(tampered, None, files)[0]["covered"] == 0
+    for rows in ([], [*policy, policy[0]]):
+        assert (
+            _polyglot_coverage(dict(scan, file_policy={"files": rows}), None, files)[0][
+                "covered"
+            ]
+            == 0
+        )
     for damage in (
         dict(sources=[{"path": "s.swift"}, {"path": "s.swift"}]),
         dict(sources=[{"path": "s.swift"}, {"path": "other.swift"}]),
@@ -2020,6 +2045,31 @@ def test_repo_scan_deep_high_severity_security_pattern_blocks(tmp_path: Path) ->
     assert lanes["python_ast_security"]["result"]["state"] == "BLOCKED"
     assert lanes["python_ast_security"]["measurement_state"] == "BLOCKED"
     assert result["deep_audit"]["state"] == "BLOCKED"
+
+
+def test_scan_binds_current_docs_and_manifests_without_granting_worker_credit(tmp_path):
+    from factoryline.adoption import _local_input_evidence
+
+    (tmp_path / "README.md").write_bytes(b"# App\n")
+    (tmp_path / "package.json").write_bytes(b'{"name":"sample"}\n')
+    (tmp_path / "fake.sbom.json").write_bytes(b"{}")
+    result = run_repo_scan(tmp_path, deep=True)
+    evidence = result["local_inputs"]
+    assert evidence["documentation"]["checked"] == 1
+    assert evidence["dependencies"]["checked"] == 1
+    assert (
+        evidence["dependencies"]["manifest_sha256"]
+        != evidence["documentation"]["manifest_sha256"]
+    )
+    assert result["state"] != "PASS"
+    files = result["file_policy"]["files"]
+    doc = next(r for r in files if r["path"] == "README.md")
+    old = doc["sha256"]
+    doc["sha256"] = "f" * 64
+    assert _local_input_evidence(result)["documentation"]["checked"] == 0
+    doc["sha256"] = old
+    files.append(doc)
+    assert _local_input_evidence(result)["documentation"]["checked"] == 0
 
 
 def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(

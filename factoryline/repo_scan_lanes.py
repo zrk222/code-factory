@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import suppress
 from hashlib import sha256
 import hmac
@@ -42,7 +42,7 @@ from .first_lap import (
 )
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import POLYGLOT_SUFFIXES
+from .protocol import POLYGLOT_SUFFIXES, _local_sources
 from .workspace_advisor import (
     _enclosing_python_symbol,
     _local_python_reuse,
@@ -1116,14 +1116,8 @@ def _native_domain_projection(lanes: list[dict[str, Any]]) -> dict[str, Any]:
     )
     domains = []
     findings = []
-    for family in (
-        "static",
-        "secrets",
-        "configuration",
-        "dependencies",
-        "runtime",
-        "fuzz",
-    ):
+    families = ("static", "secrets", "configuration", "dependencies", "runtime", "fuzz")
+    for family in families:
         workers = [
             row for row in execution.get("lanes", []) if row.get("family") == family
         ]
@@ -1892,37 +1886,23 @@ def _polyglot_coverage(scan, error, file_inputs=()):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
-    state = next(
-        (
-            row.get("state")
-            for row in plan
-            if row["measurement_id"] == "native_worker_execution"
-        ),
-        "NOT_RUN",
-    )
+    workers = [r for r in plan if r["measurement_id"] == "native_worker_execution"]
+    state = workers[0].get("state") if len(workers) == 1 else "NOT_RUN"
     languages = scan["static_security"].get("languages", [])
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
-    captured = defaultdict(list)
-    if groups:
-        suffixes = {
-            suffix for name in groups for suffix in POLYGLOT_SUFFIXES.get(name, ())
-        }
-        for row in file_inputs:
-            path = row["path"]
-            _, dot, extension = path.rpartition(".")
-            suffix = dot + extension.lower()
-            if suffix in suffixes and not row.get("directory"):
-                captured[suffix].append((path, "reason_code" not in row))
+    captured = _local_sources(file_inputs) if groups else {}
+    files = scan.get("file_policy", {}).get("files", [])
+    policy = _local_sources(files) if groups else {}
     return [
-        _language_coverage(name, count, state, groups.get(name, {}), captured)
+        _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
         for name, count in sorted(inventory["file_types"].items())
         if count and name in POLYGLOT_SUFFIXES
     ]
 
 
-def _language_coverage(name, count, status, group, captured):
+def _language_coverage(name, count, status, group, captured, policy):
     state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
     covered = 0
     sources, measured = group.get("sources"), group.get("covered")
@@ -1935,9 +1915,9 @@ def _language_coverage(name, count, status, group, captured):
     ):
         return dict(language=name, sources=count, covered=covered, state=state)
     # An unreadable path belongs in the inventory, but never earns coverage.
-    inputs = [pair for suffix in POLYGLOT_SUFFIXES[name] for pair in captured[suffix]]
-    expected = _unique_coverage_paths([path for path, _ in inputs])
-    readable = {path for path, valid in inputs if valid}
+    inputs = captured.get(name, [])
+    expected = _unique_coverage_paths([row["path"] for row in inputs])
+    readable = _current_worker_paths(inputs, policy.get(name, []), sources)
     paths = _unique_coverage_paths([row.get("path") for row in sources])
     observed = _unique_coverage_paths(group.get("covered_paths"))
     if (
@@ -1954,6 +1934,27 @@ def _language_coverage(name, count, status, group, captured):
         if group_state == "REVIEW_REQUIRED":
             state = "REVIEW_REQUIRED"
     return dict(language=name, sources=count, covered=covered, state=state)
+
+
+def _current_worker_paths(inputs, policy, sources):
+    if _unique_coverage_paths([r["path"] for r in policy]) != {
+        r["path"] for r in inputs
+    }:
+        return set()
+    digests = {
+        r["path"]: r.get("sha256")
+        for r in policy
+        if "reason_code" not in r and not r.get("truncated")
+    }
+    readable = {r["path"] for r in inputs if "reason_code" not in r}
+    return {
+        r["path"]
+        for r in sources
+        if isinstance(r.get("path"), str)
+        and r["path"] in readable
+        and _SHA256.fullmatch(str(r.get("sha256")))
+        and digests.get(r["path"]) == r["sha256"]
+    }
 
 
 def _seal_repo_scan_result(
