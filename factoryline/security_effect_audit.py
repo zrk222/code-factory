@@ -599,7 +599,7 @@ def walk_load_attributes(expression):
         ndict = node.__dict__
         for fname in node._fields:
             val = ndict.get(fname)
-            if type(val) is list_cls:
+            if isinstance(val, list_cls):
                 pending.extend(i for i in val if isinstance(i, ast_cls))
             elif isinstance(val, ast_cls):
                 pending.append(val)
@@ -806,7 +806,7 @@ def _set_direct_security_parents(parent, _AST, _list) -> list:
         return children
     for field in parent._fields:
         val = ndict.get(field)
-        if type(val) is _list:
+        if isinstance(val, _list):
             for child in val:
                 if isinstance(child, _AST):
                     child.__dict__["_security_parent"] = parent

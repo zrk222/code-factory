@@ -8759,6 +8759,23 @@ def test_reads_from_oversized_values_still_report(tmp_path, lines):
     assert "SECURITY_PATH_TRAVERSAL" in json.dumps(report["findings"])
 
 
+def test_security_walkers_follow_list_subclasses():
+    import ast
+
+    from factoryline import security_effect_audit as effects
+
+    class Children(list):
+        pass
+
+    for precomputed in (False, True):
+        tree = ast.parse("send(client.token)")
+        call = tree.body[0].value
+        call.args = Children(call.args)
+        effects._bind_security_parents(tree, tuple(ast.walk(tree)) if precomputed else None)
+        assert getattr(call.args[0], "_security_parent", None) is call
+        assert list(effects.walk_load_attributes(call)) == [call.args[0]]
+
+
 def test_structural_ast_fingerprint_fast_path_parity_sidecars_and_mutation(monkeypatch):
     import ast
     import hashlib
