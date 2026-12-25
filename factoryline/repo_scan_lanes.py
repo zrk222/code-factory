@@ -426,6 +426,8 @@ def _cached_python_lane(scan, root, **options):
         )
         return result
     finally:
+        # A complete hit skips scan(), leaving the private source snapshot in stats.
+        _drop_scan_hooks(stats)
         stats["python_ms"] = round((time.perf_counter() - started) * 1000)
         stats["phase"] = "checking coverage"
 
@@ -493,10 +495,7 @@ def _reuse_python_observations(scan, root, options, stats):
         memo = None
     if not memo and stats.get("prewarm"):
         raise ValueError("Workspace cannot be cached.")
-    try:
-        result = scan(root, **options)
-    finally:
-        _drop_scan_hooks(stats)
+    result = scan(root, **options)
     stable = False
     try:
         if memo and result.get("sources") == memo[2][1] and unchanged():

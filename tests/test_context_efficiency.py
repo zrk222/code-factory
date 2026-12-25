@@ -9139,6 +9139,9 @@ def test_prescan_dedup_cold_repeat_one_edit_parity_and_unretained_ast_fp_cache(
     # 2. Repeat run: full cache hit with byte-identical output
     repeat, repeat_stats = run_cached()
     assert repeat_stats["cache"] == "reused"
+    # The isolated CLI worker serializes stats with the result on a full hit.
+    assert "_prescan" not in repeat_stats
+    assert json.loads(json.dumps(repeat_stats)) == repeat_stats
     assert strip_volatiles(repeat) == strip_volatiles(cold)
 
     # 3. One-edit run: updates cleanly and matches uncached baseline byte-for-byte
