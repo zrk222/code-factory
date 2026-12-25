@@ -6,8 +6,14 @@ from copy import deepcopy
 from pathlib import Path
 import hashlib
 import json
+import weakref
 
-from . import _bind_source_call, fast_ast_nodes
+from . import (
+    _ORIG_ITER_CHILD_NODES,
+    _ORIG_ITER_FIELDS,
+    _bind_source_call,
+    fast_ast_nodes,
+)
 from .atomic_review_audit import db_module_name_facts
 from .migration import (
     _db_apply_column_constraint as _db_apply_column_constraint,
@@ -34,6 +40,21 @@ from functools import partial
 
 
 _DB_PROJECTION = ContextVar("db_projection", default=None)
+_CLEAN_DB_TREES: weakref.WeakSet = weakref.WeakSet()
+
+
+def _db_register_clean_tree(tree) -> None:
+    if type(tree) is ast.Module:
+        _CLEAN_DB_TREES.add(tree)
+
+
+def _db_discard_clean_tree(tree) -> None:
+    if isinstance(tree, ast.Module):
+        _CLEAN_DB_TREES.discard(tree)
+
+
+def _db_is_clean_tree(tree) -> bool:
+    return type(tree) is ast.Module and tree in _CLEAN_DB_TREES
 
 
 def _db_module_nodes(tree):
@@ -50,12 +71,22 @@ def _db_module_nodes(tree):
     return nodes
 
 
-_DB_MIGRATION_ATTRS = frozenset({"create_table", "add_column", "drop_table", "create_index"})
+_DB_MIGRATION_ATTRS = frozenset(
+    {"create_table", "add_column", "drop_table", "create_index"}
+)
 _DB_EXPORT_UNSAFE_CALLS = frozenset(
     {"exec", "eval", "globals", "locals", "vars", "__import__", "setattr", "delattr"}
 )
 _DB_EXPORT_UNSAFE_ATTRS = frozenset(
-    {"connect", "Row", "Path", "contextmanager", "ArgumentParser", "parse_args", "add_argument"}
+    {
+        "connect",
+        "Row",
+        "Path",
+        "contextmanager",
+        "ArgumentParser",
+        "parse_args",
+        "add_argument",
+    }
 )
 
 
@@ -104,11 +135,11 @@ def _db_tree_meta(tree):
             ex, rf = _db_scan_attr_meta(node, store_del, store_del_attrs)
             has_execute |= ex
             has_reflection |= rf
-        elif isinstance(node, call_or_sub):
+        if isinstance(node, call_or_sub):
             mg, rf = _db_scan_call_or_sub(node, store_del)
             has_migration |= mg
             has_reflection |= rf
-        elif isinstance(node, imp_from_cls):
+        if isinstance(node, imp_from_cls):
             import_froms.append(node)
             all_imports.append(node)
         elif isinstance(node, imp_cls):
@@ -130,20 +161,18 @@ def _db_mark_field_context(path, tree=None):
     scope = _DB_PROJECTION.get()
     if scope is not None and hasattr(scope, "has_field_ctx"):
         scope.has_field_ctx.add(path)
-    if isinstance(tree, ast.Module):
-        tree.__dict__.pop("_db_clean_sidecars", None)
+    _db_discard_clean_tree(tree)
 
 
 def _db_mark_callee_context(path, tree=None):
     scope = _DB_PROJECTION.get()
     if scope is not None and hasattr(scope, "has_callee_ctx"):
         scope.has_callee_ctx.add(path)
-    if isinstance(tree, ast.Module):
-        tree.__dict__.pop("_db_clean_sidecars", None)
+    _db_discard_clean_tree(tree)
 
 
 def _db_clear_callee_contexts(tree):
-    if tree.__dict__.get("_db_clean_sidecars") is True:
+    if _db_is_clean_tree(tree):
         return
     for node in _db_module_nodes(tree):
         if isinstance(node, ast.Call):
@@ -1565,13 +1594,25 @@ def _db_python_constructor_called_methods(init, call):
 
 
 def _db_fast_parents(nodes):
+    if (
+        ast.iter_child_nodes is not _ORIG_ITER_CHILD_NODES
+        or ast.iter_fields is not _ORIG_ITER_FIELDS
+    ):
+        return {
+            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
+        }
     parents = {}
     ast_cls, list_cls = ast.AST, list
     for parent in nodes:
+        pt = type(parent)
         ndict = parent.__dict__
-        for field in parent._fields:
+        if pt.__module__ != "ast" or "_fields" in ndict:
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+            continue
+        for field in pt._fields:
             val = ndict.get(field)
-            if type(val) is list_cls:
+            if isinstance(val, list_cls):
                 for item in val:
                     if isinstance(item, ast_cls):
                         parents[item] = parent
@@ -1769,6 +1810,12 @@ def _db_python_export_reference_unsafe(node, aliases, modules, name, parents):
 def _db_python_export_identity_functions():
     return (
         _db_python_export_identity_functions,
+        _db_tree_meta,
+        _db_scan_attr_meta,
+        _db_scan_call_or_sub,
+        _db_fast_parents,
+        _db_collect_call_functions,
+        _db_clear_callee_contexts,
         _db_python_export_scoped_node_unsafe,
         _db_python_export_visible_names,
         _db_python_export_scope_bindings,
@@ -1797,7 +1844,7 @@ def _db_python_witnessed_field_contexts_impl(
     """Attach bounded, source-bound constructor contexts for plain instance fields."""
     rows = [(module, *row[:2]) for module, row in unique.items()]
     for _, _, tree in rows:
-        if tree.__dict__.get("_db_clean_sidecars") is True:
+        if _db_is_clean_tree(tree):
             continue
         for node in _db_module_nodes(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1858,7 +1905,15 @@ def _db_python_witnessed_class(
         return
     for witness in witnesses(rows, module, cls.name, import_module):
         _db_python_record_witness(
-            cls, init, fields, path, digest, witness, called_methods, mutated, owner_tree
+            cls,
+            init,
+            fields,
+            path,
+            digest,
+            witness,
+            called_methods,
+            mutated,
+            owner_tree,
         )
 
 
@@ -3119,198 +3174,6 @@ def _db_validate_queries(tables, queries, gaps):
                     + "."
                     + str(column["name"])
                 )
-
-
-def _db_sqlite_trigger(
-    text, sqlglot, exp, path, digest, index, tables, operations, gaps
-):
-    from hashlib import sha256
-
-    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
-    words = [token.text.upper() for token in tokens]
-    loc = {"path": path, "sha256": digest, "statement": index}
-    invalid = "unsupported_sqlite_trigger:" + path
-    if (
-        len(tokens) < 17
-        or words[:2] != ["CREATE", "TRIGGER"]
-        or words[3] != "BEFORE"
-        or words[4] not in {"INSERT", "UPDATE", "DELETE"}
-        or words[5] != "ON"
-        or tokens[2].token_type.name not in {"VAR", "IDENTIFIER"}
-        or tokens[6].token_type.name not in {"VAR", "IDENTIFIER"}
-        or any(
-            tokens[i].token_type.name in {"STRING", "IDENTIFIER"}
-            for i in (0, 1, 3, 4, 5)
-        )
-    ):
-        gaps.append(invalid)
-        return
-    name, event, target = tokens[2].text, words[4], tokens[6].text
-    key = next((k for k in tables if k.strip('"`[]').lower() == target.lower()), None)
-    if key is None:
-        gaps.append("trigger_target_unresolved:" + path)
-        return
-    if any(
-        op.get("op") == "create_trigger" and op.get("name", "").lower() == name.lower()
-        for op in operations
-    ):
-        gaps.append("duplicate_trigger:" + path)
-        return
-    begin = next(
-        (i for i in range(7, len(tokens)) if tokens[i].token_type.name == "BEGIN"), -1
-    )
-    body = tokens[begin + 1 :] if begin >= 0 else []
-    body_words = [t.text.upper() for t in body]
-    if (
-        begin < 0
-        or len(body) != 10
-        or body_words[:4] != ["SELECT", "RAISE", "(", "ABORT"]
-        or body_words[4] != ","
-        or body[5].token_type.name != "STRING"
-        or any(
-            body[i].token_type.name in {"STRING", "IDENTIFIER"} for i in (0, 1, 3, 8)
-        )
-        or body_words[6:] != [")", ";", "END", ";"]
-    ):
-        gaps.append(invalid)
-        return
-    predicate = None
-    if begin != 7:
-        if words[7] != "WHEN" or tokens[7].token_type.name != "WHEN":
-            gaps.append(invalid)
-            return
-        predicate_text = text[tokens[8].start : tokens[begin].start].strip()
-        predicate = _db_trigger_condition(
-            predicate_text, sqlglot, exp, key, event, tables[key], operations
-        )
-        if predicate is None:
-            gaps.append("trigger_predicate_unresolved:" + path)
-            return
-    operations.append(
-        {
-            "op": "create_trigger",
-            "name": name,
-            "table": key,
-            "timing": "BEFORE",
-            "event": event,
-            "predicate": predicate,
-            "body": "SELECT_RAISE_ABORT",
-            "statement_sha256": sha256(text.encode()).hexdigest(),
-            "source": loc,
-        }
-    )
-
-
-def _db_trigger_condition(text, sqlglot, exp, target, event, table, operations):
-    from hashlib import sha256
-
-    try:
-        result = sqlglot.parse_one(
-            "SELECT " + text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE
-        )
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
-        return None
-    if (
-        not isinstance(result, exp.Select)
-        or len(result.expressions) != 1
-        or any(value for key, value in result.args.items() if key != "expressions")
-    ):
-        return None
-    exists = result.expressions[0]
-    if not isinstance(exists, exp.Exists) or not isinstance(exists.this, exp.Select):
-        return None
-    select = exists.this
-    source = select.args.get("from_")
-    where = select.args.get("where")
-    if (
-        not isinstance(source, exp.From)
-        or not isinstance(source.this, exp.Table)
-        or source.this.args.get("alias")
-        or source.this.db
-        or source.this.catalog
-        or _db_table_name(source.this, "sqlite").strip('"`[]').lower()
-        != target.strip('"`[]').lower()
-        or not isinstance(where, exp.Where)
-        or len(select.expressions) != 1
-        or not isinstance(select.expressions[0], exp.Literal)
-        or select.expressions[0].this != "1"
-        or select.expressions[0].is_string
-        or any(
-            value
-            for key, value in select.args.items()
-            if key not in {"expressions", "from_", "where"}
-        )
-    ):
-        return None
-    tree = _db_trigger_expression(where.this, exp, event, table, operations, target)
-    if tree is None:
-        return None
-    return {
-        "kind": "EXISTS",
-        "table": target,
-        "expression": tree,
-        "sha256": sha256(text.encode()).hexdigest(),
-    }
-
-
-def _db_trigger_expression(node, exp, event, table, operations, target):
-    if isinstance(node, exp.Paren):
-        return _db_trigger_expression(node.this, exp, event, table, operations, target)
-    if isinstance(node, (exp.And, exp.Or, exp.EQ)):
-        left = _db_trigger_expression(node.this, exp, event, table, operations, target)
-        right = _db_trigger_expression(
-            node.expression, exp, event, table, operations, target
-        )
-        if left is not None and right is not None:
-            return {"op": type(node).__name__.upper(), "left": left, "right": right}
-        return None
-    if isinstance(node, exp.Column):
-        return _db_trigger_column(node, event, table, operations, target)
-    return None
-
-
-def _db_trigger_column(column, event, table, operations, target):
-    qualifier = column.table.upper()
-    if (
-        column.db
-        or column.catalog
-        or qualifier not in {"", "NEW", "OLD"}
-        or (qualifier == "NEW" and event == "DELETE")
-        or (qualifier == "OLD" and event == "INSERT")
-    ):
-        return None
-    name = column.name.lower()
-    declared = {str(c["name"]).strip('"`[]').lower() for c in table["columns"]}
-    native_rowid = name == "rowid" and any(
-        op.get("op") == "create_table" and op.get("table") == target
-        for op in operations
-    )
-    if name not in declared and not native_rowid:
-        return None
-    return {"column": name, "scope": qualifier or "TABLE"}
-
-
-def _db_result(status, gaps, manifest, tables, operations, queries, dialect):
-    from hashlib import sha256
-
-    result = {
-        "status": status,
-        "coverage": {
-            "sql_files": sum(x["path"].lower().endswith(".sql") for x in manifest),
-            "python_files": sum(x["path"].lower().endswith(".py") for x in manifest),
-        },
-        "gaps": sorted(set(gaps)),
-        "dialect": dialect,
-        "parser_identity": None,
-        "source_manifest": manifest,
-        "tables": tables,
-        "operations": operations,
-        "queries": queries,
-    }
-    result["graph_digest"] = sha256(
-        json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    return result
 
 
 def _db_python_base_names(tree, symbols, shadowed):

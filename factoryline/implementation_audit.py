@@ -1,6 +1,11 @@
 """AST-only implementation contracts and hash-bound project contract helpers."""
 
 import ast
+from .atomic_review_audit import (
+    fast_stable_import_index,
+    select_contract_candidates,
+    _push_ast_children as _push_ast_children,
+)
 
 from .ops_telemetry import _measure_phase, _measured_phase
 
@@ -514,7 +519,6 @@ def _group_decorator(decorator, definitions, aliases, visiting):
 
 def _bind_resolved_contracts(root, snapshots, contexts, edges, resolved):
     """Apply the caller's import inventory without resolving or reading project files."""
-    from .atomic_review_audit import select_contract_candidates
 
     with _measure_phase("source_index", enabled=bool(snapshots)):
         sub_paths, pairs, srcs, needed = select_contract_candidates(snapshots, resolved)
@@ -522,11 +526,23 @@ def _bind_resolved_contracts(root, snapshots, contexts, edges, resolved):
         return
     indexes = {path: _stable_import_index(snapshots[path]) for path in needed}
     blocked = _unsafe_project_bases(
-        {p: snapshots[p] for p in needed}, resolved, indexes, target_pairs=pairs, target_sources=srcs
+        {p: snapshots[p] for p in needed},
+        resolved,
+        indexes,
+        target_pairs=pairs,
+        target_sources=srcs,
     )
     for path in sub_paths:
         _bind_file_contracts(
-            root, path, snapshots[path], resolved[path], snapshots, contexts, edges, blocked, indexes[path]
+            root,
+            path,
+            snapshots[path],
+            resolved[path],
+            snapshots,
+            contexts,
+            edges,
+            blocked,
+            indexes[path],
         )
 
 
@@ -627,22 +643,8 @@ def _stock_ast_fields():
     return ast.iter_fields is fields and ast.iter_child_nodes is children
 
 
-def _push_ast_children(node, pending, stock):
-    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
-        pending.extend(ast.iter_child_nodes(node))
-        return
-    for field in node._fields:
-        value = node.__dict__.get(field)
-        if isinstance(value, list):
-            pending.extend(item for item in value if isinstance(item, ast.AST))
-        elif isinstance(value, ast.AST):
-            pending.append(value)
-
-
 @_measured_phase("source_index")
 def _stable_import_index(tree):
-    from .atomic_review_audit import fast_stable_import_index
-
     return fast_stable_import_index(tree, _track_import_binding, _stock_ast_fields())
 
 

@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
-from contextvars import ContextVar
+from .test_callback_closure import (
+    record_prefetched_tree as record_prefetched_tree,
+    scan_prefetched_trees as scan_prefetched_trees,
+    take_prefetched_tree as take_prefetched_tree,
+)
 from functools import lru_cache
 import gc
 from hashlib import sha256
@@ -21,7 +25,6 @@ import stat
 import sys
 import tempfile
 from threading import RLock
-from types import SimpleNamespace
 import unicodedata
 import uuid
 from typing import Any
@@ -1615,6 +1618,30 @@ def _yaml_source_map(context):
     return context[1] if isinstance(context, tuple) and len(context) == 2 else None
 
 
+class _ScanBuiltinOwner:
+    """Dynamic scan-context owner so clearing _security_source_model invalidates reuse."""
+
+    __slots__ = (
+        "_security_source_context",
+        "_security_oracle_context",
+        "_security_builtin_identity_cache",
+        "_fallback_model",
+    )
+
+    def __init__(self, src_ctx, ctx, fallback_model):
+        self._security_source_context = src_ctx
+        self._security_oracle_context = ctx
+        self._security_builtin_identity_cache = {}
+        self._fallback_model = fallback_model
+
+    @property
+    def _security_source_model(self):
+        ctx = self._security_oracle_context
+        if type(ctx) is dict and "_security_source_model" in ctx:
+            return ctx.get("_security_source_model")
+        return self._fallback_model
+
+
 def cached_yaml_argument_escapes(module, helpers):
     """Share the YAML argument-escape predicate across files sharing one scan source map."""
     consumer_fn, readonly_fn = helpers[0], helpers[1]
@@ -1634,11 +1661,8 @@ def cached_yaml_argument_escapes(module, helpers):
         hit = batch_index.get(key)
         if hit is not None and hit[0] == snap:
             return hit[1]
-        owner = SimpleNamespace(
-            _security_source_context=src_ctx,
-            _security_oracle_context=ctx,
-            _security_source_model=getattr(module, "_security_source_model", None),
-            _security_builtin_identity_cache={},
+        owner = _ScanBuiltinOwner(
+            src_ctx, ctx, getattr(module, "_security_source_model", None)
         )
 
         def argument_escapes(node, local_aliases, parents):
@@ -1871,54 +1895,6 @@ def consume_prescan_inputs(
     return read_inputs(), read_config()
 
 
-_PREFETCHED_SOURCE_ASTS: ContextVar[dict | None] = ContextVar(
-    "prefetched_source_asts", default=None
-)
-_STOCK_ARA_AST_PARSE = ast.parse
-
-
-@contextmanager
-def scan_prefetched_trees():
-    """Hold single-use verified ASTs parsed during pytest collection within one scan."""
-    store: dict = {}
-    token = _PREFETCHED_SOURCE_ASTS.set(store)
-    try:
-        yield store
-    finally:
-        store.clear()
-        _PREFETCHED_SOURCE_ASTS.reset(token)
-
-
-def record_prefetched_tree(path, raw: bytes, digest: str, tree) -> None:
-    """Record a freshly parsed AST for same-scan reuse only when ast.parse is stock."""
-    store = _PREFETCHED_SOURCE_ASTS.get()
-    if (
-        store is not None
-        and ast.parse is _STOCK_ARA_AST_PARSE
-        and type(tree) is ast.Module
-        and isinstance(raw, bytes)
-        and isinstance(digest, str)
-        and len(store) < 2048
-    ):
-        store[path] = (raw, digest, tree)
-
-
-def take_prefetched_tree(path, raw: bytes, digest: str, stock_parse_ok: bool):
-    """Consume a verified same-scan AST once when exact bytes, digest, and parser match."""
-    store = _PREFETCHED_SOURCE_ASTS.get()
-    if not stock_parse_ok or store is None:
-        return None
-    entry = store.pop(path, None)
-    if (
-        entry is not None
-        and entry[1] == digest
-        and entry[0] == raw
-        and type(entry[2]) is ast.Module
-    ):
-        return entry[2]
-    return None
-
-
 def _file_contract_targets(tree, imports, snapshots):
     targets = set()
     for child in tree.body:
@@ -1954,7 +1930,8 @@ def select_contract_candidates(snapshots, resolved):
             for src, sym in resolved[path].values()
         )
     }
-    return subclass_paths, target_pairs, target_sources, [p for p in snapshots if p in needed]
+    ordered = [p for p in snapshots if p in needed]
+    return subclass_paths, target_pairs, target_sources, ordered
 
 
 def _append_ast_children_fast(node, append, extend, stock_fields: bool):
@@ -1968,7 +1945,7 @@ def _append_ast_children_fast(node, append, extend, stock_fields: bool):
     ast_cls, list_cls = ast.AST, list
     for field in nt._fields:
         value = ndict.get(field)
-        if type(value) is list_cls:
+        if isinstance(value, list_cls):
             for item in value:
                 if isinstance(item, ast_cls):
                     append(item)
@@ -1984,7 +1961,8 @@ def fast_stable_import_index(tree, track_fn, stock_fields: bool):
             track_fn(stmt, unstable, module_calls, imports)
     pending = [tree]
     pop, append, extend = pending.pop, pending.append, pending.extend
-    relevant = (ast.Call, ast.Attribute, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    relevant = (ast.Call, ast.Attribute, *defs)
     store_del = (ast.Store, ast.Del)
     while pending:
         node = pop()
@@ -1995,3 +1973,14 @@ def fast_stable_import_index(tree, track_fn, stock_fields: bool):
         _append_ast_children_fast(node, append, extend, stock_fields)
     return imports, unstable, module_calls
 
+
+def _push_ast_children(node, pending, stock):
+    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
+        pending.extend(ast.iter_child_nodes(node))
+        return
+    for field in node._fields:
+        value = node.__dict__.get(field)
+        if isinstance(value, list):
+            pending.extend(item for item in value if isinstance(item, ast.AST))
+        elif isinstance(value, ast.AST):
+            pending.append(value)

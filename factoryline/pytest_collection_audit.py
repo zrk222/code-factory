@@ -29,6 +29,7 @@ from .fixture_scope_value_audit import (
 )
 from .runtime_audit_common import RuntimeAuditError
 from .test_callback_closure import (
+    record_prefetched_tree,
     SELECTION_HOOK as _SELECTION_HOOK,
     disables_external_plugin,
     split_inactive_collection_hooks,
@@ -299,8 +300,6 @@ def _pytest_collection_source_identity(
                 raise OSError("oversized hook source")
             tree = ast.parse(data, filename=relative)
             if not is_conftest:
-                from .atomic_review_audit import record_prefetched_tree
-
                 record_prefetched_tree(path, data, sha256(data).hexdigest(), tree)
         except (
             SyntaxError,

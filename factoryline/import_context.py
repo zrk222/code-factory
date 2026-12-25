@@ -45,6 +45,9 @@ from copy import deepcopy
 from collections import OrderedDict, defaultdict
 
 from .database_context_audit import (
+    _db_collect_call_functions,
+    _db_mark_callee_context,
+    _db_tree_meta,
     _DB_PROJECTION,
     _db_module_nodes,
     _db_python_call as _db_python_call,
@@ -4365,7 +4368,6 @@ def _db_python_witnessed_field_contexts(unique, import_module):
 
 def _db_python_call_contexts(unique, import_module):
     """Bind direct, unshadowed calls to captured resource-bearing functions."""
-    from .database_context_audit import _db_collect_call_functions
 
     rows = [(module, *row[:2]) for module, row in unique.items()]
     functions = _db_collect_call_functions(
@@ -4376,21 +4378,19 @@ def _db_python_call_contexts(unique, import_module):
     )
     if not functions:
         return
-    project_trees = [(module, tree) for module, _, tree in rows]
-    func_modules = {m for m, _ in functions}
+    trees = [(module, tree) for module, _, tree in rows]
+    owners = {m for m, _ in functions}
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
         if isinstance(digest, str):
             _db_python_bind_tree_calls(
-                module, path, tree, digest, functions, project_trees, import_module, func_modules
+                module, path, tree, digest, functions, trees, import_module, owners
             )
 
 
 def _db_python_bind_tree_calls(
-    module, path, tree, digest, functions, project_trees, import_module, func_modules=None
+    module, path, tree, digest, functions, trees, import_module, owners=None
 ):
-    from .database_context_audit import _db_mark_callee_context, _db_tree_meta
-
     import_froms = _db_tree_meta(tree)[1]
     # Resolve only matching imports, preserving duplicates and lexical order.
     imports = defaultdict(list)
@@ -4400,7 +4400,7 @@ def _db_python_bind_tree_calls(
             a.asname or a.name for a in node.names if (provider, a.name) in functions
         }:
             imports[local].append(node)
-    if not imports and (func_modules is not None and module not in func_modules):
+    if not imports and (owners is not None and module not in owners):
         return
     nodes = _db_module_nodes(tree)
     parents = (
@@ -4435,7 +4435,7 @@ def _db_python_bind_tree_calls(
             local,
             function,
             provider_module,
-            project_trees,
+            trees,
             import_module,
             stability,
         ):

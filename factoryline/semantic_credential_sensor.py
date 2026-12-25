@@ -276,7 +276,15 @@ def _remember_builtin_check(module, check, name):
 
 def _scan_replaces_builtin(owner, name):
     """Check every captured source, since any file can patch a shared builtin."""
-    return _effects.scan_replaces_builtin(owner, name, sha256, source_replaces_builtin)
+    from .finite_capture import _verified_foreign_snapshot_tree
+
+    return _effects.scan_replaces_builtin(
+        owner,
+        name,
+        sha256,
+        source_replaces_builtin,
+        verified_tree_fn=_verified_foreign_snapshot_tree,
+    )
 
 
 def _yaml_readonly_builtin_use(node, aliases, parents, owner):
@@ -322,6 +330,11 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         _scan_replaces_builtin,
         _remember_builtin_check,
         source_replaces_builtin,
+        _effects.scan_replaces_builtin,
+        _effects._scan_source_replaces_builtin,
+        _effects._verified_snapshot_ast,
+        _effects.re.search,
+        _effects.ast.parse,
     )
     return _provider_identity_uncertain(
         module,

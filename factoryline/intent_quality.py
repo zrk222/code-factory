@@ -35,6 +35,9 @@ from . import database_context_audit, migration
 from . import fast_ast_nodes, tree_index
 from .database_context_audit import (
     _DB_PROJECTION,
+    _db_register_clean_tree,
+    _db_discard_clean_tree,
+    _db_tree_meta,
     _db_module_nodes,
     _db_alter,
     _db_alter_action,
@@ -69,14 +72,9 @@ from .database_context_audit import (
     _db_remove_column,
     _db_rename_column,
     _db_rename_table,
-    _db_result,
-    _db_sqlite_trigger,
     _db_sqlite_type_tokens,
     _db_table_constraint_references,
     _db_table_name,
-    _db_trigger_column,
-    _db_trigger_condition,
-    _db_trigger_expression,
     _db_valid_create_items,
     _db_validate_autoincrement,
     _db_validate_foreign_keys,
@@ -3096,12 +3094,28 @@ def bind_project_contracts(root, snapshots, contexts, edges, resolved_imports=No
 
 def project_contract_helpers():
     """Include every contract resolver in process-local cache identity."""
+    from .atomic_review_audit import (
+        _append_ast_children_fast,
+        _file_contract_targets,
+        fast_stable_import_index,
+        record_prefetched_tree,
+        scan_prefetched_trees,
+        select_contract_candidates,
+        take_prefetched_tree,
+    )
 
     return (
         exec_sensor,
         literal_exec_rejected,
         bind_project_contracts,
         _bind_resolved_contracts,
+        select_contract_candidates,
+        _file_contract_targets,
+        fast_stable_import_index,
+        _append_ast_children_fast,
+        record_prefetched_tree,
+        scan_prefetched_trees,
+        take_prefetched_tree,
         _capture_project_imports,
         _project_import_views,
         _bind_file_contracts,
@@ -3788,6 +3802,7 @@ def _oracle_source_snapshots(
             digest = sha256(data).hexdigest()
             reused = take_prefetched_tree(path, data, digest, stock_parse_ok)
             if reused is not None:
+                _clear_analysis_sidecars(reused)
                 tree = measure_parse(lambda *a, **k: reused, data, root, path)
             else:
                 tree = measure_parse(ast.parse, data, root, path)
@@ -3797,7 +3812,7 @@ def _oracle_source_snapshots(
                 node._oracle_layout = None
             for node in fast_ast_nodes(tree):
                 node.__dict__["_scan_bound_names"] = None
-            tree.__dict__["_db_clean_sidecars"] = True
+            _db_register_clean_tree(tree)
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
             continue
@@ -3835,12 +3850,63 @@ def database_structure(
     return _database_structure(sources, dialect, migration_order)
 
 
-def _db_streamed_sources(root, inventory, read_source, snapshots, *, defer_parse=False):
+def _database_context_discovery(
+    root, paths, gaps, python_gaps, python_inventory, selected, database_signals
+):
+    return {
+        "sql_files": len(paths),
+        "paths": paths,
+        "configuration_present": (root / "factory.database.json").exists()
+        or (root / "factory.database.json").is_symlink(),
+        "inventory_complete": not any(
+            "discovery" in gap or "limit" in gap for gap in gaps
+        )
+        and not python_gaps,
+        "python_sources_complete": not python_gaps,
+        "python_sources_discovered": len(python_inventory or []),
+        "python_sources_selected": sum(
+            path.lower().endswith(".py") for path in selected
+        ),
+        "source_selection": "all_retained_python_when_database_signaled"
+        if database_signals
+        else "not_applicable",
+    }
+
+
+def _database_python_inventory_gaps(python_inventory):
+    if python_inventory is None:
+        return ["database_python_inventory_unverified"]
+    gaps = []
+    for item in python_inventory:
+        path = item.get("path", "")
+        state = item.get("state")
+        if state != "read":
+            gaps.append(f"database_python_source_{state or 'unverified'}:{path}")
+        elif not item.get("retained"):
+            gaps.append(f"database_python_source_retention_limit:{path}")
+    return gaps
+
+
+def _empty_database_projection():
+    return {
+        "status": "NOT_APPLICABLE",
+        "gaps": [],
+        "tables": [],
+        "queries": [],
+        "operations": [],
+        "source_manifest": [],
+    }
+
+
+def _db_streamed_sources(
+    root, inventory, read_source, snapshots, *, defer_parse=False, expected_digests=None
+):
     """Examine files whose bytes were not kept, holding one file's bytes at a time.
 
     The projection needs only a parsed tree, a digest and a size for Python. A
     file that changed or cannot be read, decoded or parsed keeps its row and gap.
     """
+
     streamed = SimpleNamespace(files={}, trees={}, deferred={}, signaled=False)
     rows = []
     for row in inventory or ():
@@ -3850,16 +3916,21 @@ def _db_streamed_sources(root, inventory, read_source, snapshots, *, defer_parse
                 raw = read_source(root, path)
                 text = raw.decode("utf-8", errors="strict")
                 digest = sha256(raw).hexdigest()
+                if (
+                    expected_digests is not None
+                    and expected_digests.get(path) != digest
+                ):
+                    raise ValueError("source changed during the scan")
                 tree = (snapshots or {}).get(root / path)
                 if isinstance(tree, ast.Module):
                     if getattr(tree, "_oracle_source_sha256", None) != digest:
                         raise ValueError("source changed during the scan")
                     streamed.trees[path] = tree
                 elif defer_parse:
-                    streamed.deferred[path] = (root, read_source, digest)
+                    streamed.deferred[path] = digest
                 else:
                     tree = ast.parse(text, filename=path)
-                    tree.__dict__["_db_clean_sidecars"] = True
+                    _db_register_clean_tree(tree)
                     streamed.trees[path] = tree
             except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
                 rows.append(row)
@@ -3869,26 +3940,6 @@ def _db_streamed_sources(root, inventory, read_source, snapshots, *, defer_parse
             row = {**row, "retained": True}
         rows.append(row)
     return streamed, None if inventory is None else rows
-
-
-def _db_resolve_deferred_trees(deferred, python_trees):
-    """Parse deferred streamed files only after a DB cache miss, preserving exact error semantics."""
-    failed = []
-    resolved = dict(python_trees or {})
-    for path, (root, read_source, expected_digest) in (deferred or {}).items():
-        if isinstance(resolved.get(path), ast.Module):
-            continue
-        try:
-            raw = read_source(root, path)
-            text = raw.decode("utf-8", errors="strict")
-            if sha256(raw).hexdigest() != expected_digest:
-                raise ValueError("source changed during the scan")
-            tree = ast.parse(text, filename=path)
-            tree.__dict__["_db_clean_sidecars"] = True
-            resolved[path] = tree
-        except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
-            failed.append(path)
-    return resolved, failed
 
 
 def _sqlite_only_sources(sources):
@@ -3915,8 +3966,17 @@ def _sqlite_projection_confirmed(result, candidates):
     )
 
 
+def _db_miss_or(fallback, cache_only):
+    return {"_deferred_cache_miss": True} if cache_only else fallback
+
+
 def _database_structure(
-    sources, dialect, migration_order, python_trees=None, streamed=None, deferred_streamed=None
+    sources,
+    dialect,
+    migration_order,
+    python_trees=None,
+    streamed=None,
+    cache_only=False,
 ):
     """Project database facts, optionally reusing only invocation-owned trees."""
     from hashlib import sha256 as _sha256
@@ -3925,8 +3985,11 @@ def _database_structure(
 
     dialect_key = {"postgresql": "postgres", "sqlite3": "sqlite"}.get(dialect, dialect)
     if dialect_key not in {"postgres", "sqlite"}:
-        return _db_result(
-            "UNSUPPORTED", ["unsupported_dialect"], [], [], [], [], dialect_key
+        return _db_miss_or(
+            _db_result(
+                "UNSUPPORTED", ["unsupported_dialect"], [], [], [], [], dialect_key
+            ),
+            cache_only,
         )
     manifest, inputs, gaps, sql_count = _db_inventory(sources, _sha256)
     for path, (digest, size) in (streamed or {}).items():
@@ -3940,11 +4003,17 @@ def _database_structure(
     )
     gaps.extend(order_gaps)
     if gaps:
-        return _db_result("INCOMPLETE", gaps, manifest, [], [], [], dialect_key)
+        return _db_miss_or(
+            _db_result("INCOMPLETE", gaps, manifest, [], [], [], dialect_key),
+            cache_only,
+        )
     parser = _db_load_parser()
     if parser is None:
-        return _db_result(
-            "UNSUPPORTED", ["parser_unavailable"], manifest, [], [], [], dialect_key
+        return _db_miss_or(
+            _db_result(
+                "UNSUPPORTED", ["parser_unavailable"], manifest, [], [], [], dialect_key
+            ),
+            cache_only,
         )
     sqlglot, exp, parser_version = parser
     code_identity = _db_code_identity(inspect, _sha256)
@@ -3954,12 +4023,8 @@ def _database_structure(
     cached = _db_cache_read(cache_key)
     if cached is not None:
         return cached
-    if deferred_streamed:
-        python_trees, failed_paths = _db_resolve_deferred_trees(
-            deferred_streamed, python_trees
-        )
-        if failed_paths:
-            return {"_deferred_parse_failed": failed_paths}
+    if cache_only:
+        return {"_deferred_cache_miss": True}
     tables, operations, queries = _db_project_sources(
         inputs, sqlglot, exp, dialect_key, python_trees, gaps
     )
@@ -4153,6 +4218,7 @@ def _db_code_identity(inspect, digest_fn):
         _db_apply_migration_order,
         _db_load_parser,
         _db_code_identity,
+        _db_streamed_sources,
         _db_project_sources,
         _db_module_nodes,
         fast_ast_nodes,
@@ -4412,8 +4478,7 @@ def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
         scope.has_field_ctx.clear()
         scope.unique_paths.clear()
         for tree in (python_trees or {}).values():
-            if isinstance(tree, ast.Module):
-                tree.__dict__.pop("_db_clean_sidecars", None)
+            _db_discard_clean_tree(tree)
 
 
 def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
@@ -4680,8 +4745,18 @@ def _db_read_python(
         return
     tree = parsed_tree
     symbols, shadowed = _db_python_symbols(tree)
+    from . import import_context as _ic
+
     scope = _DB_PROJECTION.get()
-    cm_hit = getattr(scope, "cm_cache", {}).get(tree) if scope is not None else None
+    stock_cm = (
+        _db_python_contextmanagers is _ic._db_python_contextmanagers
+        and _db_python_guarded_contextmanagers is _ic._db_python_guarded_contextmanagers
+    )
+    cm_hit = (
+        getattr(scope, "cm_cache", {}).get(tree)
+        if (scope is not None and stock_cm)
+        else None
+    )
     if cm_hit is not None:
         symbols.update(cm_hit[0])
         symbols.update(cm_hit[1])
@@ -4731,7 +4806,6 @@ def _db_read_python(
 
 def _db_python_has_unimplemented_migration(tree):
     """Detect migration calls that remain outside the supported projection."""
-    from .database_context_audit import _db_tree_meta
 
     scope = _DB_PROJECTION.get()
     if scope is not None and isinstance(tree, ast.Module):
@@ -5690,3 +5764,189 @@ def resolve_imported_ddl_tables(
     result["tables"] = [all_resolved[k] for k in sorted(all_resolved)]
     result["status"] = "INCOMPLETE" if merged_gaps else "COMPLETE"
     return sorted(consulted_map)
+
+
+def _db_sqlite_trigger(
+    text, sqlglot, exp, path, digest, index, tables, operations, gaps
+):
+    tokens = sqlglot.Dialect.get_or_raise("sqlite").tokenize(text)
+    words = [token.text.upper() for token in tokens]
+    loc = {"path": path, "sha256": digest, "statement": index}
+    invalid = "unsupported_sqlite_trigger:" + path
+    if (
+        len(tokens) < 17
+        or words[:2] != ["CREATE", "TRIGGER"]
+        or words[3] != "BEFORE"
+        or words[4] not in {"INSERT", "UPDATE", "DELETE"}
+        or words[5] != "ON"
+        or tokens[2].token_type.name not in {"VAR", "IDENTIFIER"}
+        or tokens[6].token_type.name not in {"VAR", "IDENTIFIER"}
+        or any(
+            tokens[i].token_type.name in {"STRING", "IDENTIFIER"}
+            for i in (0, 1, 3, 4, 5)
+        )
+    ):
+        gaps.append(invalid)
+        return
+    name, event, target = tokens[2].text, words[4], tokens[6].text
+    key = next((k for k in tables if k.strip('"`[]').lower() == target.lower()), None)
+    if key is None:
+        gaps.append("trigger_target_unresolved:" + path)
+        return
+    if any(
+        op.get("op") == "create_trigger" and op.get("name", "").lower() == name.lower()
+        for op in operations
+    ):
+        gaps.append("duplicate_trigger:" + path)
+        return
+    begin = next(
+        (i for i in range(7, len(tokens)) if tokens[i].token_type.name == "BEGIN"), -1
+    )
+    body = tokens[begin + 1 :] if begin >= 0 else []
+    body_words = [t.text.upper() for t in body]
+    if (
+        begin < 0
+        or len(body) != 10
+        or body_words[:4] != ["SELECT", "RAISE", "(", "ABORT"]
+        or body_words[4] != ","
+        or body[5].token_type.name != "STRING"
+        or any(
+            body[i].token_type.name in {"STRING", "IDENTIFIER"} for i in (0, 1, 3, 8)
+        )
+        or body_words[6:] != [")", ";", "END", ";"]
+    ):
+        gaps.append(invalid)
+        return
+    predicate = None
+    if begin != 7:
+        if words[7] != "WHEN" or tokens[7].token_type.name != "WHEN":
+            gaps.append(invalid)
+            return
+        predicate_text = text[tokens[8].start : tokens[begin].start].strip()
+        predicate = _db_trigger_condition(
+            predicate_text, sqlglot, exp, key, event, tables[key], operations
+        )
+        if predicate is None:
+            gaps.append("trigger_predicate_unresolved:" + path)
+            return
+    operations.append(
+        {
+            "op": "create_trigger",
+            "name": name,
+            "table": key,
+            "timing": "BEFORE",
+            "event": event,
+            "predicate": predicate,
+            "body": "SELECT_RAISE_ABORT",
+            "statement_sha256": sha256(text.encode()).hexdigest(),
+            "source": loc,
+        }
+    )
+
+
+def _db_trigger_condition(text, sqlglot, exp, target, event, table, operations):
+    try:
+        result = sqlglot.parse_one(
+            "SELECT " + text, read="sqlite", error_level=sqlglot.ErrorLevel.RAISE
+        )
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return None
+    if (
+        not isinstance(result, exp.Select)
+        or len(result.expressions) != 1
+        or any(value for key, value in result.args.items() if key != "expressions")
+    ):
+        return None
+    exists = result.expressions[0]
+    if not isinstance(exists, exp.Exists) or not isinstance(exists.this, exp.Select):
+        return None
+    select = exists.this
+    source = select.args.get("from_")
+    where = select.args.get("where")
+    if (
+        not isinstance(source, exp.From)
+        or not isinstance(source.this, exp.Table)
+        or source.this.args.get("alias")
+        or source.this.db
+        or source.this.catalog
+        or _db_table_name(source.this, "sqlite").strip('"`[]').lower()
+        != target.strip('"`[]').lower()
+        or not isinstance(where, exp.Where)
+        or len(select.expressions) != 1
+        or not isinstance(select.expressions[0], exp.Literal)
+        or select.expressions[0].this != "1"
+        or select.expressions[0].is_string
+        or any(
+            value
+            for key, value in select.args.items()
+            if key not in {"expressions", "from_", "where"}
+        )
+    ):
+        return None
+    tree = _db_trigger_expression(where.this, exp, event, table, operations, target)
+    if tree is None:
+        return None
+    return {
+        "kind": "EXISTS",
+        "table": target,
+        "expression": tree,
+        "sha256": sha256(text.encode()).hexdigest(),
+    }
+
+
+def _db_trigger_expression(node, exp, event, table, operations, target):
+    if isinstance(node, exp.Paren):
+        return _db_trigger_expression(node.this, exp, event, table, operations, target)
+    if isinstance(node, (exp.And, exp.Or, exp.EQ)):
+        left = _db_trigger_expression(node.this, exp, event, table, operations, target)
+        right = _db_trigger_expression(
+            node.expression, exp, event, table, operations, target
+        )
+        if left is not None and right is not None:
+            return {"op": type(node).__name__.upper(), "left": left, "right": right}
+        return None
+    if isinstance(node, exp.Column):
+        return _db_trigger_column(node, event, table, operations, target)
+    return None
+
+
+def _db_trigger_column(column, event, table, operations, target):
+    qualifier = column.table.upper()
+    if (
+        column.db
+        or column.catalog
+        or qualifier not in {"", "NEW", "OLD"}
+        or (qualifier == "NEW" and event == "DELETE")
+        or (qualifier == "OLD" and event == "INSERT")
+    ):
+        return None
+    name = column.name.lower()
+    declared = {str(c["name"]).strip('"`[]').lower() for c in table["columns"]}
+    native_rowid = name == "rowid" and any(
+        op.get("op") == "create_table" and op.get("table") == target
+        for op in operations
+    )
+    if name not in declared and not native_rowid:
+        return None
+    return {"column": name, "scope": qualifier or "TABLE"}
+
+
+def _db_result(status, gaps, manifest, tables, operations, queries, dialect):
+    result = {
+        "status": status,
+        "coverage": {
+            "sql_files": sum(x["path"].lower().endswith(".sql") for x in manifest),
+            "python_files": sum(x["path"].lower().endswith(".py") for x in manifest),
+        },
+        "gaps": sorted(set(gaps)),
+        "dialect": dialect,
+        "parser_identity": None,
+        "source_manifest": manifest,
+        "tables": tables,
+        "operations": operations,
+        "queries": queries,
+    }
+    result["graph_digest"] = sha256(
+        json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return result

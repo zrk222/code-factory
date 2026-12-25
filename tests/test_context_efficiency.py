@@ -9484,8 +9484,13 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
     dig = hashlib.sha256(raw).hexdigest()
     tree = ast.parse(raw)
     with ara.scan_prefetched_trees():
+        # MEDIUM-2: record_prefetched_tree rejects mismatched digest.
+        ara.record_prefetched_tree(p, raw, "0" * 64, tree)
+        assert ara.take_prefetched_tree(p, raw, "0" * 64, True) is None
+        # MEDIUM-2: take_prefetched_tree pops entry even when stock_parse_ok=False.
         ara.record_prefetched_tree(p, raw, dig, tree)
         assert ara.take_prefetched_tree(p, raw, dig, False) is None
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
         ara.record_prefetched_tree(p, raw, dig, tree)
         assert ara.take_prefetched_tree(p, b"other\n", dig, True) is None
         ara.record_prefetched_tree(p, raw, dig, tree)
@@ -9500,8 +9505,34 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
         monkeypatch.undo()
         assert ara.take_prefetched_tree(p, raw, dig, True) is None
 
-    # 2. Lazy warm DB streaming hits cache without parsing, detects SyntaxError and TOCTOU drift
-    #    on cache miss, and falls back to eager parse when ast.parse is monkeypatched.
+    # HIGH-5: Forged _db_callee_context on prefetched tree is scrubbed by _oracle_source_snapshots,
+    #         and external _db_clean_sidecars=True attribute is never trusted.
+    dirty_raw = b"import sqlite3\ndef run():\n    f()\n"
+    dirty_dig = hashlib.sha256(dirty_raw).hexdigest()
+    dirty_p = tmp_path / "dirty_prefetch.py"
+    dirty_tree = ast.parse(dirty_raw)
+    dirty_tree.body[1].body[0].value._db_callee_context = {"forged": True}
+    with ara.scan_prefetched_trees():
+        ara.record_prefetched_tree(dirty_p, dirty_raw, dirty_dig, dirty_tree)
+        snaps_clean = iq._oracle_source_snapshots(
+            tmp_path,
+            [dirty_p],
+            {dirty_p: dirty_raw},
+            ra._security_source_bytes,
+            ra._measure_parse,
+            RuntimeError,
+            1_000_000,
+        )
+    assert not hasattr(snaps_clean[dirty_p].body[1].body[0].value, "_db_callee_context")
+    ext_dirty = ast.parse(dirty_raw)
+    ext_dirty._db_clean_sidecars = True
+    ext_dirty.body[1].body[0].value._db_callee_context = {"forged": True}
+    dca._db_clear_callee_contexts(ext_dirty)
+    assert not hasattr(ext_dirty.body[1].body[0].value, "_db_callee_context")
+
+    # 2. Lazy warm DB streaming hits cache without parsing, matches eager mode bit-for-bit on
+    #    BLOCKER-1 (non-signaled SyntaxError, limit-gap + SyntaxError), HIGH-1 (discovery/digest
+    #    parity on SyntaxError & TOCTOU), and monkeypatched ast.parse.
     ws = tmp_path / "dbws"
     ws.mkdir()
     app = ws / "app.py"
@@ -9513,28 +9544,54 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
     cold_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
     assert cold_db["queries"]
 
-    # Warm hit: deferred streaming must not call ast.parse for app.py.
-    orig_parse = ast.parse
-    parse_calls = []
-
-    def counting_parse(src, *a, **kw):
-        parse_calls.append(kw.get("filename"))
-        return orig_parse(src, *a, **kw)
-
-    # Test cache hit directly through _db_streamed_sources(defer_parse=True)
-    streamed, inv2 = iq._db_streamed_sources(
+    # Warm hit: deferred streaming skips ast.parse and matches cold_db identically.
+    streamed, _ = iq._db_streamed_sources(
         ws, inv, ra._security_source_bytes, None, defer_parse=True
     )
     assert "app.py" in streamed.deferred and not streamed.trees
     warm_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
-    assert warm_db["graph_digest"] == cold_db["graph_digest"]
-    assert warm_db["queries"] == cold_db["queries"]
+    assert warm_db == cold_db
 
-    # Cache miss with SyntaxError must still yield INCOMPLETE + retention_limit gap.
+    # BLOCKER-1 Repro A: non-signaled SyntaxError file must stay INCOMPLETE (never NOT_APPLICABLE).
+    ws_ns = tmp_path / "dbws_nosig"
+    ws_ns.mkdir()
+    (ws_ns / "broken.py").write_bytes(b"def broken(:\n")
+    inv_ns = [{"path": "broken.py", "state": "read", "retained": False}]
+    ns_deferred = ce._database_workspace_context(
+        ws_ns, {}, ra._security_source_bytes, inv_ns, _allow_defer=True
+    )
+    ns_eager = ce._database_workspace_context(
+        ws_ns, {}, ra._security_source_bytes, inv_ns, _allow_defer=False
+    )
+    assert ns_deferred == ns_eager
+    assert ns_deferred["status"] == "INCOMPLETE"
+    assert ns_deferred["gaps"] == ["database_python_source_retention_limit:broken.py"]
+    assert ns_deferred["discovery"]["inventory_complete"] is False
+    assert ns_deferred["discovery"]["python_sources_complete"] is False
+
+    # BLOCKER-1 Repro B + HIGH-1: SyntaxError alongside >1MiB .sql file matches eager bit-for-bit.
+    (ws / "big.sql").write_bytes(b"SELECT 1;\n" * 120_000)
     app.write_bytes(b"import sqlite3\ndef broken(:\n")
-    bad_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
-    assert bad_db["status"] == "INCOMPLETE"
-    assert "database_python_source_retention_limit:app.py" in bad_db["gaps"]
+    bad_deferred = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=True
+    )
+    bad_eager = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=False
+    )
+    assert bad_deferred == bad_eager
+    assert "database_python_source_retention_limit:app.py" in bad_deferred["gaps"]
+    (ws / "big.sql").unlink()
+
+    # HIGH-1: Signaled SyntaxError alone matches eager discovery/digest bit-for-bit.
+    bad_only_def = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=True
+    )
+    bad_only_eag = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=False
+    )
+    assert bad_only_def == bad_only_eag
+    assert bad_only_def["discovery"]["source_selection"] == "not_applicable"
+    assert "python_sources_streamed" not in bad_only_def["discovery"]
 
     # Cache miss with TOCTOU disk mutation between digest and deferred parse must fail closed.
     app.write_bytes(valid_src + b"# mutated\n")
@@ -9551,40 +9608,130 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
     assert "database_python_source_retention_limit:app.py" in toctou_db["gaps"]
 
     # Monkeypatched ast.parse forces eager parsing (defer_parse=False).
+    orig_parse = ast.parse
+    parse_calls = []
+
+    def counting_parse(src, *a, **kw):
+        parse_calls.append(kw.get("filename"))
+        return orig_parse(src, *a, **kw)
+
     app.write_bytes(valid_src)
     monkeypatch.setattr(ast, "parse", counting_parse)
     ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
     monkeypatch.undo()
     assert "app.py" in parse_calls
 
-    # 3. _db_python_context_export_stable + _db_tree_meta preserve reflection/attr rejection
-    #    and _db_project_sources strips _db_clean_sidecars while clearing reused dirty trees.
+    # 3. _db_python_context_export_stable + _db_fast_parents + _db_tree_meta parity
+    #    including HIGH-3 (DerivedList, monkeypatched ast.iter_child_nodes, @property Call)
+    #    and LOW-1 (multi-inheritance AST subclass) and LOW-2 (monkeypatched iq._db_python_contextmanagers).
+    class DerivedList(list):
+        pass
+
     t_clean = ast.parse("def helper():\n    return 1\n")
     t_refl = ast.parse("setattr(obj, 'x', 1)\n")
     t_attr = ast.parse("mod.helper = lambda: 2\n")
+    t_shadow = ast.parse(
+        "from m import helper\ndef f():\n    helper = lambda: None\n    return helper\n"
+    )
+    t_shadow.body[1].body = DerivedList(t_shadow.body[1].body)
     scope = SimpleNamespace(
-        nodes={}, symbols={}, remaining=3_000_000, meta={}, cm_cache={},
-        has_callee_ctx=set(), has_field_ctx=set(), unique_paths=set(), exports_scanned=False,
+        nodes={},
+        symbols={},
+        remaining=3_000_000,
+        meta={},
+        cm_cache={},
+        has_callee_ctx=set(),
+        has_field_ctx=set(),
+        unique_paths=set(),
+        exports_scanned=False,
     )
     tok = dca._DB_PROJECTION.set(scope)
     try:
-        assert dca._db_python_context_export_stable(
-            [("m", t_clean)], "m", "helper", iq._db_python_import_module
-        ) is True
-        assert dca._db_python_context_export_stable(
-            [("m", t_clean), ("other", t_refl)], "m", "helper", iq._db_python_import_module
-        ) is False
-        assert dca._db_python_context_export_stable(
-            [("m", t_clean), ("other", t_attr)], "m", "helper", iq._db_python_import_module
-        ) is False
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean)], "m", "helper", iq._db_python_import_module
+            )
+            is True
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("s", t_shadow)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is True
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("other", t_refl)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is False
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("other", t_attr)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is False
+        )
+
+        # HIGH-3: @property ast.Call subclass + monkeypatched ast.iter_child_nodes.
+        class PropCall(ast.Call):
+            def __init__(self, target):
+                self._target = target
+                self.args = []
+                self.keywords = []
+
+            @property
+            def func(self):
+                return self._target
+
+        nm = ast.Name(id="helper", ctx=ast.Load())
+        pc = PropCall(nm)
+        assert dca._db_fast_parents([pc, nm])[nm] is pc
+        iter_seen = []
+        orig_iter = ast.iter_child_nodes
+        monkeypatch.setattr(
+            ast, "iter_child_nodes", lambda n: (iter_seen.append(n), orig_iter(n))[1]
+        )
+        assert dca._db_fast_parents([pc, nm])[nm] is pc
+        monkeypatch.undo()
+        assert iter_seen
+
+        # LOW-1: Dual(ast.Attribute, ast.Call) triggers both attr & call checks.
+        class DualNode(ast.Attribute, ast.Call):
+            pass
+
+        dual = DualNode()
+        dual.attr = "execute"
+        dual.ctx = ast.Load()
+        dual.func = ast.Name(id="setattr", ctx=ast.Load())
+        dual.value = ast.Name(id="x", ctx=ast.Load())
+        dual.args = []
+        dual.keywords = []
+        dual_mod = ast.Module(body=[ast.Expr(value=dual)], type_ignores=[])
+        meta = dca._db_tree_meta(dual_mod)
+        assert meta[0] is True and meta[4] is True
     finally:
         dca._DB_PROJECTION.reset(tok)
 
-    # 4. select_contract_candidates + _bind_resolved_contracts preserve overrides and blocking.
+    # 4. HIGH-2 + HIGH-4: select_contract_candidates + _bind_resolved_contracts handle DerivedList
+    #    and every new contract helper is registered in project_contract_helpers().
     base_p, child_p, mut_p = ws / "base.py", ws / "child.py", ws / "mut.py"
-    base_t = ast.parse("class Base:\n    def run(self):\n        raise NotImplementedError\n")
-    child_t = ast.parse("from base import Base\nclass Child(Base):\n    def run(self):\n        return 1\n")
+    base_t = ast.parse(
+        "class Base:\n    def run(self):\n        raise NotImplementedError\n"
+    )
+    child_t = ast.parse(
+        "from base import Base\nclass Child(Base):\n    def run(self):\n        return 1\n"
+    )
     mut_t = ast.parse("import base\nbase.Base()\n")
+    mut_t.body = DerivedList(mut_t.body)
     snaps = {base_p: base_t, child_p: child_t}
     resolved = {base_p: {}, child_p: {"Base": (base_p, "Base")}}
     ctxs = {base_p: {}, child_p: {}}
@@ -9593,12 +9740,22 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
     assert ctxs[base_p].get("implementation_contract_lines") == {2}
     assert len(edges) == 1
 
-    # Adding mutator module calling base.Base() must block the contract identically.
+    # DerivedList in mutator module must still block the contract identically!
     snaps2 = {base_p: base_t, child_p: child_t, mut_p: mut_t}
-    resolved2 = {base_p: {}, child_p: {"Base": (base_p, "Base")}, mut_p: {"base": (base_p, None)}}
+    resolved2 = {
+        base_p: {},
+        child_p: {"Base": (base_p, "Base")},
+        mut_p: {"base": (base_p, None)},
+    }
     ctxs2 = {base_p: {}, child_p: {}, mut_p: {}}
     edges2 = []
     ia._bind_resolved_contracts(ws, snaps2, ctxs2, edges2, resolved2)
     assert "implementation_contract_lines" not in ctxs2[base_p]
     assert edges2 == []
-
+    contract_helpers = iq.project_contract_helpers()
+    for fn in (
+        ara.select_contract_candidates,
+        ara.fast_stable_import_index,
+        ara.take_prefetched_tree,
+    ):
+        assert fn in contract_helpers

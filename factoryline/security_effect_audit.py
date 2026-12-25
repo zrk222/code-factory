@@ -6,8 +6,6 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from . import fast_ast_nodes
-
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 )
@@ -484,38 +482,21 @@ def _writes_module_opaquely(node):
     )
 
 
+_STOCK_RE_SEARCH = re.search
+_STOCK_AST_PARSE = ast.parse
+
+
 @lru_cache(maxsize=64)
 def _builtin_replace_regex(name):
     word = re.escape(name.encode())
     return re.compile(rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word))
 
 
-def _verified_snapshot_ast(owner, data, digest):
-    model = getattr(owner, "_security_source_model", None)
-    if not getattr(model, "bounded", False):
+def _verified_snapshot_ast(owner, data, digest, cache=None, verified_tree_fn=None):
+    """Reuse a snapshot AST only via a verified-fingerprint callback when ast.parse is stock."""
+    if ast.parse is not _STOCK_AST_PARSE or not callable(verified_tree_fn):
         return None
-    inv, snaps, raw = (
-        getattr(model, k, None) for k in ("inventory", "snapshots", "source_bytes")
-    )
-    if not (
-        isinstance(inv, dict) and isinstance(snaps, dict) and isinstance(raw, dict)
-    ):
-        return None
-    by_sha = getattr(model, "_security_snapshot_by_sha", None)
-    if by_sha is None:
-        by_sha = model._security_snapshot_by_sha = {
-            sha: p for p, sha in inv.items() if p in snaps
-        }
-    path = by_sha.get(digest)
-    tree = snaps.get(path)
-    if (
-        type(tree) is ast.Module
-        and inv.get(path) == digest
-        and getattr(tree, "_oracle_source_sha256", None) == digest
-        and raw.get(path) == data
-    ):
-        return tree
-    return None
+    return verified_tree_fn(owner, data, digest, cache)
 
 
 def _nodes_replace_builtin(nodes, name):
@@ -526,25 +507,40 @@ def _nodes_replace_builtin(nodes, name):
 
 def source_replaces_builtin(data, name):
     """Parse only sources whose text can name the builtin or its module."""
-    if not _builtin_replace_regex(name).search(data):
+    if re.search is _STOCK_RE_SEARCH:
+        matched = _builtin_replace_regex(name).search(data)
+    else:
+        word = re.escape(name.encode())
+        matched = re.search(
+            rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word), data
+        )
+    if not matched:
         return False
     try:
         tree = ast.parse(data)
     except (SyntaxError, ValueError, RecursionError):
         return True
-    return _nodes_replace_builtin(fast_ast_nodes(tree), name)
+    return _nodes_replace_builtin(list(ast.walk(tree)), name)
 
 
-def _scan_source_replaces_builtin(owner, data, name, digest):
-    if not _builtin_replace_regex(name).search(data):
-        return False
-    tree = _verified_snapshot_ast(owner, data, digest)
-    if tree is None:
-        return source_replaces_builtin(data, name)
-    return _nodes_replace_builtin(fast_ast_nodes(tree), name)
+_STOCK_SOURCE_REPLACES_BUILTIN = source_replaces_builtin
 
 
-def scan_replaces_builtin(owner, name, sha256_fn, replaces_fn):
+def _scan_source_replaces_builtin(
+    owner, data, name, digest, cache=None, verified_tree_fn=None
+):
+    if re.search is _STOCK_RE_SEARCH and ast.parse is _STOCK_AST_PARSE:
+        if not _builtin_replace_regex(name).search(data):
+            return False
+        tree = _verified_snapshot_ast(owner, data, digest, cache, verified_tree_fn)
+        if tree is not None:
+            return _nodes_replace_builtin(list(ast.walk(tree)), name)
+    return source_replaces_builtin(data, name)
+
+
+def scan_replaces_builtin(
+    owner, name, sha256_fn, replaces_fn, *, verified_tree_fn=None
+):
     """Check every captured source, reusing verified ASTs when unpatched."""
     context = getattr(owner, "_security_source_context", None)
     sources = context[1] if isinstance(context, tuple) and len(context) == 2 else None
@@ -553,11 +549,13 @@ def scan_replaces_builtin(owner, name, sha256_fn, replaces_fn):
     shared = getattr(owner, "_security_oracle_context", None)
     cache = shared.get("_security_provider_mutation_cache") if shared else None
     return _captured_builtin_replaced(
-        owner, sources, name, sha256_fn, replaces_fn, cache
+        owner, sources, name, sha256_fn, replaces_fn, cache, verified_tree_fn
     )
 
 
-def _captured_builtin_replaced(owner, sources, name, sha256_fn, replaces_fn, cache):
+def _captured_builtin_replaced(
+    owner, sources, name, sha256_fn, replaces_fn, cache, verified_tree_fn=None
+):
     for path, source in sources.items():
         if not str(path).lower().endswith(".py"):
             continue
@@ -569,8 +567,10 @@ def _captured_builtin_replaced(owner, sources, name, sha256_fn, replaces_fn, cac
         replaced = cache.get(key) if isinstance(cache, dict) else None
         if replaced is None:
             replaced = (
-                _scan_source_replaces_builtin(owner, data, name, digest)
-                if replaces_fn is source_replaces_builtin
+                _scan_source_replaces_builtin(
+                    owner, data, name, digest, cache, verified_tree_fn
+                )
+                if replaces_fn is _STOCK_SOURCE_REPLACES_BUILTIN
                 else replaces_fn(data, name)
             )
             if isinstance(cache, dict) and len(cache) < 4096:
@@ -613,7 +613,7 @@ def _module_may_shadow_builtin(module, name):
         or name in (getattr(node, "name", None), getattr(node, "rest", None))
         or _replaces_builtin(node, name)
         or _writes_module_opaquely(node)
-        for node in fast_ast_nodes(module)
+        for node in ast.walk(module)
     )
 
 

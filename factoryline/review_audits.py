@@ -1,7 +1,6 @@
 """Read-only Python pattern and guard-path audits; never release authority.
 
-These are bounded syntactic analyses, not a symbolic executor or a security
-certification. A declared guard must raise on denial and must not be rebound.
+Bounded syntax checks require guards to raise on denial and remain bound.
 """
 
 from __future__ import annotations
@@ -12,6 +11,7 @@ from .atomic_review_audit import (
     ReviewAuditError as ReviewAuditError,
     _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
+    scan_prefetched_trees,
     retain_native_observations,
 )
 from .import_context import (
@@ -3970,8 +3970,14 @@ def _project_oracle_context(
                 )
 
                 consume_cached_security_snapshots(
-                    sys.modules[__name__], root, files, source_bytes, source_bindings,
-                    contexts, security_snapshot_consumer, producer_source_model_out,
+                    sys.modules[__name__],
+                    root,
+                    files,
+                    source_bytes,
+                    source_bindings,
+                    contexts,
+                    security_snapshot_consumer,
+                    producer_source_model_out,
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
@@ -5670,8 +5676,6 @@ def _security_snapshot_analysis_batch(model_out):
 
 
 def _scan_security_sources(workspace, files, *args, **kwargs):
-    from .atomic_review_audit import scan_prefetched_trees
-
     with _scan_gc_budget(len(files)), scan_prefetched_trees():
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)
 

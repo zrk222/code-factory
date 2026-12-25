@@ -33,6 +33,7 @@ from . import (
     import_context,
 )
 from .import_context import (
+    _STOCK_AST_PARSE,
     CapturedImportInventory,
     application_configuration_names,
     application_profile_configuration,
@@ -2530,73 +2531,112 @@ def database_workspace_context(
 
 
 def _database_workspace_context(
-    root, python_sources, read_source, python_inventory=None, oracle_snapshots=None
+    root,
+    python_sources,
+    read_source,
+    python_inventory=None,
+    oracle_snapshots=None,
+    *,
+    _allow_defer=True,
+    _expected_digests=None,
 ):
     """Build the JSON projection without exposing parser trees to callers."""
     from . import intent_quality as iq
-    from .import_context import _STOCK_AST_PARSE
 
+    orig_inv = python_inventory
     paths, gaps = _database_sql_paths(root)
     streamed, python_inventory = iq._db_streamed_sources(
-        root, python_inventory, read_source, oracle_snapshots,
-        defer_parse=(oracle_snapshots is None and ast.parse is _STOCK_AST_PARSE),
+        root,
+        python_inventory,
+        read_source,
+        oracle_snapshots,
+        defer_parse=(
+            _allow_defer and oracle_snapshots is None and ast.parse is _STOCK_AST_PARSE
+        ),
+        expected_digests=_expected_digests,
     )
-    python_gaps = _database_python_inventory_gaps(python_inventory, python_sources)
+    python_gaps = iq._database_python_inventory_gaps(python_inventory)
     gaps.extend(python_gaps)
     database_signals = bool(paths or streamed.signaled) or any(
         any(name in raw for name in iq._DB_SIGNALS) for raw in python_sources.values()
     )
     released = streamed.files if database_signals else {}
     selected = (
-        {path.relative_to(root).as_posix(): raw for path, raw in python_sources.items()}
+        {p.relative_to(root).as_posix(): raw for p, raw in python_sources.items()}
         if database_signals
         else {}
     )
     config, config_binding = _database_configuration(root, read_source, gaps)
     bindings = [config_binding] if config_binding else []
     bindings.extend(_database_sql_sources(root, paths, read_source, selected, gaps))
+    imported_schemas = None
     if not (selected or released) or any("limit" in gap for gap in gaps):
-        result = {"status": "NOT_APPLICABLE", "gaps": [], "tables": [], "queries": [], "operations": [], "source_manifest": []}
+        if streamed.deferred:
+            return _database_workspace_context(
+                root,
+                python_sources,
+                read_source,
+                orig_inv,
+                oracle_snapshots,
+                _allow_defer=False,
+                _expected_digests=streamed.deferred,
+            )
+        result = iq._empty_database_projection()
     else:
-        candidates = set()
-        if not (paths or released or config or gaps or config_binding):
-            candidates = iq._sqlite_only_sources(selected)
+        candidates = (
+            iq._sqlite_only_sources(selected)
+            if not (paths or released or config or gaps or config_binding)
+            else set()
+        )
         dialect = config.get("dialect", "sqlite" if candidates else "postgres")
         order = config.get("migration_order")
         if oracle_snapshots is None and not released:
-            trees = None
-            result = iq.database_structure(selected, dialect, migration_order=order)
+            trees, result = (
+                None,
+                iq.database_structure(selected, dialect, migration_order=order),
+            )
         else:
             trees = streamed.trees | {
-                path.relative_to(root).as_posix(): tree
-                for path, raw in python_sources.items()
-                if isinstance((tree := (oracle_snapshots or {}).get(path)), ast.Module)
+                p.relative_to(root).as_posix(): tree
+                for p, raw in python_sources.items()
+                if isinstance((tree := (oracle_snapshots or {}).get(p)), ast.Module)
                 and getattr(tree, "_oracle_source_sha256", None)
                 == hashlib.sha256(raw).hexdigest()
             }
             result = iq._database_structure(
-                selected, dialect, order, trees, released, deferred_streamed=streamed.deferred
+                selected,
+                dialect,
+                order,
+                trees,
+                released,
+                cache_only=bool(streamed.deferred),
             )
-        if "_deferred_parse_failed" in result:
-            failed = [f"database_python_source_retention_limit:{p}" for p in result["_deferred_parse_failed"]]
-            python_gaps.extend(failed)
-            gaps.extend(failed)
-            result = {"status": "NOT_APPLICABLE", "gaps": [], "tables": [], "queries": [], "operations": [], "source_manifest": []}
-        else:
-            from . import database_context_audit as dca
+        if "_deferred_cache_miss" in result:
+            return _database_workspace_context(
+                root,
+                python_sources,
+                read_source,
+                orig_inv,
+                oracle_snapshots,
+                _allow_defer=False,
+                _expected_digests=streamed.deferred,
+            )
+        from . import database_context_audit as dca
 
-            imported_schemas = iq.resolve_imported_ddl_tables(
-                root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
-            )
-            if "dialect" not in config and not iq._sqlite_projection_confirmed(result, candidates):
-                gaps.append("database_dialect_confirmation_required")
+        imported_schemas = iq.resolve_imported_ddl_tables(
+            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+        )
+        if "dialect" not in config and not iq._sqlite_projection_confirmed(
+            result, candidates
+        ):
+            gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:
         result["status"] = "INCOMPLETE"
-    result["discovery"] = _database_context_discovery(
+    result["discovery"] = iq._database_context_discovery(
         root, paths, gaps, python_gaps, python_inventory, selected, database_signals
     )
-    if locals().get("imported_schemas"):
+    if imported_schemas:
         result["discovery"]["imported_schema_modules"] = imported_schemas
     if released:
         result["discovery"]["python_sources_streamed"] = len(released)
@@ -2642,43 +2682,6 @@ def _database_sql_sources(root, paths, read_source, selected, gaps):
         except (OSError, RuntimeAuditError):
             gaps.append("database_source_unreadable:" + relative)
     return bindings
-
-
-def _database_context_discovery(
-    root, paths, gaps, python_gaps, python_inventory, selected, database_signals
-):
-    return {
-        "sql_files": len(paths),
-        "paths": paths,
-        "configuration_present": (root / "factory.database.json").exists()
-        or (root / "factory.database.json").is_symlink(),
-        "inventory_complete": not any(
-            "discovery" in gap or "limit" in gap for gap in gaps
-        )
-        and not python_gaps,
-        "python_sources_complete": not python_gaps,
-        "python_sources_discovered": len(python_inventory or []),
-        "python_sources_selected": sum(
-            path.lower().endswith(".py") for path in selected
-        ),
-        "source_selection": "all_retained_python_when_database_signaled"
-        if database_signals
-        else "not_applicable",
-    }
-
-
-def _database_python_inventory_gaps(python_inventory, python_sources):
-    if python_inventory is None:
-        return ["database_python_inventory_unverified"]
-    gaps = []
-    for item in python_inventory:
-        path = item.get("path", "")
-        state = item.get("state")
-        if state != "read":
-            gaps.append(f"database_python_source_{state or 'unverified'}:{path}")
-        elif not item.get("retained"):
-            gaps.append(f"database_python_source_retention_limit:{path}")
-    return gaps
 
 
 def _database_sql_paths(root: Path) -> tuple[list[str], list[str]]:
