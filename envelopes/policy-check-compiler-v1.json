@@ -380,7 +380,7 @@
         "repair_loop.py": "aa67a579677a605a0831cc240d6c25d41f61936edc7b2c8c8519724a392dc567",
         "repair_sandbox.py": "bdb2ecc05e2c4b01b15135ce5653b740000f61476e731f7818e4a8d9da86c84a",
         "repo_coordination.py": "c122eb529b769b51399f558ca8efbc7e024063fd9096434b8f41d1f7d147eca0",
-        "repo_scan_lanes.py": "40fc3a941c7539e11449121639c567bdb880a955f1c4d2300ae748f398a5d3a2",
+        "repo_scan_lanes.py": "c966e5120b9140aa4b133482de581496850fa5442d046b2ba91810a06f7e5e57",
         "repository_checkpoint_audit.py": "00b77522759e447c83622df8877a88488eac623e13488c7c10f45f3124b9533d",
         "resilience.py": "d2a736bdf26999912e4b3d5f70f6501323bf539c49abe6cb937e6dde66fb7038",
         "revenue_evidence.py": "aadb0af85e4376919921b6dd17f4dc20c2927d1242468b3b4e1f98f1d1c6481f",
@@ -444,7 +444,7 @@
         "webmcp.py": "5e9df46f8b64c275dccca00ca13955d39786ab0b5bdc86cd1f6b7ae9daa87e0b",
         "worker_budget.py": "fd727f6f6b1e8b45f1d39e6a44344438436f1fdb1c75dd5dcc6d22b88cb18fc8",
         "workflow_audit.py": "af021275d8461dc9bae03f1a737f9618128cb36c10ff21e3fcfe39398e72b253",
-        "workspace_advisor.py": "1bf7a9e7b8cdc4ae9f80988f86bc16532a05a3796dd5525469f0e8cff2f5eb2e",
+        "workspace_advisor.py": "2fe74eefe726fe19f4d915917606270c684a9efbdd5ef518848397e6a62d2af6",
         "xonsh_program_audit.py": "6e910711a5feaca0f176748857cf3664ced466abe625f965e991a81c934ba6c8"
       },
       "python": [
@@ -455,5 +455,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "8fc96e60160e56c4a219af8d876fe5775ab72cd5c9da9c39fd45c96eca03edeb"
+  "sealed_hash": "09446967d35a9d0866657444ccf63d87f672c507c3ff3fc4b42d52fd37eab292"
 }
