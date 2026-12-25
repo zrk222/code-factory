@@ -3655,6 +3655,7 @@ def test_stop_gate_install_without_path_repairs_duplicates_and_switches_launcher
         assert not rerun["installed"] and not rerun["updated"]
         assert settings.read_bytes() == initial
     gate = json.loads(initial)["hooks"]["Stop"][0]
+    assert gate["hooks"][0]["command"].startswith('python -P -c "')
     custom = {"type": "command", "command": "echo agent stop-gate"}
     mixed = {"hooks": [custom, {**gate["hooks"][0], "timeout": 60}]}
     settings.write_text(json.dumps({"hooks": {"Stop": [mixed, gate, gate]}}))
@@ -3663,6 +3664,7 @@ def test_stop_gate_install_without_path_repairs_duplicates_and_switches_launcher
     )
     fixed = _install_stop_gate(tmp_path)
     assert fixed["updated"] and not fixed["installed"]
+    assert fixed["command"] == "factory agent stop-gate"
     hooks = json.loads(settings.read_bytes())["hooks"]["Stop"]
     assert hooks == [
         {
@@ -6799,6 +6801,21 @@ def test_host_hook_failed_check_docs_and_outside_edits_do_not_verify(
     assert _host("copilot", "stop", {**common, "sessionId": "g"}) == {}
 
 
+def test_host_hook_install_junie_requires_user(tmp_path):
+    from factoryline import cli_agent
+
+    args = SimpleNamespace(
+        agent_cmd="host-hook",
+        install=True,
+        host="junie",
+        root=str(tmp_path),
+        user=False,
+    )
+    with pytest.raises(SystemExit, match="use --user"):
+        cli_agent._run_stop_gate(args)
+    assert not (tmp_path / ".junie").exists()
+
+
 def test_host_hook_install_merges_once_and_keeps_other_hooks(
     tmp_path, monkeypatch
 ) -> None:
@@ -6813,7 +6830,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
         "hooks": [
             {
                 "type": "command",
-                "command": "factory agent host-hook --host codex --event stop",
+                "command": "/old/bin/factory agent host-hook --host codex --event stop",
             }
         ]
     }
@@ -6827,7 +6844,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert first["updated"] is True and first["events"] == ["PostToolUse", "Stop"]
     hooks = json.loads(target.read_text("utf-8"))["hooks"]
     assert hooks["Stop"][0] == foreign and len(hooks["Stop"]) == 2
-    assert hooks["Stop"][1]["hooks"][0]["command"].endswith(
+    assert hooks["Stop"][1]["hooks"][0]["command"] == (
         "factory agent host-hook --host codex --event stop"
     )
     assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
@@ -6837,13 +6854,22 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert "factory intake plan" in skill.read_text(encoding="utf-8")
     assert install("codex")["plan_skill"]["updated"] is False
 
+    cursor = json.loads(Path(install("cursor")["path"]).read_text("utf-8"))
+    assert cursor["hooks"]["postToolUse"][0]["command"] == (
+        "factory agent host-hook --host cursor --event post-tool"
+    )
     install("copilot")
     copilot = json.loads(
         (project / ".github" / "hooks" / "code-factory.json").read_text("utf-8")
     )
     assert copilot["version"] == 1
     entry = copilot["hooks"]["agentStop"][0]
-    assert entry["powershell"].endswith("--host copilot --event stop")
+    assert (
+        entry["command"]
+        == entry["powershell"]
+        == entry["bash"]
+        == ("factory agent host-hook --host copilot --event stop")
+    )
     assert entry["timeoutSec"] == 30
 
     with pytest.raises(ValueError, match="use --user"):
@@ -6857,6 +6883,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
     assert set(junie) == {"PostToolUse", "Stop"}
+    assert "/opt/cf/bin/factory" in junie["Stop"][0]["hooks"][0]["command"]
 
 
 def test_codex_plan_installs_for_a_user_without_overwriting_a_custom_skill(

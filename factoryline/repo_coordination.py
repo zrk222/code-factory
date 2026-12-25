@@ -361,14 +361,18 @@ def _staged_review_pin(root, paths):
         return None
 
 
+_SAFE_DIFF = ("--no-ext-diff", "--no-textconv")
+_LIVE_CHECK = re.compile(
+    rb"\.factory/live(?:-[0-9a-f]{24})?/checks/operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}\.json"
+)
+
+
 def _check_dirty(git, since):
     # Never exempt tracked edits, even under CF-owned output directories.
-    tracked = (
-        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"] if since else ["diff-files"]
-    )
+    tracked = ("diff", *_SAFE_DIFF, "HEAD") if since else ("diff-files",)
     if git(*tracked, "--name-only", "-z"):
         return True
-    return git(
+    untracked = git(
         "ls-files",
         "--others",
         "--exclude-standard",
@@ -381,16 +385,13 @@ def _check_dirty(git, since):
         ":(exclude).factory/adoption/first-proof/**",
         ":(exclude).factory/cache/security-sensors.v1.json",
     )
+    # Existing Live directories may predate the local ignore rule.
+    return any(
+        p and not _LIVE_CHECK.fullmatch(p) for p in os.fsencode(untracked).split(b"\0")
+    )
 
 
-_RAW_DIFF_OPTIONS = (
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-renames",
-    "--raw",
-    "--no-abbrev",
-    "-z",
-)
+_RAW_DIFF_OPTIONS = (*_SAFE_DIFF, "--no-renames", "--raw", "--no-abbrev", "-z")
 
 
 _INDEX_DIFF = ("diff", "--cached", *_RAW_DIFF_OPTIONS)

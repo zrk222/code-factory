@@ -625,12 +625,10 @@ def _check_scan(scan, staged):
     return row
 
 
-def _check_static_actions(row, scan):
+def _check_static_actions(row, scan, paths=()):
     actions = []
-    if row["static_state"] == "FINDINGS" or "BLOCKED" in (
-        row["full_scan_state"],
-        row["static_state"],
-    ):
+    state = row["static_state"]
+    if state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED":
         locations = [
             f"{ascii(str(f.get('path', '?')))}:{f.get('line', '?')} {f.get('code', '')}"
             for f in _scan_findings(scan)[:5]
@@ -640,12 +638,15 @@ def _check_static_actions(row, scan):
         from .live_activity import REPAIR_ACTIONS
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
-    elif row["static_state"] == "NO_SOURCES":
+    elif state == "NO_SOURCES":
+        js = row.get("javascript", {})
+        if paths and js.get("state") == "PASS" and set(js["inputs"]) == set(paths):
+            return actions
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
         )
     elif (
-        row["static_state"] not in {"CLEAN", "FINDINGS", "BLOCKED"}
+        state not in {"CLEAN", "FINDINGS", "BLOCKED"}
         or not row["complete"]
         or not row["audited"]
     ):
@@ -663,7 +664,14 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     from . import audit_action_refs, first_lap
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
-    gaps = [] if noted else _check_static_actions(row, scan)
+    row.pop("javascript", None)
+    other = first_lap.discharge_checked_markdown(
+        _non_python_suffixes(paths), paths, row, policy
+    )
+    languages = first_lap.staged_language_gaps(
+        other, paths, row, scan, compiler, policy
+    )
+    gaps = [] if noted else _check_static_actions(row, scan, paths)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
         gaps.append(
@@ -683,12 +691,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    other = first_lap.discharge_checked_markdown(
-        _non_python_suffixes(paths), paths, row, policy
-    )
-    return gaps + first_lap.staged_language_gaps(
-        other, paths, row, scan, compiler, policy
-    )
+    return gaps + languages
 
 
 def _reprove_once(root, deadline, args, activation):

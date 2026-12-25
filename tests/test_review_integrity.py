@@ -9001,7 +9001,8 @@ def test_egm_optimization_gaps_closed():
     import ast
     import gc
     import hashlib
-    import threading
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     from factoryline import audit_action_refs as aar
     from factoryline import credential_role_constructor_provider as crcp
@@ -9096,28 +9097,29 @@ def test_egm_optimization_gaps_closed():
 
     # GAP-7: Concurrent _scan_gc_budget restores threshold only after the last worker exits.
     original = gc.get_threshold()
-    in_first, out_second = threading.Event(), threading.Event()
-    observed = []
 
-    def first():
+    def nested_threshold():
         with ra._scan_gc_budget(10):
-            in_first.set()
-            out_second.wait(2)
-            observed.append(gc.get_threshold())
+            return gc.get_threshold()
 
-    def second():
-        in_first.wait(2)
-        with ra._scan_gc_budget(10):
-            observed.append(gc.get_threshold())
-        out_second.set()
-
-    t1, t2 = threading.Thread(target=first), threading.Thread(target=second)
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-    assert gc.get_threshold() == original
-    assert all(th == (20000, 50, 50) for th in observed)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for baseline in ((700, 10, 10), (2000, 10, 10)):
+                gc.set_threshold(*baseline)
+                configured = gc.get_threshold()
+                expected = configured
+                if (
+                    configured == (700, 10, 10)
+                    and sys.implementation.name == "cpython"
+                    and sys.version_info < (3, 14)
+                ):
+                    expected = (20000, 50, 50)
+                with ra._scan_gc_budget(10):
+                    assert pool.submit(nested_threshold).result(timeout=5) == expected
+                    assert gc.get_threshold() == expected
+                assert gc.get_threshold() == configured
+    finally:
+        gc.set_threshold(*original)
 
 
 def test_phase4_scan_bottleneck_optimizations_parity_and_invalidation(

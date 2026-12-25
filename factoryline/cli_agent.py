@@ -932,7 +932,10 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
     if args.agent_cmd == "host-hook" and args.install:
-        return _install_settings(_host_hooks_plan(args))
+        try:
+            return _install_settings(_host_hooks_plan(args))
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from None
     if getattr(args, "install", False):
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)

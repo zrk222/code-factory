@@ -5723,7 +5723,7 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
 
 
 def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     import hashlib
     import shutil
@@ -5788,9 +5788,21 @@ def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
     assert row["javascript"]["state"] == "PASS"
     assert row["javascript"]["checked"] == 2
     assert row["javascript"]["profile"] == "isolated-syntax-check"
+    result = _daily_verdict(tmp_path, capsys, "--strict")
+    assert result["verdict"] == "PASS", result["actions"]
+    assert result["lanes"][0]["static_state"] == "NO_SOURCES"
+    assert result["lanes"][0]["javascript"]["inputs"] == row["javascript"]["inputs"]
     assert row["javascript"]["worker_credit"] is False
     assert row["worker_coverage"][0]["covered"] == 0
     assert ".go" in actions(("mod.mjs", "mod.cjs", "extra.go"))[0]
+    row.update(static_state="NO_SOURCES", complete=False, audited=0)
+    assert "No Python sources" in actions(("mod.mjs", "mod.cjs", "extra.py"))[0]
+    row["leads"] = 1
+    assert "advisory leads" in actions()[0]
+    row["leads"] = 0
+    monkeypatch.delenv("FACTORY_STAGED_NODE")
+    assert "No Python sources" in actions()[0]
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
 
     # Syntax errors, bad pins, inside-repo binaries, and tampered blobs fail closed.
     with pytest.raises(ValueError, match="syntax check failed"):

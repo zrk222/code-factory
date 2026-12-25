@@ -429,11 +429,16 @@ _STRICT_STOP_SCRIPT = _STOP_SCRIPT.replace("'stop-gate'", "'stop-gate', '--stric
 
 
 def _stop_gate_command(strict: bool = False) -> str:
-    if factory := shutil.which("factory"):
-        flag = " --strict" if strict else ""
-        return f'"{Path(factory).resolve()}" agent stop-gate{flag}'
+    if shutil.which("factory"):
+        return "factory agent stop-gate" + (" --strict" if strict else "")
     script = _STRICT_STOP_SCRIPT if strict else _STOP_SCRIPT
-    return f'"{sys.executable}" -c "{script}"'
+    # Project settings travel between machines. Keep the checkout off sys.path.
+    python = (
+        "python3"
+        if not shutil.which("python") and shutil.which("python3")
+        else "python"
+    )
+    return f'{python} -P -c "{script}"'
 
 
 def _has_strict_stop_hook(stop: list) -> bool:
@@ -452,7 +457,7 @@ def _managed_stop_hook(hook: object) -> bool:
     cmd = str(hook.get("command", "")).strip()
     return bool(
         re.fullmatch(
-            rf'"[^"]+" -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
+            rf'(?:"[^"]+"|python3? -P) -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
             cmd,
         )
         or re.fullmatch(
@@ -888,35 +893,30 @@ def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
     return {"hookSpecificOutput": note}
 
 
-def _host_command(host: str, event: str, windows: bool = False) -> str:
+def _host_entry(host: str, event: str, user: bool) -> dict[str, Any]:
     found = shutil.which("factory")
     if not found:
         raise ValueError("install the factory command on PATH before adding hooks")
-    exe = Path(found).resolve().as_posix()
+    exe = Path(found).resolve().as_posix() if user else "factory"
     if not re.fullmatch(r"[\w./:+-]+", exe):
-        exe = f'& "{exe}"' if windows else f'"{exe}"'
-    return f"{exe} agent host-hook --host {host} --event {event}"
-
-
-def _host_entry(host: str, event: str) -> dict[str, Any]:
+        exe = f'"{exe}"'
+    command = f"{exe} agent host-hook --host {host} --event {event}"
+    powershell = f"& {command}" if exe.startswith('"') else command
     timeout = 60 if event == "post-tool" else 30
     if host == "cursor":
-        return {
-            "command": _host_command(host, event, os.name == "nt"),
-            "timeout": timeout,
-        }
+        invocation = powershell if os.name == "nt" else command
+        return {"command": invocation, "timeout": timeout}
     if host == "copilot":
-        command = _host_command(host, event)
         return {
             "type": "command",
             "command": command,
             "bash": command,
-            "powershell": _host_command(host, event, windows=True),
+            "powershell": powershell,
             "timeoutSec": timeout,
         }
     hook = {
         "type": "command",
-        "command": _host_command(host, event),
+        "command": command,
         "timeout": timeout,
     }
     if event == "post-tool":
@@ -976,7 +976,7 @@ def _host_hooks_plan(args: Any) -> tuple:
         kept = [
             entry for entry in current if "agent host-hook" not in json.dumps(entry)
         ]
-        merged[name] = [*kept, _host_entry(args.host, event)]
+        merged[name] = [*kept, _host_entry(args.host, event, args.user)]
     config = {**data, "hooks": merged}
     if args.host in {"cursor", "copilot"}:
         config.setdefault("version", 1)
