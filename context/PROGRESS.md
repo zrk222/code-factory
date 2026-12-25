@@ -1121,3 +1121,5 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T3 verify_pass=true receipt_seal=d8abdfce7a6bc769461877ce15709435e721b83fb303dd3cc157027f0d0c4621
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T4 verify_pass=true receipt_seal=930cb1e2e468508521cf45f2202e6e52144eaa72df89339cf910663ee1958971
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T5 verify_pass=true receipt_seal=6fbca4c24e2c6f55b7e62afd63ba1d0e3402bb84a5fd984d643d77b074384096
+- [2026-12-25 05:31] GATE spec policy-check-compiler-v1 approver=zrk222 strict=True sha=ffca58720f58ce2e
+- [2026-12-25 05:31] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=ffca58720f58ce2e

@@ -69,4 +69,3 @@ Scenario: The CLI writes a bounded manifest
 | 2 | `rule_types_valid` is false | include each invalid path in `review_required` |
 | 3 | `unsupported_rules_present` is true | return `REVIEW_REQUIRED` and preserve each path |
 | 4 | `all_rules_recognized` and `rule_types_valid` are true | return `COMPILED` with no authority |
-```
