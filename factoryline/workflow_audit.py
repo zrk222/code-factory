@@ -55,6 +55,107 @@ def _action_pinned(ref):
     )
 
 
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
+_DOCUMENT_FILES = frozenset(
+    "authors changelog code_of_conduct contributing history license notice readme "
+    "roadmap security support".split()
+)
+_AGENT_WORDS = frozenset(
+    """
+    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
+    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
+    qwen rule rules skill skills steering style styles workflow workflows
+    """.split()
+)
+
+
+def _is_plain_document(path):
+    """Recognize documentation. Any other Markdown may be directing an agent."""
+    item = Path(path.lower())
+    folders = item.parts[:-1]
+    if "." in item.stem or any(part.startswith(".") for part in folders):
+        return False
+    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
+        return False
+    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
+
+
+def _markdown_fully_checked(row, total):
+    """Both text checks must have read every document and reported nothing."""
+    integrity = row.get("text_integrity") or {}
+    structure = row.get("file_policy") or {}
+    text = integrity.get("coverage", {}).get("markdown", {})
+    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
+    problems = (
+        text.get("failed"),
+        integrity.get("omitted_count"),
+        structure.get("gaps"),
+        structure.get("leads"),
+        row["omitted"],
+    )
+    return counted == {total} and not any(problems)
+
+
+def _guide_path(name):
+    """Only allow topical AI guides in a documentation folder, never agent control files."""
+    item = Path(name.lower())
+    words = set(re.findall("[a-z]+", item.stem))
+    return _is_plain_document(name) or (
+        item.parent.as_posix() in _DOCUMENT_FOLDERS
+        and "." not in item.stem
+        and words.intersection(_AGENT_WORDS) == {"ai"}
+        and len(words) > 1
+    )
+
+
+def _verify_guides(names, row, scope, compiler, capture):
+    from .security_sensors import scan_prompt_injection_and_bidi
+
+    if not scope or not 0 < len(names) <= 32 or not all(map(_guide_path, names)):
+        return False
+    policy = row["file_policy"]
+    evidence = {
+        f["path"]: f.get("sha256")
+        for f in policy.get("files", [])
+        if f.get("handling") == "markdown"
+    }
+    if policy.get("state") != "OBSERVED" or set(evidence) != set(names):
+        return False
+    blobs = capture(*compiler, names, scope, None, "markdown")
+    if set(blobs) != set(names):
+        return False
+    for name, raw in blobs.items():
+        if sha256(raw).hexdigest() != evidence[name]:
+            return False
+        text = raw.decode("utf-8-sig")
+        if not _is_plain_document(name) and not text.strip().startswith("# "):
+            return False
+        if scan_prompt_injection_and_bidi(text, name):
+            return False
+    row["document_checks"] = {
+        "files": evidence,
+        "checks": ["text_integrity", "markdown", "prompt_injection", "bidi"],
+        "executed": False,
+    }
+    return True
+
+
+def checked_markdown(other, paths, row, policy, scan, compiler, capture):
+    row.pop("document_checks", None)
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    if not names or policy == "block" or not _markdown_fully_checked(row, len(names)):
+        return other
+    if compiler and policy in ("warn", "observe"):
+        if not _verify_guides(
+            names, row, (scan or {}).get("staged_scope"), compiler, capture
+        ):
+            return other
+    elif not all(map(_is_plain_document, names)):
+        return other
+    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
+
+
 def staged_workflow_valid(payload):
     """Check job shape and remote action pins. Never execute a workflow."""
     try:

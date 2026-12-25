@@ -5929,6 +5929,40 @@ def test_markdown_policy_reports_credentials(template, reported):
     assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
 
 
+@pytest.mark.parametrize(
+    "name,body,expected",
+    [
+        ("AI_CLIENTS.md", "# AI client connections\nUse the local pane.\n", "PASS"),
+        ("AI_tools.md", "# Local tools\n\u202eHidden text\n", "WARN"),
+        ("AI_instructions.md", "# Agent rules\n", "WARN"),
+        ("AGENTS.md", "# Instructions\n", "WARN"),
+    ],
+)
+def test_staged_guide_checks_bind_index_and_preserve_instruction_review(
+    tmp_path, monkeypatch, capsys, name, body, expected
+):
+    from factoryline import cli_first_lap as daily
+    from hashlib import sha256
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    git("rm", "--cached", "value.py")
+    guide = tmp_path / "docs" / name
+    guide.parent.mkdir(exist_ok=True)
+    guide.write_bytes(body.encode())
+    git("add", "docs")
+    guide.write_text("# Different worktree bytes\n", encoding="utf8")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == expected, result["actions"]
+    proof = result["lanes"][0].get("document_checks")
+    if expected == "PASS":
+        assert proof["files"] == {"docs/" + name: sha256(body.encode()).hexdigest()}
+        assert proof["executed"] is False
+    else:
+        assert proof is None
+
+
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
     tmp_path, monkeypatch
 ):

@@ -640,15 +640,15 @@ def _check_static_actions(row, scan, paths=()):
         actions.append(REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
         js = row.get("javascript", {})
-        if paths and js.get("state") == "PASS" and set(js["inputs"]) == set(paths):
+        docs = row.get("document_checks", {}).get("files", {})
+        checked = js["inputs"] if js.get("state") == "PASS" else docs
+        if paths and set(paths) == set(checked):
             return actions
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
         )
-    elif (
-        state not in {"CLEAN", "FINDINGS", "BLOCKED"}
-        or not row["complete"]
-        or not row["audited"]
+    elif state not in {"CLEAN", "FINDINGS", "BLOCKED"} or not (
+        row["complete"] and row["audited"]
     ):
         actions.append(
             "Check static coverage, file limits and parse errors with factory scan."
@@ -666,7 +666,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
     other = first_lap.discharge_checked_markdown(
-        _non_python_suffixes(paths), paths, row, policy
+        _non_python_suffixes(paths), paths, row, policy, scan, compiler
     )
     languages = first_lap.staged_language_gaps(
         other, paths, row, scan, compiler, policy
