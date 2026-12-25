@@ -435,10 +435,10 @@ def _cached_python_lane(scan, root, **options):
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     # The HMAC binds shared inputs and the previous report's source digests.
-    # A partial match can supply clean rows, never a whole-workspace verdict.
     if saved and saved["sources"] == memo[2][1]:
         return saved
-    clean = saved and _local_python_reuse(saved, reused, matches_test)
+    inputs = stats.get("_prescan")
+    clean = saved and _local_python_reuse(saved, reused, matches_test, inputs)
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 

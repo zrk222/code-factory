@@ -8454,6 +8454,36 @@ def test_python_scan_reuses_only_unchanged_local_work(tmp_path, capsys, monkeypa
     assert _gate_scan(repo, capsys)[2]["scan_sha256"] == previous["scan_sha256"]
 
 
+def test_python_scan_reuses_calls_only_after_verified_comment_append(
+    tmp_path, capsys, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("a", "b", "c"):
+        (repo / f"{name}.py").write_bytes(b"def value(x):\n    return max(0, x)\n")
+    _gate_scan(repo, capsys)
+    source = repo / "a.py"
+    for suffix, expected in (
+        (b"\n# change notes\r\n", 2),
+        (b"# comment\nvalue = 4\n", 0),
+        (b"# type: ignore\n", 0),
+    ):
+        source.write_bytes(source.read_bytes() + suffix)
+        cached = _gate_scan(repo, capsys)[2]
+        assert cached["timing"]["python_files_reused"] == expected
+        with monkeypatch.context() as cold:
+            cold.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+            assert _gate_scan(repo, capsys)[2]["scan_sha256"] == cached["scan_sha256"]
+    source.write_bytes(
+        source.read_bytes().replace(b"max", b"min") + b"# change notes\n"
+    )
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+    source.write_bytes(b"def value(x):\n    return min(0, x)\n# change notes\n")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+
+
 def test_python_scan_rechecks_reverse_contract_dependency(
     tmp_path, capsys, monkeypatch
 ):

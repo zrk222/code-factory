@@ -631,10 +631,55 @@ def _workspace_inventory(
     }
 
 
-def _local_python_reuse(saved, reused, matches_test):
+def _comment_append(data, old, new):
+    """Prove the old source is intact and no executable or type syntax changed."""
+    size = old["bytes"]
+    if not data or not 0 < len(data) - size <= 4096 or len(data) > 262144:
+        return False
+    prefix = data[:size]
+    if (
+        not prefix.endswith(b"\n")
+        or sha256(prefix).hexdigest() != old["sha256"]
+        or sha256(data).hexdigest() != new["sha256"]
+        or not re.fullmatch(
+            rb"(?:[ \t]*(?:#[ \t]+[a-zA-Z0-9 _-]+)?\r?\n)+", data[size:]
+        )
+    ):
+        return False
+
+    def syntax(source):
+        return ast.dump(ast.parse(source, type_comments=True), include_attributes=True)
+
+    try:
+        return syntax(prefix) == syntax(data)
+    except (SyntaxError, ValueError, RecursionError, LookupError):
+        return False
+
+
+def _only_comment_appends(previous, prescan):
+    if not prescan:
+        return False
+    root, _, (contents, current, _, safe), _ = prescan
+    if not safe or not contents or len(previous) != len(current):
+        return False
+    changed = False
+    for old, new in zip(previous, current, strict=True):
+        if old["path"] != new["path"]:
+            return False
+        if old != new:
+            if not _comment_append(contents.get(root / new["path"]), old, new):
+                return False
+            changed = True
+    return changed
+
+
+def _local_python_reuse(saved, reused, matches_test, prescan=None):
     """Reuse only clean, self-contained rows inside a fresh project analysis."""
     flagged = {row["path"] for row in saved["findings"]}
     clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
+    blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute)
+    if not _only_comment_appends(saved["sources"], prescan):
+        blocked += (ast.Call,)
 
     def lookup(relative, data, tree, patterns):
         binding = clean.get(relative)
@@ -650,10 +695,7 @@ def _local_python_reuse(saved, reused, matches_test):
         # Even import-free classes can inherit a contract from another module's
         # override. Calls can depend on workspace-wide provider mutations.
         for node in ast.walk(tree):
-            if isinstance(
-                node,
-                (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Call, ast.Attribute),
-            ):
+            if isinstance(node, blocked):
                 return None
             if getattr(node, "decorator_list", None):
                 return None
