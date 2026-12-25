@@ -10,34 +10,44 @@ api.osv.dev only when the lookup is explicitly requested and a manifest exists.
 
 from __future__ import annotations
 
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache, partial
+from functools import cache, lru_cache, partial
+from html.parser import HTMLParser
+from io import StringIO
 from itertools import chain, islice
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from xml.parsers import expat
 import base64
+import codecs
+import csv
+import hashlib
 import json
 import os
-import stat
+import plistlib
+import posixpath
 import re
+import stat
+import time
 from typing import Any
 
+from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import git_inventory_names, source_language
+from ..worker_budget import optimal_worker_count, ordered_work
 from . import library_breaches as lb, staged_source_problem
 from .core import (
     EXT_LANG,
+    _disk_cache_file_lock,
     iter_source_files,
     scan_tree,
     _workflow_structure,
-    _yaml_documents,
 )
 from .. import canonical_sha
 from .. import compat_sha
 from .. import read_bounded, sha256_hex
-from collections import Counter
-from io import StringIO
-import codecs
-import hashlib
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -74,9 +84,21 @@ def _text_kind(name: str) -> str | None:
     return _TEXT_KINDS.get(Path(name).suffix.lower())
 
 
+def _policy_yaml_documents(text: str):
+    """Compose YAML nodes with C libyaml when available, without instantiating objects."""
+    import yaml
+
+    try:
+        return list(
+            yaml.compose_all(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        )
+    except yaml.YAMLError:
+        raise ValueError("invalid YAML") from None
+
+
 def _check_workflow(text: str, name: str = "") -> None:
     """Reject invalid YAML, repeated keys and invalid GitHub or GitLab template structure."""
-    documents = _yaml_documents(text)
+    documents = _policy_yaml_documents(text)
     for _ in _yaml_policy_nodes(documents):
         pass
     _workflow_structure(documents, _GITLAB_TEMPLATE.fullmatch(name.replace("\\", "/")))
@@ -136,6 +158,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     findings = []
     unsupported = set()
     omitted = []
+    scheduled: list[tuple[str, str]] = []
     checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
@@ -153,11 +176,32 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         checked += 1
         row["checked"] += 1
-        if problem := _staged_text_problem(
-            (root / name).read_bytes(), kind, toml, name
-        ):
+        scheduled.append((name, kind))
+
+    def inspect_one(item: tuple[str, str]) -> tuple[str, str, tuple[int, str] | None]:
+        name, kind = item
+        return (
+            name,
+            kind,
+            _staged_text_problem((root / name).read_bytes(), kind, toml, name),
+        )
+
+    workers = (
+        optimal_worker_count(
+            "io_bound", items=len(scheduled), env_var="FACTORY_SCAN_WORKERS", cap=12
+        )
+        if len(scheduled) >= 16
+        else 1
+    )
+    results = (
+        ordered_work(inspect_one, scheduled, workers)
+        if workers > 1
+        else map(inspect_one, scheduled)
+    )
+    for name, kind, problem in results:
+        if problem:
             line, guidance = problem
-            row["failed"] += 1
+            coverage[kind]["failed"] += 1
             findings.append(
                 {
                     "category": kind,
@@ -341,8 +385,23 @@ _SECRET_NAME = re.compile(
     rf"^{_PUBLIC_PREFIX}\w*?(?:SERVICE_ROLE|SECRET|PRIVATE_KEY|PASSWORD)\w*$"
 )
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*(.*?)\s*$")
+_CLIENT_PUBLIC_HINT = re.compile(
+    r"(?:NEXT_PUBLIC_|VITE_|EXPO_PUBLIC_|REACT_APP_|NUXT_PUBLIC_|GATSBY_|PUBLIC_)"
+)
 _CLIENT_ENV = re.compile(
-    rf"(?:process\.env|import\.meta\.env)(?:\.|\[\s*['\"])((?:{_PUBLIC_PREFIX[1:-1]})\w+)"
+    rf"(?:process\.env|import\.meta\.env)(?:\??\.|\??\[\s*['\"])((?:{_PUBLIC_PREFIX[1:-1]})\w+)"
+)
+_CLIENT_DESTRUCTURE = re.compile(
+    r"\{([^{}]*)\}\s*=\s*(?:process\.env|import\.meta\.env)\b",
+    re.S,
+)
+_CLIENT_DESTRUCTURE_KEY = re.compile(
+    rf"(?:^|[,{{])\s*((?:{_PUBLIC_PREFIX[1:-1]})\w+)\b"
+)
+_CLIENT_CODE_TOKEN = re.compile(
+    r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"
+    r"|(?P<env>(?:process\.env|import\.meta\.env)\s*(?:\?\.)?\s*\[\s*['\"][^'\"\n]+['\"]\s*\])"
+    r"|'(?:\\.|[^'\\\n])*(?:'|\Z)|\"(?:\\.|[^\"\\\n])*(?:\"|\Z)|\x60(?:\\[\s\S]|[^\x60\\])*(?:\x60|\Z)"
 )
 _JWT = re.compile(r"eyJ[\w-]+\.([\w-]+)\.[\w-]*")
 _STRIPE_SECRET = re.compile(r"\b(?:sk|rk)_(?:live|test)_\w{8,}")
@@ -401,15 +460,18 @@ def _launch_text(path: Path, limit: int = _LAUNCH_MAX_BYTES) -> str | None:
 
 def _launch_paths(root, skip, errors, *, hidden=True):
     """Prune before descending and account for directories we could not inspect."""
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    root_str = os.fspath(root)
+    root_prefix = root_str.rstrip("\\/") + os.sep
 
-    def descend(folder, name):
+    def descend(folder_str: str, name: str) -> bool:
         if name in skip or (not hidden and name.startswith(".")):
             return False
         try:
-            info = (folder / name).lstat()
-            if stat.S_ISDIR(info.st_mode) and not getattr(
-                info, "st_file_attributes", 0
-            ) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            info = os.lstat(os.path.join(folder_str, name))
+            if stat.S_ISDIR(info.st_mode) and not (
+                getattr(info, "st_file_attributes", 0) & reparse_flag
+            ):
                 return True
         except OSError:
             pass
@@ -417,31 +479,48 @@ def _launch_paths(root, skip, errors, *, hidden=True):
         return False
 
     for current, dirs, files in os.walk(root, onerror=errors.append):
-        folder = Path(current)
-        dirs[:] = sorted(d for d in dirs if descend(folder, d))
-        prefix = folder.relative_to(root).as_posix()
+        cur_str = os.fspath(current)
+        dirs[:] = sorted(d for d in dirs if descend(cur_str, d))
+        if cur_str == root_str:
+            prefix = ""
+        elif cur_str.startswith(root_prefix):
+            prefix = cur_str[len(root_prefix) :].replace("\\", "/") + "/"
+        else:
+            rel = Path(cur_str).relative_to(root).as_posix()
+            prefix = "" if rel == "." else rel + "/"
         for name in sorted(files):
-            yield name if prefix == "." else f"{prefix}/{name}"
+            yield prefix + name
 
 
 def _launch_inputs(root: Path, names) -> tuple[dict, int, bool]:
     errors = []
     if names is None:
         names = _launch_paths(root, _LAUNCH_SKIP, errors, hidden=False)
-    relevant = sorted(n for n in names if _launch_kind(n))
+    relevant = sorted((n, kind) for n in names if (kind := _launch_kind(n)) is not None)
     files: dict[str, list[tuple[str, str]]] = {"sql": [], "env": [], "client": []}
     omitted = len(errors) + max(0, len(relevant) - MAX_SENSOR_FILES)
-    for rel in relevant[:MAX_SENSOR_FILES]:
-        text = _launch_text(root / rel)
+    batch = relevant[:MAX_SENSOR_FILES]
+    if len(batch) >= 16:
+        workers = optimal_worker_count(
+            "io_bound", items=len(batch), env_var="FACTORY_SCAN_WORKERS", cap=12
+        )
+        loaded = ordered_work(
+            lambda item: (item[0], item[1], _launch_text(root / item[0])),
+            batch,
+            workers,
+        )
+    else:
+        loaded = ((rel, kind, _launch_text(root / rel)) for rel, kind in batch)
+    for rel, kind, text in loaded:
         if text is None:
             omitted += 1
         else:
-            files[_launch_kind(rel)].append((rel, text))
+            files[kind].append((rel, text))
     manifest = _launch_text(root / "package.json")
     if manifest is None and (root / "package.json").exists():
         omitted += 1
     supabase = '"@supabase/' in (manifest or "") or any(
-        f"/{rel}".find("/supabase/") >= 0 for rel in relevant
+        f"/{rel}".find("/supabase/") >= 0 for rel, _ in relevant
     )
     return files, omitted, supabase
 
@@ -563,17 +642,59 @@ def _env_rows(
     return rows
 
 
+def _mask_client_code(text: str) -> str:
+    """Strip comments and non-index string literals while preserving line numbers."""
+
+    def replace(match: re.Match[str]) -> str:
+        if match["env"]:
+            return match["env"]
+        raw = match.group(0)
+        newlines = raw.count("\n")
+        return "\n" * newlines if newlines else " "
+
+    return _CLIENT_CODE_TOKEN.sub(replace, text)
+
+
 def _client_rows(rel: str, text: str) -> list[dict]:
+    if (
+        "process.env" not in text and "import.meta.env" not in text
+    ) or not _CLIENT_PUBLIC_HINT.search(text):
+        return []
+    masked = _mask_client_code(text)
+    if (
+        "process.env" not in masked and "import.meta.env" not in masked
+    ) or not _CLIENT_PUBLIC_HINT.search(masked):
+        return []
+    hits: list[tuple[int, str]] = []
+    seen: set[tuple[int, str]] = set()
+    for match in _CLIENT_ENV.finditer(masked):
+        name = match[1]
+        if _SECRET_NAME.match(name):
+            line = masked.count("\n", 0, match.start()) + 1
+            key = (line, name)
+            if key not in seen:
+                seen.add(key)
+                hits.append(key)
+    for block in _CLIENT_DESTRUCTURE.finditer(masked):
+        body = block[1]
+        base_pos = block.start(1)
+        for item in _CLIENT_DESTRUCTURE_KEY.finditer(body):
+            name = item[1]
+            if _SECRET_NAME.match(name):
+                line = masked.count("\n", 0, base_pos + item.start(1)) + 1
+                key = (line, name)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(key)
+    hits.sort()
     return [
         _launch_row(
             "LAUNCH-KEY-002",
             rel,
             number,
-            _key_message(match[1], "a secret", "Browser code reads"),
+            _key_message(name, "a secret", "Browser code reads"),
         )
-        for number, line in enumerate(text.splitlines(), 1)
-        for match in _CLIENT_ENV.finditer(line)
-        if _SECRET_NAME.match(match[1])
+        for number, name in hits
     ]
 
 
@@ -970,12 +1091,190 @@ _POLICY_TEXT = {
     "direction": "Review Unicode direction controls in the original file before approving it.",
 }
 _POLICY_CONTROL = re.compile("[\u202a-\u202e\u2066-\u2069]")
-_POLICY_TOKENS = re.compile(
+_POLICY_HINT_TOKENS = (
+    "unauthorized",
+    "ssl",
+    "verifypeer",
+    "curlopt",
+    "revocation",
+    "insecure",
+    "invalid",
+    "cleartext",
+    "debuggable",
+    "arbitrary",
+)
+
+
+def _has_policy_key_hint(text: str) -> bool:
+    low = text.lower()
+    return any(tok in low for tok in _POLICY_HINT_TOKENS)
+
+
+_XREF_HINT_TOKENS = (
+    "export",
+    "import",
+    "require",
+    "package ",
+    "readonly",
+    "declare",
+    "typeset",
+    "source ",
+    "exports.",
+)
+
+
+def _has_shell_xref_hint(text: str) -> bool:
+    return (
+        "readonly" in text
+        or "declare" in text
+        or "typeset" in text
+        or "source " in text
+        or "source\t" in text
+        or "\n. " in text
+        or text.startswith(". ")
+        or "; . " in text
+        or ";. " in text
+    )
+
+
+_HASH_COMMENT_LANGS = frozenset({"shell", "powershell", "ruby", "php", "configuration"})
+_NESTED_COMMENT_LANGS = frozenset({"kotlin", "rust", "swift"})
+_JS_LANGS = frozenset({"javascript", "typescript"})
+_XREF_LANGS = frozenset({"javascript", "typescript", "kotlin", "shell"})
+_BOOL_LITERALS = frozenset({"true", "false", "0", "1"})
+_BLOCK_MARK = re.compile(r"/\*|\*/")
+_JS_REGEX_BODY = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n])+/[a-z]*")
+_REGEX_PRECEDE_KW = frozenset(
+    "return case throw in of typeof void delete await yield new else do".split()
+)
+_CONTROL_KW = frozenset("if elif while for switch when with synchronized catch".split())
+_FUNC_PARAMS_BEFORE_BRACE = re.compile(
+    r"(?:(\b[A-Za-z_]\w*)\s*)?\(([^()]{1,200})\)\s*(?:=>|:\s*[A-Za-z0-9_<>,?.|\s]{1,60})?\s*\Z"
+)
+_PARAM_MODIFIERS = frozenset(
+    "val var final readonly public private protected internal".split()
+)
+_POLICY_TOKENS_HASH = re.compile(
     r"""(?P<skip>//[^\n]*|/\*.*?(?:\*/|\Z)|\#[^\n]*|"""
     r"""'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
-    r"""|(?P<brace>[{}])|(?<![a-z0-9_-])(?:(?P<decl>const|val|final)\s+)?"""
-    r"""(?P<key>[a-z_][a-z0-9_-]*)\s*(?:=>|=(?!=)|:|\()\s*(?P<value>[a-z_][a-z0-9_]*|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
+    r"""|(?P<brace>[{}])"""
+    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
+    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val|final))\s+(?:(?:boolean|bool|int)\s+)?"""
+    r"""(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
+    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
+    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
+    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
     re.I | re.S,
+)
+_POLICY_TOKENS_CLIQUE = re.compile(
+    r"""(?P<block>/\*)|(?P<skip>//[^\n]*|"""
+    r"""'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
+    r"""|(?P<brace>[{}])"""
+    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
+    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val|final))\s+(?:(?:boolean|bool|int)\s+)?"""
+    r"""(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
+    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
+    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
+    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
+    re.I | re.S,
+)
+_POLICY_TOKENS_JS = re.compile(
+    r"""(?P<skip>//[^\n]*|/\*.*?(?:\*/|\Z)|\x60(?:\\.|[^\x60\\])*(?:\x60|\Z))"""
+    r"""|(?P<qprop>(?:"(?P<dqkey>[a-z_][a-z0-9_-]*)"|'(?P<sqkey>[a-z_][a-z0-9_-]*)')\s*:\s*"""
+    r"""(?P<qval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z))"""
+    r"""|(?P<qstr>'(?:\\.|[^'\\])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z))"""
+    r"""|(?P<slash>/)"""
+    r"""|(?P<brace>[{}])"""
+    r"""|(?<![a-z0-9_-])(?P<mut>(?:let|var)\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
+    r"""|(?<![a-z0-9_-])(?P<decl>const)\s+(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])"""
+    r"""(?:\s*:\s*[a-z_][a-z0-9_.<>?|]{0,32})?\s*=(?!=)\s*"""
+    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z)"""
+    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=>|=(?!=)|:|\()\s*"""
+    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?:\s+as\s+const\b)?(?=\s*[,;)}\]\n]|\s*\Z)""",
+    re.I | re.S,
+)
+_DECL_BOOL_COUNT = re.compile(
+    r"\b(?:const|val|final)\b[^\n=;]{1,80}=\s*(?:true|false|0|1)\b", re.I
+)
+_BRACES_ONLY = re.compile(r"[{}]")
+_POLICY_TOKENS_KOTLIN = re.compile(
+    r"""(?P<skip>//[^\n]*|/\*[^/*]*(?:\*(?!/)[^/*]*|/(?!\*)[^/*]*)*\*/|\"\"\"[\s\S]*?(?:\"\"\"|\Z)|\x60[^\x60\n]*\x60|"""
+    r"""'(?:\\.|[^'\\\n])*(?:'|\Z)|"(?:\\.|[^"\\])*(?:"|\Z))"""
+    r"""|(?P<block>/\*)"""
+    r"""|(?P<brace>[{}])"""
+    r"""|(?<![a-z0-9_-])(?P<mut>var\s+(?P<mkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-]))"""
+    r"""|(?<![a-z0-9_-])(?P<decl>(?:const\s+val|const|val))\s+(?P<dkey>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])"""
+    r"""(?:\s*:\s*[a-z_][a-z0-9_.<>?]{0,32})?\s*=(?!=)\s*"""
+    r"""(?P<dval>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)"""
+    r"""|(?<![a-z0-9_-])(?P<key>[a-z_][a-z0-9_-]*)(?![a-z0-9_-])\s*(?P<sep>=(?!=)|:|\()\s*"""
+    r"""(?P<value>[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?|0|1)\b(?=\s*[,;)}\]\n]|\s*\Z)""",
+    re.I | re.S,
+)
+_POLICY_TOKENS = _POLICY_TOKENS_HASH
+_JS_EXPORT_CONST = re.compile(
+    r"\bexport\s+const\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w.<>?|]{0,32})?\s*=\s*(true|false|0|1)\b",
+    re.I,
+)
+_JS_EXPORT_LIST = re.compile(r"\bexport\s*\{([^}]+)\}")
+_JS_CJS_PROP = re.compile(
+    r"\b(?:module\.)?exports\.([A-Za-z_]\w*)\s*=\s*(true|false|0|1)\b",
+    re.I,
+)
+_JS_CJS_OBJ = re.compile(r"\bmodule\.exports\s*=\s*\{([^}]+)\}", re.S)
+_JS_IMPORT_NAMED = re.compile(
+    r"""\bimport\s*\{([^}]+)\}\s*from\s*['"](\.[^'"]+)['"]""",
+    re.S,
+)
+_JS_IMPORT_NS = re.compile(
+    r"""\bimport\s*\*\s*as\s+([A-Za-z_]\w*)\s+from\s*['"](\.[^'"]+)['"]"""
+)
+_JS_REQ_NAMED = re.compile(
+    r"""\b(?:const|let|var)\s*\{([^}]+)\}\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)""",
+    re.S,
+)
+_JS_REQ_NS = re.compile(
+    r"""\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*=\s*require\s*\(\s*['"](\.[^'"]+)['"]\s*\)"""
+)
+_KT_PACKAGE = re.compile(r"(?m)^\s*package\s+([A-Za-z_][\w.]*)")
+_KT_IMPORT = re.compile(
+    r"(?m)^\s*import\s+([A-Za-z_][\w.*]*)(?:\s+as\s+([A-Za-z_]\w*))?"
+)
+_KT_EXPORT_VAL = re.compile(
+    r"(?m)^\s*(?:(private|internal|public)\s+)?(?:const\s+)?val\s+([A-Za-z_]\w*)"
+    r"(?:\s*:\s*[A-Za-z_][\w.<>?]{0,32})?\s*=\s*(true|false|0|1)\b",
+    re.I,
+)
+_KT_OBJECT = re.compile(
+    r"\b(?:(private)\s+)?object\s+([A-Za-z_]\w*)\s*\{([^{}]*)\}",
+    re.S,
+)
+_SH_HEREDOC = re.compile(
+    r"<<(-?)\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_-]*))"
+)
+_SH_ASSIGN_TOKEN = re.compile(
+    r"""^([A-Za-z_][A-Za-z0-9_]*)=("(?:\\.|[^"\\])*"|'[^']*'|[^\s;|&()]+)$"""
+)
+_SH_VAR_REF = re.compile(r"^\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})$")
+_SH_SOURCE_CMD = re.compile(
+    r"""^(?:source|\.)\s+(?:'([^']+)'|"([^"]+)"|([^\s;|&()#]+))(?:\s|$)"""
+)
+_SH_PREFIX_WORDS = frozenset(
+    {"export", "readonly", "local", "declare", "typeset", "env"}
+)
+_JS_IMPORT_EXTS = (
+    "",
+    ".js",
+    ".ts",
+    ".mjs",
+    ".cjs",
+    ".mts",
+    ".cts",
+    ".jsx",
+    ".tsx",
+    "/index.js",
+    "/index.ts",
+    "/index.mjs",
+    "/index.cjs",
 )
 _CODE_KINDS = frozenset(
     "javascript typescript java kotlin go rust swift c cpp csharp ruby php shell powershell configuration dart scala objective-c".split()
@@ -999,8 +1298,13 @@ _ARCHIVES = (
 )
 
 
+@lru_cache(maxsize=4096)
+def _normalize_policy_key(key: str) -> str:
+    return key.rsplit(":", 1)[-1].lower().replace("_", "").replace("-", "")
+
+
 def _policy_option(key, value):
-    normalized = str(key).rsplit(":", 1)[-1].lower().replace("_", "").replace("-", "")
+    normalized = _normalize_policy_key(str(key))
     if normalized not in _POLICY_RULES:
         return None
     setting = {"true": True, "false": False, "1": True, "0": False}.get(
@@ -1012,11 +1316,9 @@ def _policy_option(key, value):
 
 
 def _policy_pairs(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate setting")
-        result[key] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate setting")
     return result
 
 
@@ -1040,7 +1342,7 @@ def _policy_mapping(data):
 
 
 def _policy_yaml(text):
-    yield from _yaml_policy_nodes(_yaml_documents(text))
+    yield from _yaml_policy_nodes(_policy_yaml_documents(text))
 
 
 def _yaml_policy_nodes(documents):
@@ -1070,8 +1372,6 @@ def _policy_yaml_items(node, todo):
 
 
 def _policy_xml(text):
-    from xml.parsers import expat
-
     parser = expat.ParserCreate()
     result = []
 
@@ -1092,25 +1392,672 @@ def _policy_xml(text):
     return result
 
 
-def _policy_code(text):
-    """Review literal options and simple immutable aliases in the same brace scope."""
-    scopes = [{}]
-    last, line = 0, 1
-    for match in _POLICY_TOKENS.finditer(text):
-        if brace := match["brace"]:
-            if brace == "{":
+def _skip_nested_block(text: str, start: int) -> int:
+    depth = 1
+    for mark in _BLOCK_MARK.finditer(text, start):
+        depth += 1 if mark[0] == "/*" else -1
+        if not depth:
+            return mark.end()
+    return len(text)
+
+
+def _can_precede_js_regex(text: str, pos: int) -> bool:
+    before = text[max(0, pos - 40) : pos].rstrip()
+    if not before:
+        return True
+    last = before[-1]
+    if last in "(=[{,;:!?&|^~+-*%<>":
+        return True
+    word = re.search(r"([A-Za-z_]\w*)\Z", before)
+    return bool(word and word[1] in _REGEX_PRECEDE_KW)
+
+
+def _is_ternary_colon(text: str, key_start: int) -> bool:
+    prefix = text[max(0, key_start - 80) : key_start].rstrip()
+    while prefix.endswith("."):
+        prefix = re.sub(r"[A-Za-z0-9_$]+\s*\??\.\Z", "", prefix).rstrip()
+        if prefix.endswith("."):
+            break
+    return prefix.endswith("?") and not prefix.endswith("?.")
+
+
+def _extract_brace_params(text: str, brace_pos: int) -> dict[str, None]:
+    window = text[max(0, brace_pos - 220) : brace_pos]
+    if ")" not in window:
+        return {}
+    match = _FUNC_PARAMS_BEFORE_BRACE.search(window)
+    if not match or (match[1] and match[1].lower() in _CONTROL_KW):
+        return {}
+    params: dict[str, None] = {}
+    for raw_item in match[2].split(","):
+        head = raw_item.split("=", 1)[0].split(":", 1)[0].strip()
+        if not head:
+            continue
+        tokens = [
+            tok
+            for tok in re.findall(r"[A-Za-z_]\w*", head)
+            if tok.lower() not in _PARAM_MODIFIERS
+        ]
+        if tokens:
+            params[tokens[-1]] = None
+    return params
+
+
+def _scope_lookup(
+    scopes: list[dict[str, str | None]], name: str
+) -> tuple[bool, str | None]:
+    for frame in reversed(scopes):
+        if name in frame:
+            return True, frame[name]
+    return False, None
+
+
+def _strip_shell_heredocs(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    for line in lines:
+        if pending:
+            delim, strip_tabs = pending[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            out.append("")
+            if candidate == delim:
+                pending.pop(0)
+            continue
+        out.append(line)
+        if "<<" not in line:
+            continue
+        uncommented = _strip_shell_comment(line)
+        for m in _SH_HEREDOC.finditer(uncommented):
+            delim = m[2] or m[3] or m[4]
+            if delim:
+                pending.append((delim, bool(m[1])))
+    return out
+
+
+def _strip_shell_comment(line: str) -> str:
+    in_sq = in_dq = escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and not in_sq:
+            escaped = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "#" and not in_sq and not in_dq:
+            if idx == 0 or line[idx - 1] in " \t;|&()":
+                return line[:idx]
+    return line
+
+
+def _split_shell_segments(line: str) -> list[str]:
+    segments: list[str] = []
+    buf: list[str] = []
+    in_sq = in_dq = escaped = False
+    i, n = 0, len(line)
+    while i < n:
+        ch = line[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_sq:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            if ch in ";|&":
+                if buf:
+                    segments.append("".join(buf).strip())
+                    buf.clear()
+                i += 2 if i + 1 < n and line[i + 1] == ch and ch in "|&" else 1
+                continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        segments.append("".join(buf).strip())
+    return [seg for seg in segments if seg]
+
+
+def _shell_words(segment: str) -> list[str]:
+    words: list[str] = []
+    buf: list[str] = []
+    in_sq = in_dq = escaped = False
+    for ch in segment:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and not in_sq:
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            continue
+        if ch in " \t" and not in_sq and not in_dq:
+            if buf:
+                words.append("".join(buf))
+                buf.clear()
+            continue
+        buf.append(ch)
+    if buf:
+        words.append("".join(buf))
+    return words
+
+
+def _unquote_shell_value(raw: str) -> str:
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "'\"":
+        return raw[1:-1]
+    return raw
+
+
+def _policy_shell_analyze(text: str) -> tuple[list[tuple[str, int]], dict | None]:
+    if (
+        not _has_policy_key_hint(text)
+        and not _has_shell_xref_hint(text)
+        and text.count("{") <= 128
+    ):
+        return [], None
+    raw_lines = text.splitlines()
+    cleaned_lines = _strip_shell_heredocs(raw_lines) if "<<" in text else raw_lines
+    scopes: list[dict[str, str | None]] = [{}]
+    exports: dict[str, str] = {}
+    sources: list[str] = []
+    pending: list[list] = []
+    signals: list[tuple[str, int]] = []
+    for line_no, raw_line in enumerate(cleaned_lines, 1):
+        if (
+            "=" not in raw_line
+            and "{" not in raw_line
+            and "}" not in raw_line
+            and "source" not in raw_line
+            and ". " not in raw_line
+            and ".\t" not in raw_line
+        ):
+            continue
+        line = (
+            _strip_shell_comment(raw_line).strip()
+            if "#" in raw_line
+            else raw_line.strip()
+        )
+        if not line:
+            continue
+        for seg in _split_shell_segments(line):
+            for lead in (
+                "if ",
+                "elif ",
+                "while ",
+                "until ",
+                "then ",
+                "do ",
+                "else ",
+                "! ",
+            ):
+                while seg.startswith(lead):
+                    seg = seg[len(lead) :].lstrip()
+            if not seg:
+                continue
+            if seg == "{":
                 if len(scopes) > 128:
                     raise RecursionError
                 scopes.append({})
-            elif len(scopes) > 1:
-                scopes.pop()
-            continue
-        if not match["key"]:
-            continue
-        if rule := _policy_assignment(match, scopes[-1]):
-            line += text.count("\n", last, match.start())
-            last = match.start()
-            yield rule, line
+                continue
+            if seg == "}":
+                if len(scopes) > 1:
+                    scopes.pop()
+                continue
+            if seg.startswith(
+                ("[ ", "[[ ", "test ", "[\t", "[[\t", "test\t")
+            ) or seg in {"[", "[[", "test"}:
+                continue
+            if src_match := _SH_SOURCE_CMD.match(seg):
+                target = src_match[1] or src_match[2] or src_match[3]
+                if target and not any(ch in target for ch in "$`*?[]"):
+                    if len(sources) < 64:
+                        sources.append(target)
+                continue
+            words = _shell_words(seg)
+            if not words:
+                continue
+            idx = 0
+            readonly = False
+            saw_prefix = False
+            while idx < len(words):
+                w = words[idx]
+                if w in _SH_PREFIX_WORDS:
+                    saw_prefix = True
+                    if w == "readonly":
+                        readonly = True
+                    idx += 1
+                    while (
+                        idx < len(words)
+                        and words[idx].startswith("-")
+                        and len(words[idx]) > 1
+                    ):
+                        if "r" in words[idx][1:]:
+                            readonly = True
+                        idx += 1
+                    continue
+                break
+            while idx < len(words):
+                tok = words[idx]
+                if tok == "{":
+                    if len(scopes) > 128:
+                        raise RecursionError
+                    scopes.append({})
+                    idx += 1
+                    continue
+                if tok == "}":
+                    if len(scopes) > 1:
+                        scopes.pop()
+                    idx += 1
+                    continue
+                assign = _SH_ASSIGN_TOKEN.match(tok)
+                if not assign:
+                    break
+                key, raw_val = assign[1], assign[2]
+                val = _unquote_shell_value(raw_val)
+                val_low = val.lower()
+                if val_low in _BOOL_LITERALS:
+                    if readonly:
+                        if len(scopes[-1]) >= 1024:
+                            raise ValueError("policy symbols")
+                        scopes[-1][key] = val_low
+                        if len(scopes) == 1 and len(exports) < 256:
+                            exports[key] = val_low
+                    else:
+                        scopes[-1][key] = None
+                        if len(scopes) == 1:
+                            exports.pop(key, None)
+                    if rule := _policy_option(key, val_low):
+                        signals.append((rule, line_no))
+                elif ref := _SH_VAR_REF.match(val):
+                    ref_name = ref[1] or ref[2]
+                    found, resolved = _scope_lookup(scopes, ref_name)
+                    if found:
+                        if resolved is not None:
+                            if readonly and len(scopes[-1]) < 1024:
+                                scopes[-1][key] = resolved
+                                if len(scopes) == 1 and len(exports) < 256:
+                                    exports[key] = resolved
+                            if rule := _policy_option(key, resolved):
+                                signals.append((rule, line_no))
+                        else:
+                            scopes[-1][key] = None
+                    elif (
+                        _normalize_policy_key(key) in _POLICY_RULES
+                        and len(pending) < 256
+                    ):
+                        pending.append([line_no, key, ref_name])
+                else:
+                    scopes[-1][key] = None
+                    if len(scopes) == 1:
+                        exports.pop(key, None)
+                idx += 1
+                if not saw_prefix:
+                    continue
+    xref = (
+        {
+            "lang": "shell",
+            "exports": exports,
+            "sources": sources,
+            "pending": pending,
+        }
+        if (exports or sources or pending)
+        else None
+    )
+    return signals, xref
+
+
+_KT_COMMENT_RAW = re.compile(r'//[^\n]*|/\*|"""[\s\S]*?(?:"""|\Z)')
+_JS_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)")
+_KT_BOOL_VAL_HINT = re.compile(r"\bval\b[^\n=]{0,80}=\s*(?:true|false|0|1)\b", re.I)
+
+
+def _strip_js_comments_for_xref(text: str) -> str:
+    if "//" not in text and "/*" not in text:
+        return text
+    return _JS_COMMENT_RE.sub(lambda m: "\n" * m[0].count("\n"), text)
+
+
+def _extract_js_xref(
+    text: str, top_consts: dict[str, str], pending: list[list]
+) -> dict | None:
+    exports: dict[str, str] = {}
+    imports: dict[str, list[str]] = {}
+    ns_imports: dict[str, str] = {}
+    has_export = "export" in text or "exports." in text or "module.exports" in text
+    has_import = "import" in text or "require(" in text or "require (" in text
+    if has_export or has_import:
+        clean = _strip_js_comments_for_xref(text)
+        if has_export:
+            for m in _JS_EXPORT_CONST.finditer(clean):
+                if len(exports) < 256:
+                    exports[m[1]] = m[2].lower()
+            if top_consts and "export" in clean:
+                for m in _JS_EXPORT_LIST.finditer(clean):
+                    for part in m[1].split(","):
+                        pieces = [p.strip() for p in re.split(r"\bas\b", part.strip())]
+                        if pieces and pieces[0] in top_consts and len(exports) < 256:
+                            exports[pieces[-1]] = top_consts[pieces[0]]
+            if "exports." in clean:
+                for m in _JS_CJS_PROP.finditer(clean):
+                    if len(exports) < 256:
+                        exports[m[1]] = m[2].lower()
+            if "module.exports" in clean:
+                for m in _JS_CJS_OBJ.finditer(clean):
+                    for part in m[1].split(","):
+                        item = part.strip()
+                        if not item:
+                            continue
+                        if ":" in item:
+                            k, v = (p.strip() for p in item.split(":", 1))
+                            v_low = v.lower()
+                            if v_low in _BOOL_LITERALS and len(exports) < 256:
+                                exports[k] = v_low
+                            elif v in top_consts and len(exports) < 256:
+                                exports[k] = top_consts[v]
+                        elif item in top_consts and len(exports) < 256:
+                            exports[item] = top_consts[item]
+        if has_import:
+            for m in _JS_IMPORT_NAMED.finditer(clean):
+                spec = m[2]
+                for part in m[1].split(","):
+                    pieces = [
+                        p.strip()
+                        for p in re.split(r"\bas\b", part.strip())
+                        if p.strip()
+                    ]
+                    if pieces:
+                        imports[pieces[-1]] = [spec, pieces[0]]
+            for m in _JS_IMPORT_NS.finditer(clean):
+                ns_imports[m[1]] = m[2]
+            if "require" in clean:
+                for m in _JS_REQ_NAMED.finditer(clean):
+                    spec = m[2]
+                    for part in m[1].split(","):
+                        pieces = [p.strip() for p in part.split(":", 1) if p.strip()]
+                        if pieces:
+                            imports[pieces[-1]] = [spec, pieces[0]]
+                for m in _JS_REQ_NS.finditer(clean):
+                    ns_imports[m[1]] = m[2]
+    if not (exports or imports or ns_imports or pending):
+        return None
+    return {
+        "lang": "js",
+        "exports": exports,
+        "imports": imports,
+        "ns_imports": ns_imports,
+        "pending": pending,
+    }
+
+
+def _strip_kotlin_comments_and_raw(text: str) -> str:
+    if "//" not in text and "/*" not in text and '"""' not in text:
+        return text
+    parts: list[str] = []
+    pos = 0
+    while m := _KT_COMMENT_RAW.search(text, pos):
+        parts.append(text[pos : m.start()])
+        val = m[0]
+        end = _skip_nested_block(text, m.end()) if val == "/*" else m.end()
+        parts.append("\n" * text.count("\n", m.start(), end))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _extract_kotlin_xref(text: str, pending: list[list]) -> dict | None:
+    has_val = bool(_KT_BOOL_VAL_HINT.search(text))
+    has_import = "import " in text
+    if not has_val and not pending and not has_import:
+        return None
+    clean = _strip_kotlin_comments_and_raw(text)
+    pkg_m = _KT_PACKAGE.search(clean) if "package " in clean else None
+    package = pkg_m[1] if pkg_m else ""
+    exports: dict[str, str] = {}
+    imports: dict[str, str] = {}
+    wildcards: list[str] = []
+    if has_import:
+        for m in _KT_IMPORT.finditer(clean):
+            target, alias = m[1], m[2]
+            if target.endswith(".*"):
+                wildcards.append(target[:-2])
+            else:
+                local = alias or target.rsplit(".", 1)[-1]
+                imports[local] = target
+    if has_val:
+        for m in _KT_EXPORT_VAL.finditer(clean):
+            if m[1] == "private":
+                continue
+            if len(exports) < 256:
+                exports[m[2]] = m[3].lower()
+        if "object " in clean:
+            for obj in _KT_OBJECT.finditer(clean):
+                if obj[1] == "private":
+                    continue
+                obj_name = obj[2]
+                for m in _KT_EXPORT_VAL.finditer(obj[3]):
+                    if m[1] == "private":
+                        continue
+                    if len(exports) < 256:
+                        exports[f"{obj_name}.{m[2]}"] = m[3].lower()
+    if not (exports or imports or wildcards or pending):
+        return None
+    return {
+        "lang": "kotlin",
+        "package": package,
+        "exports": exports,
+        "imports": imports,
+        "wildcards": wildcards,
+        "pending": pending,
+    }
+
+
+def _max_brace_depth_exceeded(text: str, limit: int = 128) -> bool:
+    if text.count("{") <= limit:
+        return False
+    depth = 0
+    for ch in _BRACES_ONLY.findall(text):
+        if ch == "{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif depth > 0:
+            depth -= 1
+    return False
+
+
+def _policy_code_analyze(
+    text: str, language: str = ""
+) -> tuple[list[tuple[str, int]], dict | None]:
+    """Review literal options, lexical immutable aliases, and bounded cross-file hooks."""
+    if language == "shell":
+        return _policy_shell_analyze(text)
+    has_key_hint = _has_policy_key_hint(text)
+    is_js = language in _JS_LANGS
+    is_kt = language == "kotlin"
+    if not has_key_hint:
+        decl_mentions = text.count("const") + text.count("val") + text.count("final")
+        low_decl_count = (
+            decl_mentions < 1024 or len(_DECL_BOOL_COUNT.findall(text)) < 1024
+        )
+        if not _max_brace_depth_exceeded(text, 128) and low_decl_count:
+            if is_js:
+                if "export" in text or "exports." in text or "module.exports" in text:
+                    clean = _strip_js_comments_for_xref(text)
+                    top_c = {
+                        m[1]: m[2].lower()
+                        for m in re.finditer(
+                            r"\bconst\s+([A-Za-z_]\w*)(?:\s*:\s*[A-Za-z_][\w.<>?|]{0,32})?\s*=\s*(true|false|0|1)\b",
+                            clean,
+                            re.I,
+                        )
+                    }
+                    return [], _extract_js_xref(text, top_c, [])
+                return [], None
+            if is_kt:
+                return [], _extract_kotlin_xref(text, [])
+            return [], None
+
+    if is_js:
+        pattern = _POLICY_TOKENS_JS
+    elif is_kt:
+        pattern = _POLICY_TOKENS_KOTLIN
+    elif language in _HASH_COMMENT_LANGS:
+        pattern = _POLICY_TOKENS_HASH
+    else:
+        pattern = _POLICY_TOKENS_CLIQUE
+
+    nested_comments = language in _NESTED_COMMENT_LANGS
+    can_xref = language in _XREF_LANGS
+    has_xref_import = can_xref and (
+        ("import" in text or "require" in text) if is_js else True
+    )
+    scopes: list[dict[str, str | None]] = [{}]
+    const_count = 0
+    top_consts: dict[str, str] = {}
+    pending: list[list] = []
+    signals: list[tuple[str, int]] = []
+    pos = text.find("\n") + 1 if text.startswith("#!") and "\n" in text else 0
+    last, line = 0, 1
+    end_pos = len(text)
+    finditer = pattern.finditer
+
+    while pos < end_pos:
+        jumped = False
+        for match in finditer(text, pos):
+            pos = match.end()
+            lg = match.lastgroup
+            if lg == "skip" or lg == "qstr":
+                continue
+            if lg == "block":
+                if nested_comments:
+                    pos = _skip_nested_block(text, pos)
+                else:
+                    close = text.find("*/", pos)
+                    pos = close + 2 if close >= 0 else end_pos
+                jumped = True
+                break
+            if lg == "slash":
+                if _can_precede_js_regex(text, match.start()):
+                    if rx := _JS_REGEX_BODY.match(text, match.start()):
+                        pos = rx.end()
+                        jumped = True
+                        break
+                continue
+            if lg == "brace":
+                if match.group(0) == "{":
+                    if len(scopes) > 128:
+                        raise RecursionError
+                    scopes.append(
+                        _extract_brace_params(text, match.start())
+                        if (const_count or has_xref_import)
+                        else {}
+                    )
+                elif len(scopes) > 1:
+                    scopes.pop()
+                continue
+            if lg == "mut" or lg == "mkey":
+                scopes[-1][match["mkey"]] = None
+                continue
+            if lg == "dval" or lg == "decl":
+                key = match["dkey"]
+                value = match["dval"]
+                decl = match["decl"]
+                sep = "="
+            elif lg == "qval" or lg == "qprop":
+                key = match["dqkey"] or match["sqkey"]
+                value = match["qval"]
+                decl = None
+                sep = ":"
+            else:
+                key = match["key"]
+                if not key:
+                    continue
+                value = match["value"]
+                decl = None
+                sep = match["sep"]
+            if sep == ":" and not decl and _is_ternary_colon(text, match.start()):
+                continue
+            if decl:
+                val_low = value.lower()
+                if val_low in _BOOL_LITERALS:
+                    if len(scopes[-1]) >= 1024:
+                        raise ValueError("policy symbols")
+                    scopes[-1][key] = val_low
+                    const_count += 1
+                    if len(scopes) == 1 and len(top_consts) < 256:
+                        top_consts[key] = val_low
+                else:
+                    found_rhs, resolved_rhs = _scope_lookup(scopes, value)
+                    if found_rhs and resolved_rhs is not None:
+                        if len(scopes[-1]) >= 1024:
+                            raise ValueError("policy symbols")
+                        scopes[-1][key] = resolved_rhs
+                        const_count += 1
+                        if len(scopes) == 1 and len(top_consts) < 256:
+                            top_consts[key] = resolved_rhs
+                    else:
+                        scopes[-1][key] = None
+            else:
+                if key in scopes[-1] and sep == "=":
+                    scopes[-1][key] = None
+            val_low = value.lower()
+            if val_low in _BOOL_LITERALS:
+                resolved = val_low
+            else:
+                found, resolved = _scope_lookup(scopes, value)
+                if not found:
+                    if (
+                        can_xref
+                        and _normalize_policy_key(key) in _POLICY_RULES
+                        and len(pending) < 256
+                    ):
+                        line += text.count("\n", last, match.start())
+                        last = match.start()
+                        pending.append([line, key, value])
+                    resolved = None
+            if resolved is not None and (rule := _policy_option(key, resolved)):
+                line += text.count("\n", last, match.start())
+                last = match.start()
+                signals.append((rule, line))
+        if not jumped:
+            break
+
+    xref = None
+    if is_js:
+        xref = _extract_js_xref(text, top_consts, pending)
+    elif is_kt:
+        xref = _extract_kotlin_xref(text, pending)
+    return signals, xref
+
+
+def _policy_code(text, language: str = ""):
+    """Review literal options and simple immutable aliases in lexical brace scopes."""
+    signals, _xref = _policy_code_analyze(text, language)
+    yield from signals
 
 
 def _policy_assignment(match, symbols):
@@ -1150,6 +2097,7 @@ def _record_applicable(keys):
     return bool(set(keys) - {"account", "accountid", "currency"})
 
 
+@lru_cache(maxsize=4096)
 def _record_field(name):
     key = re.sub(r"[\s_./-]", "", name.casefold())
     if key not in _RECORD_FIELDS:
@@ -1252,8 +2200,6 @@ def _record_signals(records, row):
 
 
 def _table_records(reader, headers, columns, row):
-    import csv
-
     try:
         for values in reader:
             if not values:
@@ -1268,8 +2214,6 @@ def _table_records(reader, headers, columns, row):
 
 
 def _table_policy(text, suffix, row):
-    import csv
-
     reader = csv.reader(
         StringIO(text, newline=""),
         delimiter="," if suffix == ".csv" else "\t",
@@ -1364,15 +2308,22 @@ _DOCUMENT_CREDENTIAL = re.compile(
     r"[0-9A-Z]{16}(?![0-9A-Za-z])"
     r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 )
+_MD_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def _markdown_policy(text):
     """Track CommonMark backtick and tilde fences without interpreting code."""
+    check_cred = "AKIA" in text or "ASIA" in text or "PRIVATE KEY" in text
+    check_fence = "```" in text or "~~~" in text
+    if not check_cred and not check_fence:
+        return
     opened = None
     for number, line in enumerate(text.splitlines(), 1):
-        if _DOCUMENT_CREDENTIAL.search(line):
+        if check_cred and _DOCUMENT_CREDENTIAL.search(line):
             yield "credential", number
-        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if not check_fence or ("`" not in line and "~" not in line):
+            continue
+        match = _MD_FENCE.match(line)
         if not match:
             continue
         fence, tail = match.groups()
@@ -1387,8 +2338,6 @@ def _markdown_policy(text):
 
 def _html_policy(text):
     """Read markup only. Do not load assets or evaluate scripts."""
-    from html.parser import HTMLParser
-
     signals, seen = [], set()
 
     class Document(HTMLParser):
@@ -1442,7 +2391,10 @@ def _policy_checks(text, language, suffix, row):
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
         return "xml", _policy_xml(text)
     if language in _CODE_KINDS:
-        return "literal_policy", _policy_code(text)
+        code_signals, xref = _policy_code_analyze(text, language)
+        if xref:
+            row["_xref"] = xref
+        return "literal_policy", code_signals
     return "text_integrity", ()
 
 
@@ -1495,14 +2447,12 @@ def _policy_gap(code):
 
 
 def _policy_bytes(root, name, size):
-    from ..runtime_audit_common import _bounded_file, RuntimeAuditError
-
     try:
         path = root / name
         if not path.is_relative_to(root) or ".." in Path(name).parts:
             return _policy_gap("linked")
-        raw = _bounded_file(path, root=root)
-    except (OSError, RuntimeAuditError) as exc:
+        raw = _runtime_audit_common._bounded_file(path, root=root)
+    except (OSError, _runtime_audit_common.RuntimeAuditError) as exc:
         cause = exc.__cause__ or exc
         if isinstance(cause, FileNotFoundError):
             return _policy_gap("missing")
@@ -1519,9 +2469,6 @@ def _policy_bytes(root, name, size):
 
 
 def _policy_plist(raw):
-    import plistlib
-    from xml.parsers.expat import ExpatError
-
     try:
         parsed = plistlib.loads(raw)
     except (
@@ -1529,10 +2476,366 @@ def _policy_plist(raw):
         TypeError,
         IndexError,
         OSError,
-        ExpatError,
+        expat.ExpatError,
     ) as exc:
         raise ValueError("invalid plist") from exc
     return list(islice(_policy_mapping(parsed), 33))
+
+
+_POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v1"
+_POLICY_CACHE_FINGERPRINT = hashlib.sha256(
+    json.dumps(
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v1", sorted(_POLICY_RULES.items())],
+        separators=(",", ":"),
+    ).encode("utf-8")
+).hexdigest()
+_POLICY_MEM_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_POLICY_MEM_LOCK = RLock()
+_POLICY_MEM_LIMIT = 4096
+_POLICY_DISK_LIMIT = 8192
+_POLICY_SPECIAL_NAMES = frozenset(
+    "dockerfile makefile justfile procfile gemfile .npmrc .vscodeignore "
+    "manifest.in env.example .gitignore .gitattributes .dockerignore "
+    ".editorconfig license license-apache license-mit sha256sums notice "
+    "authors codeowners requirements.txt poetry.lock uv.lock package-lock.json "
+    "yarn.lock go.mod go.sum cargo.lock packages.config packages.lock.json".split()
+)
+
+
+def _policy_cache_key(name: str, digest: str) -> str:
+    path = Path(name)
+    base = path.name.lower()
+    ext = path.suffix.lower() or base
+    special = base if base in _POLICY_SPECIAL_NAMES else ""
+    return f"{ext}:{special}:{digest}"
+
+
+def _policy_cache_path(root: Path) -> Path | None:
+    factory_dir = root / ".factory"
+    if not factory_dir.is_dir():
+        return None
+    cache_dir = factory_dir / "cache"
+    try:
+        if cache_dir.resolve() != cache_dir:
+            return None
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, RuntimeError):
+        return None
+    return cache_dir / "file-policy.v1.json"
+
+
+def _load_policy_disk_cache(cache_path: Path | None) -> dict[str, dict[str, Any]]:
+    if cache_path is None or cache_path.is_symlink() or not cache_path.is_file():
+        return {}
+    try:
+        if cache_path.stat().st_size > 16 * 1024 * 1024:
+            return {}
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if (
+            isinstance(data, dict)
+            and data.get("schema") == _POLICY_CACHE_SCHEMA
+            and data.get("fingerprint") == _POLICY_CACHE_FINGERPRINT
+            and isinstance(data.get("entries"), dict)
+        ):
+            return data["entries"]
+    except (OSError, ValueError, TypeError, RecursionError):
+        pass
+    return {}
+
+
+def _save_policy_disk_cache(
+    cache_path: Path | None, updates: dict[str, dict[str, Any]]
+) -> None:
+    if cache_path is None or not updates or cache_path.is_symlink():
+        return
+    try:
+        with _disk_cache_file_lock(cache_path) as locked:
+            if not locked:
+                return
+            existing = _load_policy_disk_cache(cache_path)
+            existing.update(updates)
+            bounded = dict(list(existing.items())[-_POLICY_DISK_LIMIT:])
+            payload = json.dumps(
+                {
+                    "schema": _POLICY_CACHE_SCHEMA,
+                    "fingerprint": _POLICY_CACHE_FINGERPRINT,
+                    "entries": bounded,
+                },
+                separators=(",", ":"),
+            )
+            with NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=cache_path.parent,
+                prefix=".cf-fp-",
+                delete=False,
+            ) as handle:
+                tmp = Path(handle.name)
+                handle.write(payload)
+                handle.flush()
+            try:
+                for delay in (0.005, 0.015, 0.04, 0.0):
+                    try:
+                        tmp.replace(cache_path)
+                        break
+                    except OSError as exc:
+                        if (
+                            getattr(exc, "winerror", None) not in (5, 32, 33)
+                            or not delay
+                        ):
+                            raise
+                        time.sleep(delay)
+            finally:
+                tmp.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _policy_format_cached(
+    raw: bytes, name: str, disk_cache: dict[str, dict[str, Any]] | None
+) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
+    digest = hashlib.sha256(raw).hexdigest()
+    ckey = _policy_cache_key(name, digest)
+    with _POLICY_MEM_LOCK:
+        hit = _POLICY_MEM_CACHE.get(ckey)
+        if hit is not None:
+            _POLICY_MEM_CACHE.move_to_end(ckey)
+            return {**hit, "sha256": digest}, None, None
+    if disk_cache is not None and isinstance(disk_cache.get(ckey), dict):
+        entry = disk_cache[ckey]
+        if (
+            isinstance(entry.get("kind"), str)
+            and isinstance(entry.get("language"), str)
+            and isinstance(entry.get("signals"), list)
+        ):
+            with _POLICY_MEM_LOCK:
+                _POLICY_MEM_CACHE[ckey] = entry
+                _POLICY_MEM_CACHE.move_to_end(ckey)
+                while len(_POLICY_MEM_CACHE) > _POLICY_MEM_LIMIT:
+                    _POLICY_MEM_CACHE.popitem(last=False)
+            return {**entry, "sha256": digest}, None, None
+
+    probe: dict[str, Any] = {}
+    error = None
+    try:
+        kind, raw_signals = _policy_format(raw, name, probe)
+        signals = [[rule, line] for rule, line in raw_signals]
+    except UnicodeError:
+        kind, signals = "encoding", []
+    except (ValueError, RecursionError, OverflowError, re.error) as exc:
+        code = _policy_parse_reason(exc)
+        err_line = getattr(exc, "lineno", None)
+        kind, signals = "invalid", []
+        error = [code, err_line if isinstance(err_line, int) else None]
+
+    extras = {
+        k: probe[k] for k in ("records_checked", "rules_checked", "line") if k in probe
+    }
+    entry: dict[str, Any] = {
+        "kind": kind,
+        "language": probe.get("language", "unknown"),
+        "signals": signals,
+        "error": error,
+        "extras": extras,
+        "xref": probe.get("_xref"),
+    }
+    with _POLICY_MEM_LOCK:
+        _POLICY_MEM_CACHE[ckey] = entry
+        _POLICY_MEM_CACHE.move_to_end(ckey)
+        while len(_POLICY_MEM_CACHE) > _POLICY_MEM_LIMIT:
+            _POLICY_MEM_CACHE.popitem(last=False)
+    return {**entry, "sha256": digest}, ckey, entry
+
+
+def _resolve_relative_path(origin: str, spec: str) -> str | None:
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(origin), spec))
+    if joined == ".." or joined.startswith("../") or joined.startswith("/"):
+        return None
+    return joined
+
+
+def _resolve_policy_xrefs(
+    inspected: list[tuple[dict[str, Any], dict[str, Any] | None]],
+) -> None:
+    """Resolve bounded 1-hop cross-file immutable boolean constants for JS, Kotlin, and shell."""
+    js_exports: dict[str, dict[str, str]] = {}
+    sh_exports: dict[str, dict[str, str]] = {}
+    kt_pkg_exports: dict[str, dict[str, str | None]] = {}
+
+    for row, parsed in inspected:
+        if not parsed:
+            continue
+        xref = parsed.get("xref")
+        if not xref:
+            continue
+        lang = xref.get("lang")
+        exports = xref.get("exports") or {}
+        if not exports:
+            continue
+        if lang == "js":
+            js_exports[row["path"]] = exports
+        elif lang == "shell":
+            sh_exports[row["path"]] = exports
+        elif lang == "kotlin":
+            pkg = xref.get("package", "")
+            bucket = kt_pkg_exports.setdefault(pkg, {})
+            for sym, val in exports.items():
+                if sym in bucket and bucket[sym] != val:
+                    bucket[sym] = None
+                else:
+                    bucket[sym] = val
+
+    if not (js_exports or sh_exports or kt_pkg_exports):
+        return
+
+    for row, parsed in inspected:
+        if not parsed or parsed.get("error"):
+            continue
+        xref = parsed.get("xref")
+        if not xref or not xref.get("pending"):
+            continue
+        lang = xref.get("lang")
+        origin = row["path"]
+        extra: list[list[Any]] = []
+        if lang == "js" and js_exports:
+            imports = xref.get("imports") or {}
+            ns_imports = xref.get("ns_imports") or {}
+            for line_no, key, ref in xref["pending"]:
+                resolved = None
+                if "." in ref:
+                    ns, member = ref.split(".", 1)
+                    if spec := ns_imports.get(ns):
+                        base = _resolve_relative_path(origin, spec)
+                        if base:
+                            for ext in _JS_IMPORT_EXTS:
+                                target = base + ext
+                                if (
+                                    target in js_exports
+                                    and member in js_exports[target]
+                                ):
+                                    resolved = js_exports[target][member]
+                                    break
+                elif binding := imports.get(ref):
+                    spec, orig = binding
+                    base = _resolve_relative_path(origin, spec)
+                    if base:
+                        for ext in _JS_IMPORT_EXTS:
+                            target = base + ext
+                            if target in js_exports and orig in js_exports[target]:
+                                resolved = js_exports[target][orig]
+                                break
+                if resolved is not None and (rule := _policy_option(key, resolved)):
+                    extra.append([rule, line_no])
+        elif lang == "kotlin" and kt_pkg_exports:
+            pkg = xref.get("package", "")
+            imports = xref.get("imports") or {}
+            wildcards = xref.get("wildcards") or []
+            for line_no, key, ref in xref["pending"]:
+                resolved = None
+                if fq := imports.get(ref):
+                    # Try package.Sym and package.Object.Sym splits.
+                    parts = fq.split(".")
+                    for split_idx in (len(parts) - 1, len(parts) - 2):
+                        if split_idx < 0:
+                            continue
+                        tpkg = ".".join(parts[:split_idx])
+                        tsym = ".".join(parts[split_idx:])
+                        if tpkg in kt_pkg_exports and tsym in kt_pkg_exports[tpkg]:
+                            resolved = kt_pkg_exports[tpkg][tsym]
+                            break
+                elif "." in ref:
+                    obj, member = ref.split(".", 1)
+                    if fq_obj := imports.get(obj):
+                        parts = fq_obj.split(".")
+                        tpkg = ".".join(parts[:-1])
+                        tsym = f"{parts[-1]}.{member}"
+                        if tpkg in kt_pkg_exports and tsym in kt_pkg_exports[tpkg]:
+                            resolved = kt_pkg_exports[tpkg][tsym]
+                    elif pkg in kt_pkg_exports and ref in kt_pkg_exports[pkg]:
+                        resolved = kt_pkg_exports[pkg][ref]
+                if resolved is None:
+                    for wpkg in wildcards:
+                        if wpkg in kt_pkg_exports and ref in kt_pkg_exports[wpkg]:
+                            val = kt_pkg_exports[wpkg][ref]
+                            if val is not None:
+                                resolved = val
+                                break
+                if (
+                    resolved is None
+                    and pkg in kt_pkg_exports
+                    and ref in kt_pkg_exports[pkg]
+                ):
+                    resolved = kt_pkg_exports[pkg][ref]
+                if resolved is not None and (rule := _policy_option(key, resolved)):
+                    extra.append([rule, line_no])
+        elif lang == "shell" and sh_exports:
+            sourced_vals: dict[str, str] = {}
+            for src_path in xref.get("sources") or ():
+                cand = _resolve_relative_path(origin, src_path)
+                if cand and cand in sh_exports:
+                    sourced_vals.update(sh_exports[cand])
+                else:
+                    norm = posixpath.normpath(src_path)
+                    if (
+                        norm != ".."
+                        and not norm.startswith("../")
+                        and not norm.startswith("/")
+                        and norm in sh_exports
+                    ):
+                        sourced_vals.update(sh_exports[norm])
+            if sourced_vals:
+                for line_no, key, ref in xref["pending"]:
+                    if ref in sourced_vals and (
+                        rule := _policy_option(key, sourced_vals[ref])
+                    ):
+                        extra.append([rule, line_no])
+
+        if extra:
+            existing = list(parsed["signals"])
+            seen = {(r, ln) for r, ln in existing}
+            for item in extra:
+                pair = (item[0], item[1])
+                if pair not in seen:
+                    seen.add(pair)
+                    existing.append(item)
+            existing.sort(key=lambda item: (item[1] or 0, item[0]))
+            parsed["signals"] = existing[:33]
+
+
+def _apply_policy_result(
+    row: dict[str, Any], parsed: dict[str, Any], leads: list[dict[str, Any]]
+) -> None:
+    row["sha256"] = parsed["sha256"]
+    row["language"] = parsed["language"]
+    for key, val in parsed.get("extras", {}).items():
+        row[key] = val
+    if err := parsed.get("error"):
+        code, err_line = err
+        row.update(handling="invalid", reason_code=code, reason=_POLICY_REASONS[code])
+        if isinstance(err_line, int):
+            row["line"] = err_line
+        return
+    kind = parsed["kind"]
+    signals = parsed["signals"]
+    row["handling"] = "invalid" if kind in {"table_shape", "ambiguous"} else kind
+    if kind in _POLICY_REASONS:
+        row.update(reason_code=kind, reason=_POLICY_REASONS[kind])
+    available = min(32, 256 - len(leads))
+    if len(signals) > available:
+        row["truncated"] = True
+        row.setdefault("reason_code", "too_many")
+        row.setdefault("reason", _POLICY_REASONS["too_many"])
+    for rule, line in signals[:available]:
+        leads.append(
+            {
+                "path": row["path"],
+                "status": "lead",
+                "code": "POLICY_" + rule.upper(),
+                "message": _POLICY_TEXT[rule],
+                "sha256": row["sha256"],
+                **({"line": line} if line else {}),
+            }
+        )
 
 
 def _policy_format(raw, name, row):
@@ -1681,8 +2984,15 @@ def _tracked_names(root):
 
 def _is_tracked(name, tracked):
     """Git lists a submodule as one name, so a listed parent also counts."""
-    parts = name.casefold().split("/")
-    return any("/".join(parts[:end]) in tracked for end in range(len(parts), 0, -1))
+    low = name.casefold()
+    if low in tracked:
+        return True
+    idx = low.rfind("/")
+    while idx > 0:
+        if low[:idx] in tracked:
+            return True
+        idx = low.rfind("/", 0, idx)
+    return False
 
 
 def _exclude_tool_caches(inputs, tracked):
@@ -1765,6 +3075,7 @@ def _policy_rows(
             r["path"],
         ),
     )
+    to_inspect: list[dict[str, Any]] = []
     for src in ordered:
         row = dict(src)
         files.append(row)
@@ -1776,13 +3087,62 @@ def _policy_rows(
             continue
         remaining -= 1
         byte_limit -= row["bytes"]
-        _policy_inspect(root, row, leads)
+        to_inspect.append(row)
+
+    cache_path = _policy_cache_path(root) if to_inspect else None
+    disk_cache = _load_policy_disk_cache(cache_path) if cache_path else None
+    disk_updates: dict[str, dict[str, Any]] = {}
+
+    def read_chunk(chunk: list[dict[str, Any]]):
+        out = []
+        for row in chunk:
+            raw = _policy_bytes(root, row["path"], row["bytes"])
+            if isinstance(raw, dict):
+                out.append((row, raw, None, None))
+            else:
+                parsed, ckey, entry = _policy_format_cached(
+                    raw, row["path"], disk_cache
+                )
+                out.append((row, parsed, ckey, entry))
+        return out
+
+    if len(to_inspect) >= 16:
+        workers = max(2, min(12, os.cpu_count() or 4, (len(to_inspect) + 7) // 8))
+        chunk_size = max(8, min(32, (len(to_inspect) + workers - 1) // workers))
+        chunks = [
+            to_inspect[i : i + chunk_size]
+            for i in range(0, len(to_inspect), chunk_size)
+        ]
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = [item for batch in pool.map(read_chunk, chunks) for item in batch]
+    else:
+        results = read_chunk(to_inspect)
+
+    inspected: list[tuple[dict[str, Any], dict[str, Any] | None]] = []
+    for row, parsed, ckey, entry in results:
+        if ckey is not None and entry is not None:
+            disk_updates[ckey] = entry
+        if "handling" in parsed and "sha256" not in parsed:
+            row.update(parsed)
+            inspected.append((row, None))
+        else:
+            inspected.append((row, parsed))
+
+    _resolve_policy_xrefs(inspected)
+
+    for row, parsed in inspected:
+        if parsed is not None:
+            _apply_policy_result(row, parsed, leads)
         if (
             records_required
             and not row.get("records_checked")
             and not row.get("reason_code")
         ):
             row.update(reason_code="no_records", reason=_POLICY_REASONS["no_records"])
+
+    if disk_updates and cache_path is not None:
+        _save_policy_disk_cache(cache_path, disk_updates)
+
     return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
 
 

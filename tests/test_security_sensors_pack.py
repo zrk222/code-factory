@@ -1816,3 +1816,356 @@ def test_staged_workflow_syntax_is_checked_and_templates_stay_unsupported(tmp_pa
     template = check_staged_text(tmp_path, ["chart.yml"], 1)
     assert template["findings"] == []
     assert template["unsupported_extensions"] == [".yml"]
+
+
+def _policy_rows_from_files(root: Path, files: dict[str, str]) -> list[dict]:
+    rows = []
+    for name, content in files.items():
+        raw = content.encode("utf-8")
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        rows.append({"path": name, "bytes": len(raw)})
+    return rows
+
+
+def test_js_policy_precision_paired_positive_and_clean(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "pos_private_field.js": (
+            "class ApiClient {\n  #tls = { rejectUnauthorized: false };\n}\n"
+        ),
+        "pos_regex_before_sink.js": (
+            "const strip = /['\"`]/g;\nconst opts = { rejectUnauthorized: false };\n"
+        ),
+        "pos_quoted_key.js": (
+            'const a = { "rejectUnauthorized": false };\n'
+            "const b = { 'strict-ssl': false };\n"
+        ),
+        "pos_typed_outer_const.ts": (
+            "const verifyTls: boolean = false;\n"
+            "const asConstFlag = false as const;\n"
+            "export function makeAgent() {\n"
+            "  return { rejectUnauthorized: verifyTls, strictSsl: asConstFlag };\n"
+            "}\n"
+        ),
+        "clean_ternary.js": (
+            "const verify = hasTls ? rejectUnauthorized : false;\n"
+            "const nested = ok ? cfg.verifySsl : false;\n"
+        ),
+        "clean_shadowing.ts": (
+            "const verifyTls: boolean = false;\n"
+            "function innerConst() {\n"
+            "  const verifyTls = true;\n"
+            "  return { rejectUnauthorized: verifyTls };\n"
+            "}\n"
+            "function paramShadow(verifyTls: boolean) {\n"
+            "  return { rejectUnauthorized: verifyTls };\n"
+            "}\n"
+        ),
+        "clean_quoted_and_private.js": (
+            "class SafeClient {\n"
+            '  #tls = { "rejectUnauthorized": true, note: "rejectUnauthorized: false" };\n'
+            "  check(opts) {\n"
+            '    if (opts.rejectUnauthorized === false) throw new Error("blocked");\n'
+            "  }\n"
+            "}\n"
+        ),
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    report = check_file_policy(tmp_path, rows, 50)
+    assert report == check_file_policy(tmp_path, rows[::-1], 50)
+    got = [(lead["path"], lead["code"], lead["line"]) for lead in report["leads"]]
+    assert sorted(got) == [
+        ("pos_private_field.js", "POLICY_TRANSPORT", 2),
+        ("pos_quoted_key.js", "POLICY_TRANSPORT", 1),
+        ("pos_quoted_key.js", "POLICY_TRANSPORT", 2),
+        ("pos_regex_before_sink.js", "POLICY_TRANSPORT", 2),
+        ("pos_typed_outer_const.ts", "POLICY_TRANSPORT", 4),
+        ("pos_typed_outer_const.ts", "POLICY_TRANSPORT", 4),
+    ]
+
+
+def test_js_launch_client_env_precision_paired_positive_and_clean(tmp_path):
+    files = {
+        "src/pos.ts": (
+            "const { NEXT_PUBLIC_API_SECRET } = process.env;\n"
+            "const { VITE_DB_PASSWORD: pw, VITE_APP_NAME } = import.meta.env;\n"
+            "const key = process.env?.NEXT_PUBLIC_PRIVATE_KEY;\n"
+            'const role = import.meta.env["VITE_SUPABASE_SERVICE_ROLE_KEY"];\n'
+        ),
+        "src/clean.ts": (
+            "// Never read process.env.NEXT_PUBLIC_API_SECRET in the browser\n"
+            "/* import.meta.env.VITE_API_SECRET */\n"
+            'const doc = "Do not use process.env.NEXT_PUBLIC_API_SECRET here";\n'
+            "const { NEXT_PUBLIC_APP_URL } = process.env;\n"
+        ),
+    }
+    _tree(tmp_path, files)
+    _fc, found = _launch(tmp_path)
+    assert found == [
+        ("LAUNCH-KEY-002", "src/pos.ts", 1),
+        ("LAUNCH-KEY-002", "src/pos.ts", 2),
+        ("LAUNCH-KEY-002", "src/pos.ts", 3),
+        ("LAUNCH-KEY-002", "src/pos.ts", 4),
+    ]
+
+
+def test_kotlin_policy_and_pattern_precision_paired_positive_and_clean(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "pos_nested_const.gradle.kts": (
+            "const val ALLOW_INSECURE = true\n"
+            "repositories {\n"
+            "  maven {\n"
+            "    isAllowInsecureProtocol = ALLOW_INSECURE\n"
+            "  }\n"
+            "}\n"
+        ),
+        "pos_typed_val.kt": (
+            "val allowHttp: Boolean = true\n"
+            "fun configure() {\n"
+            "  allowInsecureProtocol(allowHttp)\n"
+            "}\n"
+        ),
+        "pos_raw_string_quote.kt": (
+            'val width = """width = 5" """\nisAllowInsecureProtocol = true\n'
+        ),
+        "pos_webview.kt": "fun init() {\n  WebView.setWebContentsDebuggingEnabled(true)\n}\n",
+        "clean_nested_comment.kt": (
+            "/* outer\n"
+            "   /* inner */\n"
+            "   isAllowInsecureProtocol = true\n"
+            "*/\n"
+            "val ok = true\n"
+        ),
+        "clean_raw_string_doc.kt": (
+            'val docs = """\n'
+            '  example "gradle":\n'
+            "  isAllowInsecureProtocol = true\n"
+            '"""\n'
+        ),
+        "clean_shadow_and_compare.kt": (
+            "const val ALLOW_INSECURE = true\n"
+            "fun safeRepo(ALLOW_INSECURE: Boolean) {\n"
+            '  if (isAllowInsecureProtocol == true) error("blocked")\n'
+            "  isAllowInsecureProtocol = ALLOW_INSECURE\n"
+            "}\n"
+            "fun safeBlock() {\n"
+            "  val ALLOW_INSECURE = false\n"
+            "  isAllowInsecureProtocol = ALLOW_INSECURE\n"
+            "}\n"
+            "fun `rejects isAllowInsecureProtocol = true in tests`() {}\n"
+        ),
+        "clean_webview.kt": (
+            "// WebView.setWebContentsDebuggingEnabled(true)\n"
+            "fun init() {\n"
+            "  WebView.setWebContentsDebuggingEnabled(false)\n"
+            "}\n"
+        ),
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    report = check_file_policy(tmp_path, rows, 50)
+    assert report == check_file_policy(tmp_path, rows[::-1], 50)
+    got = [(lead["path"], lead["code"], lead["line"]) for lead in report["leads"]]
+    assert sorted(got) == [
+        ("pos_nested_const.gradle.kts", "POLICY_TRANSPORT", 4),
+        ("pos_raw_string_quote.kt", "POLICY_TRANSPORT", 2),
+        ("pos_typed_val.kt", "POLICY_TRANSPORT", 3),
+    ]
+    fast = run_fast_checks(tmp_path)
+    pattern_hits = [
+        (r["path"], r["rule_id"], r["line"])
+        for r in fast["findings"]
+        if r["source"] == "pattern"
+    ]
+    assert pattern_hits == [
+        ("pos_raw_string_quote.kt", "KT-REPO-002", 2),
+        ("pos_webview.kt", "KT-WEBVIEW-001", 2),
+    ]
+
+
+def test_shell_policy_and_pattern_precision_paired_positive_and_clean(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "pos_quoted.sh": (
+            'export VERIFY_SSL="false"\n'
+            "ssl_verify='0'\n"
+            "env reject_unauthorized=false curl https://example.com\n"
+        ),
+        "pos_readonly_alias.sh": (
+            "#!/usr/bin/env bash\n"
+            "readonly TLS_VERIFY=false\n"
+            'export verify_ssl="$TLS_VERIFY"\n'
+            "declare -r SKIP_TLS=true\n"
+            "insecure_skip_verify=${SKIP_TLS}\n"
+        ),
+        "pos_curl.sh": "curl --insecure https://example.com\n",
+        "clean_comparisons.sh": (
+            "#!/usr/bin/env bash\n"
+            "if [ $verify_ssl = false ]; then exit 1; fi\n"
+            'if [[ "$verify_ssl" = "false" ]]; then exit 1; fi\n'
+            "if test $ssl_verify = false; then exit 1; fi\n"
+            'echo "verify_ssl=false"\n'
+            'export VERIFY_SSL="true"\n'
+        ),
+        "clean_heredoc.sh": (
+            "cat <<'EOF' > /dev/null\n"
+            "verify_ssl=false\n"
+            "insecure_skip_verify=true\n"
+            "EOF\n"
+            "readonly TLS_VERIFY=true\n"
+            'verify_ssl="$TLS_VERIFY"\n'
+        ),
+        "clean_curl.sh": (
+            "# curl --insecure https://example.com\ncurl --fail https://example.com\n"
+        ),
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    report = check_file_policy(tmp_path, rows, 50)
+    assert report == check_file_policy(tmp_path, rows[::-1], 50)
+    got = [(lead["path"], lead["code"], lead["line"]) for lead in report["leads"]]
+    assert sorted(got) == [
+        ("pos_quoted.sh", "POLICY_TRANSPORT", 1),
+        ("pos_quoted.sh", "POLICY_TRANSPORT", 2),
+        ("pos_quoted.sh", "POLICY_TRANSPORT", 3),
+        ("pos_readonly_alias.sh", "POLICY_TRANSPORT", 3),
+        ("pos_readonly_alias.sh", "POLICY_TRANSPORT", 5),
+    ]
+    fast = run_fast_checks(tmp_path)
+    pattern_hits = [
+        (r["path"], r["rule_id"], r["line"])
+        for r in fast["findings"]
+        if r["source"] == "pattern"
+    ]
+    assert pattern_hits == [("pos_curl.sh", "SH-CURL-001", 1)]
+
+
+def test_cross_file_polyglot_changes_and_cache_invalidation(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    (tmp_path / ".factory").mkdir()
+    files = {
+        "config/tls.ts": "export const VERIFY_TLS: boolean = false;\n",
+        "src/client.ts": (
+            'import { VERIFY_TLS } from "../config/tls";\n'
+            "export const agent = { rejectUnauthorized: VERIFY_TLS };\n"
+        ),
+        "src/ns_client.ts": (
+            'import * as tls from "../config/tls";\n'
+            "export const agent = { rejectUnauthorized: tls.VERIFY_TLS };\n"
+        ),
+        "lib/flags.cjs": "exports.TLS_STRICT_FLAG = false;\n",
+        "src/legacy.cjs": (
+            'const { TLS_STRICT_FLAG } = require("../lib/flags.cjs");\n'
+            "const cfg = { strictSsl: TLS_STRICT_FLAG };\n"
+        ),
+        "config/mutable.js": "export let MUTABLE_TLS = false;\n",
+        "src/mutable_use.js": (
+            'import { MUTABLE_TLS } from "../config/mutable.js";\n'
+            "const opts = { rejectUnauthorized: MUTABLE_TLS };\n"
+        ),
+        "net/Config.kt": (
+            "package com.example.net\n"
+            "const val ALLOW_HTTP = true\n"
+            "object NetDefaults {\n"
+            "  const val ALLOW_OBJ_HTTP = true\n"
+            "}\n"
+        ),
+        "net/Client.kt": (
+            "package com.example.app\n"
+            "import com.example.net.ALLOW_HTTP\n"
+            "import com.example.net.NetDefaults.ALLOW_OBJ_HTTP\n"
+            "fun setup() {\n"
+            "  isAllowInsecureProtocol = ALLOW_HTTP\n"
+            "  allowInsecureProtocol(ALLOW_OBJ_HTTP)\n"
+            "}\n"
+        ),
+        "net/Sibling.kt": (
+            "package com.example.net\n"
+            "fun setup() { isAllowInsecureProtocol = ALLOW_HTTP }\n"
+        ),
+        "scripts/lib/tls.sh": "readonly TLS_VERIFY=false\n",
+        "scripts/deploy.sh": ('source ./lib/tls.sh\nverify_ssl="$TLS_VERIFY"\n'),
+        "scripts/dynamic.sh": ('source "$LIB_DIR/tls.sh"\nverify_ssl="$TLS_VERIFY"\n'),
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    cold = check_file_policy(tmp_path, rows, 50)
+    warm = check_file_policy(tmp_path, rows[::-1], 50)
+    assert cold == warm
+    expected_leads = [
+        ("net/Client.kt", "POLICY_TRANSPORT", 5),
+        ("net/Client.kt", "POLICY_TRANSPORT", 6),
+        ("net/Sibling.kt", "POLICY_TRANSPORT", 2),
+        ("scripts/deploy.sh", "POLICY_TRANSPORT", 2),
+        ("src/client.ts", "POLICY_TRANSPORT", 2),
+        ("src/legacy.cjs", "POLICY_TRANSPORT", 2),
+        ("src/ns_client.ts", "POLICY_TRANSPORT", 2),
+    ]
+    assert (
+        sorted((r["path"], r["code"], r["line"]) for r in cold["leads"])
+        == expected_leads
+    )
+
+    # Snapshot boundary: omitting the exporting files must not read them off disk.
+    sink_only = [r for r in rows if r["path"] in {p for p, _, _ in expected_leads}]
+    assert check_file_policy(tmp_path, sink_only, 50)["leads"] == []
+
+    # Flip exporting/sourced files to clean values without editing sink files.
+    updated = {
+        **files,
+        "config/tls.ts": "export const VERIFY_TLS: boolean = true;\n",
+        "lib/flags.cjs": "exports.TLS_STRICT_FLAG = true;\n",
+        "net/Config.kt": (
+            "package com.example.net\n"
+            "const val ALLOW_HTTP = false\n"
+            "object NetDefaults {\n"
+            "  const val ALLOW_OBJ_HTTP = false\n"
+            "}\n"
+        ),
+        "scripts/lib/tls.sh": "readonly TLS_VERIFY=true\n",
+    }
+    rows_clean = _policy_rows_from_files(tmp_path, updated)
+    clean_report = check_file_policy(tmp_path, rows_clean, 50)
+    assert clean_report["leads"] == []
+    assert clean_report["digest"] != cold["digest"]
+
+    # Flip one exporter back to unsafe and confirm warm cache reflects it.
+    regressed = {
+        **updated,
+        "config/tls.ts": "export const VERIFY_TLS: boolean = false;\n",
+    }
+    rows_regressed = _policy_rows_from_files(tmp_path, regressed)
+    regressed_report = check_file_policy(tmp_path, rows_regressed, 50)
+    assert sorted(
+        (r["path"], r["code"], r["line"]) for r in regressed_report["leads"]
+    ) == [
+        ("src/client.ts", "POLICY_TRANSPORT", 2),
+        ("src/ns_client.ts", "POLICY_TRANSPORT", 2),
+    ]
+
+
+def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    (tmp_path / ".factory").mkdir()
+    files = {
+        "cfg.yaml": "release:\n  verify_ssl: false\n",
+        "data.json": '{"strict-ssl": false, "ok": true}\n',
+        "guide.md": "```js\nconst x = 1;\n```\n",
+        "app.js": "const opts = { rejectUnauthorized: false };\n",
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    first = check_file_policy(tmp_path, rows, 50)
+    second = check_file_policy(tmp_path, rows, 50)
+    assert first == second
+    assert (tmp_path / ".factory" / "cache" / "file-policy.v1.json").is_file()
+
+    # Same byte length edit ("false" -> "true ") must invalidate cache by sha256.
+    (tmp_path / "app.js").write_bytes(b"const opts = { rejectUnauthorized: true  };\n")
+    after = check_file_policy(tmp_path, rows, 50)
+    assert after["digest"] != first["digest"]
+    assert "app.js" not in {lead["path"] for lead in after["leads"]}
