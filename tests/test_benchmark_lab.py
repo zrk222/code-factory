@@ -851,6 +851,7 @@ def test_study_role_pins_and_artifacts(tmp_path):
 
 
 def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch):
+    from factoryline import compat_sha
     from factoryline import runtime_audit_performance as lab
 
     root = tmp_path / "corpus"
@@ -875,8 +876,39 @@ def test_generated_scan_corpus_and_incomplete_measurement(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="incomplete"):
         lab._cold_scan(root, 1)
     report["static_security"]["audit_coverage"]["complete"] = True
+    report["timing"] = {
+        "elapsed_ms": 100,
+        "python_files_reused": 0,
+        "python_files_scanned": 3,
+    }
+    report["run_receipt_sha256"] = compat_sha(report)
     run = lab._cold_scan(root, 1)
     assert run["peak"] == 2048 and run["audited"] == 3 and run["state"] == "INCOMPLETE"
+    report["timing"]["elapsed_ms"] = 200
+    with pytest.raises(ValueError, match="receipt"):
+        lab._cold_scan(root, 1)
+    del report["run_receipt_sha256"]
+    report["run_receipt_sha256"] = compat_sha(report)
+    assert lab._cold_scan(root, 1)["digest"] == run["digest"]
+    report["gate"] = {"state": "BLOCK"}
+    assert lab._cold_scan(root, 1)["digest"] != run["digest"]
+    report["timing"]["python_files_reused"] = 1
+    with pytest.raises(ValueError, match="reuse"):
+        lab._cold_scan(root, 1)
+
+
+def test_cold_scan_disables_disk_reuse_and_bounds_child(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_performance as lab
+
+    def sample(*args, **kwargs):
+        assert kwargs["timeout"] <= 90
+        assert kwargs["env"]["FACTORY_SCAN_CACHE_DIR"] == "0"
+        raise subprocess.TimeoutExpired("scan", kwargs["timeout"])
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(subprocess, "run", sample)
+    with pytest.raises(subprocess.TimeoutExpired):
+        lab._cold_scan(tmp_path, 2)
 
 
 def _precision_pair():
