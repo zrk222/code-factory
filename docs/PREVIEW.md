@@ -115,7 +115,7 @@ matching share image.
 `marketplace/graph-ops-forensics.png` shows lineage, a forensic finding,
 first divergence, recovery preview, guarded actions, and the next action.
 `marketplace/graph-ops-proofsearch.png` shows candidate comparison.
-`marketplace/factoryline-0.44-live-dashboard.png` shows Graph Ops
+`marketplace/factoryline-0.44-live-dashboard.jpg` shows Graph Ops
 telemetry and evidence-backed next actions for a real local Assembly.
 `marketplace/graph-ops-audit-results-0.46.9.png` shows the updated audit
 results panel with labeled evidence states and individual JUnit test cases.
