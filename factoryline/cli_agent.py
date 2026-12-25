@@ -24,6 +24,7 @@ from .repo_coordination import _check_dirty
 from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
+    _host_live_start,
     _cd_check_rerun,
     _blocks,
     _claude_prompt,
@@ -124,7 +125,7 @@ def add_parser(sub: Any) -> None:
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
     host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
     host_hook.add_argument("--host", choices=_HOSTS, required=True)
-    host_hook.add_argument("--event", choices=("post-tool", "stop"))
+    host_hook.add_argument("--event", choices=("start", "post-tool", "stop"))
     host_hook.add_argument(
         "--install",
         action="store_true",
@@ -893,6 +894,8 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
     session = (
         raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
     )
+    if args.event == "start":
+        return _host_live_start(root, args.host, session)
     ledger = _ledger(args.host, f"{os.path.normcase(root)}\0{session or ''}")
     events = _ledger_events(ledger)
     if args.event == "stop":
@@ -942,7 +945,9 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "host-hook":
         if not args.event:
-            raise ValueError("host-hook needs --event post-tool or stop, or --install")
+            raise ValueError(
+                "host-hook needs --event start, post-tool or stop, or --install"
+            )
         return _host_hook(args, event)
     claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
     if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):

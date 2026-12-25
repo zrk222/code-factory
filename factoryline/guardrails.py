@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import uuid
+import os
+import shutil
 
 from .contract import Receipt
 
@@ -600,6 +602,51 @@ def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
         except ValueError:
             inputs = {}
     return inputs if isinstance(inputs, dict) else {}
+
+
+# host: (user file, project file, post-tool event, stop event)
+_HOST_FILES = {
+    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
+    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
+    "copilot": (
+        ".copilot/hooks/code-factory.json",
+        ".github/hooks/code-factory.json",
+        "postToolUse",
+        "agentStop",
+    ),
+    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
+}
+
+
+def _host_entry(host: str, event: str, user: bool) -> dict[str, Any]:
+    found = shutil.which("factory")
+    if not found:
+        raise ValueError("install the factory command on PATH before adding hooks")
+    exe = Path(found).resolve().as_posix() if user else "factory"
+    if not re.fullmatch(r"[\w./:+-]+", exe):
+        exe = f'"{exe}"'
+    command = f"{exe} agent host-hook --host {host} --event {event}"
+    powershell = f"& {command}" if exe.startswith('"') else command
+    timeout = 60 if event == "post-tool" else 30
+    if host == "cursor":
+        invocation = powershell if os.name == "nt" else command
+        return {"command": invocation, "timeout": timeout}
+    if host == "copilot":
+        return {
+            "type": "command",
+            "command": command,
+            "bash": command,
+            "powershell": powershell,
+            "timeoutSec": timeout,
+        }
+    hook = {
+        "type": "command",
+        "command": command,
+        "timeout": timeout,
+    }
+    if event == "post-tool":
+        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
+    return {"hooks": [hook]}
 
 
 def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:

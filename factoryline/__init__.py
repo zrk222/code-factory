@@ -17,6 +17,33 @@ Default exits · 0=no blocking checks, 1=--fail-on findings, 2=blocked, invalid,
 With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=INCOMPLETE, 5=BUDGET."""
 
 
+def _local_display(env):
+    import sys
+
+    if any(
+        env.get(k)
+        for k in (
+            "CI",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "VSCODE_REMOTE_NAME",
+            "GITHUB_ACTIONS",
+            "SSH_TTY",
+            "CODESPACES",
+            "PYTEST_CURRENT_TEST",
+            "T3CODE_THREAD_ID",
+            "VSCODE_AGENT_FOLDER",
+            "FACTORY_LIVE_OPERATION",
+        )
+    ):
+        return False
+    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
+        return False
+    return sys.platform in ("win32", "darwin") or bool(
+        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+    )
+
+
 def _shell_host(env, editor_host):
     """Match local shell integrations without importing any IDE or browser SDK."""
 

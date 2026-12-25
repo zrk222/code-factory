@@ -22,6 +22,7 @@ from typing import Any
 
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
+from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _cd_check_rerun,
     _PATCH_FILES,
@@ -303,20 +304,6 @@ _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['ag
 
 
 _HOSTS = ("codex", "cursor", "copilot", "junie")
-
-
-# host: (user file, project file, post-tool event, stop event)
-_HOST_FILES = {
-    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
-    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
-    "copilot": (
-        ".copilot/hooks/code-factory.json",
-        ".github/hooks/code-factory.json",
-        "postToolUse",
-        "agentStop",
-    ),
-    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
-}
 
 
 def _repo_root(folder: Path) -> Path | None:
@@ -618,23 +605,24 @@ _PAGE_LOST_SECONDS = 90  # a connected page renews its stream within 55 seconds
 _PANE_REMIND_SECONDS = 300
 
 
-def _attach_live(root: Path) -> str | None:
+def _attach_live(root: Path, host: str = "claude") -> str | None:
     """Reuse this folder's Live viewer, or start one; return its URL."""
-    if url := _live_url(root):
+    if host == "claude" and (url := _live_url(root)):
         return url
     home = str(Path(__file__).resolve().parent.parent)
     argv = [
         sys.executable,
+        "-I",
         "-c",
         _LIVE_ATTACH,
         home,
         "--root",
         str(root),
         "--host",
-        "claude",
+        host,
     ]
     try:
-        subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
+        done = subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
             [*argv, "--attach"],
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -643,7 +631,41 @@ def _attach_live(root: Path) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return _live_url(root)
+    if host == "claude":
+        return _live_url(root)
+    if done.returncode == 0:
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/activity", line)
+            if match and 0 < int(match[1]) <= 65535:
+                return line
+    return None
+
+
+def _host_live_start(root, host, session):
+    """Attach without running a check or putting startup in the evidence ledger."""
+    from . import _local_display
+
+    if os.getenv("FACTORY_LIVE_AUTO", "auto").lower() != "auto" or not _local_display(
+        os.environ
+    ):
+        return {}
+    url = _attach_live(root, host) or ""
+    key = hashlib.sha256(f"{host}\0{session}\0{root}".encode()).hexdigest()[:24]
+    note = _pane_note(url, key).replace(
+        _PANE_START, _PANE_START.replace("claude", host)
+    )
+    if not note:
+        return {}
+    if host == "codex":
+        if url:
+            note += " Use open_in_codex with a browser target and this exact URL. Reuse the workspace tab."
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": note,
+            }
+        }
+    return {"additional_context" if host == "cursor" else "additionalContext": note}
 
 
 def _page_lost(url: str, state: Path) -> bool:
@@ -893,37 +915,6 @@ def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
     return {"hookSpecificOutput": note}
 
 
-def _host_entry(host: str, event: str, user: bool) -> dict[str, Any]:
-    found = shutil.which("factory")
-    if not found:
-        raise ValueError("install the factory command on PATH before adding hooks")
-    exe = Path(found).resolve().as_posix() if user else "factory"
-    if not re.fullmatch(r"[\w./:+-]+", exe):
-        exe = f'"{exe}"'
-    command = f"{exe} agent host-hook --host {host} --event {event}"
-    powershell = f"& {command}" if exe.startswith('"') else command
-    timeout = 60 if event == "post-tool" else 30
-    if host == "cursor":
-        invocation = powershell if os.name == "nt" else command
-        return {"command": invocation, "timeout": timeout}
-    if host == "copilot":
-        return {
-            "type": "command",
-            "command": command,
-            "bash": command,
-            "powershell": powershell,
-            "timeoutSec": timeout,
-        }
-    hook = {
-        "type": "command",
-        "command": command,
-        "timeout": timeout,
-    }
-    if event == "post-tool":
-        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
-    return {"hooks": [hook]}
-
-
 def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
     """Install the wheel's planning skill at the same scope as Codex hooks."""
     source = Path(__file__).parent / "data/cf-plan-intake"
@@ -969,7 +960,12 @@ def _host_hooks_plan(args: Any) -> tuple:
     if not isinstance(hooks, dict):
         raise ValueError(f"{target} must hold a JSON object with a hooks object")
     merged = dict(hooks)
-    for name, event in ((post_event, "post-tool"), (stop_event, "stop")):
+    events = [(post_event, "post-tool"), (stop_event, "stop")]
+    if args.host != "junie":
+        events.insert(
+            0, ("SessionStart" if args.host == "codex" else "sessionStart", "start")
+        )
+    for name, event in events:
         current = merged.get(name, [])
         if not isinstance(current, list):
             raise ValueError(f"{target} hooks.{name} must be a list")
@@ -991,7 +987,7 @@ def _host_hooks_plan(args: Any) -> tuple:
             "schema": "factory.host-hooks-install.v1",
             "host": args.host,
             "path": str(target),
-            "events": [post_event, stop_event],
+            "events": [name for name, _ in events],
             "updated": changed,
             "release_approval": False,
         },
