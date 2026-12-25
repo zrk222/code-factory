@@ -3040,7 +3040,11 @@ def _dispatch_route_group_15(a, capture_command, p):
 def _dispatch_route_group_16(a, capture_command, p):
     if a.cmd == "assemble":
         report = _lazy_import("assembly", "assemble_cli")(
-            a.root, a.feature, a.dry_run, a.release_contract
+            a.root,
+            a.feature,
+            a.dry_run,
+            a.release_contract,
+            restart_failed=a.restart_failed,
         )
         if report.get("schema") == "factory.release-contract.error.v1":
             print(json.dumps(report, indent=2), file=sys.stderr)

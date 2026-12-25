@@ -1613,6 +1613,12 @@ def _build_doctor_check_result(
 
 def _add_assemble_subparser(sub: Any) -> None:
     s = sub.add_parser("assemble", help="run the assembly line for a feature")
+    s.add_argument(
+        "--restart-failed",
+        type=Path,
+        metavar="ARCHIVED_CONTRACT",
+        help="start a fresh sequence after a failed stage, preserving the old policy",
+    )
     s.add_argument("feature")
     s.add_argument("--root", default=".")
     s.add_argument("--dry-run", action="store_true")

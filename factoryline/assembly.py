@@ -453,7 +453,12 @@ def _read_release_checkpoint_record(path: Path, feature: str) -> dict[str, Any]:
     checkpoint = receipt.inputs.get("checkpoint")
     if not _valid_release_checkpoint(receipt, checkpoint, feature):
         raise ValueError("continuation release checkpoint is invalid")
-    return checkpoint
+    return {
+        **checkpoint,
+        "_failed_stage": receipt.outputs.get("halted_at")
+        if not receipt.outputs.get("paused_at")
+        else None,
+    }
 
 
 def _valid_release_checkpoint(
@@ -469,6 +474,17 @@ def _valid_release_checkpoint(
         and type(checkpoint.get("revision")) is int
         and checkpoint["revision"] >= 1
         and checkpoint.get("state") in {"waiting_for_human", "terminal"}
+    )
+
+
+def _fresh_sequence(previous, current):
+    return (
+        previous.get("_failed_stage") in (previous.get("required_stages") or [])
+        and current.get("replaces_failed_run") == previous.get("run_id")
+        and bool(previous.get("run_id"))
+        and current.get("run_id") != previous["run_id"]
+        and current.get("policy_path") == previous.get("policy_path")
+        and current.get("required_stages") == previous.get("required_stages")
     )
 
 
@@ -491,6 +507,10 @@ def _validate_release_checkpoint_history(records: list[dict[str, Any]]) -> None:
     )
     ordered = sorted(records, key=lambda record: record["revision"])
     for previous, current in zip(ordered, ordered[1:]):
+        if "replaces_failed_run" in current:
+            if not _fresh_sequence(previous, current):
+                raise ValueError("invalid failed sequence replacement")
+            continue
         if previous.get("state") == "waiting_for_human" and tuple(
             previous.get(key) for key in fields
         ) != tuple(current.get(key) for key in fields):
@@ -621,6 +641,8 @@ def _write_release_checkpoint(
         "oracle_contract_sha256": snapshot["oracle_contract_sha256"],
         "required_stages": list(snapshot["required_stages"]),
     }
+    if "replaces_failed_run" in report:
+        checkpoint["replaces_failed_run"] = report["replaces_failed_run"]
     _validate_release_checkpoint_history([*records, checkpoint])
     Receipt(
         module="factoryline",
@@ -2349,6 +2371,7 @@ def _assemble_unlocked(
     release_contract_sha256: str | None = None,
     _checkpoint_parent_revision: int | None = None,
     _resumed_sequence: dict | None = None,
+    _replaces_failed_run: str | None = None,
 ) -> dict:
     """Run the assembly line for a feature. Returns a per-stage report.
     Missing modules are skipped with a clear note (Lego stud left open)."""
@@ -2375,6 +2398,8 @@ def _assemble_unlocked(
     }
     if _checkpoint_parent_revision is not None:
         report["checkpoint_parent_revision"] = _checkpoint_parent_revision
+    if _replaces_failed_run:
+        report["replaces_failed_run"] = _replaces_failed_run
     if _resumed_sequence:
         report["resumed_sequence"] = _resumed_sequence
     release_binding = _release_contract_binding(
@@ -2485,6 +2510,44 @@ def _mobile_ship_hint(workspace: Path) -> dict[str, str]:
     return {"before_ship": "factory appforge next --root ."}
 
 
+def _restart_policy(workspace, feature, requested, archive, records):
+    from .release_candidate import source_snapshot
+
+    old = max(records, key=lambda row: row["revision"], default={})
+    if old.get("state") != "waiting_for_human" or not requested:
+        raise ValueError(
+            "restart requires a halted checkpoint and explicit replacement"
+        )
+    try:
+        prior, raw = _bounded_json(workspace / archive)
+    except (OSError, ValueError) as exc:
+        raise ValueError("archived policy unavailable") from exc
+    if hashlib.sha256(raw).hexdigest() != old["policy_sha256"]:
+        raise ValueError("archived policy does not match the failed run")
+    path, policy, digest = _resolve_requested_release_contract(
+        workspace, feature, requested
+    )
+    source = source_snapshot(workspace)
+    if (
+        not source.get("ok")
+        or (policy.get("candidate") or {}).get("source_commit") != source["commit"]
+    ):
+        raise ValueError("restart requires the current source commit")
+    mutable = {"candidate", "oracle_contract_sha256", "policy_digest"}
+    if any(policy.get(k) != v for k, v in prior.items() if k not in mutable):
+        raise ValueError("restart cannot change release requirements")
+    replacement = {
+        **policy,
+        "policy_path": _release_contract_path_ref(workspace, path),
+        "replaces_failed_run": old["run_id"],
+    }
+    if not _fresh_sequence(old, replacement):
+        raise ValueError(
+            "restart requires a failed required stage, never a human pause"
+        )
+    return path, policy, digest, old["run_id"]
+
+
 def _assemble_locked_state(
     workspace: Path,
     feature: str,
@@ -2492,11 +2555,18 @@ def _assemble_locked_state(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     records = _release_checkpoint_records(workspace, feature)
-    resolved_path, snapshot, digest = resolve_continuation_release_contract(
-        workspace, feature, release_contract_path
-    )
+    replaced = None
+    if restart_failed is not None:
+        resolved_path, snapshot, digest, replaced = _restart_policy(
+            workspace, feature, release_contract_path, restart_failed, records
+        )
+    else:
+        resolved_path, snapshot, digest = resolve_continuation_release_contract(
+            workspace, feature, release_contract_path
+        )
     if release_contract_snapshot is not None and (
         snapshot != release_contract_snapshot or digest != release_contract_sha256
     ):
@@ -2513,6 +2583,8 @@ def _assemble_locked_state(
         )
     except AssemblyResumeBlocked as blocked:
         return _assembly_resume_blocked(workspace, feature, blocked)
+    if replaced and resume:
+        raise ValueError("cannot restart over a paused sequence")
     report = _assemble_unlocked(
         workspace,
         feature,
@@ -2522,6 +2594,7 @@ def _assemble_locked_state(
         release_contract_sha256=digest,
         _checkpoint_parent_revision=len(records),
         _resumed_sequence=resume,
+        _replaces_failed_run=replaced,
     )
     if release_contract_path is not None:
         report["release_contract_path"] = str(Path(release_contract_path))
@@ -2570,6 +2643,7 @@ def _assemble_with_lock(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     lock_directory = workspace / ".factory"
     lock_directory.mkdir(parents=True, exist_ok=True)
@@ -2594,6 +2668,7 @@ def _assemble_with_lock(
             release_contract_path,
             release_contract_snapshot,
             release_contract_sha256,
+            restart_failed,
         )
     finally:
         _remove_assembly_lock(lock_path, descriptor)
@@ -2607,8 +2682,15 @@ def assemble(
     release_contract_path: Path | None = None,
     release_contract_snapshot: dict[str, Any] | None = None,
     release_contract_sha256: str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Serialize runs and resolve release policy state under the feature lock."""
+    if restart_failed is not None and (
+        dry_run or chain is not None or not release_contract_path
+    ):
+        raise ValueError(
+            "restart requires an explicit release contract and full live chain"
+        )
     workspace = Path(root).resolve()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature):
         if release_contract_path is not None or release_contract_snapshot is not None:
@@ -2623,6 +2705,7 @@ def assemble(
         release_contract_path,
         release_contract_snapshot,
         release_contract_sha256,
+        restart_failed,
     )
 
 
@@ -2631,6 +2714,7 @@ def assemble_cli(
     feature: str,
     dry_run: bool = False,
     release_contract_path: Path | str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Convert CLI arguments into a structured, path-free assembly error."""
     from .continuation import assembly_outcome
@@ -2640,6 +2724,7 @@ def assemble_cli(
             Path(root),
             feature,
             dry_run=dry_run,
+            restart_failed=restart_failed,
             release_contract_path=Path(release_contract_path)
             if release_contract_path
             else None,

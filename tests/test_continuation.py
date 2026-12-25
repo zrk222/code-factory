@@ -960,6 +960,88 @@ def test_assemble_rejects_missing_custom_contract_before_stages(
     assert calls == []
 
 
+def test_restart_binds_failed_stage_archive_and_current_candidate(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly, release_candidate
+    from factoryline.release_contract import _sha
+
+    feature = "feature"
+    path, old = _release_contract_fixture(tmp_path, feature, ["specline:strict"])
+    archive = tmp_path / "prior.json"
+    archive.write_bytes(path.read_bytes())
+    _, digest = assembly._read_release_contract(tmp_path, feature, path)
+    write = assembly._write_release_checkpoint
+    write(
+        tmp_path,
+        feature,
+        "failed",
+        path,
+        old,
+        digest,
+        {"checkpoint_parent_revision": 0, "halted_at": "specline:strict"},
+        dry_run=False,
+    )
+    records = assembly._release_checkpoint_records(tmp_path, feature)
+    core = {k: v for k, v in old.items() if k != "policy_digest"}
+    core["candidate"] = {
+        "source_commit": "a" * 40,
+        "source_version": "1.0.0",
+        "artifact_versions": {"python": "1.0.0"},
+    }
+
+    def update(**kwargs):
+        updated = {**core, **kwargs}
+        path.write_text(
+            json.dumps({**updated, "policy_digest": _sha(updated)}), encoding="utf-8"
+        )
+
+    update()
+    monkeypatch.setattr(
+        release_candidate, "source_snapshot", lambda _: {"ok": True, "commit": "a" * 40}
+    )
+
+    def restart():
+        return assembly._restart_policy(tmp_path, feature, path, archive, records)
+
+    with pytest.raises(ValueError, match="has changed"):
+        assembly.resolve_continuation_release_contract(tmp_path, feature, path)
+    update(approved_by="Different Owner")
+    with pytest.raises(ValueError, match="requirements"):
+        restart()
+    update()
+    original = archive.read_bytes()
+    archive.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="archived policy"):
+        restart()
+    archive.write_bytes(original)
+    _, new, new_hash, prior = restart()
+    assert prior == "failed"
+    write(
+        tmp_path,
+        feature,
+        "next",
+        path,
+        new,
+        new_hash,
+        {
+            "checkpoint_parent_revision": 1,
+            "replaces_failed_run": prior,
+            "paused_at": "author_spec",
+        },
+        dry_run=False,
+    )
+    records = sorted(
+        assembly._release_checkpoint_records(tmp_path, feature),
+        key=lambda r: r["revision"],
+    )
+    assert [r["run_id"] for r in records] == ["failed", "next"]
+    assert records[0]["_failed_stage"] == "specline:strict"
+    archive.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="human pause"):
+        restart()
+
+
 def test_checkpoint_inventory_ambiguity_blocks_before_stages(tmp_path, monkeypatch):
     contract_path, calls = _pause_custom_contract(tmp_path, monkeypatch)
     original = next(
