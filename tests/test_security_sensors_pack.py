@@ -2148,6 +2148,46 @@ def test_cross_file_polyglot_changes_and_cache_invalidation(tmp_path):
     ]
 
 
+def test_dependency_policy_distinguishes_parsed_inputs_from_unsupported_syntax(
+    tmp_path,
+):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "requirements.txt": ".[hosted]\n",
+        "deploy/requirements.txt": "demo[binary]==2.3.3\ncertifi>=2025.10.5\n",
+        "other.txt": ".[hosted]\n",
+        "nested/requirements.txt": "-r ../requirements.txt\n",
+        "bad/requirements.txt": "demo==\n",
+        "local/requirements.txt": ".[hosted]==1\n",
+        "incompatible/requirements.txt": "demo~=1\n",
+        "future/Cargo.lock": 'version = 5\n[[package]]\nname="sample"\nversion="1.0.0"\n',
+        "bool/Cargo.lock": 'version = true\n[[package]]\nname="sample"\nversion="1.0.0"\n',
+        "Cargo.lock": 'version = 4\n[[package]]\nname="sample"\nversion="1.0.0"\n',
+        "bad/Cargo.lock": 'version = 4\n[[package]]\nname="sample"\n',
+    }
+    report = check_file_policy(tmp_path, _policy_rows_from_files(tmp_path, files), 50)
+    rows = {row["path"]: row for row in report["files"]}
+    for name, count in (
+        ("requirements.txt", 1),
+        ("deploy/requirements.txt", 2),
+        ("Cargo.lock", 1),
+    ):
+        assert rows[name]["rules_checked"] == count
+        assert "reason_code" not in rows[name]
+    for name in (
+        "other.txt",
+        "nested/requirements.txt",
+        "bad/requirements.txt",
+        "local/requirements.txt",
+        "incompatible/requirements.txt",
+        "future/Cargo.lock",
+        "bool/Cargo.lock",
+        "bad/Cargo.lock",
+    ):
+        assert rows[name]["reason_code"]
+
+
 def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path, monkeypatch):
     from factoryline.security_sensors import fast_checks as checks
     from factoryline.security_sensors.fast_checks import check_file_policy

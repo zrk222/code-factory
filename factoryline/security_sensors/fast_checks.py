@@ -972,6 +972,50 @@ def _policy_toml(text):
     return "missing_parser", ()
 
 
+_REQUIREMENT_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+_REQUIREMENT_EXTRAS = rf"\[{_REQUIREMENT_NAME}(?:,{_REQUIREMENT_NAME})*\]"
+_REQUIREMENT = re.compile(
+    rf"(?:\.{_REQUIREMENT_EXTRAS}|{_REQUIREMENT_NAME}(?:{_REQUIREMENT_EXTRAS})?"
+    r"(?:\s*(?:==|!=|>=|<=|>|<)\s*[0-9]+(?:\.[0-9]+)*)?)"
+)
+
+
+def _requirements_policy(text, row):
+    """Check the local subset only. Never follow includes or fetch packages."""
+    count = 0
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not _REQUIREMENT.fullmatch(line):
+            row["line"] = number
+            return "unsupported_dependency", ()
+        count += 1
+    row["rules_checked"] = count
+    return "requirements", ()
+
+
+def _cargo_lock_policy(text, row):
+    parser = _toml_parser()
+    if not parser:
+        return "missing_parser", ()
+    data = parser.loads(text)
+    version = data.get("version")
+    if type(version) is not int or version not in range(1, 5):
+        return "unsupported_dependency", ()
+    packages = data.get("package")
+    if not isinstance(packages, list) or not packages:
+        return "unsupported_dependency", ()
+    for package in packages:
+        if not isinstance(package, dict) or not all(
+            isinstance(package.get(k), str) and package[k].strip()
+            for k in ("name", "version")
+        ):
+            return "unsupported_dependency", ()
+    row["rules_checked"] = len(packages)
+    return "cargo_lock", _policy_mapping(data)
+
+
 def _policy_checks(text, language, suffix, row):
     if suffix in {".html", ".htm"}:
         return "html", _html_policy(text)
@@ -1003,6 +1047,7 @@ def _source_policy(text, language, row):
 
 
 _POLICY_REASONS = {
+    "unsupported_dependency": "Unsupported or incomplete dependency declaration. Check with the project package manager.",
     "table_shape": "Inconsistent columns or invalid quoting. Check the delimiter and export the table again.",
     "no_records": "No recognized data records. Check field names and supply a supported export.",
     "empty_table": "No data records to review. Supply an export with at least one record.",
@@ -1089,7 +1134,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v1"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v1", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v2", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1495,12 +1540,20 @@ def _policy_format(raw, name, row):
             return "binary", ()
         encoding = "utf-8-sig"
     text = raw.decode(encoding)
-    kind, pairs = _policy_checks(text, language, ext, row)
+    kind, pairs = _named_policy(path.name.lower(), text, language, ext, row)
     controls = _POLICY_CONTROL.search(text)
     signals = (
         [("direction", 1 + text.count("\n", 0, controls.start()))] if controls else []
     )
     return _bounded_signals(pairs, signals, row, kind)
+
+
+def _named_policy(name, text, language, ext, row):
+    if name == "requirements.txt":
+        return _requirements_policy(text, row)
+    if name == "cargo.lock":
+        return _cargo_lock_policy(text, row)
+    return _policy_checks(text, language, ext, row)
 
 
 def _policy_parse_reason(exc):
