@@ -466,6 +466,41 @@ def _policy_repo(root, files, tracked=()):
     return [{"path": name, "bytes": len(data)} for name, data in files.items()]
 
 
+@pytest.mark.parametrize("tracked", [False, True])
+def test_document_receipt_separates_excluded_cache_from_checked_files(
+    tmp_path, tracked
+):
+    from factoryline.adoption import _local_input_evidence
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    cache = ".pytest_cache/README.md"
+    files = {"README.md": b"# Project\n", cache: b"\x97", "bad.md": b"\x97"}
+    rows = _policy_repo(
+        tmp_path, files, ["README.md", cache] if tracked else ["README.md"]
+    )
+    policy = check_file_policy(tmp_path, rows, 10, static={})
+    scan = {
+        "file_policy": policy,
+        "assessment": {"file_types": {"docs": 3}},
+        "deep_audit": {"lanes": []},
+    }
+    doc = _local_input_evidence(scan)["documentation"]
+    assert doc["checked_paths"] == ["README.md"]
+    assert doc["excluded_paths"] == ([] if tracked else [cache])
+    assert doc["missing"] == (2 if tracked else 1)
+    assert doc["discovered"] == doc["checked"] + doc["missing"] + len(
+        doc["excluded_paths"]
+    )
+    duplicate = check_file_policy(tmp_path, rows + [rows[1]], 10, static={})
+    repeated = _local_input_evidence({**scan, "file_policy": duplicate})[
+        "documentation"
+    ]
+    assert repeated["excluded_paths"] == [] and repeated["missing"] == 2
+    policy["files"].clear()
+    invalid = _local_input_evidence(scan)["documentation"]
+    assert invalid["missing"] == 3 and invalid["excluded_paths"] == []
+
+
 def test_untracked_tool_caches_do_not_use_the_file_limit(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

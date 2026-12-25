@@ -109,10 +109,39 @@ def _guide_path(name):
     )
 
 
+def _packet_format_only(previous, current):
+    """Allow a lossless dash encoding repair and closing a dangling acceptance fence."""
+    if not previous.startswith(b"# TASK PACKET ") or b"\x97" not in previous:
+        return False
+    original = previous.decode("utf8", "surrogateescape")
+    if "\udc97" not in original:
+        return False
+    repaired = original.replace("\udc97", "—")
+    marker = "\n\n## CONSTITUTION DIGEST:"
+    if repaired.count("\n```") == 1 and "\n```gherkin\n" in repaired:
+        repaired = repaired.replace(marker, "\n```" + marker, 1)
+    return repaired == current
+
+
+def _packet_repairs(names, blobs, scope, compiler, capture):
+    packets = [p for p in names if not _guide_path(p)]
+    if not packets:
+        return {}
+    if not all(re.fullmatch(r"packets/[\w-]+-T\d+\.md", p) for p in packets):
+        return None
+    prior = capture(*compiler, packets, scope, None, "packet", prior=set(packets))
+    if any(
+        not _packet_format_only(prior.get(p, b""), blobs[p].decode("utf8"))
+        for p in packets
+    ):
+        return None
+    return {p: sha256(prior[p]).hexdigest() for p in packets}
+
+
 def _verify_guides(names, row, scope, compiler, capture):
     from .security_sensors import scan_prompt_injection_and_bidi
 
-    if not scope or not 0 < len(names) <= 32 or not all(map(_guide_path, names)):
+    if not scope or not 0 < len(names) <= 32:
         return False
     policy = row["file_policy"]
     evidence = {
@@ -125,6 +154,9 @@ def _verify_guides(names, row, scope, compiler, capture):
     blobs = capture(*compiler, names, scope, None, "markdown")
     if set(blobs) != set(names):
         return False
+    previous = _packet_repairs(names, blobs, scope, compiler, capture)
+    if previous is None:
+        return False
     for name, raw in blobs.items():
         if sha256(raw).hexdigest() != evidence[name]:
             return False
@@ -135,7 +167,9 @@ def _verify_guides(names, row, scope, compiler, capture):
             return False
     row["document_checks"] = {
         "files": evidence,
-        "checks": ["text_integrity", "markdown", "prompt_injection", "bidi"],
+        "checks": ["text_integrity", "markdown", "prompt_injection", "bidi"]
+        + (["packet_format_only"] if previous else []),
+        "prior_packets": previous,
         "executed": False,
     }
     return True

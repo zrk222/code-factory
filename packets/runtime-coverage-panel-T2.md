@@ -1,4 +1,4 @@
-# TASK PACKET T2 — runtime-coverage-panel
+# TASK PACKET T2 â€” runtime-coverage-panel
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ add behavioral valid, missing, malformed, oversize, inconsistent, escaped-path, 
 ## Slice (you may only create/modify files here + tests)
 tests
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - tests/test_runtime_coverage.py
 
 ## Governing spec excerpt
@@ -21,7 +21,7 @@ tests
 - Do not infer coverage from source inventories, test names, CI badges, or old/stale reports.
 - Do not upload source code or call an external coverage service.
 
-### Acceptance (verbatim — do not reinterpret)
+### Acceptance (verbatim â€” do not reinterpret)
 ```gherkin
 Scenario: Valid line and branch coverage is visible
   Given a valid report at `.factory/test-reports/coverage.json` with Coverage.py JSON format version 7, size no larger than 16 MiB, and branch coverage enabled
@@ -30,8 +30,9 @@ Scenario: Valid line and branch coverage is visible
   And the token-protected detail API returns every included module with counts and percentages
   And each module contains at most 20 missing-line and 20 missing-branch locations and sets `detail_truncated` when details are omitted
   And the UI labels the report candidate binding UNBOUND unless the run receipt and source hashes validate
+```
 
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'; rtk proxy python -m pytest -p pytest_asyncio.plugin -q tests/test_runtime_coverage.py` — must pass. Then STOP and report the diff summary.
+Run: `$env:PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'; rtk proxy python -m pytest -p pytest_asyncio.plugin -q tests/test_runtime_coverage.py` â€” must pass. Then STOP and report the diff summary.

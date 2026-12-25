@@ -1772,12 +1772,33 @@ def _check_staged_javascript(blobs, root, deadline):
     return _staged_node_result(blobs, pin, "isolated-syntax-check")
 
 
-def _staged_source_blobs(root, deadline, paths, scope, predicate, label):
+def _prior_regular_blobs(root, deadline, raw, names):
+    """Read old objects only from the same pinned index diff, never a moving HEAD."""
+    from .repo_coordination import _check_git
+
+    fields = raw.split(b"\0")
+    prior = {}
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        name = path.decode("utf-8", "surrogateescape")
+        if name not in names:
+            continue
+        mode, current, oid, _, status = meta.split()
+        if mode != b":100644" or current != b"100644" or status != b"M":
+            continue
+        obj = oid.decode("ascii")
+        if int(_check_git(root, deadline, "cat-file", "-s", obj)) <= 1_048_576:
+            prior[name] = _check_git(root, deadline, "cat-file", "blob", obj)
+    return prior
+
+
+def _staged_source_blobs(root, deadline, paths, scope, predicate, label, *, prior=None):
     from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
 
     raw = _check_git(root, deadline, *_INDEX_DIFF)
     if sha256(raw).hexdigest() != scope.get("change_sha256"):
         raise ValueError(f"Staged {label} snapshot changed.")
+    if prior is not None:
+        return _prior_regular_blobs(root, deadline, raw, prior)
     _, entries = _index_changes(raw)
     objects = dict(entries)
     expected = {p["path"]: p["sha256"] for p in scope["captured"]}

@@ -5929,6 +5929,42 @@ def test_markdown_policy_reports_credentials(template, reported):
     assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
 
 
+@pytest.mark.parametrize("change", [False, True])
+def test_staged_packet_encoding_repair_preserves_task_and_rejects_changed_command(
+    tmp_path, monkeypatch, capsys, change
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    packet = tmp_path / "packets" / "example-T3.md"
+    packet.parent.mkdir()
+    old = (
+        b"# TASK PACKET T3 \x97 example\n## Your single task\nVerify.\n"
+        b"```gherkin\nScenario: verify\n\n## CONSTITUTION DIGEST: stay local\n"
+        b"## Definition of done\nRun: pytest\n"
+    )
+    packet.write_bytes(old)
+    git("add", "packets")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.org",
+        "commit",
+        "-qm",
+        "base",
+    )
+    repaired = old.replace(b"\x97", "—".encode()).replace(b"\n\n##", b"\n```\n\n##")
+    packet.write_bytes(repaired.replace(b"pytest", b"other") if change else repaired)
+    git("add", "packets")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == ("WARN" if change else "PASS"), result["actions"]
+    if not change:
+        assert "packet_format_only" in result["lanes"][0]["document_checks"]["checks"]
+
+
 @pytest.mark.parametrize(
     "name,body,expected",
     [

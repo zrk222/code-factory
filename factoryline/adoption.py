@@ -1158,6 +1158,26 @@ def _bind_local_inputs(scan, source_partition):
         scan["local_inputs"] = _local_input_evidence(scan)
 
 
+def _document_summary(docs, checked, count, excluded):
+    """Reconcile the inventory without awarding coverage for excluded cache rows."""
+    if len(docs) != count:
+        return {**_input_summary(set(), checked, count), "excluded_paths": []}
+    result = _input_summary(docs - excluded, checked, count)
+    result["missing"] -= len(excluded)
+    result["excluded_paths"] = sorted(excluded)
+    return result
+
+
+def _excluded_cache_document(row, policy):
+    return (
+        row.get("reason_code") == "tool_cache"
+        and row.get("handling") == "excluded"
+        and any(
+            row["path"].startswith(f + "/") for f in policy.get("scope_exclusions", {})
+        )
+    )
+
+
 def _local_input_evidence(scan):
     """Join only the sealed policy snapshot. No independent or worker credit."""
     policy = scan["file_policy"]
@@ -1167,6 +1187,7 @@ def _local_input_evidence(scan):
     manifests = set(lanes.get("dependencies_and_supply_chain", {}).get("manifests", []))
     count = scan["assessment"]["file_types"].get("docs", 0)
     docs, checked, seen = set(), {}, set()
+    excluded = set()
     valid = policy.get("digest") == _sha(
         {k: v for k, v in policy.items() if k != "digest"}
     )
@@ -1174,18 +1195,19 @@ def _local_input_evidence(scan):
         path = row["path"]
         if path in seen:
             checked.pop(path, None)
+            excluded.discard(path)
             continue
         seen.add(path)
         if path.lower().endswith((".md", ".rst")) and not row.get("directory"):
             docs.add(path)
+            if _excluded_cache_document(row, policy):
+                excluded.add(path)
         if row.get("reason_code") or row.get("truncated"):
             continue
         if re.fullmatch("[0-9a-f]{64}", str(row.get("sha256", ""))):
             checked[path] = row["sha256"]
     return dict(
-        documentation=_input_summary(
-            docs if len(docs) == count else set(), checked, count
-        ),
+        documentation=_document_summary(docs, checked, count, excluded),
         dependencies=_input_summary(manifests, checked, len(manifests)),
     )
 
