@@ -9234,3 +9234,125 @@ def test_prescan_dedup_detects_change_during_read_and_preserves_scope(
         lanes._SCAN_STATS.reset(tok)
     assert any(r["path"] == "extra.py" for r in rep["sources"])
     assert "_prescan" not in stats2
+
+
+def test_poisoned_and_stale_ast_fingerprint_cache_entries_are_rejected(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    import sys
+
+    from factoryline import credential_role_constructor_provider as crcp
+    from factoryline import import_context as ic
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    app = ws / "app.py"
+    code = b"def run(user_input):\n    return eval(user_input)\n"
+    app.write_bytes(code)
+    digest = hashlib.sha256(code).hexdigest()
+
+    ast_cache = tmp_path / "ast-fingerprints-v3.json"
+    monkeypatch.setattr(ic, "_ast_fingerprint_cache_path", lambda: ast_cache)
+
+    def reset_ast_cache():
+        ic._AST_FP_CACHE.clear()
+        ic._AST_FP_DISK_LOADED = False
+        ic._AST_FP_DISK_DIRTY = False
+
+    ver = sys.version_info
+    cache_key = f"{digest}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(ic._effects._SHOW_NONE)}"
+    real_tree = ast.parse(code)
+    real_tree._oracle_source_sha256 = digest
+    real_fp = ic._uncached_structural_ast_fingerprint(real_tree)
+
+    # 1. Malformed JSON, wrong schema version, non-hex, and short digest entries are ignored.
+    for payload in (
+        "{not-json",
+        json.dumps({"v": 2, "entries": {cache_key: "a" * 64}}),
+        json.dumps({"v": 3, "entries": {cache_key: "z" * 64}}),
+        json.dumps({"v": 3, "entries": {cache_key: "a" * 63}}),
+    ):
+        ast_cache.write_text(payload, encoding="utf-8")
+        reset_ast_cache()
+        got = ic.captured_source_ast_fingerprint(real_tree, True, digest, flush=False)
+        assert got == real_fp
+
+    # 2. Poisoned valid-hex-but-wrong-digest entry is rejected by model & transport verification,
+    #    and security_scan still produces exact findings without trusting the poisoned digest.
+    poisoned_fp = "f" * 64 if real_fp != "f" * 64 else "0" * 64
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    files = [app]
+    _, bindings, _, _ = audit._oracle_source_inputs(ws, files)
+    snaps, fps = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert fps[app] == poisoned_fp
+    # Public model validation rejects poisoned digest immediately.
+    assert crcp.security_snapshot_model(ws, snaps, {app: code}, fps) is None
+    # Transport verifier detects mismatch against real tree and reparses from verified bytes.
+    reparsed = crcp.verified_security_tree(
+        audit, ws, app, code, bindings[0], snaps[app], fps[app]
+    )
+    assert reparsed is not snaps[app]
+    assert ic._uncached_structural_ast_fingerprint(reparsed) == real_fp
+
+    # Full security_scan under poisoned disk cache:
+    # - Unretained (retention_limit=1): verified_security_tree rejects poisoned digest, reparses, matches clean scan.
+    # - Retained (default cap): _prepare_security_snapshot_owner fails closed with E_INPUT_CHANGED.
+    ast_cache.unlink(missing_ok=True)
+    reset_ast_cache()
+    clean = audit.security_scan(ws, cache_enabled=False)
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    audit._oracle_context_cache_clear()
+    orig_inputs = audit._oracle_source_inputs
+    monkeypatch.setattr(
+        audit,
+        "_oracle_source_inputs",
+        lambda r, fs, _orig=orig_inputs: _orig(r, fs, retention_limit=1),
+    )
+    under_poison = audit.security_scan(ws, cache_enabled=True)
+    assert under_poison["findings"] == clean["findings"]
+    assert under_poison["sources"] == clean["sources"]
+
+    monkeypatch.setattr(audit, "_oracle_source_inputs", orig_inputs)
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    audit._oracle_context_cache_clear()
+    with pytest.raises(audit.RuntimeAuditError, match="Snapshot repair rejected"):
+        audit.security_scan(ws, cache_enabled=True)
+
+    # 3. Stale/mismatched _oracle_source_sha256 vs verified_hashes and non-bytes/non-True raw bypass cache.
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    stale_tree = ast.parse(b"x = 1\n")
+    stale_tree._oracle_source_sha256 = digest
+    stale_real_fp = ic._uncached_structural_ast_fingerprint(stale_tree)
+    # Wrong verified_hashes forces fresh fingerprint (does NOT return poisoned_fp).
+    fps_stale, _ = crcp._captured_security_snapshot_model(
+        audit,
+        ws,
+        {app: stale_tree},
+        {},
+        own=False,
+        fresh_capture=True,
+        verified_hashes={app: "e" * 64},
+    )
+    assert fps_stale[app] == stale_real_fp
+    # Non-bytes, non-True raw (e.g. truthy string or int 1) must be rejected by _stock_ast_capture.
+    for bad_raw in ("not-bytes", 1, None, [b"x"]):
+        assert not ic._stock_ast_capture(real_tree, bad_raw, digest)
+        assert (
+            ic.captured_source_ast_fingerprint(real_tree, bad_raw, digest, flush=False)
+            == real_fp
+        )
