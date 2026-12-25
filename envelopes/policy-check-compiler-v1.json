@@ -408,7 +408,7 @@
         "saas_proof.py": "016e6e41d561b15c19b0fe4747781da23aac2f9d0519794422592d04e35f6927",
         "savings.py": "5025c48eda0188ba363477279d607df6a4b60d8735042c6e78d2d9c370f020e3",
         "security_configuration.py": "484d539e79502eaca42746e429055fec2e99e7fe0cac57299d1f35b9e634097d",
-        "security_effect_audit.py": "49e807d504e1a98c262507d897943e7a25f713d9b1ea91a37bcfc2b80728a78a",
+        "security_effect_audit.py": "22f4ae5fa573eb551d2bc67addfcf83f2cbd98d91615431ea02659189c9be735",
         "security_sensors/__init__.py": "b78d97d9cb001d928005e297499b2c86a4f01030c617f226b157cb1352245b07",
         "security_sensors/__main__.py": "d5e3530f1c02051d250a86f0164c6db289f5b71f4269f2f72ea25ba88554c446",
         "security_sensors/core.py": "04c0a4d4a57711c19dc1ba60e62656cb7e086a6b3914b73e3f460ee74b604172",
@@ -455,5 +455,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "939fecc77d2a63b66aca58e46f9556e81356f5061b11012f27ba20b724967c28"
+  "sealed_hash": "838cd8a364c82267404e5ce59b6375a6a61865066057fca423c1b4dfdbc1347d"
 }
