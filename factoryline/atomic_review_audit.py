@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 import gc
 from hashlib import sha256
@@ -1868,3 +1869,129 @@ def consume_prescan_inputs(
             benchmarks,
         )
     return read_inputs(), read_config()
+
+
+_PREFETCHED_SOURCE_ASTS: ContextVar[dict | None] = ContextVar(
+    "prefetched_source_asts", default=None
+)
+_STOCK_ARA_AST_PARSE = ast.parse
+
+
+@contextmanager
+def scan_prefetched_trees():
+    """Hold single-use verified ASTs parsed during pytest collection within one scan."""
+    store: dict = {}
+    token = _PREFETCHED_SOURCE_ASTS.set(store)
+    try:
+        yield store
+    finally:
+        store.clear()
+        _PREFETCHED_SOURCE_ASTS.reset(token)
+
+
+def record_prefetched_tree(path, raw: bytes, digest: str, tree) -> None:
+    """Record a freshly parsed AST for same-scan reuse only when ast.parse is stock."""
+    store = _PREFETCHED_SOURCE_ASTS.get()
+    if (
+        store is not None
+        and ast.parse is _STOCK_ARA_AST_PARSE
+        and type(tree) is ast.Module
+        and isinstance(raw, bytes)
+        and isinstance(digest, str)
+        and len(store) < 2048
+    ):
+        store[path] = (raw, digest, tree)
+
+
+def take_prefetched_tree(path, raw: bytes, digest: str, stock_parse_ok: bool):
+    """Consume a verified same-scan AST once when exact bytes, digest, and parser match."""
+    store = _PREFETCHED_SOURCE_ASTS.get()
+    if not stock_parse_ok or store is None:
+        return None
+    entry = store.pop(path, None)
+    if (
+        entry is not None
+        and entry[1] == digest
+        and entry[0] == raw
+        and type(entry[2]) is ast.Module
+    ):
+        return entry[2]
+    return None
+
+
+def _file_contract_targets(tree, imports, snapshots):
+    targets = set()
+    for child in tree.body:
+        if not isinstance(child, ast.ClassDef) or child.decorator_list:
+            continue
+        for base in child.bases:
+            if isinstance(base, ast.Name) and base.id in imports:
+                source, symbol = imports[base.id]
+                if symbol is not None and source in snapshots:
+                    targets.add((source, symbol))
+    return targets
+
+
+def select_contract_candidates(snapshots, resolved):
+    """Return only files referencing imported base classes and files able to block them."""
+    subclass_paths, target_pairs = [], set()
+    for path, tree in snapshots.items():
+        imports = resolved[path]
+        if not imports:
+            continue
+        found = _file_contract_targets(tree, imports, snapshots)
+        if found:
+            subclass_paths.append(path)
+            target_pairs.update(found)
+    if not target_pairs:
+        return [], set(), set(), []
+    target_sources = {source for source, _ in target_pairs}
+    needed = set(subclass_paths) | {
+        path
+        for path in snapshots
+        if any(
+            (src, sym) in target_pairs or (sym is None and src in target_sources)
+            for src, sym in resolved[path].values()
+        )
+    }
+    return subclass_paths, target_pairs, target_sources, [p for p in snapshots if p in needed]
+
+
+def _append_ast_children_fast(node, append, extend, stock_fields: bool):
+    nt = type(node)
+    if nt is ast.Name:
+        return
+    ndict = node.__dict__
+    if not stock_fields or "_fields" in ndict or nt.__module__ != "ast":
+        extend(ast.iter_child_nodes(node))
+        return
+    ast_cls, list_cls = ast.AST, list
+    for field in nt._fields:
+        value = ndict.get(field)
+        if type(value) is list_cls:
+            for item in value:
+                if isinstance(item, ast_cls):
+                    append(item)
+        elif isinstance(value, ast_cls):
+            append(value)
+
+
+def fast_stable_import_index(tree, track_fn, stock_fields: bool):
+    """Build (imports, unstable, module_calls) in one iterative pass with minimal overhead."""
+    imports, unstable, module_calls = {}, set(), {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            track_fn(stmt, unstable, module_calls, imports)
+    pending = [tree]
+    pop, append, extend = pending.pop, pending.append, pending.extend
+    relevant = (ast.Call, ast.Attribute, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    store_del = (ast.Store, ast.Del)
+    while pending:
+        node = pop()
+        if isinstance(node, relevant):
+            track_fn(node, unstable, module_calls)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            unstable.add(node.id)
+        _append_ast_children_fast(node, append, extend, stock_fields)
+    return imports, unstable, module_calls
+

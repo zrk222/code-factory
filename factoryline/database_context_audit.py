@@ -50,6 +50,134 @@ def _db_module_nodes(tree):
     return nodes
 
 
+_DB_MIGRATION_ATTRS = frozenset({"create_table", "add_column", "drop_table", "create_index"})
+_DB_EXPORT_UNSAFE_CALLS = frozenset(
+    {"exec", "eval", "globals", "locals", "vars", "__import__", "setattr", "delattr"}
+)
+_DB_EXPORT_UNSAFE_ATTRS = frozenset(
+    {"connect", "Row", "Path", "contextmanager", "ArgumentParser", "parse_args", "add_argument"}
+)
+
+
+def _db_scan_attr_meta(node, store_del, store_del_attrs):
+    attr = node.attr
+    has_exec = attr == "execute"
+    has_refl = False
+    if isinstance(node.ctx, store_del):
+        store_del_attrs.add(attr)
+        has_refl = attr in _DB_EXPORT_UNSAFE_ATTRS
+    return has_exec, has_refl
+
+
+def _db_scan_call_or_sub(node, store_del):
+    if isinstance(node, ast.Call):
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id in _DB_EXPORT_UNSAFE_CALLS:
+            return False, True
+        if isinstance(fn, ast.Attribute) and fn.attr in _DB_MIGRATION_ATTRS:
+            return True, False
+        return False, False
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, store_del)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr in {"__dict__", "modules"}
+    ):
+        return False, True
+    return False, False
+
+
+def _db_tree_meta(tree):
+    """Return compact per-tree DB index cached inside the active DB projection."""
+    scope = _DB_PROJECTION.get()
+    meta_map = getattr(scope, "meta", None) if scope is not None else None
+    if meta_map is not None and tree in meta_map:
+        return meta_map[tree]
+    nodes = _db_module_nodes(tree)
+    has_execute = has_migration = has_reflection = False
+    import_froms, all_imports, store_del_attrs = [], [], set()
+    attr_cls, imp_cls, imp_from_cls = ast.Attribute, ast.Import, ast.ImportFrom
+    call_or_sub = (ast.Call, ast.Subscript)
+    store_del = (ast.Store, ast.Del)
+    for node in nodes:
+        if isinstance(node, attr_cls):
+            ex, rf = _db_scan_attr_meta(node, store_del, store_del_attrs)
+            has_execute |= ex
+            has_reflection |= rf
+        elif isinstance(node, call_or_sub):
+            mg, rf = _db_scan_call_or_sub(node, store_del)
+            has_migration |= mg
+            has_reflection |= rf
+        elif isinstance(node, imp_from_cls):
+            import_froms.append(node)
+            all_imports.append(node)
+        elif isinstance(node, imp_cls):
+            all_imports.append(node)
+    entry = (
+        has_execute,
+        tuple(import_froms),
+        tuple(all_imports),
+        has_migration,
+        has_reflection,
+        frozenset(store_del_attrs),
+    )
+    if meta_map is not None and isinstance(tree, ast.Module):
+        meta_map[tree] = entry
+    return entry
+
+
+def _db_mark_field_context(path, tree=None):
+    scope = _DB_PROJECTION.get()
+    if scope is not None and hasattr(scope, "has_field_ctx"):
+        scope.has_field_ctx.add(path)
+    if isinstance(tree, ast.Module):
+        tree.__dict__.pop("_db_clean_sidecars", None)
+
+
+def _db_mark_callee_context(path, tree=None):
+    scope = _DB_PROJECTION.get()
+    if scope is not None and hasattr(scope, "has_callee_ctx"):
+        scope.has_callee_ctx.add(path)
+    if isinstance(tree, ast.Module):
+        tree.__dict__.pop("_db_clean_sidecars", None)
+
+
+def _db_clear_callee_contexts(tree):
+    if tree.__dict__.get("_db_clean_sidecars") is True:
+        return
+    for node in _db_module_nodes(tree):
+        if isinstance(node, ast.Call):
+            node.__dict__.pop("_db_callee_context", None)
+
+
+def _db_collect_call_functions(rows, symbols_fn, connect_fn, resource_fn):
+    functions = {}
+    for module, path, tree in rows:
+        _db_clear_callee_contexts(tree)
+        digest = getattr(tree, "_db_source_sha256", None)
+        if not isinstance(digest, str):
+            continue
+        funcs = [
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and not n.decorator_list
+        ]
+        if not funcs:
+            continue
+        symbols, shadowed = symbols_fn(tree)
+        has_sqlite = any(str(v).startswith("sqlite3") for v in symbols.values())
+        has_execute = _db_tree_meta(tree)[0]
+        if not has_sqlite and not has_execute:
+            continue
+        nodes = _db_module_nodes(tree) if has_sqlite else None
+        for node in funcs:
+            connect = connect_fn(node, symbols, shadowed, nodes) if has_sqlite else None
+            if connect is None and (not has_execute or not resource_fn(node, tree)):
+                continue
+            functions[module, node.name] = (node, path, digest, tree, module, connect)
+    return functions
+
+
 def _db_sqlite_type_tokens(statements, sqlglot, text):
     """Preserve original SQLite type tokens before SQLGlot normalizes them."""
 
@@ -1436,19 +1564,38 @@ def _db_python_constructor_called_methods(init, call):
     return called
 
 
+def _db_fast_parents(nodes):
+    parents = {}
+    ast_cls, list_cls = ast.AST, list
+    for parent in nodes:
+        ndict = parent.__dict__
+        for field in parent._fields:
+            val = ndict.get(field)
+            if type(val) is list_cls:
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        parents[item] = parent
+            elif isinstance(val, ast_cls):
+                parents[val] = parent
+    return parents
+
+
 def _db_python_context_export_stable(trees, provider, name, import_module):
     """Reject reflection, possible module mutation, and imported function escapes."""
     for module, tree in trees:
-        nodes = _db_module_nodes(tree)
+        meta = _db_tree_meta(tree)
         imported = _db_python_export_aliases(
-            nodes, module, provider, name, import_module
+            meta[2], module, provider, name, import_module
         )
         if imported is None:
             return False
         aliases, modules = imported
-        parents = {
-            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
-        }
+        if meta[4] or name in meta[5]:
+            return False
+        if not aliases and not modules:
+            continue
+        nodes = _db_module_nodes(tree)
+        parents = _db_fast_parents(nodes)
         scopes = {}
         if any(
             _db_python_export_scoped_node_unsafe(
@@ -1650,6 +1797,8 @@ def _db_python_witnessed_field_contexts_impl(
     """Attach bounded, source-bound constructor contexts for plain instance fields."""
     rows = [(module, *row[:2]) for module, row in unique.items()]
     for _, _, tree in rows:
+        if tree.__dict__.get("_db_clean_sidecars") is True:
+            continue
         for node in _db_module_nodes(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 node.__dict__.pop("_db_field_contexts", None)
@@ -1657,10 +1806,15 @@ def _db_python_witnessed_field_contexts_impl(
         digest = getattr(tree, "_db_source_sha256", None)
         if not isinstance(digest, str):
             continue
+        witness_classes = [
+            cls for cls in tree.body if _db_python_witness_initializer(cls)
+        ]
+        if not witness_classes:
+            continue
         path_name = _db_python_path_import(tree)
         if not path_name:
             continue
-        for cls in tree.body:
+        for cls in witness_classes:
             _db_python_witnessed_class(
                 cls,
                 path_name,
@@ -1674,6 +1828,7 @@ def _db_python_witnessed_field_contexts_impl(
                 witnesses,
                 called_methods,
                 mutated,
+                owner_tree=tree,
             )
 
 
@@ -1690,6 +1845,7 @@ def _db_python_witnessed_class(
     witnesses,
     called_methods,
     mutated,
+    owner_tree=None,
 ):
     init = _db_python_witness_initializer(cls)
     if not init:
@@ -1702,12 +1858,12 @@ def _db_python_witnessed_class(
         return
     for witness in witnesses(rows, module, cls.name, import_module):
         _db_python_record_witness(
-            cls, init, fields, path, digest, witness, called_methods, mutated
+            cls, init, fields, path, digest, witness, called_methods, mutated, owner_tree
         )
 
 
 def _db_python_record_witness(
-    cls, init, fields, path, digest, witness, called_methods, mutated
+    cls, init, fields, path, digest, witness, called_methods, mutated, owner_tree=None
 ):
     called = called_methods(init, witness["call"])
     for method in cls.body:
@@ -1729,6 +1885,7 @@ def _db_python_record_witness(
             "plain_fields": sorted(fields),
         }
         method.__dict__.setdefault("_db_field_contexts", []).append(context)
+        _db_mark_field_context(path, owner_tree)
 
 
 def _db_python_path_import(tree):
@@ -2642,7 +2799,7 @@ def _db_python_handler_work_call(
     work = resolve(module, work_call.func.id, work_call, tree)
     if not work:
         return
-    work_cls, work_path, work_hash, _ = work
+    work_cls, work_path, work_hash, work_tree = work
     if work_cls.bases or work_cls.decorator_list or work_cls.keywords:
         return
     work_init = _db_python_server_initializer(work_cls)
@@ -2693,6 +2850,7 @@ def _db_python_handler_work_call(
             "http_stdlib_sha256": stdlib,
         }
     )
+    _db_mark_field_context(work_path, work_tree)
 
 
 def _db_python_handler_store_call_safe(call, alias, store_cls, store_fields):

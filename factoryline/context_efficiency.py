@@ -2534,10 +2534,12 @@ def _database_workspace_context(
 ):
     """Build the JSON projection without exposing parser trees to callers."""
     from . import intent_quality as iq
+    from .import_context import _STOCK_AST_PARSE
 
     paths, gaps = _database_sql_paths(root)
     streamed, python_inventory = iq._db_streamed_sources(
-        root, python_inventory, read_source, oracle_snapshots
+        root, python_inventory, read_source, oracle_snapshots,
+        defer_parse=(oracle_snapshots is None and ast.parse is _STOCK_AST_PARSE),
     )
     python_gaps = _database_python_inventory_gaps(python_inventory, python_sources)
     gaps.extend(python_gaps)
@@ -2554,14 +2556,7 @@ def _database_workspace_context(
     bindings = [config_binding] if config_binding else []
     bindings.extend(_database_sql_sources(root, paths, read_source, selected, gaps))
     if not (selected or released) or any("limit" in gap for gap in gaps):
-        result = {
-            "status": "NOT_APPLICABLE",
-            "gaps": [],
-            "tables": [],
-            "queries": [],
-            "operations": [],
-            "source_manifest": [],
-        }
+        result = {"status": "NOT_APPLICABLE", "gaps": [], "tables": [], "queries": [], "operations": [], "source_manifest": []}
     else:
         candidates = set()
         if not (paths or released or config or gaps or config_binding):
@@ -2579,16 +2574,22 @@ def _database_workspace_context(
                 and getattr(tree, "_oracle_source_sha256", None)
                 == hashlib.sha256(raw).hexdigest()
             }
-            result = iq._database_structure(selected, dialect, order, trees, released)
-        from . import database_context_audit as dca
+            result = iq._database_structure(
+                selected, dialect, order, trees, released, deferred_streamed=streamed.deferred
+            )
+        if "_deferred_parse_failed" in result:
+            failed = [f"database_python_source_retention_limit:{p}" for p in result["_deferred_parse_failed"]]
+            python_gaps.extend(failed)
+            gaps.extend(failed)
+            result = {"status": "NOT_APPLICABLE", "gaps": [], "tables": [], "queries": [], "operations": [], "source_manifest": []}
+        else:
+            from . import database_context_audit as dca
 
-        imported_schemas = iq.resolve_imported_ddl_tables(
-            root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
-        )
-        if "dialect" not in config and not iq._sqlite_projection_confirmed(
-            result, candidates
-        ):
-            gaps.append("database_dialect_confirmation_required")
+            imported_schemas = iq.resolve_imported_ddl_tables(
+                root, selected, trees, result, dialect, read_source, bindings, gaps, iq, dca
+            )
+            if "dialect" not in config and not iq._sqlite_projection_confirmed(result, candidates):
+                gaps.append("database_dialect_confirmation_required")
     result["gaps"] = sorted(set(result["gaps"] + gaps))
     if result["gaps"]:
         result["status"] = "INCOMPLETE"

@@ -92,11 +92,13 @@ def _protocol_context_for_snapshot(path, state):
     except ValueError as exc:
         return dict(schema="factory.protocol-context.v1", summaries=[], gaps=[str(exc)])
     summaries = []
+    from . import fast_ast_nodes
+
     for test in record["nodes"]:
         is_function = isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
         if not is_function or not test.name.startswith("test_"):
             continue
-        test_nodes = list(ast.walk(test))
+        test_nodes = fast_ast_nodes(test)
         state["active_test_nodes"] = (
             test,
             test_nodes,

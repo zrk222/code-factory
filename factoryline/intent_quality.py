@@ -3767,6 +3767,15 @@ def _oracle_source_snapshots(
     max_bytes,
 ):
     """Parse bounded retained oracle inputs while preserving their exact byte identity."""
+    from .atomic_review_audit import take_prefetched_tree
+    from .credential_role_constructor_provider import (
+        _STOCK_AST_PARSE,
+        _STOCK_MEASURE_PARSE,
+    )
+
+    stock_parse_ok = (
+        ast.parse is _STOCK_AST_PARSE and measure_parse is _STOCK_MEASURE_PARSE
+    )
     snapshots = {}
     for path in files:
         try:
@@ -3776,13 +3785,19 @@ def _oracle_source_snapshots(
                 data = source_reader(root, relative)
                 if len(data) > max_bytes:
                     continue
-            tree = measure_parse(ast.parse, data, root, path)
+            digest = sha256(data).hexdigest()
+            reused = take_prefetched_tree(path, data, digest, stock_parse_ok)
+            if reused is not None:
+                tree = measure_parse(lambda *a, **k: reused, data, root, path)
+            else:
+                tree = measure_parse(ast.parse, data, root, path)
             tree._oracle_source_lines = data.decode("utf-8").splitlines()
-            tree._oracle_source_sha256 = sha256(data).hexdigest()
+            tree._oracle_source_sha256 = digest
             for node in tree.body:
                 node._oracle_layout = None
             for node in fast_ast_nodes(tree):
                 node.__dict__["_scan_bound_names"] = None
+            tree.__dict__["_db_clean_sidecars"] = True
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
             continue
@@ -3820,13 +3835,13 @@ def database_structure(
     return _database_structure(sources, dialect, migration_order)
 
 
-def _db_streamed_sources(root, inventory, read_source, snapshots):
+def _db_streamed_sources(root, inventory, read_source, snapshots, *, defer_parse=False):
     """Examine files whose bytes were not kept, holding one file's bytes at a time.
 
     The projection needs only a parsed tree, a digest and a size for Python. A
     file that changed or cannot be read, decoded or parsed keeps its row and gap.
     """
-    streamed = SimpleNamespace(files={}, trees={}, signaled=False)
+    streamed = SimpleNamespace(files={}, trees={}, deferred={}, signaled=False)
     rows = []
     for row in inventory or ():
         path = row.get("path", "")
@@ -3836,19 +3851,44 @@ def _db_streamed_sources(root, inventory, read_source, snapshots):
                 text = raw.decode("utf-8", errors="strict")
                 digest = sha256(raw).hexdigest()
                 tree = (snapshots or {}).get(root / path)
-                if not isinstance(tree, ast.Module):
+                if isinstance(tree, ast.Module):
+                    if getattr(tree, "_oracle_source_sha256", None) != digest:
+                        raise ValueError("source changed during the scan")
+                    streamed.trees[path] = tree
+                elif defer_parse:
+                    streamed.deferred[path] = (root, read_source, digest)
+                else:
                     tree = ast.parse(text, filename=path)
-                elif getattr(tree, "_oracle_source_sha256", None) != digest:
-                    raise ValueError("source changed during the scan")
+                    tree.__dict__["_db_clean_sidecars"] = True
+                    streamed.trees[path] = tree
             except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
                 rows.append(row)
                 continue
             streamed.files[path] = (digest, len(raw))
-            streamed.trees[path] = tree
             streamed.signaled |= any(signal in raw for signal in _DB_SIGNALS)
             row = {**row, "retained": True}
         rows.append(row)
     return streamed, None if inventory is None else rows
+
+
+def _db_resolve_deferred_trees(deferred, python_trees):
+    """Parse deferred streamed files only after a DB cache miss, preserving exact error semantics."""
+    failed = []
+    resolved = dict(python_trees or {})
+    for path, (root, read_source, expected_digest) in (deferred or {}).items():
+        if isinstance(resolved.get(path), ast.Module):
+            continue
+        try:
+            raw = read_source(root, path)
+            text = raw.decode("utf-8", errors="strict")
+            if sha256(raw).hexdigest() != expected_digest:
+                raise ValueError("source changed during the scan")
+            tree = ast.parse(text, filename=path)
+            tree.__dict__["_db_clean_sidecars"] = True
+            resolved[path] = tree
+        except (OSError, RuntimeError, SyntaxError, ValueError, MemoryError):
+            failed.append(path)
+    return resolved, failed
 
 
 def _sqlite_only_sources(sources):
@@ -3876,7 +3916,7 @@ def _sqlite_projection_confirmed(result, candidates):
 
 
 def _database_structure(
-    sources, dialect, migration_order, python_trees=None, streamed=None
+    sources, dialect, migration_order, python_trees=None, streamed=None, deferred_streamed=None
 ):
     """Project database facts, optionally reusing only invocation-owned trees."""
     from hashlib import sha256 as _sha256
@@ -3914,6 +3954,12 @@ def _database_structure(
     cached = _db_cache_read(cache_key)
     if cached is not None:
         return cached
+    if deferred_streamed:
+        python_trees, failed_paths = _db_resolve_deferred_trees(
+            deferred_streamed, python_trees
+        )
+        if failed_paths:
+            return {"_deferred_parse_failed": failed_paths}
     tables, operations, queries = _db_project_sources(
         inputs, sqlglot, exp, dialect_key, python_trees, gaps
     )
@@ -4342,7 +4388,17 @@ def _db_cache_write(key, serialized):
 
 def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
     """Keep at most 3M node references (~23 MiB on 64-bit) for this projection."""
-    scope = SimpleNamespace(nodes={}, symbols={}, remaining=3_000_000)
+    scope = SimpleNamespace(
+        nodes={},
+        symbols={},
+        remaining=3_000_000,
+        meta={},
+        cm_cache={},
+        has_callee_ctx=set(),
+        has_field_ctx=set(),
+        unique_paths=set(),
+        exports_scanned=False,
+    )
     token = _DB_PROJECTION.set(scope)
     try:
         return _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps)
@@ -4350,6 +4406,14 @@ def _db_project_sources(inputs, sqlglot, exp, dialect, python_trees, gaps):
         _DB_PROJECTION.reset(token)
         scope.nodes.clear()
         scope.symbols.clear()
+        scope.meta.clear()
+        scope.cm_cache.clear()
+        scope.has_callee_ctx.clear()
+        scope.has_field_ctx.clear()
+        scope.unique_paths.clear()
+        for tree in (python_trees or {}).values():
+            if isinstance(tree, ast.Module):
+                tree.__dict__.pop("_db_clean_sidecars", None)
 
 
 def _db_extract(inputs, sqlglot, exp, dialect, python_trees, gaps):
@@ -4616,8 +4680,14 @@ def _db_read_python(
         return
     tree = parsed_tree
     symbols, shadowed = _db_python_symbols(tree)
-    symbols.update(_db_python_contextmanagers(tree, symbols, shadowed))
-    symbols.update(_db_python_guarded_contextmanagers(tree, symbols, shadowed))
+    scope = _DB_PROJECTION.get()
+    cm_hit = getattr(scope, "cm_cache", {}).get(tree) if scope is not None else None
+    if cm_hit is not None:
+        symbols.update(cm_hit[0])
+        symbols.update(cm_hit[1])
+    else:
+        symbols.update(_db_python_contextmanagers(tree, symbols, shadowed))
+        symbols.update(_db_python_guarded_contextmanagers(tree, symbols, shadowed))
     project_exports = project_exports or {}
     symbols.update(
         {
@@ -4661,6 +4731,11 @@ def _db_read_python(
 
 def _db_python_has_unimplemented_migration(tree):
     """Detect migration calls that remain outside the supported projection."""
+    from .database_context_audit import _db_tree_meta
+
+    scope = _DB_PROJECTION.get()
+    if scope is not None and isinstance(tree, ast.Module):
+        return _db_tree_meta(tree)[3]
     return any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -4777,8 +4852,21 @@ def _db_python_check_calls(tree, path, symbols, shadowed, gaps):
             gaps.append("unsupported_sqlalchemy_call:" + path)
 
 
-def _db_query_candidate(tree):
+def _db_query_candidate(tree, path=None):
     """With no driver symbols, only an execute site or bound context can contribute."""
+    scope = _DB_PROJECTION.get()
+    if (
+        scope is not None
+        and path is not None
+        and getattr(scope, "exports_scanned", False)
+        and path in scope.unique_paths
+        and tree in scope.meta
+    ):
+        return (
+            scope.meta[tree][0]
+            or path in scope.has_callee_ctx
+            or path in scope.has_field_ctx
+        )
     for node in _db_module_nodes(tree):
         if isinstance(node, ast.Attribute) and node.attr == "execute":
             return True
@@ -4794,7 +4882,7 @@ def _db_query_candidate(tree):
 def _db_python_query(
     tree, path, digest, symbols, shadowed, dialect, sqlglot, exp, queries, gaps
 ):
-    if not symbols and not _db_query_candidate(tree):
+    if not symbols and not _db_query_candidate(tree, path):
         return
     return _db_python_query_native(
         tree,

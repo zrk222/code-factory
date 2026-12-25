@@ -4321,14 +4321,19 @@ def _db_context_traversal_refactor_helpers():
 
 def _db_python_context_exports(unique, import_module):
     """Bind direct context imports only to unique, unmodified captured sources."""
+    scope = _DB_PROJECTION.get()
+    cm_cache = getattr(scope, "cm_cache", None)
     candidates = []
-    for module, (_, tree, shadowed, exports) in unique.items():
+    for module, (path, tree, shadowed, exports) in unique.items():
+        if scope is not None and hasattr(scope, "unique_paths"):
+            scope.unique_paths.add(path)
         symbols, local_shadowed = _db_python_symbols(tree)
-        summaries = _db_python_contextmanagers(tree, symbols, local_shadowed)
-        symbols.update(summaries)
-        summaries.update(
-            _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
-        )
+        cm = _db_python_contextmanagers(tree, symbols, local_shadowed)
+        symbols.update(cm)
+        gcm = _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
+        if cm_cache is not None:
+            cm_cache[tree] = (cm, gcm)
+        summaries = {**cm, **gcm}
         for name, marker in summaries.items():
             if name not in shadowed:
                 candidates.append((module, name, marker, exports))
@@ -4342,6 +4347,8 @@ def _db_python_context_exports(unique, import_module):
     _db_python_witnessed_field_contexts(unique, import_module)
     _db_python_server_field_contexts(unique, import_module)
     _db_python_call_contexts(unique, import_module)
+    if scope is not None and hasattr(scope, "exports_scanned"):
+        scope.exports_scanned = True
 
 
 def _db_python_witnessed_field_contexts(unique, import_module):
@@ -4358,59 +4365,49 @@ def _db_python_witnessed_field_contexts(unique, import_module):
 
 def _db_python_call_contexts(unique, import_module):
     """Bind direct, unshadowed calls to captured resource-bearing functions."""
-    functions = {}
+    from .database_context_audit import _db_collect_call_functions
+
     rows = [(module, *row[:2]) for module, row in unique.items()]
+    functions = _db_collect_call_functions(
+        rows,
+        _db_python_symbols,
+        _db_python_returned_sqlite_connect,
+        _db_python_resource_function,
+    )
+    if not functions:
+        return
     project_trees = [(module, tree) for module, _, tree in rows]
-    for module, path, tree in rows:
-        nodes = _db_module_nodes(tree)
-        for node in nodes:
-            if isinstance(node, ast.Call):
-                node.__dict__.pop("_db_callee_context", None)
-        digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
-            continue
-        symbols, shadowed = _db_python_symbols(tree)
-        has_execute = any(
-            isinstance(n, ast.Attribute) and n.attr == "execute" for n in nodes
-        )
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef) or node.decorator_list:
-                continue
-            connect = _db_python_returned_sqlite_connect(node, symbols, shadowed, nodes)
-            if connect is None and (
-                not has_execute or not _db_python_resource_function(node, tree)
-            ):
-                continue
-            functions[module, node.name] = (node, path, digest, tree, module, connect)
+    func_modules = {m for m, _ in functions}
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
-        if not functions or not isinstance(digest, str):
-            continue
-        _db_python_bind_tree_calls(
-            module, path, tree, digest, functions, project_trees, import_module
-        )
+        if isinstance(digest, str):
+            _db_python_bind_tree_calls(
+                module, path, tree, digest, functions, project_trees, import_module, func_modules
+            )
 
 
 def _db_python_bind_tree_calls(
-    module, path, tree, digest, functions, project_trees, import_module
+    module, path, tree, digest, functions, project_trees, import_module, func_modules=None
 ):
-    nodes = _db_module_nodes(tree)
+    from .database_context_audit import _db_mark_callee_context, _db_tree_meta
+
+    import_froms = _db_tree_meta(tree)[1]
     # Resolve only matching imports, preserving duplicates and lexical order.
     imports = defaultdict(list)
-    for node in nodes:
-        if isinstance(node, ast.ImportFrom):
-            provider = import_module(module, node)
-            for local in {
-                a.asname or a.name
-                for a in node.names
-                if (provider, a.name) in functions
-            }:
-                imports[local].append(node)
-    parents = {}
-    if imports:
-        parents = {
-            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
-        }
+    for node in import_froms:
+        provider = import_module(module, node)
+        for local in {
+            a.asname or a.name for a in node.names if (provider, a.name) in functions
+        }:
+            imports[local].append(node)
+    if not imports and (func_modules is not None and module not in func_modules):
+        return
+    nodes = _db_module_nodes(tree)
+    parents = (
+        {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
+        if imports
+        else {}
+    )
     stability = {}
     for call in nodes:
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
@@ -4455,6 +4452,7 @@ def _db_python_bind_tree_calls(
             "shadowed": provider_shadowed,
             "returned_sqlite_connect": connect,
         }
+        _db_mark_callee_context(path, tree)
 
 
 def _db_python_call_stable(

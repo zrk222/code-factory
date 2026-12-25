@@ -298,6 +298,10 @@ def _pytest_collection_source_identity(
             if len(data) > MAX_BYTES:
                 raise OSError("oversized hook source")
             tree = ast.parse(data, filename=relative)
+            if not is_conftest:
+                from .atomic_review_audit import record_prefetched_tree
+
+                record_prefetched_tree(path, data, sha256(data).hexdigest(), tree)
         except (
             SyntaxError,
             OSError,

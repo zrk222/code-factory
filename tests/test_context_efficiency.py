@@ -9459,3 +9459,146 @@ def test_poisoned_and_stale_ast_fingerprint_cache_entries_are_rejected(
             ic.captured_source_ast_fingerprint(real_tree, bad_raw, digest, flush=False)
             == real_fp
         )
+
+
+def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    from types import SimpleNamespace
+
+    from factoryline import (
+        atomic_review_audit as ara,
+        context_efficiency as ce,
+        database_context_audit as dca,
+        implementation_audit as ia,
+        intent_quality as iq,
+        review_audits as ra,
+    )
+
+    # 1. Verified pytest -> snapshot AST handoff rejects stale bytes, wrong digest, non-Module,
+    #    monkeypatched ast.parse, and enforces single-use pop.
+    p = tmp_path / "test_sample.py"
+    raw = b"def test_ok():\n    assert 1 == 1\n"
+    dig = hashlib.sha256(raw).hexdigest()
+    tree = ast.parse(raw)
+    with ara.scan_prefetched_trees():
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, dig, False) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, b"other\n", dig, True) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, "0" * 64, True) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, dig, True) is tree
+        # Single-use pop: second take returns None.
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
+        # Monkeypatched ast.parse disables recording.
+        monkeypatch.setattr(ast, "parse", lambda *a, **kw: tree)
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        monkeypatch.undo()
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
+
+    # 2. Lazy warm DB streaming hits cache without parsing, detects SyntaxError and TOCTOU drift
+    #    on cache miss, and falls back to eager parse when ast.parse is monkeypatched.
+    ws = tmp_path / "dbws"
+    ws.mkdir()
+    app = ws / "app.py"
+    valid_src = b"import sqlite3\ndef run():\n    c = sqlite3.connect(':memory:')\n    c.execute('SELECT 1')\n"
+    app.write_bytes(valid_src)
+    inv = [{"path": "app.py", "state": "read", "retained": False}]
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    cold_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    assert cold_db["queries"]
+
+    # Warm hit: deferred streaming must not call ast.parse for app.py.
+    orig_parse = ast.parse
+    parse_calls = []
+
+    def counting_parse(src, *a, **kw):
+        parse_calls.append(kw.get("filename"))
+        return orig_parse(src, *a, **kw)
+
+    # Test cache hit directly through _db_streamed_sources(defer_parse=True)
+    streamed, inv2 = iq._db_streamed_sources(
+        ws, inv, ra._security_source_bytes, None, defer_parse=True
+    )
+    assert "app.py" in streamed.deferred and not streamed.trees
+    warm_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    assert warm_db["graph_digest"] == cold_db["graph_digest"]
+    assert warm_db["queries"] == cold_db["queries"]
+
+    # Cache miss with SyntaxError must still yield INCOMPLETE + retention_limit gap.
+    app.write_bytes(b"import sqlite3\ndef broken(:\n")
+    bad_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    assert bad_db["status"] == "INCOMPLETE"
+    assert "database_python_source_retention_limit:app.py" in bad_db["gaps"]
+
+    # Cache miss with TOCTOU disk mutation between digest and deferred parse must fail closed.
+    app.write_bytes(valid_src + b"# mutated\n")
+    reads = [0]
+
+    def mutating_read(root, rel):
+        reads[0] += 1
+        if reads[0] == 1:
+            return valid_src + b"# v1\n"
+        return valid_src + b"# v2_toctou\n"
+
+    toctou_db = ce.database_workspace_context(ws, {}, mutating_read, inv)
+    assert toctou_db["status"] == "INCOMPLETE"
+    assert "database_python_source_retention_limit:app.py" in toctou_db["gaps"]
+
+    # Monkeypatched ast.parse forces eager parsing (defer_parse=False).
+    app.write_bytes(valid_src)
+    monkeypatch.setattr(ast, "parse", counting_parse)
+    ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    monkeypatch.undo()
+    assert "app.py" in parse_calls
+
+    # 3. _db_python_context_export_stable + _db_tree_meta preserve reflection/attr rejection
+    #    and _db_project_sources strips _db_clean_sidecars while clearing reused dirty trees.
+    t_clean = ast.parse("def helper():\n    return 1\n")
+    t_refl = ast.parse("setattr(obj, 'x', 1)\n")
+    t_attr = ast.parse("mod.helper = lambda: 2\n")
+    scope = SimpleNamespace(
+        nodes={}, symbols={}, remaining=3_000_000, meta={}, cm_cache={},
+        has_callee_ctx=set(), has_field_ctx=set(), unique_paths=set(), exports_scanned=False,
+    )
+    tok = dca._DB_PROJECTION.set(scope)
+    try:
+        assert dca._db_python_context_export_stable(
+            [("m", t_clean)], "m", "helper", iq._db_python_import_module
+        ) is True
+        assert dca._db_python_context_export_stable(
+            [("m", t_clean), ("other", t_refl)], "m", "helper", iq._db_python_import_module
+        ) is False
+        assert dca._db_python_context_export_stable(
+            [("m", t_clean), ("other", t_attr)], "m", "helper", iq._db_python_import_module
+        ) is False
+    finally:
+        dca._DB_PROJECTION.reset(tok)
+
+    # 4. select_contract_candidates + _bind_resolved_contracts preserve overrides and blocking.
+    base_p, child_p, mut_p = ws / "base.py", ws / "child.py", ws / "mut.py"
+    base_t = ast.parse("class Base:\n    def run(self):\n        raise NotImplementedError\n")
+    child_t = ast.parse("from base import Base\nclass Child(Base):\n    def run(self):\n        return 1\n")
+    mut_t = ast.parse("import base\nbase.Base()\n")
+    snaps = {base_p: base_t, child_p: child_t}
+    resolved = {base_p: {}, child_p: {"Base": (base_p, "Base")}}
+    ctxs = {base_p: {}, child_p: {}}
+    edges = []
+    ia._bind_resolved_contracts(ws, snaps, ctxs, edges, resolved)
+    assert ctxs[base_p].get("implementation_contract_lines") == {2}
+    assert len(edges) == 1
+
+    # Adding mutator module calling base.Base() must block the contract identically.
+    snaps2 = {base_p: base_t, child_p: child_t, mut_p: mut_t}
+    resolved2 = {base_p: {}, child_p: {"Base": (base_p, "Base")}, mut_p: {"base": (base_p, None)}}
+    ctxs2 = {base_p: {}, child_p: {}, mut_p: {}}
+    edges2 = []
+    ia._bind_resolved_contracts(ws, snaps2, ctxs2, edges2, resolved2)
+    assert "implementation_contract_lines" not in ctxs2[base_p]
+    assert edges2 == []
+
