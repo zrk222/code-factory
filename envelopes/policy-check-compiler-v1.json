@@ -73,7 +73,7 @@
       "sha256": "3dd8dc1161a002fc072f1008c11c7de078f95124937c9767d1cf5710c0112f3f"
     },
     "candidate_sha256": "fa59a2d62297222188aa549fb549ef521826c04f49c36d48d04870629d042101",
-    "workflow_verifier_sha256": "c6129fb5f5117382f5b9c7ac0a136fe5930914eea2ae113f98192be81f94e142",
+    "workflow_verifier_sha256": "af021275d8461dc9bae03f1a737f9618128cb36c10ff21e3fcfe39398e72b253",
     "links": {
       "acceptance-beb4fd1196bb759e8f8e17929e122a5e19ec4dddb2bf7fd129351ff1e6e0deec": {
         "windows-python311": [
@@ -230,7 +230,7 @@
         "cli_domain.py": "16a4dc7014a6ebfacbedb9c612e7668bd0827b8dc73b2d9cfb22a470bbdf0769",
         "cli_enterprise.py": "10f54b9d8bef2ba3e3a7489501225a4abf36b45a5d67318997aeeb0defd2d0f9",
         "cli_evidence_chain.py": "4ce5a474a19b0ff03eea9a1c4d55f5d29abbc7266e2f3c7583d747363c1d998c",
-        "cli_first_lap.py": "0d90876cf019e89b5e520ac571be06b1ac389b420f5b9bba9dac72a3965ecf51",
+        "cli_first_lap.py": "16b4caedf4b671b9a58aca40dd84a02a94ace5e45bd8896f365651f365ff8dcd",
         "cli_foundations.py": "10226e17bfdf1b45799c4cd5d69483107810ebe61f33ab2ced497228ee6f6bbd",
         "cli_github.py": "1973e5c40ee4259eaa91c573951cd41a99f61d6b0eda7abd1ac78762100b2f7f",
         "cli_governance.py": "77f4f7d0fe95155a874555886259a4f0733f1048e90ec85dec3ae43171bddc45",
@@ -287,7 +287,7 @@
         "factory_core/contracts.py": "1c69d190a9701a1bdbd860d46cb014e67fec970b48557c9119ef55b469204752",
         "failure_guidance.py": "f7e0af326fc07d2f1ba1fd38082f7d44124628e7b8d61a5d6ae5fc496c19f43d",
         "finite_capture.py": "8f011ffe2e667538dbd2a4736603d84420654a069336537296bb2c40be01054e",
-        "first_lap.py": "52d24cb3f584669fdc73862f6643723e5cb4acbcf8032f83996ccce6bdb70adc",
+        "first_lap.py": "d7b17bec06818c675b2f2a6eaf02714035054a60ceed3db49099580b431bed4e",
         "fix_workflow.py": "b05c085e5aad1d64c1cbcbd31adc7f78e2da3c279de4e258e248ea1010bfe6ce",
         "fixture_scope_value_audit.py": "9a745a5be5f03f8f079e1d8d063b5dce6eeed9f7e2c52f156298ca908add1e67",
         "full_stack_ux_harness.py": "780ef0a49fd962aedb6a0f567b98d75182d507a95d755bf5e0b259248b3818d6",
@@ -443,7 +443,7 @@
         "verifier_plane.py": "f1136e461686a3adb0d5fd7af6322e32bb97aa58e53e7f7561fdcc1f2638409b",
         "webmcp.py": "5e9df46f8b64c275dccca00ca13955d39786ab0b5bdc86cd1f6b7ae9daa87e0b",
         "worker_budget.py": "fd727f6f6b1e8b45f1d39e6a44344438436f1fdb1c75dd5dcc6d22b88cb18fc8",
-        "workflow_audit.py": "c6129fb5f5117382f5b9c7ac0a136fe5930914eea2ae113f98192be81f94e142",
+        "workflow_audit.py": "af021275d8461dc9bae03f1a737f9618128cb36c10ff21e3fcfe39398e72b253",
         "workspace_advisor.py": "1bf7a9e7b8cdc4ae9f80988f86bc16532a05a3796dd5525469f0e8cff2f5eb2e",
         "xonsh_program_audit.py": "6e910711a5feaca0f176748857cf3664ced466abe625f965e991a81c934ba6c8"
       },
@@ -455,5 +455,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "838cd8a364c82267404e5ce59b6375a6a61865066057fca423c1b4dfdbc1347d"
+  "sealed_hash": "8fc96e60160e56c4a219af8d876fe5775ab72cd5c9da9c39fd45c96eca03edeb"
 }
