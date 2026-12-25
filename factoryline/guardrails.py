@@ -604,6 +604,24 @@ def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
     return inputs if isinstance(inputs, dict) else {}
 
 
+def _live_child(folder: Path) -> Path | None:
+    """User-level Live routing only. A repository cannot redirect another workspace."""
+    try:
+        with (Path.home() / ".factory" / "live-roots.json").open(
+            encoding="utf-8-sig"
+        ) as stream:
+            settings = json.loads(stream.read(65537))
+        name = settings.get(str(folder)) if isinstance(settings, dict) else None
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return None
+        child = (folder / name).resolve(strict=True)
+        if child.parent == folder and child.name == name and (child / ".git").exists():
+            return child
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return None
+    return None
+
+
 # host: (user file, project file, post-tool event, stop event)
 _HOST_FILES = {
     "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),

@@ -24,6 +24,7 @@ from .repo_coordination import _check_dirty
 from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
+    _live_child,
     _host_live_start,
     _cd_check_rerun,
     _blocks,
@@ -888,7 +889,8 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
             return stop
     if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
-    root = _repo_root(Path(str(folder)).resolve())
+    path = Path(str(folder)).resolve()
+    root = _repo_root(path) or (_live_child(path) if args.event == "start" else None)
     if root is None:
         return {}
     session = (

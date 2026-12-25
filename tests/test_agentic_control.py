@@ -6873,6 +6873,29 @@ def test_host_live_rejects_unexpected_attach_output(monkeypatch, tmp_path, addre
     assert ide_playbook._attach_live(tmp_path, "codex") is None
 
 
+def test_host_workspace_selects_only_explicit_direct_child_for_live(
+    host_repo, monkeypatch
+):
+    from factoryline import cli_agent
+
+    repo, doctors = host_repo
+    folder = repo.parent
+    home = folder / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(cli_agent, "_host_live_start", lambda root, *_: {"root": root})
+    payload = {"cwd": str(folder)}
+    assert not _host("codex", "start", payload)
+    config = home / ".factory" / "live-roots.json"
+    config.parent.mkdir(parents=True)
+    for name in ("../repo", "repo/../repo", str(repo), "missing"):
+        config.write_text(json.dumps({str(folder): name}), encoding="utf8")
+        assert not _host("codex", "start", payload)
+    config.write_text(json.dumps({str(folder): repo.name}), encoding="utf8")
+    assert _host("codex", "start", payload) == {"root": repo}
+    assert not _host("codex", "post-tool", payload)
+    assert not doctors
+
+
 def test_host_hook_install_merges_once_and_keeps_other_hooks(
     tmp_path, monkeypatch
 ) -> None:

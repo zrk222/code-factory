@@ -24,6 +24,7 @@ from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
 from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
+    _live_child,
     _cd_check_rerun,
     _PATCH_FILES,
     _HOST_EDITS,
