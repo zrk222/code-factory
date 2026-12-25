@@ -2188,6 +2188,33 @@ def test_dependency_policy_distinguishes_parsed_inputs_from_unsupported_syntax(
         assert rows[name]["reason_code"]
 
 
+def test_policy_report_formats_validate_every_record(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "results.jsonl": '{}\n{"verify_ssl":false}\n',
+        "transactions.jsonl": '{"transaction_id":"a","amount":"1.00"}\n' * 2,
+        "invalid.jsonl": '{"verify_ssl":false}\n' * 34 + "bad\n",
+        "duplicate.jsonl": '{"a":1,"a":2}\n',
+        "blank.jsonl": "{}\n\n{}\n",
+        "empty.jsonl": "",
+        "scan.sarif": '{"version":"2.1.0","runs":[]}',
+        "wrong.sarif": '{"version":"2.1.0","runs":{}}',
+    }
+    report = check_file_policy(tmp_path, _policy_rows_from_files(tmp_path, files), 20)
+    rows = {r["path"]: r for r in report["files"]}
+    assert rows["results.jsonl"]["handling"] == "json"
+    assert rows["scan.sarif"]["handling"] == "json"
+    assert any(
+        r["code"] == "POLICY_DUPLICATE_TRANSACTION" and r["line"] == 2
+        for r in report["leads"]
+    )
+    assert any(r["path"] == "results.jsonl" and r["line"] == 2 for r in report["leads"])
+    for name in ("invalid.jsonl", "blank.jsonl", "wrong.sarif", "empty.jsonl"):
+        assert rows[name]["reason_code"] == "syntax"
+    assert rows["duplicate.jsonl"]["reason_code"] == "ambiguous"
+
+
 def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path, monkeypatch):
     from factoryline.security_sensors import fast_checks as checks
     from factoryline.security_sensors.fast_checks import check_file_policy

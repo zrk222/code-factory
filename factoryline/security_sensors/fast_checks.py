@@ -867,10 +867,10 @@ def _json_fields(obj):
     return fields if fields and _record_applicable(fields) else {}
 
 
-def _json_records(data, row):
+def _json_records(data, row, *, include_root=True):
     # Sibling records in one array or one keyed object are one export, so
     # duplicates among them are found. Never join unrelated containers.
-    if isinstance(data, dict) and (fields := _json_fields(data)):
+    if include_root and isinstance(data, dict) and (fields := _json_fields(data)):
         yield from _record_signals([(None, fields)], row)
     todo = [data]
     while todo:
@@ -890,13 +890,44 @@ def _json_records(data, row):
         todo.extend(item for item in children if isinstance(item, (dict, list)))
 
 
-def _json_policy(text, suffix, row):
-    data = json.loads(
+def _json_lines_policy(text, row):
+    """Validate through EOF even when the visible lead limit is reached."""
+    if not text:
+        raise ValueError("empty JSON Lines input")
+    seen, journals = set(), {}
+    for number, line in enumerate(text.removesuffix("\n").split("\n"), 1):
+        data = _parse_policy_json(line)
+        if isinstance(data, dict) and (fields := _json_fields(data)):
+            yield from _review_record(fields, seen, journals, number)
+            row["records_checked"] = row.get("records_checked", 0) + 1
+        rules = chain(
+            _policy_mapping(data), _json_records(data, row, include_root=False)
+        )
+        for rule, _ in rules:
+            yield rule, number
+    for entry in journals.values():
+        if entry and entry[0]:
+            yield "unbalanced_journal", entry[1]
+
+
+def _parse_policy_json(text):
+    return json.loads(
         text,
         object_pairs_hook=_policy_pairs,
         parse_constant=_reject_json_constant,
         parse_float=str,
     )
+
+
+def _json_policy(text, suffix, row):
+    data = _parse_policy_json(text)
+    if suffix == ".sarif" and not (
+        isinstance(data, dict)
+        and data.get("version") in ("2.0.0", "2.1.0")
+        and isinstance(data.get("runs"), list)
+        and all(isinstance(run, dict) for run in data["runs"])
+    ):
+        raise ValueError("invalid SARIF envelope")
     rules = _policy_mapping(data)
     if suffix == ".json":
         rules = chain(rules, _json_records(data, row))
@@ -1023,7 +1054,7 @@ def _policy_checks(text, language, suffix, row):
         return "markdown", _markdown_policy(text)
     if suffix in {".csv", ".tsv"}:
         return _table_policy(text, suffix, row)
-    if suffix in {".json", ".ipynb"}:
+    if suffix in {".json", ".ipynb", ".sarif"}:
         return _json_policy(text, suffix, row)
     if suffix == ".gitignore":
         row["rules_checked"] = sum(1 for _ in _ignore_rules(text))
@@ -1134,7 +1165,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v1"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v2", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v3", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1549,6 +1580,8 @@ def _policy_format(raw, name, row):
 
 
 def _named_policy(name, text, language, ext, row):
+    if ext == ".jsonl":
+        return "json", _json_lines_policy(text, row)
     if name == "requirements.txt":
         return _requirements_policy(text, row)
     if name == "cargo.lock":
