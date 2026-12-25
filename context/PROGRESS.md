@@ -1124,3 +1124,5 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-25 05:31] GATE spec policy-check-compiler-v1 approver=zrk222 strict=True sha=ffca58720f58ce2e
 - [2026-12-25 05:31] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=ffca58720f58ce2e
 - [2026-12-25 05:39] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=ffca58720f58ce2e
+- [2026-12-25 05:54] GATE spec policy-check-compiler-v1 approver=zrk222 strict=True sha=7f1e4c04e00bb1b2
+- [2026-12-25 05:54] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=7f1e4c04e00bb1b2

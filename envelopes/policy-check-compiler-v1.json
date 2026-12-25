@@ -1,7 +1,7 @@
 {
   "schema": "factoryline.intent-envelope.v1",
   "feature": "policy-check-compiler-v1",
-  "sealed_hash": "ffca58720f58ce2e7ceff54bcd1701e5574f00761a8b8dce2ff3b7c4a036a510",
+  "sealed_hash": "7f1e4c04e00bb1b20d76389c4ee69a9c136bb977e1e862bc71fa7098760ac9f6",
   "coherence_score": 100,
   "source": "specs/policy-check-compiler-v1.md",
   "intent": "Compile explicit team policy into deterministic checks that preserve review boundaries.",
