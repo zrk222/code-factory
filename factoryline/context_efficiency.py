@@ -19,6 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
+from .atomic_review_audit import consume_prescan_inputs
 from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity, scan_file_progress
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -768,7 +769,7 @@ def _scan_input_key(root, options):
     limit = options.get("max_files")
     if not files or len(files) > audit._validate_source_file_limit(limit):
         return None
-    _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
+    source_bytes, sources, manifest, safe = audit._oracle_source_inputs(root, files)
     if not safe:
         return None
     # Bind tests and hooks globally, without collecting them a second time.
@@ -776,8 +777,10 @@ def _scan_input_key(root, options):
     if collection.get("path") and not collection.get("sha256"):
         return None
     read = audit._security_source_bytes
-    _, config, identity, valid, _ = audit.integrity.oracle_configuration(
-        root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
+    typecheck_sources, config, identity, valid, benchmarks = (
+        audit.integrity.oracle_configuration(
+            root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
+        )
     )
     sql, gaps = _database_sql_paths(root)
     if not valid or gaps:
@@ -787,19 +790,20 @@ def _scan_input_key(root, options):
         return None
     sql_bindings = [(p, hashlib.sha256(read(root, p)).hexdigest()) for p in sql]
     patterns = audit._pytest_collection_settings(collection)["python_files"]
+    src_rows = [
+        row
+        if path.name == "conftest.py"
+        or audit._pytest_file_matches(row["path"], patterns)
+        else row["path"]
+        for path, row in zip(files, manifest, strict=True)
+    ]
     snapshot = [
         scan_identity(root),
         sys.version,
         sys.platform,
         _static_scan_engine_digest(),
         options,
-        [
-            row
-            if path.name == "conftest.py"
-            or audit._pytest_file_matches(row["path"], patterns)
-            else row["path"]
-            for path, row in zip(files, manifest, strict=True)
-        ],
+        src_rows,
         collection,
         config,
         identity,
@@ -807,9 +811,29 @@ def _scan_input_key(root, options):
         binding,
         sql_bindings,
     ]
+    if isinstance(stats := _SCAN_STATS.get(), dict) and stats.get("_capture_prescan"):
+        stats["_prescan"] = (
+            root,
+            tuple(files),
+            (source_bytes, sources, manifest, safe),
+            (typecheck_sources, config, identity, valid, benchmarks),
+        )
     return hashlib.sha256(
         json.dumps(snapshot, sort_keys=True).encode()
     ).digest(), sources
+
+
+def _oracle_prescan_inputs(
+    root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    return consume_prescan_inputs(
+        _SCAN_STATS.get(),
+        root,
+        files,
+        read_inputs,
+        read_config,
+        cache_enabled=cache_enabled,
+    )
 
 
 def _scan_memo(workspace, options):
@@ -819,8 +843,15 @@ def _scan_memo(workspace, options):
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
         return None
-    scope = _scan_input_key(workspace, options)
+    stats = _SCAN_STATS.get()
+    if capturing := isinstance(stats, dict):
+        stats["_capture_prescan"], _ = True, stats.pop("_prescan", None)
+    try:
+        scope = _scan_input_key(workspace, options)
+    finally:
+        capturing and stats.pop("_capture_prescan", None)
     if scope is None or not (key := _scan_auth_key(workspace)):
+        capturing and stats.pop("_prescan", None)
         return None
     shard = folder / (
         "python-" + hashlib.sha256(scan_identity(workspace).encode()).hexdigest()[:24]

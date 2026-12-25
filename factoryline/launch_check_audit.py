@@ -3,6 +3,7 @@
 from __future__ import annotations
 from functools import cache
 from pathlib import Path
+import ast
 import base64
 import json
 import os
@@ -683,3 +684,316 @@ def _render_launch_pr_comment(
         "_Proof report generated read-only by Code Factory. Fixes are never applied or deployed without your approval, and every applied fix can be undone._\n"
     )
     return "\n".join(lines)
+
+
+_RAW_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_GITATTR_TOKEN = re.compile(r"^[-!]?[A-Za-z0-9_.-]+(?:=[^\s]+)?$")
+_CODEOWNER_TOKEN = re.compile(
+    r"^(?:@[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?|[^\s@]+@[^\s@]+\.[^\s@]+)$"
+)
+_CHECKSUM_LINE = re.compile(r"^[0-9a-f]{64} [ *](\S.*)$")
+_HEX_DIGEST = re.compile(r"\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b")
+_PATCH_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_CODEQL_TOK = re.compile(
+    r'//[^\n]*|/\*[\s\S]*?\*/|/\*|"(?:\\.|[^"\\\n])*"|"|[()\[\]{}]'
+)
+_CODEQL_KEYWORD = re.compile(
+    r"\b(?:import|from|select|predicate|class|module|bindingset)\b"
+)
+_RULE_ANNOTATION = re.compile(
+    r"(?:^|\s)(?://|#|/\*|--)\s*(ruleid|ok|todoruleid|todook)\s*:(.*)$"
+)
+_RULE_ID_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+_LICENSE_NAMES = frozenset({"license", "license-apache", "license-mit", "notice"})
+
+
+_TXT_SUFFIX_TAGS = (
+    ("-license", "license"),
+    ("-identities", "identities"),
+    ("-ignore", "ignore"),
+    ("-table", "table"),
+)
+
+
+def _txt_format_tag(name: str) -> str:
+    if not name.endswith(".txt"):
+        return ""
+    stem = name[:-4]
+    for suffix, tag in _TXT_SUFFIX_TAGS:
+        if stem.endswith(suffix):
+            return tag
+    if stem == "prompt" or "_prompt" in stem or stem.endswith("-prompt"):
+        return "prompt"
+    return "workflow" if stem.startswith("workflow") else ""
+
+
+def _cred_signals(text: str, cred_re) -> list[tuple[str, int]]:
+    if "AKIA" not in text and "ASIA" not in text and "PRIVATE KEY" not in text:
+        return []
+    return [
+        ("credential", number)
+        for number, line in enumerate(text.splitlines(), 1)
+        if cred_re.search(line)
+    ]
+
+
+def _syntax_err(msg: str, line: int) -> ValueError:
+    exc = ValueError(msg)
+    exc.lineno = line
+    return exc
+
+
+def _mdc_policy(text: str, policy_yaml, markdown_policy):
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+        if end is None:
+            raise _syntax_err("unterminated frontmatter", 1)
+        signals = [
+            (r, (ln + 1 if ln else None))
+            for r, ln in policy_yaml("\n".join(lines[1:end]))
+        ]
+        signals.extend(
+            (r, (ln + end + 1 if ln else None))
+            for r, ln in markdown_policy("\n".join(lines[end + 1 :]))
+        )
+        return "markdown", signals
+    return "markdown", list(markdown_policy(text))
+
+
+def _ui_policy(text: str, html_policy, policy_xml):
+    head = text.lstrip()[:64].lower()
+    if head.startswith(("<!doctype html", "<html")):
+        return "html", html_policy(text)
+    if head.startswith(("<?xml", "<ui")):
+        return "xml", policy_xml(text)
+    raise _syntax_err("invalid UI markup", 1)
+
+
+def _pyi_policy(text: str, row: dict, cred_re):
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        raise _syntax_err("invalid python stub", exc.lineno or 1) from None
+    row["rules_checked"] = len(tree.body)
+    return "python_stub", _cred_signals(text, cred_re)
+
+
+def _line_rules_policy(
+    text: str, row: dict, cred_re, token_re, kind: str, *, allow_section: bool = False
+):
+    count = 0
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if allow_section and line.startswith("[") and "]" in line:
+            count += 1
+            continue
+        parts = line.split()
+        if len(parts) < 2 or not all(token_re.fullmatch(t) for t in parts[1:]):
+            raise _syntax_err(f"invalid {kind}", number)
+        count += 1
+    row["rules_checked"] = count
+    return kind, _cred_signals(text, cred_re)
+
+
+def _checksums_policy(text: str, row: dict):
+    seen: set[str] = set()
+    for number, raw in enumerate(text.splitlines(), 1):
+        if not (line := raw.strip()):
+            continue
+        if not (match := _CHECKSUM_LINE.fullmatch(line)):
+            raise _syntax_err("invalid checksum", number)
+        if (target := match.group(1)) in seen:
+            raise ValueError("duplicate setting")
+        seen.add(target)
+    if not seen:
+        raise _syntax_err("empty checksums", 1)
+    row["rules_checked"] = len(seen)
+    return "checksums", ()
+
+
+def _identities_policy(text: str, row: dict, cred_re):
+    if _RAW_CONTROL.search(text):
+        return "binary", ()
+    count = 0
+    for number, raw in enumerate(text.splitlines(), 1):
+        if not (line := raw.strip()):
+            continue
+        if len(line.split()) < 2 or not _HEX_DIGEST.search(line):
+            raise _syntax_err("invalid identity digest", number)
+        count += 1
+    if not count:
+        raise _syntax_err("empty identities", 1)
+    row["rules_checked"] = count
+    return "checksums", _cred_signals(text, cred_re)
+
+
+def _prompt_policy(text: str, row: dict, cred_re):
+    if _RAW_CONTROL.search(text):
+        return "binary", ()
+    if not text.strip():
+        raise _syntax_err("empty prompt", 1)
+    opens: list[int] = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for ch in line:
+            if ch == "{":
+                opens.append(number)
+            elif ch == "}":
+                if not opens:
+                    raise _syntax_err("unbalanced prompt braces", number)
+                opens.pop()
+    if opens:
+        raise _syntax_err("unbalanced prompt braces", opens[-1])
+    row["rules_checked"] = len(text.splitlines())
+    return "prompt_text", _cred_signals(text, cred_re)
+
+
+def _text_table_policy(text: str, row: dict, cred_re):
+    if _RAW_CONTROL.search(text):
+        return "binary", ()
+    rows = [(i, ln.split()) for i, ln in enumerate(text.splitlines(), 1) if ln.strip()]
+    if len(rows) < 2 or len(rows[0][1]) < 2 or len(rows[1][1]) < 2:
+        raise _syntax_err("invalid text table", 1 if len(rows) < 2 else rows[1][0])
+    expected = len(rows[1][1])
+    for number, cols in rows[1:]:
+        if len(cols) != expected:
+            raise _syntax_err("ragged text table", number)
+    row["rules_checked"] = len(rows) - 1
+    return "text_table", _cred_signals(text, cred_re)
+
+
+def _patch_policy(text: str, row: dict, cred_re):
+    lines = text.splitlines()
+    hunks, i, n, signals = 0, 0, len(lines), []
+    while i < n:
+        match = _PATCH_HUNK.match(lines[i])
+        if not match:
+            i += 1
+            continue
+        old_rem, new_rem = int(match.group(2) or "1"), int(match.group(4) or "1")
+        i = _consume_hunk(lines, i + 1, old_rem, new_rem, signals, cred_re)
+        hunks += 1
+    if not hunks:
+        raise _syntax_err("missing patch hunks", 1)
+    row["rules_checked"] = hunks
+    return "patch", signals
+
+
+def _consume_hunk(lines, hunk_line, old_rem, new_rem, signals, cred_re):
+    i, n = hunk_line, len(lines)
+    while (old_rem > 0 or new_rem > 0) and i < n:
+        ln = lines[i]
+        if ln.startswith("\\"):
+            i += 1
+            continue
+        if ln.startswith("+"):
+            new_rem -= 1
+            if cred_re.search(ln):
+                signals.append(("credential", i + 1))
+        elif ln.startswith("-"):
+            old_rem -= 1
+        elif ln == "" or ln.startswith(" "):
+            old_rem, new_rem = old_rem - 1, new_rem - 1
+        else:
+            raise _syntax_err("invalid patch hunk", i + 1)
+        i += 1
+    if old_rem != 0 or new_rem != 0:
+        raise _syntax_err("truncated patch hunk", hunk_line)
+    return i
+
+
+def _codeql_policy(text: str, row: dict, cred_re):
+    stack, pairs = [], {"{": "}", "(": ")", "[": "]"}
+    for m in _CODEQL_TOK.finditer(text):
+        tok = m.group(0)
+        pos = m.start()
+        if tok in {"/*", '"'}:
+            raise _syntax_err("unbalanced CodeQL syntax", text.count("\n", 0, pos) + 1)
+        if tok in pairs:
+            stack.append((pairs[tok], pos))
+        elif tok in {"}", ")", "]"} and (not stack or stack.pop()[0] != tok):
+            raise _syntax_err("unbalanced delimiter", text.count("\n", 0, pos) + 1)
+    if stack:
+        line = text.count("\n", 0, stack[-1][1]) + 1
+        raise _syntax_err("unbalanced CodeQL syntax", line)
+    found = _CODEQL_KEYWORD.findall(text)
+    if not found:
+        raise _syntax_err("missing CodeQL declarations", 1)
+    row["rules_checked"] = len(found)
+    return "codeql", _cred_signals(text, cred_re)
+
+
+def _rule_fixture_policy(text: str, row: dict, cred_re):
+    if _RAW_CONTROL.search(text):
+        return "binary", ()
+    lines, annotations = text.splitlines(), 0
+    for idx, line in enumerate(lines):
+        if not (match := _RULE_ANNOTATION.search(line)):
+            continue
+        tail = match.group(2).strip().rstrip("*/")
+        ids = [t.strip() for t in tail.split(",") if t.strip()]
+        valid = ids and all(_RULE_ID_TOKEN.fullmatch(t) for t in ids)
+        if not valid or idx + 1 >= len(lines):
+            raise _syntax_err("invalid rule directive", idx + 1)
+        annotations += 1
+    row["rules_checked"] = annotations or len(lines)
+    return "rule_fixture", _cred_signals(text, cred_re)
+
+
+def _plain_text_policy(kind: str, text: str, row: dict, cred_re, *, req: bool = False):
+    if _RAW_CONTROL.search(text):
+        return "binary", ()
+    if req and not text.strip():
+        raise _syntax_err(f"empty {kind}", 1)
+    row["rules_checked"] = len(text.splitlines())
+    return kind, _cred_signals(text, cred_re)
+
+
+def _text_format_policy(name: str, text: str, ext: str, row: dict, helpers):
+    """Genuine offline structural checks for tracked non-code text formats."""
+    policy_yaml, markdown_policy, html_policy, policy_xml, cred_re = helpers
+    if name == ".gitattributes":
+        return _line_rules_policy(text, row, cred_re, _GITATTR_TOKEN, "gitattributes")
+    if name == "codeowners":
+        return _line_rules_policy(
+            text, row, cred_re, _CODEOWNER_TOKEN, "codeowners", allow_section=True
+        )
+    if name in {"sha256sums", "sha256sums.txt"}:
+        return _checksums_policy(text, row)
+    if name in _LICENSE_NAMES or name.startswith("license-"):
+        return _plain_text_policy("license_text", text, row, cred_re, req=True)
+    if ext == ".mdc":
+        return _mdc_policy(text, policy_yaml, markdown_policy)
+    if ext == ".ui":
+        return _ui_policy(text, html_policy, policy_xml)
+    checker = {
+        ".pyi": _pyi_policy,
+        ".patch": _patch_policy,
+        ".ql": _codeql_policy,
+        ".qll": _codeql_policy,
+        ".fixture": _rule_fixture_policy,
+    }.get(ext)
+    if checker:
+        return checker(text, row, cred_re)
+    if ext == ".log":
+        return _plain_text_policy("log_text", text, row, cred_re)
+    if ext == ".txt":
+        return _txt_policy(_txt_format_tag(name), text, row, cred_re, policy_yaml)
+
+
+def _txt_policy(tag, text, row, cred_re, policy_yaml):
+    handlers = dict(
+        identities=_identities_policy, table=_text_table_policy, prompt=_prompt_policy
+    )
+    if checker := handlers.get(tag):
+        return checker(text, row, cred_re)
+    if tag == "license":
+        return _plain_text_policy("license_text", text, row, cred_re, req=True)
+    if tag == "ignore":
+        return _plain_text_policy("ignore_rules", text, row, cred_re)
+    if tag == "workflow":
+        return "yaml", list(policy_yaml(text))
+    if "ruleid:" in text or "ok:" in text:
+        return _rule_fixture_policy(text, row, cred_re)

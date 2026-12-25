@@ -5277,7 +5277,7 @@ _STOCK_MEASURE_PARSE = audit._measure_parse
 
 
 def _captured_security_snapshot_model(
-    audit, root, snapshots, sources, *, own, fresh_capture=False
+    audit, root, snapshots, sources, *, own, fresh_capture=False, verified_hashes=None
 ):
     """Fingerprint a just-captured generation once; own the model from those digests."""
     use_cache = (
@@ -5292,9 +5292,12 @@ def _captured_security_snapshot_model(
         for path, tree in snapshots.items():
             raw = sources.get(path)
             digest = getattr(tree, "_oracle_source_sha256", None)
-            if isinstance(raw, bytes) and isinstance(digest, str):
+            verified = isinstance(raw, bytes) or (
+                verified_hashes is not None and digest == verified_hashes.get(path)
+            )
+            if verified and isinstance(digest, str):
                 fingerprints[path] = captured_source_ast_fingerprint(
-                    tree, raw, digest, flush=False
+                    tree, raw if isinstance(raw, bytes) else True, digest, flush=False
                 )
             else:
                 fingerprints[path] = audit._oracle_tree_fingerprint(tree)
@@ -5621,6 +5624,7 @@ def security_source_snapshots(
         source_bytes,
         own=model_out is not None,
         fresh_capture=native_parse,
+        verified_hashes=source_hashes,
     )
     if model_out is not None:
         model_out["source"] = model

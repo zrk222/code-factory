@@ -598,6 +598,8 @@ def _workspace_inventory(
         base = Path(directory)
         dirnames[:] = _inventory_dirs(base, workspace, dirnames, policy)
         for name in sorted(filenames):
+            if base == workspace and name == ".git":
+                continue
             path = base / name
             entry = _inventory_policy_entry(
                 path, path.relative_to(workspace).as_posix()

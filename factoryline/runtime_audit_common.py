@@ -513,22 +513,21 @@ def validate_production_mutation_origins(observation, root, manifest, production
 
 def local_file(root: Path, value: object) -> Path:
     """Resolve one regular workspace file while rejecting symlinks and Windows reparse points throughout."""
-    root = Path(root).resolve()
-    candidate = root
+    cur = os.path.realpath(os.fspath(root))
+    info = None
     for part in relative_path(value).split("/"):
-        candidate = candidate / part
+        cur = os.path.join(cur, part)
         try:
-            info = candidate.lstat()
+            info = os.lstat(cur)
         except OSError as exc:
             raise RuntimeAuditError(
                 "E_SOURCE_MISSING", "regular file required"
             ) from exc
         if _linked_entry(info):
             raise RuntimeAuditError("E_PATH_ESCAPE", "linked evidence is not supported")
-    candidate.resolve().relative_to(root)
-    if not candidate.is_file():
+    if info is None or not stat.S_ISREG(info.st_mode):
         raise RuntimeAuditError("E_SOURCE_MISSING", "regular file required")
-    return candidate
+    return Path(cur)
 
 
 def relative_path(value: object) -> str:

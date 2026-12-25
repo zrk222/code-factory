@@ -1845,3 +1845,26 @@ def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, by
     if cache_key is not None and len(enc_cache) < 4096:
         enc_cache[cache_key] = (data, flags)
     return flags
+
+
+def consume_prescan_inputs(
+    stats, root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
+    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
+    if (
+        cache_enabled
+        and isinstance(bundle, tuple)
+        and bundle[0] == root
+        and bundle[1] == tuple(files)
+    ):
+        sb, bindings, manifest, safe = bundle[2]
+        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle[3]
+        return (dict(sb), list(bindings), list(manifest), safe), (
+            set(types),
+            list(cfg_bindings),
+            cfg_id,
+            cfg_valid,
+            benchmarks,
+        )
+    return read_inputs(), read_config()

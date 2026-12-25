@@ -212,7 +212,7 @@ def flush_captured_ast_fingerprint_cache() -> None:
 def _stock_ast_capture(tree, raw, source_sha256):
     return (
         type(tree) is ast.Module
-        and isinstance(raw, bytes)
+        and (isinstance(raw, bytes) or raw is True)
         and isinstance(source_sha256, str)
         and getattr(tree, "_oracle_source_sha256", None) == source_sha256
         and ast.parse is _STOCK_AST_PARSE
