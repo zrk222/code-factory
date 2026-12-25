@@ -74,6 +74,7 @@ from .audit_action_refs import (
     with_captured_declaration_proof as with_decl_proof,
 )
 from .finite_capture import closed_shell_finding, shell_execution_calls
+from .security_effect_audit import SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
@@ -819,16 +820,18 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
     layout = getattr(node, "_oracle_layout", None)
     if layout is None:
         nodes = [child for statement in node.body for child in _body_nodes(statement)]
-        parents = _oracle_ancestor_map(node.body, node)
+        parents = _oracle_ancestor_map(node.body, node, skip_nested=True)
         if hasattr(node, "_oracle_layout"):
             node._oracle_layout = (nodes, parents)
     else:
         nodes, parents = layout
-    for child in nodes:
-        ancestors = parents.get(id(child), ())
-        child._oracle_ancestors = ancestors
-        child._oracle_parent = ancestors[-1][0] if ancestors else None
-        child._oracle_scope = node
+    if layout is None or (
+        nodes and getattr(nodes[0], "_oracle_scope", None) is not node
+    ):
+        for child in nodes:
+            ancestors = parents.get(id(child), ())
+            child._oracle_ancestors, child._oracle_scope = ancestors, node
+            child._oracle_parent = ancestors[-1][0] if ancestors else None
     shadowed_calls: set[int] = set()
     for child in nodes:
         if not isinstance(
@@ -858,7 +861,7 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
 
 
 def _oracle_ancestor_map(
-    body: list[ast.stmt], scope: ast.AST | None = None
+    body: list[ast.stmt], scope: ast.AST | None = None, *, skip_nested: bool = False
 ) -> dict[int, tuple]:
     """Map every descendant to its lineage, visiting children as iter_child_nodes."""
     parents = {}
@@ -870,6 +873,8 @@ def _oracle_ancestor_map(
         pop, push = pending.pop, pending.append
         while pending:
             parent, ancestors = pop()
+            if skip_nested and isinstance(parent, _BODY_SKIP):
+                continue
             values = parent.__dict__
             for field in parent._fields:
                 value = values.get(field)
@@ -1267,7 +1272,8 @@ def _security_call_finding(
     call: str, relative: str, node: ast.Call
 ) -> dict[str, Any] | None:
     """Dispatch primitive rules once, preserving their specific configuration gates."""
-
+    if call not in _SECURITY_CALL_NAMES:
+        return None
     if call in {"eval", "exec", "builtins.eval", "builtins.exec"}:
         return _dynamic_execution_finding(call, relative, node)
     if call == "os.system":

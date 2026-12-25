@@ -1636,6 +1636,7 @@ def cached_yaml_argument_escapes(module, helpers):
         owner = SimpleNamespace(
             _security_source_context=src_ctx,
             _security_oracle_context=ctx,
+            _security_source_model=getattr(module, "_security_source_model", None),
             _security_builtin_identity_cache={},
         )
 

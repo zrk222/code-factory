@@ -17,8 +17,6 @@ from .captured_operand_audit import (
     _captured_literal_argument_origin,
     _captured_record_read,
     captured_log_field_text_closed,
-)
-from .captured_operand_audit import (
     _COOKIE_NAME_PROVIDERS,
     _COOKIE_NAME_ROLE,
     _registry_cookie_name_use,
@@ -28,7 +26,7 @@ import shlex
 import tokenize
 from .captured_operand_audit import REACH_CODES, cookie_name_trace
 from dataclasses import replace
-from .security_effect_audit import _native_span as _native_span
+from .security_effect_audit import TLS_CALL_PROVIDERS, _native_span as _native_span
 from importlib import import_module
 from importlib.util import resolve_name
 from types import SimpleNamespace
@@ -86,6 +84,24 @@ def _captured_hmac_operands(call):
     return bound["key"], bound["msg"], bound["digestmod"]
 
 
+def _safe_loader(call, aliases, check):
+    scope = getattr(call, "_security_lexical_scope", None)
+    mod = getattr(scope, "_security_module_scope", None) or scope
+    cache = getattr(mod, "_security_builtin_identity_cache", None)
+    if not isinstance(cache, dict) or not isinstance(aliases, dict):
+        return check(call, aliases)
+    try:
+        key = ("yaml_safe", call, frozenset(aliases.items()))
+    except TypeError:
+        return check(call, aliases)
+    if key in cache:
+        return cache[key]
+    safe = check(call, aliases)
+    if len(cache) < 4096:
+        cache[key] = safe
+    return safe
+
+
 def yaml_loading_finding(provider, relative, call, aliases):
     """Apply the selected parser's loader contract before emitting a diagnostic."""
     from .review_audits import _security_finding
@@ -96,7 +112,7 @@ def yaml_loading_finding(provider, relative, call, aliases):
             return None
         message = "YAML instance loader mode or constructor authority is unverified."
     elif provider in {"yaml.load", "yaml.unsafe_load", "yaml.full_load"}:
-        if provider == "yaml.load" and yaml_safe_loader(call, aliases):
+        if provider == "yaml.load" and _safe_loader(call, aliases, yaml_safe_loader):
             return None
         message = "YAML is loaded without an explicit reviewed Loader."
     else:
@@ -110,6 +126,8 @@ def configured_call_finding(provider, relative, call, aliases):
     """Apply the configuration rule for a resolved provider call."""
     if provider in {"hashlib.md5", "hashlib.new"}:
         return _weak_hash_finding(provider, relative, call, aliases)
+    if provider not in TLS_CALL_PROVIDERS:
+        return None
 
     from .security_configuration import tls_finding
 
