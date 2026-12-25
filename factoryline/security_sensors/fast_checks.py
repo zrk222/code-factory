@@ -23,6 +23,7 @@ from xml.parsers import expat
 import codecs
 import csv
 import hashlib
+import hmac
 import json
 import os
 import plistlib
@@ -33,7 +34,7 @@ from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..runtime_audit_process import git_inventory_names, source_language
+from ..runtime_audit_process import _scan_auth_key, git_inventory_names, source_language
 from ..worker_budget import optimal_worker_count, ordered_work
 from . import library_breaches as lb, staged_source_problem
 from .core import (
@@ -1137,7 +1138,7 @@ def _policy_plist(raw):
     return list(islice(_policy_mapping(parsed), 33))
 
 
-_POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v1"
+_POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v2"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
         [_POLICY_CACHE_SCHEMA, "polyglot-xref-v5", sorted(_POLICY_RULES.items())],
@@ -1196,18 +1197,39 @@ def _policy_cache_path(root: Path) -> Path | None:
     return cache_dir / (hashlib.sha256(os.fsencode(workspace)).hexdigest() + ".json")
 
 
-def _load_policy_disk_cache(cache_path: Path | None) -> dict[str, dict[str, Any]]:
+def _policy_auth_tag(root: Path, entries: dict) -> str:
+    workspace = root.resolve(strict=True)
+    key = _scan_auth_key(workspace)
+    if key is None:
+        raise ValueError("No trusted file policy cache key")
+    message = json.dumps(
+        [_POLICY_CACHE_SCHEMA, _POLICY_CACHE_FINGERPRINT, str(workspace), entries],
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    return hmac.digest(key, message, "sha256").hex()
+
+
+def _load_policy_disk_cache(
+    cache_path: Path | None, root: Path
+) -> dict[str, dict[str, Any]]:
     if cache_path is None or cache_path.is_symlink() or not cache_path.is_file():
         return {}
     try:
-        if cache_path.stat().st_size > 16 * 1024 * 1024:
+        with cache_path.open("rb") as stream:
+            raw = stream.read((16 << 20) + 1)
+        if len(raw) > 16 << 20:
             return {}
-        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        data = json.loads(raw.decode("utf-8"))
         if (
             isinstance(data, dict)
             and data.get("schema") == _POLICY_CACHE_SCHEMA
             and data.get("fingerprint") == _POLICY_CACHE_FINGERPRINT
             and isinstance(data.get("entries"), dict)
+            and isinstance(data.get("auth_tag"), str)
+            and hmac.compare_digest(
+                data["auth_tag"], _policy_auth_tag(root, data["entries"])
+            )
         ):
             return data["entries"]
     except (OSError, ValueError, TypeError, RecursionError):
@@ -1216,7 +1238,7 @@ def _load_policy_disk_cache(cache_path: Path | None) -> dict[str, dict[str, Any]
 
 
 def _save_policy_disk_cache(
-    cache_path: Path | None, updates: dict[str, dict[str, Any]]
+    cache_path: Path | None, updates: dict[str, dict[str, Any]], root: Path
 ) -> None:
     if cache_path is None or not updates or cache_path.is_symlink():
         return
@@ -1224,7 +1246,7 @@ def _save_policy_disk_cache(
         with _disk_cache_file_lock(cache_path) as locked:
             if not locked:
                 return
-            existing = _load_policy_disk_cache(cache_path)
+            existing = _load_policy_disk_cache(cache_path, root)
             existing.update(updates)
             bounded = dict(list(existing.items())[-_POLICY_DISK_LIMIT:])
             payload = json.dumps(
@@ -1232,6 +1254,7 @@ def _save_policy_disk_cache(
                     "schema": _POLICY_CACHE_SCHEMA,
                     "fingerprint": _POLICY_CACHE_FINGERPRINT,
                     "entries": bounded,
+                    "auth_tag": _policy_auth_tag(root, bounded),
                 },
                 separators=(",", ":"),
             )
@@ -1259,7 +1282,7 @@ def _save_policy_disk_cache(
                         time.sleep(delay)
             finally:
                 tmp.unlink(missing_ok=True)
-    except OSError:
+    except (OSError, ValueError, TypeError, RecursionError):
         pass
 
 
@@ -1599,42 +1622,6 @@ def _policy_parse_reason(exc):
     }.get(str(exc), "syntax")
 
 
-def _policy_inspect(root, row, leads):
-    raw = _policy_bytes(root, row["path"], row["bytes"])
-    if isinstance(raw, dict):
-        row.update(raw)
-        return
-    try:
-        kind, signals = _policy_format(raw, row["path"], row)
-    except UnicodeError:
-        kind, signals = "encoding", ()
-    except (ValueError, RecursionError, OverflowError, re.error) as exc:
-        code = _policy_parse_reason(exc)
-        row.update(handling="invalid", reason_code=code, reason=_POLICY_REASONS[code])
-        if isinstance(getattr(exc, "lineno", None), int):
-            row["line"] = exc.lineno
-        return
-    row["handling"] = "invalid" if kind in {"table_shape", "ambiguous"} else kind
-    if kind in _POLICY_REASONS:
-        row.update(reason_code=kind, reason=_POLICY_REASONS[kind])
-    available = min(32, 256 - len(leads))
-    if len(signals) > available:
-        row["truncated"] = True
-        row.setdefault("reason_code", "too_many")
-        row.setdefault("reason", _POLICY_REASONS["too_many"])
-    for rule, line in signals[:available]:
-        leads.append(
-            {
-                "path": row["path"],
-                "status": "lead",
-                "code": "POLICY_" + rule.upper(),
-                "message": _POLICY_TEXT[rule],
-                "sha256": row["sha256"],
-                **({"line": line} if line else {}),
-            }
-        )
-
-
 def _python_file_reasons(inputs, static):
     audit = static.get("python_ast_security", static)
     bindings = {
@@ -1880,7 +1867,9 @@ def _policy_rows(
     to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
 
     cache_path = _policy_cache_path(root) if to_inspect else None
-    results = _read_policy_batch(root, to_inspect, _load_policy_disk_cache(cache_path))
+    results = _read_policy_batch(
+        root, to_inspect, _load_policy_disk_cache(cache_path, root)
+    )
     disk_updates: dict[str, dict[str, Any]] = {}
     inspected = []
     for row, parsed, ckey, entry in results:
@@ -1904,7 +1893,7 @@ def _policy_rows(
             and not row.get("reason_code")
         ):
             row.update(reason_code="no_records", reason=_POLICY_REASONS["no_records"])
-    _save_policy_disk_cache(cache_path, disk_updates)
+    _save_policy_disk_cache(cache_path, disk_updates, root)
     return policy_receipt(sorted(files, key=lambda r: r["path"]), leads)
 
 

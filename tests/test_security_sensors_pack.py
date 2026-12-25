@@ -2335,6 +2335,20 @@ def test_policy_disk_cache_parity_and_same_length_invalidation(tmp_path, monkeyp
     assert first["leads"]
     assert check_file_policy(tmp_path, rows, 50) == first
     assert cache_path.is_relative_to(home)
+    # A valid schema and unchanged source hashes cannot authenticate altered findings.
+    cache_path.write_text(json.dumps(cache), encoding="utf8")
+    checks._POLICY_MEM_CACHE.clear()
+    assert check_file_policy(tmp_path, rows, 50) == first
+    restored = cache_path.read_bytes()
+    assert b'"auth_tag"' in restored
+    other = tmp_path.parent / "other"
+    (other / ".factory").mkdir(parents=True)
+    other_cache = checks._policy_cache_path(other)
+    other_cache.write_bytes(restored)
+    assert checks._load_policy_disk_cache(other_cache, other) == {}
+    assert checks._load_policy_disk_cache(cache_path, tmp_path)
+    cache_path.write_text("[]", encoding="utf8")
+    assert checks._load_policy_disk_cache(cache_path, tmp_path) == {}
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "0")
     assert checks._policy_cache_path(tmp_path) is None
 
