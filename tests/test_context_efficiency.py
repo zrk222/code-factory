@@ -8395,6 +8395,18 @@ def test_spawn_scan_parent_covers_second_bucket_with_one_child(tmp_path, monkeyp
     assert rows is not None and [p for p, _ in rows] == list(retained)
     assert len(submitted) == 1 and len(local) == 16
     assert sum(row == "worker" for _, row in rows) == 16
+    # Two replicas fit in 64 MiB. The parent already owns its snapshot.
+    submitted.clear()
+    local.clear()
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 8)
+    rows = scan_pool.map_scan_jobs_spawned(*args, scan)
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 2 and len(local) == 11
+    # With too few jobs to involve the parent, never ship a third copy.
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs[:5], 8, tmp_path, retained, set(), True, {}, tuple(retained), parent=True
+    )
+    assert chunks is not None and len(chunks) == 2
     monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 3)
     assert scan_pool.map_scan_jobs_spawned(*args, scan) is None
 

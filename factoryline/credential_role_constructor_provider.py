@@ -5346,8 +5346,7 @@ def _spawn_sources(retained, workers, parent=False):
     bindings = {
         p: (len(raw), hashlib.sha256(raw).digest()) for p, raw in retained.items()
     }
-    # One child can share the scan with the parent's already owned snapshot.
-    return max(2, slots), (bindings, packed)
+    return slots, (bindings, packed)
 
 
 def _restore_scan_sources(payload):
@@ -5417,9 +5416,12 @@ def _spawn_scan_chunks(
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
         return None
-    workers, sources = _spawn_sources(retained, workers, parent and len(jobs) >= 4)
+    replicas, sources = _spawn_sources(retained, workers, parent and len(jobs) >= 4)
     if sources is None:
         return None
+    # Only count the existing parent snapshot when _local_scan_batch uses it.
+    use_parent = parent and replicas < workers and len(jobs) >= 2 * (replicas + 1)
+    workers = replicas + int(use_parent)
     cleaned = []
     for path, calls, bindings, ctx, _tree in jobs:
         kept = _spawn_scan_context(ctx, retained)
