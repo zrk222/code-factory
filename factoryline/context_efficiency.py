@@ -759,7 +759,7 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
-def _scan_input_key(root, options):
+def _scan_input_key(root, options, *, bundle_out=None):
     """Bind shared inputs separately from the full list of source byte bindings."""
     audit = _review_backend()
     from .audit_action_refs import _static_scan_engine_digest
@@ -768,7 +768,7 @@ def _scan_input_key(root, options):
     limit = options.get("max_files")
     if not files or len(files) > audit._validate_source_file_limit(limit):
         return None
-    _, sources, manifest, safe = audit._oracle_source_inputs(root, files)
+    source_bytes, sources, manifest, safe = audit._oracle_source_inputs(root, files)
     if not safe:
         return None
     # Bind tests and hooks globally, without collecting them a second time.
@@ -776,8 +776,10 @@ def _scan_input_key(root, options):
     if collection.get("path") and not collection.get("sha256"):
         return None
     read = audit._security_source_bytes
-    _, config, identity, valid, _ = audit.integrity.oracle_configuration(
-        root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
+    typecheck_sources, config, identity, valid, benchmarks = (
+        audit.integrity.oracle_configuration(
+            root, files, audit._declared_typecheck_sources, read, audit.MAX_BYTES
+        )
     )
     sql, gaps = _database_sql_paths(root)
     if not valid or gaps:
@@ -807,9 +809,40 @@ def _scan_input_key(root, options):
         binding,
         sql_bindings,
     ]
+    if bundle_out is not None:
+        bundle_out.update(
+            root=root,
+            files=tuple(files),
+            source_inputs=(source_bytes, sources, manifest, safe),
+            oracle_config=(typecheck_sources, config, identity, valid, benchmarks),
+        )
     return hashlib.sha256(
         json.dumps(snapshot, sort_keys=True).encode()
     ).digest(), sources
+
+
+def _oracle_prescan_inputs(
+    root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
+    stats = _SCAN_STATS.get()
+    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
+    if (
+        cache_enabled
+        and isinstance(bundle, dict)
+        and bundle.get("root") == root
+        and bundle.get("files") == tuple(files)
+    ):
+        sb, bindings, manifest, safe = bundle["source_inputs"]
+        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle["oracle_config"]
+        return (dict(sb), list(bindings), list(manifest), safe), (
+            set(types),
+            list(cfg_bindings),
+            cfg_id,
+            cfg_valid,
+            benchmarks,
+        )
+    return read_inputs(), read_config()
 
 
 def _scan_memo(workspace, options):
@@ -819,9 +852,12 @@ def _scan_memo(workspace, options):
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
         return None
-    scope = _scan_input_key(workspace, options)
+    bundle: dict[str, Any] = {}
+    scope = _scan_input_key(workspace, options, bundle_out=bundle)
     if scope is None or not (key := _scan_auth_key(workspace)):
         return None
+    if isinstance(stats := _SCAN_STATS.get(), dict):
+        stats["_prescan"] = bundle
     shard = folder / (
         "python-" + hashlib.sha256(scan_identity(workspace).encode()).hexdigest()[:24]
     )

@@ -13,6 +13,7 @@ from .atomic_review_audit import (
     _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     retain_native_observations,
+    scandir_python_files,
 )
 from .import_context import (
     _FUNCTION_NODES,
@@ -29,7 +30,6 @@ from hashlib import sha256
 import json
 from .worker_budget import scan_file_progress, scan_identity, scan_progress
 import operator
-import os
 from pathlib import Path, PureWindowsPath
 import re
 import sys
@@ -1484,24 +1484,10 @@ def _literal_assignment_diagnostics(
 
 
 def _security_source_files(root: Path) -> list[Path]:
-    ignored = {
-        ".git",
-        ".factory",
-        ".venv",
-        "venv",
-        "__pycache__",
-        "node_modules",
-    }
+    ignored = {".git", ".factory", ".venv", "venv", "__pycache__", "node_modules"}
     # Prune ignored descendants, never workspace parents: absolute /tmp roots
     # previously caused false CLEAN scans with zero inspected files.
-    files = []
-    for directory, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = [name for name in dirs if name not in ignored]
-        for name in names:
-            path = Path(directory) / name
-            if Path(name).match("*.py") and (path.is_file() or path.is_symlink()):
-                files.append(path)
-    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
+    return scandir_python_files(root, ignored)
 
 
 _UNKNOWN_CONSTANT = object()
@@ -3919,25 +3905,32 @@ def _project_oracle_context(
     """Resolve local imports and return retained bytes without executing repository code."""
     if database_context_out is not None:
         database_context_out.clear()
-    source_bytes, source_bindings, manifest, source_cacheable = _oracle_source_inputs(
-        root, files
-    )
     from .context_efficiency import (
+        _oracle_prescan_inputs,
         bind_provider_inventory,
         provider_source_inventory,
     )
 
+    (
+        (source_bytes, source_bindings, manifest, source_cacheable),
+        (
+            typecheck_sources,
+            config_bindings,
+            config_identity,
+            config_cacheable,
+            benchmarks,
+        ),
+    ) = _oracle_prescan_inputs(
+        root,
+        files,
+        lambda: _oracle_source_inputs(root, files),
+        lambda: integrity.oracle_configuration(
+            root, files, _declared_typecheck_sources, _security_source_bytes, MAX_BYTES
+        ),
+        cache_enabled=cache_enabled,
+    )
     python_inventory = provider_source_inventory(
         root, source_bytes, manifest, python_inventory_out
-    )
-    (
-        typecheck_sources,
-        config_bindings,
-        config_identity,
-        config_cacheable,
-        benchmarks,
-    ) = integrity.oracle_configuration(
-        root, files, _declared_typecheck_sources, _security_source_bytes, MAX_BYTES
     )
     config_identity = contracts.import_configuration(
         config_identity, collection_identity, len(files)

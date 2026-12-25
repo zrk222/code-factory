@@ -449,7 +449,7 @@ def _store_python_scan(memo, result, stats):
 
 
 def _drop_scan_hooks(stats):
-    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows"):
+    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
         stats.pop(name, None)
 
 

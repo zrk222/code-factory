@@ -9040,3 +9040,197 @@ def test_write_db_disk_cache_bytes_validates_before_persistence(monkeypatch):
     assert not repo.write_db_disk_cache_bytes("key", b"{}", mem_cache={})
     assert repo.write_db_disk_cache_bytes("key", b'{"tables":[]}')
     assert writes == [("db", "key", {"tables": []})]
+
+
+def test_prescan_dedup_cold_repeat_one_edit_parity_and_unretained_ast_fp_cache(
+    tmp_path, monkeypatch
+):
+    from factoryline import context_efficiency as ce
+    from factoryline import credential_role_constructor_provider as crcp
+    from factoryline import import_context as ic
+    from factoryline import repo_coordination as coord
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    (ws / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    (ws / "app.py").write_text("def run(x):\n    return x + 1\n", encoding="utf-8")
+    (ws / "helper.py").write_text("def clean(v):\n    return v\n", encoding="utf-8")
+    (ws / "utils.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    cache_root = tmp_path / "scan_cache"
+    cache_root.mkdir()
+    ast_cache = tmp_path / "ast_fp.json"
+    monkeypatch.setattr(coord, "_static_scan_cache_dir", lambda: cache_root)
+    monkeypatch.setattr(ic, "_ast_fingerprint_cache_path", lambda: ast_cache)
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    audit._oracle_context_cache_clear()
+
+    def run_cached():
+        stats = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+        tok = lanes._SCAN_STATS.set(stats)
+        try:
+            res = lanes._cached_python_lane(audit.security_scan, ws)
+        finally:
+            lanes._SCAN_STATS.reset(tok)
+        return res, stats
+
+    def strip_volatiles(rep):
+        return {
+            "state": rep["state"],
+            "sources": rep["sources"],
+            "findings": rep["findings"],
+            "audit_coverage": rep["audit_coverage"],
+        }
+
+    # 1. Cold run: _project_oracle_context reuses _scan_memo's manifest/config (0 redundant pre-DB pass)
+    import inspect
+
+    input_callers = []
+    orig_inputs = audit._oracle_source_inputs
+
+    def count_inputs(*args, **kwargs):
+        input_callers.append(inspect.currentframe().f_back.f_code.co_name)
+        return orig_inputs(*args, **kwargs)
+
+    monkeypatch.setattr(audit, "_oracle_source_inputs", count_inputs)
+    cold, cold_stats = run_cached()
+    assert "_project_oracle_context" not in input_callers
+    assert all(caller == "_scan_input_key" for caller in input_callers)
+    assert cold_stats["cache"] == "stored"
+    baseline_cold = audit.security_scan(ws, cache_enabled=False)
+    assert strip_volatiles(cold) == strip_volatiles(baseline_cold)
+
+    # 2. Repeat run: full cache hit with byte-identical output
+    repeat, repeat_stats = run_cached()
+    assert repeat_stats["cache"] == "reused"
+    assert strip_volatiles(repeat) == strip_volatiles(cold)
+
+    # 3. One-edit run: updates cleanly and matches uncached baseline byte-for-byte
+    (ws / "helper.py").write_text(
+        "def clean(v):\n    return eval(v)\n", encoding="utf-8"
+    )
+    input_callers.clear()
+    one_edit, edit_stats = run_cached()
+    assert "_project_oracle_context" not in input_callers
+    assert all(caller == "_scan_input_key" for caller in input_callers)
+    assert edit_stats["cache"] == "stored"
+    baseline_edit = audit.security_scan(ws, cache_enabled=False)
+    assert strip_volatiles(one_edit) == strip_volatiles(baseline_edit)
+    assert one_edit["sources"] != cold["sources"]
+
+    # 4. Unretained (source_bytes={}) AST fingerprint cache: cold -> repeat (0 uncached) -> one-edit (1 uncached)
+    monkeypatch.setattr(audit, "_oracle_source_inputs", orig_inputs)
+    ast_cache.unlink(missing_ok=True)
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    files = audit._security_source_files(ws)
+    _, bindings, _, _ = audit._oracle_source_inputs(ws, files)
+    uncached_calls = []
+    orig_fp = ic._uncached_structural_ast_fingerprint
+
+    def track_fp(tree):
+        uncached_calls.append(getattr(tree, "_oracle_source_sha256", None))
+        return orig_fp(tree)
+
+    monkeypatch.setattr(ic, "_uncached_structural_ast_fingerprint", track_fp)
+    _, fps_cold = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert len(uncached_calls) == len(files)
+    assert ast_cache.is_file()
+
+    # Clear memory cache too so repeat proves disk-cache load works with source_bytes={}
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    uncached_calls.clear()
+    _, fps_repeat = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert uncached_calls == []
+    assert fps_repeat == fps_cold
+
+    (ws / "utils.py").write_text("VALUE = 99\n", encoding="utf-8")
+    _, bindings2, _, _ = audit._oracle_source_inputs(ws, files)
+    uncached_calls.clear()
+    _, fps_edit = crcp.security_source_snapshots(audit, ws, files, {}, bindings2)
+    assert len(uncached_calls) == 1
+    assert fps_edit[ws / "app.py"] == fps_cold[ws / "app.py"]
+    assert fps_edit[ws / "utils.py"] != fps_cold[ws / "utils.py"]
+    assert ce._scan_input_key(ws, {}) is not None
+
+
+def test_prescan_dedup_detects_change_during_read_and_preserves_scope(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_coordination as coord
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    for skip in (".git", ".venv", "__pycache__", "node_modules"):
+        (ws / skip).mkdir()
+        (ws / skip / "ignored.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "pkg").mkdir()
+    (ws / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "README.md").write_text("# readme\n", encoding="utf-8")
+    (ws / "app.py").write_text("def run(x):\n    return x\n", encoding="utf-8")
+    (ws / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+
+    # Exact byte-identical scope vs os.walk
+    expected = sorted(
+        [ws / "app.py", ws / "pkg" / "mod.py"],
+        key=lambda p: p.relative_to(ws).as_posix(),
+    )
+    assert audit._security_source_files(ws) == expected
+
+    cache_root = tmp_path / "scan_cache"
+    cache_root.mkdir()
+    monkeypatch.setattr(coord, "_static_scan_cache_dir", lambda: cache_root)
+    audit._oracle_context_cache_clear()
+
+    # File mutated between _scan_memo and _project_oracle_context must fail closed
+    orig_proj = audit._project_oracle_context
+    mutated = {"done": False}
+
+    def mutate_before_project(root, files, *args, **kwargs):
+        if not mutated["done"]:
+            mutated["done"] = True
+            (ws / "app.py").write_text(
+                "def run(x):\n    return eval(x)\n", encoding="utf-8"
+            )
+        return orig_proj(root, files, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_project_oracle_context", mutate_before_project)
+    stats = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+    tok = lanes._SCAN_STATS.set(stats)
+    try:
+        with pytest.raises(audit.ReviewAuditError, match="Evidence changed.*app.py"):
+            lanes._cached_python_lane(audit.security_scan, ws)
+    finally:
+        lanes._SCAN_STATS.reset(tok)
+    assert "_prescan" not in stats
+
+    # File added between _scan_memo and security_scan discards _prescan and includes new file
+    monkeypatch.setattr(audit, "_project_oracle_context", orig_proj)
+    orig_files = audit._security_source_files
+    added = {"done": False}
+
+    def add_before_scan(root):
+        if (
+            not added["done"]
+            and lanes._SCAN_STATS.get()
+            and "_prescan" in lanes._SCAN_STATS.get()
+        ):
+            added["done"] = True
+            (ws / "extra.py").write_text("Y = 2\n", encoding="utf-8")
+        return orig_files(root)
+
+    monkeypatch.setattr(audit, "_security_source_files", add_before_scan)
+    stats2 = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+    tok = lanes._SCAN_STATS.set(stats2)
+    try:
+        rep = lanes._cached_python_lane(audit.security_scan, ws)
+    finally:
+        lanes._SCAN_STATS.reset(tok)
+    assert any(r["path"] == "extra.py" for r in rep["sources"])
+    assert "_prescan" not in stats2

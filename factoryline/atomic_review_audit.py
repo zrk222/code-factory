@@ -1845,3 +1845,33 @@ def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, by
     if cache_key is not None and len(enc_cache) < 4096:
         enc_cache[cache_key] = (data, flags)
     return flags
+
+
+def scandir_python_files(root: Path, ignored: frozenset[str] | set[str]) -> list[Path]:
+    """List workspace Python sources with os.scandir while pruning ignored subtrees."""
+    files, nt, stack = [], os.name == "nt", [str(root)]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name not in ignored:
+                                stack.append(entry.path)
+                        elif (
+                            entry.name.lower().endswith(".py")
+                            if nt
+                            else entry.name.endswith(".py")
+                        ) and (
+                            entry.is_file(follow_symlinks=False)
+                            or (
+                                entry.is_symlink()
+                                and not entry.is_dir(follow_symlinks=True)
+                            )
+                        ):
+                            files.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
