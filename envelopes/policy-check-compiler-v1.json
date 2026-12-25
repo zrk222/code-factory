@@ -249,7 +249,7 @@
         "combine.py": "f3a258738a6db2a654130a0b8eee0580faef95c1c87d071d46be4bac0bf8c737",
         "compliance.py": "0747576866571ff5b275e5cb804bf1b08c00aa4e7b33ecdc529075307d915f6e",
         "context_efficiency.py": "6c6c7dbeef07b16c30f77920e5d24e93f1d18c9df203710de8b58b25edcf9252",
-        "context_protocol_audit.py": "7cbed678d2fe766427829fd92342ed8da126dc8e50e2c88660c2da4150bdf619",
+        "context_protocol_audit.py": "5d1391c843e3d5e54bc87e1c4138abf27bca89b70f85dd5aff154d538371040b",
         "continuation.py": "959de7ec9ecd76a2c1c01bc3bccc3301fc40177ce7e440e4b2d7ee6bec16352e",
         "continuity.py": "f762d61d6719ff427594200e32e68e79647fed1688074791af5fc3693fd6e4c8",
         "continuous_controls.py": "e494915ee11f40155f98eb336878e4515241ac57d984da36e9317730d126bc6e",
@@ -455,5 +455,5 @@
   },
   "authority": "none",
   "limits": "Declared acceptance links and recorded evidence integrity; not semantic correctness or independent observation.",
-  "sealed_hash": "09446967d35a9d0866657444ccf63d87f672c507c3ff3fc4b42d52fd37eab292"
+  "sealed_hash": "dacf90572a6c2cfd51881fad3cd6a2003c0460fa35c322624efb660377d05389"
 }
