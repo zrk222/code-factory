@@ -13,7 +13,6 @@ from .atomic_review_audit import (
     _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     retain_native_observations,
-    scandir_python_files,
 )
 from .import_context import (
     _FUNCTION_NODES,
@@ -1488,7 +1487,14 @@ def _security_source_files(root: Path) -> list[Path]:
     ignored = {".git", ".factory", ".venv", "venv", "__pycache__", "node_modules"}
     # Prune ignored descendants, never workspace parents: absolute /tmp roots
     # previously caused false CLEAN scans with zero inspected files.
-    return scandir_python_files(root, ignored, "*.py", walker=os.walk)
+    files = []
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [name for name in dirs if name not in ignored]
+        for name in names:
+            path = Path(directory) / name
+            if Path(name).match("*.py") and (path.is_file() or path.is_symlink()):
+                files.append(path)
+    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
 
 
 _UNKNOWN_CONSTANT = object()

@@ -1847,54 +1847,24 @@ def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, by
     return flags
 
 
-_STOCK_OS_WALK = os.walk
-
-
-def scandir_python_files(
-    root: Path,
-    ignored: frozenset[str] | set[str],
-    pattern: str = "*.py",
-    *,
-    walker=None,
-) -> list[Path]:
-    """List workspace Python sources with os.scandir while pruning ignored subtrees."""
-    if walker is not None and walker is not _STOCK_OS_WALK:
-        files = []
-        for directory, dirs, names in walker(root, followlinks=False):
-            dirs[:] = [name for name in dirs if name not in ignored]
-            for name in names:
-                path = Path(directory) / name
-                if Path(name).match(pattern) and (path.is_file() or path.is_symlink()):
-                    files.append(path)
-        return sorted(files, key=lambda path: path.relative_to(root).as_posix())
-    files, nt, stack = [], os.name == "nt", [str(root)]
-    fast_py = pattern == "*.py"
-    while stack:
-        try:
-            with os.scandir(stack.pop()) as entries:
-                for entry in entries:
-                    try:
-                        if entry.is_dir(follow_symlinks=False):
-                            if entry.name not in ignored:
-                                stack.append(entry.path)
-                        elif (
-                            (
-                                entry.name.lower().endswith(".py")
-                                if nt
-                                else entry.name.endswith(".py")
-                            )
-                            if fast_py
-                            else Path(entry.name).match(pattern)
-                        ) and (
-                            entry.is_file(follow_symlinks=False)
-                            or (
-                                entry.is_symlink()
-                                and not entry.is_dir(follow_symlinks=True)
-                            )
-                        ):
-                            files.append(Path(entry.path))
-                    except OSError:
-                        continue
-        except OSError:
-            continue
-    return sorted(files, key=lambda path: path.relative_to(root).as_posix())
+def consume_prescan_inputs(
+    stats, root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
+    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
+    if (
+        cache_enabled
+        and isinstance(bundle, tuple)
+        and bundle[0] == root
+        and bundle[1] == tuple(files)
+    ):
+        sb, bindings, manifest, safe = bundle[2]
+        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle[3]
+        return (dict(sb), list(bindings), list(manifest), safe), (
+            set(types),
+            list(cfg_bindings),
+            cfg_id,
+            cfg_valid,
+            benchmarks,
+        )
+    return read_inputs(), read_config()

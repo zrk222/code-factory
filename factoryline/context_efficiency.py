@@ -19,6 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
+from .atomic_review_audit import consume_prescan_inputs
 from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity, scan_file_progress
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -759,7 +760,7 @@ def _read_bounded_workspace_source(workspace, relative, max_bytes, path_resolver
     return data
 
 
-def _scan_input_key(root, options, *, bundle_out=None):
+def _scan_input_key(root, options):
     """Bind shared inputs separately from the full list of source byte bindings."""
     audit = _review_backend()
     from .audit_action_refs import _static_scan_engine_digest
@@ -789,19 +790,20 @@ def _scan_input_key(root, options, *, bundle_out=None):
         return None
     sql_bindings = [(p, hashlib.sha256(read(root, p)).hexdigest()) for p in sql]
     patterns = audit._pytest_collection_settings(collection)["python_files"]
+    src_rows = [
+        row
+        if path.name == "conftest.py"
+        or audit._pytest_file_matches(row["path"], patterns)
+        else row["path"]
+        for path, row in zip(files, manifest, strict=True)
+    ]
     snapshot = [
         scan_identity(root),
         sys.version,
         sys.platform,
         _static_scan_engine_digest(),
         options,
-        [
-            row
-            if path.name == "conftest.py"
-            or audit._pytest_file_matches(row["path"], patterns)
-            else row["path"]
-            for path, row in zip(files, manifest, strict=True)
-        ],
+        src_rows,
         collection,
         config,
         identity,
@@ -809,12 +811,12 @@ def _scan_input_key(root, options, *, bundle_out=None):
         binding,
         sql_bindings,
     ]
-    if bundle_out is not None:
-        bundle_out.update(
-            root=root,
-            files=tuple(files),
-            source_inputs=(source_bytes, sources, manifest, safe),
-            oracle_config=(typecheck_sources, config, identity, valid, benchmarks),
+    if isinstance(stats := _SCAN_STATS.get(), dict) and stats.get("_capture_prescan"):
+        stats["_prescan"] = (
+            root,
+            tuple(files),
+            (source_bytes, sources, manifest, safe),
+            (typecheck_sources, config, identity, valid, benchmarks),
         )
     return hashlib.sha256(
         json.dumps(snapshot, sort_keys=True).encode()
@@ -824,25 +826,14 @@ def _scan_input_key(root, options, *, bundle_out=None):
 def _oracle_prescan_inputs(
     root, files, read_inputs, read_config, *, cache_enabled=True
 ):
-    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
-    stats = _SCAN_STATS.get()
-    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
-    if (
-        cache_enabled
-        and isinstance(bundle, dict)
-        and bundle.get("root") == root
-        and bundle.get("files") == tuple(files)
-    ):
-        sb, bindings, manifest, safe = bundle["source_inputs"]
-        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle["oracle_config"]
-        return (dict(sb), list(bindings), list(manifest), safe), (
-            set(types),
-            list(cfg_bindings),
-            cfg_id,
-            cfg_valid,
-            benchmarks,
-        )
-    return read_inputs(), read_config()
+    return consume_prescan_inputs(
+        _SCAN_STATS.get(),
+        root,
+        files,
+        read_inputs,
+        read_config,
+        cache_enabled=cache_enabled,
+    )
 
 
 def _scan_memo(workspace, options):
@@ -852,12 +843,16 @@ def _scan_memo(workspace, options):
     folder = _static_scan_cache_dir()
     if not folder or folder.resolve() != folder or folder.is_relative_to(workspace):
         return None
-    bundle: dict[str, Any] = {}
-    scope = _scan_input_key(workspace, options, bundle_out=bundle)
+    stats = _SCAN_STATS.get()
+    if capturing := isinstance(stats, dict):
+        stats["_capture_prescan"], _ = True, stats.pop("_prescan", None)
+    try:
+        scope = _scan_input_key(workspace, options)
+    finally:
+        capturing and stats.pop("_capture_prescan", None)
     if scope is None or not (key := _scan_auth_key(workspace)):
+        capturing and stats.pop("_prescan", None)
         return None
-    if isinstance(stats := _SCAN_STATS.get(), dict):
-        stats["_prescan"] = bundle
     shard = folder / (
         "python-" + hashlib.sha256(scan_identity(workspace).encode()).hexdigest()[:24]
     )
