@@ -30,6 +30,7 @@ from hashlib import sha256
 import json
 from .worker_budget import scan_file_progress, scan_identity, scan_progress
 import operator
+import os as os
 from pathlib import Path, PureWindowsPath
 import re
 import sys
@@ -1487,7 +1488,7 @@ def _security_source_files(root: Path) -> list[Path]:
     ignored = {".git", ".factory", ".venv", "venv", "__pycache__", "node_modules"}
     # Prune ignored descendants, never workspace parents: absolute /tmp roots
     # previously caused false CLEAN scans with zero inspected files.
-    return scandir_python_files(root, ignored)
+    return scandir_python_files(root, ignored, "*.py", walker=os.walk)
 
 
 _UNKNOWN_CONSTANT = object()
