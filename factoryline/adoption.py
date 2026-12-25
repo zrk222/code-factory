@@ -1145,6 +1145,7 @@ def _input_summary(paths, checked, total):
     return dict(
         discovered=total,
         checked=len(bindings),
+        checked_paths=[path for path, _ in bindings],
         missing=total - len(bindings),
         manifest_sha256=_digest(bindings),
         scope="local_file_policy",

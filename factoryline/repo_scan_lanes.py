@@ -42,7 +42,7 @@ from .first_lap import (
 )
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import POLYGLOT_SUFFIXES, _local_sources
+from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
 from .workspace_advisor import (
     _enclosing_python_symbol,
     _local_python_reuse,
@@ -1966,8 +1966,6 @@ def _seal_repo_scan_result(
     if not source_partition and (
         rows := _polyglot_coverage(result, security_error, file_inputs)
     ):
-        from .protocol import bind_local_policy
-
         if not result["assessment"]["files_truncated"]:
             bind_local_policy(
                 rows,
@@ -1976,6 +1974,9 @@ def _seal_repo_scan_result(
                 static_only=result.get("deep_audit") is None and not security_error,
             )
         result["worker_coverage"] = rows
+        result["worker_missing"] = {
+            r["language"]: r["sources"] - r["covered"] for r in rows
+        }
     if source_partition:
         index, count = source_partition
         inventory = result["assessment"]

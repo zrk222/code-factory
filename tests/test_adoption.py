@@ -2057,6 +2057,8 @@ def test_scan_binds_current_docs_and_manifests_without_granting_worker_credit(tm
     evidence = result["local_inputs"]
     assert evidence["documentation"]["checked"] == 1
     assert evidence["dependencies"]["checked"] == 1
+    assert evidence["documentation"]["checked_paths"] == ["README.md"]
+    assert evidence["dependencies"]["checked_paths"] == ["package.json"]
     assert (
         evidence["dependencies"]["manifest_sha256"]
         != evidence["documentation"]["manifest_sha256"]
@@ -2084,6 +2086,7 @@ def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
     assert lanes["python_ast_security"]["state"] == "NOT_APPLICABLE"
     assert lanes["non_python_security"]["state"] == "NOT_MEASURED"
     assert lanes["dependencies_and_supply_chain"]["state"] == "NOT_MEASURED"
+    assert result["worker_missing"] == {"typescript": 1}
     assert result["deep_audit"]["coverage"]["audit_rate"] < 1
 
 
