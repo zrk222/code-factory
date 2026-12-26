@@ -807,15 +807,10 @@ _RULE_FIXES = {
 
 
 def _scan_findings(result: dict) -> list:
-    advisory = {
-        row["finding_id"]: row
-        for row in (result.get("gate") or {}).get("advisory", [])
-        if row.get("finding_id")
-    }
-    findings = [
-        advisory.get(row.get("finding_id"), row)
-        for row in result.get("static_security", {}).get("findings", [])
-    ]
+    leads = (result.get("gate") or {}).get("advisory", [])
+    advisory = {r["finding_id"]: r for r in leads if r.get("finding_id")}
+    static = result.get("static_security", {}).get("findings", [])
+    findings = [advisory.get(row.get("finding_id"), row) for row in static]
     findings.extend(result.get("text_integrity", {}).get("findings", []))
     deep = result.get("deep_audit") or {}
     findings.extend(deep.get("native_domains", {}).get("findings", []))

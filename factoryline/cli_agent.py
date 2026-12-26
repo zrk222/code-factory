@@ -20,7 +20,10 @@ import sys
 
 from . import __version__
 from .cli_wrap import add_contract_parsers, run_contract_command, unchanged_check
-from .platform_adapters import run_governor_shadow_hook as _run_governor_shadow_hook
+from .platform_adapters import (
+    governor_host_event,
+    run_governor_shadow_hook as _run_governor_shadow_hook,
+)
 from .repo_coordination import _check_dirty
 from .failure_guidance import (
     _remember_run,
@@ -414,8 +417,14 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
     problem = (_cf_check_problem(events, root) if strict else None) or (
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )
+    shadow = _governor_hook(
+        event, "stop_gate", failure_sig=(problem or "")[:120], record_certificate=True
+    )
+    if shadow.get("enforced"):
+        return {"decision": "block", "reason": shadow["message"]}
     if not problem:
-        _governor_hook(event, "stop_gate", record_certificate=True)
+        if shadow.get("message"):
+            return _governor_reply(shadow, {})
         check = _verified_by(events, root)
         return (
             {
@@ -424,9 +433,7 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
             if check
             else {}
         )
-    _governor_hook(
-        event, "stop_gate", failure_sig=problem[:120], record_certificate=True
-    )
+    problem += " " + shadow["message"] if shadow.get("message") else ""
     quoted = ", ".join(f'"{claim}"' for claim in claims)
     if not claims:
         return _strict_stop_response(problem, bool(event.get("stop_hook_active")))
@@ -699,43 +706,24 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
     )
 
 
-def _governor_hook(
-    event: dict[str, Any],
-    phase: str,
-    *,
-    failure_sig: str = "",
-    record_certificate: bool = False,
-) -> dict[str, Any]:
-    root = Path(str(event.get("cwd") or ".")).resolve()
-    if (
-        not (root / ".factory").is_dir()
-        and not (root / ".github" / "CODEOWNERS").is_file()
-    ):
-        return {"stage": "SHADOW", "enforced": False}
-    try:
-        return _run_governor_shadow_hook(
-            repo_root=root,
-            phase=phase,
-            event=event,
-            failure_sig=failure_sig,
-            record_certificate=record_certificate,
+def _governor_hook(event, phase, **options):
+    result = governor_host_event(_run_governor_shadow_hook, event, phase, **options)
+    verdict = result.get("advisory_verdict")
+    if verdict in {"DENY", "HALT"} or result.get("enforced"):
+        repair = (
+            "Stop the repeated attempt. Review the failing step with the owner."
+            if verdict == "HALT"
+            else "Check the affected paths and policy before retrying the operation."
         )
-    except Exception as exc:  # noqa: BLE001 - Stage 0 Shadow must never break host hooks
-        if os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce":
-            return {
-                "stage": "ENFORCE",
-                "enforced": True,
-                "advisory_verdict": "DENY",
-                "directives": [{"action": "REVERT_DENIED_PATH", "target": str(exc)}],
-            }
-        sys.stderr.write(
-            f"cf-governor shadow warning ({phase}): {type(exc).__name__}: {exc}\n"
-        )
-        return {
-            "stage": "SHADOW",
-            "enforced": False,
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+        result.setdefault("message", f"Code Factory Governor {verdict}. {repair}")
+    return result
+
+
+def _governor_reply(shadow, reply):
+    if message := shadow.get("message"):
+        prior = reply.get("systemMessage", "")
+        return {**reply, "systemMessage": f"{prior} {message}".strip()}
+    return reply
 
 
 def _claude_pre_tool(event: object) -> dict[str, Any]:
@@ -746,22 +734,26 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
         return guard
+    shadow = {}
     if name in _EDIT_TOOLS or name in _SHELL_TOOLS:
         shadow = _governor_hook(event, "pre_tool_use")
         if shadow.get("enforced"):
-            return _deny(
-                f"Code Factory Governor: {shadow.get('advisory_verdict')} {shadow.get('directives')}"
-            )
+            return _deny(shadow["message"])
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
         routed = _route_cf_command(command, str(event.get("cwd") or "."))
-        return (
-            routed
-            or _cf_check_first(event, command)
-            or guard
-            or _repeat_guard(event, _verification_name(command))
+        return _governor_reply(
+            shadow,
+            (
+                routed
+                or _cf_check_first(event, command)
+                or guard
+                or _repeat_guard(event, _verification_name(command))
+            ),
         )
-    return (_doctor_gate(event) if name in _EDIT_TOOLS else {}) or guard
+    return _governor_reply(
+        shadow, (_doctor_gate(event) if name in _EDIT_TOOLS else {}) or guard
+    )
 
 
 def _claude_post_tool(event: object) -> dict[str, Any]:
@@ -775,11 +767,13 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     if off or event.get("tool_name") not in _SHELL_TOOLS:
         return {}
     failed, fail_line = _host_output(event.get("tool_response"), _FAILED)
-    _governor_hook(
+    shadow = _governor_hook(
         event, "post_tool_use", failure_sig=fail_line[:120] if failed else ""
     )
     if alert := _open_failure_stop(event, "claude", post=True):
-        return alert
+        return _governor_reply(shadow, alert)
+    if shadow.get("message"):
+        return _governor_reply(shadow, {})
     if not name or failed:
         return {}
     _remember_run(event, name, _check_passed)
@@ -787,9 +781,7 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     if name.split()[0] not in _CF_CHECK_TOOLS or background or "|" in command:
         return {}
     response = event.get("tool_response")
-    output = response
-    if isinstance(response, dict):
-        output = response.get("stdout")
+    output = response.get("stdout") if isinstance(response, dict) else response
     if not _check_passed(name, str(output or ""), response):
         return {}
     folder = Path(str(event.get("cwd") or ".")).name

@@ -687,27 +687,29 @@ def _observation(rel, digest, found):
     }
 
 
+def _scan_work(fn, items, size, threshold, cap):
+    from ..worker_budget import optimal_worker_count, ordered_work
+
+    if size < threshold:
+        return map(fn, items)
+    workers = optimal_worker_count(
+        "io_bound", items=size, env_var="FACTORY_SCAN_WORKERS", cap=cap
+    )
+    return ordered_work(fn, items, workers)
+
+
 def _scan_files_python(
     root: Path, files: Iterable[Path], cache: dict | None, filters=None
 ) -> tuple[list[Finding], dict, int, list[dict], list[dict]]:
-    from ..worker_budget import optimal_worker_count, ordered_work
-
     source = iter(files)
     first = list(islice(source, 32))
-    workers = (
-        optimal_worker_count(
-            "io_bound", items=len(first), env_var="FACTORY_SCAN_WORKERS", cap=16
-        )
-        if len(first) == 32
-        else 1
-    )
 
     def scan(path):
         if filters:
             return _scan_one_cached(path, root, cache, filters)
         return _scan_one_cached(path, root, cache)
 
-    scanned = ordered_work(scan, chain(first, source), workers)
+    scanned = _scan_work(scan, chain(first, source), len(first), 32, 16)
     findings: list[Finding] = []
     observed = []
     cached_files: dict = {}
@@ -963,16 +965,6 @@ def compile_patterns() -> None:
 
 
 compile_patterns()
-
-
-def _yaml_documents(text):
-    """Parse without building objects, so tags and templates run nothing."""
-    import yaml
-
-    try:
-        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
-    except yaml.YAMLError:
-        raise ValueError("invalid YAML") from None
 
 
 def _gitlab_job_has_script(job):

@@ -5235,6 +5235,7 @@ def _string_literals(nodes):
 
 
 def fixture_secret_key(audit, relative, node, target):
+    """Recognize known test-only key assignments in isolated fixture code."""
     from .security_configuration import file_role
 
     path = Path(relative)

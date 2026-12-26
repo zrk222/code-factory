@@ -182,6 +182,7 @@ def output_contract(discovery):
 
 
 def print_delta(result):
+    """Print added and resolved findings, or explain why comparison is unavailable."""
     if delta := result.get("delta"):
         if "counts" not in delta:
             print("Scan comparison unavailable:", delta["reason"])

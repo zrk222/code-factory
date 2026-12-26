@@ -41,11 +41,17 @@ from .first_lap import (
     _utc_today,
 )
 from .run_metrics import _SHA256
+from .deep_audit_io import local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .runtime_audit_common import RuntimeAuditError, require_digest
+from .cli_scan_scope import (
+    _bind_file_policy as _bind_file_policy,
+    _worker_inputs,
+    inspect_worker_config,
+)
 from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
 from .workspace_advisor import (
     _enclosing_python_symbol,
+    _workspace_inventory,
     _local_python_reuse,
     _manifest_paths,
     _normalized_code_span,
@@ -182,7 +188,6 @@ def _receipt_inventory(
     if not evidence_root.is_dir():
         return []
     rows: list[dict[str, Any]] = []
-    from .deep_audit_io import local_file
 
     for path in evidence_root.rglob("*"):
         if not any(path.match(pattern) for pattern in patterns) or not path.is_file():
@@ -609,91 +614,6 @@ def _python_audit_lanes(
 
 
 _WORKER_CONFIG = ".factory/native-worker-config.json"
-
-
-def _worker_inputs(workspace, config):
-    """Resolve the same bounded files for read-only inspection and execution."""
-    from .deep_audit_io import LIMIT, local_file, strict_json
-
-    with local_file(workspace, config).open("rb") as stream:
-        settings = strict_json(stream.read(LIMIT + 1))
-    scope = settings.pop("scope", "full")
-    required = {
-        "manifest",
-        "manifest_sha256",
-        "authorization",
-        "trust_root",
-        "trust_root_sha256",
-    }
-    if set(settings) != required or scope not in ("full", "local-static"):
-        raise ValueError(
-            "Worker configuration fields or scope do not match the execution contract"
-        )
-    return dict(
-        manifest=local_file(workspace, settings["manifest"]),
-        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
-        authorization=local_file(workspace, settings["authorization"]),
-        trust_root=local_file(workspace, settings["trust_root"]),
-        trust_root_sha256=require_digest(
-            settings["trust_root_sha256"], "trust_root_sha256"
-        ),
-        **({"local_static": True} if scope == "local-static" else {}),
-    )
-
-
-def inspect_worker_config(
-    workspace: Path, config: str, *, workspace_only=False
-) -> dict:
-    """Check the signed plan offline. Do not launch tools or grant coverage."""
-    from .deep_audit_contract import load_execution_manifest
-    from .deep_audit_attestation import verify_execution_authorization
-
-    report = dict(
-        executed=False, coverage_verified=False, independent_review_required=True
-    )
-    stage = "configuration"
-    try:
-        inputs = _worker_inputs(workspace, config)
-        stage = "manifest"
-        local = inputs.pop("local_static", False)
-        plan = load_execution_manifest(
-            inputs.pop("manifest"),
-            inputs["manifest_sha256"],
-            candidate_root=workspace,
-            local_static=local,
-            workspace_only=workspace_only,
-        )
-        stage = "authorization"
-        verify_execution_authorization(plan, **inputs)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
-        return dict(report, state="BLOCKED", stage=stage, code=code)
-    return dict(
-        report,
-        state="SIGNATURE_VERIFIED",
-        scope="local-static" if local else "full",
-        manifest_sha256=inputs["manifest_sha256"],
-        trust_root_sha256=inputs["trust_root_sha256"],
-        candidate_sha256=plan["candidate_sha256"],
-        lanes=len(plan["lanes"]),
-        static_languages=_static_plan_modes(plan),
-    )
-
-
-def _static_plan_modes(plan):
-    """Report static declarations only after the signed plan has been verified."""
-    from .deep_audit_io import LANGUAGES
-
-    modes = {}
-    for lane in plan["lanes"]:
-        if lane["family"] != "static":
-            continue
-        for language in lane["languages"]:
-            if language in LANGUAGES:
-                modes.setdefault(language, "limited")
-                if lane["mode"] == "interprocedural-full":
-                    modes[language] = "full"
-    return dict(sorted(modes.items()))
 
 
 def project_readiness(workspace: Path) -> dict:
@@ -1423,7 +1343,6 @@ def _prewarm_observations(workspace):
     """Use precisely the normal, offline, unpartitioned Python input contract."""
     from .pytest_collection_audit import advisory_collection_context
     from .review_audits import _validate_source_file_limit
-    from .workspace_advisor import _workspace_inventory
 
     root = Path(workspace).resolve(strict=True)
     stats = dict(prewarm=True, reuse=True, python_files_reused=0)
@@ -1909,21 +1828,6 @@ def _validate_scan_profile(
         raise ValueError(
             "--partition requires --static-only without runtime oracle evidence"
         )
-
-
-def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
-    if source_partition:
-        return
-    from .deep_audit_contract import _gitleaks_disable_rule as disable
-    from .security_sensors.fast_checks import check_file_policy
-
-    if result["assessment"]["files_truncated"]:
-        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
-    options = dict(static=result["static_security"], disable_rule=disable)
-    report = check_file_policy(workspace, file_inputs, max_files, **options)
-    result["file_policy"] = report
-    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
-        result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
 
 def _polyglot_coverage(scan, error, file_inputs=()):

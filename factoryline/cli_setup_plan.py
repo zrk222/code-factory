@@ -40,6 +40,7 @@ def extra_check_blocks(args, row, scan, actions):
 
 
 def git_output(root, *args):
+    """Read Git output in this repository without inherited Git path overrides."""
     result = subprocess.run(
         ["git", *args],
         cwd=root,
@@ -213,6 +214,7 @@ def _entry(name, changed, remove, dry_run):
 
 
 def apply_setup(root, files, *, remove, dry_run):
+    """Validate repository ownership and apply or preview the setup file plan."""
     if Path(git_output(root, "rev-parse", "--show-toplevel")).resolve() != root:
         raise ValueError("Use the repository root for setup.")
     if not _path(root, ".git").is_dir():

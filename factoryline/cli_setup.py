@@ -15,6 +15,7 @@ _REVISION = "b221078d69bc00253642fd878ced490a5eb68425"
 
 
 def add_parser(sub):
+    """Register reversible setup options for local editors and GitHub CI."""
     parser = sub.add_parser(
         "setup", help="Install reversible local checks and GitHub CI"
     )
@@ -158,6 +159,7 @@ jobs:
 
 
 def run(args):
+    """Plan and apply the requested setup changes in the selected repository."""
     try:
         root = Path(args.root).resolve(strict=True)
         editors = sorted({name.strip() for name in args.editor.split(",")})

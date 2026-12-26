@@ -732,6 +732,7 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 
 @lru_cache(maxsize=4096)
 def file_role(relative: str) -> str:
+    """Classify repository paths conservatively for finding review and display."""
     path = PurePosixPath(relative.replace("\\", "/"))
     if path.is_absolute() or ".." in path.parts or ":" in relative:
         return "product"

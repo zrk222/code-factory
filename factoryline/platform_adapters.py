@@ -28,7 +28,7 @@ from collections import Counter, defaultdict
 import configparser
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import functools
 import hashlib
@@ -127,23 +127,43 @@ def _cache_lock(path: Path) -> threading.RLock:
         return lock
 
 
-_HOOK_ACTIVE = ContextVar("governor_hook_active", default=False)
+_HOOK_ACTIVE = ContextVar("governor_hook_attempt", default=0)
 
 
 @contextmanager
 def _hook_budget():
-    token = _HOOK_ACTIVE.set(True)
+    token = _HOOK_ACTIVE.set(1)
     try:
         yield
     finally:
         _HOOK_ACTIVE.reset(token)
 
 
+def governor_database_busy(exc):
+    """Identify retryable SQLite lock failures, including extended result codes."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and code & 255 in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
+
+
+def _retry_hook_lock():
+    if _HOOK_ACTIVE.get() != 1:
+        return False
+    _HOOK_ACTIVE.set(2)
+    time.sleep(0.02)
+    return True
+
+
 @contextmanager
 def _governor_lock(path):
     lock = _cache_lock(path)
     if not lock.acquire(blocking=not _HOOK_ACTIVE.get()):
-        raise sqlite3.OperationalError("Governor database busy")
+        if not _retry_hook_lock() or not lock.acquire(blocking=False):
+            exc = sqlite3.OperationalError("Governor database busy")
+            exc.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise exc
     try:
         yield
     finally:
@@ -165,6 +185,8 @@ def _enable_wal(db: sqlite3.Connection) -> None:
             db.execute("PRAGMA journal_mode=WAL")
             return
         except sqlite3.OperationalError as exc:
+            if governor_database_busy(exc) and _retry_hook_lock():
+                continue
             if _HOOK_ACTIVE.get() or "locked" not in str(exc).lower() or attempt == 7:
                 raise
             time.sleep(0.02 * (attempt + 1))
@@ -172,7 +194,12 @@ def _enable_wal(db: sqlite3.Connection) -> None:
 
 @contextmanager
 def _tx(db: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    db.execute("BEGIN IMMEDIATE")
+    try:
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as exc:
+        if not governor_database_busy(exc) or not _retry_hook_lock():
+            raise
+        db.execute("BEGIN IMMEDIATE")
     try:
         yield db
         db.execute("COMMIT")
@@ -1760,7 +1787,11 @@ def _try_verified_ontology_receipt(
             )
         finally:
             conn.close()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if _HOOK_ACTIVE.get() and governor_database_busy(exc):
+            if _retry_hook_lock():
+                return _try_verified_ontology_receipt(out_db, expected, t0)
+            raise
         return None
 
 
@@ -2002,17 +2033,7 @@ class RolloutPolicy:
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize rollout thresholds for the governor evidence record."""
-        return {
-            "stage1_min_shadowed_prs": self.stage1_min_shadowed_prs,
-            "stage1_max_human_rejection_rate": self.stage1_max_human_rejection_rate,
-            "stage1_max_incidents": self.stage1_max_incidents,
-            "stage2_min_clean_days": self.stage2_min_clean_days,
-            "breaker_max_incidents": self.breaker_max_incidents,
-            "breaker_max_30d_revert_rate": self.breaker_max_30d_revert_rate,
-            "max_ground_truth_lag_hours": self.max_ground_truth_lag_hours,
-            "high_risk_theta": self.high_risk_theta,
-            "permanent_hitl_on_beta": self.permanent_hitl_on_beta,
-        }
+        return asdict(self)
 
 
 DEFAULT_ROLLOUT_POLICY = RolloutPolicy()
@@ -3947,3 +3968,31 @@ def _run_platform(args):
 def run(args: Any) -> int:
     """Dispatch precision and platform commands through one CLI entry point."""
     return _run_precision(args, platform_handler=_run_platform)
+
+
+def governor_host_event(runner, event, phase, **options):
+    """Apply the configured host error policy around a single Governor turn."""
+    root = Path(str(event.get("cwd") or ".")).resolve()
+    owners = root / ".github" / "CODEOWNERS"
+    if not (root / ".factory").is_dir() and not owners.is_file():
+        return {"stage": "SHADOW", "enforced": False}
+    try:
+        return runner(repo_root=root, phase=phase, event=event, **options)
+    except Exception as exc:  # noqa: BLE001 - Stage 0 Shadow must never break host hooks
+        enforce = os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce"
+        action = (
+            "Database locked. Let the active writer finish and retry the check."
+            if governor_database_busy(exc)
+            else "Inspect Governor storage permissions and available disk space, then retry the check."
+        )
+        message = f"Code Factory Governor could not verify this event. {action}"
+        sys.stderr.write(
+            f"cf-governor {'enforce' if enforce else 'shadow'} warning ({phase}): {message}\n"
+        )
+        return {
+            "stage": "ENFORCE" if enforce else "SHADOW",
+            "enforced": enforce,
+            "advisory_verdict": "DENY" if enforce else "UNKNOWN",
+            "error": type(exc).__name__,
+            "message": message,
+        }

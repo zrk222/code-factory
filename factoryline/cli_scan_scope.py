@@ -7,10 +7,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import compat_sha as _sha
-from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+from .runtime_audit_common import (
+    MAX_SECURITY_SOURCE_FILES,
+    RuntimeAuditError,
+    require_digest,
+)
 from .worker_budget import scan_progress
 import subprocess
-from .deep_audit_io import _source_bytes
+from .deep_audit_io import LANGUAGES, LIMIT, _source_bytes, local_file, strict_json
 from .repo_coordination import git_environment_without_overrides, run_workspace_git
 
 
@@ -83,6 +87,7 @@ def changed_scan_paths(root: Path):
 
 
 def capture_changed_sources(root, base, paths, divergent, target):
+    """Copy the selected working files and bind the scan to their exact bytes."""
     if len(paths) > MAX_SECURITY_SOURCE_FILES:
         raise ValueError(
             "Changed path inventory exceeds the limit. Run factory scan --full."
@@ -149,6 +154,7 @@ def _scan_partition(value: str | None) -> tuple[int, int] | None:
 
 
 def default_changed(args):
+    """Choose the Git change set only for compatible everyday scan options."""
     selected = args.deep and not any(
         getattr(args, flag, None)
         for flag in (
@@ -179,6 +185,7 @@ def default_changed(args):
 
 
 def analyze(args, stats, workspace_scan, attach_fast_checks):
+    """Run the requested scan and fast checks against a common source snapshot."""
     scope = None
     if getattr(args, "changed_default", False):
         root = Path(args.root).resolve()
@@ -206,9 +213,106 @@ def analyze(args, stats, workspace_scan, attach_fast_checks):
 
 
 def print_changed(result, elapsed):
+    """Show the changed scope, reuse counts and the full workspace command."""
     if result.get("scope") == "changed":
         reused = result.get("timing", {}).get("python_files_reused", 0)
         print(
             f"changed: {len(result['changed_paths'])} files in {elapsed:.2f}s ({reused} Python files reused)"
         )
         print("Scan the entire workspace with factory scan --full.")
+
+
+def _worker_inputs(workspace, config):
+    """Resolve the same bounded files for read-only inspection and execution."""
+    with local_file(workspace, config).open("rb") as stream:
+        settings = strict_json(stream.read(LIMIT + 1))
+    scope = settings.pop("scope", "full")
+    required = {
+        "manifest",
+        "manifest_sha256",
+        "authorization",
+        "trust_root",
+        "trust_root_sha256",
+    }
+    if set(settings) != required or scope not in ("full", "local-static"):
+        raise ValueError(
+            "Worker configuration fields or scope do not match the execution contract"
+        )
+    return dict(
+        manifest=local_file(workspace, settings["manifest"]),
+        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
+        authorization=local_file(workspace, settings["authorization"]),
+        trust_root=local_file(workspace, settings["trust_root"]),
+        trust_root_sha256=require_digest(
+            settings["trust_root_sha256"], "trust_root_sha256"
+        ),
+        **({"local_static": True} if scope == "local-static" else {}),
+    )
+
+
+def inspect_worker_config(
+    workspace: Path, config: str, *, workspace_only=False
+) -> dict:
+    """Check the signed plan offline. Do not launch tools or grant coverage."""
+    from .deep_audit_contract import load_execution_manifest
+    from .deep_audit_attestation import verify_execution_authorization
+
+    report = dict(
+        executed=False, coverage_verified=False, independent_review_required=True
+    )
+    stage = "configuration"
+    try:
+        inputs = _worker_inputs(workspace, config)
+        stage = "manifest"
+        local = inputs.pop("local_static", False)
+        plan = load_execution_manifest(
+            inputs.pop("manifest"),
+            inputs["manifest_sha256"],
+            candidate_root=workspace,
+            local_static=local,
+            workspace_only=workspace_only,
+        )
+        stage = "authorization"
+        verify_execution_authorization(plan, **inputs)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
+        return dict(report, state="BLOCKED", stage=stage, code=code)
+    return dict(
+        report,
+        state="SIGNATURE_VERIFIED",
+        scope="local-static" if local else "full",
+        manifest_sha256=inputs["manifest_sha256"],
+        trust_root_sha256=inputs["trust_root_sha256"],
+        candidate_sha256=plan["candidate_sha256"],
+        lanes=len(plan["lanes"]),
+        static_languages=_static_plan_modes(plan),
+    )
+
+
+def _static_plan_modes(plan):
+    """Report static declarations only after the signed plan has been verified."""
+    modes = {}
+    for lane in plan["lanes"]:
+        if lane["family"] != "static":
+            continue
+        for language in lane["languages"]:
+            if language in LANGUAGES:
+                modes.setdefault(language, "limited")
+                if lane["mode"] == "interprocedural-full":
+                    modes[language] = "full"
+    return dict(sorted(modes.items()))
+
+
+def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
+    if source_partition:
+        return
+    from .deep_audit_contract import _gitleaks_disable_rule as disable
+    from .security_sensors.fast_checks import check_file_policy
+
+    if result["assessment"]["files_truncated"]:
+        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
+    options = dict(static=result["static_security"], disable_rule=disable)
+    report = check_file_policy(workspace, file_inputs, max_files, **options)
+    result["file_policy"] = report
+    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
+        result.update(state="INCOMPLETE", verdict="INCOMPLETE")

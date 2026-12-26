@@ -8049,6 +8049,11 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
     from factoryline.cli_agent import _run_governor_shadow_hook
 
     monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "settings.json").write_text(
+        '{"CF_GOVERNOR_MODE": "enforce", "CF_GOVERNOR_DISABLE": "1"}'
+    )
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
     event = {
@@ -8072,6 +8077,7 @@ def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
     )
     assert first["advisory_verdict"] != "HALT"
     assert second["advisory_verdict"] == "HALT"
+    assert second["stage"] == "SHADOW"
     assert second["enforced"] is False
 
 
@@ -8128,6 +8134,51 @@ def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
     assert recovered["certificate_sha256"]
 
 
+@pytest.mark.parametrize("verdict", ["DENY", "HALT"])
+def test_governor_shadow_repair_visible_even_after_passing_command(
+    tmp_path, monkeypatch, verdict
+):
+    from factoryline import cli_agent as host
+
+    (tmp_path / ".factory").mkdir()
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
+    monkeypatch.setattr(host, "_p0_decision", lambda *args: {})
+    monkeypatch.setattr(host, "_read_session", lambda *_: [])
+    monkeypatch.setattr(host, "_verified_by", lambda *_: "factory check")
+    monkeypatch.setattr(host, "_check_passed", lambda *args: True)
+    monkeypatch.setattr(
+        host,
+        "_run_governor_shadow_hook",
+        lambda **kw: dict(
+            stage="SHADOW",
+            enforced=False,
+            advisory_verdict=verdict,
+            directives=[{"target": "private/target"}],
+        ),
+    )
+    event = dict(
+        cwd=str(tmp_path),
+        tool_name="Bash",
+        tool_input={
+            "command": "factory-live --root . --host claude -- factory check --staged"
+        },
+        tool_response={"stdout": "PASS", "exit_code": 0},
+    )
+    pre = host._claude_pre_tool(
+        dict(event, hook_event_name="PreToolUse", tool_input={"command": "git status"})
+    )
+    post = host._claude_post_tool(dict(event, hook_event_name="PostToolUse"))
+    stop = host._stop_gate_decision(event, strict=True)
+    assert stop.get("decision") != "block"
+    assert pre.get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+    for reply in (pre, post, stop):
+        assert verdict in reply["systemMessage"]
+        assert "private/target" not in str(reply)
+        assert "CF VERIFIED" not in str(reply)
+
+
 def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -8154,3 +8205,65 @@ def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
     enf = cli_agent._governor_hook(event, "pre_tool_use")
     assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
     assert enf["advisory_verdict"] == "DENY"
+
+
+def test_governor_transient_writer_retries_only_before_transaction(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+    from factoryline import platform_adapters as pa
+
+    ledger = pa.ShadowLedger(tmp_path / "ledger.sqlite3")
+    with closing(sqlite3.connect(ledger.db_path, isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        sleeps = []
+
+        def release_writer(seconds):
+            sleeps.append(seconds)
+            holder.execute("ROLLBACK")
+
+        monkeypatch.setattr(pa.time, "sleep", release_writer)
+        with pa._hook_budget():
+            written = ledger.record_heartbeat("test")
+            holder.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError) as error:
+                ledger.record_heartbeat("test")
+            assert pa.governor_database_busy(error.value)
+        assert sleeps == [0.02]
+    assert ledger.verify_chain() == (1, written["entry_sha256"])
+
+
+@pytest.mark.parametrize("enforce", [False, True])
+def test_governor_storage_failure_visible_on_hooks_without_verification(
+    tmp_path, monkeypatch, capsys, enforce
+):
+    from factoryline import cli_agent as host
+
+    (tmp_path / ".factory").mkdir()
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce" if enforce else "shadow")
+
+    def fail(**kwargs):
+        raise OSError("private/file/contents")
+
+    monkeypatch.setattr(host, "_run_governor_shadow_hook", fail)
+    monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
+    monkeypatch.setattr(host, "_read_session", lambda *_: [])
+    monkeypatch.setattr(host, "_verified_by", lambda *_: "factory check")
+    event = {
+        "cwd": str(tmp_path),
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo hello"},
+    }
+    pre = host._claude_pre_tool(dict(event, hook_event_name="PreToolUse"))
+    post = host._claude_post_tool(dict(event, hook_event_name="PostToolUse"))
+    stop = host._stop_gate_decision(event, strict=True)
+    assert (stop.get("decision") == "block") is enforce
+    assert (
+        pre.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+    ) is enforce
+    for reply in (pre, post, stop):
+        assert "retry the check" in str(reply)
+        assert "CF VERIFIED" not in str(reply)
+        assert "private/file" not in str(reply)
+    assert "private/file" not in capsys.readouterr().err

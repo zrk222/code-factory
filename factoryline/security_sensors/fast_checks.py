@@ -35,7 +35,7 @@ from typing import Any
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
 from ..runtime_audit_process import _scan_auth_key, git_inventory_names, source_language
-from ..worker_budget import optimal_worker_count, ordered_work
+from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
     EXT_LANG,
@@ -43,6 +43,7 @@ from .core import (
     iter_source_files,
     scan_tree,
     _workflow_structure,
+    _scan_work,
 )
 from ..launch_check_audit import (
     _client_rows,
@@ -237,13 +238,7 @@ def _inspect_staged_text(root, scheduled, toml):
         problem = _staged_text_problem((root / name).read_bytes(), kind, toml, name)
         return name, kind, problem
 
-    if len(scheduled) >= 16:
-        workers = optimal_worker_count(
-            "io_bound", items=len(scheduled), env_var="FACTORY_SCAN_WORKERS", cap=12
-        )
-        if workers > 1:
-            return ordered_work(inspect_one, scheduled, workers)
-    return map(inspect_one, scheduled)
+    return _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
 
 
 def _sensor_cache_path(root: Path) -> Path | None:
@@ -478,28 +473,6 @@ def run_fast_checks(
     )
     out["findings"] = rows
     return out
-
-
-def format_dependency_checks(dependencies: dict) -> str:
-    state = dependencies.get("state")
-    if state in ("OK", "PARTIAL"):
-        return (
-            f"deps     : {dependencies['checked_count']} packages from {len(dependencies['manifests'])} manifest(s): "
-            f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
-            f"{dependencies['unpinned_count']} unpinned"
-            + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
-            + (
-                " (manifest coverage incomplete)"
-                if len(dependencies.get("manifest_sha256", dependencies["manifests"]))
-                != len(dependencies["manifests"])
-                else ""
-            )
-        )
-    if state == "NO_MANIFESTS":
-        return "deps     : no requirements or lockfiles found"
-    if state == "ERROR":
-        return f"deps     : check failed ({dependencies.get('message', '')})"
-    return ""
 
 
 def _pattern_summary(patterns, limit):

@@ -88,6 +88,7 @@ from .cli_runtime_proof import (
     _run_first_proof_on_repo as _run_first_proof_on_repo,
 )
 from .cli_ide import (
+    _scan_result_line as _scan_result_line,
     _find_test_fn as _find_test_fn,
     _suggest_assertion_diff as _suggest_assertion_diff,
     _assert_upgrade as _assert_upgrade,
@@ -3279,70 +3280,6 @@ def _print_repo_scan(
             "details  : factory scan . --explain adds the coverage scope, "
             "exit-code legend and evidence notes"
         )
-
-
-_BLOCKING_SEVERITIES = ("CRITICAL", "HIGH")
-# Findings that mean "could not check", not "found a problem".
-_UNJUDGED_RULES = {
-    "SECURITY_AUDIT_INCOMPLETE",
-    "SECURITY_SOURCE_TOO_LARGE",
-    "SECURITY_SOURCE_UNREADABLE",
-    "SECURITY_FINDING_CONSERVATION_FAILED",
-}
-
-
-def _scan_result_line(result: dict) -> tuple[str, str]:
-    """One plain sentence a newcomer can act on, ahead of the evidence detail."""
-    gate = result.get("gate") or {}
-    accepted = {row.get("finding_id") for row in gate.get("accepted_findings", [])}
-    findings = [
-        r for r in _scan_findings(result) if r.get("finding_id") not in accepted
-    ]
-    unjudged = [r for r in findings if r.get("code") in _UNJUDGED_RULES]
-    severities = [
-        str(r.get("severity", "")).upper() for r in findings if r not in unjudged
-    ]
-    blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
-    if gate.get("decision") == "FAIL":
-        suffix = f"; {len(accepted)} accepted by the baseline" if accepted else ""
-        count = _plural(gate["failing"], "new finding")
-        return f"{count} at {gate['threshold']} or above{suffix}.", "red"
-    if accepted and gate.get("decision") == "PASS" and severities:
-        return (
-            f"{_plural(len(severities), 'new finding')} below the {gate['threshold']} threshold; "
-            f"{len(accepted)} accepted by the baseline.",
-            "bold",
-        )
-    if blocking and gate.get("decision") != "BLOCKED":
-        count = sum(s in _BLOCKING_SEVERITIES for s in severities)
-        detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
-        return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
-    blocked = result.get("state") in {"BLOCKED", "INVALID"}
-    if (
-        unjudged
-        or gate.get("decision") == "BLOCKED"
-        or (blocked and gate.get("decision") != "PASS")
-    ):
-        return "The scan could not check everything; see why below.", "red"
-    from .security_sensors.fast_checks import launch_headline
-
-    if launch := launch_headline(result.get("fast_checks")):
-        return launch, "red"
-    if severities:
-        return (
-            f"No blocking problems; {_plural(len(severities), 'note')} below.",
-            "bold",
-        )
-    if accepted:
-        return f"No new problems; {len(accepted)} accepted by the baseline.", "green"
-    coverage = result.get("static_security", {}).get("audit_coverage", {})
-    coverage = coverage.get("python_ast_security", coverage)
-    checked = _plural(coverage.get("files_audited", 0), "Python file")
-    if result.get("source_partition"):
-        return f"No problems in this partition ({checked}); scan the others.", "bold"
-    if result.get("state") == "PASS" and result.get("verdict") == "PASS":
-        return f"No problems found in {checked}.", "green"
-    return f"No problems found in {checked} (static checks; coverage below).", "bold"
 
 
 class FactoryParser(argparse.ArgumentParser):
