@@ -1811,8 +1811,9 @@
     #pair-count {font-variant-numeric:tabular-nums}
     #brief-event {font-size:clamp(11px,2.65cqi,.8rem);font-weight:650;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
     .meter-stream {display:flex;align-items:center;gap:6px;justify-content:space-between}
-    #output-rate {margin-left:auto;white-space:nowrap;font:600 11px/1.45 ui-monospace,monospace;
+    #output-rate {margin-left:auto;display:flex;align-items:center;gap:4px;white-space:nowrap;font:600 12px/1.35 ui-monospace,monospace;
       padding:0 5px;background:#102435;color:#cdeafa;border:1px solid #496679;border-radius:4px}
+    #output-rate svg {width:clamp(30px,13cqi,64px);height:14px;color:#70f3ca}
     #output-rate b {color:#70f3ca;font-variant-numeric:tabular-nums}
     #brief-event[data-tone="saved"] {color:var(--accent)}
     #brief-event[data-tone="more"] {color:var(--warm)}
@@ -1900,9 +1901,15 @@
     [data-cf-mode="factory"] .foundry-scene {position:absolute;inset:0;max-height:none}
     [data-cf-mode="factory"] .foundry-flat {position:absolute;inset:auto 0 58px;width:100%;height:calc(100% - 156px);max-height:none}
     [data-cf-mode="factory"] .foundry-top {
-      grid-row:1;z-index:1;min-height:46px;margin:8px 8px 0;padding:4px 5px 4px 11px;border:1px solid var(--border-strong);
-      border-left:4px solid var(--muted);border-radius:9px;background:var(--plate);
+      grid-row:1;z-index:1;min-height:23px;margin:5px 8px 0;padding:0 3px 0 7px;border:1px solid var(--border-strong);
+      border-left:3px solid var(--muted);border-radius:6px;background:var(--plate);
+      font-size:.8rem;line-height:1.3;gap:2px 6px;align-self:start;
     }
+    [data-cf-mode="factory"] .foundry-title-wrap {gap:1px 7px;padding-block:1px}
+    [data-cf-mode="factory"] #foundry-floor #foundry-jump {
+      position:relative;min-height:24px;padding:1px 7px;font-size:inherit;line-height:1.25;
+    }
+    [data-cf-mode="factory"] #foundry-jump::after {content:"";position:absolute;inset:-5px -2px}
     [data-cf-mode="factory"] [data-cooking="true"] .foundry-top {border-left-color:var(--warm)}
     [data-cf-mode="factory"] [data-waiting="true"] .foundry-top {border-left-color:var(--warm)}
     [data-cf-mode="factory"] [data-sealed="true"] .foundry-top {border-left-color:var(--accent)}
@@ -1917,7 +1924,7 @@
     .game-hud button:focus-visible,[data-cf-mode="factory"] .foundry-stage-pills button:focus-visible {outline:3px solid var(--accent);outline-offset:-1px}
     .game-hud svg {width:15px;height:15px;flex:none;fill:currentColor}
     #game-hud .cpu-panel {color:#c5fbe9;background:#112333;border-color:#486477;
-      font:700 .75rem/1.1 ui-monospace,monospace;gap:3px;padding:2px 5px;pointer-events:none;min-height:27px}
+      font:700 max(12px,.75rem)/1.1 ui-monospace,monospace;gap:3px;padding:2px 5px;pointer-events:none;min-height:27px}
     #game-hud .cpu-panel svg {width:clamp(34px,9vw,100px);height:18px;fill:none}
     .cpu-panel span {min-width:4ch;text-align:right}
     #game-hud .cpu-panel:first-of-type {margin-left:auto}
@@ -1954,9 +1961,10 @@
       font-size:.86rem;
     }
     [data-cf-mode="factory"] .foundry-stage-pills button {
-      min-height:52px;padding:6px 2px;border-radius:0;background:var(--panel);
-      color:var(--text);line-height:1.5;box-shadow:inset 0 3px 0 transparent;
+      position:relative;min-height:39px;padding:1px 2px;border-radius:0;background:var(--panel);
+      color:var(--text);line-height:1.25;box-shadow:inset 0 3px 0 transparent;
     }
+    [data-cf-mode="factory"] .foundry-stage-pills button::after {content:"";position:absolute;inset:-5px 0 0}
     [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="active"] {box-shadow:inset 0 3px 0 var(--warm);text-decoration:none;color:var(--warm)}
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="done"] {box-shadow:inset 0 3px 0 var(--accent);color:var(--accent)}
@@ -1967,7 +1975,11 @@
     .stage-pips i {width:7px;height:5px;border-radius:1px;border:1px solid var(--muted)}
     .stage-pips i[data-lit="true"] {background:var(--accent);border-color:var(--accent)}
     [data-cf-mode="factory"] #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin:9px 10px 0}
-    [data-cf-mode="factory"] #foundry-floor #focus-step {width:auto}
+    [data-cf-mode="factory"] #foundry-floor #focus-step {
+      width:auto;position:relative;height:32.5px;gap:6px;font-size:max(12px,.85rem);
+    }
+    /* Keep a 44px tap target across the gutters without enlarging the strip. */
+    [data-cf-mode="factory"] #foundry-floor #focus-step::after {content:"";position:absolute;inset:-7px 0}
     @media(max-width:420px) {
       .game-hud>* {padding-inline:8px;gap:5px}
       [data-cf-mode="factory"] .foundry-stage-pills {font-size:.8rem}
@@ -2154,7 +2166,7 @@
       .foundry-top,.game-hud>* {border-radius:6px;background:var(--fx-key),color-mix(in srgb,var(--panel) 95%,transparent);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge)}
       #game-hud {gap:5px;align-items:center}
       #game-hud button {min-height:27px;padding:2px 5px;font-size:.8125rem;gap:4px;position:relative}
-      #game-hud button::before {content:"";position:absolute;inset:-7px 0 -10px}
+      #game-hud button::before {content:"";position:absolute;inset:-7px 0 -13px}
       #hud-streak svg {width:12px;height:12px}
       #hud-badges .hud-medals {gap:2px}
       #hud-badges .hud-medals i {width:10px;height:10px}
@@ -2173,7 +2185,7 @@
       .foundry-stage-pills {gap:2px;background:var(--fx-edge);border-top:2px solid var(--fx-edge)}
       .foundry-stage-pills button {background:var(--fx-key),var(--panel-2);font-family:var(--fx-label);letter-spacing:.03em}
       .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:var(--fx-key),color-mix(in srgb,var(--accent) 14%,var(--panel-2))}
-      .stage-level {width:fit-content;margin:2px auto 0;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0}
+      .stage-level {width:fit-content;margin:1px auto 0;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0;line-height:1.2}
       .stage-pips i[data-lit="true"] {background:var(--fx-ok);border-color:var(--fx-ok)}
       #focus-step {
         padding:0 12px 0 20px;border:1px solid var(--fx-edge);border-radius:6px;color:var(--text);
@@ -2265,15 +2277,16 @@
         /* Counters: number above name, one short row. */
         #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin-top:6px}
         #foundry-floor #summary {gap:5px}
-        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:50px;padding:0 2px}
-        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;font-size:1.15rem;line-height:1.5}
-        #foundry-floor #summary .stat-label {gap:0;line-height:1.5;order:2}
-        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.5;white-space:nowrap}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:37px;padding:0 2px;overflow:visible}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;margin:0;font-size:1.05rem;line-height:1.18}
+        #foundry-floor #summary .stat-label {gap:0;line-height:1.2;order:2}
+        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.2;white-space:nowrap}
+        #foundry-floor #summary .stat-label .stat-jump::after {inset:-5px 0}
         #foundry-floor #summary .stat-label .stat-jump::before {display:none}
         /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
-        #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:20px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
-        #foundry-floor #attention-card {overflow:visible}
-        #foundry-floor #summary #prior-checks::before {content:"History";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:20px}
+        #foundry-floor #summary #prior-checks:not([hidden]) {position:relative;order:3;width:100%;height:15px;min-height:0;margin:0;padding:0;overflow:visible;font-size:0;text-align:center;white-space:nowrap}
+        #foundry-floor #summary #prior-checks::before {content:"History";display:inline;float:none;margin:0;color:var(--warm);font-size:max(12px,.8rem);line-height:15px}
+        #foundry-floor #summary #prior-checks::after {bottom:-29px}
         #foundry-floor #token-savings {padding:0 8px}
         #meter-table {line-height:1.5}
         #meter-table :is(td,th) {padding-block:0}
@@ -2526,6 +2539,7 @@
       </div>
     </header>
 
+    <p id="reconnect-help" role="status" hidden>Still retrying. If Live stopped, run <code>factory-live --root . --attach</code> in your project and open the link it prints.</p>
     <p id="view-hint" role="status"></p>
     <section id="senior-strip" aria-label="Project and current audit">
       <div><b id="senior-project">Workspace</b><span id="senior-ref">Checking Git</span></div>
@@ -2844,6 +2858,15 @@
         <span class="stat-sub">Matched retries · retained history</span>
       </article>
       <article id="token-savings" class="stat-card stat-tokens token-savings" data-empty="true">
+        <div class="meter-stream">
+          <div id="brief-event" role="status" aria-atomic="true" hidden></div>
+          <span id="output-rate" title="Output tokens per second between recent editor reports, including tool time. A dash means no fresh sample.">
+            <svg aria-hidden="true" viewBox="0 0 60 14" preserveAspectRatio="none">
+              <polyline id="rate-trace" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <b>—</b> tok/s
+          </span>
+        </div>
         <table id="meter-table" aria-label="Code Factory token performance">
           <thead><tr>
             <th scope="col"><i id="meter-signal" aria-hidden="true"></i> Tokens</th>
@@ -2867,10 +2890,6 @@
           <span><span id="meter-source">Local</span> <span id="usage-delta" hidden></span></span>
           <span id="pair-count">No matched runs</span>
           <button id="meter-open" type="button" aria-controls="token-lab" aria-label="Usage details">Details</button>
-        </div>
-        <div class="meter-stream">
-          <div id="brief-event" role="status" aria-atomic="true" hidden></div>
-          <span id="output-rate" title="Output tokens per second between recent editor reports, including tool time. A dash means no fresh sample."><b>—</b> tok/s</span>
         </div>
         <span id="meter-warning" role="status" hidden></span>
       </article>
@@ -3717,7 +3736,7 @@
     });
 
     let timer;
-    let inFlight = false;
+    let inFlight = null;
     let paused = false;
     const pause = document.getElementById("pause");
     pause.addEventListener("click", () => {
@@ -4591,15 +4610,26 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
-    let rateTimer;
+    let rateTimer, rateHistory=[];
     function paintOutputRate(native) {
       const value=document.querySelector("#output-rate b");
       clearTimeout(rateTimer);
-      const age=Date.now()-native?.rate_at*1000, rate=native?.output_rate;
+      const now=Date.now(), stamp=native?.rate_at*1000, age=now-stamp, rate=native?.output_rate;
       const recent=Number.isFinite(rate) && rate>0 && age>=0 && age<30000 &&
         !paused && !failures && !document.hidden && native.age==="current";
       value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";
-      if (recent) rateTimer=setTimeout(()=>{value.textContent="—";},30000-age);
+      const last=rateHistory.at(-1);
+      if (!recent || (last && (last.source!==native.source || stamp<last.stamp))) rateHistory=[];
+      if (recent) {
+        if (rateHistory.at(-1)?.stamp===stamp) rateHistory.pop();
+        rateHistory.push({stamp,rate,source:native.source});
+        rateHistory=rateHistory.filter(sample=>now-sample.stamp<30000);
+        rateTimer=setTimeout(()=>paintOutputRate(native),30000-now+rateHistory[0].stamp);
+      }
+      const peak=Math.max(...rateHistory.map(sample=>sample.rate));
+      const points=rateHistory.map(sample=>
+        (58-(stamp-sample.stamp)/500)+","+(12-10*sample.rate/peak));
+      document.getElementById("rate-trace").setAttribute("points",points.join(" "));
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
     document.addEventListener("visibilitychange",()=>{ if (document.hidden) paintOutputRate(null); });
@@ -7701,6 +7731,9 @@
     }
     function stopStream() {
       ++streamRevision;
+      inFlight?.abort();
+      inFlight = null;
+      finishRetry();
       tokenRefreshPromise = null;
       streamDisabled = false;
       clearTimeout(streamReconnectTimer);
@@ -7768,9 +7801,8 @@
             try {
               const frame = JSON.parse(dataLines.join("\n"));
               if (current()) {
-                paint(frame);
-                streamFailures = failures = 0;
-                reconnect.hidden = true;
+                paintConnected(frame);
+                streamFailures = 0;
                 frameId = /^event: frame\nid: ([a-f0-9]{64})\n/.exec(chunk)?.[1];
                 ++streamRevision;
                 setStreamState(true);
@@ -7808,14 +7840,30 @@
     }
     let failures = 0;
     const reconnect = document.getElementById("reconnect");
+    const reconnectHelp = document.getElementById("reconnect-help");
+    function finishRetry() {
+      reconnect.disabled = false;
+      reconnect.textContent = "Reconnect";
+    }
+    function paintConnected(frame) {
+      const previous = failures;
+      failures = 0;
+      try { paint(frame); }
+      catch (error) { failures = previous; throw error; }
+      finishRetry();
+      reconnectHelp.hidden = reconnect.hidden = true;
+    }
     reconnect.addEventListener("click", () => {
       streamFailures = 0;
-      streamDisabled = false;
       clearTimeout(timer);
       stopStream();
+      idleTag = null;
+      reconnectHelp.hidden = true;
+      reconnect.disabled = true;
+      reconnect.textContent = "Retrying…";
       signal("idle", "Connecting");
-      poll();
-      startStream();
+      if (paused) pause.click();
+      else kickReconnect();
     });
     function pollSignal() {
       if (typeof AbortSignal.timeout === "function") return AbortSignal.timeout(3500);
@@ -8175,13 +8223,21 @@
       if (inFlight || streamActive || paused || document.hidden || !agentEpoch) return;
       const readRevision = streamRevision;
       const generation=checkGeneration;
-      inFlight = true;
+      const request = inFlight = new AbortController();
+      const deadline = setTimeout(() => request.abort(), 3500);
       try {
         const headers = {"X-Factory-Studio-Token": token};
         if (idleTag && !isActive) headers["If-None-Match"] = idleTag;
         const epoch=agentEpoch;
-        const response = await fetch("/api/live", {headers, signal: pollSignal(), redirect: "error"});
+        const read = () => fetch("/api/live", {headers, signal: request.signal, cache: "no-store", redirect: "error"});
+        let response = await read();
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
+        if (response.status === 403 && await refreshSessionToken()) {
+          headers["X-Factory-Studio-Token"] = token;
+          delete headers["If-None-Match"];
+          response = await read();
+          if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
+        }
         if (response.status === 304 && headers["If-None-Match"]) {
           failures = 0;
           reconnect.hidden = true;
@@ -8192,26 +8248,22 @@
           if (!controls.hidden && Date.now() >= nextCheck) checkReports();
           return;
         }
-        if (response.status === 403 && await refreshSessionToken()) {
-          idleTag = null;
-          return;
-        }
         if (!response.ok) throw new Error("Activity unavailable");
         const data = await response.json();
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
-        failures = 0;
         if (!paused && !document.hidden) {
-          paint(data);
+          paintConnected(data);
           bindAgentFrame(epoch);
           refreshScope();
           paintAgent();
           idleTag = isActive ? null : response.headers.get("ETag");
         }
-        reconnect.hidden = true;
       } catch {
         if (generation!==checkGeneration || readRevision!==streamRevision || streamActive) return;
         idleTag = null;
         if (!paused && !document.hidden) {
+          if (reconnect.disabled) reconnectHelp.hidden = false;
+          finishRetry();
           failures++;
           reconnect.hidden = false;
           if (failures < 2) {
@@ -8254,7 +8306,9 @@
           }
         }
       } finally {
-        inFlight = false;
+        clearTimeout(deadline);
+        if (inFlight !== request) return;
+        inFlight = null;
         clearTimeout(timer);
         timer = null;
         const paceKey = document.documentElement.dataset.cfPace || "turbo";

@@ -14131,6 +14131,7 @@ def _factory_scene(
             page.goto(f"http://studio.test/activity?view={view}")
             api.expect(page.locator("#hud-streak")).to_have_text("Streak 0")
             page.evaluate("""() => {
+              window.livePoll=poll;
               poll=()=>{};
               window.command=(action,status,brick="factory",ms=400)=>({brick,action,status,elapsed_ms:ms,exit_code:0,
                 started_at:new Date().toISOString()});
@@ -14390,6 +14391,46 @@ def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
     assert not observe_output_rate(path, "local", 14, tmp_path.parent)
 
 
+def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        page.evaluate("""() => {
+          clearTimeout(timer);
+          stopStream();
+          poll=window.livePoll;
+          failures=3;
+          reconnect.hidden=false;
+          isActive=false;
+          idleTag="stale";
+          paintFoundryFloor();
+          window.reads=[];
+          const native=window.fetch;
+          window.fetch=(url,opts)=>{
+            if(url==="/api/live/stream") return Promise.resolve(new Response("",{status:404}));
+            if(url!=="/api/live") return native(url,opts);
+            reads.push(opts);
+            if(reads.length===1) return new Promise((_,reject)=>
+              opts.signal.addEventListener("abort",()=>reject(new Error("cancelled"))));
+            if(!window.onlineAgain) return Promise.reject(new Error("offline"));
+            return Promise.resolve(Response.json({...base,restored:true}));
+          };
+          poll();
+        }""")
+        button = page.locator("#reconnect")
+        button.click()
+        expect(page.locator("#reconnect-help")).to_contain_text(
+            "factory-live --root . --attach"
+        )
+        expect(page.locator("#reconnect-help")).to_be_visible()
+        assert page.evaluate("""reads[0].signal.aborted &&
+          reads[0].headers["If-None-Match"]==="stale" && !("If-None-Match" in reads[1].headers)""")
+        page.evaluate("clearTimeout(timer); window.onlineAgain=true")
+        button.click()
+        expect(button).to_be_hidden()
+        expect(page.locator("#reconnect-help")).to_be_hidden()
+        expect(page.locator("#foundry-status-pill")).not_to_have_text("Disconnected")
+        assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
+
+
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
     from factoryline.telemetry import live_deadline
@@ -14404,6 +14445,22 @@ def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     assert not live_deadline({"verdict": "BLOCK"}, coverage)
     with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
         rack = page.locator("#rack-count")
+        assert page.evaluate("""() => {
+          const bar=document.querySelector(".foundry-top");
+          const copy=bar.cloneNode(true);
+          copy.querySelector("#foundry-status-pill").textContent="Disconnected";
+          copy.querySelector("#foundry-now-cooking").textContent="Live updates stopped.";
+          copy.querySelector("#foundry-jump").hidden=true;
+          copy.querySelector("#foundry-handoff-chip").hidden=true;
+          bar.after(copy);
+          const fits=copy.offsetHeight>=22 && copy.offsetHeight<=24 &&
+            copy.scrollWidth<=copy.clientWidth;
+          copy.remove();
+          const stages=[...document.querySelectorAll("#foundry-stage-pills > button")];
+          return fits && stages.length===4 && stages.every(step=>
+            step.offsetHeight>=38 && step.offsetHeight<=40 && step.scrollWidth<=step.clientWidth &&
+            step.scrollHeight<=step.clientHeight);
+        }""")
         expect(rack).to_have_text("0 files")
         page.evaluate(
             """row => {
@@ -14421,8 +14478,29 @@ def test_live_factory_file_rack_and_cpu_samples(tmp_path):
           paintOutputRate({age:"current",rate_at:Math.floor(Date.now()/1000),output_rate:32});
           return [sceneInput.landing,document.querySelector("#output-rate b").textContent];
         }""") == [2, "32"]
-        page.evaluate("paintOutputRate(null)")
+        for width in (515, 360):
+            page.set_viewport_size({"width": width, "height": 686})
+            assert page.evaluate("""() => {
+              const meter=document.querySelector("#output-rate");
+              const card=document.querySelector("#token-savings");
+              const height=card.offsetHeight;
+              const sample={age:"current",source:"codex",rate_at:Math.floor(Date.now()/1000)-2,output_rate:16};
+              paintOutputRate(sample);
+              sample.rate_at+=1;
+              sample.output_rate=32;
+              paintOutputRate(sample);
+              paintOutputRate(sample);
+              const points=document.querySelector("#rate-trace").points;
+              return points.length===2 && points[0].y>points[1].y &&
+                meter.getBoundingClientRect().bottom<=document.querySelector("#meter-table").getBoundingClientRect().top &&
+                card.offsetHeight===height && card.scrollWidth<=card.clientWidth;
+            }""")
+        page.evaluate(
+            "paintOutputRate({age:'current',rate_at:Date.now()/1000-31,output_rate:32})"
+        )
         expect(page.locator("#output-rate b")).to_have_text("—")
+        assert page.locator("#rate-trace").get_attribute("points") == ""
+        page.set_viewport_size({"width": 456, "height": 686})
         readings = page.evaluate("""() => {
           paint({...base,project:"other",operations:[],daily_check:null});
           report({...batch,exit_code:2});
@@ -14846,11 +14924,13 @@ _FACTORY_STRIP_READING = """async state => {
 }"""
 
 
-def _assert_one_row_strip(page):
+def _assert_one_row_strip(page, mode):
     names = page.evaluate("Object.keys(strip)")
     seen = {n: page.evaluate(_FACTORY_STRIP_READING, n) for n in names}
     for state in seen.values():
-        assert 43.9 <= state["height"] <= 44.1, state
+        assert state["height"] == pytest.approx(
+            32.5 if mode == "factory" else 44, abs=0.1
+        ), state
         assert not state["cut"] and state["size"] >= 12 and state["wide"] <= 0, state
         assert state["name"].startswith(state["lead"]), state
     assert seen["timeout"]["lead"] == "Scan timed out"
@@ -14874,7 +14954,7 @@ def test_live_next_action_is_one_row_and_opens_the_whole_reason(tmp_path, mode):
         )
         for width in (360, 410, 450, 1280):
             page.set_viewport_size({"width": width, "height": 591})
-            _assert_one_row_strip(page)
+            _assert_one_row_strip(page, mode)
         page.set_viewport_size({"width": 410, "height": 591})
         page.evaluate("strip.timeout()")
         page.locator("#focus-step").click()
@@ -14946,6 +15026,10 @@ def test_live_factory_failed_scan_page_is_short_and_keeps_every_detail(tmp_path)
 
 def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
     with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        counters = page.locator("#summary .stat-card:not(.stat-tokens)")
+        assert (
+            counters.evaluate_all("cards => cards.map(c => c.offsetHeight)") == [37] * 4
+        )
         page.evaluate("""() => {
           const old={brick:"factory",action:"scan",status:"finished",exit_code:2,
             verdict:"INCOMPLETE",started_at:"2026-01-01T00:00:00Z",history_only:true};
@@ -14975,7 +15059,13 @@ def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
                 stacked:rows.every((r,i) => !i || r.top>=rows[i-1].bottom-1)};
             }""")
             assert tile["inside"] and tile["stacked"] and tile["drawn"], (width, tile)
-            assert tile["height"] <= 110, (width, tile)
+            if width <= 880:
+                heights = counters.evaluate_all(
+                    "cards => cards.map(c => c.offsetHeight)"
+                )
+                assert heights == [52] * 4, (width, heights)
+            else:
+                assert tile["height"] <= 110, (width, tile)
             assert tile["tap"] >= 44 or width > 880, (width, tile)
 
 
