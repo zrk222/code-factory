@@ -1,6 +1,6 @@
 {
   "name": "code-factory-opencode",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Native OpenCode CF and ForgeLine audit tools with explicit evidence freshness and limits.",
   "type": "module",
   "exports": { ".": "./dist/index.js" },

@@ -7,7 +7,7 @@
 <p>FactoryLine connects code changes, audit findings, tests, and repair candidates to local, source-bound receipts.</p>
 <p>Start with a single failing check or review a Change List before handing it back to your team. Run feature Assembly through the companion CLI.</p>
 <p><a href="https://github.com/zrk222/code-factory#10-reasons-for-beginners">10 reasons for beginners</a> · <a href="https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers">10 reasons for senior engineers</a></p>
-<h4>Local evidence in 2.0.0</h4>
+<h4>Local evidence in 2.1.0</h4>
 <p>Hand Junie the verdict first. In a <a href="https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session">three-report CLI sample</a>, CF briefs used 35,253 fewer input tokens (36,124 to 871) and kept all three verdicts.</p>
 
 <p><a href="https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint">Codex, Claude Code and Antigravity comparison</a>. Two local adapter reports took 3,116 tokens in brief form and 5,247 in full.</p>
@@ -24,6 +24,7 @@
 <p><a href="https://github.com/zrk222/code-factory">Documentation</a> | <a href="https://github.com/zrk222/code-factory/issues">Report an issue</a></p>
     ]]></description>
     <change-notes><![CDATA[
+<p><strong>2.1.0</strong> Use the companion Code Factory 0.56.2 CLI to review unresolved checks and recheck the affected workspace before delivery.</p>
 <p><strong>2.0.0:</strong> Step through findings and copy a focused Junie brief. New checks adapt to indexing, available CPU and Power Save Mode. Follow the recheck in Live.</p>
 <p><a href="https://github.com/zrk222/code-factory/blob/main/editors/intellij/CHANGELOG.md">Earlier release notes</a></p>
     ]]></change-notes>

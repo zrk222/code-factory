@@ -86,6 +86,29 @@ def changed_scan_paths(root: Path):
     return base, sorted(paths), sorted(staged & unstaged)
 
 
+def _capture_scan_configuration(root, target, bindings, omitted):
+    config = {}
+    for name in (
+        "factory.toml",
+        "pyproject.toml",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "mypy.ini",
+        "pyrightconfig.json",
+    ):
+        if name in bindings:
+            config[name] = bindings[name]
+        elif name not in omitted and (
+            (root / name).exists() or (root / name).is_symlink()
+        ):
+            raw, _ = _source_bytes(root, name)
+            config[name] = sha256(raw).hexdigest()
+            if name != "factory.toml":
+                (target / name).write_bytes(raw)
+    return config
+
+
 def capture_changed_sources(root, base, paths, divergent, target):
     """Copy the selected working files and bind the scan to their exact bytes."""
     if len(paths) > MAX_SECURITY_SOURCE_FILES:
@@ -106,25 +129,7 @@ def capture_changed_sources(root, base, paths, divergent, target):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(raw)
         bindings[name] = sha256(raw).hexdigest()
-    config = {}
-    for name in (
-        "factory.toml",
-        "pyproject.toml",
-        "pytest.ini",
-        "setup.cfg",
-        "tox.ini",
-        "mypy.ini",
-        "pyrightconfig.json",
-    ):
-        if name in bindings:
-            config[name] = bindings[name]
-        elif name not in omitted and (
-            (root / name).exists() or (root / name).is_symlink()
-        ):
-            raw, _ = _source_bytes(root, name)
-            config[name] = sha256(raw).hexdigest()
-            if name != "factory.toml":
-                (target / name).write_bytes(raw)
+    config = _capture_scan_configuration(root, target, bindings, omitted)
     scope = dict(
         scope="changed",
         merge_base=base,

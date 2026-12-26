@@ -15581,3 +15581,80 @@ def test_live_recheck_staged_matches_only_same_root_and_profile(
             boot._recheck_input(root, root, opts, 0)
     else:
         assert boot._recheck_input(root, root, opts, 0)[2] == failure
+
+
+def test_assembly_input_id_binds_checkout_and_complete_spec(tmp_path):
+    from factoryline.receipt_index import assembly_input_id
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for checkout in (first, second):
+        (checkout / "specs").mkdir(parents=True)
+        (checkout / "specs" / "feature.md").write_bytes(b"a" * 65537)
+    original = assembly_input_id(first, "feature")
+    assert original and original != assembly_input_id(second, "feature")
+    (first / "specs" / "feature.md").write_bytes(b"a" * 65536 + b"b")
+    assert assembly_input_id(first, "feature") != original
+    assert assembly_input_id(first, "missing") is None
+    with pytest.raises(ValueError, match="explicit Assembly feature"):
+        assembly_input_id(first, "../feature")
+
+
+def test_assembly_scope_requires_current_binding_and_exact_invocation(tmp_path):
+    from factoryline.receipt_index import (
+        ASSEMBLY_FLAGS,
+        assembly_input_id,
+        assembly_scope,
+    )
+
+    spec = tmp_path / "specs" / "feature.md"
+    spec.parent.mkdir()
+    spec.write_text("v1")
+    args = (
+        "continue",
+        "feature",
+        *ASSEMBLY_FLAGS,
+        assembly_input_id(tmp_path, "feature"),
+    )
+    scope = assembly_scope((tmp_path, args))
+    preview = assembly_scope((tmp_path, (*args, "--dry-run")))
+    assert scope and preview and scope != preview
+    for invalid in (
+        [],
+        (tmp_path,),
+        (tmp_path, list(args)),
+        (tmp_path, args[:6]),
+        (tmp_path, ("assemble", *args[1:])),
+        (tmp_path, (*args[:2], "--bad", *args[3:])),
+        (tmp_path, (*args, "--force")),
+        (tmp_path, (*args[:6], "")),
+        (tmp_path, ("continue", "../feature", *args[2:])),
+    ):
+        assert assembly_scope(invalid) is None
+    spec.write_text("v2")
+    assert assembly_scope((tmp_path, args)) is None
+    assert (
+        assembly_scope((tmp_path, (*args[:6], assembly_input_id(tmp_path, "feature"))))
+        == scope
+    )
+
+
+@pytest.mark.parametrize(
+    ("app", "amount", "reply"),
+    [
+        ("antigravity-0123456789ab", 0, None),
+        ("antigravity-0123456789ab", None, "reply"),
+        ("antigravity-0123456789a", None, None),
+        ("other-session", None, None),
+        ("codex-session", True, None),
+        ("claude-session", 2**63, None),
+        ("codex-session", -1, None),
+    ],
+)
+def test_install_totals_invalid_observation_never_opens_storage(
+    tmp_path, monkeypatch, app, amount, reply
+):
+    from factoryline import telemetry
+
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    assert telemetry.install_totals(tmp_path, app, amount, reply=reply) is None
+    assert not list(tmp_path.iterdir())

@@ -81,7 +81,7 @@ CodeRabbit can consume completed neutral GitHub Check output when configured. PR
 ## Try a local check
 
 ```sh
-python -m pip install factoryline-code-factory==0.56.1
+python -m pip install factoryline-code-factory==0.56.2
 factory first-proof --root .
 ```
 
@@ -95,7 +95,7 @@ The optional [RED-TEAM bridge](https://github.com/zrk222/code-factory/blob/main/
 
 ## Versions and limits
 
-[Code Factory 0.56.1](https://github.com/zrk222/code-factory/releases/tag/v0.56.1)
+[Code Factory 0.56.2](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
 is the core used in the install example. Editor packages ship separately.
 [Release channels](https://github.com/zrk222/code-factory/blob/main/docs/RELEASE_CHANNELS.md).
 

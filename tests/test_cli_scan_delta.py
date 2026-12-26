@@ -133,3 +133,60 @@ def test_delta_retains_unrelated_paths_and_rejects_incomplete_observations():
     current["static_security"]["audit_coverage"]["complete"] = False
     with pytest.raises(ValueError, match="incomplete"):
         _compare(old, current)
+
+
+def test_compare_scan_reports_unauthenticated_history_without_overwriting_it(
+    tmp_path, monkeypatch, capsys
+):
+    from argparse import Namespace
+    from factoryline import cli_scan_delta
+    from factoryline.cli_scan_delta import compare_scan, print_delta
+
+    history = tmp_path / "observations.bin"
+    history.write_bytes(b"unverified")
+    monkeypatch.setattr(
+        cli_scan_delta, "_history", lambda _: (history, b"k" * 32, (b"scope",))
+    )
+    scan = {"scope": "full", "run_receipt_sha256": "f" * 64}
+    for explicit, expected in [(False, 0), (True, 2)]:
+        result, code = compare_scan(
+            Namespace(root=tmp_path, since_last=explicit), scan, 0
+        )
+        assert code == expected
+        assert result["observation_receipt_sha256"] == scan["run_receipt_sha256"]
+        assert result["delta"]["state"] == "unavailable"
+        print_delta(result)
+        assert "could not be authenticated" in capsys.readouterr().out
+    assert history.read_bytes() == b"unverified"
+
+
+def test_default_changed_selection_and_display(capsys):
+    from argparse import Namespace
+    from factoryline.cli_scan_scope import default_changed, print_changed
+    from factoryline.cli_scan_delta import print_delta
+
+    args = Namespace(deep=True, full=False, staged=False, since_last=True)
+    assert default_changed(args)
+    args.staged = True
+    with pytest.raises(ValueError, match="--since-last requires"):
+        default_changed(args)
+    args.staged, args.full = False, True
+    assert not default_changed(args)
+    print_changed({"scope": "full"}, 2.0)
+    assert capsys.readouterr().out == ""
+    print_changed(
+        {
+            "scope": "changed",
+            "changed_paths": ["app.py"],
+            "timing": {"python_files_reused": 1},
+        },
+        1.25,
+    )
+    assert (
+        "changed: 1 files in 1.25s (1 Python files reused)" in capsys.readouterr().out
+    )
+    print_delta({"delta": {"counts": {"new": 1, "no_longer_observed": 2}}})
+    assert (
+        capsys.readouterr().out.strip()
+        == "Since last scan: new 1, no longer observed 2"
+    )

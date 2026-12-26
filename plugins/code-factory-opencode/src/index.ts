@@ -779,7 +779,7 @@ async function guardTool(command: string | undefined, root: string, input: any, 
     throw new Error(unavailable);
   }
   if (decision?.decision === "deny") {
-    const ref = /factory agent repair ([a-f0-9]{24}) /.exec(String(decision.reason ?? ""));
+    const ref = String(decision.reason ?? "").match(/factory agent repair ([a-f0-9]{24}) /);
     const hint = ref ? " Name repair files with factory agent repair " + ref[1] + " <files>." : "";
     throw new Error("Code Factory blocked this tool. Inspect the open failure in Live and run the indicated repair." + hint);
   }

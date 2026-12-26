@@ -8234,6 +8234,32 @@ def test_governor_transient_writer_retries_only_before_transaction(
     assert ledger.verify_chain() == (1, written["entry_sha256"])
 
 
+def test_governor_host_event_invoked_once_only_in_governed_workspaces(tmp_path):
+    from factoryline.platform_adapters import governor_host_event
+
+    event = {"cwd": str(tmp_path)}
+    calls = []
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return {"enforced": True, "advisory_verdict": "DENY"}
+
+    assert not governor_host_event(capture, event, "pre_tool_use")["enforced"]
+    assert not calls
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/CODEOWNERS").write_text("* @owner\n")
+    decision = governor_host_event(capture, event, "post_tool_use", failure_sig="test")
+    assert decision == {"enforced": True, "advisory_verdict": "DENY"}
+    assert calls == [
+        dict(
+            repo_root=tmp_path.resolve(),
+            phase="post_tool_use",
+            event=event,
+            failure_sig="test",
+        )
+    ]
+
+
 @pytest.mark.parametrize("enforce", [False, True])
 def test_governor_storage_failure_visible_on_hooks_without_verification(
     tmp_path, monkeypatch, capsys, enforce

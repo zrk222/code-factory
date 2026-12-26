@@ -8,7 +8,7 @@ Give your coding assistant the short verdict before sharing a full report. In a 
 
 [Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
 
-## VS Code 2.0.0
+## VS Code 2.1.0
 
 [Preview the full workflow](https://github.com/zrk222/code-factory/blob/main/docs/PREVIEW.md) ·
 [Read the Prestige design review (3-page PDF)](https://github.com/zrk222/code-factory/blob/main/docs/assets/prestige-design-review.pdf)
@@ -17,7 +17,7 @@ Start at the highlighted line, inspect the evidence, then recheck the
 repair. See how the companion tools connect a requirement to a challenged
 test, a compiled rule, a design review and mobile build evidence.
 
-**See the code, the finding, and the evidence together.** FactoryLine 2.0.0
+**See the code, the finding, and the evidence together.** FactoryLine 2.1.0
 pairs with Code Factory core 0.56.2. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.56.1)
 or PyPI, then configure the native workers you need.
@@ -249,7 +249,7 @@ Build a local VSIX from this directory, then install it in VS Code:
 ```powershell
 npm ci
 npm run package
-code --install-extension factoryline-vscode-2.0.0.vsix
+code --install-extension factoryline-vscode-2.1.0.vsix
 ```
 
 Set `factoryline.command` if the `factory` executable is not on VS Code's PATH.

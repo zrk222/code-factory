@@ -181,6 +181,18 @@ class _ScanProgress:
             },
         }
 
+    def worker_exit(self, budget, child):
+        """Keep partial evidence and identify the failed worker exit."""
+        cleaned = child["cleanup_confirmed"]
+        result = self.partial(budget, cleaned)
+        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
+        result["static_security"]["audit_coverage"]["reason"] = cause
+        result["state"] = "INVALID"
+        failure = result.pop("deadline")
+        failure.update(exit_code=child["exit_code"], reason=child["reason"] or cause)
+        result["worker_failure"] = failure
+        return result
+
 
 def _analysis_options(args):
     fields = (
@@ -208,10 +220,8 @@ def supervised_scan(args, stats, local, process):
     options = _analysis_options(args)
     progress = _ScanProgress(stats)
     package = Path(__file__).resolve().parents[1]
-    launch = (
-        process._SCAN_LAUNCH
-        + "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
-    )
+    worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
+    launch = process._SCAN_LAUNCH + worker
 
     scratch = (
         TemporaryDirectory(prefix="factory-scan-")
@@ -232,17 +242,7 @@ def supervised_scan(args, stats, local, process):
     if child["reason"] == "stage timed out":
         return progress.partial(budget, child["cleanup_confirmed"])
     if not child["ok"]:
-        cleaned = child["cleanup_confirmed"]
-        result = progress.partial(budget, cleaned)
-        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
-        result["static_security"]["audit_coverage"]["reason"] = cause
-        result["state"] = "INVALID"
-        result["worker_failure"] = dict(
-            result.pop("deadline"),
-            exit_code=child["exit_code"],
-            reason=child["reason"] or cause,
-        )
-        return result
+        return progress.worker_exit(budget, child)
     payload = json.loads(child["stdout"])
     if "error" in payload:
         raise ValueError(payload["error"])

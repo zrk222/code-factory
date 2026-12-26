@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "code-factory-build-audit",
   "displayName": "Code Factory Build Audit",
-  "version": "2.0.2",
+  "version": "2.1.0",
   "description": "Use Code Factory 0.56.2 in Muse Code to check your first edit or review a batch of changes. See findings, coverage gaps and the next check for the current Git snapshot. Run Assembly separately in the CLI. Optional RED-TEAM bridge via CLI. The private 25-tool MCP security suite restricts access to limit misuse. Authorized reviews only. Free basic audit and two free deep reports per agent key.",
   "compat": {
     "source": "native",

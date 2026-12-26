@@ -1321,3 +1321,56 @@ with sqlite3.connect(':memory:') as db:
     )
     assert pg["status"] == "INCOMPLETE"
     assert "query_table_unresolved:sqlite_master" in pg["gaps"]
+
+
+@pytest.mark.parametrize(
+    ("statement", "complete"),
+    [("BEGIN", True), ("begin ;", True), ("BEGIN; DROP TABLE things", False)],
+)
+def test_bare_begin_preserves_only_proven_sqlite_scope(statement, complete):
+    source = f"""import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.execute('CREATE TABLE things(value TEXT)')
+    db.execute({statement!r})
+    db.execute('SELECT value FROM things')
+"""
+    result = project(source)
+    assert (result["status"] == "COMPLETE") is complete
+    if complete:
+        assert "things" in result["queries"][-1]["scoped_tables"]
+    else:
+        assert result["gaps"]
+
+
+@pytest.mark.parametrize(
+    ("ddl", "complete"),
+    [
+        ("CREATE TABLE things(value TEXT); CREATE TABLE other(id INTEGER);", True),
+        ("CREATE TABLE IF NOT EXISTS things(value TEXT);", False),
+        ("CREATE TEMP TABLE things(value TEXT)", False),
+        ("CREATE TABLE things(value TEXT); DROP TABLE things", False),
+        ("CREATE TABLE things(value TEXT); SELECT value FROM things", False),
+    ],
+)
+def test_literal_sqlite_script_projects_only_plain_tables(ddl, complete):
+    source = f"""import sqlite3
+with sqlite3.connect(':memory:') as db:
+    db.executescript({ddl!r})
+    db.execute('SELECT value FROM things')
+"""
+    result = project(source)
+    assert (result["status"] == "COMPLETE") is complete
+    if complete:
+        assert "things" in result["queries"][-1]["scoped_tables"]
+    else:
+        assert result["gaps"]
+
+
+def test_script_schema_isolated_between_connections():
+    result = project("""import sqlite3
+with sqlite3.connect(':memory:') as first, sqlite3.connect(':memory:') as second:
+    first.executescript('CREATE TABLE things(value TEXT)')
+    second.execute('SELECT value FROM things')
+""")
+    assert result["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:things" in result["gaps"]

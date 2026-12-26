@@ -1887,6 +1887,37 @@ def test_local_scan_runs_when_explicit_scan_gate_is_exhausted(
     assert calls["scans"] == 2
 
 
+def test_metered_scan_settles_once_and_status_never_spends(monkeypatch, tmp_path):
+    from factoryline import cli_first_lap, enterprise_enforcement as billing
+    from factoryline.cli_enterprise import run_metered_scan
+
+    _scan_env(monkeypatch, tmp_path, free_monthly_scans=2)
+    _freeze_scan_clock(monkeypatch)
+    options = argparse.Namespace(root=str(tmp_path), deep=True, json=True)
+
+    def status():
+        return billing.commercial_status(now=LAUNCH_T0, version=__version__)["usage"]
+
+    def completed(args, staged):
+        assert args.deep and not staged
+        return {"verdict": "BLOCKED"}, 2, True
+
+    def failed(args, staged):
+        raise OSError("read interrupted")
+
+    assert status()["scans"]["used"] == 0
+    monkeypatch.setattr(cli_first_lap, "_execute_scan_request", failed)
+    with pytest.raises(OSError, match="read interrupted"):
+        run_metered_scan(options, billing)
+    assert status()["scans"]["used"] == 0
+    monkeypatch.setattr(cli_first_lap, "_execute_scan_request", completed)
+    assert run_metered_scan(options, billing) == 2
+    after = status()
+    assert after["scans"]["used"] == after["scans"]["remaining"] == 1
+    assert after["workflows"]["used"] == 0
+    assert status() == after
+
+
 def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_path):
     _scan_env(monkeypatch, tmp_path)
     _freeze_scan_clock(monkeypatch)

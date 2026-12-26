@@ -1212,6 +1212,29 @@ def _local_input_evidence(scan):
     )
 
 
+def _identify_scan_findings(static_security, deep_audit, workspace):
+    """Add IDs without mutating the evidence shared with a deep audit."""
+    if isinstance(static_security.get("findings"), list):
+        if deep_audit is not None:
+            static_security = copy.deepcopy(static_security)
+        attach_stable_finding_ids(static_security["findings"], workspace)
+    return static_security
+
+
+def _bind_scan_scope(result, workspace, scan_scope, bind_static_scope):
+    """Describe changed-file measurement and bind eligible full static scans."""
+    if scan_scope:
+        result.update(scan_scope, results=result["static_security"].get("findings", []))
+        if scan_scope["scope"] == "changed":
+            result["evidence_limits"].insert(
+                0,
+                "Only current working bytes at changed paths were measured. Cross-file context "
+                "and runtime lanes are unmeasured. Use --staged to inspect exact index bytes.",
+            )
+    if bind_static_scope:
+        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
+
+
 def run_repo_scan(
     root: Path,
     *,
@@ -1266,10 +1289,7 @@ def run_repo_scan(
             max_files,
             source_partition,
         )
-    if isinstance(static_security.get("findings"), list):
-        if deep_audit is not None:
-            static_security = copy.deepcopy(static_security)
-        attach_stable_finding_ids(static_security["findings"], workspace)
+    static_security = _identify_scan_findings(static_security, deep_audit, workspace)
     state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
     result = {
         "schema": "factory.repo-scan.v1",
@@ -1287,16 +1307,12 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
-    if scan_scope:
-        result.update(scan_scope, results=static_security.get("findings", []))
-        if scan_scope["scope"] == "changed":
-            result["evidence_limits"].insert(
-                0,
-                "Only current working bytes at changed paths were measured. Cross-file context "
-                "and runtime lanes are unmeasured. Use --staged to inspect exact index bytes.",
-            )
-    if bind_static_scope and not deep and not source_partition:
-        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
+    _bind_scan_scope(
+        result,
+        workspace,
+        scan_scope,
+        bind_static_scope and not deep and not source_partition,
+    )
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
     _bind_local_inputs(result, source_partition)
     if worktree:

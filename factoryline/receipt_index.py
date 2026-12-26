@@ -63,14 +63,22 @@ def assembly_input_id(root: Path, feature: object) -> str | None:
         return None
 
 
+def _assembly_retry_args(args):
+    return (
+        isinstance(args, tuple)
+        and len(args) >= 7
+        and args[0] == "continue"
+        and args[2:6] == ASSEMBLY_FLAGS
+        and args[7:] in ((), ("--dry-run",))
+    )
+
+
 def assembly_scope(target):
     """Link valid feature retries without using a previous spec as authorization."""
     if not isinstance(target, tuple) or len(target) != 2:
         return None
     root, args = target
-    if not isinstance(args, tuple) or len(args) < 7 or args[0] != "continue":
-        return None
-    if args[7:] not in ((), ("--dry-run",)) or args[2:6] != ASSEMBLY_FLAGS:
+    if not _assembly_retry_args(args):
         return None
     try:
         if args[6] and assembly_input_id(Path(root), args[1]) == args[6]:

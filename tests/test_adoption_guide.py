@@ -1931,6 +1931,60 @@ def test_write_and_cli_emit_the_same_manifest(tmp_path: Path, capsys):
     assert emitted["policy_sha256"] == expected["policy_sha256"]
 
 
+def test_policy_output_preserves_input_aliases_and_unrelated_temp(tmp_path: Path, monkeypatch):
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+    original = policy.read_bytes()
+    with pytest.raises(PolicyCompileError, match="distinct"):
+        write_compiled_policy(tmp_path, policy, Path("nested/../policy.json"))
+
+    alias = tmp_path / "alias.json"
+    alias.write_bytes(original)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "samefile", lambda path, other: path == alias and other == policy)
+        with pytest.raises(PolicyCompileError, match="distinct"):
+            write_compiled_policy(tmp_path, policy, alias)
+    assert alias.read_bytes() == original
+
+    output = tmp_path / "manifest.json"
+    unrelated = tmp_path / "manifest.json.tmp"
+    unrelated.write_bytes(b"keep")
+    write_compiled_policy(tmp_path, policy, output)
+    assert unrelated.read_bytes() == b"keep"
+    assert policy.read_bytes() == original
+
+
+def test_policy_output_failure_preserves_previous_manifest(tmp_path: Path, monkeypatch):
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps(_policy()), encoding="utf-8")
+    output = tmp_path / "manifest.json"
+    output.write_bytes(b"previous")
+
+    def fail_replace(*args):
+        raise OSError("failed publication")
+
+    monkeypatch.setattr("factoryline.contract._replace_with_retry", fail_replace)
+    with pytest.raises(PolicyCompileError, match="failed publication"):
+        write_compiled_policy(tmp_path, policy, output)
+    assert output.read_bytes() == b"previous"
+    assert set(tmp_path.iterdir()) == {policy, output}
+
+
+def test_policy_cli_review_and_output_containment(tmp_path: Path, capsys):
+    policy = tmp_path / "policy.json"
+    payload = _policy()
+    payload["quality"]["require_magic"] = True
+    policy.write_text(json.dumps(payload), encoding="utf-8")
+    args = ["ops", "policy", policy.name, "--root", str(tmp_path), "--out"]
+    assert main([*args, "manifest.json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "REVIEW_REQUIRED"
+    assert result["review_required"][0]["path"] == "quality.require_magic"
+    assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8")) == result
+    assert main([*args, "../outside.json"]) == 2
+    assert json.loads(capsys.readouterr().err)["code"] == "E_POLICY_PATH_ESCAPE"
+
+
 THIN_PRD = "# Draft\n\nA useful idea without a product contract.\n"
 
 COMPLETE_PRD = """# Signal Desk

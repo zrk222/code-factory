@@ -1299,7 +1299,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "2.0.0"
+    assert vscode["version"] == "2.1.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]

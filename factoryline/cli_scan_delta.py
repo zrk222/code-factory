@@ -103,6 +103,34 @@ def observation(result):
     return scan
 
 
+def _validate_history_lock(path):
+    lock = path.with_suffix(path.suffix + ".lock")
+    if path.resolve() != path or lock.resolve() != lock:
+        raise ValueError("Scan history is redirected.")
+    if lock.exists() and lock.stat().st_nlink != 1:
+        raise ValueError("Scan history lock is hard-linked.")
+
+
+def _update_scan_history(path, key, scope, result, explicit):
+    with _disk_cache_file_lock(path) as acquired:
+        if not acquired:
+            raise ValueError("Scan history is busy.")
+        previous = _read_python_scan(path, key, scope)
+        if path.exists() and previous is None:
+            raise ValueError("Previous scan history could not be authenticated.")
+        delta, findings = _compare(previous, result)
+        receipt = (
+            _receipt(result, delta) if explicit or previous is not None else result
+        )
+        state = {
+            "findings": findings,
+            "receipt_sha256": receipt["run_receipt_sha256"],
+        }
+        if not _seal_python_scan(path, key, scope, json.dumps(state)):
+            raise ValueError("Scan history exceeds its byte budget.")
+        return receipt
+
+
 def compare_scan(args, result, code):
     """Advance only complete observations; leave verification and exit decisions intact."""
     if result.get("scope") not in {"full", "changed"}:
@@ -110,28 +138,8 @@ def compare_scan(args, result, code):
     explicit = getattr(args, "since_last", False)
     try:
         path, key, scope = _history(Path(args.root).resolve())
-        lock = path.with_suffix(path.suffix + ".lock")
-        if path.resolve() != path or lock.resolve() != lock:
-            raise ValueError("Scan history is redirected.")
-        if lock.exists() and lock.stat().st_nlink != 1:
-            raise ValueError("Scan history lock is hard-linked.")
-        with _disk_cache_file_lock(path) as acquired:
-            if not acquired:
-                raise ValueError("Scan history is busy.")
-            previous = _read_python_scan(path, key, scope)
-            if path.exists() and previous is None:
-                raise ValueError("Previous scan history could not be authenticated.")
-            delta, findings = _compare(previous, result)
-            receipt = (
-                _receipt(result, delta) if explicit or previous is not None else result
-            )
-            state = {
-                "findings": findings,
-                "receipt_sha256": receipt["run_receipt_sha256"],
-            }
-            if not _seal_python_scan(path, key, scope, json.dumps(state)):
-                raise ValueError("Scan history exceeds its byte budget.")
-            return receipt, code
+        _validate_history_lock(path)
+        return _update_scan_history(path, key, scope, result, explicit), code
     except (ValueError, OSError, KeyError, TypeError) as exc:
         receipt = _receipt(result, {"state": "unavailable", "reason": str(exc)})
         return receipt, (code or 2) if explicit else code

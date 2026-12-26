@@ -27,7 +27,8 @@ async function installGuardFixture(t, slowAudit = false) {
       assert.ok(event.session_id && event.tool_name);
       if (event.session_id === "p0" && event.tool_input.command !== "factory check --staged") {
         assert.equal(event.tool_input.content, "private tool data");
-        console.log(JSON.stringify({decision:"deny", reason:event.tool_input.content}));
+        const reason = event.tool_input.content + " factory agent repair 1234567890abcdef12345678 private/path";
+        console.log(JSON.stringify({decision:"deny", reason}));
       } else console.log("{}");
       process.exit(0);
     }
@@ -51,7 +52,9 @@ test("before-tool denies unrelated work privately and allows the recovery comman
   await assert.rejects(async () => {
     await before({ tool:"write", sessionID:"p0" }, { args:{ content:"private tool data" } });
     executed = true;
-  }, error => /blocked this tool/.test(error.message) && !error.message.includes("private tool data"));
+  }, error => /blocked this tool/.test(error.message) &&
+    error.message.includes("factory agent repair 1234567890abcdef12345678 <files>") &&
+    !error.message.includes("private tool data") && !error.message.includes("private/path"));
   assert.equal(executed, false);
   await before({ tool:"bash", sessionID:"p0" }, { args:{ command:"factory check --staged" } });
 });

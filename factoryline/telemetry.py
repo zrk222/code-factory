@@ -478,19 +478,21 @@ def read_reply_window(path, session, decode):
             return rows[-1] if rows else None
 
 
+def _meter_host(app, amount, reply):
+    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
+        return None
+    host = app.partition("-")[0]
+    if host in {"codex", "claude"}:
+        return host
+    valid_id = re.fullmatch(r"antigravity-[a-f0-9]{12}", app)
+    return host if valid_id and amount is None and reply is None else None
+
+
 def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=False):
     """Count growth across sessions of the same editor on this installation."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
-    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
-        return None
-    host = app.partition("-")[0]
-    if host == "antigravity":
-        if amount is not None or reply is not None:
-            return None
-        if not re.fullmatch(r"antigravity-[a-f0-9]{12}", app):
-            return None
-    elif host not in {"codex", "claude"}:
+    if (host := _meter_host(app, amount, reply)) is None:
         return None
     key = sha256(app.encode()).hexdigest()
     try:
@@ -522,9 +524,8 @@ def _observed_meter(folder, app, amount, reply, window):
 def _meter_window(folder):
     # Other CLI processes can add comparisons while the host counter is idle.
     try:
-        return (folder / "usage-v1.sqlite3").stat().st_mtime_ns, int(
-            time.monotonic()
-        ) // 2
+        stamp = (folder / "usage-v1.sqlite3").stat().st_mtime_ns
+        return stamp, int(time.monotonic()) // 2
     except OSError:
         return None
 

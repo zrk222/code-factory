@@ -730,6 +730,18 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 # --------------------------------------------------------------------------
 
 
+def _is_test_path(directories: set[str], name: str) -> bool:
+    return bool(
+        directories & {"test", "tests", "__tests__"}
+        or (
+            name == "conftest.py"
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+            or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", name)
+        )
+    )
+
+
 @lru_cache(maxsize=4096)
 def file_role(relative: str) -> str:
     """Classify repository paths conservatively for finding review and display."""
@@ -739,12 +751,7 @@ def file_role(relative: str) -> str:
     directories = set(path.parts[:-1])
     if directories & {"fixture", "fixtures", "__fixtures__"}:
         return "fixture"
-    if directories & {"test", "tests", "__tests__"} or (
-        path.name == "conftest.py"
-        or path.name.startswith("test_")
-        or path.name.endswith("_test.py")
-        or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", path.name)
-    ):
+    if _is_test_path(directories, path.name):
         return "test"
     if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
         return "docs"

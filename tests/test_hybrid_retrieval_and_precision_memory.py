@@ -6,12 +6,91 @@ import subprocess
 import sys
 import time
 
-import numpy as np
 import pytest
 
 from factoryline import hybrid_retrieval as hr
 from factoryline import precision_memory as pm
 from factoryline.continuity import ContinuityPrincipal, ContinuityStore
+
+
+@pytest.mark.parametrize(
+    ("relative", "expected"),
+    [
+        ("tests/fixtures/test_sample.py", "fixture"),
+        (r"tests\test_module.py", "test"),
+        ("src/conftest.py", "test"),
+        ("src/test_config.py", "test"),
+        ("src/config_test.py", "test"),
+        ("src/app.spec.mtsx", "test"),
+        ("src/app.test.cjs", "test"),
+        ("docs/test_sample.py", "test"),
+        ("generated/docs/example.py", "docs"),
+        ("generated/example.py", "generated"),
+        ("src/example.generated.js", "generated"),
+        ("src/readme.rst", "docs"),
+        ("tests/../fixtures/keys.py", "product"),
+        ("/tests/config.py", "product"),
+        ("C:/tests/config.py", "product"),
+        ("src/testimony.py", "product"),
+        ("src/example.spec.ts.bak", "product"),
+    ],
+)
+def test_file_role_precedence(relative, expected):
+    assert pm.file_role(relative) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "decorator", "key", "expected"),
+    [
+        ("tests/conftest.py", "@pytest.fixture", "test key", True),
+        ("fixtures/keys.py", "@pytest.fixture", "test-key", True),
+        ("tests/test_config.py", "@pytest.fixture", "test_key", True),
+        ("src/config.py", "@pytest.fixture", "test_key", False),
+        ("tests/helpers.py", "@pytest.fixture", "test_key", False),
+        ("tests/conftest.py", "", "test key", False),
+        ("tests/conftest.py", "@pytest.fixture", "test key extra", False),
+    ],
+)
+def test_fixture_secret_key_requires_isolated_fixture(path, decorator, key, expected):
+    import ast
+
+    from factoryline import review_audits, source_provenance
+
+    tree = ast.parse(
+        f"import pytest\n{decorator}\ndef config():\n    SECRET_KEY = {key!r}\n"
+    )
+    function = tree.body[1]
+    assignment = function.body[0]
+    function._security_parent = tree
+    assignment._security_parent = function
+    assert (
+        source_provenance.fixture_secret_key(
+            review_audits, path, assignment, assignment.targets[0]
+        )
+        is expected
+    )
+
+
+def test_bind_product_imports_tracks_only_reachable_fixtures(tmp_path):
+    from factoryline.source_provenance import bind_product_imports
+
+    def imports(*targets):
+        return {"captured_imports": {name: (name, None) for name in targets}}
+
+    facts = {
+        "app.py": imports("tests/helper.py", "missing.py"),
+        "tests/helper.py": imports("fixtures/key.py"),
+        "fixtures/key.py": imports("tests/helper.py"),
+        "tests/unrelated.py": imports("fixtures/unused.py"),
+        "fixtures/unused.py": {},
+    }
+    bind_product_imports(
+        tmp_path, {tmp_path / name: value for name, value in facts.items()}
+    )
+    assert facts["tests/helper.py"]["product_consumer"] == "app.py"
+    assert facts["fixtures/key.py"]["product_consumer"] == "tests/helper.py"
+    assert "product_consumer" not in facts["tests/unrelated.py"]
+    assert "product_consumer" not in facts["fixtures/unused.py"]
 
 
 # ---------------------------------------------------------------- chunking
@@ -76,6 +155,8 @@ def test_damped_rrf_uses_k60_weights():
 
 
 def test_embedding_is_deterministic_and_normalized():
+    import numpy as np
+
     a, b = hr.embed_text("parse_config loader"), hr.embed_text("parse_config loader")
     assert np.array_equal(a, b) and float(np.linalg.norm(a)) == pytest.approx(1.0)
 

@@ -1512,21 +1512,8 @@ def _pattern_gate_rows(result):
         }
 
 
-def scan_gate(
-    result: dict[str, Any],
-    *,
-    fail_on: str | None = None,
-    baseline: dict[str, Any] | None = None,
-    today=None,
-) -> dict[str, Any]:
-    """Decide a CI gate from findings that no unexpired baseline entry accepts.
-
-    The receipt's own state and verdict are never changed. A block that a
-    finding acceptance cannot explain stays BLOCKED.
-    """
-    day = (today or _utc_today()).isoformat()
-    threshold = (fail_on or "high").upper()
-    entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+def _classify_gate_findings(result):
+    """Separate advisory fixture observations before applying baseline policy."""
     from .security_configuration import file_role
 
     eligible, advisory, patterns = [], [], []
@@ -1545,6 +1532,25 @@ def scan_gate(
             patterns.append(row)
         else:
             eligible.append(row)
+    return eligible, advisory, patterns
+
+
+def scan_gate(
+    result: dict[str, Any],
+    *,
+    fail_on: str | None = None,
+    baseline: dict[str, Any] | None = None,
+    today=None,
+) -> dict[str, Any]:
+    """Decide a CI gate from findings that no unexpired baseline entry accepts.
+
+    The receipt's own state and verdict are never changed. A block that a
+    finding acceptance cannot explain stays BLOCKED.
+    """
+    day = (today or _utc_today()).isoformat()
+    threshold = (fail_on or "high").upper()
+    entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+    eligible, advisory, patterns = _classify_gate_findings(result)
     accepted, matched, expired, fresh = _match_baseline(
         eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )

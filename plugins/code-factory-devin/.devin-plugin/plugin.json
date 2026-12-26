@@ -1,7 +1,7 @@
 {
   "name": "code-factory-evidence",
   "displayName": "Code Factory Evidence",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Inspect signed evidence in Devin. The optional RED-TEAM bridge connects the separate CLI to a private 25-tool MCP security suite.",
   "shortDescription": "Read-only proof for AI-written code",
   "setup": {

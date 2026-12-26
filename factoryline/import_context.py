@@ -5468,27 +5468,72 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
+def _db_sqlite_control(query_text):
+    return re.fullmatch(
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
+        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
+        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
+        query_text,
+        re.IGNORECASE,
+    )
+
+
+def _db_plain_sqlite_table(stmt, exp):
+    return (
+        isinstance(stmt, exp.Create)
+        and stmt.kind == "TABLE"
+        and not any(
+            value for key, value in stmt.args.items() if key not in {"kind", "this"}
+        )
+        and isinstance(stmt.this, exp.Schema)
+        and isinstance(stmt.this.this, exp.Table)
+        and isinstance(stmt.this.this.this, exp.Identifier)
+        and len(stmt.this.this.parts) == 1
+        and bool(stmt.this.expressions)
+        and all(
+            isinstance(column, exp.ColumnDef) and not column.constraints
+            for column in stmt.this.expressions
+        )
+    )
+
+
+def _db_statement_batch(text, dialect, driver, script, sqlglot, exp, parse_sql):
+    try:
+        statements = parse_sql(sqlglot, text, dialect)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return (), "python_sql_parse_error"
+    if script and not all(_db_plain_sqlite_table(stmt, exp) for stmt in statements):
+        return (), "python_connection_method_unsupported"
+    if not script and driver in _SQLITE_DRIVERS and len(statements) != 1:
+        return (), "python_sqlite_multiple_statements_unsupported"
+    return statements, None
+
+
+def _db_literal_sqlite_script(call, connections):
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "executescript"
+        and isinstance(call.func.value, ast.Name)
+        and connections.get(call.func.value.id) in _SQLITE_DRIVERS
+        and len(call.args) == 1
+        and not call.keywords
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, str)
+    )
+
+
 def _db_python_apply_evaluated_call(call, target, *rest):
     """Apply a call once, after its callee and argument expressions were visited."""
-    (
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    ) = rest
+    path, connections, sql_bindings, queries, gaps, execute = (rest[0], *rest[8:])
     target, before = target
     _db_python_evaluated_argument_escapes(
         call, before, connections, sql_bindings, gaps, path
     )
+    if _db_literal_sqlite_script(call, connections):
+        execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
+        return
     _db_python_call_effects(call, path, *rest[4:])
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
         return
@@ -5513,17 +5558,7 @@ def _db_python_apply_evaluated_call(call, target, *rest):
 
 
 def _db_python_call_effects(current, path, *rest):
-    (
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    ) = rest
+    engines, connections, sql_bindings, _, gaps, _ = rest[3:]
     if not connections:
         return
     arguments = list(current.args) + [keyword.value for keyword in current.keywords]
@@ -5910,26 +5945,17 @@ def _db_python_execute_native(
             _db_python_forget_escaped_schema((name,), literal_texts)
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
-    if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
-        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
-        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
-        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
-        r"BEGIN\s+IMMEDIATE)\s*;?\s*",
-        query_text,
-        re.IGNORECASE,
-    ):
+    script = call.func.attr == "executescript"
+    dialect = "sqlite" if script else dialect
+    if driver in _SQLITE_DRIVERS and not script and _db_sqlite_control(query_text):
         return
-    try:
-        statements = parse_sql(sqlglot, query_text, dialect)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
-        gaps.append("python_sql_parse_error:" + path)
-        return
-    if (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        and len(statements) != 1
-    ):
-        gaps.append("python_sqlite_multiple_statements_unsupported:" + path)
+    statements, error = _db_statement_batch(
+        query_text, dialect, driver, script, sqlglot, exp, parse_sql
+    )
+    if error:
+        if script:
+            _db_python_forget_escaped_schema((name,), literal_texts)
+        gaps.append(error + ":" + path)
         return
     for index, statement in enumerate(statements, 1):
         location = {
@@ -5959,11 +5985,7 @@ MAX_VERIFIER_BYTES = 32 * 1024 * 1024
 
 
 def with_discarded_sources(workspace, bindings, source_bytes, read_source):
-    """Read back scanned sources that the retention budget discarded.
-
-    The capture keeps only bytes whose hash still matches the scanned file, so a
-    file that cannot be reread stays missing and the verifier refuses the scan.
-    """
+    """Restore discarded sources only when their captured digest still matches."""
     if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
         return source_bytes
     restored = dict(source_bytes)

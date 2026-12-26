@@ -17,6 +17,7 @@ import os
 import re
 import sys
 from . import CodedMessageError
+from .contract import write_atomic_json
 from .meter import (
     WIN_BELOW_NORMAL,
     WIN_IDLE,
@@ -382,25 +383,19 @@ def write_compiled_policy(
     result = compile_policy(root, policy)
     if out is not None:
         destination = _workspace_path(root, Path(out))
-        destination.parent.mkdir(parents=True, exist_ok=True)
         final = {
             **result,
             "marker": "POLICY_CLI_WRITTEN",
             "markers": [*result["markers"], "POLICY_CLI_WRITTEN"],
             "path": str(destination),
         }
-        temporary = destination.with_suffix(destination.suffix + ".tmp")
         try:
-            temporary.write_text(
-                json.dumps(final, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            temporary.replace(destination)
+            if destination.exists() and destination.samefile(_workspace_path(root, Path(policy))):
+                raise PolicyCompileError(
+                    "E_POLICY_OUTPUT", "output must be distinct from the input policy"
+                )
+            write_atomic_json(destination, final, ensure_ascii=False)
         except OSError as exc:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
             raise PolicyCompileError(
                 "E_POLICY_OUTPUT", f"unable to write compiled policy: {exc}"
             ) from exc

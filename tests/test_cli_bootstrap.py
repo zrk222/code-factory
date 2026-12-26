@@ -7115,6 +7115,23 @@ def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
     assert len(result["attestation_digest"]) == 64
 
 
+def test_setup_ignores_foreign_git_overrides_and_respects_active_lock(tmp_path, monkeypatch):
+    from factoryline.cli_setup_plan import apply_setup, git_output
+
+    root = tmp_path.resolve()
+    _git_setup(root, "init")
+    monkeypatch.setenv("GIT_DIR", str(root / "other"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(root / "elsewhere"))
+    assert Path(git_output(root, "rev-parse", "--show-toplevel")).resolve() == root
+    lock = root / ".git" / "code-factory-setup.lock"
+    lock.write_bytes(b"other writer")
+    with pytest.raises(ValueError, match="Setup lock exists"):
+        apply_setup(root, {}, remove=True, dry_run=False)
+    assert lock.read_bytes() == b"other writer"
+    assert apply_setup(root, {}, remove=True, dry_run=True)["artifacts"] == []
+    assert lock.read_bytes() == b"other writer"
+
+
 def _git_setup(root, *args):
     import subprocess
 
@@ -7900,3 +7917,50 @@ def test_staged_workflow_rejects_invalid_jobs(job):
     from factoryline.workflow_audit import staged_workflow_valid
 
     assert not staged_workflow_valid(f"on: push\njobs:\n  build: {job}\n".encode())
+
+
+def test_add_contract_parsers_requires_repair_paths_and_types_routing_budgets():
+    from factoryline.cli_wrap import add_contract_parsers
+
+    parser = argparse.ArgumentParser()
+    add_contract_parsers(parser.add_subparsers(dest="command"), ("codex",))
+    failure = "a" * 24
+    repair = parser.parse_args(["repair", failure, "src/a.py", "tests/a.py", "--json"])
+    assert (repair.command, repair.failure, repair.paths, repair.json) == (
+        "repair",
+        failure,
+        ["src/a.py", "tests/a.py"],
+        True,
+    )
+    route = parser.parse_args(["route", "critical", "--token-budget", "480"])
+    assert (route.risk, route.token_budget) == ("medium", 480)
+    with pytest.raises(SystemExit) as missing:
+        parser.parse_args(["repair", failure])
+    assert missing.value.code == 2
+    with pytest.raises(SystemExit) as invalid:
+        parser.parse_args(["route", "critical", "--risk", "unknown"])
+    assert invalid.value.code == 2
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "WARN"])
+def test_unchanged_check_accepts_only_canonical_prior_receipt_pointers(verdict):
+    from factoryline.cli_wrap import unchanged_check
+    from factoryline.failure_guidance import _unchanged_message
+
+    prior = (verdict, "a" * 64)
+    for as_json in (False, True):
+        assert unchanged_check(_unchanged_message(as_json), _unchanged_message)
+        assert unchanged_check(_unchanged_message(as_json, prior), _unchanged_message)
+    report = json.loads(_unchanged_message(True, prior))
+    for change in (
+        {"release_approval": True},
+        {"prior_receipt_sha256": "not-a-digest"},
+        {"prior_verdict": "BLOCK"},
+    ):
+        assert not unchanged_check(json.dumps({**report, **change}), _unchanged_message)
+    assert not unchanged_check(
+        "spoof " + _unchanged_message(False, prior), _unchanged_message
+    )
+    assert not unchanged_check(
+        '{"schema":"factory.check-unchanged.v1"', _unchanged_message
+    )
