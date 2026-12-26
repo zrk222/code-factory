@@ -6923,6 +6923,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     first = install("codex")
     assert first["updated"] is True and first["events"] == [
         "SessionStart",
+        "PreToolUse",
         "PostToolUse",
         "Stop",
     ]
@@ -6975,7 +6976,15 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     )
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
-    assert set(junie) == {"PostToolUse", "Stop"}
+    assert set(junie) == {"PreToolUse", "PostToolUse", "Stop"}
+    for provider, data, name in (
+        ("codex", hooks, "PreToolUse"),
+        ("cursor", cursor["hooks"], "preToolUse"),
+        ("copilot", copilot["hooks"], "preToolUse"),
+        ("junie", junie, "PreToolUse"),
+    ):
+        assert len(data[name]) == 1
+        assert f"--host {provider} --event pre-tool" in json.dumps(data[name])
     assert "/opt/cf/bin/factory" in junie["Stop"][0]["hooks"][0]["command"]
 
 
@@ -7256,7 +7265,7 @@ def test_open_failure_blocks_shipping_even_with_hooks_off(
 
 @pytest.mark.parametrize(
     "command",
-    ["git commit -m 'git push later'", "pytest -q", "rg 'gh pr merge'", "git status"],
+    ["pytest -q", "rg 'gh pr merge'", "git status"],
 )
 def test_open_failure_leaves_the_fix_possible_and_names_it(
     captured, capsys, monkeypatch, command
@@ -7265,6 +7274,129 @@ def test_open_failure_leaves_the_fix_possible_and_names_it(
     reply = _try(captured, capsys, monkeypatch, command)
     assert "permissionDecision" not in reply
     assert "before any other work" in reply["additionalContext"]
+
+
+@pytest.mark.parametrize(
+    "host", ["codex", "cursor", "copilot", "junie", "opencode", "claude"]
+)
+def test_p0_before_tool_prevents_unrelated_work_until_exact_recovery(
+    captured, monkeypatch, host
+):
+    from factoryline import guardrails, live_activity as live
+
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.chdir(captured.repo)
+    label = "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    monkeypatch.setenv("FACTORY_LIVE_APP", label)
+
+    def before(tool, args, folder=captured.repo):
+        event = dict(cwd=str(folder), session_id="s1")
+        if host == "copilot":
+            event.update(toolName=tool, toolArgs=json.dumps(args))
+        else:
+            event.update(tool_name=tool, tool_input=args)
+        if host == "claude":
+            from factoryline.cli_agent import _claude_pre_tool
+
+            return _claude_pre_tool(dict(event, hook_event_name="PreToolUse")).get(
+                "hookSpecificOutput", {}
+            )
+        out = _host(host, "pre-tool", event)
+        return out.get("hookSpecificOutput", out)
+
+    def denied(answer):
+        return (
+            answer.get("permission")
+            or answer.get("permissionDecision")
+            or answer.get("decision")
+        ) == "deny"
+
+    change = {"file_path": "fix.py"}
+    assert not before("Edit", change)
+    captured.record()
+    refusal = before("Edit", change)
+    assert denied(refusal)
+    body = next(
+        v for v in refusal.values() if isinstance(v, str) and "agent repair" in v
+    )
+    ref = body.split("agent repair ")[1].split()[0]
+    assert "[P0]" in body and len(ref) == 24
+    for cmd in (
+        "git push",
+        "git commit -am work",
+        "pytest && touch x",
+        "pytest > bad",
+        "rg --pre helper data",
+    ):
+        assert denied(before("Bash", {"command": cmd}))
+    for cmd in (
+        "git status",
+        "python -m pytest -q",
+        "factory-live --root . --host codex -- factory check --json",
+        f"factory agent repair {ref} fix.py",
+    ):
+        assert not denied(before("Bash", {"command": cmd}))
+    assert not denied(before("Read", change))
+    assert guardrails.record_repair(ref, ["fix.py"])["release_approval"] is False
+    assert not denied(before("Edit", change))
+    assert denied(before("Edit", {"file_path": "other.py"}))
+    assert denied(before("Edit", change, captured.other))
+    assert denied(
+        before(
+            "apply_patch",
+            {"command": "*** Update File: fix.py\n*** Move to: other.py\n"},
+        )
+    )
+    assert denied(
+        before(
+            "apply_patch",
+            {"command": "*** Update File: fix.py\n*** Add File: other.py\n"},
+        )
+    )
+    assert denied(before("Bash", {"command": "git push"}))
+    with pytest.raises(ValueError):
+        guardrails.record_repair(ref, ["../outside"])
+    with pytest.raises(ValueError):
+        guardrails.record_repair(ref, [".factory/live/state.json"])
+    with monkeypatch.context() as clock:
+        now = guardrails.time.time()
+        clock.setattr(guardrails.time, "time", lambda: now + 901)
+        assert denied(before("Edit", change))
+    captured.record(exit_code=0, measured=False)
+    assert denied(before("Edit", {"file_path": "other.py"}))
+    captured.record(exit_code=0)
+    assert before("Edit", {"file_path": "other.py"}) == {}
+    captured.record()
+    assert denied(before("Edit", change))
+    assert live.live_app() == label
+
+
+def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):
+    from factoryline import guardrails, ide_playbook
+
+    captured.record()
+    parent = captured.repo.parent
+
+    def child(p):
+        return captured.repo if p == parent else None
+
+    monkeypatch.setattr(guardrails, "_live_child", child)
+    monkeypatch.setattr(ide_playbook, "_live_child", child)
+    monkeypatch.setenv(
+        "FACTORY_LIVE_APP", "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    )
+    event = dict(
+        cwd=str(parent),
+        session_id="s1",
+        tool_name="Bash",
+        tool_input={"command": "git push"},
+    )
+    assert (
+        _host("codex", "pre-tool", event)["hookSpecificOutput"]["permissionDecision"]
+        == "deny"
+    )
+    assert _host("codex", "stop", event)["decision"] == "block"
 
 
 def test_a_passing_rerun_lifts_the_block(captured, capsys, monkeypatch) -> None:

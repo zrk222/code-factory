@@ -223,6 +223,11 @@ def run(args: Any) -> int:
 def add_contract_parsers(commands, hosts):
     """Register proof and routing commands before adding IDE hooks."""
     command = commands.add_parser
+    repair = command("repair", help="name exact files to repair an open Live failure")
+    repair.add_argument("failure", help="current P0 reference from the hook")
+    repair.add_argument(
+        "paths", nargs="+", help="affected files in the failed checkout"
+    )
     contract = command("contract", help="validate a hash-bound Core-5 contract")
     contract.add_argument("manifest")
     attestation = command("attestation", help="verify a creator/verifier attestation")
@@ -279,13 +284,15 @@ def add_contract_parsers(commands, hosts):
     command("claude-prompt", help="keep the Live pane attached before each prompt")
     command("claude-pre-tool", help="route via Live and check setup before editing")
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
-    host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
-    host_hook.add_argument("--host", choices=hosts, required=True)
-    host_hook.add_argument("--event", choices=("start", "post-tool", "stop"))
+    host_hook = command("host-hook", help="run native host lifecycle hooks")
+    host_hook.add_argument("--host", choices=(*hosts, "opencode"), required=True)
+    host_hook.add_argument(
+        "--event", choices=("start", "pre-tool", "post-tool", "stop")
+    )
     host_hook.add_argument(
         "--install",
         action="store_true",
-        help="add both hooks and, for Codex, the Plan Mode intake skill",
+        help="install host hooks and, for Codex, the Plan Mode intake skill",
     )
     host_hook.add_argument("--root", default=".")
     host_hook.add_argument("--user", action="store_true", help="install for this user")

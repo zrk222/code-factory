@@ -6410,6 +6410,34 @@ def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys)
     assert "PostToolUse" in hooks["claude_code"]["config"]["hooks"]
     assert "afterFileEdit" in hooks["cursor"]["config"]["hooks"]
 
+    claude = hooks["claude_code"]["config"]["hooks"]["PreToolUse"]
+    codex = hooks["codex"]["config"]["hooks"]["PreToolUse"]
+    assert claude == [
+        {"hooks": [{"type": "command", "command": "factory agent claude-pre-tool"}]}
+    ]
+    assert codex == [
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "factory agent host-hook --host codex --event pre-tool",
+                }
+            ]
+        }
+    ]
+    assert hooks["cursor"]["config"]["hooks"]["preToolUse"] == [
+        {"command": "factory agent host-hook --host cursor --event pre-tool"}
+    ]
+    assert hooks["t3_code"]["provider_pre_tool"] == {
+        "claude_code": hooks["claude_code"]["path"],
+        "codex": hooks["codex"]["path"],
+        "opencode": ".opencode/plugins/factoryline.js",
+    }
+    assert (
+        hooks["t3_code"]["command"]
+        == "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json"
+    )
+
     # 3. Pytest plugin registers --first-proof-changed
     added = []
 

@@ -133,7 +133,7 @@ through their own hook files. Run `factory agent host-hook --host codex
 Cursor and Copilot get project hooks in `.codex/hooks.json`,
 `.cursor/hooks.json` or `.github/hooks/code-factory.json`. Junie reads hooks
 only from `~/.junie/config.json`, so it needs `--user`. The command adds a
-post-tool hook and a stop hook, keeps your other hooks and replaces earlier
+pre-tool hook, a post-tool hook and a stop hook, keeps your other hooks and replaces earlier
 Code Factory entries. Codex also asks you to trust new hooks in `/hooks`.
 The first code edit of a session runs `factory doctor --strict`. The pass is
 cached as it is for Claude. That edit also names the Live pane. A foreground
@@ -155,8 +155,14 @@ stays open until the same command stops failing, or until a complete check of
 committed work finds nothing. While one of the session's failures is open, in any
 worktree of the repository:
 
-- Claude Code refuses `git push`, publishing commands, and creating or merging a
-  pull request. Every other shell or edit call names the failure to fix.
+- With current hooks enabled, Claude Code, Codex, Cursor, Copilot, Junie and
+  the OpenCode plugin stop unrelated writes and shipping before the tool runs.
+  The agent can still read files, diagnose the issue and run checks.
+- To repair code, the agent runs `factory agent repair REF path/to/file.py`
+  in the failed checkout, using the P0 reference from the hook. It can list
+  multiple files. The declaration expires after 15 minutes and applies only
+  to that failure. It grants no release permission. Run the failing check
+  again after the edit. The original result stays in history.
 - Claude Code, Codex, Cursor, Copilot and Junie refuse to end the turn. After three
   refusals for one failure the turn ends and names what is still open, so a fix
   that needs your decision can reach you.
@@ -170,8 +176,10 @@ Code Factory's own runtime applies the same rule, so it does not depend on a hoo
 - **WebMCP in the Live pane:** each result carries `required_next: FIX_OPEN_FAILURE`.
   Baseline and waiver drafts are refused. A recheck draft is allowed.
 
-The hooks read local shell commands. It does not see a push made through an MCP
-connector or another program. Cursor, Copilot and Junie give a command no session
+Reinstall older hooks to add pre-tool checks. They cover tools the host sends
+to the hook. T3 uses the selected provider's hooks. Editors without a pre-tool
+event retain the CF runtime checks described above. An external process or a
+connector outside the hook can still perform actions. Cursor, Copilot and Junie give a command no session
 id, so for them a failure from any of that host's sessions in the repository
 counts. For Copilot that includes checks run in a terminal without a host.
 

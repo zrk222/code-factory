@@ -9,6 +9,53 @@ import FactoryLinePlugin from "../dist/index.js";
 const root = path.resolve("../..");
 const client = { tui: { showToast: async () => ({}) } };
 
+async function installGuardFixture(t, slowAudit = false) {
+  const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-guard-"));
+  const executable = path.join(folder, process.platform === "win32" ? "factory.exe" : "factory");
+  const preload = path.join(folder, "guard.cjs");
+  await link(process.execPath, executable).catch(() => copyFile(process.execPath, executable));
+  await writeFile(preload, `
+    if (${slowAudit} && require("node:path").basename(process.argv[1] ?? "") === "change")
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+    if (require("node:path").basename(process.execPath).startsWith("factory") &&
+        require("node:path").basename(process.argv[1] ?? "") === "agent") {
+      const assert = require("node:assert/strict");
+      assert.deepEqual(process.argv.slice(2), ["host-hook", "--event", "pre-tool", "--host", "opencode"]);
+      const event = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      assert.equal(event.cwd, process.cwd());
+      assert.equal(process.env.FACTORY_LIVE_APP, "opencode");
+      assert.ok(event.session_id && event.tool_name);
+      if (event.session_id === "p0" && event.tool_input.command !== "factory check --staged") {
+        assert.equal(event.tool_input.content, "private tool data");
+        console.log(JSON.stringify({decision:"deny", reason:event.tool_input.content}));
+      } else console.log("{}");
+      process.exit(0);
+    }
+  `);
+  const previousPath = process.env.PATH, previousOptions = process.env.NODE_OPTIONS;
+  process.env.PATH = folder + path.delimiter + previousPath;
+  process.env.NODE_OPTIONS = '--require "' + preload.replaceAll("\\", "/") + '"';
+  t.after(async () => {
+    process.env.PATH = previousPath;
+    if (previousOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = previousOptions;
+    await rm(folder, { recursive: true, force: true });
+  });
+}
+
+test("before-tool denies unrelated work privately and allows the recovery command", async (t) => {
+  await installGuardFixture(t);
+  const hooks = await FactoryLinePlugin({client, directory: root, worktree: root});
+  const before = hooks["tool.execute.before"];
+  let executed = false;
+  await assert.rejects(async () => {
+    await before({ tool:"write", sessionID:"p0" }, { args:{ content:"private tool data" } });
+    executed = true;
+  }, error => /blocked this tool/.test(error.message) && !error.message.includes("private tool data"));
+  assert.equal(executed, false);
+  await before({ tool:"bash", sessionID:"p0" }, { args:{ command:"factory check --staged" } });
+});
+
 test("idle records only observed native assistant counters, replacing repeated message updates", async (t) => {
   const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-usage-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
@@ -60,7 +107,8 @@ test("usage observer refuses a linked Factory directory and stays operational", 
   await assert.rejects(readFile(path.join(external, "opencode-usage.json")), { code: "ENOENT" });
 });
 
-test("native OpenCode hooks expose an audit command and explicit evidence tools", async () => {
+test("native OpenCode hooks expose an audit command and explicit evidence tools", async (t) => {
+  await installGuardFixture(t);
   const hooks = await FactoryLinePlugin({ client, directory: root, worktree: root }, { autoAudit: false, notifications: false, factoryCommand: path.join(root, "missing-factory"), forgeCommand: path.join(root, "missing-forge") });
   const config = {};
   await hooks.config(config);
@@ -123,7 +171,8 @@ test("idle requests drain after a manual audit, without repeating the same revis
   assert.match(await evidence("b"), /STALE/);
 });
 
-test("a superseded background run leaves later lanes unstarted", async () => {
+test("a superseded background run leaves later lanes unstarted", async (t) => {
+  await installGuardFixture(t, true);
   const hooks = await FactoryLinePlugin({ client, directory: root, worktree: root },
     {factoryCommand: process.execPath, forgeCommand: process.execPath, notifications:false});
   const sessionID = "edit-in-flight";
@@ -236,6 +285,7 @@ test("host-selected persisted progress respects native permission and stays pass
 });
 
 test("authorized readiness is reused in the evidence handoff without another command", async (t) => {
+  await installGuardFixture(t);
   const folder = await mkdtemp(path.join(tmpdir(), "cf-opencode-readiness-"));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const worktree = await realpath(folder);

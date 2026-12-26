@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import uuid
 import os
 import shutil
+import time
+from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add, _ledger_events
 
 from .contract import Receipt
 
@@ -739,3 +741,194 @@ def _editor_host(env):
     if env.get("TERM_PROGRAM") == "vscode":
         return "vscode"
     return None
+
+
+# Bind repair edits to the operation the host actually saw. The declaration is
+# local intent only. It cannot clear a Live record or permit a release.
+_P0_READER = re.compile(
+    r"(?:git (?:status|diff|log|show|grep|rev-parse|ls-files|branch --show-current)"
+    r"|rg|grep|cat|head|tail|ls|wc|pwd|get-content|get-childitem|test-path|select-string)"
+    r"(?:\s+.*)?",
+    re.I,
+)
+_P0_CHECK = re.compile(
+    r"(?:(?:python|py)(?:\s+-3(?:\.\d+)?)?\s+-m\s+)?(?:pytest|unittest|mypy|pyright)"
+    r"|ruff\s+check|node\s+--test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test"
+    r"|(?:go|cargo|dotnet)\s+test",
+    re.I,
+)
+_P0_CF = re.compile(
+    r"(?:(?:rtk\s+proxy\s+)?factory-live\b.*?\s+--\s+)?"
+    r"(?:factory\s+(?:scan|check|doctor|status|audit|verify|architecture|first-proof|explain)"
+    r"|forge\s+(?:verify-tests|qa|smoke)|hsf\s+harness\s+check|spec\s+verify)\b",
+    re.I,
+)
+_P0_READ_TOOLS = frozenset(
+    "read read_file view grep search list list_files glob ls webfetch websearch "
+    "get_file_contents request_user_input askuserquestion".split()
+)
+
+
+def _repair_path(root, path):
+    """Only exact regular source paths. No links, metadata or directory grants."""
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Name each file the repair needs.")
+    target = (root / path).absolute()
+    relative = target.relative_to(root)
+    if (
+        not relative.parts
+        or target.resolve() != target
+        or any(
+            p.lower() in {".git", ".factory", ".hsf-harness", ".."}
+            for p in relative.parts
+        )
+        or (target.exists() and not target.is_file())
+    ):
+        raise ValueError("Repair paths must be individual workspace files.")
+    return _sha(os.path.normcase(str(target)))
+
+
+def record_repair(failure, paths):
+    """The hook validates the current failure and workspace again on every edit."""
+    if not re.fullmatch("[0-9a-f]{24}", failure) or not 1 <= len(paths) <= 64:
+        raise ValueError("Use the current P0 reference and 1–64 repair files.")
+    pins = sorted({_repair_path(Path.cwd(), p) for p in paths})
+    _ledger_add(_ledger("repair", failure), [("files", pins, time.time())])
+    return {"failure": failure, "files": len(pins), "release_approval": False}
+
+
+def _repair_files(raw, inputs, tool):
+    if tool == "apply_patch":
+        data = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
+        moves = re.findall(r"^\*\*\* Move to: (.+?)\s*$", data, re.M)
+        return _PATCH_FILES.findall(data) + moves
+    if tool in _HOST_EDITS or tool in {"write_file", "edit_file", "patch"}:
+        return [
+            raw.get("file_path")
+            or next(
+                (
+                    inputs[k]
+                    for k in ("file_path", "filePath", "path", "notebook_path")
+                    if k in inputs
+                ),
+                None,
+            )
+        ]
+    return []
+
+
+def _declared_repair(paths, root, ref, repo_root):
+    if not paths:
+        return False
+    events = _ledger_events(_ledger("repair", ref))
+    if not events:
+        return False
+    event, pins, at = events[-1]
+    if event != "files" or not isinstance(pins, list) or type(at) not in (int, float):
+        return False
+    return 0 <= time.time() - at < 900 and all(
+        _repair_path(root, p) in pins and repo_root((root / p).parent) == root
+        for p in paths
+    )
+
+
+def _p0_shell(command, ref, same):
+    """Admit simple diagnostics only. A compound shell can hide a second write."""
+    if not command or re.search(r"[\r\n;&|<>$(){}\x60]", command) or _ships(command):
+        return False
+    if _WRITE_OPTION.search(command) or re.search(
+        r"(?i)(?:^|\s)(?:--(?:output|pre|exec|ext-diff|fix|unsafe-fixes|report|write|apply|open|install|publish)\b|-[oi]\b)",
+        command,
+    ):
+        return False
+    if _P0_READER.fullmatch(command):
+        return True
+    if not same:
+        return False
+    repair = re.fullmatch(
+        r"(?:(?:rtk\s+proxy\s+)?factory-live\b.*?\s+--\s+)?factory\s+agent\s+repair\s+([a-f0-9]{24})\s+.+",
+        command,
+    )
+    if repair:
+        return repair[1] == ref
+    check = _P0_CHECK.match(command)
+    return bool(
+        _P0_CF.match(command) or (check and command[check.end() :][:1] in ("", " "))
+    )
+
+
+def _p0_reply(host, message):
+    if host == "cursor":
+        return {"permission": "deny", "user_message": message, "agent_message": message}
+    if host == "copilot":
+        return {"permissionDecision": "deny", "permissionDecisionReason": message}
+    if host in {"junie", "opencode"}:
+        return {"decision": "deny", "reason": message}
+    return _deny(message)
+
+
+def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
+    session = str(
+        raw.get("session_id")
+        or raw.get("sessionId")
+        or raw.get("conversation_id")
+        or ""
+    )
+    base = _live_child(folder) or repo_root(folder) or folder
+    cwd = (folder / str(inputs.get("workdir") or inputs.get("cwd") or ".")).resolve()
+    target = _live_child(cwd) or repo_root(cwd) or cwd
+    roots = dict.fromkeys((base, target))
+    if len(paths) > 64:
+        raise ValueError("Too many repair paths")
+    for path in paths:
+        if path:
+            other = repo_root((cwd / path).resolve().parent)
+            if other:
+                roots[other] = None
+    for root in roots:
+        if found := find(root, session, host):
+            ref = _sha([host, session, found[0]])[:24]
+            same = found[0].startswith(f"{target}:") and not found[0].endswith(
+                ":unreadable"
+            )
+            return found, ref, same, target, cwd
+    return None
+
+
+def _guard_operation(raw, host, folder, find, repo_root):
+    """Pre-tool gate shared by all adapters. No positive permission override."""
+    inputs = _host_inputs(raw)
+    tool = str(raw.get("tool_name") or raw.get("toolName") or "").lower()
+    try:
+        paths = _repair_files(raw, inputs, tool)
+        scope = _p0_scope(raw, inputs, folder, host, find, repo_root, paths)
+        if not scope:
+            return {}
+        found, ref, same, root, cwd = scope
+        command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
+        if tool in _HOST_SHELLS or (not tool and command):
+            allowed = _p0_shell(str(command or "").strip(), ref, same)
+        elif tool in _P0_READ_TOOLS and not command:
+            allowed = True
+        else:
+            allowed = same and _declared_repair(
+                [str(cwd / p) for p in paths], root, ref, repo_root
+            )
+    except (OSError, RuntimeError, ValueError, TypeError):
+        return _p0_reply(
+            host, "[P0] Cannot verify repair scope. Inspect Live and workspace paths."
+        )
+    if not allowed:
+        msg = _failure_text(found, redact=host != "claude")
+        return _p0_reply(
+            host,
+            f"{msg} To edit, run factory agent repair {ref} <files> in the failed worktree. Only named files are enabled for 15 minutes.",
+        )
+    if host == "claude":
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": _failure_text(found),
+            }
+        }
+    return {}

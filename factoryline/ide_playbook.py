@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
+from .failure_guidance import _deny as _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
 from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
@@ -32,7 +32,8 @@ from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _edits_nothing,
     _REDIRECT,
     _shell_text,
-    _ships,
+    _guard_operation,
+    record_repair,
     _without_heredocs,
 )
 
@@ -892,6 +893,10 @@ def _failure_stop(
     )
 
 
+def _p0_decision(raw, host, folder):
+    return _guard_operation(raw, host, folder, _open_failure, _repo_root)
+
+
 def _open_failure_stop(
     event: dict[str, Any], host: str, *, post: bool = False
 ) -> dict[str, Any]:
@@ -899,26 +904,13 @@ def _open_failure_stop(
     keys = ("session_id", "sessionId", "conversation_id")
     session = str(next((event[k] for k in keys if event.get(k)), ""))
     folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
-    if not (found := _open_failure(folder, session, host)):
+    if not (found := _open_failure(_live_child(folder) or folder, session, host)):
         return {}
     if post:
         return _host_reply(host, "post-tool", _failure_text(found, redact=True))
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
-
-
-def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
-    """Refuse shipping on an open failure; name the failure on any other call."""
-    folder = Path(str(event.get("cwd") or ".")).resolve()
-    found = _open_failure(folder, str(event.get("session_id") or ""), "claude")
-    if not found:
-        return {}
-    command = str((event.get("tool_input") or {}).get("command") or "")
-    if shell and _ships(command):
-        return _deny(_failure_text(found))
-    note = {"hookEventName": "PreToolUse", "additionalContext": _failure_text(found)}
-    return {"hookSpecificOutput": note}
 
 
 def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
@@ -952,7 +944,7 @@ def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
 
 
 def _host_hooks_plan(args: Any) -> tuple:
-    """Plan the post-tool and stop hooks in one host's hook file, replacing older ones."""
+    """Install native host events while preserving hooks owned by the user."""
     user_file, project_file, post_event, stop_event = _HOST_FILES[args.host]
     if not args.user and project_file is None:
         raise ValueError(f"{args.host} reads hooks only from ~/{user_file}; use --user")
@@ -966,7 +958,8 @@ def _host_hooks_plan(args: Any) -> tuple:
     if not isinstance(hooks, dict):
         raise ValueError(f"{target} must hold a JSON object with a hooks object")
     merged = dict(hooks)
-    events = [(post_event, "post-tool"), (stop_event, "stop")]
+    pre_event = "PreToolUse" if args.host in {"codex", "junie"} else "preToolUse"
+    events = [(pre_event, "pre-tool"), (post_event, "post-tool"), (stop_event, "stop")]
     if args.host != "junie":
         events.insert(
             0, ("SessionStart" if args.host == "codex" else "sessionStart", "start")

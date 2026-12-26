@@ -45,7 +45,8 @@ from .ide_playbook import (
     _shell_text,
     _without_heredocs,
     _HOSTS,
-    _failure_guard,
+    _p0_decision,
+    record_repair,
     _failure_text,  # noqa: F401 - read by the runtime gate
     _open_failure,  # noqa: F401 - read by the runtime gate
     _open_failure_stop,
@@ -456,8 +457,7 @@ def _strict_stop_response(problem: str, active: bool) -> dict[str, Any]:
 
 
 # --- Claude Code tool hooks ------------------------------------------------
-# PreToolUse routes CF commands, holds back shipping while a failure is open and
-# gates the first code edit. Neither hook starts a paid check or approves a release.
+# A failed check admits diagnostics, declared repair files and verification.
 _CF_TOOLS = r"(?:factory|specline|forgeline|hsf|prestige|appforge)(?:\.exe|\.cmd)?"
 _CF_CHECK_TOOLS = frozenset({"factory", "forge"})
 _CF_COMMAND = re.compile(
@@ -742,7 +742,7 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
         raise ValueError("expected a Claude Code PreToolUse event")
     name = event.get("tool_name")
-    guard = _failure_guard(event, name in _SHELL_TOOLS)
+    guard = _p0_decision(event, "claude", Path(event.get("cwd") or ".").resolve())
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
         return guard
@@ -876,13 +876,16 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
         raise ValueError(f"expected one {args.host} hook event as a JSON object")
     roots = raw.get("workspace_roots")
     folder = raw.get("cwd") or raw.get("project_path") or (roots or ["."])[0]
-    if args.event == "stop":
-        if stop := _open_failure_stop({**raw, "cwd": folder}, args.host):
-            return stop
+    path = Path(str(folder)).resolve()
+    if args.event == "pre-tool":
+        return _p0_decision(raw, args.host, path)
+    if args.event == "stop" and (
+        stop := _open_failure_stop({**raw, "cwd": folder}, args.host)
+    ):
+        return stop
     if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
-    path = Path(str(folder)).resolve()
-    root = _repo_root(path) or (_live_child(path) if args.event == "start" else None)
+    root = _live_child(path) or _repo_root(path)
     if root is None:
         return {}
     session = (
@@ -930,6 +933,10 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
 
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
+    if getattr(args, "host", None) == "opencode" and (
+        args.install or args.event != "pre-tool"
+    ):
+        raise ValueError("OpenCode supports --event pre-tool through its plugin")
     if args.agent_cmd == "host-hook" and args.install:
         try:
             return _install_settings(_host_hooks_plan(args))
@@ -941,9 +948,7 @@ def _run_stop_gate(args: Any) -> dict[str, Any]:
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "host-hook":
         if not args.event:
-            raise ValueError(
-                "host-hook needs --event start, post-tool or stop, or --install"
-            )
+            raise ValueError("host-hook needs --event or --install")
         return _host_hook(args, event)
     claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
     if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):
@@ -959,6 +964,8 @@ _HOOK_COMMANDS = frozenset({"stop-gate", "host-hook", *_CLAUDE_COMMANDS})
 
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
+    if args.agent_cmd == "repair":
+        return record_repair(args.failure, args.paths)
     if args.agent_cmd in _HOOK_COMMANDS:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":

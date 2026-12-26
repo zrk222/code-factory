@@ -2,7 +2,7 @@ import { type Plugin, tool } from "@opencode-ai/plugin";
 import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readinessArgs, readinessReport } from "../../muse-code-factory-audit/mcp/readiness.mjs";
 import {
   LANES,
@@ -751,6 +751,42 @@ async function handleSessionEvent(
   await onIdle(state, event.properties?.sessionID, autoAudit, options, client, textFor);
 }
 
+// Automatic hooks use the host PATH, never a project-configured factoryCommand.
+function hostGuardCommand(root: string): string | undefined {
+  const name = process.platform === "win32" ? "factory.exe" : "factory";
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(directory)) continue;
+    try {
+      const file = realpathSync(join(directory, name));
+      const fromRoot = relative(root, file);
+      if (isAbsolute(fromRoot) || fromRoot === ".." || fromRoot.startsWith(".." + sep)) return file;
+    } catch { /* Keep searching host PATH. */ }
+  }
+}
+
+async function guardTool(command: string | undefined, root: string, input: any, args: unknown) {
+  const unavailable = "Code Factory could not verify the pre-tool recovery guard. Inspect Code Factory Live.";
+  if (!command) throw new Error(unavailable);
+  let decision;
+  try {
+    const result = await runCommand(command, ["agent", "host-hook", "--event", "pre-tool", "--host", "opencode"], {
+      root, timeoutMs: 10000, maxBytes: 16384, liveHost: "opencode",
+      stdin: JSON.stringify({ cwd: root, session_id: input.sessionID, tool_name: input.tool, tool_input: args }),
+    });
+    if (result.state !== "OBSERVED") throw new Error(unavailable);
+    decision = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(unavailable);
+  }
+  if (decision?.decision === "deny") {
+    const ref = /factory agent repair ([a-f0-9]{24}) /.exec(String(decision.reason ?? ""));
+    const hint = ref ? " Name repair files with factory agent repair " + ref[1] + " <files>." : "";
+    throw new Error("Code Factory blocked this tool. Inspect the open failure in Live and run the indicated repair." + hint);
+  }
+  if (!decision || typeof decision !== "object" || Array.isArray(decision) || Object.keys(decision).length)
+    throw new Error(unavailable);
+}
+
 function markPendingEdit(state: State, input: any): void {
   if (!["edit", "write", "apply_patch", "multiedit"].includes(input.tool)) {
     return;
@@ -767,6 +803,7 @@ function makeHooks(
   progress?: Progress,
 ) {
   const observeUsage = usageObserver(state.root);
+  const guard = hostGuardCommand(state.root);
   return {
     config: async (config: any) => setupConfig(config),
     tool: {
@@ -777,7 +814,10 @@ function makeHooks(
       cf_findings: findingTool(state),
       ...(progress ? { cf_progress: progressTool(state, progress) } : {}),
     },
-    "tool.execute.before": async (input: any) => markPendingEdit(state, input),
+    "tool.execute.before": async (input: any, output: { args?: unknown }) => {
+      await guardTool(guard, state.root, input, output.args ?? {});
+      markPendingEdit(state, input);
+    },
     "tool.execute.after": async (input: any) => {
       if (["edit", "write", "apply_patch", "multiedit"].includes(input.tool)) {
         state.pending.add(input.sessionID);

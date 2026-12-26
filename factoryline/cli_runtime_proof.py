@@ -678,43 +678,42 @@ def _first_proof_native(args: Any) -> int:
 
 
 def _agent_hooks_payload() -> dict[str, Any]:
+    proof = "factory first-proof --since HEAD"
+
+    def hook(command):
+        return {"type": "command", "command": command}
+
+    claude = {
+        "PreToolUse": [{"hooks": [hook("factory agent claude-pre-tool")]}],
+        "PostToolUse": [{"matcher": "Edit|Write", "hooks": [hook(proof)]}],
+    }
+    pre = "factory agent host-hook --host {} --event pre-tool"
+    cursor = {
+        "preToolUse": [{"command": pre.format("cursor")}],
+        "afterFileEdit": [{"command": proof}],
+    }
+    codex = {"PreToolUse": [{"hooks": [hook(pre.format("codex"))]}]}
     return {
         "schema": "factory.agent-hooks.v1",
-        "command": "factory first-proof --since HEAD",
-        "claude_code": {
-            "path": ".claude/settings.json",
-            "config": {
-                "hooks": {
-                    "PostToolUse": [
-                        {
-                            "matcher": "Edit|Write",
-                            "hooks": [
-                                {
-                                    "type": "command",
-                                    "command": "factory first-proof --since HEAD",
-                                }
-                            ],
-                        }
-                    ]
-                }
-            },
-        },
+        "command": proof,
+        "claude_code": {"path": ".claude/settings.json", "config": {"hooks": claude}},
         "cursor": {
             "path": ".cursor/hooks.json",
-            "config": {
-                "version": 1,
-                "hooks": {
-                    "afterFileEdit": [{"command": "factory first-proof --since HEAD"}]
-                },
-            },
+            "config": {"version": 1, "hooks": cursor},
         },
         "codex": {
-            "path": "AGENTS.md / post-edit task",
-            "command": "factory first-proof --since HEAD",
+            "path": ".codex/hooks.json",
+            "config": {"hooks": codex},
+            "command": proof,
         },
         "t3_code": {
             "path": "t3.json",
-            "command": "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json",
+            "command": proof + " --t3-checkpoint .factory/t3-checkpoint.json",
+            "provider_pre_tool": {
+                "claude_code": ".claude/settings.json",
+                "codex": ".codex/hooks.json",
+                "opencode": ".opencode/plugins/factoryline.js",
+            },
         },
         "pre_commit": {
             "repo": "https://github.com/zrk222/code-factory",
@@ -828,14 +827,20 @@ def _print_proof_hooks(args):
     if args.json:
         print(json.dumps(payload, indent=2))
     else:
-        print("Post-edit agent hooks (runs `factory first-proof --since HEAD`):")
+        print("Pre-tool guards and post-edit First Proof:")
         print(
             f"  Claude Code (.claude/settings.json): {json.dumps(payload['claude_code']['config'])}"
         )
         print(
             f"  Cursor      (.cursor/hooks.json)   : {json.dumps(payload['cursor']['config'])}"
         )
+        print(
+            f"  Codex       (.codex/hooks.json)    : {json.dumps(payload['codex']['config'])}"
+        )
         print(f"  Codex       (post-edit)            : {payload['codex']['command']}")
+        print(
+            f"  T3 Code     (provider pre-tool)    : {json.dumps(payload['t3_code']['provider_pre_tool'])}"
+        )
         print(f"  T3 Code     (t3.json)              : {payload['t3_code']['command']}")
         print(
             "  pre-commit  (.pre-commit-hooks.yaml): code-factory-scan, code-factory-janitor, code-factory-first-proof"
