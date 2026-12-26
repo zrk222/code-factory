@@ -577,6 +577,47 @@ def _scan_worker_items(
     return rows
 
 
+def _warm_scan_imports():
+    """Load the regular worker dependencies without accepting any source data."""
+    from .review_audits import _security_scan_file_snapshot
+
+    return _security_scan_file_snapshot.__name__
+
+
+def _skip_scan_startup(stats, jobs, warm, clock):
+    deadline = (stats or {}).get("_scan_deadline")
+    return deadline is not None and (
+        jobs <= 20 or (not warm and deadline - clock() < 20)
+    )
+
+
+def warm_scan_pool(stats):
+    """Overlap Windows imports with preparation, respecting the replica budget."""
+    from . import audit_action_refs as pool, worker_budget as budget
+    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
+    bundle = stats.get("_prescan")
+    if not bundle or budget.spawn_pool_running() or budget.spawn_pool_failure():
+        return
+    retained = bundle[2][0]
+    if _skip_scan_startup(stats, len(retained), False, budget.monotonic):
+        return
+    size = sum(map(len, retained.values()))
+    workers = pool.spawn_scan_workers(len(retained), size)
+    if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
+        return
+    count = min(4, pool._spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES))
+    executor = None
+    try:
+        executor = budget.persistent_spawn_pool(count)
+        for _ in range(count):
+            executor.submit(_warm_scan_imports)
+    except (OSError, RuntimeError) as exc:
+        budget.retire_spawn_pool(
+            f"worker startup: {type(exc).__name__}", expected=executor
+        )
+
+
 def _checkpoint_chunk(
     payload,
     parse_snapshots,

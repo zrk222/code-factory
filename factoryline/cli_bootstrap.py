@@ -62,15 +62,23 @@ def _scan_worker():
 
     options, reuse = json.loads(sys.argv[1])
     stats = dict(reuse=reuse, python_ms=0, python_files_reused=0)
+    deadline = options.pop("_scan_deadline", None)
+    if deadline is not None:
+        stats["_scan_deadline"] = deadline
     stats_token = _SCAN_STATS.set(stats)
 
     def emit(event):
         sys.stderr.buffer.write(b"CF_SCAN " + json.dumps(event).encode() + b"\n")
         sys.stderr.buffer.flush()
+        if deadline is not None and event.get("phase") == "Python context":
+            from .runtime_audit_stateful import warm_scan_pool
+
+            warm_scan_pool(stats)
 
     progress_token = _SCAN_PROGRESS.set((os.getpid(), emit))
     try:
         result = run_scan_child(_local_analysis, Namespace(**options), stats)
+        stats.pop("_scan_deadline", None)
         payload = {"result": result, "stats": stats}
     except (OSError, ValueError) as exc:
         payload = {"error": str(exc)}

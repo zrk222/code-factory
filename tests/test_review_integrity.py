@@ -6783,6 +6783,34 @@ def test_database_python_sqlite_with(case_0):
     assert result["queries"][0]["tables"] == ["actual_users"]
 
 
+def test_prefetched_tree_clears_and_enrolls_nodes_in_one_pass(monkeypatch, tmp_path):
+    from factoryline import atomic_review_audit as prefetch, intent_quality as oracle
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "test_demo.py"
+    raw = b"def test_demo():\n    total = 42\n    assert total\n"
+    tree = ast.parse(raw)
+    tree.body[0].body[0]._scan_bound_names = {"stale"}
+    tree.body[0].body[1]._security_helper_table = {"old": True}
+    walks = []
+    original = oracle.fast_ast_nodes
+
+    def counted(node):
+        walks.append(node)
+        return original(node)
+
+    monkeypatch.setattr(oracle, "fast_ast_nodes", counted)
+    with prefetch.scan_prefetched_trees():
+        prefetch.record_prefetched_tree(
+            path, raw, hashlib.sha256(raw).hexdigest(), tree
+        )
+        out = audit._oracle_snapshots(tmp_path, [path], {path: raw})[path]
+    assert out is tree
+    assert all(node._scan_bound_names is None for node in ast.walk(out))
+    assert not hasattr(out.body[0].body[1], "_security_helper_table")
+    assert not walks
+
+
 def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):
     import ast
     import factoryline.review_audits as module

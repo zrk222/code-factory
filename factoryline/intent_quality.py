@@ -3804,7 +3804,7 @@ def _oracle_source_snapshots(
             digest = sha256(data).hexdigest()
             reused = take_prefetched_tree(path, data, digest, stock_parse_ok)
             if reused is not None:
-                _clear_analysis_sidecars(reused)
+                _clear_analysis_sidecars(reused, enroll=True)
                 tree = measure_parse(lambda *a, **k: reused, data, root, path)
             else:
                 tree = measure_parse(ast.parse, data, root, path)
@@ -3812,8 +3812,9 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = digest
             for node in tree.body:
                 node._oracle_layout = None
-            for node in fast_ast_nodes(tree):
-                node.__dict__["_scan_bound_names"] = None
+            if reused is None:
+                for node in fast_ast_nodes(tree):
+                    node.__dict__["_scan_bound_names"] = None
             _db_register_clean_tree(tree)
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
@@ -3821,7 +3822,7 @@ def _oracle_source_snapshots(
     return snapshots
 
 
-def _clear_analysis_sidecars(tree):
+def _clear_analysis_sidecars(tree, *, enroll=False):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
     prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
@@ -3838,8 +3839,11 @@ def _clear_analysis_sidecars(tree):
                         pending.append(item)
             elif isinstance(val, ast_cls):
                 pending.append(val)
-        for name in [k for k in ndict if k.startswith(prefixes) and k not in preserved]:
-            del ndict[name]
+        for name in tuple(ndict):
+            if name[:1] == "_" and name.startswith(prefixes) and name not in preserved:
+                del ndict[name]
+        if enroll:
+            ndict["_scan_bound_names"] = None
 
 
 def database_structure(

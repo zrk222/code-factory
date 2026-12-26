@@ -59,6 +59,7 @@ from .runtime_audit_stateful import (
     _checkpoint_chunk,
     _collect_windowed_batches as _windowed,
     _LocalScanError,
+    _skip_scan_startup,
     _use_windowed_dispatch,
 )
 from types import MappingProxyType
@@ -3342,6 +3343,8 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     from .worker_budget import optimal_worker_count, spawn_pool_running
 
     warm = spawn_pool_running()
+    if _skip_scan_startup(_SCAN_STATS.get(), job_count, warm, worker_budget.monotonic):
+        return 1
     floor = _SPAWN_SCAN_WARM_BYTES if warm else _SPAWN_SCAN_COLD_BYTES
     if job_count < 2 or source_bytes < floor:
         return 1

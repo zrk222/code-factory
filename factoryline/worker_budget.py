@@ -219,6 +219,8 @@ def supervised_scan(args, stats, local, process):
         else nullcontext()
     )
     with scratch as options["_scratch"]:
+        if os.name == "nt":
+            options["_scan_deadline"] = monotonic() + budget
         child = process.run_cli_detailed(
             sys.executable,
             ["-I", "-c", launch, str(package), json.dumps([options, stats["reuse"]])],
@@ -731,7 +733,6 @@ def _worker_results(run, items, workers, kind):
 _SPAWN_POOL_LOCK = Lock()
 _SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
-_SPAWN_POOL_SIZE = 8  # The scan limit. Processes start on demand.
 
 
 def spawn_pool_failure() -> str | None:
@@ -754,9 +755,10 @@ def persistent_spawn_pool(workers: int):
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
             return _SPAWN_POOL
-        # Never retire the executor under a caller still preparing its first submission.
+        bounded = "_scan_deadline" in (_SCAN_STATS.get() or {})
+        limit = min(4, os.cpu_count() or 2) if bounded else 8
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(_SPAWN_POOL_SIZE, mp_context=context)
+        pool = ProcessPoolExecutor(limit, mp_context=context)
         _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)

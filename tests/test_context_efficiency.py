@@ -8343,6 +8343,57 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
     assert "scan_dispatch" not in first
 
 
+def test_scan_warmup_respects_remaining_time_and_memory(monkeypatch):
+    from factoryline import runtime_audit_stateful as runtime, worker_budget as budget
+
+    requests, sent = [], []
+
+    class Pool:
+        def submit(self, fn, *args):
+            sent.append((fn, args))
+
+    def pool(count):
+        requests.append(count)
+        return Pool()
+
+    monkeypatch.setattr(budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *args: 8)
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    raw = bytes(512 * 1024)
+    retained = dict.fromkeys(range(58), raw)
+    stats = {"_scan_deadline": 29, "_prescan": (None, (), (retained,))}
+    runtime.warm_scan_pool(stats)
+    assert not requests
+    stats["_scan_deadline"] = 100
+    runtime.warm_scan_pool(stats)
+    assert requests == [2] and len(sent) == 2
+    assert all(fn is runtime._warm_scan_imports and not args for fn, args in sent)
+    retained.clear()
+    retained.update(dict.fromkeys(range(20), raw))
+    runtime.warm_scan_pool(stats)
+    assert requests == [2]
+
+
+def test_supervised_scan_avoids_cold_spawn_near_deadline(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **k: 8)
+    monkeypatch.setattr(scan_pool, "os", _Namespace_refactor(name="nt"))
+    stats = {"_scan_deadline": 29.9}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 1
+        stats["_scan_deadline"] = 30
+        assert scan_pool.spawn_scan_workers(20, 28 << 20) == 1
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 8
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
 def test_spawn_scan_pool_waits_for_measured_break_even(monkeypatch):
     from factoryline import worker_budget
 
