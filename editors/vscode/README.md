@@ -18,7 +18,7 @@ repair. See how the companion tools connect a requirement to a challenged
 test, a compiled rule, a design review and mobile build evidence.
 
 **See the code, the finding, and the evidence together.** FactoryLine 2.0.0
-pairs with Code Factory core 0.56.1. Install the CLI separately from the
+pairs with Code Factory core 0.56.2. Install the CLI separately from the
 [signed offline app bundle](https://github.com/zrk222/code-factory/releases/tag/v0.56.1)
 or PyPI, then configure the native workers you need.
 

@@ -6,6 +6,18 @@
 - Antigravity can meter complete findings summaries separately from Codex and Claude Code. The [three editor checkpoint](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint) compares the same two reports across all three adapters.
 - Restored the `factory precision` command and added output tokens per second to Live when recent host readings are available.
 
+## 0.56.2 (integration candidate, unpublished)
+
+Targeted for the combined wheel. Verify the assembled source before publication.
+
+- **Setup.** The proposed setup command installs repository checks, recognizes its generated files on repeat runs and refuses to overwrite user configuration.
+- **Diff scans.** The proposed default scans changed Git paths and reuses eligible evidence. Full scans remain available.
+- **Finding changes.** Stable finding IDs support comparing reports to see which findings appeared or cleared.
+- **Test noise.** Test-harness findings remain visible separately from product findings used by the gate.
+- **Language coverage.** Reports distinguish built-in pattern checks from configured native analysis and identify missing language lanes.
+- **Commercial seats.** Signed seat activation enables an explicitly metered commercial scan with usage and reset information. Hosted Stripe checkout still needs provider verification.
+- **IDE recovery.** The integration list includes hook recovery from #975 and worktree-scoped repair command validation and finding-count changes from #976.
+
 ## 0.56.1 (2026-12-24)
 
 - **IDE checks** — The terminal and MCP server now follow the selected Live host. Generate settings for Claude Code, JetBrains, VS Code, OpenCode, Junie, DeepSeek or Muse with `factory mcp config`. Existing installations keep their settings. [Match your editor and server](docs/AI_CLIENTS.md).

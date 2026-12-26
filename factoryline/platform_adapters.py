@@ -612,7 +612,7 @@ def render_sarif_210(
     findings: Sequence[Mapping[str, Any]],
     *,
     tool_name: str = "Code Factory",
-    tool_version: str = "0.56.1",
+    tool_version: str = "0.56.2",
 ) -> dict[str, Any]:
     """Export findings as a valid SARIF 2.1.0 document for GitHub/Wiz/Snyk/Jira."""
     rules: dict[str, dict[str, Any]] = {}

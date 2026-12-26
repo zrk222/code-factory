@@ -2,7 +2,7 @@ import os
 import stat
 import time
 
-__version__ = "0.56.1"
+__version__ = "0.56.2"
 
 import ast
 import hashlib

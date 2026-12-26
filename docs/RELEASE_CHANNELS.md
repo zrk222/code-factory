@@ -114,6 +114,10 @@ The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
+### Core 0.56.2 candidate
+
+The candidate package is `factoryline-code-factory==0.56.2`. Publication and integration verification are pending.
+
 ### Core 0.56.1
 
 The owner approved a one-time cadence exception for core v0.56.1 only, after all open PRs merge.
