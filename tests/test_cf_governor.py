@@ -315,3 +315,256 @@ def test_staged_rollout_circuit_breaker_and_numeric_fail_closed() -> None:
             loop_telemetry={"turns": 1},
             gate_passed=True,
         )
+
+
+def test_governor_session_blast_radius_ast_contracts_and_unblock_plan(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text(
+        "* @core-team\nfactoryline/commerce/ @billing-owners\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        """
+[tool.importlinter]
+root_package = "factoryline"
+[[tool.importlinter.contracts]]
+name = "Plane 1 isolation"
+type = "forbidden"
+source_modules = ["factoryline.core"]
+forbidden_modules = ["factory_assembly"]
+[[tool.importlinter.contracts]]
+name = "Clean layers"
+type = "layers"
+layers = ["factoryline.app", "factoryline.domain"]
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "invariants.toml").write_text(
+        """
+[domains."repo.factoryline.commerce"]
+theta_gov = 0.95
+requires_hitl = true
+
+[metrics.backoff_cap_s]
+domain = "repo"
+min = 1.0
+max = 70.0
+parametric_class = "PUBLIC_STANDARD"
+
+[roles.agent_worker]
+denied_paths = [".env"]
+denied_tools = ["shell_deploy"]
+max_loop_turns = 10
+""",
+        encoding="utf-8",
+    )
+    receipt = pa.compile_ontology(tmp_path)
+    conn = sqlite3.connect(str(receipt.db_path))
+    try:
+        sess = pa.GovernorSession(conn, "agent_worker")
+
+        # 1. Clean low-risk edit -> ALLOW with empty unblock_plan.
+        ok = sess.evaluate_turn(
+            state_digest="s1",
+            changed_paths=["utils/math.py"],
+            changed_sources={"utils/math.py": "BACKOFF_CAP_S = 30\n"},
+        )
+        assert ok["decision"] == "ALLOW" and ok["unblock_plan"] == []
+        assert ok["latency_ms"] < 50.0
+
+        # 2. Transitive blast-radius escalation: utils/math.py -> commerce/refunds/calc.py!
+        esc = sess.evaluate_turn(
+            state_digest="s2",
+            changed_paths=["utils/math.py"],
+            reverse_deps={"utils/math.py": ["factoryline/commerce/refunds/calc.py"]},
+        )
+        assert esc["decision"] == "ESCALATE_HITL"
+        assert esc["blast_radius"]["escalated"] is True
+        assert esc["blast_radius"]["effective_theta"] == 0.95
+        assert esc["unblock_plan"][0]["action"] == "REQUEST_DOMAIN_OWNERS"
+
+        # 3. ODRL + AST import-linter + AST metric_bounds violations -> DENY + surgical unblock_plan.
+        denied = sess.evaluate_turn(
+            state_digest="s3",
+            changed_paths=[
+                ".env",
+                "factoryline/core/mod.py",
+                "factoryline/domain/svc.py",
+            ],
+            tool_name="shell_deploy",
+            changed_sources={
+                "factoryline/core/mod.py": "import factory_assembly.secret\nBACKOFF_CAP_S = 120\n",
+                "factoryline/domain/svc.py": "from factoryline.app import routes\n",
+            },
+        )
+        assert denied["decision"] == "DENY"
+        actions = {step["action"] for step in denied["unblock_plan"]}
+        assert actions == {
+            "STOP_TOOL",
+            "REVERT_DENIED_PATH",
+            "REMOVE_FORBIDDEN_IMPORT",
+            "CLAMP_METRIC",
+        }
+        assert len(denied["import_violations"]) == 2
+        assert denied["metric_violations"][0]["value"] == 120.0
+
+        # 4. Repeating state_digest triggers HALT with BREAK_LOOP_AND_ESCALATE.
+        halted = sess.evaluate_turn(state_digest="s1", changed_paths=["README.md"])
+        assert halted["decision"] == "HALT"
+        assert halted["unblock_plan"][0]["action"] == "BREAK_LOOP_AND_ESCALATE"
+
+        # 5. 4-line Staff-Engineer Evidence Card reflects transitive escalation.
+        cert = pa.issue_evidence_certificate(
+            rollout_stage="SHADOW",
+            git_tree_sha="deadbeef",
+            policy_digest=receipt.policy_digest,
+            domain_max_theta=0.95,
+            beta_policy_flag=True,
+            actor={"role_id": "agent_worker"},
+            evidence_collected={"sync_tier_ms": esc["latency_ms"]},
+            loop_telemetry={"turns": 2, "halts_triggered": 0},
+            gate_passed=True,
+        )
+        card = pa.render_evidence_card(cert, blast_radius=esc["blast_radius"])
+        assert len(card.splitlines()) == 4
+        assert "ESCALATED via 1 transitive dependent(s)" in card
+
+        # Direct helper calls for deterministic contract, metric, blast-radius & unblock coverage.
+        assert pa.check_import_contracts(
+            conn, {"factoryline/core/x.py": "import factory_assembly\n"}
+        )
+        assert pa.check_metric_bounds(conn, {"utils/m.py": "backoff_cap_s = 999\n"})
+        br = pa.compute_blast_radius(
+            conn,
+            ["utils/math.py"],
+            reverse_deps={"utils/math.py": ["factoryline/commerce/a.py"]},
+        )
+        assert br["escalated"] is True
+        assert (
+            pa.plan_minimal_unblock(
+                decision="ALLOW",
+                odrl_violations=(),
+                import_violations=(),
+                metric_violations=(),
+                blast_radius=br,
+                loop_state={"halt": False},
+            )
+            == []
+        )
+    finally:
+        conn.close()
+
+
+def test_shadow_ledger_hash_chain_and_merge_certificate_verifier(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core-team\n", encoding="utf-8")
+    receipt = pa.compile_ontology(tmp_path)
+    ledger = pa.ShadowLedger(tmp_path / ".factory" / "shadow_ledger.sqlite3")
+
+    # Record 100 clean Shadow PRs -> promotes SHADOW -> CANARY empirically.
+    last_cert = None
+    for idx in range(100):
+        cert = pa.issue_evidence_certificate(
+            rollout_stage="SHADOW",
+            git_tree_sha=f"tree_{idx:03d}",
+            policy_digest=receipt.policy_digest,
+            domain_max_theta=0.30,
+            beta_policy_flag=False,
+            actor={"role_id": "worker"},
+            evidence_collected={"sync_tier_ms": 4},
+            loop_telemetry={"turns": 1},
+            gate_passed=True,
+        )
+        ledger.record_certificate(f"pr-{idx}", "tests/**", cert)
+        ledger.record_outcome(f"pr-{idx}", "tests/**", "HUMAN_MERGED")
+        last_cert = cert
+
+    rollout = ledger.evaluate_envelope_rollout(
+        "tests/**",
+        "SHADOW",
+        ben2_cleared=True,
+        beta_requires_hitl=False,
+        effective_theta=0.30,
+    )
+    assert rollout["shadowed_prs"] == 100
+    assert rollout["verified_entries"] == 200
+    assert rollout["promotion"]["promoted"] is True
+    assert rollout["promotion"]["next_stage"] == "CANARY"
+
+    # Merge-Queue verifier validates fresh CANARY cert, rejects stale policy / tamper / incident.
+    conn = sqlite3.connect(str(receipt.db_path))
+    try:
+        canary_cert = pa.issue_evidence_certificate(
+            rollout_stage="CANARY",
+            git_tree_sha="tree_canary",
+            policy_digest=receipt.policy_digest,
+            domain_max_theta=0.30,
+            beta_policy_flag=False,
+            actor={"role_id": "worker"},
+            evidence_collected={"sync_tier_ms": 5},
+            loop_telemetry={"turns": 1},
+            gate_passed=True,
+        )
+        v_ok = pa.verify_merge_certificate(
+            canary_cert,
+            expected_git_tree_sha="tree_canary",
+            ontology_conn=conn,
+            shadow_ledger=ledger,
+            envelope="tests/**",
+        )
+        assert v_ok["valid"] is True and v_ok["auto_merge_allowed"] is True
+
+        # Tampered verdict fails closed.
+        bad_cert = {
+            **canary_cert,
+            "human_merge_required_now": False,
+            "domain_max_theta": 0.10,
+        }
+        v_tamper = pa.verify_merge_certificate(
+            bad_cert, expected_git_tree_sha="tree_canary", ontology_conn=conn
+        )
+        assert (
+            v_tamper["valid"] is False
+            and "CERTIFICATE_DIGEST_MISMATCH" in v_tamper["reasons"]
+        )
+
+        # P0/P1 incident trips circuit breaker and blocks CANARY auto-merge!
+        ledger.record_outcome("pr-0", "tests/**", "P0_P1_INCIDENT")
+        v_trip = pa.verify_merge_certificate(
+            canary_cert,
+            expected_git_tree_sha="tree_canary",
+            ontology_conn=conn,
+            shadow_ledger=ledger,
+            envelope="tests/**",
+        )
+        assert (
+            v_trip["valid"] is False and "CIRCUIT_BREAKER_TRIPPED" in v_trip["reasons"]
+        )
+        assert v_trip["auto_merge_allowed"] is False
+
+        # Recompiling ontology after CODEOWNERS edit invalidates stale-policy certificates!
+        (tmp_path / ".github" / "CODEOWNERS").write_text(
+            "* @security-team\n", encoding="utf-8"
+        )
+        pa.compile_ontology(tmp_path)
+        v_stale = pa.verify_merge_certificate(
+            last_cert, expected_git_tree_sha="tree_099", ontology_conn=conn
+        )
+        assert v_stale["valid"] is False and "STALE_POLICY_DIGEST" in v_stale["reasons"]
+    finally:
+        conn.close()
+
+    # Retroactively deleting an incident row from shadow_ledger breaks the hash chain fail-closed!
+    lconn = sqlite3.connect(str(ledger.db_path))
+    try:
+        lconn.execute("DELETE FROM shadow_entries WHERE seq = 200")
+        lconn.commit()
+    finally:
+        lconn.close()
+    with pytest.raises(pa.PlatformAdapterError, match="chain break"):
+        ledger.verify_chain()

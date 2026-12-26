@@ -22,6 +22,7 @@ platforms (Devin, Blitzy, Factory.ai, Mastra) and enterprise AppSec pipelines:
 
 from __future__ import annotations
 
+import ast
 import base64
 from collections import Counter, defaultdict
 import configparser
@@ -2240,3 +2241,792 @@ def issue_evidence_certificate(
         "loop_telemetry": dict(loop_telemetry),
     }
     return {**body, "certificate_sha256": _sha(body)}
+
+
+# --------------------------------------------------------------------------
+# 8. CF-Governor v2.5: Tier-A Turn Engine, Blast-Radius Escalation & Shadow Ledger
+# --------------------------------------------------------------------------
+
+SHADOW_OUTCOMES = frozenset(
+    {"HUMAN_MERGED", "HUMAN_REJECTED", "REVERTED", "P0_P1_INCIDENT"}
+)
+_LEDGER_GENESIS = "sha256:" + ("0" * 64)
+
+_SHADOW_LEDGER_STMTS = (
+    """CREATE TABLE IF NOT EXISTS shadow_entries (
+        seq INTEGER PRIMARY KEY,
+        entry_type TEXT NOT NULL,
+        pr_id TEXT NOT NULL,
+        envelope TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        prev_sha256 TEXT NOT NULL,
+        entry_sha256 TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_shadow_env ON shadow_entries(envelope, entry_type)",
+)
+
+
+def _path_to_module(rel_path: str) -> str:
+    norm = _norm_changed_path(rel_path)
+    if norm.endswith("/__init__.py"):
+        norm = norm[: -len("/__init__.py")]
+    elif norm.endswith(".py"):
+        norm = norm[:-3]
+    return norm.replace("/", ".").strip(".")
+
+
+def _module_matches(mod: str, prefix: str) -> bool:
+    clean = prefix.split(":", 1)[0].strip().strip(".")
+    return bool(clean) and (mod == clean or mod.startswith(clean + "."))
+
+
+def _extract_python_imports(
+    tree: ast.AST, current_module: str
+) -> list[tuple[int, str]]:
+    pkg_parts = current_module.split(".")[:-1]
+    imports: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level > 0:
+                keep = len(pkg_parts) - (node.level - 1)
+                prefix = ".".join(pkg_parts[: max(0, keep)])
+                base = f"{prefix}.{base}".strip(".") if prefix else base
+            if base:
+                imports.append((node.lineno, base))
+    return imports
+
+
+def _eval_forbidden_contract(
+    name: str,
+    spec: Mapping[str, Any],
+    mod: str,
+    imports: Sequence[tuple[int, str]],
+    rel: str,
+) -> list[dict[str, Any]]:
+    srcs = spec.get("source_modules", ())
+    forb = spec.get("forbidden_modules", ())
+    if not any(_module_matches(mod, str(s)) for s in srcs):
+        return []
+    return [
+        {"contract": name, "kind": "forbidden", "path": rel, "line": ln, "import": imp}
+        for ln, imp in imports
+        if any(_module_matches(imp, str(f)) for f in forb)
+    ]
+
+
+def _eval_layers_contract(
+    name: str,
+    spec: Mapping[str, Any],
+    mod: str,
+    imports: Sequence[tuple[int, str]],
+    rel: str,
+) -> list[dict[str, Any]]:
+    layers = [str(x) for x in spec.get("layers", ())]
+    src_idx = next((i for i, lyr in enumerate(layers) if _module_matches(mod, lyr)), -1)
+    if src_idx <= 0:
+        return []
+    higher = layers[:src_idx]
+    return [
+        {"contract": name, "kind": "layers", "path": rel, "line": ln, "import": imp}
+        for ln, imp in imports
+        if any(_module_matches(imp, hi) for hi in higher)
+    ]
+
+
+def _eval_independence_contract(
+    name: str,
+    spec: Mapping[str, Any],
+    mod: str,
+    imports: Sequence[tuple[int, str]],
+    rel: str,
+) -> list[dict[str, Any]]:
+    mods = [str(x) for x in spec.get("modules", ())]
+    mine = next((m for m in mods if _module_matches(mod, m)), None)
+    if mine is None:
+        return []
+    others = [m for m in mods if m != mine]
+    return [
+        {
+            "contract": name,
+            "kind": "independence",
+            "path": rel,
+            "line": ln,
+            "import": imp,
+        }
+        for ln, imp in imports
+        if any(_module_matches(imp, oth) for oth in others)
+    ]
+
+
+def check_import_contracts(
+    conn: sqlite3.Connection, changed_sources: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Enforce SQLite ``import_contracts`` directly via stdlib ``ast.parse`` (<5 ms)."""
+    contracts = [
+        (name, kind, json.loads(spec_json))
+        for name, kind, spec_json in conn.execute(
+            "SELECT name, kind, spec_json FROM import_contracts ORDER BY name"
+        ).fetchall()
+    ]
+    if not contracts or not changed_sources:
+        return []
+    evaluators = {
+        "forbidden": _eval_forbidden_contract,
+        "layers": _eval_layers_contract,
+        "independence": _eval_independence_contract,
+    }
+    violations: list[dict[str, Any]] = []
+    for raw_path, source in sorted(changed_sources.items()):
+        rel = _norm_changed_path(raw_path)
+        if not rel.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(source, filename=rel)
+        except SyntaxError as exc:
+            violations.append(
+                {
+                    "contract": "syntax",
+                    "kind": "parse_error",
+                    "path": rel,
+                    "line": exc.lineno or 1,
+                    "import": "",
+                }
+            )
+            continue
+        mod = _path_to_module(rel)
+        imports = _extract_python_imports(tree, mod)
+        for name, kind, spec in contracts:
+            fn = evaluators.get(kind)
+            if fn is not None:
+                violations.extend(fn(name, spec, mod, imports, rel))
+    return violations
+
+
+def _literal_number(node: ast.AST) -> float | None:
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    ):
+        return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _literal_number(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def _extract_numeric_assignments(tree: ast.AST) -> list[tuple[str, int, float]]:
+    found: list[tuple[str, int, float]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            val = _literal_number(node.value)
+            if val is not None:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        found.append((tgt.id.lower(), node.lineno, val))
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            val = _literal_number(node.value)
+            if val is not None:
+                found.append((node.target.id.lower(), node.lineno, val))
+    return found
+
+
+def _metric_out_of_bounds(val: float, lo: float | None, hi: float | None) -> bool:
+    if lo is not None and val < lo:
+        return True
+    return hi is not None and val > hi
+
+
+def check_metric_bounds(
+    conn: sqlite3.Connection, changed_sources: Mapping[str, str]
+) -> list[dict[str, Any]]:
+    """Enforce SQLite ``metric_bounds`` numeric literals via stdlib ``ast.parse``."""
+    bounds = {
+        str(name).lower(): (str(name), lo, hi)
+        for name, lo, hi in conn.execute(
+            "SELECT name, min_val, max_val FROM metric_bounds"
+        ).fetchall()
+    }
+    if not bounds or not changed_sources:
+        return []
+    violations: list[dict[str, Any]] = []
+    for raw_path, source in sorted(changed_sources.items()):
+        rel = _norm_changed_path(raw_path)
+        if not rel.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(source, filename=rel)
+        except SyntaxError:
+            continue
+        for key, ln, val in _extract_numeric_assignments(tree):
+            if key in bounds:
+                orig, lo, hi = bounds[key]
+                if _metric_out_of_bounds(val, lo, hi):
+                    violations.append(
+                        {
+                            "metric": orig,
+                            "path": rel,
+                            "line": ln,
+                            "value": val,
+                            "min": lo,
+                            "max": hi,
+                        }
+                    )
+    return violations
+
+
+def _expand_reverse_dependents(
+    direct: Sequence[str],
+    reverse_deps: Mapping[str, Sequence[str]] | None,
+    cache_index: ModuleCacheIndex | None,
+) -> set[str]:
+    affected: set[str] = set(direct)
+    if cache_index is not None:
+        affected.update(cache_index.reverse_dependents(direct))
+    if reverse_deps:
+        norm_rev = {
+            _norm_changed_path(k): [_norm_changed_path(v) for v in vs]
+            for k, vs in reverse_deps.items()
+        }
+        frontier = list(affected)
+        while frontier:
+            cur = frontier.pop()
+            for dep in norm_rev.get(cur, ()):
+                if dep not in affected:
+                    affected.add(dep)
+                    frontier.append(dep)
+    return affected
+
+
+def compute_blast_radius(
+    conn: sqlite3.Connection,
+    changed_paths: Sequence[str],
+    *,
+    reverse_deps: Mapping[str, Sequence[str]] | None = None,
+    cache_index: ModuleCacheIndex | None = None,
+    case_insensitive: bool | None = None,
+) -> dict[str, Any]:
+    """Escalate governance Max-Rule across transitive reverse dependents of changed files."""
+    direct = sorted({_norm_changed_path(p) for p in changed_paths})
+    all_affected = sorted(_expand_reverse_dependents(direct, reverse_deps, cache_index))
+    direct_gov = lookup_paths_max_rule(conn, direct, case_insensitive=case_insensitive)
+    blast_gov = lookup_paths_max_rule(
+        conn, all_affected, case_insensitive=case_insensitive
+    )
+    escalated = blast_gov["effective_theta"] > direct_gov["effective_theta"] or (
+        blast_gov["beta_requires_hitl"] and not direct_gov["beta_requires_hitl"]
+    )
+    return {
+        "direct_paths": direct,
+        "transitive_dependents": sorted(set(all_affected) - set(direct)),
+        "direct_theta": direct_gov["effective_theta"],
+        "effective_theta": blast_gov["effective_theta"],
+        "beta_requires_hitl": blast_gov["beta_requires_hitl"],
+        "escalated": escalated,
+        "domains": blast_gov["domains"],
+        "owners": blast_gov["owners"],
+    }
+
+
+def _load_role_policy(
+    conn: sqlite3.Connection, role_id: str
+) -> tuple[list[str], set[str], int]:
+    row = conn.execute(
+        "SELECT denied_paths, denied_tools, max_loop_turns FROM roles WHERE role_id = ?",
+        (role_id,),
+    ).fetchone()
+    if row is None:
+        return [], set(), 12
+    return list(json.loads(row[0])), set(json.loads(row[1])), int(row[2])
+
+
+def plan_minimal_unblock(
+    *,
+    decision: str,
+    odrl_violations: Sequence[Mapping[str, Any]],
+    import_violations: Sequence[Mapping[str, Any]],
+    metric_violations: Sequence[Mapping[str, Any]],
+    blast_radius: Mapping[str, Any],
+    loop_state: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Produce deterministic, zero-LLM repair directives so agents fix violations in 1 turn."""
+    if decision == "ALLOW":
+        return []
+    steps: list[dict[str, Any]] = []
+    if loop_state.get("halt"):
+        steps.append(
+            {
+                "action": "BREAK_LOOP_AND_ESCALATE",
+                "reason": loop_state.get("reason"),
+                "turns": loop_state.get("turns"),
+            }
+        )
+    for v in odrl_violations:
+        act = "STOP_TOOL" if v.get("kind") == "denied_tool" else "REVERT_DENIED_PATH"
+        steps.append(
+            {"action": act, "target": v.get("target"), "pattern": v.get("pattern")}
+        )
+    for v in import_violations:
+        steps.append(
+            {
+                "action": "REMOVE_FORBIDDEN_IMPORT",
+                "path": v.get("path"),
+                "line": v.get("line"),
+                "import": v.get("import"),
+                "contract": v.get("contract"),
+            }
+        )
+    for v in metric_violations:
+        steps.append(
+            {
+                "action": "CLAMP_METRIC",
+                "path": v.get("path"),
+                "line": v.get("line"),
+                "metric": v.get("metric"),
+                "value": v.get("value"),
+                "allowed_range": [v.get("min"), v.get("max")],
+            }
+        )
+    if decision == "ESCALATE_HITL":
+        steps.append(
+            {
+                "action": "REQUEST_DOMAIN_OWNERS",
+                "effective_theta": blast_radius.get("effective_theta"),
+                "escalated": bool(blast_radius.get("escalated")),
+                "transitive_dependents": list(
+                    blast_radius.get("transitive_dependents", ())
+                ),
+                "owners": dict(blast_radius.get("owners", {})),
+            }
+        )
+    return steps
+
+
+class GovernorSession:
+    """Unified Tier-A (<50 ms) live hook engine: ODRL + Blast-Radius + AST Contracts + LoopGuard."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        role_id: str,
+        *,
+        max_repeat_failures: int = 3,
+        case_insensitive: bool | None = None,
+    ):
+        self._conn = conn
+        self.role_id = _req_text(role_id, "role_id")
+        self._case_insensitive = case_insensitive
+        denied_paths, denied_tools, max_turns = _load_role_policy(conn, self.role_id)
+        self._denied_paths = denied_paths
+        self._denied_tools = denied_tools
+        self.loop_guard = LoopGuardState(
+            max_loop_turns=max_turns, max_repeat_failures=max_repeat_failures
+        )
+
+    def _check_odrl(
+        self, changed_paths: Sequence[str], tool_name: str | None
+    ) -> list[dict[str, str]]:
+        violations: list[dict[str, str]] = []
+        if (
+            tool_name is not None
+            and _req_text(tool_name, "tool_name") in self._denied_tools
+        ):
+            violations.append({"kind": "denied_tool", "target": tool_name})
+        for raw in changed_paths:
+            rel = _norm_changed_path(raw)
+            for pat in self._denied_paths:
+                if _match_codeowners(rel, pat, case_insensitive=self._case_insensitive):
+                    violations.append(
+                        {"kind": "denied_path", "target": rel, "pattern": pat}
+                    )
+                    break
+        return violations
+
+    def evaluate_turn(
+        self,
+        *,
+        state_digest: str,
+        changed_paths: Sequence[str],
+        tool_name: str | None = None,
+        changed_sources: Mapping[str, str] | None = None,
+        reverse_deps: Mapping[str, Sequence[str]] | None = None,
+        cache_index: ModuleCacheIndex | None = None,
+        failure_digest: str | None = None,
+    ) -> dict[str, Any]:
+        """Run all Tier-A deterministic checks in one fail-closed turn verdict + unblock plan."""
+        t0 = time.perf_counter()
+        odrl = self._check_odrl(changed_paths, tool_name)
+        blast = compute_blast_radius(
+            self._conn,
+            changed_paths,
+            reverse_deps=reverse_deps,
+            cache_index=cache_index,
+            case_insensitive=self._case_insensitive,
+        )
+        imp_v = check_import_contracts(self._conn, changed_sources or {})
+        met_v = check_metric_bounds(self._conn, changed_sources or {})
+        loop = self.loop_guard.observe_turn(state_digest, failure_digest=failure_digest)
+        if loop["halt"]:
+            decision = "HALT"
+        elif odrl or imp_v or met_v:
+            decision = "DENY"
+        elif (
+            blast["beta_requires_hitl"] or blast["effective_theta"] >= _HIGH_RISK_THETA
+        ):
+            decision = "ESCALATE_HITL"
+        else:
+            decision = "ALLOW"
+        unblock = plan_minimal_unblock(
+            decision=decision,
+            odrl_violations=odrl,
+            import_violations=imp_v,
+            metric_violations=met_v,
+            blast_radius=blast,
+            loop_state=loop,
+        )
+        return {
+            "decision": decision,
+            "role_id": self.role_id,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "blast_radius": blast,
+            "odrl_violations": odrl,
+            "import_violations": imp_v,
+            "metric_violations": met_v,
+            "loop_state": loop,
+            "unblock_plan": unblock,
+        }
+
+
+class ShadowLedger:
+    """Append-only, hash-chained SQLite WAL ledger for empirical Stage 0 -> Stage 2 governance."""
+
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path).resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with _cache_lock(self.db_path):
+            conn = sqlite3.connect(
+                str(self.db_path), timeout=15.0, isolation_level=None
+            )
+            try:
+                conn.execute("PRAGMA busy_timeout=15000")
+                _enable_wal(conn)
+                conn.execute("PRAGMA synchronous=NORMAL")
+                with _tx(conn):
+                    for stmt in _SHADOW_LEDGER_STMTS:
+                        conn.execute(stmt)
+            finally:
+                conn.close()
+
+    def _append(
+        self, entry_type: str, pr_id: str, envelope: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        pr = _req_text(pr_id, "pr_id")
+        env = _req_text(envelope, "envelope")
+        now = _now()
+        with _cache_lock(self.db_path):
+            conn = sqlite3.connect(
+                str(self.db_path), timeout=15.0, isolation_level=None
+            )
+            try:
+                conn.execute("PRAGMA busy_timeout=15000")
+                with _tx(conn):
+                    row = conn.execute(
+                        "SELECT seq, entry_sha256 FROM shadow_entries ORDER BY seq DESC LIMIT 1"
+                    ).fetchone()
+                    seq = (int(row[0]) + 1) if row else 1
+                    prev_sha = str(row[1]) if row else _LEDGER_GENESIS
+                    payload_json = _canonical(dict(payload)).decode("utf-8")
+                    entry_sha = "sha256:" + _sha(
+                        {
+                            "seq": seq,
+                            "entry_type": entry_type,
+                            "pr_id": pr,
+                            "envelope": env,
+                            "recorded_at": now,
+                            "payload_json": payload_json,
+                            "prev_sha256": prev_sha,
+                        }
+                    )
+                    conn.execute(
+                        "INSERT INTO shadow_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            seq,
+                            entry_type,
+                            pr,
+                            env,
+                            now,
+                            payload_json,
+                            prev_sha,
+                            entry_sha,
+                        ),
+                    )
+                return {"seq": seq, "prev_sha256": prev_sha, "entry_sha256": entry_sha}
+            finally:
+                conn.close()
+
+    def record_certificate(
+        self, pr_id: str, envelope: str, certificate: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Append an issued ``cf.evidence_certificate.v1`` to the hash-chained ledger."""
+        if certificate.get("schema") != EVIDENCE_CERTIFICATE_SCHEMA:
+            raise PlatformAdapterError("E_LEDGER_CERT", "invalid certificate schema")
+        cert_sha = _req_text(
+            certificate.get("certificate_sha256"), "certificate_sha256"
+        )
+        advisory = _req_text(certificate.get("advisory_verdict"), "advisory_verdict")
+        return self._append(
+            "CERTIFICATE",
+            pr_id,
+            envelope,
+            {
+                "certificate_sha256": cert_sha,
+                "advisory_verdict": advisory,
+                "rollout_stage": certificate.get("rollout_stage"),
+                "git_tree_sha": certificate.get("git_tree_sha"),
+            },
+        )
+
+    def record_outcome(self, pr_id: str, envelope: str, outcome: str) -> dict[str, Any]:
+        """Append a ground-truth human/production outcome to the hash-chained ledger."""
+        if outcome not in SHADOW_OUTCOMES:
+            raise PlatformAdapterError(
+                "E_LEDGER_OUTCOME", f"unknown outcome: {outcome}"
+            )
+        return self._append("OUTCOME", pr_id, envelope, {"outcome": outcome})
+
+    def verify_chain(self) -> tuple[int, str]:
+        """Verify every hash link from genesis; fail closed on any deletion or tamper."""
+        conn = sqlite3.connect(
+            f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=3.0
+        )
+        try:
+            rows = conn.execute(
+                "SELECT seq, entry_type, pr_id, envelope, recorded_at, payload_json, prev_sha256, entry_sha256 "
+                "FROM shadow_entries ORDER BY seq ASC"
+            ).fetchall()
+        finally:
+            conn.close()
+        prev = _LEDGER_GENESIS
+        for expected_seq, row in enumerate(rows, start=1):
+            seq, etype, pr, env, ts, pjson, prev_sha, entry_sha = row
+            if int(seq) != expected_seq or str(prev_sha) != prev:
+                raise PlatformAdapterError(
+                    "E_LEDGER_TAMPER", f"chain break at seq={seq}"
+                )
+            expected_sha = "sha256:" + _sha(
+                {
+                    "seq": int(seq),
+                    "entry_type": etype,
+                    "pr_id": pr,
+                    "envelope": env,
+                    "recorded_at": ts,
+                    "payload_json": pjson,
+                    "prev_sha256": prev_sha,
+                }
+            )
+            if str(entry_sha) != expected_sha:
+                raise PlatformAdapterError(
+                    "E_LEDGER_TAMPER", f"digest mismatch at seq={seq}"
+                )
+            prev = expected_sha
+        return len(rows), prev
+
+    def _tally_envelope_rows(self, env: str) -> tuple[int, float, float, int]:
+        conn = sqlite3.connect(
+            f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=3.0
+        )
+        try:
+            rows = conn.execute(
+                "SELECT entry_type, pr_id, payload_json FROM shadow_entries WHERE envelope = ? ORDER BY seq ASC",
+                (env,),
+            ).fetchall()
+        finally:
+            conn.close()
+        would_auto: set[str] = set()
+        rejected: set[str] = set()
+        reverted: set[str] = set()
+        incidents = 0
+        for etype, pr_id, pjson in rows:
+            data = json.loads(pjson)
+            if etype == "CERTIFICATE" and data.get("advisory_verdict") in (
+                "WOULD_AUTO_MERGE_STAGE1",
+                "AUTO_MERGE_ELIGIBLE",
+            ):
+                would_auto.add(str(pr_id))
+            elif etype == "OUTCOME":
+                out = data.get("outcome")
+                if out == "HUMAN_REJECTED":
+                    rejected.add(str(pr_id))
+                elif out == "REVERTED":
+                    reverted.add(str(pr_id))
+                elif out == "P0_P1_INCIDENT":
+                    incidents += 1
+        total = len(would_auto)
+        rej_rate = (len(rejected & would_auto) / total) if total else 0.0
+        rev_rate = (len(reverted & would_auto) / total) if total else 0.0
+        return total, rej_rate, rev_rate, incidents
+
+    def evaluate_envelope_rollout(
+        self,
+        envelope: str,
+        current_stage: str,
+        *,
+        ben2_cleared: bool,
+        beta_requires_hitl: bool,
+        effective_theta: float,
+        stage1_clean_days: int = 0,
+        escape_rate_below_human_baseline: bool = False,
+    ) -> dict[str, Any]:
+        """Derive Stage 0->1->2 promotion & circuit-breaker decision strictly from verified ledger rows."""
+        env = _req_text(envelope, "envelope")
+        verified_entries, head_sha = self.verify_chain()
+        total, rej_rate, rev_rate, incidents = self._tally_envelope_rows(env)
+        breaker = check_circuit_breaker(
+            current_stage,
+            escaped_p0_p1_incidents=incidents,
+            rolling_30d_revert_rate=rev_rate,
+        )
+        promo = (
+            {
+                "promoted": False,
+                "next_stage": "SHADOW",
+                "reason": "CIRCUIT_BREAKER_DEMOTION",
+            }
+            if breaker["tripped"]
+            else evaluate_stage_promotion(
+                current_stage,
+                shadowed_prs=total,
+                human_rejection_rate=rej_rate,
+                post_merge_incidents=incidents,
+                ben2_cleared=ben2_cleared,
+                beta_requires_hitl=beta_requires_hitl,
+                effective_theta=effective_theta,
+                stage1_clean_days=stage1_clean_days,
+                escape_rate_below_human_baseline=escape_rate_below_human_baseline,
+            )
+        )
+        return {
+            "envelope": env,
+            "verified_entries": verified_entries,
+            "chain_head_sha256": head_sha,
+            "shadowed_prs": total,
+            "human_rejection_rate": round(rej_rate, 6),
+            "revert_rate": round(rev_rate, 6),
+            "p0_p1_incidents": incidents,
+            "circuit_breaker": breaker,
+            "promotion": promo,
+        }
+
+
+def _check_cert_digest_and_binding(
+    certificate: Mapping[str, Any],
+    expected_git_tree_sha: str,
+    ontology_conn: sqlite3.Connection,
+) -> list[str]:
+    reasons: list[str] = []
+    if certificate.get("schema") != EVIDENCE_CERTIFICATE_SCHEMA:
+        reasons.append("INVALID_SCHEMA")
+    claimed_sha = certificate.get("certificate_sha256")
+    body = {k: v for k, v in certificate.items() if k != "certificate_sha256"}
+    try:
+        expected_sha = _sha(body)
+    except (TypeError, ValueError):
+        expected_sha = ""
+    if not isinstance(claimed_sha, str) or not hmac.compare_digest(
+        claimed_sha, expected_sha
+    ):
+        reasons.append("CERTIFICATE_DIGEST_MISMATCH")
+    if certificate.get("git_tree_sha") != _req_text(
+        expected_git_tree_sha, "expected_git_tree_sha"
+    ):
+        reasons.append("GIT_TREE_SHA_MISMATCH")
+    row = ontology_conn.execute(
+        "SELECT value FROM meta WHERE key = 'policy_digest'"
+    ).fetchone()
+    live_digest = str(row[0]) if row else ""
+    if not live_digest or certificate.get("policy_digest") != live_digest:
+        reasons.append("STALE_POLICY_DIGEST")
+    return reasons
+
+
+def _check_cert_ledger_state(
+    shadow_ledger: ShadowLedger | None, envelope: str | None
+) -> list[str]:
+    if shadow_ledger is None:
+        return []
+    try:
+        shadow_ledger.verify_chain()
+    except PlatformAdapterError:
+        return ["SHADOW_LEDGER_TAMPERED"]
+    if envelope is None:
+        return []
+    _, _, rev_rate, incidents = shadow_ledger._tally_envelope_rows(
+        _req_text(envelope, "envelope")
+    )
+    return ["CIRCUIT_BREAKER_TRIPPED"] if (incidents > 0 or rev_rate > 0.01) else []
+
+
+def verify_merge_certificate(
+    certificate: Mapping[str, Any],
+    *,
+    expected_git_tree_sha: str,
+    ontology_conn: sqlite3.Connection,
+    shadow_ledger: ShadowLedger | None = None,
+    envelope: str | None = None,
+) -> dict[str, Any]:
+    """Fail-closed Merge-Queue verifier for ``cf.evidence_certificate.v1`` (digest, commit, policy & ledger)."""
+    reasons = _check_cert_digest_and_binding(
+        certificate, expected_git_tree_sha, ontology_conn
+    )
+    reasons.extend(_check_cert_ledger_state(shadow_ledger, envelope))
+    stage = certificate.get("rollout_stage")
+    if stage not in ROLLOUT_STAGES:
+        reasons.append("UNKNOWN_ROLLOUT_STAGE")
+    human_req = (
+        bool(reasons)
+        or stage == "SHADOW"
+        or bool(certificate.get("human_merge_required_now", True))
+    )
+    return {
+        "valid": not reasons,
+        "reasons": reasons,
+        "human_merge_required_now": human_req,
+        "auto_merge_allowed": (not reasons) and (not human_req),
+    }
+
+
+def render_evidence_card(
+    certificate: Mapping[str, Any],
+    *,
+    blast_radius: Mapping[str, Any] | None = None,
+    violations_count: int = 0,
+) -> str:
+    """Render a 4-line human-review Evidence Card for HITL PRs."""
+    stage = certificate.get("rollout_stage", "SHADOW")
+    verdict = certificate.get("advisory_verdict", "ESCALATE_HITL")
+    theta = certificate.get("domain_max_theta", 1.0)
+    hitl = (
+        "REQUIRED" if certificate.get("human_merge_required_now", True) else "OPTIONAL"
+    )
+    esc = ""
+    if blast_radius and blast_radius.get("escalated"):
+        deps = len(blast_radius.get("transitive_dependents", ()))
+        esc = f" (ESCALATED via {deps} transitive dependent(s))"
+    lims = certificate.get("soundness_limitations") or ("Bounded evidence only.",)
+    return "\n".join(
+        (
+            f"[CF Evidence Card] stage={stage} | verdict={verdict} | human_merge={hitl}",
+            f"Risk: effective_theta={theta:.2f} | beta={certificate.get('beta_policy_flag')}{esc}",
+            f"Checks: violations={violations_count} | cert_sha={str(certificate.get('certificate_sha256', ''))[:16]}",
+            f"Limitation: {lims[-1]}",
+        )
+    )
