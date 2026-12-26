@@ -133,21 +133,8 @@ def _report_rejection(run):
         return run()
     except SystemExit as stopped:
         if _parser_rejected(stopped):
-            _note_not_run()
+            _agent_rules()._note_not_run()
         raise
-
-
-def _note_not_run():
-    from . import live_activity as live
-
-    name = os.environ.get("FACTORY_LIVE_OPERATION", "")
-    try:
-        path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
-        if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
-            note = path.with_suffix(".current")
-            live.write_live_record(note, {"not_run": "usage"})
-    except (OSError, ValueError):
-        pass  # Without the note, Live keeps the exit as an open issue.
 
 
 # --- Runtime gate ----------------------------------------------------------
@@ -198,7 +185,7 @@ def _gated(values, run):
         if not found:
             return run()
         print(rules._failure_text(found), file=sys.stderr)
-        _note_not_run()
+        rules._note_not_run()
         return 2
     event = {
         "cwd": str(root),

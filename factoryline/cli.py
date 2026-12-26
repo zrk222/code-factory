@@ -3046,6 +3046,15 @@ def _dispatch_route_group_15(a, capture_command, p):
 
 def _dispatch_route_group_16(a, capture_command, p):
     if a.cmd == "assemble":
+        if not a.dry_run:
+            try:
+                _lazy_import("mcp_setup", "require_assembly_ready")(
+                    a.root, a.assembly_args
+                )
+            except ValueError as exc:
+                _lazy_import("cli_agent", "_note_not_run")()
+                print(json.dumps({"ok": False, "reason": str(exc)}), file=sys.stderr)
+                return 2
         report = _lazy_import("assembly", "assemble_cli")(
             a.root,
             a.feature,
@@ -3086,16 +3095,45 @@ def _continuation_exit_code(report: dict) -> int:
     return 1 if report["status"] in {"halted", "BLOCKED"} else 0
 
 
+def _continuation_preflight(a):
+    """Bind a terminal preview before Assembly sees the spec or runs a stage."""
+    if a.handoff_id is not None:
+        if a.persist_intent or a.package or a.release_contract or a.usage_json:
+            raise ValueError(
+                "An IDE handoff cannot add packaging, policy or usage inputs."
+            )
+        _lazy_import("mcp_setup", "verify_assembly_handoff")(
+            a.root, a.feature, a.handoff_id, a.assembly_args
+        )
+    elif not a.dry_run or a.summary_json:
+        _lazy_import("mcp_setup", "require_assembly_ready")(a.root, a.assembly_args)
+    if a.summary_json and a.dry_run and not (a.release_contract or a.usage_json):
+        a.feature, _ = _lazy_import("continuation", "resolve_feature")(
+            a.root, a.feature
+        )
+        handoff = _lazy_import("mcp_setup", "assembly_handoff")(
+            Path(a.root).resolve(), a.feature
+        )
+        argv = handoff["continue_argv"]
+        if a.handoff_id and (not argv or a.handoff_id != argv[-1]):
+            raise ValueError(
+                "Workspace or spec changed. Request a fresh Assembly handoff."
+            )
+        return argv
+    return None
+
+
 def _dispatch_route_group_17(a, capture_command, p):
     if a.cmd != "continue":
         return _UNHANDLED
     try:
-        if a.handoff_id is not None:
-            _lazy_import("mcp_setup", "verify_assembly_handoff")(
-                a.root, a.feature, a.handoff_id
-            )
         if a.intent_status or a.stop_hook:
             return _lazy_import("continuation", "intent_readback")(a)
+        try:
+            preview = _continuation_preflight(a)
+        except ValueError:
+            _lazy_import("cli_agent", "_note_not_run")()
+            raise
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json
@@ -3110,6 +3148,11 @@ def _dispatch_route_group_17(a, capture_command, p):
             persist_intent=a.persist_intent,
             package_path=a.package,
         )
+        if preview and report["status"] == "planned":
+            report["continue_argv"] = preview
+        action = report.get("next_action")
+        if a.handoff_id and action and action.get("resume_argv"):
+            action["resume_argv"] = ["factory", *a.assembly_args]
     except (
         _lazy_import("continuation", "ContinuationError"),
         ValueError,
@@ -4699,6 +4742,8 @@ def _dispatch(argv=None) -> int:
         argv = argv[:capture_index]
     with _measure_phase("cli_parse"):
         p, a = _parse_command(argv)
+        if argv[:1] in (["continue"], ["assemble"]):
+            a.assembly_args = tuple(argv)
 
     with _measure_phase("cli_dispatch"):
         result = _dispatch_routes(a, capture_command, p)

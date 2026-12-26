@@ -39,7 +39,7 @@ Use Code Factory's compiler pipeline when turning requirements into verified cod
 
 - `factory prd grill` — Interrogate and seal PRD/specification ambiguities before coding.
 - `factory target` — Compile and validate target contracts and scope definitions.
-- Pass the agreed `feature` ID to `factory_next_action`. Preview with `factory continue FEATURE --summary-json --dry-run`. In a trusted workspace, let the local CLI run the authorized sequence without `--dry-run`. Respect every human gate. Read the receipt before considering any further work. A preview, skipped check or unchanged result provides no new verification.
+- Pass the agreed `feature` ID to `factory_next_action`. Run `preview_argv` via Live. In the same trusted workspace, use the exact `continue_argv` when authorized. Keep `--handoff-id` in every command, including `resume_argv`. Stop for a missing command, repair or human decision. Let CF run the stages and read its receipt. A preview, skipped check or unchanged result provides no new verification.
 - `factory studio` — Launch the local interactive review surface for contracts and receipts.
 
 **Evidence boundaries:** Never invent pass states, never hide `unsupported`/`unavailable`/`not_run` outcomes, and never claim approval, merge, or production readiness without independently verified receipts.

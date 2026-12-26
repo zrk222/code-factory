@@ -5579,6 +5579,119 @@ def test_ide_handoff_rejects_wrong_checkout_or_edited_spec(
         assert not (target / ".factory").exists()
 
 
+def test_ide_terminal_preview_and_human_resume_keep_the_same_spec(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, continuation, ide_playbook
+
+    spec = tmp_path / "specs" / "sample.md"
+    spec.parent.mkdir()
+    spec.write_text("# First", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    calls = []
+
+    def assemble(root, feature, dry_run):
+        calls.append((feature, dry_run))
+        return {
+            "root": str(root),
+            "feature": feature,
+            "dry_run": dry_run,
+            "run_id": "ide-preview",
+            "stages": [],
+            "paused_at": None if dry_run else "architecture_approval",
+        }
+
+    monkeypatch.setattr(continuation, "assemble", assemble)
+    assert cli.main(["continue", "--dry-run", "--summary-json"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["receipt"] is None and calls == [("sample", True)]
+    argv = preview["continue_argv"]
+    assert argv[:3] == ["factory", "continue", "sample"]
+    assert argv[-2] == "--handoff-id" and len(argv[-1]) == 64
+    for option in ("--release-contract", "--usage-json", "--package"):
+        assert cli.main([*argv[1:], option, "extra"]) == 2
+        assert "cannot add" in capsys.readouterr().err
+    assert cli.main(argv[1:]) == 3
+    paused = json.loads(capsys.readouterr().out)
+    resume = paused["next_action"]["resume_argv"]
+    assert resume == argv
+    assert paused["status"] == "waiting_for_human" and paused["receipt"]
+    spec.write_text("# Changed", encoding="utf-8")
+    assert cli.main(resume[1:]) == 2
+    assert "Workspace or spec changed" in capsys.readouterr().err
+    assert calls == [("sample", True), ("sample", False)]
+
+
+def test_ide_assembly_refuses_unbound_execution_on_open_failure(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, ide_playbook
+
+    def never(*args, **kwargs):
+        pytest.fail("Assembly must stop before starting a stage")
+
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("fail", "scan"))
+    monkeypatch.setattr("factoryline.continuation.assemble", never)
+    monkeypatch.setattr("factoryline.assembly.assemble_cli", never)
+    for command in ("continue", "assemble"):
+        assert cli.main([command, "sample", "--root", str(tmp_path)]) == 2
+        assert "Repair the open CF failure" in capsys.readouterr().err
+    assert not (tmp_path / ".factory" / "runs").exists()
+
+
+def test_ide_assembly_retry_only_for_matching_work_and_never_for_a_preview(
+    tmp_path, monkeypatch
+):
+    from factoryline import ide_playbook, live_activity as live, mcp_setup
+
+    def pin(root, args):
+        return live.compat_sha(live.retry_target(root, "factory", args[0], args))
+
+    args = [
+        "continue",
+        "cart",
+        "--root",
+        ".",
+        "--summary-json",
+        "--handoff-id",
+        "a" * 64,
+    ]
+    row = {
+        "brick": "factory",
+        "action": "continue",
+        "host": "codex",
+        "status": "finished",
+        "started_at": "2026-12-26T10:00:00Z",
+        "heartbeat_at": "2026-12-26T10:00:01Z",
+        "exit_code": 3,
+        "target_sha256": pin(tmp_path, args),
+    }
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    events = {tmp_path: [row], sibling: []}
+    monkeypatch.setattr(ide_playbook, "_repo_root", lambda folder: folder)
+    monkeypatch.setattr(ide_playbook, "_sibling_roots", lambda _: [sibling])
+    monkeypatch.setattr(live, "live_directory", lambda folder: folder)
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda root, **kw: (events[root], None)
+    )
+    mcp_setup.require_assembly_ready(tmp_path, args)
+    for other in (
+        [*args, "--dry-run"],
+        ["continue", "other"],
+        ["continue", "cart", "--intent-status"],
+        [*args[:-1], "b" * 64],
+        ["assemble", "cart"],
+    ):
+        assert pin(tmp_path, other) != row["target_sha256"]
+        with pytest.raises(mcp_setup.McpSetupError, match="Repair"):
+            mcp_setup.require_assembly_ready(tmp_path, other)
+    events[sibling].append(dict(row))
+    with pytest.raises(mcp_setup.McpSetupError, match="Repair"):
+        mcp_setup.require_assembly_ready(tmp_path, args)
+
+
 def test_antigravity_counts_delivered_findings_once_and_keeps_hosts_separate(
     tmp_path, monkeypatch
 ):

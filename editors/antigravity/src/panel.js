@@ -639,7 +639,7 @@ wireAction(byId("act-staged"), "Check staged", () =>
 );
 wireAction(byId("act-next"), "Next action", () =>
   sendPrompt(
-    "Call `factory_next_action` and `factory_status` for this workspace and report the single highest-priority next step with exact commands.",
+    "Call `factory_next_action` with the agreed Assembly feature ID as `feature` when available, otherwise with no arguments. Report the first repair, decision or preview. Do not start stages from this read-only request.",
     "Sent next-action request to the agent.",
   ),
 );
@@ -657,7 +657,7 @@ wireAction(byId("act-proof"), "Mutation proof", () =>
 );
 wireAction(byId("act-compile"), "Compile / Assemble", () =>
   sendPrompt(
-    "Run the Code Factory target and contract compiler workflow (`factory target`, `factory assemble`, or `factory prd grill` as applicable for this workspace) and report contract status and evidence boundaries without skipping gates.",
+    "For an approved feature call `factory_next_action` with its exact `feature` ID. In the same trusted workspace, run preview_argv via Live, then run continue_argv unchanged only if authorized. Keep --handoff-id. Let CF execute every deterministic stage and read its receipt. Stop on a missing command, failure or human decision. If no feature was agreed, start with `factory prd grill` instead.",
     "Sent compiler workflow request to the agent.",
   ),
 );

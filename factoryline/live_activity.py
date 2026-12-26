@@ -849,7 +849,7 @@ def live_input_file(root, brick, args):
 
 _PRESTIGE_INPUTS = {"audit", "critique", "challenge", "render-audit", "verify-tokens"}
 # One action name covers different work, so a retry must match the recorded scope.
-_SCOPED_ACTIONS = ("scan", "check", "command")
+_SCOPED_ACTIONS = ("scan", "check", "command", "continue", "assemble")
 
 
 def retry_target(root, brick, action, arguments):

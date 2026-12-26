@@ -31,6 +31,7 @@ from .failure_guidance import (
 from .ide_playbook import (
     _ASSEMBLY_HINT,
     _live_child,
+    _live_module,
     _host_live_start,
     _cd_check_rerun,
     _blocks,
@@ -68,6 +69,18 @@ from .ide_playbook import (
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
+
+
+def _note_not_run():
+    """Record a refusal before execution, never a failed or successful stage."""
+    live = _live_module()
+    name = os.environ.get("FACTORY_LIVE_OPERATION", "")
+    try:
+        path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
+        if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
+            live.write_live_record(path.with_suffix(".current"), {"not_run": "usage"})
+    except (OSError, ValueError):
+        pass  # Without the note, Live keeps the exit as an open issue.
 
 
 def add_parser(sub: Any) -> None:

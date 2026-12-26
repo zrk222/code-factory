@@ -90,16 +90,27 @@ def _handoff_id(root: Path, feature: object) -> str | None:
         return None
 
 
-def verify_assembly_handoff(root, feature, expected):
+def verify_assembly_handoff(root, feature, expected, retry=()):
     """Recheck workspace, spec and open failures before an IDE starts Assembly."""
     workspace = _workspace(root)
     if not expected or _handoff_id(workspace, feature) != expected:
         raise McpSetupError(
             "Workspace or spec changed. Request a fresh Assembly handoff."
         )
-    if import_module(".ide_playbook", __package__)._open_failure(
-        workspace, "", "terminal"
-    ):
+    require_assembly_ready(workspace, retry)
+
+
+def require_assembly_ready(root, retry=()):
+    """Use the same failure ledger for native IDE commands and MCP."""
+    rules = import_module(".ide_playbook", __package__)
+    workspace = Path(root).resolve()
+    own = ""
+    if retry:
+        live = rules._live_module()
+        target = live.retry_target(workspace, "factory", retry[0], retry)
+        if target:
+            own = ("factory", retry[0], live.compat_sha(target))
+    if rules._open_failure(workspace, "", "terminal", own):
         raise McpSetupError("Repair the open CF failure before resuming Assembly.")
 
 
@@ -320,8 +331,9 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
             "capabilities": {"tools": {}},
             "instructions": (
                 "Read local evidence only. Delegate approved deterministic Assembly to "
-                "factory continue FEATURE --summary-json in the authorized project terminal. "
-                "Preview with --dry-run first. Stop at failures or human decisions. "
+                "factory continue FEATURE --summary-json --dry-run in the project terminal. "
+                "Run the returned continue_argv unchanged only when authorized. "
+                "Stop at failures, missing arguments or human decisions. "
                 "Read the receipt before reporting results. This profile cannot execute stages."
             ),
         }

@@ -174,10 +174,19 @@ def continuation_summary(report: dict[str, Any]) -> dict[str, Any]:
     if report.get("resume_refusal"):
         resumed = []
     action = report["next_action"]
-    if action and action.get("resume_argv"):
+    if (
+        action
+        and action.get("resume_argv")
+        and "--summary-json" not in action["resume_argv"]
+    ):
         action = {**action, "resume_argv": [*action["resume_argv"], "--summary-json"]}
     return {
         "schema": "factory.assembly-continuation.summary.v1",
+        **(
+            {"continue_argv": report["continue_argv"]}
+            if report.get("continue_argv")
+            else {}
+        ),
         "feature": report["feature"],
         "run_id": report["run_id"],
         "status": report["status"],

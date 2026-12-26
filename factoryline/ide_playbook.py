@@ -297,8 +297,8 @@ def ide_playbook() -> dict[str, Any]:
 
 _PANE_START = "factory-live --root . --host claude --attach"
 _ASSEMBLY_HINT = (
-    " For approved Assembly, use factory.next_action with the feature ID. Preview first, "
-    "then run its bound factory continue arguments via Live. Read the receipt. Stop for decisions or repairs."
+    " For approved Assembly, call factory.next_action with the feature ID. Run preview_argv, "
+    "then authorized continue_argv unchanged via Live. Let CF run the stages. Read the receipt. Stop for decisions or repairs."
 )
 _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
 _HOSTS = ("codex", "cursor", "copilot", "junie")
@@ -802,7 +802,7 @@ def _sibling_roots(folder: Path) -> list[Path]:
     return list(dict.fromkeys([root, git.parent, *others]))
 
 
-def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
+def _first_open(live: Any, root: Path, own="") -> tuple[str, str] | None:
     """Use Live recovery semantics, allowing the failed action itself to rerun."""
     try:
         try:
@@ -815,7 +815,8 @@ def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
         rows = [
             {"heartbeat_at": None, **row}
             for row in events
-            if row["action"] != own and row["status"] != "running"
+            if own not in (row["action"], live._retry_key(row))
+            and row["status"] != "running"
         ]
         live._command_activity(rows)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
@@ -834,7 +835,7 @@ def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
 
 
 def _open_failure(
-    folder: Path, session: str, host: str, own: str = ""
+    folder: Path, session: str, host: str, own=""
 ) -> tuple[str, str] | None:
     """This session's first open failure in any worktree of the repository."""
     live = _live_module()
@@ -855,7 +856,7 @@ def _open_failure(
                 f"in {here}, unreadable worktree metadata ({type(exc).__name__})",
             )
         for other in siblings:
-            if other != here and (found := _first_open(live, other, own)):
+            if other != here and (found := _first_open(live, other)):
                 return found
     return None
 

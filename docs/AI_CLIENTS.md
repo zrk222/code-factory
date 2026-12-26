@@ -25,9 +25,11 @@ without spending model tokens repeating the checks.
 
 MCP provides the plan and evidence. Only an authorized local terminal can run
 the stages. With an evidence-only client, use `factory continue checkout
---summary-json --dry-run` in the intended project, then remove `--dry-run`
-after reviewing the plan. Signing, publication and paid reviews require their
-own authorization.
+--summary-json --dry-run` in the intended project. After reviewing the plan,
+use its exact `continue_argv` when authorized. Stop if the command is missing.
+At a human gate, wait for the decision before using `resume_argv`. Both commands
+retain the workspace and spec binding. A changed spec requires a fresh preview.
+Signing, publication and paid reviews require their own authorization.
 
 ## Prerequisites
 

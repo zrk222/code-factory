@@ -21,7 +21,7 @@ Static per-file checks cover syntax, security patterns, and credentials—zero f
 
 When planning, compiling, or assembling features and specs:
 
-- Give `factory_next_action` the agreed `feature` ID. Preview the returned argument list in the project terminal. Use `factory continue FEATURE --summary-json` for authorized work. Code Factory owns stage order, reuse, verification and receipts. Stop at human gates and repair failures before resuming. Never treat a preview or skipped stage as a pass.
+- Give `factory_next_action` the agreed `feature` ID. Run `preview_argv` through Live in that project. When authorized, run `continue_argv` unchanged, including `--handoff-id`. Code Factory owns stage order, reuse, verification and receipts. Stop for missing arguments, human decisions or repairs. A preview or skipped stage provides no new proof.
 
-- Use `factory prd grill` to harden requirements before implementation, `factory target` to compile target contracts, `factory assemble` to assemble verified deliverables, and `factory studio` for interactive review.
+- Use `factory prd grill` to clarify requirements, `factory target` for target contracts, the bound Assembly command for verified deliverables and `factory studio` for interactive review.
 - Respect strict evidence boundaries: preserve `unsupported`, `unavailable`, and `not_run` states verbatim, and never claim approval, merge readiness, or production readiness without verified receipts.
