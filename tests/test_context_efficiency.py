@@ -7119,6 +7119,24 @@ def test_streaming_ast_fingerprint_bounds_wide_and_deep_trees():
     assert len(_audit_refactor._oracle_tree_fingerprint(deep)) == 64
 
 
+def test_fast_fingerprint_sizes_count_slotted_children_and_reject_cycles():
+    from factoryline import import_context as ic
+
+    class Wrapper(ast.AST):
+        __slots__ = ("items",)
+        _fields = ("items",)
+
+    child = ast.parse("value = 1")
+    root = Wrapper(items=[child, child])
+    reference = ic._subtree_ast_sizes(root)
+    measured = ic._fast_subtree_ast_sizes(root)
+    assert measured[id(root)] == reference[id(root)] == 1 + 2 * reference[id(child)]
+    root.items = [child] * 150
+    assert ic._fast_subtree_ast_sizes(root)[id(root)] == 129
+    root.items.append(root)
+    assert ic._fast_subtree_ast_sizes(root) == {}
+
+
 def test_streaming_ast_fingerprint_shared_subtrees_and_cycle_rejection():
     shared = ast.Constant(value="data")
     for _ in range(24):

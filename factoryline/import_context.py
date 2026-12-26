@@ -325,6 +325,9 @@ def _stock_fingerprint_helpers(audit, code):
         and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
         and _bounded_dump_digest is _STOCK_BOUNDED_DUMP_DIGEST
         and _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        and _fast_subtree_ast_sizes is _STOCK_FAST_SIZES
+        and _measure_ast_branch is _STOCK_MEASURE_BRANCH
+        and _fp_is_plain_leaf is _STOCK_PLAIN_LEAF
         and ast.dump is _effects._AST_DUMP
     )
 
@@ -480,6 +483,7 @@ def _fingerprint_epoch_helpers():
             "_uncached_structural_ast_fingerprint _structural_ast_leaf_digest "
             "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
             "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
+            "_fast_subtree_ast_sizes _measure_ast_branch _fp_is_plain_leaf "
             "_queue_unmeasured_children _structural_ast_fields _iter_ast_nodes "
             "_direct_ast_children _collect_comp_targets _collect_import_bound_names "
             "_bound_names _bound_names_uncached _walk_bound_names _binding_name "
@@ -831,68 +835,50 @@ def _fp_is_plain_leaf(
     return 0
 
 
-def _collect_subtree_children(node, sizes):
-    """Gather child AST work for postorder sizing without generator overhead."""
-    ast_cls, list_cls = ast.AST, list
-    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
-    ndict, total, cids, to_push = node.__dict__, 1, None, None
+def _measure_ast_branch(node, sizes, depth):
+    """Visit each branch once. Zero marks an ancestor still being measured."""
+    key = id(node)
+    previous = sizes.get(key)
+    if previous is not None:
+        if not previous:
+            raise RecursionError("cyclic AST")
+        return previous
+    if depth >= 128:
+        raise RecursionError("deep AST")
+    sizes[key] = 0
+    total = 1
     for field in node._fields:
-        val = ndict.get(field)
-        for item in val if isinstance(val, list_cls) else (val,):
-            leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
-            if leaf_sz:
-                total += leaf_sz
-            elif isinstance(item, ast_cls):
-                iid = id(item)
-                if iid in sizes:
-                    total += sizes[iid]
-                else:
-                    cids = [iid] if cids is None else (cids.append(iid) or cids)
-                    to_push = (
-                        [(item, None, 0)]
-                        if to_push is None
-                        else (to_push.append((item, None, 0)) or to_push)
+        child = getattr(node, field, None)
+        if isinstance(child, ast.AST):
+            total += _fp_is_plain_leaf(child) or _measure_ast_branch(
+                child, sizes, depth + 1
+            )
+        elif isinstance(child, list):
+            for item in child:
+                if isinstance(item, ast.AST):
+                    total += _fp_is_plain_leaf(item) or _measure_ast_branch(
+                        item, sizes, depth + 1
                     )
-    return total, cids, to_push
+    # Visit later siblings even at saturation so cycles cannot hide behind a wide prefix.
+    sizes[key] = total if total < 129 else 129
+    return sizes[key]
 
 
 def _fast_subtree_ast_sizes(root) -> dict[int, int]:
-    """Iterative postorder subtree sizes up to 129, rejecting cycles."""
+    """Size common shallow trees without allocating child lists and stack frames."""
     if not isinstance(root, ast.AST):
         return {}
-    sizes, active = {}, set()
-    stack = [(root, None, 0)]
-    pop, append, extend = stack.pop, stack.append, stack.extend
-    while stack:
-        node, children, base_total = pop()
-        nid = id(node)
-        if children is not None:
-            active.remove(nid)
-            total = base_total
-            for cid in children:
-                total += sizes[cid]
-                if total >= 129:
-                    total = 129
-                    break
-            sizes[nid] = total
-            continue
-        if nid in sizes:
-            continue
-        leaf_sz = _fp_is_plain_leaf(node)
-        if leaf_sz:
-            sizes[nid] = leaf_sz
-            continue
-        if nid in active:
-            return {}
-        active.add(nid)
-        total, cids, to_push = _collect_subtree_children(node, sizes)
-        if to_push is None:
-            active.remove(nid)
-            sizes[nid] = 129 if total >= 129 else total
-        else:
-            append((node, cids, total))
-            extend(to_push)
+    sizes = {}
+    try:
+        sizes[id(root)] = _fp_is_plain_leaf(root) or _measure_ast_branch(root, sizes, 0)
+    except RecursionError:
+        return _subtree_ast_sizes(root)
     return sizes
+
+
+_STOCK_FAST_SIZES = _fast_subtree_ast_sizes
+_STOCK_MEASURE_BRANCH = _measure_ast_branch
+_STOCK_PLAIN_LEAF = _fp_is_plain_leaf
 
 
 def _fp_class_meta(t):
