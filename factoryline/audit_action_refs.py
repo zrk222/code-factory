@@ -3698,13 +3698,87 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _collect_spawned_parts(pool, chunks, local=None):
+def _drain_ready_futures(pending, ready, parts, progress):
+    for future in ready:
+        idx = pending.pop(future)
+        part = parts[idx] = future.result()
+        if part is not None:
+            for path, row in part[0]:
+                progress(path, row)
+
+
+def _submit_up_to(pool, queue, pending, limit):
+    while queue and len(pending) < limit:
+        idx, chunk = queue.pop(0)
+        pending[pool.submit(_run_spawned_scan_chunk, chunk)] = idx
+
+
+def _run_local_window_chunk(
+    pool, chunk, job_map, scan_fn, pending, queue, parts, limit
+):
+    rows = []
+    for item in chunk[6]:
+        job = job_map[item[0]]
+        row = scan_fn(*job)
+        scan_file_progress(job[0], row)
+        rows.append((job[0], row))
+        ready = [f for f in pending if f.done()]
+        if ready:
+            _drain_ready_futures(pending, ready, parts, scan_file_progress)
+            _submit_up_to(pool, queue, pending, limit)
+    return rows
+
+
+def _collect_windowed_batches(pool, chunks, local, max_in_flight):
+    """Stream sub-chunks with <= max_in_flight child futures and parent work-stealing."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+
+    queue = list(enumerate(chunks))
+    parts = [None] * len(chunks)
+    pending = {}
+    job_map = (
+        {job[0]: job for job in local[0]} if local and local[1] is not None else None
+    )
+    try:
+        _submit_up_to(pool, queue, pending, max_in_flight)
+        while queue or pending:
+            if job_map is not None and queue:
+                idx, chunk = queue.pop()
+                rows = _run_local_window_chunk(
+                    pool, chunk, job_map, local[1], pending, queue, parts, max_in_flight
+                )
+                parts[idx] = (rows, None)
+                continue
+            if not pending:
+                _submit_up_to(pool, queue, pending, max_in_flight)
+                continue
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            _drain_ready_futures(pending, done, parts, scan_file_progress)
+            _submit_up_to(pool, queue, pending, max_in_flight)
+    finally:
+        for future in pending:
+            future.cancel()
+    return parts
+
+
+def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
     """Checkpoint ready chunks immediately, preserving deterministic batch order."""
     from .credential_role_constructor_provider import _collect_scan_batches
 
+    if max_in_flight is not None and len(chunks) > max_in_flight + 1:
+        return _collect_windowed_batches(pool, chunks, local, max(1, max_in_flight))
     return _collect_scan_batches(
         pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
     )
+
+
+def _spawn_replica_limit(retained, workers):
+    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
+    size = sum(map(len, retained.values()))
+    if size <= _SPAWN_WIRE_BYTES:
+        return workers
+    return max(1, min(workers, workers * _SPAWN_WIRE_BYTES // size))
 
 
 def _spawn_fallback(reason):
@@ -3747,10 +3821,14 @@ def map_scan_jobs_spawned(
     )
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")
+    replicas = _spawn_replica_limit(retained, workers)
+    pool_size = replicas if len(chunks) > replicas + 1 else workers
     pool = None
     try:
-        pool = persistent_spawn_pool(workers)
-        parts = _collect_spawned_parts(pool, chunks, (jobs, scan, retained))
+        pool = persistent_spawn_pool(pool_size)
+        parts = _collect_spawned_parts(
+            pool, chunks, (jobs, scan, retained), max_in_flight=replicas
+        )
     except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
         reason = f"{type(exc).__name__}: {exc}"[:200]
         retire_spawn_pool(reason, expected=pool)

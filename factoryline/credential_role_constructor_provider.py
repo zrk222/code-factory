@@ -5429,7 +5429,7 @@ def _spawn_scan_chunks(
             return None
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
-    if isinstance(sources, dict) and len(cleaned) >= 64 and workers > 1:
+    if len(cleaned) >= 64 and workers > 1:
         bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
     buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))

@@ -9877,3 +9877,68 @@ def test_spawn_worker_model_cache_reuses_subchunks_and_rejects_drift(
     cached_entry[1][mutated_path].body.append(ast.parse("x = 1").body[0])
     assert scan_pool._run_spawned_scan_chunk(chunks[1]) is not None
     assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not cached_entry[1]
+
+
+def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+
+    from factoryline import worker_budget
+
+    # 64 files * 200 KB = 12.8 MiB (> 8 MiB _SPAWN_WIRE_BYTES -> compressed, replicas=2 at workers=4).
+    retained = {
+        tmp_path / f"big_{i:02d}.py": (f"x = {i}\n" + "#" * 200_000).encode()
+        for i in range(64)
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    pool_sizes, in_flight_peak = [], [0]
+    active = []
+
+    class BoundedPool:
+        def __init__(self, fail_first=False):
+            self.fail_first = fail_first
+            self.calls = 0
+
+        def submit(self, fn, chunk):
+            self.calls += 1
+            active.append(chunk)
+            in_flight_peak[0] = max(in_flight_peak[0], len(active))
+            fut = Future()
+            if self.fail_first and self.calls == 1:
+                fut.set_result(None)
+            else:
+                fut.set_result(([(item[0], "worker") for item in chunk[6]], None))
+            active.pop()
+            return fut
+
+    def scan_local(path, *_):
+        return "parent"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "scan_file_progress", lambda path, row: row)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+
+    def make_pool(size):
+        pool_sizes.append(size)
+        return BoundedPool(fail_first=False)
+
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", make_pool)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {}, scan_local
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert pool_sizes == [2]  # capped to replicas=2 (never expanded to 4!)
+    assert in_flight_peak[0] <= 2
+    assert any(r == "parent" for _, r in rows) and any(r == "worker" for _, r in rows)
+
+    # If a worker sub-chunk returns None while parent succeeded on others, fail closed (return None).
+    monkeypatch.setattr(
+        worker_budget, "persistent_spawn_pool", lambda _s: BoundedPool(fail_first=True)
+    )
+    assert (
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, scan_local
+        )
+        is None
+    )
