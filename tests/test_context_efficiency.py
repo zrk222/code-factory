@@ -9932,13 +9932,56 @@ def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed
     assert in_flight_peak[0] <= 2
     assert any(r == "parent" for _, r in rows) and any(r == "worker" for _, r in rows)
 
-    # If a worker sub-chunk returns None while parent succeeded on others, fail closed (return None).
-    monkeypatch.setattr(
-        worker_budget, "persistent_spawn_pool", lambda _s: BoundedPool(fail_first=True)
-    )
+    # If a worker sub-chunk returns None while parent succeeded on others, fail closed (return None)
+    # and abort early without submitting all remaining chunks.
+    fail_pool = BoundedPool(fail_first=True)
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _s: fail_pool)
     assert (
         scan_pool.map_scan_jobs_spawned(
             jobs, tmp_path, retained, (), True, {}, scan_local
         )
         is None
     )
+    assert fail_pool.calls < 4
+
+    # Concurrent spawn lock fails over cleanly to serial instead of sharing the pool.
+    with scan_pool._SPAWN_JOB_LOCK:
+        assert (
+            scan_pool.map_scan_jobs_spawned(
+                jobs, tmp_path, retained, (), True, {}, scan_local
+            )
+            is None
+        )
+
+    # Off-by-one: when scan=None and len(chunks) == replicas + 1, windowed dispatch still engages.
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, None, retained), 2) is True
+    )
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, scan_local, retained), 2)
+        is False
+    )
+
+    # Direct _collect_windowed_batches with max_in_flight=0 clamps to 1 without infinite loop.
+    tiny_pool = BoundedPool(fail_first=False)
+    tiny_chunk = (tmp_path, retained, (), True, {}, None, [jobs[0][:4]])
+    got = scan_pool._collect_windowed_batches(tiny_pool, [tiny_chunk], None, 0)
+    assert len(got) == 1 and got[0] is not None
+
+    # Legitimate parent scan_fn error propagates without retiring the healthy spawn pool.
+    retired = []
+    monkeypatch.setattr(
+        worker_budget, "retire_spawn_pool", lambda *a, **kw: retired.append(a)
+    )
+    monkeypatch.setattr(
+        worker_budget, "persistent_spawn_pool", lambda _s: BoundedPool(fail_first=False)
+    )
+
+    def failing_local(path, *_):
+        raise ValueError("local-boom")
+
+    with pytest.raises(ValueError, match="local-boom"):
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, failing_local
+        )
+    assert retired == []

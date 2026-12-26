@@ -3534,6 +3534,16 @@ def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, 
     )
 
 
+def _clear_worker_snapshot_sidecars(audit, snapshots):
+    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
+    for tree in snapshots.values():
+        if clear is not None:
+            clear(tree)
+        for attr in ("_security_provider_events", "_security_helper_table"):
+            if hasattr(tree, attr):
+                delattr(tree, attr)
+
+
 def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     cached = _WORKER_MODEL_CACHE.get(key)
     if cached is None:
@@ -3550,6 +3560,7 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
         ):
             _WORKER_MODEL_CACHE.pop(key, None)
             return None
+    _clear_worker_snapshot_sidecars(audit, snapshots)
     model = own_fn(workspace, snapshots, selected, fingerprints)
     if model is None:
         _WORKER_MODEL_CACHE.pop(key, None)
@@ -3673,13 +3684,16 @@ def _scan_chunk(payload):
                 return None
             settle = _batch_settle(model_out)
         if cache_key is not None and model is not None and selected is not None:
+            from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
             _WORKER_MODEL_CACHE.clear()
-            _WORKER_MODEL_CACHE[cache_key] = (
-                retained,
-                snapshots,
-                fingerprints,
-                selected,
-            )
+            if sum(map(len, retained.values())) <= _SPAWN_WIRE_BYTES:
+                _WORKER_MODEL_CACHE[cache_key] = (
+                    retained,
+                    snapshots,
+                    fingerprints,
+                    selected,
+                )
         return rows, settle
     except (audit.RuntimeAuditError, audit.ReviewAuditError):
         if cache_key is not None:
@@ -3698,13 +3712,28 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
+_SPAWN_JOB_LOCK = threading.Lock()
+
+
+class _LocalScanError(Exception):
+    """Wrap parent work-stealing scan_fn errors so healthy spawn pools are not retired."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def _drain_ready_futures(pending, ready, parts, progress):
+    failed = False
     for future in ready:
         idx = pending.pop(future)
         part = parts[idx] = future.result()
-        if part is not None:
+        if part is None:
+            failed = True
+        else:
             for path, row in part[0]:
                 progress(path, row)
+    return failed
 
 
 def _submit_up_to(pool, queue, pending, limit):
@@ -3719,20 +3748,25 @@ def _run_local_window_chunk(
     rows = []
     for item in chunk[6]:
         job = job_map[item[0]]
-        row = scan_fn(*job)
+        try:
+            row = scan_fn(*job)
+        except Exception as exc:
+            raise _LocalScanError(exc) from exc
         scan_file_progress(job[0], row)
         rows.append((job[0], row))
         ready = [f for f in pending if f.done()]
         if ready:
-            _drain_ready_futures(pending, ready, parts, scan_file_progress)
+            if _drain_ready_futures(pending, ready, parts, scan_file_progress):
+                return rows, True
             _submit_up_to(pool, queue, pending, limit)
-    return rows
+    return rows, False
 
 
 def _collect_windowed_batches(pool, chunks, local, max_in_flight):
     """Stream sub-chunks with <= max_in_flight child futures and parent work-stealing."""
     from concurrent.futures import FIRST_COMPLETED, wait
 
+    limit = max(1, int(max_in_flight))
     queue = list(enumerate(chunks))
     parts = [None] * len(chunks)
     pending = {}
@@ -3740,33 +3774,47 @@ def _collect_windowed_batches(pool, chunks, local, max_in_flight):
         {job[0]: job for job in local[0]} if local and local[1] is not None else None
     )
     try:
-        _submit_up_to(pool, queue, pending, max_in_flight)
+        _submit_up_to(pool, queue, pending, limit)
         while queue or pending:
             if job_map is not None and queue:
                 idx, chunk = queue.pop()
-                rows = _run_local_window_chunk(
-                    pool, chunk, job_map, local[1], pending, queue, parts, max_in_flight
+                rows, failed = _run_local_window_chunk(
+                    pool, chunk, job_map, local[1], pending, queue, parts, limit
                 )
                 parts[idx] = (rows, None)
+                if failed:
+                    break
                 continue
             if not pending:
-                _submit_up_to(pool, queue, pending, max_in_flight)
+                _submit_up_to(pool, queue, pending, limit)
                 continue
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            _drain_ready_futures(pending, done, parts, scan_file_progress)
-            _submit_up_to(pool, queue, pending, max_in_flight)
+            if _drain_ready_futures(pending, done, parts, scan_file_progress):
+                break
+            _submit_up_to(pool, queue, pending, limit)
     finally:
         for future in pending:
             future.cancel()
     return parts
 
 
+def _use_windowed_dispatch(chunks, local, max_in_flight):
+    if max_in_flight is None:
+        return False
+    parent_steal = bool(
+        local and local[1] is not None and len(local[0]) >= 2 * len(chunks)
+    )
+    return len(chunks) > max(1, int(max_in_flight)) + int(parent_steal)
+
+
 def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
     """Checkpoint ready chunks immediately, preserving deterministic batch order."""
     from .credential_role_constructor_provider import _collect_scan_batches
 
-    if max_in_flight is not None and len(chunks) > max_in_flight + 1:
-        return _collect_windowed_batches(pool, chunks, local, max(1, max_in_flight))
+    if _use_windowed_dispatch(chunks, local, max_in_flight):
+        return _collect_windowed_batches(
+            pool, chunks, local, max(1, int(max_in_flight))
+        )
     return _collect_scan_batches(
         pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
     )
@@ -3788,6 +3836,23 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
+def _dispatch_spawn_chunks(chunks, jobs, retained, workers, replicas, scan):
+    from .worker_budget import persistent_spawn_pool, retire_spawn_pool
+
+    local = (jobs, scan, retained)
+    pool_size = replicas if _use_windowed_dispatch(chunks, local, replicas) else workers
+    pool = None
+    try:
+        pool = persistent_spawn_pool(pool_size)
+        return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
+    except _LocalScanError as exc:
+        raise exc.cause from None
+    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        retire_spawn_pool(reason, expected=pool)
+        return _spawn_fallback(reason)
+
+
 def map_scan_jobs_spawned(
     jobs, workspace, retained, patterns, security_only, model, scan=None
 ):
@@ -3796,7 +3861,6 @@ def map_scan_jobs_spawned(
         _spawn_precomputed_fingerprints,
         _spawn_scan_chunks,
     )
-    from .worker_budget import persistent_spawn_pool, retire_spawn_pool
     from .worker_budget import spawn_pool_failure
 
     work = sum(len(retained.get(job[0]) or b"") for job in jobs)
@@ -3805,39 +3869,38 @@ def map_scan_jobs_spawned(
         return None
     if spawn_pool_failure() is not None:
         return note_scan_dispatch(fallback="pool disabled: " + spawn_pool_failure())
-    source = (model or {}).get("source")
-    configs = (model or {}).get("configuration_bytes", {})
-    paths = None if source is None else tuple(source.snapshots)
-    precomputed = _spawn_precomputed_fingerprints(source)
-    settings = patterns, security_only, configs, paths
-    chunks = _spawn_scan_chunks(
-        jobs,
-        workers,
-        workspace,
-        retained,
-        *settings,
-        precomputed=precomputed,
-        parent=scan is not None,
-    )
-    if chunks is None:
-        return note_scan_dispatch(fallback="context not transferable")
-    replicas = _spawn_replica_limit(retained, workers)
-    pool_size = replicas if len(chunks) > replicas + 1 else workers
-    pool = None
+    if not _SPAWN_JOB_LOCK.acquire(blocking=False):
+        return note_scan_dispatch(fallback="spawn pool busy")
     try:
-        pool = persistent_spawn_pool(pool_size)
-        parts = _collect_spawned_parts(
-            pool, chunks, (jobs, scan, retained), max_in_flight=replicas
+        source = (model or {}).get("source")
+        configs = (model or {}).get("configuration_bytes", {})
+        paths = None if source is None else tuple(source.snapshots)
+        precomputed = _spawn_precomputed_fingerprints(source)
+        settings = patterns, security_only, configs, paths
+        chunks = _spawn_scan_chunks(
+            jobs,
+            workers,
+            workspace,
+            retained,
+            *settings,
+            precomputed=precomputed,
+            parent=scan is not None,
         )
-    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
-        reason = f"{type(exc).__name__}: {exc}"[:200]
-        retire_spawn_pool(reason, expected=pool)
-        return _spawn_fallback(reason)
-    if any(part is None for part in parts):
-        return _spawn_fallback("worker could not verify the full snapshot")
-    note_scan_dispatch(mode="spawn", workers=min(workers, len(chunks)), fallback=None)
-    order = {job[0]: idx for idx, job in enumerate(jobs)}
-    return _merge_spawned_chunks(model, parts, order=order)
+        if chunks is None:
+            return note_scan_dispatch(fallback="context not transferable")
+        replicas = _spawn_replica_limit(retained, workers)
+        parts = _dispatch_spawn_chunks(chunks, jobs, retained, workers, replicas, scan)
+        if parts is None:
+            return None
+        if any(part is None for part in parts):
+            return _spawn_fallback("worker could not verify the full snapshot")
+        note_scan_dispatch(
+            mode="spawn", workers=min(replicas, len(chunks)), fallback=None
+        )
+        order = {job[0]: idx for idx, job in enumerate(jobs)}
+        return _merge_spawned_chunks(model, parts, order=order)
+    finally:
+        _SPAWN_JOB_LOCK.release()
 
 
 def _batch_memo(source_model_out):
