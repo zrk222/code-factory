@@ -445,6 +445,16 @@ def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, 
     )
 
 
+def _clear_worker_snapshot_sidecars(audit, snapshots):
+    clear = getattr(getattr(audit, "contracts", None), "_clear_analysis_sidecars", None)
+    for tree in snapshots.values():
+        if clear is not None:
+            clear(tree)
+        for attr in ("_security_provider_events", "_security_helper_table"):
+            if hasattr(tree, attr):
+                delattr(tree, attr)
+
+
 def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     cached = _WORKER_MODEL_CACHE.get(key)
     if cached is None:
@@ -461,6 +471,7 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
         ):
             _WORKER_MODEL_CACHE.pop(key, None)
             return None
+    _clear_worker_snapshot_sidecars(audit, snapshots)
     model = own_fn(workspace, snapshots, selected, fingerprints)
     if model is None:
         _WORKER_MODEL_CACHE.pop(key, None)
@@ -538,6 +549,7 @@ def _checkpoint_chunk(
     _own_security_snapshot,
     _restore_scan_sources,
     rebind,
+    wire_bytes,
 ):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     workspace, raw_retained, patterns, security_only, configs, model_paths, items = (
@@ -600,12 +612,13 @@ def _checkpoint_chunk(
             settle = settle_batch(model_out)
         if cache_key is not None and model is not None and selected is not None:
             _WORKER_MODEL_CACHE.clear()
-            _WORKER_MODEL_CACHE[cache_key] = (
-                retained,
-                snapshots,
-                fingerprints,
-                selected,
-            )
+            if sum(map(len, retained.values())) <= wire_bytes:
+                _WORKER_MODEL_CACHE[cache_key] = (
+                    retained,
+                    snapshots,
+                    fingerprints,
+                    selected,
+                )
         return rows, settle
     except (audit.RuntimeAuditError, audit.ReviewAuditError):
         if cache_key is not None:
@@ -615,13 +628,25 @@ def _checkpoint_chunk(
         audit._SECURITY_ONLY_SCAN.reset(token)
 
 
+class _LocalScanError(Exception):
+    """Wrap parent work-stealing scan_fn errors so healthy spawn pools are not retired."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
 def _drain_ready_futures(pending, ready, parts, progress):
+    failed = False
     for future in ready:
         idx = pending.pop(future)
         part = parts[idx] = future.result()
-        if part is not None:
+        if part is None:
+            failed = True
+        else:
             for path, row in part[0]:
                 progress(path, row)
+    return failed
 
 
 def _submit_up_to(submit, queue, pending, limit):
@@ -636,19 +661,25 @@ def _run_local_window_chunk(
     rows = []
     for item in chunk[6]:
         job = job_map[item[0]]
-        row = scan_fn(*job)
+        try:
+            row = scan_fn(*job)
+        except Exception as exc:
+            raise _LocalScanError(exc) from exc
         progress(job[0], row)
         rows.append((job[0], row))
         ready = [f for f in pending if f.done()]
         if ready:
-            _drain_ready_futures(pending, ready, parts, progress)
+            if _drain_ready_futures(pending, ready, parts, progress):
+                return rows, True
             _submit_up_to(submit, queue, pending, limit)
-    return rows
+    return rows, False
 
 
 def _collect_windowed_batches(pool, chunks, local, max_in_flight, runner, progress):
     """Stream sub-chunks with <= max_in_flight child futures and parent work-stealing."""
     from concurrent.futures import FIRST_COMPLETED, wait
+
+    limit = max(1, int(max_in_flight))
 
     def submit(chunk):
         return pool.submit(runner, chunk)
@@ -660,11 +691,11 @@ def _collect_windowed_batches(pool, chunks, local, max_in_flight, runner, progre
         {job[0]: job for job in local[0]} if local and local[1] is not None else None
     )
     try:
-        _submit_up_to(submit, queue, pending, max_in_flight)
+        _submit_up_to(submit, queue, pending, limit)
         while queue or pending:
             if job_map is not None and queue:
                 idx, chunk = queue.pop()
-                rows = _run_local_window_chunk(
+                rows, failed = _run_local_window_chunk(
                     submit,
                     chunk,
                     job_map,
@@ -672,21 +703,33 @@ def _collect_windowed_batches(pool, chunks, local, max_in_flight, runner, progre
                     pending,
                     queue,
                     parts,
-                    max_in_flight,
+                    limit,
                     progress,
                 )
                 parts[idx] = (rows, None)
+                if failed:
+                    break
                 continue
             if not pending:
-                _submit_up_to(submit, queue, pending, max_in_flight)
+                _submit_up_to(submit, queue, pending, limit)
                 continue
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
-            _drain_ready_futures(pending, done, parts, progress)
-            _submit_up_to(submit, queue, pending, max_in_flight)
+            if _drain_ready_futures(pending, done, parts, progress):
+                break
+            _submit_up_to(submit, queue, pending, limit)
     finally:
         for future in pending:
             future.cancel()
     return parts
+
+
+def _use_windowed_dispatch(chunks, local, max_in_flight):
+    if max_in_flight is None:
+        return False
+    parent_steal = bool(
+        local and local[1] is not None and len(local[0]) >= 2 * len(chunks)
+    )
+    return len(chunks) > max(1, int(max_in_flight)) + int(parent_steal)
 
 
 _DATABASE_NOTE_LIMIT = 20

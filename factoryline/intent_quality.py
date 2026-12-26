@@ -5303,36 +5303,41 @@ def _import_stems(
 
 
 def _resolve_import_candidates(
-    root: Path, importer_rel: str, module: str | None, level: int, names: list[str]
+    probe: Callable[[str], bool],
+    importer_rel: str,
+    module: str | None,
+    level: int,
+    names: list[str],
 ) -> list[str]:
     candidates: list[str] = []
-    root_resolved = root.resolve()
     for stem in _import_stems(importer_rel, module, level, names):
         if not stem or any(p in _DDL_IGNORED_PARTS or p in {".", ".."} for p in stem):
             continue
         for suffix in (".py", "/__init__.py"):
             rel = "/".join(stem) + suffix
-            if _safe_candidate_file(root, root_resolved, rel):
+            if probe(rel):
                 candidates.append(rel)
     return candidates
 
 
-def _node_import_candidates(root: Path, rel: str, node: ast.AST) -> list[str]:
+def _node_import_candidates(
+    probe: Callable[[str], bool], rel: str, node: ast.AST
+) -> list[str]:
     if isinstance(node, ast.Import):
         out: list[str] = []
         for alias in node.names:
-            out.extend(_resolve_import_candidates(root, rel, alias.name, 0, []))
+            out.extend(_resolve_import_candidates(probe, rel, alias.name, 0, []))
         return out
     if isinstance(node, ast.ImportFrom):
         names = [alias.name for alias in node.names]
         return _resolve_import_candidates(
-            root, rel, node.module, node.level or 0, names
+            probe, rel, node.module, node.level or 0, names
         )
     return []
 
 
 def _static_imports(
-    root: Path, rel: str, raw: bytes, tree: ast.AST | None
+    probe: Callable[[str], bool], rel: str, raw: bytes, tree: ast.AST | None
 ) -> list[str]:
     parsed = tree
     if parsed is None:
@@ -5344,7 +5349,7 @@ def _static_imports(
     found: list[str] = []
     seen: set[str] = set()
     for stmt in _iter_live_statements(list(getattr(parsed, "body", ())), tc_names):
-        for cand in _node_import_candidates(root, rel, stmt):
+        for cand in _node_import_candidates(probe, rel, stmt):
             if cand not in seen:
                 seen.add(cand)
                 found.append(cand)
@@ -5359,6 +5364,7 @@ def _collect_imported_ddl_for_file(
     read_source: Callable[[Path, str], bytes],
     iq: Any,
     read_cache: dict[str, tuple[bytes, str] | None],
+    probe: Callable[[str], bool],
 ) -> dict[str, tuple[bytes, str]]:
     visited = {seed_rel}
     queue: list[tuple[str, bytes, ast.AST | None, int]] = [
@@ -5370,8 +5376,8 @@ def _collect_imported_ddl_for_file(
         rel, raw, tree, depth = queue.pop(0)
         if depth >= _MAX_IMPORT_DEPTH:
             continue
-        for cand in _static_imports(root, rel, raw, tree):
-            if cand in visited or cand in selected or examined >= _MAX_MODULES:
+        for cand in _static_imports(probe, rel, raw, tree):
+            if cand in visited or examined >= _MAX_MODULES:
                 continue
             visited.add(cand)
             if cand not in read_cache:
@@ -5646,9 +5652,19 @@ def _collect_per_file_ddl_resolutions(
     consulted_map: dict[str, tuple[bytes, str]] = {}
     all_resolved = dict(base_tables)
     all_conflicts: set[str] = set()
+    resolved_root = None
+
+    def probe(rel: str) -> bool:
+        nonlocal resolved_root
+        if rel in selected:
+            return False
+        if resolved_root is None:
+            resolved_root = root.resolve()
+        return _safe_candidate_file(root, resolved_root, rel)
+
     for seed_rel in seed_files:
         ddl_mods = _collect_imported_ddl_for_file(
-            root, seed_rel, selected, trees, read_source, iq, read_cache
+            root, seed_rel, selected, trees, read_source, iq, read_cache, probe
         )
         if not ddl_mods:
             continue

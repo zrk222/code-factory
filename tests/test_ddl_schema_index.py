@@ -501,3 +501,45 @@ def test_resolve_imported_ddl_tables_preserves_truncated_evidence(tmp_path):
         == []
     )
     assert result == {"status": "INCOMPLETE", "gaps": ["query_table_unresolved:items"]}
+
+
+def test_selected_ddl_imports_skip_probes_but_other_paths_stay_checked(
+    tmp_path, monkeypatch
+):
+    from factoryline import intent_quality as iq
+
+    probes = []
+    resolutions = []
+    resolve = Path.resolve
+
+    def record_resolution(path, *args, **kwargs):
+        if path == tmp_path:
+            resolutions.append(path)
+        return resolve(path, *args, **kwargs)
+
+    def reject(root, resolved, rel):
+        probes.append(rel)
+        return False
+
+    monkeypatch.setattr(Path, "resolve", record_resolution)
+    monkeypatch.setattr(iq, "_safe_candidate_file", reject)
+    selected = {
+        "a.py": b"import local\nfrom other import item\n",
+        "b.py": b"import other\n",
+        "local.py": b"",
+    }
+    iq._collect_per_file_ddl_resolutions(
+        tmp_path,
+        ["a.py", "b.py"],
+        selected,
+        None,
+        set(),
+        {},
+        "sqlite",
+        _read_source,
+        iq,
+    )
+    assert "local.py" not in probes
+    assert "local/__init__.py" in probes
+    assert probes.count("other.py") == 2
+    assert resolutions == [tmp_path]
