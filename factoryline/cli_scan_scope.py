@@ -148,7 +148,7 @@ def _scan_partition(value: str | None) -> tuple[int, int] | None:
 
 
 def default_changed(args):
-    return args.deep and not any(
+    selected = args.deep and not any(
         getattr(args, flag, None)
         for flag in (
             "full",
@@ -172,6 +172,9 @@ def default_changed(args):
             "baseline",
         )
     )
+    if getattr(args, "since_last", False) and not (selected or args.full):
+        raise ValueError("--since-last requires a default or --full workspace scan")
+    return selected
 
 
 def analyze(args, stats, workspace_scan, attach_fast_checks):

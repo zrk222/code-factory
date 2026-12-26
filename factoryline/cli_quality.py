@@ -301,9 +301,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     roots.add_argument(
         "workspace", nargs="?", metavar="PATH", help="workspace (default: .)"
     )
-    roots.add_argument(
-        "--root", metavar="PATH", help="workspace (same as positional PATH)"
-    )
+    roots.add_argument("--root", metavar="PATH", help="workspace directory")
     scan.add_argument(
         "--time-budget",
         type=float,
@@ -320,6 +318,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         metavar="INDEX/COUNT",
         help="split only the Python lane with --static-only (e.g. 1/3). Other work is not partitioned",
     )
+    scan.add_argument("--since-last", action="store_true", help="compare scan findings")
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
         "--full",

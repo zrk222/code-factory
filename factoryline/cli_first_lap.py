@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from . import cli_scan_scope
+from . import cli_scan_delta, cli_scan_scope
 from .cli_scan_scope import _scan_partition
 from .repo_coordination import (
     CheckDeadline,
@@ -2922,6 +2922,7 @@ def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
     from fnmatch import fnmatchcase
 
+    cli_scan_delta.print_delta(result)
     cli_scan_scope.print_changed(result, elapsed)
     rows = _scan_findings(result)
     if "deadline" in result or "worker_failure" in result:
@@ -3026,6 +3027,8 @@ def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
+            if getattr(args, "since_last", False):
+                contract = cli_scan_delta.output_contract(contract)
         except (OSError, ValueError, UnicodeError):
             return _scan_interface_error()
         print(json.dumps(contract, indent=2, sort_keys=True))
@@ -3057,6 +3060,7 @@ def _run_scan(args: Any) -> int:
             result,
             static_only=not (args.deep or args.staged or args.require_complete or code),
         )
+    result, code = cli_scan_delta.compare_scan(args, result, code)
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )
