@@ -70,10 +70,6 @@ def _scan_worker():
     def emit(event):
         sys.stderr.buffer.write(b"CF_SCAN " + json.dumps(event).encode() + b"\n")
         sys.stderr.buffer.flush()
-        if deadline is not None and event.get("phase") == "Python context":
-            from .runtime_audit_stateful import warm_scan_pool
-
-            warm_scan_pool(stats)
 
     progress_token = _SCAN_PROGRESS.set((os.getpid(), emit))
     try:
@@ -163,6 +159,10 @@ _AGENT_ENV = (
     "FACTORY_LIVE_HOST",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
+    "T3CODE_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+    "DEEPSEEK_SESSION_ID",
+    "CURSOR_TRACE_ID",
 )
 
 
@@ -202,21 +202,26 @@ def _gated(values, run):
         return 2
     event = {
         "cwd": str(root),
-        "session_id": " ".join(["runtime", *(os.getenv(k, "") for k in _AGENT_ENV)]),
+        "session_id": "runtime:" + json.dumps([os.getenv(k) for k in _AGENT_ENV]),
         "tool_input": {"command": " ".join(["factory", *values])},
+        "argv": values,
     }
     if not found and rules._repeat_guard(event, "factory check"):
-        _say_unchanged("--json" in flags)
+        _say_unchanged("--json" in flags, event.get("prior"))
         return 0
-    code = run()
+    token = rules._running_check.set(event)
+    try:
+        code = run()
+    finally:
+        rules._running_check.reset(token)
     if code == 0:
         rules._remember_run(event, "factory check", lambda *_: True)
     return code
 
 
-def _say_unchanged(as_json):
+def _say_unchanged(as_json, prior=None):
     """Point at the earlier answer. This is never a new pass."""
-    print(_agent_rules()._unchanged_message(as_json))
+    print(_agent_rules()._unchanged_message(as_json, prior))
 
 
 def _observed_code(values):

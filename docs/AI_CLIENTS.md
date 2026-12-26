@@ -6,6 +6,29 @@ connection; a separately configured, loopback-only Streamable HTTP adapter is
 available for clients that require HTTP. Both surfaces are read-only. Cursor,
 OpenCode, and Codex have copy-only stdio renderers below.
 
+## Let Code Factory run Assembly
+
+For an approved feature, give the project to CF once. It runs the deterministic
+stages in order, checks prior receipts against current inputs and stops for a
+failure or a human decision. An agent can use the summary to investigate a gap
+without spending model tokens repeating the checks.
+
+1. In the full MCP profile call `factory.next_action` with the agreed feature ID,
+   for example `{"feature":"checkout"}`. Antigravity uses `factory_next_action`.
+2. Resolve any open failure first. In the same project terminal, preview with
+   the returned `preview_argv`. Keep the arguments separate, including
+   `--handoff-id`. A changed spec or different working directory invalidates it.
+3. When authorized, run `continue_argv` through the host's Live wrapper.
+   Check the returned stage statuses and receipt. A preview creates no proof.
+   Exit 3 requires a human decision. Exit 1 means a stage halted. Exit 2
+   means the command could not run as requested.
+
+MCP provides the plan and evidence. Only an authorized local terminal can run
+the stages. With an evidence-only client, use `factory continue checkout
+--summary-json --dry-run` in the intended project, then remove `--dry-run`
+after reviewing the plan. Signing, publication and paid reviews require their
+own authorization.
+
 ## Prerequisites
 
 Install the published package in the same environment that the client can
@@ -438,7 +461,8 @@ side pane's **+** menu.
 The plugin goes in `.agents/plugins/code-factory`. Git ignores it, because its
 files hold paths from this PC. Add `--global` to install it in
 `~/.gemini/config/plugins` for every workspace. The hooks then follow the open
-workspace, but the pane and tools stay bound to `--root`. The installer never
+workspace. For global installs the MCP server uses its launch directory
+(`--root .`). Project installs pin the selected directory. The installer never
 edits Antigravity's `config.json` and never replaces a file you changed.
 
 - **After each edit:** Code Factory checks that file for syntax errors, known
@@ -449,6 +473,12 @@ edits Antigravity's `config.json` and never replaces a file you changed.
 - **In the pane:** see findings for each edited file, send one to the agent,
   open the file, or apply the Windows CPU steps. To restore the earlier power
   plan, run `factory doctor --optimize-cpu --revert`.
+
+When the local tokenizer is available, the plugin compares each complete
+finding summary sent before a model call with its full findings. It stores
+counts and a digest separately from Codex and Claude Code. Set
+`FACTORY_AUTO_USAGE=off` to disable this meter. The [three editor checkpoint](SAVINGS_TRACKER.md#three-editor-checkpoint)
+separates adapter measurements from native editor history.
 
 Findings stay in `.factory/agy-findings.json`. No findings does not prove a
 change is correct. Files changed by terminal commands are not checked, so run

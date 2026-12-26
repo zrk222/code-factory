@@ -1,8 +1,4 @@
-"""Vendor-neutral, low-vocabulary onboarding map for IDEs and coding agents.
-
-It also writes the hook entries that wire Code Factory into each agent host
-and keeps the per-session hook ledger that ``cli_agent`` reads.
-"""
+"""IDE onboarding, hook installation and the per-session agent ledger."""
 
 from __future__ import annotations
 
@@ -228,6 +224,7 @@ def ide_playbook() -> dict[str, Any]:
         "marker": "FACTORY_IDE_AGENT_PLAYBOOK_READ_ONLY",
         "action_summary": "Give IDEs and coding agents a short plain-language map of when to use each Code Factory capability before action.",
         "default_path": "start prove challenge runtime_assurance trace handoff".split(),
+        "assembly": _ASSEMBLY_HINT.strip(),
         "capability_packs": list(PLAYBOOK),
         "ui_contract": {
             "panels": [
@@ -299,11 +296,11 @@ def ide_playbook() -> dict[str, Any]:
 
 
 _PANE_START = "factory-live --root . --host claude --attach"
-
-
+_ASSEMBLY_HINT = (
+    " For approved Assembly, use factory.next_action with the feature ID. Preview first, "
+    "then run its bound factory continue arguments via Live. Read the receipt. Stop for decisions or repairs."
+)
 _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
-
-
 _HOSTS = ("codex", "cursor", "copilot", "junie")
 
 
@@ -563,6 +560,7 @@ def _claude_start(event):
                         (_live_pane_hint(root), _open_work(root, str(session or ""))),
                     )
                 )
+                + _ASSEMBLY_HINT
             ),
         }
     }
@@ -657,6 +655,7 @@ def _host_live_start(root, host, session):
     )
     if not note:
         return {}
+    note += _ASSEMBLY_HINT
     if host == "codex":
         if url:
             note += " Use open_in_codex with a browser target and this exact URL. Reuse the workspace tab."

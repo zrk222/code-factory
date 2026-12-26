@@ -6,6 +6,8 @@ Ask your coding agent which test missed a regression or which build evidence is 
 
 Give an agent the verdict first and fetch details when needed. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The current source descriptor binds
 `factoryline-code-factory==0.56.1` and starts the existing

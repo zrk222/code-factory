@@ -59,6 +59,9 @@ from .runtime_audit_stateful import (
     _checkpoint_chunk,
     _collect_windowed_batches as _windowed,
     _LocalScanError,
+    _spawn_snapshots,
+    _spawn_replica_limit,
+    _spawn_precomputed_fingerprints,
     _skip_scan_startup,
     _use_windowed_dispatch,
 )
@@ -3358,26 +3361,6 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     )
 
 
-def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
-    """Parse the parent's whole model so cross-file rules see every source."""
-    snapshots, fingerprints = {}, {}
-    known = precomputed or {}
-    for path in model_paths:
-        raw = retained.get(path)
-        try:
-            tree = ast.parse(raw)
-        except (SyntaxError, ValueError, TypeError, RecursionError):
-            continue
-        sha = hashlib.sha256(raw).hexdigest()
-        tree._oracle_source_sha256 = sha
-        snapshots[path] = tree
-        fp = known.get((path, sha))
-        fingerprints[path] = (
-            fp if fp is not None else audit._oracle_tree_fingerprint(tree)
-        )
-    return snapshots, fingerprints
-
-
 def _run_spawned_scan_chunk(payload):
     """Spawn starts a fresh interpreter without the parent's scan GC budget."""
     previous = gc.get_threshold()
@@ -3396,6 +3379,43 @@ def _run_spawned_scan_chunk(payload):
 
 
 _STOCK_SPAWN_SNAPSHOTS = _spawn_snapshots
+
+
+def _warm_scan_imports():
+    """Load the regular worker dependencies without accepting any source data."""
+    from .review_audits import _security_scan_file_snapshot
+
+    return _security_scan_file_snapshot.__name__
+
+
+def warm_scan_pool(stats):
+    """Overlap Windows imports with preparation, respecting the replica budget."""
+    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
+    bundle = stats.get("_prescan")
+    if (
+        not bundle
+        or worker_budget.spawn_pool_running()
+        or worker_budget.spawn_pool_failure()
+    ):
+        return
+    retained = bundle[2][0]
+    if _skip_scan_startup(stats, len(retained), False, worker_budget.monotonic):
+        return
+    size = sum(map(len, retained.values()))
+    workers = spawn_scan_workers(len(retained), size)
+    if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
+        return
+    count = min(4, _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES))
+    executor = None
+    try:
+        executor = worker_budget.persistent_spawn_pool(count)
+        for _ in range(count):
+            executor.submit(_warm_scan_imports)
+    except (OSError, RuntimeError) as exc:
+        worker_budget.retire_spawn_pool(
+            f"worker startup: {type(exc).__name__}", expected=executor
+        )
 
 
 def _scan_chunk(payload):
@@ -3452,13 +3472,6 @@ def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
     )
 
 
-def _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES):
-    size = sum(map(len, retained.values()))
-    if size <= _SPAWN_WIRE_BYTES:
-        return workers
-    return max(1, min(workers, workers * _SPAWN_WIRE_BYTES // size))
-
-
 def _spawn_fallback(reason):
     """Scan serially. The serial rows must replace any the failed pool returned."""
     if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
@@ -3489,17 +3502,6 @@ def _finish_spawn_batch(parts, jobs, replicas, model):
     note_scan_dispatch(mode="spawn", workers=min(replicas, len(parts)), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
-
-
-def _spawn_precomputed_fingerprints(source):
-    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
 
 
 def map_scan_jobs_spawned(

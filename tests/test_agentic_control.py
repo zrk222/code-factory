@@ -7420,11 +7420,20 @@ def test_report_live_repair_all_editor_hosts(capsys):
     from factoryline import cli_studio, live_activity
 
     for host in live_activity.HOSTS:
-        row = dict(host=host, brick="factory", action="scan", status="finished",
-                   exit_code=0, verdict="INCOMPLETE", output="untrusted log")
+        row = dict(
+            host=host,
+            brick="factory",
+            action="scan",
+            status="finished",
+            exit_code=0,
+            verdict="INCOMPLETE",
+            output="untrusted log",
+        )
         cli_studio._report_live_repair(SimpleNamespace(state=row))
         printed = capsys.readouterr()
-        assert "Inspect scan coverage" in printed.err and "Start repair now" in printed.err
+        assert (
+            "Inspect scan coverage" in printed.err and "Start repair now" in printed.err
+        )
         assert "untrusted log" not in printed.err and not printed.out
         row.update(verdict="PASS")
         cli_studio._report_live_repair(SimpleNamespace(state=row))
@@ -7470,6 +7479,59 @@ def checked(tmp_path, monkeypatch, capsys):
 
 
 _CF_RUN = "factory-live --root . --host claude -- factory check --staged"
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "T3CODE_THREAD_ID",
+        "OPENCODE_SESSION_ID",
+        "DEEPSEEK_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CURSOR_TRACE_ID",
+        "FACTORY_LIVE_HOST",
+        "FACTORY_LIVE_APP",
+    ],
+)
+def test_agent_check_reuses_only_its_own_receipt(
+    checked, identity, monkeypatch, capsys
+):
+    from factoryline import cli_agent, cli_bootstrap, cli_first_lap
+
+    for key in cli_bootstrap._AGENT_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv(identity, "thread-A")
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: None)
+    checked.repo = checked.repo.rename(checked.repo.with_name("project with spaces"))
+    args = SimpleNamespace(root=str(checked.repo), json=True)
+    command = ["check", "--staged", "--json", "--root", args.root]
+    calls = []
+
+    def check():
+        calls.append(True)
+        return cli_first_lap._emit_check(
+            args, {"verdict": "WARN", "receipt_sha256": "a" * 64}
+        )
+
+    def run():
+        assert cli_bootstrap._gated(command, check) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert run()["verdict"] == "WARN"
+    reused = run()
+    assert len(calls) == 1 and reused["verdict"] == "UNCHANGED"
+    assert reused["prior_receipt_sha256"] == "a" * 64
+    assert reused["prior_verdict"] == "WARN" and not reused["release_approval"]
+    use = {"id": "r", "name": "Bash", "input": {"command": _CF_RUN}}
+    assert cli_agent._tool_event(use, {"r": (False, json.dumps(reused))}) is None
+    monkeypatch.setenv(identity, "thread-B")
+    assert run()["verdict"] == "WARN" and len(calls) == 2
+    (checked.repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    assert run()["verdict"] == "WARN" and len(calls) == 3
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: ("id", "BLOCK"))
+    assert run()["verdict"] == "WARN" and len(calls) == 4
 
 
 @pytest.mark.parametrize("as_json", [True, False])
@@ -7920,7 +7982,9 @@ def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
         for mode in ("shadow", "enforce"):
             monkeypatch.setenv("CF_GOVERNOR_MODE", mode)
             start = time.monotonic()
-            result = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+            result = cli_agent._governor_hook(
+                event, "stop_gate", record_certificate=True
+            )
             assert time.monotonic() - start < 2
             assert result["enforced"] is (mode == "enforce")
             assert result.get("certificate_sha256") is None

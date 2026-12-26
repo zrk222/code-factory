@@ -88,6 +88,7 @@ _TEXT_KINDS = {
     **{ext: "source" for group in POLYGLOT_SUFFIXES.values() for ext in group},
     ".json": "json",
     ".toml": "toml",
+    ".xml": "xml",
     ".html": "html",
     ".htm": "html",
     ".md": "markdown",
@@ -115,9 +116,9 @@ def _policy_yaml_documents(text: str):
     import yaml
 
     try:
-        return list(
-            yaml.compose_all(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-        )
+        if yaml.__with_libyaml__:
+            return list(yaml.compose_all(text, Loader=yaml.CSafeLoader))
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
@@ -147,6 +148,8 @@ def _staged_text_problem(
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
+        elif kind == "xml":
+            _policy_xml(text)
         elif kind == "workflow":
             _check_workflow(text, name)
         elif kind == "source":

@@ -355,6 +355,7 @@ _WORKER_MODEL_CACHE: dict[tuple, tuple] = {}
 
 
 def ast_disk_entries(path, max_bytes):
+    """Read bounded structural fingerprints for the current cache format."""
     if path.is_symlink() or not path.is_file():
         return {}
     with path.open("rb") as stream:
@@ -369,6 +370,7 @@ def ast_disk_entries(path, max_bytes):
 
 
 def write_ast_disk_entries(path, snapshot, max_bytes, replace):
+    """Publish the bounded fingerprint snapshot by atomic replacement."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
@@ -517,6 +519,44 @@ def _worker_cached_inputs(audit, key, items, workspace, own_fn):
     return retained, snapshots, fingerprints, selected, model
 
 
+def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
+    """Parse the parent's whole model so cross-file rules see every source."""
+    snapshots, fingerprints = {}, {}
+    known = precomputed or {}
+    for path in model_paths:
+        raw = retained.get(path)
+        try:
+            tree = ast.parse(raw)
+        except (SyntaxError, ValueError, TypeError, RecursionError):
+            continue
+        sha = hashlib.sha256(raw).hexdigest()
+        tree._oracle_source_sha256 = sha
+        snapshots[path] = tree
+        fp = known.get((path, sha))
+        fingerprints[path] = (
+            fp if fp is not None else audit._oracle_tree_fingerprint(tree)
+        )
+    return snapshots, fingerprints
+
+
+def _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES):
+    size = sum(map(len, retained.values()))
+    if size <= _SPAWN_WIRE_BYTES:
+        return workers
+    return max(1, min(workers, workers * _SPAWN_WIRE_BYTES // size))
+
+
+def _spawn_precomputed_fingerprints(source):
+    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
+    fps = getattr(source, "producer_fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
+
+
 def _resolve_worker_model(
     audit,
     workspace,
@@ -577,45 +617,11 @@ def _scan_worker_items(
     return rows
 
 
-def _warm_scan_imports():
-    """Load the regular worker dependencies without accepting any source data."""
-    from .review_audits import _security_scan_file_snapshot
-
-    return _security_scan_file_snapshot.__name__
-
-
 def _skip_scan_startup(stats, jobs, warm, clock):
     deadline = (stats or {}).get("_scan_deadline")
     return deadline is not None and (
         jobs <= 20 or (not warm and deadline - clock() < 20)
     )
-
-
-def warm_scan_pool(stats):
-    """Overlap Windows imports with preparation, respecting the replica budget."""
-    from . import audit_action_refs as pool, worker_budget as budget
-    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
-
-    bundle = stats.get("_prescan")
-    if not bundle or budget.spawn_pool_running() or budget.spawn_pool_failure():
-        return
-    retained = bundle[2][0]
-    if _skip_scan_startup(stats, len(retained), False, budget.monotonic):
-        return
-    size = sum(map(len, retained.values()))
-    workers = pool.spawn_scan_workers(len(retained), size)
-    if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
-        return
-    count = min(4, pool._spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES))
-    executor = None
-    try:
-        executor = budget.persistent_spawn_pool(count)
-        for _ in range(count):
-            executor.submit(_warm_scan_imports)
-    except (OSError, RuntimeError) as exc:
-        budget.retire_spawn_pool(
-            f"worker startup: {type(exc).__name__}", expected=executor
-        )
 
 
 def _checkpoint_chunk(

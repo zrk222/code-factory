@@ -6,6 +6,8 @@ Check a change beside the thread that produced it. For parallel feature work, ke
 
 Keep the thread focused by sharing the verdict first. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 Install Code Factory and its bricks on the T3 Code environment that owns the
 project. Run `factory doctor --strict` there to check the active installation.
 

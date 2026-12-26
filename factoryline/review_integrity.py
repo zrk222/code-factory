@@ -455,11 +455,11 @@ def structural_oracle_status(node: ast.AST, context: dict) -> str | None:
         return "import"
     if _attribute_access_oracle(node, context):
         return "attribute"
-    from .type_intent_hollow import negative_type_expectation
+    from .review_audits import type_intent_hollow
 
     if annotated_callable_oracle(node, context):
         return "typed"
-    if negative_type_expectation(node, context):
+    if type_intent_hollow.negative_type_expectation(node, context):
         return "negative_typed"
     return None
 

@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .agent_contract import run_contract_command as run_contract_command
+
 
 _HARNESS_GUIDANCE = (
     "Initialize with hsf harness init NAME, then use hsf harness seed --from all --feature NAME for reviewed plans.",
@@ -216,3 +218,108 @@ def run(args: Any) -> int:
             "authority: observed local execution and declared validators; not a sandbox, approval, repair, merge, publication, or deployment"
         )
     return 0 if payload["session"]["passed"] else 1
+
+
+def add_contract_parsers(commands, hosts):
+    """Register proof and routing commands before adding IDE hooks."""
+    command = commands.add_parser
+    contract = command("contract", help="validate a hash-bound Core-5 contract")
+    contract.add_argument("manifest")
+    attestation = command("attestation", help="verify a creator/verifier attestation")
+    attestation.add_argument("receipt")
+    attestation.add_argument("--mission-digest")
+    attestation.add_argument("--contract-digest")
+    control = command("control", help="show agent access policy")
+    control.add_argument("--root", default=".")
+    compat = "accepted for compatibility; output is always JSON"
+    control.add_argument("--json", action="store_true", help=compat)
+    plan = command("plan", help="prepare a routing plan for human approval")
+    plan.add_argument(
+        "request", help="JSON with intent, workflows, recipes and task IDs"
+    )
+    plan.add_argument("--out", help="write the sealed plan to a workspace path")
+    route = command("route", help="seal a read-only model routing decision")
+    route.add_argument("task_class", choices=("routine", "standard", "critical"))
+    route.add_argument(
+        "--risk", choices=("low", "medium", "high", "critical"), default="medium"
+    )
+    route.add_argument("--latency-budget-ms", type=int)
+    route.add_argument("--token-budget", type=int)
+    route_audit = command("route-audit", help="check a route against current policy")
+    route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
+    card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
+    card_audit.add_argument("card", help="local JSON Agent Card file")
+    drift = command("drift", help="compare previous and current access policies")
+    drift.add_argument("baseline", nargs="?")
+    drift.add_argument("--current", help="projection JSON (default: live projection)")
+    drift.add_argument("--root", default=".")
+    drift.add_argument("--out", help="write the hash-bound drift receipt")
+    drift.add_argument("--verify", help="verify an existing drift receipt")
+    extended = command("extended", help="verify Receipt v2 lanes 7 and 8")
+    extended.add_argument("feature")
+    extended.add_argument("--root", default=".")
+    extended.add_argument("--evidence", help="JSON evidence for both extended lanes")
+    extended.add_argument("--extended-assurance", action="store_true")
+    extended.add_argument("--required-lane", action="append", default=[])
+    extended.add_argument("--tenant-id", default="local")
+    extended.add_argument("--run-id", default="extended-assurance")
+    extended.add_argument("--timestamp")
+    extended.add_argument("--verify", help="verify an existing Receipt v2 payload")
+    prove = command("prove", help="run an approved, signed six-lane proof plan")
+    required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
+    for name in (*required.split(), "mission-root", "owner", "confirmation"):
+        prove.add_argument("--" + name, required=True)
+    prove.add_argument("--root", default=".")
+    prove.add_argument("--out", default=".factory/runtime-audits")
+    for parser in commands.choices.values():
+        if parser is not control:
+            parser.add_argument("--json", action="store_true")
+
+    command("claude-start", help="link Claude Code to local checks")
+    command("claude-prompt", help="keep the Live pane attached before each prompt")
+    command("claude-pre-tool", help="route via Live and check setup before editing")
+    command("claude-post-tool", help="show CF VERIFIED after a successful check")
+    host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
+    host_hook.add_argument("--host", choices=hosts, required=True)
+    host_hook.add_argument("--event", choices=("start", "post-tool", "stop"))
+    host_hook.add_argument(
+        "--install",
+        action="store_true",
+        help="add both hooks and, for Codex, the Plan Mode intake skill",
+    )
+    host_hook.add_argument("--root", default=".")
+    host_hook.add_argument("--user", action="store_true", help="install for this user")
+    stop_gate = command("stop-gate", help="require proof of completion after edits")
+    stop_gate.add_argument(
+        "--install",
+        action="store_true",
+        help="add this hook to the project's .claude/settings.json",
+    )
+    stop_gate.add_argument("--root", default=".")
+    stop_gate.add_argument(
+        "--strict",
+        action="store_true",
+        help="also block a stop when code changed and no Code Factory check "
+        "passed after the last edit, whatever the final message says",
+    )
+
+
+def unchanged_check(output: str, message) -> bool:
+    """A pointer to an earlier receipt carries no new verification credit."""
+    text = output.strip()
+    if text in (message(False), message(True)):
+        return True
+    if match := re.search(r" Prior (PASS|WARN) receipt ([0-9a-f]{64})\.$", text):
+        return text == message(False, match.groups())
+    if not text.startswith("{") or "factory.check-unchanged.v1" not in text:
+        return False
+    try:
+        row = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    prior = row.get("prior_verdict"), row.get("prior_receipt_sha256")
+    return (
+        prior[0] in ("PASS", "WARN")
+        and re.fullmatch("[0-9a-f]{64}", str(prior[1])) is not None
+        and row == json.loads(message(True, prior))
+    )

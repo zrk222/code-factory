@@ -4410,7 +4410,7 @@ const document = {getElementById(id) {return nodes[id] ??= {addEventListener(){}
 """
         + html[
             html.index("    function tokenDifference") : html.index(
-                "    function paintTokenSavings"
+                "    function showRecentModels"
             )
         ]
         + """
@@ -5449,9 +5449,13 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 const paint=()=>paintTokenSavings(null,null,null,null,null,null,null,null,null,{editor,install:null,comparison:{...context,latest}});
                 paint();
                 if(!cell('brief-event').includes('75 fewer')||!document.querySelector('#manual-pair').hidden) throw Error('missing live comparison');
+                const brief=document.querySelector('#brief-event');
+                const sample=brief.dataset.sample;
+                tickBriefAge(latest.at_ms+9000);
+                if(brief.dataset.age!=='9s ago'||brief.dataset.sample!==sample) throw Error('brief clock stalled or counted again');
                 latest.repeated=true; latest.sequence++;
                 paint();
-                if(!cell('brief-event').includes('Repeat')||cell('session-saved')!=='75') throw Error('recounted duplicate');
+                if(!cell('brief-event').includes('Repeat · counted once')||cell('session-saved')!=='75') throw Error('recounted duplicate');
                 latest.full='10';latest.brief='15';latest.repeated=false;latest.sequence++;
                 paint();
                 if(!cell('brief-event').includes('5 more')) throw Error('negative savings hidden');
@@ -8468,22 +8472,19 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                 }""")
                 # Each reply must come from the actual replacement viewer.
                 real_identity = studio.activity_identity
+                resume = "/activity/resume/" + page.evaluate("viewerScope")
                 other = tmp_path / "other"
                 other.mkdir()
-                for kind in ("workspace", "build", "access"):
+                for kind in ("workspace", "access", "editor"):
                     Viewer.studio_root = other if kind == "workspace" else tmp_path
                     Viewer.studio_token = "other-local-test-" + kind
                     with monkeypatch.context() as scoped:
-                        if kind == "build":
-                            scoped.setattr(
-                                studio,
-                                "activity_identity",
-                                lambda root: dict(
-                                    real_identity(root), viewer_sha256="0" * 64
-                                ),
-                            )
                         if kind == "access":
                             scoped.setattr(Viewer, "assistant", object(), raising=False)
+                        if kind == "editor":
+                            scoped.setattr(
+                                server, "workflow_scope", "other-editor", raising=False
+                            )
                         with page.expect_response(
                             lambda r: r.url.endswith("/activity")
                         ) as reply:
@@ -8494,6 +8495,13 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                             }""")
                         assert Viewer.studio_token in reply.value.text()
                         assert page.evaluate("token === 'first-local-test-session'")
+                        assert page.evaluate("viewerScope") not in reply.value.text()
+                        # Another viewer can take the port after the first response.
+                        rejected = page.request.get(
+                            page.url.split("/activity")[0] + resume
+                        )
+                        assert rejected.status == 409
+                        assert Viewer.studio_token not in rejected.text()
                 Viewer.studio_root = tmp_path
                 Viewer.studio_token = "second-local-test-session"
                 denied.clear()
@@ -8503,6 +8511,20 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                     timeout=12000,
                 )
                 api.expect(page.locator("#connection")).to_have_text("Idle")
+                Viewer.studio_token = "third-local-test-session"
+                monkeypatch.setattr(
+                    studio,
+                    "activity_identity",
+                    lambda root: dict(real_identity(root), viewer_sha256="a" * 64),
+                )
+                with page.expect_navigation(
+                    wait_until="domcontentloaded", timeout=12000
+                ) as navigation:
+                    page.evaluate("() => { stopStream(); kickReconnect(); }")
+                assert navigation.value.url.endswith(resume)
+                page.wait_for_function(
+                    "() => streamActive && token === 'third-local-test-session'"
+                )
                 assert not errors
         finally:
             server.shutdown()
@@ -8608,7 +8630,10 @@ def test_live_viewer_preserves_local_ignore_policy(tmp_path):
     assert not marker.exists()
 
 
-def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypatch):
+@pytest.mark.parametrize("background", [True, False])
+def test_background_viewer_retires_changed_build_while_active(
+    tmp_path, monkeypatch, background
+):
     from factoryline import live_activity as live, studio
 
     now = 0
@@ -8616,8 +8641,8 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
 
     def request(server):
         nonlocal now
-        now += 5
-        assert now <= 10
+        now += 0.5
+        assert now <= 1
         server.last_view = now
 
     def outdated():
@@ -8627,10 +8652,13 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
     monkeypatch.setattr(studio, "monotonic", lambda: now)
     monkeypatch.setattr(studio._LiveServer, "handle_request", request)
     monkeypatch.setattr(studio, "_viewer_outdated", outdated)
-    studio.serve_activity(
-        tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
+    monkeypatch.setattr(
+        studio._LiveServer, "serve_forever", lambda _: pytest.fail("unwatched server")
     )
-    assert checks == [10]
+    studio.serve_activity(
+        tmp_path, live.live_directory(tmp_path, create=True), 0, background=background
+    )
+    assert checks == [1]
 
 
 @pytest.mark.parametrize(
@@ -8679,7 +8707,8 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
     directory = live.live_directory(tmp_path, create=True)
     starts = []
 
-    def once(server, directory):
+    def once(server, directory, background):
+        assert background
         starts.append((server.server_port, server.RequestHandlerClass.studio_token))
         live.publish_viewer(directory, server.server_port)
 
@@ -8699,7 +8728,8 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
 def _serve_live_ports(studio, live, monkeypatch):
     ports = []
 
-    def once(server, directory):
+    def once(server, directory, background):
+        assert background
         ports.append(server.server_port)
         live.publish_viewer(directory, server.server_port)
 
@@ -14352,7 +14382,7 @@ def test_live_codex_output_rate_only_reads_the_pinned_session(
 
 
 def test_codex_output_rate_drops_sample_if_meter_closes(tmp_path):
-    from factoryline.agent_contract import codex_output_rate
+    from factoryline.meter import codex_output_rate
 
     db = sqlite3.connect(":memory:")
     db.close()
@@ -14360,7 +14390,7 @@ def test_codex_output_rate_drops_sample_if_meter_closes(tmp_path):
 
 
 def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
-    from factoryline.agent_contract import observe_output_rate
+    from factoryline.meter import observe_output_rate
 
     path = tmp_path / "sample.jsonl"
 

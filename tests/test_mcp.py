@@ -5497,6 +5497,159 @@ def _agy_call(root: Path, method: str, **params):
     return dispatch_antigravity_profile(request, root)
 
 
+@pytest.mark.parametrize(
+    "profile",
+    "codex claude antigravity vscode t3 opencode cursor jetbrains junie copilot deepseek generic muse blitzy mastra".split(),
+)
+def test_ide_assembly_uses_the_protocol_and_stops_on_failure(
+    tmp_path, monkeypatch, profile
+):
+    from factoryline import ide_playbook
+    from factoryline.protocol import ASSEMBLY_STAGE_KEYS
+
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    args = mcp_connection_config(tmp_path, profile)["connection"]["args"]
+    assert args[:4] == ["mcp", "serve", "--root", str(tmp_path.resolve())]
+    transport = args[args.index("--profile") + 1] if "--profile" in args else "full"
+    name = "factory_next_action" if profile == "antigravity" else "factory.next_action"
+
+    def invoke(**arguments):
+        frame = {**request, "params": {"name": name, "arguments": arguments}}
+        output = StringIO()
+        assert (
+            serve_stdio(
+                tmp_path,
+                input_stream=StringIO(json.dumps(frame) + "\n"),
+                output_stream=output,
+                profile=transport,
+            )
+            == 0
+        )
+        return json.loads(output.getvalue())
+
+    for bad in ("", "--help", "../escape", "test && echo", None):
+        assert "error" in invoke(feature=bad)
+    assert "error" in invoke(feature="build", approve=True)
+    assert _content(invoke(feature="build"))["continue_argv"] is None
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/build.md").write_text("# Build", encoding="utf-8")
+    before = _files(tmp_path)
+    plan = _content(invoke(feature="build"))
+    assert plan["stage_order"] == [":".join(key) for key in ASSEMBLY_STAGE_KEYS]
+    assert plan["execution"] == "NOT_RUN" and not any(plan["authority"].values())
+    assert plan["continue_argv"][:-1] == [
+        "factory",
+        "continue",
+        "build",
+        "--root",
+        ".",
+        "--summary-json",
+        "--handoff-id",
+    ]
+    assert len(plan["continue_argv"][-1]) == 64
+    assert plan["preview_argv"] == [*plan["continue_argv"], "--dry-run"]
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("failed", "check"))
+    blocked = _content(invoke(feature="build"))
+    assert blocked["state"] == "BLOCK" and "continue_argv" not in blocked
+    assert _files(tmp_path) == before
+
+
+def test_ide_handoff_rejects_wrong_checkout_or_edited_spec(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, ide_playbook, mcp_setup
+
+    for folder in ("left", "right"):
+        specs = tmp_path / folder / "specs"
+        specs.mkdir(parents=True)
+        (specs / "build.md").write_text("# Build", encoding="utf-8")
+    left, right = tmp_path / "left", tmp_path / "right"
+    argv = mcp_setup.assembly_handoff(left, "build")["continue_argv"]
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    mcp_setup.verify_assembly_handoff(left, "build", argv[-1])
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("failed", "scan"))
+    assert cli.main([*argv[1:], "--root", str(left)]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+    for target in (right, left):
+        if target == left:
+            (left / "specs/build.md").write_text("# Changed", encoding="utf-8")
+        assert cli.main([*argv[1:], "--root", str(target)]) == 2
+        assert "Workspace or spec changed" in capsys.readouterr().err
+        assert not (target / ".factory").exists()
+
+
+def test_antigravity_counts_delivered_findings_once_and_keeps_hosts_separate(
+    tmp_path, monkeypatch
+):
+    from factoryline import agui, telemetry
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_APP", "antigravity")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    payload = _agy_payload(root)
+    first = agui.antigravity_hook("pre-invocation", payload)
+    message = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert agui.antigravity_hook("pre-invocation", payload) == {}
+    folder = tmp_path / ".factoryline"
+    app = "antigravity-" + hashlib.sha256(b"c1").hexdigest()[:12]
+    rows = telemetry.install_totals(folder, app, None)
+    assert rows["session"] is None and rows["install"] is None
+    actual = rows["comparison"]["session"]
+    assert actual["pairs"] == 1 and actual["brief"] == str(len(message))
+    assert int(actual["full"]) > 0
+    assert telemetry.install_totals(folder, app, 100) is None
+    for editor in ("codex", "claude"):
+        assert (
+            telemetry.install_totals(folder, editor + "-abc", None)["comparison"]
+            is None
+        )
+    assert b"app.rb" not in (folder / "usage-v1.sqlite3").read_bytes()
+    _agy_edit(root, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert agui.antigravity_hook("pre-invocation", payload) == first
+    assert (
+        telemetry.install_totals(folder, app, None)["comparison"]["lifetime"] == actual
+    )
+
+
+def test_antigravity_meter_failure_cannot_drop_a_warning(tmp_path, monkeypatch):
+    from factoryline import agui, meter
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    monkeypatch.setenv("FACTORY_LIVE_APP", "antigravity")
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    calls = []
+
+    def failed(*args):
+        calls.append(True)
+        raise OSError("meter offline")
+
+    monkeypatch.setattr(meter, "record_antigravity_brief", failed)
+    assert "injectSteps" in agui.antigravity_hook("pre-invocation", _agy_payload(root))
+    assert calls == [True]
+
+
+def test_antigravity_does_not_record_missing_or_disabled_measurements(
+    tmp_path, monkeypatch
+):
+    from factoryline import meter, telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    meter.record_antigravity_brief("c1", ["finding"], "short")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE")
+    for session in (None, "", " ", "x" * 81):
+        meter.record_antigravity_brief(session, ["finding"], "short")
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: None)
+    meter.record_antigravity_brief("c1", ["finding"], "short")
+    assert not (tmp_path / ".factoryline").exists()
+
+
 def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
     tmp_path, monkeypatch
 ):
@@ -5602,7 +5755,12 @@ def _agy_plugin_hook(folder: Path, event: str, payload: object, **env):
         [sys.executable, str(script), event],
         input=json.dumps(payload).encode(),
         capture_output=True,
-        env=os.environ | {"PYTHONPATH": str(Path(mcp.__file__).parents[1])} | env,
+        env=os.environ
+        | {
+            "PYTHONPATH": str(Path(mcp.__file__).parents[1]),
+            "FACTORY_AUTO_USAGE": "off",
+        }
+        | env,
         timeout=60,
         check=True,
     )

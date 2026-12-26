@@ -1811,6 +1811,7 @@
     #usage-delta[data-live=true] {color:var(--accent);font-weight:650}
     #pair-count {font-variant-numeric:tabular-nums}
     #brief-event {font-size:clamp(11px,2.65cqi,.8rem);font-weight:650;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+    #brief-event[data-age]::after {content:" · " attr(data-age);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
     .meter-stream {display:flex;align-items:center;gap:6px;justify-content:space-between}
     #output-rate {margin-left:auto;display:flex;align-items:center;gap:4px;white-space:nowrap;font:600 12px/1.35 ui-monospace,monospace;
       padding:0 5px;background:#102435;color:#cdeafa;border:1px solid #496679;border-radius:4px}
@@ -3508,6 +3509,8 @@
   <script type="application/x-factory-live">
     "use strict";
     const viewerBinding = "__LIVE_BINDING__";
+    const viewerScope = "__LIVE_SCOPE__";
+    const newViewer = Symbol("same workspace and editor, new build");
     let token = __FACTORY_TOKEN__;
     let tokenRefreshPromise = null;
     async function refreshSessionToken(owns = () => true) {
@@ -3523,7 +3526,11 @@
           const html = await res.text();
           // A replacement process may have reused the port for a different project.
           const binding = /const viewerBinding = "([a-f0-9]{64})";/.exec(html);
-          if (!binding || binding[1] !== viewerBinding) return false;
+          if (!binding) return false;
+          if (binding[1] !== viewerBinding) {
+            const scope = /const viewerScope = "([a-f0-9]{64})";/.exec(html);
+            return scope && scope[1] === viewerScope ? newViewer : false;
+          }
           const match = /\b(?:let|const)\s+token\s*=\s*("(?:[^"\\]|\\.)*")/.exec(html);
           if (!match) return false;
           return JSON.parse(match[1]);
@@ -3533,6 +3540,13 @@
       if (tokenRefreshPromise === pending) tokenRefreshPromise = null;
       if (!owns() || paused || document.hidden || revision !== streamRevision ||
           generation !== checkGeneration || epoch !== agentEpoch) return false;
+      // Never copy a replacement build's token into the previous page.
+      if (next === newViewer) {
+        const path="/activity/resume/"+viewerScope;
+        if(location.pathname===path) location.reload();
+        else location.replace(path+location.search+location.hash);
+        return false;
+      }
       if (typeof next !== "string" || next.length < 16 || next === token) return false;
       token = next;
       idleTag = null;
@@ -4001,6 +4015,8 @@
       if (state === "offline") focusStep.hidden = true;
       if (state==="offline" || state==="paused" || label==="Reconnecting…") {
         meterReading=null;
+        paintOutputRate(null);
+        delete document.getElementById("brief-event").dataset.age;
         document.getElementById("meter-signal").dataset.active="false";
         const change=document.getElementById("usage-delta");
         change.hidden=false;
@@ -4765,8 +4781,22 @@
     }
     const meterClock=new Intl.DateTimeFormat([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
     const BRIEF_STALE_MS=30*60*1000, BRIEF_SOURCE="From CF briefs · ";
-    const BRIEF_SOURCE_TITLE="CF brief, Full and Saved change only when a Code Factory command returns a brief. Used stays live.";
+    const BRIEF_SOURCE_TITLE="CF brief, Full and Saved count distinct reports once. Used stays live with editor updates.";
     let lastBriefPaint=null;
+    function tickBriefAge(now=Date.now()) {
+      const sample=lastBriefPaint?.context?.latest;
+      if(!sample || paused || failures || document.hidden) return;
+      const el=document.getElementById("brief-event");
+      if(!el.dataset.sample) return;
+      const ms=Math.max(0,now-sample.at_ms);
+      if(ms>BRIEF_STALE_MS) {
+        if(el.dataset.tone!=="stale" || !el.dataset.sample.endsWith("-"+Math.floor(ms/60000)))
+          paintBriefEvent(lastBriefPaint.editor,lastBriefPaint.context);
+        return;
+      }
+      const age=(ms<60000 ? Math.floor(ms/1000)+"s" : briefAge(ms))+" ago";
+      if(el.dataset.age!==age) el.dataset.age=age;
+    }
     function briefAge(ms) {
       const minutes=Math.floor(ms/60000), hours=Math.floor(minutes/60);
       return hours ? hours+" h "+(minutes%60)+" min" : minutes+" min";
@@ -4779,6 +4809,7 @@
         [sample.full,sample.brief].every(v=>typeof v==="string" && /^[1-9]\d{0,39}$/.test(v));
       el.hidden=!editor;
       const age=valid ? Math.max(0,Date.now()-sample.at_ms) : 0, stale=age>BRIEF_STALE_MS;
+      if(!valid || stale) delete el.dataset.age;
       if(stale) table.dataset.briefs="stale"; else delete table.dataset.briefs;
       if(!editor) {el.textContent="";delete el.dataset.sample;return}
       if(!valid) {
@@ -4790,7 +4821,7 @@
         return;
       }
       const key=editor+"-"+sample.sequence+"-"+sample.at_ms+(stale?"-"+Math.floor(age/60000):"");
-      if(el.dataset.sample===key) return;
+      if(el.dataset.sample===key) {tickBriefAge();return}
       const fresh=el.dataset.sample!==undefined && !stale;
       el.dataset.sample=key;
       const diff=BigInt(sample.full)-BigInt(sample.brief);
@@ -4798,10 +4829,11 @@
       const at=meterClock.format(sample.at_ms);
       el.dataset.tone=stale?"stale":diff>0n?"saved":diff<0n?"more":"";
       el.textContent=BRIEF_SOURCE+(stale ?
-        "none for "+briefAge(age)+" · last "+change+" at "+at+" · Used is live" :
-        (sample.repeated?"Repeat · ":"last ")+change+" · "+at);
+        "none for "+briefAge(age)+" · last "+change :
+        (sample.repeated?"Repeat · counted once":change));
+      if(!stale) tickBriefAge();
       el.title=stale?"Saved has not changed since "+at+". Work outside Code Factory does not create a brief. Used stays live.":
-        sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.";
+        at+" · "+change+". "+(sample.repeated?"Already included in this session. Totals are unchanged.":"Full report minus CF brief. This does not estimate a bill.");
       if(fresh && !document.hidden && !paused && !matchMedia("(prefers-reduced-motion: reduce)").matches)
         el.animate([{opacity:.35},{opacity:1}],{duration:420});
     }
@@ -8381,14 +8413,13 @@
     setInterval(() => {
       checkViewerBuild();
     }, 60000);
-    setInterval(() => {
-      if (lastBriefPaint && !paused && !document.hidden) paintBriefEvent(lastBriefPaint.editor, lastBriefPaint.context);
-    }, 30000);
+    setInterval(tickBriefAge, 1000);
     async function checkViewerBuild() {
       if (!viewerBinding) return;
       try {
         const response=await fetch("/api/live/health",{cache:"no-store",signal:pollSignal(),redirect:"error"});
-        if (response.status===409 && (await response.json()).code==="VIEWER_OUTDATED") location.reload();
+        // A retiring viewer returns a static error page. Wait for its replacement.
+        if (response.status===409 && (await response.json()).code==="VIEWER_OUTDATED") reconnectHelp.hidden=false;
       } catch { /* The live connection handles transport errors. */ }
     }
     window.addEventListener("pageshow",event=>{ if(event.persisted) checkViewerBuild(); });

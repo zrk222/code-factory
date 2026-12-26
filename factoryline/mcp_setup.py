@@ -12,6 +12,8 @@ import sysconfig
 from tempfile import NamedTemporaryFile
 import os
 
+from .protocol import ASSEMBLY_STAGE_KEYS
+
 
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
 MCP_SETUP_MARKER = "FACTORY_MCP_CONFIG_READY"
@@ -67,6 +69,59 @@ def _workspace(root: Path | str) -> Path:
             "workspace root must be an existing directory", "MCP_ROOT_REJECTED"
         )
     return workspace
+
+
+def _handoff_id(root: Path, feature: object) -> str | None:
+    """Bind IDE arguments to this checkout and spec without disclosing either."""
+    if not isinstance(feature, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
+    ):
+        raise McpSetupError("Expected an explicit Assembly feature ID")
+    spec = root / "specs" / f"{feature}.md"
+    try:
+        if spec.resolve() != spec or not spec.is_file():
+            return None
+        digest = sha256(os.fsencode(os.path.normcase(spec)) + b"\0")
+        with spec.open("rb") as source:
+            for chunk in iter(lambda: source.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except (OSError, RuntimeError):
+        return None
+
+
+def verify_assembly_handoff(root, feature, expected):
+    """Recheck workspace, spec and open failures before an IDE starts Assembly."""
+    workspace = _workspace(root)
+    if not expected or _handoff_id(workspace, feature) != expected:
+        raise McpSetupError(
+            "Workspace or spec changed. Request a fresh Assembly handoff."
+        )
+    if import_module(".ide_playbook", __package__)._open_failure(
+        workspace, "", "terminal"
+    ):
+        raise McpSetupError("Repair the open CF failure before resuming Assembly.")
+
+
+def assembly_handoff(root: Path, feature: object) -> dict[str, object]:
+    """Render the local CLI route. Only CF may resolve gates and execute stages."""
+    binding = _handoff_id(root, feature)
+    argv = ["factory", "continue", feature, "--root", ".", "--summary-json"]
+    if binding:
+        argv.extend(["--handoff-id", binding])
+    return {
+        "marker": "FACTORY_ASSEMBLY_HANDOFF",
+        "feature": feature,
+        "execution": "NOT_RUN",
+        "stage_order": [f"{module}:{stage}" for module, stage in ASSEMBLY_STAGE_KEYS],
+        "preview_argv": [*argv, "--dry-run"] if binding else None,
+        "continue_argv": argv if binding else None,
+        "next_action": (
+            "Preview the plan. Let CF run authorized stages and stop at the first failure or human gate."
+            if binding
+            else "Provide the workspace spec before continuing Assembly."
+        ),
+    }
 
 
 def _command(root: Path, client: str = "generic") -> list[str]:
@@ -260,7 +315,16 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
     from . import mcp
 
     if method == "initialize":
-        return {**result, "capabilities": {"tools": {}}}
+        return {
+            **result,
+            "capabilities": {"tools": {}},
+            "instructions": (
+                "Read local evidence only. Delegate approved deterministic Assembly to "
+                "factory continue FEATURE --summary-json in the authorized project terminal. "
+                "Preview with --dry-run first. Stop at failures or human decisions. "
+                "Read the receipt before reporting results. This profile cannot execute stages."
+            ),
+        }
     if method == "tools/list":
         return {
             **result,
@@ -1030,8 +1094,15 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
     ),
     (
         "factory.next_action",
-        "Read the shared daily action and legacy Graph Ops recommendation without executing either.",
-        None,
+        "Read the daily action, or pass an explicit feature for the local Code Factory Assembly handoff. No stage runs here.",
+        _obj(
+            {
+                "feature": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                }
+            }
+        ),
     ),
     (
         "factory.list_receipts",

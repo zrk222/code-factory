@@ -28,7 +28,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
-from .failure_guidance import nothing_staged, print_database_notes
+from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
@@ -2328,6 +2328,8 @@ def _seal_check(report):
 def _emit_check(args, report):
     from .cli_review_surfaces import record_cli_check
 
+    if (event := _running_check.get()) is not None:
+        event["reported"] = report["verdict"], report.get("receipt_sha256")
     record_cli_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)

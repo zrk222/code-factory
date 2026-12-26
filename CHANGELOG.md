@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- IDEs can hand an approved feature to local Code Factory Assembly. The CLI checks the workspace and spec again before running. Open failures take priority.
+- Antigravity can meter complete findings summaries separately from Codex and Claude Code. The [three editor checkpoint](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint) compares the same two reports across all three adapters.
+- Restored the `factory precision` command and added output tokens per second to Live when recent host readings are available.
+
 ## 0.56.1 (2026-12-24)
 
 - **IDE checks** — The terminal and MCP server now follow the selected Live host. Generate settings for Claude Code, JetBrains, VS Code, OpenCode, Junie, DeepSeek or Muse with `factory mcp config`. Existing installations keep their settings. [Match your editor and server](docs/AI_CLIENTS.md).

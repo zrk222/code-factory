@@ -8362,7 +8362,7 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
 
 
 def test_scan_warmup_respects_remaining_time_and_memory(monkeypatch):
-    from factoryline import runtime_audit_stateful as runtime, worker_budget as budget
+    from factoryline import worker_budget as budget
 
     requests, sent = [], []
 
@@ -8382,15 +8382,15 @@ def test_scan_warmup_respects_remaining_time_and_memory(monkeypatch):
     raw = bytes(512 * 1024)
     retained = dict.fromkeys(range(58), raw)
     stats = {"_scan_deadline": 29, "_prescan": (None, (), (retained,))}
-    runtime.warm_scan_pool(stats)
+    scan_pool.warm_scan_pool(stats)
     assert not requests
     stats["_scan_deadline"] = 100
-    runtime.warm_scan_pool(stats)
+    scan_pool.warm_scan_pool(stats)
     assert requests == [2] and len(sent) == 2
-    assert all(fn is runtime._warm_scan_imports and not args for fn, args in sent)
+    assert all(fn is scan_pool._warm_scan_imports and not args for fn, args in sent)
     retained.clear()
     retained.update(dict.fromkeys(range(20), raw))
-    runtime.warm_scan_pool(stats)
+    scan_pool.warm_scan_pool(stats)
     assert requests == [2]
 
 

@@ -81,6 +81,20 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "runtime_audit_performance.py"
     )
     assert result["lane_specific_rejection_conditions"] == 88
+    from factoryline.audit_rule_search import _inventory
+
+    advisory_metadata = {
+        "O_BINARY",
+        "CLEAN",
+        "NO_SOURCES",
+        "QUALITY_PRODUCTION_MOCK",
+        "MEDIUM",
+        "UNKNOWN_REVIEW_REQUIRED",
+    }
+    stateful = set(result["lane_condition_codes"]["stateful workflows"])
+    search_codes = {rule["rejectionCondition"] for rule in _inventory()}
+    assert advisory_metadata.isdisjoint(stateful | search_codes)
+    assert "STATEFUL_INVARIANT_VIOLATION" in stateful & search_codes
     assert result["crosscutting_rejection_conditions"] == len(
         set().union(
             *(

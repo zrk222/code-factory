@@ -1,0 +1,104 @@
+{
+  "utc": "2026-12-26T12:04:44+00:00",
+  "editors": {
+    "codex": {
+      "lastUTC": "2026-12-26T12:03:53+00:00",
+      "install": [
+        1034,
+        19348907,
+        302604,
+        19046303,
+        98.44
+      ],
+      "recent": [
+        975,
+        19147344,
+        287987,
+        18859357,
+        98.5
+      ]
+    },
+    "claude": {
+      "lastUTC": "2026-12-23T15:20:01+00:00",
+      "install": [
+        691,
+        2910955,
+        259769,
+        2651186,
+        91.08
+      ],
+      "recent": [
+        84,
+        124924,
+        31690,
+        93234,
+        74.63
+      ]
+    },
+    "antigravity": null
+  },
+  "antigravity_note": "No verified native history. Local adapter comparison only. Test traffic excluded.",
+  "scope": "local observed reports; repeated comparisons counted once per editor",
+  "whole_session_tokens_saved": null,
+  "cost_saved_usd": null,
+  "columns": [
+    "reports",
+    "full",
+    "brief",
+    "difference",
+    "percent_shorter"
+  ],
+  "adapters": {
+    "utc": "2026-12-26T12:04:26.518323+00:00",
+    "adapters": {
+      "codex": {
+        "listed": 86,
+        "route": "OPEN_FAILURE_FIRST",
+        "appforge": [
+          2225,
+          734,
+          1491
+        ],
+        "mission_control": [
+          3022,
+          2382,
+          640
+        ]
+      },
+      "claude": {
+        "listed": 86,
+        "route": "OPEN_FAILURE_FIRST",
+        "appforge": [
+          2225,
+          734,
+          1491
+        ],
+        "mission_control": [
+          3022,
+          2382,
+          640
+        ]
+      },
+      "antigravity": {
+        "listed": 90,
+        "route": "OPEN_FAILURE_FIRST",
+        "appforge": [
+          2225,
+          734,
+          1491
+        ],
+        "mission_control": [
+          3022,
+          2382,
+          640
+        ]
+      }
+    },
+    "columns": [
+      "full",
+      "brief",
+      "difference"
+    ],
+    "kind": "local MCP adapter comparison"
+  }
+}

@@ -1,9 +1,4 @@
-"""Reconcile local FactoryLine telemetry into a privacy-safe inventory.
-
-Telemetry is intentionally an inventory, not an outcome claim.  It joins the
-receipt, run, trace, and meter ledgers by stable run ids, preserves unknowns,
-and marks conflicting observations instead of silently choosing one.
-"""
+"""Join local telemetry by stable IDs, preserving unknowns and conflicts."""
 
 from __future__ import annotations
 
@@ -490,7 +485,12 @@ def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=Fa
     if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
         return None
     host = app.partition("-")[0]
-    if host not in {"codex", "claude"}:
+    if host == "antigravity":
+        if amount is not None or reply is not None:
+            return None
+        if not re.fullmatch(r"antigravity-[a-f0-9]{12}", app):
+            return None
+    elif host not in {"codex", "claude"}:
         return None
     key = sha256(app.encode()).hexdigest()
     try:
@@ -548,9 +548,8 @@ def _native_totals(app, native):
 
 def _session_reports(app):
     host = app.partition("-")[0]
-    variable = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}.get(
-        host
-    )
+    variables = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
+    variable = variables.get(host)
     session = variable and os.getenv(variable)
     if not session or app != host + "-" + sha256(session.encode()).hexdigest()[:12]:
         return None

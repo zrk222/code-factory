@@ -135,6 +135,8 @@ Say you’re vibe coding a little online shop. Your AI assistant has built a car
 
 **How much can shorter reports save in daily use?** Over hundreds of reports on one development machine, the summaries contained [4,486,619 fewer tokens in Codex and 2,648,308 fewer in Claude Code](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#release-0561). Those are separate totals since installation. How much you save depends on what you would otherwise send to your assistant.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 [Try a checkout example](https://github.com/zrk222/code-factory/blob/main/docs/OVERVIEW.md#run-the-demo-yourself) · [Plan your first feature](https://github.com/zrk222/code-factory/blob/main/docs/INTAKE_GRILL.md)
 
 ### 10 reasons for senior engineers

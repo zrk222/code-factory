@@ -9168,7 +9168,8 @@ def test_native_usage_refreshes_next_second_without_recounting_cache(
     monkeypatch.setattr(savings, "datetime", SnapshotClock)
     monkeypatch.setattr(savings.time, "monotonic", lambda: clock[0])
 
-    def read_counter(root, home, selected):
+    def read_counter(root, home, selected, identity):
+        assert identity == {}
         reads.append(selected)
         return counter[0], 1_699_999_999
 

@@ -25,6 +25,7 @@ import io
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import signal
 import subprocess
@@ -93,6 +94,24 @@ def _sha(value: Any) -> str:
 
 def _is_int(value: object) -> bool:
     return type(value) is int
+
+
+_POLYGLOT_EXT = {
+    ".ts": "c_style",
+    ".tsx": "c_style",
+    ".js": "c_style",
+    ".jsx": "c_style",
+    ".go": "c_style",
+    ".rs": "c_style",
+    ".sql": "sql",
+    ".tf": "hash_brace",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+}
+_DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|fn|func|pub\s+fn|resource|module|CREATE\s+(?:TABLE|VIEW|INDEX|FUNCTION))\s+([A-Za-z0-9_\"'\.-]+)",
+    re.IGNORECASE,
+)
 
 
 def _normalize_rel_path(rel_path: object) -> str | None:
@@ -217,6 +236,152 @@ def waiver_memory_ref(
         "ast": subtree,
     }
     return "precision-waiver:v2:" + _sha(binding)
+
+
+# Polyglot Structural Anchors (String-Preserving Lexer for TS/Go/Rust/SQL/IaC)
+# --------------------------------------------------------------------------
+
+
+def _strip_comments_lexer(text: str, style: str) -> str:
+    """Strip line/block comments while preserving quoted string literals."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if style in ("c_style", "sql") and ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if (
+            (style == "c_style" and ch == "/" and nxt == "/")
+            or (style == "sql" and ch == "-" and nxt == "-")
+            or (style in ("hash_brace", "yaml") and ch == "#")
+        ):
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _normalize_code(text: str, style: str) -> str:
+    stripped = _strip_comments_lexer(text, style)
+    return "\n".join(
+        " ".join(line.split()) for line in stripped.split("\n") if line.strip()
+    )
+
+
+def _brace_delta(line: str, style: str) -> tuple[int, bool]:
+    """Count net ``{``/``}`` outside string literals and comments."""
+    cleaned = _strip_comments_lexer(line, style)
+    depth, saw, quote, i, n = 0, False, None, 0, len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+            saw = True
+        elif ch == "}":
+            depth -= 1
+            saw = True
+        i += 1
+    return depth, saw
+
+
+def _enclosing_block(lines: list[str], line: int, style: str) -> tuple[int, int, str]:
+    start, symbol = line, "<block>"
+    for idx in range(line, 0, -1):
+        match = _DECL_RE.match(lines[idx - 1])
+        if match:
+            start, symbol = idx, match.group(1)
+            break
+    if style == "sql":
+        end = line
+        for idx in range(start, len(lines) + 1):
+            end = idx
+            if ";" in _strip_comments_lexer(lines[idx - 1], style) and idx >= line:
+                break
+        return start, end, symbol
+    if style == "yaml":
+        return start, line, symbol
+    depth, saw_brace, end = 0, False, line
+    for idx in range(start, len(lines) + 1):
+        delta, saw = _brace_delta(lines[idx - 1], style)
+        depth += delta
+        saw_brace = saw_brace or saw
+        end = idx
+        if saw_brace and depth <= 0:
+            if idx < line:
+                return line, line, "<block>"
+            break
+    return start, end, symbol
+
+
+def _polyglot_style(norm: str) -> tuple[str, str] | None:
+    name = PurePosixPath(norm).name
+    if name == "Dockerfile":
+        return "hash_brace", "dockerfile"
+    ext = PurePosixPath(norm).suffix.lower()
+    style = _POLYGLOT_EXT.get(ext)
+    return (style, ext.lstrip(".")) if style else None
+
+
+def polyglot_structural_anchor(
+    rel_path: str, source: str, line: int
+) -> dict[str, Any] | None:
+    """Compute a comment/whitespace-invariant structural hash anchor for Python or polyglot files."""
+    norm = _normalize_rel_path(rel_path)
+    if norm is None or type(line) is not int or line < 1:
+        return None
+    if norm.endswith(".py"):
+        anchor = finding_anchor(source, line)
+        return {**anchor, "language": "python"} if anchor else None
+    style_lang = _polyglot_style(norm)
+    if style_lang is None:
+        return None
+    try:
+        lines = split_source_lines(source)
+    except HybridIndexError:
+        return None
+    if line > len(lines):
+        return None
+    style, lang = style_lang
+    start, end, symbol = _enclosing_block(lines, line, style)
+    normalized = _normalize_code("\n".join(lines[start - 1 : end]), style)
+    if not normalized:
+        return None
+    return {
+        "language": lang,
+        "symbol": symbol,
+        "span": [start, end],
+        "stmt_index": line - start,
+        "ast_subtree_hash": hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
+    }
 
 
 def _read_source(root: Path, norm_path: str) -> str | None:
@@ -1212,45 +1377,21 @@ def _review_sources(root, paths):
     return files
 
 
-def _run_platform(args):
-    from . import platform_adapters as pa
-
-    if args.precision_cmd in ("gate", "sarif"):
-        report = json.loads(Path(args.report).read_bytes())
-        if not isinstance(report, dict):
-            raise pa.PlatformAdapterError(
-                "E_REPORT_INVALID", "report JSON must be an object"
-            )
-        if args.precision_cmd == "gate":
-            return pa.evaluate_agent_gate(
-                report,
-                root=args.root,
-                platform=args.platform,
-                max_blocks=args.max_blocks,
-                files=_review_sources(args.root, args.review_file),
-            )
-        from .protocol import _scan_findings
-
-        return pa.render_sarif_210(_scan_findings(report))
-    raw_key = os.environ.get("FACTORY_ATTESTATION_KEY", "").encode("utf-8")
-    principal = _principal(args, sorted(set(PRECISION_PURPOSES.values())))
-    return pa.export_waiver_bundle(
-        args.db, principal, scope_ref=args.scope, key=raw_key
-    )
-
-
-def run(args: Any) -> int:
+def run(args: Any, platform_handler=None) -> int:
     """Dispatch ``factory precision`` and print JSON; coded failures exit 2."""
     handlers = {
         "dismiss": _run_dismiss,
         "apply": _run_apply,
-        "gate": _run_platform,
-        "sarif": _run_platform,
-        "bundle-export": _run_platform,
     }
-    handler = handlers.get(args.precision_cmd, _run_index)
     try:
-        payload = handler(args)
+        if args.precision_cmd in ("gate", "sarif", "bundle-export"):
+            if platform_handler is None:
+                raise PrecisionMemoryError(
+                    "E_INPUT", "Use factory precision for platform commands"
+                )
+            payload = platform_handler(args)
+        else:
+            payload = handlers.get(args.precision_cmd, _run_index)(args)
     except CodedRuntimeError as exc:
         print(json.dumps({"error": exc.code, "message": exc.message}), file=sys.stderr)
         return 2

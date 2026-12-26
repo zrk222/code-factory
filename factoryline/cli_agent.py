@@ -19,12 +19,17 @@ from typing import Any
 import sys
 
 from . import __version__
-from .agent_contract import run_contract_command
+from .cli_wrap import add_contract_parsers, run_contract_command, unchanged_check
 from .platform_adapters import run_governor_shadow_hook as _run_governor_shadow_hook
 from .repo_coordination import _check_dirty
-from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
-from .runtime_audit_common import RuntimeAuditError
+from .failure_guidance import (
+    _remember_run,
+    _repeat_guard,
+    _unchanged_message,
+    _running_check as _running_check,
+)
 from .ide_playbook import (
+    _ASSEMBLY_HINT,
     _live_child,
     _host_live_start,
     _cd_check_rerun,
@@ -69,85 +74,7 @@ def add_parser(sub: Any) -> None:
     """Register the agent command family without loading verifier engines."""
     agent = sub.add_parser("agent", help="validate agent contracts and receipts")
     commands = agent.add_subparsers(dest="agent_cmd", required=True)
-    command = commands.add_parser
-    contract = command("contract", help="validate a hash-bound Core-5 contract")
-    contract.add_argument("manifest")
-    attestation = command("attestation", help="verify a creator/verifier attestation")
-    attestation.add_argument("receipt")
-    attestation.add_argument("--mission-digest")
-    attestation.add_argument("--contract-digest")
-    control = command("control", help="show agent access policy")
-    control.add_argument("--root", default=".")
-    compat = "accepted for compatibility; output is always JSON"
-    control.add_argument("--json", action="store_true", help=compat)
-    plan = command("plan", help="prepare a routing plan for human approval")
-    plan.add_argument(
-        "request", help="JSON with intent, workflows, recipes and task IDs"
-    )
-    plan.add_argument("--out", help="write the sealed plan to a workspace path")
-    route = command("route", help="seal a read-only model routing decision")
-    route.add_argument("task_class", choices=("routine", "standard", "critical"))
-    route.add_argument(
-        "--risk", choices=("low", "medium", "high", "critical"), default="medium"
-    )
-    route.add_argument("--latency-budget-ms", type=int)
-    route.add_argument("--token-budget", type=int)
-    route_audit = command("route-audit", help="check a route against current policy")
-    route_audit.add_argument("receipt", help="factory.model-route.v1 JSON receipt")
-    card_audit = command("card-audit", help="validate an A2A v0.3 Agent Card offline")
-    card_audit.add_argument("card", help="local JSON Agent Card file")
-    drift = command("drift", help="compare previous and current access policies")
-    drift.add_argument("baseline", nargs="?")
-    drift.add_argument("--current", help="projection JSON (default: live projection)")
-    drift.add_argument("--root", default=".")
-    drift.add_argument("--out", help="write the hash-bound drift receipt")
-    drift.add_argument("--verify", help="verify an existing drift receipt")
-    extended = command("extended", help="verify Receipt v2 lanes 7 and 8")
-    extended.add_argument("feature")
-    extended.add_argument("--root", default=".")
-    extended.add_argument("--evidence", help="JSON evidence for both extended lanes")
-    extended.add_argument("--extended-assurance", action="store_true")
-    extended.add_argument("--required-lane", action="append", default=[])
-    extended.add_argument("--tenant-id", default="local")
-    extended.add_argument("--run-id", default="extended-assurance")
-    extended.add_argument("--timestamp")
-    extended.add_argument("--verify", help="verify an existing Receipt v2 payload")
-    prove = command("prove", help="run an approved, signed six-lane proof plan")
-    required = "plan trust-root trust-root-sha256 environment-digest mission-binding"
-    for name in (*required.split(), "mission-root", "owner", "confirmation"):
-        prove.add_argument("--" + name, required=True)
-    prove.add_argument("--root", default=".")
-    prove.add_argument("--out", default=".factory/runtime-audits")
-    for parser in commands.choices.values():
-        if parser is not control:
-            parser.add_argument("--json", action="store_true")
-    command("claude-start", help="link Claude Code to local checks")
-    command("claude-prompt", help="keep the Live pane attached before each prompt")
-    command("claude-pre-tool", help="route via Live and check setup before editing")
-    command("claude-post-tool", help="show CF VERIFIED after a successful check")
-    host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
-    host_hook.add_argument("--host", choices=_HOSTS, required=True)
-    host_hook.add_argument("--event", choices=("start", "post-tool", "stop"))
-    host_hook.add_argument(
-        "--install",
-        action="store_true",
-        help="add both hooks and, for Codex, the Plan Mode intake skill",
-    )
-    host_hook.add_argument("--root", default=".")
-    host_hook.add_argument("--user", action="store_true", help="install for this user")
-    stop_gate = command("stop-gate", help="require proof of completion after edits")
-    stop_gate.add_argument(
-        "--install",
-        action="store_true",
-        help="add this hook to the project's .claude/settings.json",
-    )
-    stop_gate.add_argument("--root", default=".")
-    stop_gate.add_argument(
-        "--strict",
-        action="store_true",
-        help="also block a stop when code changed and no Code Factory check "
-        "passed after the last edit, whatever the final message says",
-    )
+    add_contract_parsers(commands, _HOSTS)
 
 
 # --- Claude Code stop gate -------------------------------------------------
@@ -310,7 +237,7 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         if (
             not error
             and check_name == "factory check"
-            and output.strip() in (_unchanged_message(False), _unchanged_message(True))
+            and unchanged_check(output, _unchanged_message)
         ):
             return None
         passed = _check_passed(check_name, output) and not error
@@ -738,7 +665,7 @@ def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
             "hookEventName": "PreToolUse",
             "additionalContext": f"Code Factory doctor passed for {root.name}.{pane} "
             f"After the last edit run `{_LIVE_PREFIX}factory check --json` in the "
-            "foreground with the edited scope.",
+            "foreground with the edited scope." + _ASSEMBLY_HINT,
         }
     }
 
@@ -902,6 +829,7 @@ def _host_engage(host: str, root: Path) -> str:
     return (
         f"Code Factory is auditing this session in {root.name} (Live pane: {pane}). "
         f"After the last edit run `{live} -- factory check --json` in the foreground."
+        + _ASSEMBLY_HINT
     )
 
 
@@ -1021,7 +949,7 @@ def run(args: Any) -> dict[str, Any]:
     if args.agent_cmd in _HOOK_COMMANDS:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":
-        from .runtime_audit import execute_proof_agent
+        from .runtime_audit import RuntimeAuditError, execute_proof_agent
 
         try:
             return execute_proof_agent(

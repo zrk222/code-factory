@@ -606,7 +606,7 @@ def _build_parser(
     from .cli_review_surfaces import add_parser as add_review_surface_parsers
 
     add_review_surface_parsers(sub)
-    from .precision_memory import add_parser as add_precision_parser
+    from .platform_adapters import add_parser as add_precision_parser
 
     add_precision_parser(sub)
 
@@ -790,6 +790,9 @@ def _build_parser(
     s = sub.add_parser("continue", help="resume assembly from the next safe stage")
     s.add_argument("feature", nargs="?")
     s.add_argument("--root", default=".")
+    s.add_argument(
+        "--handoff-id", help="verify the IDE workspace and spec before starting"
+    )
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--usage-json", help="exact measured usage JSON file")
     s.add_argument("--release-contract")
@@ -2249,7 +2252,7 @@ _DIRECT_ROUTES = {
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),
         ("cli_app", "app"),
-        ("precision_memory", "precision"),
+        ("platform_adapters", "precision"),
     )
     for command in commands.split()
 }
@@ -3087,6 +3090,10 @@ def _dispatch_route_group_17(a, capture_command, p):
     if a.cmd != "continue":
         return _UNHANDLED
     try:
+        if a.handoff_id is not None:
+            _lazy_import("mcp_setup", "verify_assembly_handoff")(
+                a.root, a.feature, a.handoff_id
+            )
         if a.intent_status or a.stop_hook:
             return _lazy_import("continuation", "intent_readback")(a)
         usage = (

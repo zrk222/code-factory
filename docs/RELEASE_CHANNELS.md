@@ -76,6 +76,10 @@ Use the [beginner](https://github.com/zrk222/code-factory#10-reasons-for-beginne
 
 > Leave more room for code in your AI conversation. In one session, two architecture reports and one PR check took 36,124 input tokens. The three CF briefs took 871. That’s [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (97.6%). All three verdicts stayed visible, including the blocked check.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
+Before publication, refresh the final PR and the linked checkpoint together. Verify the meter timestamps, keep each editor separate, exclude test sessions and label missing host data. Use the same link for GitHub, PyPI, the MCP Registry, WebMCP, Muse, Hugging Face, Zenodo, editor stores and previews.
+
 This measures report size only. Whole-session savings and provider charges are unknown. Use the evidence link for short listings. For Muse, attribute the comparison to the local Code Factory CLI. The hosted connector reads existing summaries.
 
 At the next approved publication, verify the rendered links on GitHub, PyPI, the MCP Registry, Muse, Hugging Face, Zenodo, VS Code, Open VSX, JetBrains, Devin, OpenCode, Codex, Claude Code, DeepSeek Harness, T3 Code and Product Hunt. Keep each channel’s permissions and approval process intact.

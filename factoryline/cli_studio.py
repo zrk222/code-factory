@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 from tempfile import TemporaryDirectory
 import subprocess
@@ -13,6 +14,7 @@ from contextlib import contextmanager
 import time
 from pathlib import Path
 
+from .contract import write_atomic_json
 from .continuous_proof import (
     _shadow_scope,
     decision_shadow_readback as decision_shadow_readback,
@@ -240,7 +242,6 @@ def _decision_challenge_record(challenge, compiler, source, goldens, artifact):
 
 def _compile_decision(root: Path, source: Path, executable: str, compiler: str) -> dict:
     from .assembly_process import run_cli_detailed
-    from .contract import write_atomic_json
 
     relative = source.relative_to(root).as_posix()
     source = _guided_path(root, relative, required=True)
@@ -525,8 +526,6 @@ def _shadow_proof(root: Path, proposal: str, raw: bytes) -> dict:
 
 
 def _run_shadow_decision(root: Path, proposal: str) -> int:
-    from .contract import write_atomic_json
-
     try:
         raw = _shadow_read(root, proposal, 65_536)
         receipt = _shadow_proof(root, proposal, raw)
@@ -556,20 +555,19 @@ def _run_shadow_decision(root: Path, proposal: str) -> int:
 
 def run(a) -> int:
     """Run or inspect Studio without granting network or deployment authority."""
+    root = Path(a.root)
     if a.shadow_decision:
-        return _run_shadow_decision(Path(a.root).resolve(), a.shadow_decision)
+        return _run_shadow_decision(root.resolve(), a.shadow_decision)
     if a.compile_decisions:
-        return _run_decisions(
-            Path(a.root).resolve(), a.decision_base, a.decision_source
-        )
+        return _run_decisions(root.resolve(), a.decision_base, a.decision_source)
     if a.check_intent:
-        return _run_intent_check(Path(a.root), a.check_intent, a.intent_base)
+        return _run_intent_check(root, a.check_intent, a.intent_base)
     if a.scaffold_prestige or a.verify_prestige:
         return _run_prestige(a)
     from .studio import serve_studio, studio_status
 
     if a.check:
-        payload = studio_status(Path(a.root), a.port)
+        payload = studio_status(root, a.port)
         if a.json:
             print(json.dumps(payload, indent=2, sort_keys=True))
         else:
@@ -583,18 +581,16 @@ def run(a) -> int:
     try:
         print("marker: STUDIO_STARTED", flush=True)
         serve_studio(
-            Path(a.root),
+            root,
             port=a.port,
             open_browser=not a.no_browser,
             activity=a.activity,
         )
     except StudioRequestError as exc:
-        print(
-            f"studio failed: {exc.code}: {exc.message}", file=__import__("sys").stderr
-        )
+        print(f"studio failed: {exc.code}: {exc.message}", file=sys.stderr)
         return 2
     except OSError as exc:
-        print(f"studio failed: LISTENER_ERROR: {exc}", file=__import__("sys").stderr)
+        print(f"studio failed: LISTENER_ERROR: {exc}", file=sys.stderr)
         return 1
     return 0
 
@@ -1117,21 +1113,14 @@ def _wait_for_live_operation(child, record) -> int:
             return result if result >= 0 else 128 - result
 
 
-def _brick_command(command: list[str]) -> list[str]:
-    """Run a contract module id such as forgeline through its brick executable."""
-    from .live_activity import MODULE_ALIASES
-
-    if not command:
-        return command
-    return [MODULE_ALIASES.get(command[0], command[0]), *command[1:]]
-
-
 def _live_options(values: list[str]):
     """Parse the read-only viewer and its explicit command boundary."""
-    from .live_activity import BRICKS, HOSTS
+    from .live_activity import BRICKS, HOSTS, MODULE_ALIASES
 
     separator = values.index("--") if "--" in values else len(values)
-    command = _brick_command(values[separator + 1 :])
+    command = values[separator + 1 :]
+    if command:
+        command[0] = MODULE_ALIASES.get(command[0], command[0])
     parser = argparse.ArgumentParser(prog="factory live")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=0)
@@ -1294,7 +1283,6 @@ def _claim_staged_check(directory, name: str = "recheck.lock", *, unlink: bool =
 
 def _local_check_policy(root, update=None):
     """Share a local operator preference across scopes, failing closed on bad state."""
-    from .contract import write_atomic_json
     from .live_activity import _local_directory, live_record
 
     try:
@@ -1674,7 +1662,6 @@ class LiveAssistant:
 
 def _assisted_live(root, directory, options):
     """Serve one foreground workspace with a fixed, offline staged action."""
-    from concurrent.futures import ThreadPoolExecutor
     from .cli_first_lap import staged_session
 
     serve_activity, _ = _viewer_server()
@@ -1889,7 +1876,6 @@ def _run_live_scope(options, command):
 
 def _audit_panel(watcher, options):
     """Only the fixed offline audit can accept requests from the assisted tab."""
-    from concurrent.futures import ThreadPoolExecutor
 
     serve, _ = _viewer_server()
     assistant = None if options.assemble or options.trust_tests else watcher
@@ -1913,7 +1899,6 @@ def _audit_panel(watcher, options):
 
 
 def _factoryd_session(root, options):
-    from concurrent.futures import ThreadPoolExecutor
     from .cli_first_lap import staged_session
     from .cli_ops import AutoAudit, _audit_directory, _publish_audit
 
@@ -1955,13 +1940,12 @@ def _factoryd_options(argv):
     )
     parser.add_argument("--root", type=Path, default=Path("."))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--panel", action="store_true", help="serve local Live controls while watching"
-    )
-    mode.add_argument("--status", action="store_true", help="read advisory state only")
-    mode.add_argument(
-        "--once", action="store_true", help="check the current index once and exit"
-    )
+    for flag, description in (
+        ("--panel", "serve local Live controls while watching"),
+        ("--status", "read advisory state only"),
+        ("--once", "check the current index once and exit"),
+    ):
+        mode.add_argument(flag, action="store_true", help=description)
     parser.add_argument(
         "--prewarm",
         action="store_true",

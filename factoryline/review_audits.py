@@ -5471,7 +5471,7 @@ def _security_scan_tree(
         )
     )
     findings.extend(source_sink_findings)
-    if oracle and oracle[0]:
+    if oracle is not None:
         findings.extend(
             _test_oracle_findings(
                 relative,
@@ -5708,6 +5708,11 @@ def _scan_security_sources_inner(
     snapshot_rows = {}
 
     scan_progress(phase="Python context", total=len(files))
+    stats = _SCAN_STATS.get()
+    if stats and stats.get("_scan_deadline") is not None:
+        from .audit_action_refs import warm_scan_pool
+
+        warm_scan_pool(stats)
 
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""

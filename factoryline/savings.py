@@ -15,7 +15,7 @@ from threading import Lock
 import time
 from typing import Any
 
-from .agent_contract import (
+from .meter import (
     _counter_path,
     _usage_time,
     codex_output_rate,

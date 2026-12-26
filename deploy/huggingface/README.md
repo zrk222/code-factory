@@ -36,6 +36,8 @@ Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 t
 
 A short brief can leave more room for code in your next prompt. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 **Would your tests catch a broken feature?**
 
 Break a checkout rule in the browser and see which assertion catches it.
