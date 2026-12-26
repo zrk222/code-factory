@@ -43,6 +43,7 @@ from .continuity import (
 )
 from .hybrid_retrieval import (
     VECTOR_DIM,
+    HybridIndex,
     HybridIndexError,
     _numpy,
     embed_text,
@@ -972,7 +973,27 @@ def add_parser(sub: Any) -> None:
     for parser in (sync, query):
         parser.add_argument("--tenant", required=True)
         parser.add_argument("--scope", required=True)
-    for parser in (dismiss, apply, sync, query):
+    gate = commands.add_parser("gate", help="evaluate drop-in agent stop-hook gate")
+    gate.add_argument("--report", required=True)
+    gate.add_argument(
+        "--platform",
+        default="generic",
+        choices=("blitzy", "devin", "factory_ai", "generic", "mastra"),
+    )
+    gate.add_argument("--max-blocks", type=int, default=BLOCK_CAP)
+    sarif = commands.add_parser(
+        "sarif", help="export scan report findings to SARIF 2.1.0"
+    )
+    sarif.add_argument("--report", required=True)
+    bundle = commands.add_parser(
+        "bundle-export", help="export signed redacted org waiver bundle"
+    )
+    bundle.add_argument("--db", required=True)
+    bundle.add_argument("--tenant", required=True)
+    bundle.add_argument("--subject", required=True)
+    bundle.add_argument("--roles", default="reader")
+    bundle.add_argument("--scope", required=True)
+    for parser in (dismiss, apply, sync, query, gate, sarif, bundle):
         parser.add_argument("--root", default=".")
 
 
@@ -1014,8 +1035,6 @@ def _run_apply(args):
 
 
 def _run_index(args):
-    from .hybrid_retrieval import HybridIndex
-
     _numpy()
     index = HybridIndex(args.root, args.tenant, args.scope)
     if args.precision_cmd == "index-sync":
@@ -1026,22 +1045,52 @@ def _run_index(args):
     }
 
 
+def _run_platform(args):
+    from . import platform_adapters as pa
+
+    if args.precision_cmd in ("gate", "sarif"):
+        report = json.loads(Path(args.report).read_bytes())
+        if not isinstance(report, dict):
+            raise pa.PlatformAdapterError(
+                "E_REPORT_INVALID", "report JSON must be an object"
+            )
+        if args.precision_cmd == "gate":
+            return pa.evaluate_agent_gate(
+                report,
+                root=args.root,
+                platform=args.platform,
+                max_blocks=args.max_blocks,
+            )
+        from .protocol import _scan_findings
+
+        return pa.render_sarif_210(_scan_findings(report))
+    raw_key = os.environ.get("FACTORY_ATTESTATION_KEY", "").encode("utf-8")
+    principal = _principal(args, sorted(set(PRECISION_PURPOSES.values())))
+    return pa.export_waiver_bundle(
+        args.db, principal, scope_ref=args.scope, key=raw_key
+    )
+
+
 def run(args: Any) -> int:
     """Dispatch ``factory precision`` and print JSON; coded failures exit 2."""
-    from .hybrid_retrieval import HybridIndexError
-
-    handlers = {"dismiss": _run_dismiss, "apply": _run_apply}
+    handlers = {
+        "dismiss": _run_dismiss,
+        "apply": _run_apply,
+        "gate": _run_platform,
+        "sarif": _run_platform,
+        "bundle-export": _run_platform,
+    }
     handler = handlers.get(args.precision_cmd, _run_index)
     try:
         payload = handler(args)
-    except (PrecisionMemoryError, ContinuityError, HybridIndexError) as exc:
+    except CodedRuntimeError as exc:
         print(json.dumps({"error": exc.code, "message": exc.message}), file=sys.stderr)
         return 2
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": "E_INPUT", "message": str(exc)}), file=sys.stderr)
         return 2
     print(json.dumps(payload, indent=2, sort_keys=True, default=str))
-    return 0
+    return int(payload.get("exit_code", 0)) if args.precision_cmd == "gate" else 0
 
 
 # --------------------------------------------------------------------------
