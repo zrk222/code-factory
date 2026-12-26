@@ -8955,6 +8955,26 @@ def test_resume_leaves_the_cache_file_another_scan_is_writing(resumable_scan):
     assert active.exists() and not torn.exists()
 
 
+def test_interrupted_context_or_legacy_checkpoint_does_not_disable_spawn(tmp_path):
+    from factoryline import repo_scan_lanes as lanes
+
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+
+    def resume():
+        kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+        kept.start(tmp_path, {}, {})
+        return kept
+
+    assert not resume().stats["serial_rows"]
+    kept = resume()
+    assert not kept.stats["serial_rows"]
+    assert not kept.path.exists()
+    lanes._seal_python_scan(
+        kept.path, kept.key, kept.scope, '{"first":0,"rows":{},"second":{}}'
+    )
+    assert not resume().stats["serial_rows"]
+
+
 def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
     resumable_scan, monkeypatch
 ):
@@ -8966,9 +8986,20 @@ def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
         pooled.append(1)
         raise _ScanKilled
 
-    monkeypatch.setattr(audit_action_refs, "map_scan_jobs_spawned", killed_pool)
-    from factoryline import context_efficiency
+    from factoryline import (
+        context_efficiency,
+        credential_role_constructor_provider,
+        worker_budget,
+    )
 
+    monkeypatch.setattr(audit_action_refs, "spawn_scan_workers", lambda *_: 2)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(
+        credential_role_constructor_provider,
+        "_spawn_scan_chunks",
+        lambda *a, **kw: [1, 2],
+    )
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", killed_pool)
     dispatch = context_efficiency._dispatch_security_scan_jobs
 
     def eligible(audit, *args):

@@ -3484,6 +3484,8 @@ def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
     worker_budget.scan_progress(phase="Python spawn analysis")
     pool = None
     try:
+        if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+            kept._write(spawn_pending=True)
         pool = worker_budget.persistent_spawn_pool(replicas)
         return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
     except _LocalScanError as exc:
