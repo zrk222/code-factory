@@ -6000,6 +6000,54 @@ def test_staged_guide_checks_bind_index_and_preserve_instruction_review(
 
 
 @pytest.mark.parametrize(
+    "change", ["presentation", "script", "handler", "external", "duplicate"]
+)
+def test_staged_html_presentation_needs_unchanged_executable_content(
+    tmp_path, monkeypatch, capsys, change
+):
+    from factoryline import cli_first_lap as daily
+    from hashlib import sha256
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    page = tmp_path / "index.html"
+    source = '<style>button{display:block}</style><button id="go">Go</button><script>go()</script>'
+    page.write_bytes(source.encode())
+    git("add", "index.html")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "base",
+    )
+    staged = source.replace("block", "flex").replace(
+        "<button ", '<button aria-label="Go" '
+    )
+    altered = {
+        "presentation": staged,
+        "script": staged.replace("go()", "other()"),
+        "handler": staged.replace("<button ", '<button onclick="other()" '),
+        "external": staged.replace("display:flex", "background:url(remote)"),
+        "duplicate": staged.replace("<button ", '<button id="other" '),
+    }[change]
+    page.write_bytes(altered.encode())
+    git("add", "index.html")
+    page.write_bytes(source.encode())
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    if change == "presentation":
+        assert result["verdict"] == "PASS", result["actions"]
+        proof = result["lanes"][0]["document_checks"]
+        assert proof["files"] == {"index.html": sha256(altered.encode()).hexdigest()}
+        assert proof["executed"] is False
+    else:
+        assert result["verdict"] in {"WARN", "BLOCK"}
+
+
+@pytest.mark.parametrize(
     "name,body,expected",
     [
         ("demo", '{"sealed_hash":"' + "a" * 64 + '"}', "PASS"),

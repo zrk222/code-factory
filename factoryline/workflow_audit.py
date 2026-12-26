@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from hashlib import sha256
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -216,9 +217,84 @@ def _checked_acceptance(name, row, scope, compiler, capture, validate):
     return True
 
 
+_LAYOUT_RULE = re.compile(
+    r"""[\w #.:"'=\[\]()-]{1,256}\{(?:\s*(?:display|justify-content|min-width)\s*:\s*"""
+    r"(?:none|block|flex|center|[0-9]{1,4}px);?){1,8}\s*\}"
+)
+
+
+class _Presentation(HTMLParser):
+    """Retain original bytes outside narrow layout changes, including every script."""
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=False)
+        self.lines = [0, *(m.end() for m in re.finditer("\n", text))]
+        self.changes = []
+        self.feed(text)
+        self.close()
+        for start, length, value in reversed(self.changes):
+            text = text[:start] + value + text[start + length :]
+        self.content = text
+
+    def _record(self, raw, replacement):
+        line, col = self.getpos()
+        self.changes.append((self.lines[line - 1] + col, len(raw), replacement))
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "button":
+            raw = self.get_starttag_text()
+            stable = [(k, v) for k, v in attrs if k not in {"class", "aria-label"}]
+            self._record(raw, repr(("button", stable)))
+
+    def handle_data(self, data):
+        if self.cdata_elem == "style":
+            lines = (
+                line for line in data.split("\n") if not _LAYOUT_RULE.fullmatch(line)
+            )
+            self._record(data, "\n".join(lines))
+
+
+def _checked_html(names, row, scope, compiler, capture):
+    """Bind layout-only review to the previous regular blob and the staged page."""
+    policy = row.get("file_policy") or {}
+    if not scope or policy.get("state") != "OBSERVED" or len(names) != 1:
+        return False
+    name = names[0]
+    if not _document_fully_checked(row, 1, "html"):
+        return False
+    raw = capture(*compiler, names, scope, None, "HTML")[name]
+    prior = capture(*compiler, names, scope, None, "HTML", prior={name}).get(name)
+    digest = sha256(raw).hexdigest()
+    if not prior or not any(
+        f.get("path") == name
+        and f.get("handling") == "html"
+        and f.get("sha256") == digest
+        for f in policy.get("files", ())
+    ):
+        return False
+    try:
+        if _Presentation(raw.decode()).content != _Presentation(prior.decode()).content:
+            return False
+    except (AssertionError, ValueError):
+        return False
+    row["document_checks"] = {
+        "files": {name: digest},
+        "prior_html": {name: sha256(prior).hexdigest()},
+        "checks": ["text_integrity", "html", "layout_only"],
+        "executed": False,
+    }
+    return True
+
+
 def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
     """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
+    if other in ([".html"], [".htm"]) and compiler and policy in ("warn", "observe"):
+        pages = [p for p in paths if Path(p).suffix.lower() in other]
+        if _checked_html(
+            pages, row, (scan or {}).get("staged_scope"), compiler, capture
+        ):
+            return []
     if (
         other == [".json"]
         and len(paths) == 1
