@@ -34,7 +34,12 @@ from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..runtime_audit_process import _scan_auth_key, git_inventory_names, source_language
+from ..runtime_audit_process import (
+    _scan_auth_key,
+    git_inventory_names,
+    source_language,
+    shell_launcher,
+)
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
@@ -269,6 +274,15 @@ def _captured_scan(root, files, sources):
     return report
 
 
+def _pattern_inputs(root, sources):
+    return [
+        name
+        for name, digest in sources.items()
+        if Path(name).suffix.lower() in EXT_LANG
+        or shell_launcher(root, root / name, digest or "")
+    ]
+
+
 def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
     unreadable = []
     if captured is None:
@@ -276,7 +290,7 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
             islice(iter_source_files(root, omitted=unreadable), MAX_SENSOR_FILES + 1)
         )
     else:
-        files = [name for name in captured if Path(name).suffix.lower() in EXT_LANG]
+        files = _pattern_inputs(root, captured)
     if len(files) > MAX_SENSOR_FILES:
         return {
             "state": "SKIPPED",
@@ -323,11 +337,15 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
 def captured_patterns(stage, sources, excluded):
     """Review only already captured, hash-bound Janitor bytes. No cache or network."""
 
-    files = [name for name in sources if Path(name).suffix.lower() in EXT_LANG]
-    missed = sum(Path(name).suffix.lower() in EXT_LANG for name in excluded)
-    if not files and not missed:
-        return {}
+    files = sources
+    missed = sum(
+        not Path(name).suffix or Path(name).suffix.lower() in EXT_LANG
+        for name in excluded
+    )
     try:
+        files = _pattern_inputs(stage, sources)
+        if not files and not missed:
+            return {}
         report = _captured_scan(stage, files, sources)
         observed = report["observer"]
     except (OSError, RuntimeError, ValueError):
@@ -1048,6 +1066,7 @@ def _source_policy(text, language, row):
 
 
 _POLICY_REASONS = {
+    "interpreter": "Missing or conflicting shell interpreter. Check the shebang and file extension.",
     "unsupported_dependency": "Unsupported or incomplete dependency declaration. Check with the project package manager.",
     "table_shape": "Inconsistent columns or invalid quoting. Check the delimiter and export the table again.",
     "no_records": "No recognized data records. Check field names and supply a supported export.",

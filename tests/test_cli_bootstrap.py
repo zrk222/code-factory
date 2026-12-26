@@ -6119,6 +6119,37 @@ def test_staged_acceptance_checks_require_current_seal(
     assert bool(result["lanes"][0].get("document_checks")) == (expected == "PASS")
 
 
+@pytest.mark.parametrize("change", ["copy", "markup", "binding", "duplicate", "new"])
+def test_staged_metadata_needs_text_only_edits(tmp_path, monkeypatch, capsys, change):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    xml = tmp_path / "META-INF/plugin.xml"
+    xml.parent.mkdir()
+    meta = tmp_path / ".zenodo.json"
+    original = "<idea-plugin><id>one</id><change-notes><![CDATA[<p>OLD</p>]]></change-notes></idea-plugin>"
+    xml.write_text(original)
+    if change != "new":
+        meta.write_text('{"description":"Before","title":"Title"}')
+    _commit(tmp_path, "base")
+    text = "<script>changed()</script>" if change == "markup" else "Updated"
+    ident = "two" if change == "binding" else "one"
+    xml.write_text(original.replace("OLD", text).replace("one", ident))
+    duplicate = '"title":"Other",' if change == "duplicate" else ""
+    meta.write_text('{"description":"After",' + duplicate + '"title":"Title"}')
+    git("add", ".zenodo.json", "META-INF/plugin.xml")
+    xml.write_text("unstaged")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    if change == "copy":
+        assert result["verdict"] == "PASS", result["actions"]
+        checks = result["lanes"][0]["document_checks"]
+        assert len(checks["files"]) == len(checks["prior_metadata"]) == 2
+    else:
+        assert result["verdict"] in {"WARN", "BLOCK"}
+
+
 def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
     from factoryline import first_lap, sha256_hex
     from factoryline.repo_coordination import _INDEX_DIFF, _check_git

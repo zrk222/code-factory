@@ -39,6 +39,58 @@ def test_captured_patterns_reject_stale_bytes_and_count_exclusions(tmp_path):
     assert run_fast_checks(tmp_path, captured=hashes)["patterns"]["state"] == "ERROR"
 
 
+def test_extensionless_patterns_match_captured_and_walked_sources(tmp_path):
+    from factoryline import sha256_hex
+    from factoryline.security_sensors.core import scan_tree
+    from factoryline.security_sensors.fast_checks import captured_patterns
+
+    files = {
+        "gradlew": b"#!/bin/sh\ncurl -k $URL\n",
+        "run": b"#!/usr/bin/env -S pwsh -NoProfile\niwr $URL -SkipCertificateCheck\n",
+        "entry": b"#!/usr/bin/env bash\ncurl $URL\n",
+        "LICENSE": b"curl -k $URL\n",
+        "unknown": b"#!/not/a/shell-wrapper\ncurl -k $URL\n",
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    pins = {name: sha256_hex(data) for name, data in files.items()}
+    cache = tmp_path / "results.json"
+    report = scan_tree(tmp_path, cache_path=cache)
+    assert report["files_scanned"] == 3
+    assert {f["rule_id"] for f in report["findings"]} == {"SH-CURL-001", "PS-CERT-001"}
+    assert report["by_language"]["shell"] == report["by_language"]["powershell"] == 1
+    assert scan_tree(tmp_path, cache_path=cache)["cache_hits"] == 3
+    captured = run_fast_checks(tmp_path, captured=pins)["patterns"]
+    assert captured["observer"] == report["observer"]
+    assert captured_patterns(tmp_path, pins, [])["lead_count"] == 2
+    (tmp_path / "gradlew").write_bytes(b"plain text\n")
+    assert captured_patterns(tmp_path, pins, [])["state"] == "INCOMPLETE"
+    assert run_fast_checks(tmp_path, captured=pins)["patterns"]["state"] == "ERROR"
+    assert captured_patterns(tmp_path, {"gradlew": None}, [])["state"] == "INCOMPLETE"
+    conflict = b"#!/usr/bin/env pwsh\nWrite-Output 1\n"
+    (tmp_path / "wrong.sh").write_bytes(conflict)
+    bad = captured_patterns(tmp_path, {"wrong.sh": sha256_hex(conflict)}, [])
+    assert bad["state"] == "INCOMPLETE" and bad["files_scanned"] == 0
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<idea-plugin-other>{}</idea-plugin-other>",
+        "<idea-plugin><extension>{}</extension></idea-plugin>",
+        "<idea-plugin><!-- {} --></idea-plugin>",
+        "<idea-plugin>{}<change-notes>actual</change-notes></idea-plugin>",
+        "<idea-plugin><change-notes><![CDATA[ ]]></change-notes></idea-plugin>",
+    ],
+)
+def test_plugin_release_notes_must_be_unique_direct_and_nonempty(template):
+    from factoryline.workflow_audit import _plugin_prose
+
+    notes = "<change-notes><![CDATA[<p>Update</p>]]></change-notes>"
+    with pytest.raises(ValueError):
+        _plugin_prose(template.format(notes))
+
+
 def test_triptych_selftest_green():
     results = run_selftest()
     assert results["pass"] is True, json.dumps(results, indent=1)

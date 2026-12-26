@@ -10,10 +10,12 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+from xml.etree import ElementTree
 
 import yaml
 
 from . import read_yaml
+from .security_sensors import scan_prompt_injection_and_bidi
 from .journey_proof import (
     AUTHORITY,
     JourneyProofError,
@@ -140,8 +142,6 @@ def _packet_repairs(names, blobs, scope, compiler, capture):
 
 
 def _verify_guides(names, row, scope, compiler, capture):
-    from .security_sensors import scan_prompt_injection_and_bidi
-
     if not scope or not 0 < len(names) <= 32:
         return False
     policy = row["file_policy"]
@@ -339,6 +339,90 @@ def _checked_html(names, row, scope, compiler, capture):
     return True
 
 
+def _publication_text(name, raw):
+    """Return the immutable parts of a descriptor. Only plain prose may change."""
+    text = raw.decode("utf8")
+    if scan_prompt_injection_and_bidi(text, name):
+        raise ValueError("Untrusted metadata")
+    if name == ".zenodo.json":
+        obj = json.loads(text, object_pairs_hook=_distinct_fields)
+        description = obj.get("description") if isinstance(obj, dict) else None
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError("Missing description")
+        value = json.dumps(description, ensure_ascii=False)
+        if text.count(value) != 1 or re.search(r"[<>&$\\]", value):
+            raise ValueError("Expected a unique plain description")
+        return text.partition(value)[::2]
+    if not re.fullmatch(r"(?:[\w.-]+/)*META-INF/plugin\.xml", name):
+        raise ValueError("Unsupported descriptor")
+    return _plugin_prose(text)
+
+
+def _plugin_prose(text):
+    from .security_sensors.fast_checks import _policy_xml
+
+    start, end = "<change-notes><![CDATA[", "]]></change-notes>"
+    if _policy_xml(text) or text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError("Expected checked plugin notes")
+    prefix, _, body = text.partition(start)
+    notes, _, suffix = body.partition(end)
+    root = ElementTree.fromstring(text)  # _policy_xml rejected document types above.
+    elements = root.findall("change-notes")
+    if (
+        root.tag != "idea-plugin"
+        or len(elements) != 1
+        or len(elements[0])
+        or elements[0].text != notes.replace("\r\n", "\n")
+        or not notes.strip()
+        or "]]>" in notes
+    ):
+        raise ValueError("Invalid change notes")
+    # Reject active content. Preserve every tag, link, attribute and all other XML.
+    tags = re.split(
+        r'(<(?:/?(?:p|strong|em|b|i|li|ul)|/a|a href="https://[^"<>]+")>)', notes
+    )
+    if any(re.search(r"[<>&$]", part) for part in tags[::2]):
+        raise ValueError("Unexpected markup")
+    return prefix, tags[1::2], suffix
+
+
+def _metadata_only(names, row, scope, compiler, capture):
+    policy = row.get("file_policy", {})
+    if not scope or policy.get("state") != "OBSERVED" or not 0 < len(names) <= 8:
+        return False
+    expected = {
+        f["path"]: f.get("sha256")
+        for f in policy.get("files", [])
+        if f.get("handling") in {"json", "xml"}
+        and f["path"].endswith("." + f["handling"])
+    }
+    for kind in ("json", "xml"):
+        count = sum(n.endswith("." + kind) for n in names)
+        if count and not _document_fully_checked(row, count, kind):
+            return False
+    if set(names) != set(expected) or len(names) != len(expected):
+        return False
+    blobs = capture(*compiler, names, scope, None, "metadata")
+    prior = capture(*compiler, names, scope, None, "metadata", prior=set(names))
+    if set(prior) != set(expected) or set(blobs) != set(expected):
+        return False
+    try:
+        for name, raw in blobs.items():
+            if sha256(raw).hexdigest() != expected[name]:
+                return False
+            if _publication_text(name, raw) != _publication_text(name, prior[name]):
+                return False
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    row["document_checks"] = {
+        "files": expected,
+        "prior_metadata": {n: sha256(b).hexdigest() for n, b in prior.items()},
+        "checks": ["text_integrity", "metadata_text_only", "prompt_injection", "bidi"],
+        "executed": False,
+    }
+    return True
+
+
 def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
     """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
@@ -361,8 +445,17 @@ def _verified_page_or_packet(other, paths, row, scope, compiler, capture, valida
     if other in ([".html"], [".htm"]):
         pages = [p for p in paths if Path(p).suffix.lower() in other]
         return _checked_html(pages, row, scope, compiler, capture)
-    if other == [".json"] and len(paths) == 1 and validate:
+    if (
+        other == [".json"]
+        and len(paths) == 1
+        and validate
+        and paths[0].startswith("envelopes/")
+    ):
         return _checked_acceptance(paths[0], row, scope, compiler, capture, validate)
+    if other and set(other) <= {".xml", ".json"}:
+        names = [p for p in paths if Path(p).suffix.lower() in other]
+        if all(p == ".zenodo.json" or p.endswith("META-INF/plugin.xml") for p in names):
+            return _metadata_only(names, row, scope, compiler, capture)
     return False
 
 

@@ -21,6 +21,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from ..runtime_audit_process import sensor_language, shell_launcher
+
 try:
     import msvcrt
 except ImportError:
@@ -396,16 +398,9 @@ def iter_source_files(
     *,
     omitted: list[dict] | None = None,
 ) -> Iterator[Path]:
-    skip_parts = {
-        "node_modules",
-        ".git",
-        "dist",
-        "build",
-        "vendor",
-        ".venv",
-        "__pycache__",
-        ".factory",
-    }
+    skip_parts = set(
+        "node_modules .git dist build vendor .venv __pycache__ .factory".split()
+    )
     if exclude:
         skip_parts |= {e.strip("/") for e in exclude}
     root_path = Path(root)
@@ -425,9 +420,12 @@ def iter_source_files(
         dirs[:] = sorted(d for d in dirs if d not in skip_parts)
         base = Path(current)
         for name in sorted(filenames):
-            ext = os.path.splitext(name)[1].lower()
-            if ext in EXT_LANG:
-                yield base / name
+            path = base / name
+            try:
+                if path.suffix.lower() in EXT_LANG or shell_launcher(root_path, path):
+                    yield path
+            except OSError as exc:
+                failed(exc)
 
 
 @lru_cache(maxsize=16)
@@ -631,25 +629,27 @@ def scan_file(path: Path, lang: str, root: Path | None = None) -> list[Finding]:
 
 def _scan_one_cached(
     path: Path, root: Path, cache: dict | None, filters=None
-) -> tuple[str, str, list[Finding], bool, str | None]:
+) -> tuple[str, str, list[Finding], bool, str | None, str]:
     rel = path.relative_to(root).as_posix()
     try:
         if path.is_symlink() or path.resolve() != path:
-            return rel, "", [], False, "linked"
+            return rel, "", [], False, "linked", ""
         raw = path.read_bytes()
     except OSError as exc:
-        return rel, "", [], False, _read_failure(exc)
+        return rel, "", [], False, _read_failure(exc), ""
     if b"\0" in raw:
-        return rel, "", [], False, "binary"
+        return rel, "", [], False, "binary", ""
     digest = hashlib.sha256(raw).hexdigest()
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return rel, "", [], False, "encoding"
-    lang = EXT_LANG[path.suffix.lower()]
+        return rel, "", [], False, "encoding", ""
+    lang = sensor_language(rel, raw, EXT_LANG.get(path.suffix.lower()))
+    if not lang:
+        return rel, "", [], False, "interpreter", ""
     hit = _cached_lines(cache, rel, digest)
     found = _scan_text(text, lang, rel, filters[lang] if filters else None, hit)
-    return rel, digest, found, hit is not None, None
+    return rel, digest, found, hit is not None, None, lang
 
 
 def _read_failure(exc):
@@ -678,11 +678,11 @@ def _cached_lines(cache, rel, digest):
     return None
 
 
-def _observation(rel, digest, found):
+def _observation(rel, digest, found, lang):
     return {
         "path_sha256": hashlib.sha256(rel.encode("utf8")).hexdigest(),
         "source_sha256": digest,
-        "language": EXT_LANG[Path(rel).suffix.lower()],
+        "language": lang,
         "leads": [{"rule_id": f.rule_id, "line": f.line, "cwe": f.cwe} for f in found],
     }
 
@@ -715,11 +715,11 @@ def _scan_files_python(
     cached_files: dict = {}
     cache_hits = 0
     omitted = []
-    for rel, digest, found, is_hit, problem in scanned:
+    for rel, digest, found, is_hit, problem, lang in scanned:
         if problem:
             omitted.append({"path": rel, "reason_code": problem})
             continue
-        observed.append(_observation(rel, digest, found))
+        observed.append(_observation(rel, digest, found, lang))
         if is_hit:
             cache_hits += 1
         if cache is not None:
@@ -781,7 +781,7 @@ def scan_tree(
         "cache_hits": cache_hits,
         "finding_count": len(findings),
         "engine": backend,
-        "by_language": _by_language(findings),
+        "by_language": _by_language(observed),
         "findings": [_finding_dict(f, root) for f in findings],
     }
 
@@ -889,6 +889,9 @@ def _save_cache(cache_path: Path, data: dict) -> None:
 def _by_language(findings) -> dict:
     counts = dict.fromkeys(EXT_LANG.values(), 0)
     for item in findings:
+        if isinstance(item, dict) and "leads" in item:
+            counts[item["language"]] += len(item["leads"])
+            continue
         path = item["uri"] if isinstance(item, dict) else item.uri
         if lang := EXT_LANG.get(Path(path).suffix.lower()):
             counts[lang] += 1
@@ -910,10 +913,7 @@ def _finding_dict(f: Finding, root: Path) -> dict:
 
 
 def to_sarif(report: dict) -> dict:
-    rules_by_lang = {}
-    for lang, rules in RULES.items():
-        for r in rules:
-            rules_by_lang[r["rule_id"]] = r
+    rules_by_lang = {r["rule_id"]: r for rules in RULES.values() for r in rules}
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",

@@ -24,7 +24,7 @@
 <p><a href="https://github.com/zrk222/code-factory">Documentation</a> | <a href="https://github.com/zrk222/code-factory/issues">Report an issue</a></p>
     ]]></description>
     <change-notes><![CDATA[
-<p><strong>2.1.0</strong> Use the companion Code Factory 0.56.2 CLI to review unresolved checks and recheck the affected workspace before delivery.</p>
+<p><strong>2.1.0:</strong> Use the companion Code Factory 0.56.2 CLI to review unresolved checks and recheck the affected workspace before delivery.</p>
 <p><strong>2.0.0:</strong> Step through findings and copy a focused Junie brief. New checks adapt to indexing, available CPU and Power Save Mode. Follow the recheck in Live.</p>
 <p><a href="https://github.com/zrk222/code-factory/blob/main/editors/intellij/CHANGELOG.md">Earlier release notes</a></p>
     ]]></change-notes>
