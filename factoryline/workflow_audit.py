@@ -183,6 +183,59 @@ def _distinct_fields(pairs):
     return fields
 
 
+def _checked_live_hooks(name, row, scope, compiler, capture):
+    """Admit only the registered Live lifecycle commands, never arbitrary hooks."""
+    policy = row.get("file_policy") or {}
+    if (
+        not scope
+        or policy.get("state") != "OBSERVED"
+        or not _document_fully_checked(row, 1, "json")
+    ):
+        return False
+    files = [item for item in policy.get("files", []) if item.get("handling") == "json"]
+    if len(files) != 1 or files[0].get("path") != name:
+        return False
+    raw = capture(*compiler, [name], scope, None, "Live hooks")[name]
+    digest = sha256(raw).hexdigest()
+    if digest != files[0].get("sha256"):
+        return False
+    try:
+        record = json.loads(raw.decode("utf8"), object_pairs_hook=_distinct_fields)
+    except (ValueError, RecursionError):
+        return False
+    events = {
+        "SessionStart": ("claude-start", 10),
+        "UserPromptSubmit": ("claude-prompt", 25),
+        "PreToolUse": ("claude-pre-tool", 60),
+        "PostToolUse": ("claude-post-tool", 10),
+        "Stop": ("stop-gate --strict", 30),
+    }
+    expected = {}
+    for event, (command, timeout) in events.items():
+        group = {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "factory agent " + command,
+                    "timeout": timeout,
+                }
+            ]
+        }
+        if event == "PostToolUse":
+            group["matcher"] = "Bash|PowerShell"
+        expected[event] = [group]
+    if json.dumps(record, sort_keys=True) != json.dumps(
+        {"hooks": expected}, sort_keys=True
+    ):
+        return False
+    row["document_checks"] = {
+        "files": {name: digest},
+        "checks": ["text_integrity", "json", "live_hook_schema"],
+        "executed": False,
+    }
+    return True
+
+
 def _checked_acceptance(name, row, scope, compiler, capture, validate):
     """Validate one staged SpecLine record against its current local evidence."""
     match = re.fullmatch(r"envelopes/([a-zA-Z0-9][\w-]*)\.json", name)
@@ -295,6 +348,12 @@ def checked_markdown(other, paths, row, policy, scan, compiler, capture, validat
             other, paths, row, scope, compiler, capture, validate
         ):
             return []
+        if ".json" in other:
+            names = [name for name in paths if Path(name).suffix.lower() == ".json"]
+            if names == [
+                "plugins/code-factory-live/hooks/hooks.json"
+            ] and _checked_live_hooks(names[0], row, scope, compiler, capture):
+                other = [suffix for suffix in other if suffix != ".json"]
     return _remaining_markdown(other, paths, row, policy, scan, compiler, capture)
 
 
