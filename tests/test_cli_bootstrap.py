@@ -5719,7 +5719,42 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
         "a.ts", b"// @ts-ignore\nconst a: number = false"
     )
     assert not proc._isolated_ts_source("a.d.ts", b"declare const n: number;")
+    assert proc._isolated_ts_source("a.d.ts", b"export declare const n: number;")
+    assert not proc._isolated_ts_source(
+        "a.d.ts", b"// @ts-nocheck\nexport const n: number;"
+    )
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
+
+
+def test_staged_declaration_checks_type_errors_and_refuses_imports(tmp_path):
+    import os
+    import time
+    from factoryline import first_lap
+
+    if not all(
+        os.getenv(name)
+        for name in (
+            "FACTORY_STAGED_NODE",
+            "FACTORY_STAGED_NODE_SHA256",
+            "FACTORY_STAGED_TS_LIB",
+        )
+    ):
+        pytest.skip("Pinned staged TypeScript toolchain is unavailable")
+
+    def check(raw):
+        return first_lap._compile_staged_typescript(
+            {"unit.d.ts": raw}, tmp_path, time.monotonic() + 10
+        )
+
+    proof = check(b"export interface Options { signal?: AbortSignal; }")
+    assert proof["state"] == "PASS" and proof["worker_credit"] is False
+    for raw in (
+        b"export interface Options { signal?: UnknownName; }",
+        b"export {}; declare global { interface Extra {} }",
+        b"import type { X } from 'other'; export type Y = X;",
+    ):
+        with pytest.raises(ValueError, match="verification failed"):
+            check(raw)
 
 
 def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
@@ -6082,6 +6117,65 @@ def test_staged_acceptance_checks_require_current_seal(
     result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
     assert result["verdict"] == expected, result["actions"]
     assert bool(result["lanes"][0].get("document_checks")) == (expected == "PASS")
+
+
+def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
+    from factoryline import first_lap, sha256_hex
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+    import time
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    name = "plugins/code-factory-live/hooks/hooks.json"
+    original = (Path(__file__).resolve().parents[1] / name).read_bytes()
+    target = tmp_path / name
+    target.parent.mkdir(parents=True)
+
+    def verify(raw):
+        target.write_bytes(raw)
+        _git(tmp_path, "add", name)
+        digest = sha256_hex(raw)
+        files = [dict(path=name, sha256=digest, handling="json")]
+        scope = dict(
+            captured=files,
+            change_sha256=sha256_hex(
+                _check_git(tmp_path, time.monotonic() + 10, *_INDEX_DIFF)
+            ),
+        )
+        row = dict(
+            omitted=0,
+            file_policy=dict(
+                state="OBSERVED", files=files, counts={"json": 1}, gaps=0, leads=[]
+            ),
+            text_integrity=dict(
+                omitted_count=0, coverage={"json": {"checked": 1, "failed": 0}}
+            ),
+        )
+        target.write_bytes(b"{}")
+        gaps = first_lap.document_and_language_gaps(
+            [".json", ".go"],
+            [name, "other.go"],
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, time.monotonic() + 10),
+            None,
+        )
+        return gaps, row
+
+    gaps, row = verify(original)
+    assert ".go" in gaps[0] and ".json" not in gaps[0]
+    assert row["document_checks"]["files"] == {name: sha256_hex(original)}
+    assert row["document_checks"]["executed"] is False
+    for old, new in (
+        (b"claude-prompt", b"unexpected"),
+        (b"Bash|PowerShell", b"*"),
+        (b'"timeout": 25', b'"timeout": 25.0'),
+        (b'"timeout": 25', b'"timeout": 25, "timeout": 25'),
+        (b"PreToolUse", b"Other"),
+    ):
+        gaps, row = verify(original.replace(old, new))
+        assert ".json" in gaps[0] and "document_checks" not in row
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(

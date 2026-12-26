@@ -664,9 +664,11 @@ def _check_static_actions(row, scan, paths=()):
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
-        js = row.get("javascript", {})
-        docs = row.get("document_checks", {}).get("files", {})
-        checked = js["inputs"] if js.get("state") == "PASS" else docs
+        checked = set(row.get("document_checks", {}).get("files", {}))
+        for language in ("javascript", "typescript"):
+            evidence = row.get(language, {})
+            if evidence.get("state") == "PASS":
+                checked.update(evidence.get("inputs", {}))
         if paths and set(paths) == set(checked):
             return actions
         actions.append(
@@ -690,6 +692,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
+    row.pop("typescript", None)
     other = _non_python_suffixes(paths)
     languages = first_lap.document_and_language_gaps(
         other, paths, row, policy, scan, compiler, contract._validated_forge_acceptance
