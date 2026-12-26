@@ -834,6 +834,11 @@ def _non_python_security_lane(
             if paths := _native_static_paths(row, source_paths):
                 observed.append(row)
                 covered.update(paths)
+        # A mixed project can have launchers without any .sh or .ps1 files.
+        if "shell" not in non_python and {"shell", "powershell"}.intersection(
+            inventory["languages"]
+        ):
+            non_python.append("shell")
         language_results = []
         for language in non_python:
             group = {
@@ -1836,7 +1841,23 @@ def _validate_scan_profile(
         )
 
 
-def _polyglot_coverage(scan, error, file_inputs=()):
+def _shell_launchers(inputs, files):
+    """Use only extensionless interpreters found in both bounded snapshots."""
+    launchers = {
+        row["path"]
+        for row in files
+        if row.get("language") in ("shell", "powershell")
+        and not Path(row["path"]).suffix
+        and not row.get("directory")
+    }
+    if launchers:
+        launchers.intersection_update(
+            r["path"] for r in inputs if not r.get("directory")
+        )
+    return launchers
+
+
+def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
@@ -1846,14 +1867,26 @@ def _polyglot_coverage(scan, error, file_inputs=()):
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
-    captured = _local_sources(file_inputs) if groups else {}
     files = scan.get("file_policy", {}).get("files", [])
-    policy = _local_sources(files) if groups else {}
-    return [
+    launchers = _shell_launchers(file_inputs, files)
+    captured = _local_sources(file_inputs, launchers)
+    policy = _local_sources(files, launchers)
+    counts = inventory["file_types"].copy()
+    counts["shell"] = counts.get("shell", 0) + len(launchers)
+    rows = [
         _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
-        for name, count in sorted(inventory["file_types"].items())
+        for name, count in sorted(counts.items())
         if count and name in POLYGLOT_SUFFIXES
     ]
+    if bind_local and not inventory["files_truncated"]:
+        bind_local_policy(
+            rows,
+            scan["file_policy"],
+            file_inputs,
+            indexes=(captured, policy),
+            static_only=scan.get("deep_audit") is None and not error,
+        )
+    return rows
 
 
 def _language_coverage(name, count, status, group, captured, policy):
@@ -1918,15 +1951,8 @@ def _seal_repo_scan_result(
     if security_error:
         result["static_security_error"] = security_error
     if not source_partition and (
-        rows := _polyglot_coverage(result, security_error, file_inputs)
+        rows := _polyglot_coverage(result, security_error, file_inputs, bind_local=True)
     ):
-        if not result["assessment"]["files_truncated"]:
-            bind_local_policy(
-                rows,
-                result["file_policy"],
-                file_inputs,
-                static_only=result.get("deep_audit") is None and not security_error,
-            )
         from .security_sensors.core import EXT_LANG, RULES
 
         result["coverage_gaps"] = [

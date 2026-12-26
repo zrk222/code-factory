@@ -771,6 +771,57 @@ def test_local_coverage_rejects_unverified_and_duplicate_rows(tmp_path, capsys):
         ) == [row]
 
 
+def test_shell_launchers_join_bounded_policy_and_native_coverage(tmp_path):
+    import subprocess
+    from factoryline.adoption import _non_python_security_lane, _polyglot_coverage
+    from factoryline.deep_audit_io import inventory_candidate
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name, body in {
+        "gradlew": "#!/bin/sh\n",
+        "launch": "#!/usr/bin/env -S pwsh -NoProfile\n",
+        "entrypoint": "#!/usr/bin/env bash\n",
+        "app.js": "console.log(1)\n",
+        "other.cmd": "echo batch\n",
+        "LICENSE": "plain text\n",
+    }.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    scan = run_repo_scan(tmp_path, deep=False)
+    row = next(r for r in scan["worker_coverage"] if r["language"] == "shell")
+    assert row["sources"] == row["local_checked"] == 3
+    assert row["covered"] == 0 and row["state"] == "NOT_RUN"
+    inputs = []
+    _workspace_inventory(tmp_path, policy=inputs)
+    inventory = inventory_candidate(tmp_path)
+    worker = dict(
+        family="static",
+        state="OBSERVED",
+        gaps=[],
+        obligations=["fixture"],
+        covered_paths=["entrypoint", "gradlew"],
+        report_sha256="a" * 64,
+        coverage_sha256="b" * 64,
+        challenge_sha256="c" * 64,
+    )
+    execution = dict(candidate_sha256=inventory["candidate_sha256"], lanes=[worker])
+    scan["deep_audit"] = {
+        "lanes": [dict(measurement_id="native_worker_execution", state="INCOMPLETE")]
+    }
+
+    def shell():
+        lane = _non_python_security_lane(tmp_path, ["javascript"], execution)
+        scan["static_security"] = lane["result"]
+        rows = _polyglot_coverage(scan, None, inputs)
+        return next(r for r in rows if r["language"] == "shell")
+
+    assert shell() == dict(language="shell", sources=3, covered=2, state="INCOMPLETE")
+    worker["covered_paths"].append("launch")
+    assert shell()["covered"] == 3
+    launcher = next(r for r in scan["file_policy"]["files"] if r["path"] == "launch")
+    launcher["sha256"] = "f" * 64
+    assert shell()["covered"] == 0
+
+
 def test_polyglot_coverage_requires_unique_current_inventory():
     from factoryline.adoption import _polyglot_coverage
 
