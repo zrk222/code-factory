@@ -1831,6 +1831,7 @@ def _staged_js_blobs(root, deadline, paths, scope):
 
 
 def document_and_language_gaps(other, paths, row, policy, scan, compiler, validate):
+    """Return staged coverage gaps after checking documents and language-specific evidence."""
     other = discharge_checked_markdown(
         other, paths, row, policy, scan, compiler, validate
     )
