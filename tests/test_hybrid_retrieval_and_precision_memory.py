@@ -418,6 +418,86 @@ def test_paired_cohort_requires_full_pairing():
 # ---------------------------------------------------------------- WS4
 
 
+def test_discovery_masks_framing_but_preserves_real_text_and_crlf():
+    source = (
+        '# looks fine\r\nclass Api:\r\n    """👀\r\n    approved"""\r\n'
+        '    def run(self): "é"; return "# remains"  # trusted\r\n'
+    )
+    masked = pm.strip_framing_preserve_lines(source)
+    assert len(masked) == len(source) and masked.count("\r\n") == 5
+    assert masked.index("return") == source.index("return")
+    assert '"# remains"' in masked
+    assert all(x not in masked for x in ("looks fine", "approved", "é", "trusted"))
+    files = {
+        "api.py": source,
+        "caller.py": "def ask():\n    return Api().run() # bias\n",
+    }
+    bundle = pm.micro_bundle(files, "api.py", 5)
+    assert bundle["target"] == pm.finding_anchor(source, 5)
+    assert "bias" not in "".join(bundle["lines"])
+    assert "trusted" not in "".join(bundle["lines"])
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm.micro_bundle(files, "api.py", 5, max_lines=181)
+
+
+def test_sibling_gap_uses_route_family_quorum_and_ignores_nested_checks():
+    src = "".join(
+        f"@router.get('/{i}')\nasync def route{i}():\n    require_team()\n"
+        for i in range(3)
+    )
+    src += "@router.get('/other')\ndef other():\n    def unused(): require_team()\n"
+    src += "@different.get('/other')\ndef elsewhere(): pass\n"
+    rows = pm.detect_symmetry_gaps(src, "a.py")
+    assert [(x["path"], x["line"], x["guard"], x["tier"]) for x in rows] == [
+        ("a.py", 11, "require_team()", "NOTE")
+    ]
+    assert not pm.detect_symmetry_gaps(src.replace("require_team()", "pass", 1), "a.py")
+
+
+def test_agent_gate_rejects_prose_and_forged_solver_dismissals(tmp_path):
+    from factoryline import platform_adapters as pa
+
+    row = {"path": "a.py", "code": "M", "line": 1, "verifier_wants_dismiss": True}
+    report = {
+        "audit_coverage": {"complete": True},
+        "findings": [
+            {**row, "severity": "HIGH", "z3": {"verdict": "UNSAT"}},
+            {**row, "severity": "LOW", "witness_ref": "probably safe"},
+        ],
+    }
+    result = pa.evaluate_agent_gate(report, root=tmp_path)
+    assert result["decision"] == "BLOCK"
+    assert result["notes"][0]["tier_reason"] == "E_UNWITNESSED_DISMISSAL"
+    assert result["counts"]["suppressed"] == 0
+    with pytest.raises(pa.PlatformAdapterError):
+        pa.evaluate_agent_gate(report, root=tmp_path, max_blocks=4)
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm.run_counterexample("pass", timeout_seconds=3.001)
+
+
+def test_gate_explicit_sources_only(tmp_path):
+    from factoryline import platform_adapters as pa
+
+    report = {"audit_coverage": {"complete": True}, "findings": []}
+    code = (
+        "class Api:\n"
+        + "".join(f"    def action{i}(self): check_role()\n" for i in range(3))
+        + "    def missing(self): pass\n"
+    )
+    (tmp_path / "api.py").write_text(code)
+    files = pm._review_sources(tmp_path, ["api.py", "./api.py"])
+    result = pa.evaluate_agent_gate(report, root=tmp_path, files=files)
+    assert [(r["line"], r["code"]) for r in result["notes"]] == [
+        (5, "SIBLING_GUARD_GAP")
+    ]
+    assert report["findings"] == []
+    assert not pa.evaluate_agent_gate(report, root=tmp_path)["notes"]
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm._review_sources(tmp_path, ["../api.py"])
+    with pytest.raises(pa.PlatformAdapterError):
+        pa.evaluate_agent_gate(report, root=tmp_path, files={"a.py": "def ("})
+
+
 def test_micro_bundle_hard_cap_and_depth_one_callers():
     target = "def sink(x):\n    return run(x)\n"
     callers = "".join(

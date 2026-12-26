@@ -346,7 +346,10 @@ def test_enterprise_telemetry_aggregates_by_platform(tmp_path):
     tel = pa.compute_enterprise_telemetry(runs, lines_of_code=2000)
     assert tel["total_runs"] == 3
     assert tel["by_platform"]["devin"]["prs_blocked"] == 1
-    assert tel["by_platform"]["devin"]["execution_verified_blocks"] == 1
+    # Caller-provided execution flags cannot certify a real reproduction.
+    assert tel["by_platform"]["devin"]["execution_verified_blocks"] == 0
+    assert runs[1]["blocks"][0]["tier_reason"] == "static_severity"
+    assert runs[1]["blocks"][0]["dual_blind_agreement"] is False
     assert tel["by_platform"]["devin"]["block_rate"] == 0.5
     assert tel["by_platform"]["mastra"]["prs_incomplete"] == 1
 

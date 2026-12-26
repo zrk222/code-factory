@@ -29,7 +29,6 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
-import math
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
@@ -49,6 +48,7 @@ from .precision_memory import (
     MICRO_BUNDLE_MAX_LINES,
     PRECISION_PURPOSES,
     apply_precision_memory,
+    detect_symmetry_gaps,
     finding_anchor,
     micro_bundle,
     route_findings,
@@ -388,21 +388,41 @@ def _severity_default_p(severity: object) -> float:
 
 
 def _normalize_finding_for_gate(row: Mapping[str, Any]) -> dict[str, Any]:
-    clean = {k: v for k, v in row.items() if k != "waived"}
+    # A caller's JSON cannot vouch for its own waiver, solver proof or execution.
+    clean = {
+        k: v for k, v in row.items() if k not in {"waived", "z3", "execution_verified"}
+    }
+    if row.get("waived") or row.get("z3"):
+        clean["verifier_wants_dismiss"] = True
     raw_p = clean.get("calibrated_p")
     if raw_p is None:
         clean["calibrated_p"] = _severity_default_p(clean.get("severity"))
     elif (
         isinstance(raw_p, bool)
         or not isinstance(raw_p, (int, float))
-        or not math.isfinite(raw_p)
+        or not 0 <= raw_p <= 1
     ):
         raise PlatformAdapterError(
-            "E_REPORT_INVALID", "calibrated_p must be a finite number"
+            "E_REPORT_INVALID", "calibrated_p must be a probability in [0, 1]"
         )
-    if clean.get("dual_blind_agreement") is None:
-        clean["dual_blind_agreement"] = True
+    clean["static_severity_block"] = str(row.get("severity")).upper() in {
+        "HIGH",
+        "CRITICAL",
+    }
+    clean["dual_blind_agreement"] = row.get("dual_blind_agreement") is True
     return clean
+
+
+def _sibling_notes(files):
+    for path, text in sorted((files or {}).items()):
+        if not path.endswith(".py"):
+            continue
+        try:
+            yield from detect_symmetry_gaps(text, path)
+        except (SyntaxError, ValueError, RecursionError) as exc:
+            raise PlatformAdapterError(
+                "E_REVIEW_SOURCE", "Cannot parse requested Python source"
+            ) from exc
 
 
 def _attach_micro_bundles(
@@ -436,9 +456,10 @@ def evaluate_agent_gate(
             "E_PLATFORM_INVALID",
             f"platform must be one of {', '.join(sorted(PLATFORMS))}",
         )
-    if type(max_blocks) is not int or max_blocks < 1:
-        raise PlatformAdapterError("E_CAP_INVALID", "max_blocks must be >= 1")
+    if type(max_blocks) is not int or not 1 <= max_blocks <= BLOCK_CAP:
+        raise PlatformAdapterError("E_CAP_INVALID", "max_blocks must be in [1, 3]")
     findings = _extract_findings(report)
+    findings.extend(_sibling_notes(files))
     complete = _coverage_complete(report)
     suppressed: list[dict[str, Any]] = []
     if db_path is not None:
