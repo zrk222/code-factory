@@ -9810,3 +9810,70 @@ def test_fixed_eval_local_init_call_risk_preserves_same_name_function_and_class(
         assert fc._fixed_eval_builtin_provider_risk(ast.parse(src)) is True
     safe = "def trigger():\n    return 1\nclass trigger:\n    pass\ntrigger()\n"
     assert fc._fixed_eval_builtin_provider_risk(ast.parse(safe)) is False
+
+
+def test_spawn_worker_model_cache_reuses_subchunks_and_rejects_drift(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+
+    files = {}
+    for i in range(64):
+        p = tmp_path / f"mod_{i:02d}.py"
+        data = f"def fn_{i}(x):\n    return x + {i}\n".encode("utf-8")
+        p.write_bytes(data)
+        files[p] = data
+
+    jobs = [(p, (), {}, {}, None) for p in files]
+    model_paths = tuple(files)
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 4, tmp_path, files, set(), True, {}, model_paths
+    )
+    assert chunks is not None and len(chunks) > 4
+    assert sum(len(ch[6]) for ch in chunks) == 64
+
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    r0 = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert r0 is not None and len(scan_pool._WORKER_MODEL_CACHE) == 1
+    first_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    r1 = scan_pool._run_spawned_scan_chunk(chunks[1])
+    assert r1 is not None
+    # Sub-chunk 2 reused the exact verified snapshot dict without reparsing.
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is first_entry[1]
+
+    # 1. Source byte drift between sub-chunks forces cache miss and fresh parse.
+    drifted_files = dict(files)
+    first_path = chunks[1][6][0][0]
+    drifted_files[first_path] = b"def drifted():\n    return eval('1')\n"
+    drifted_chunk = (chunks[1][0], drifted_files, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(drifted_chunk) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not first_entry[1]
+
+    # 2. Forged precomputed digest (including None vs "None") misses cache and fails closed.
+    sha0 = hashlib.sha256(files[first_path]).hexdigest()
+    assert (
+        scan_pool._run_spawned_scan_chunk((*chunks[0][:7], {(first_path, sha0): None}))
+        is not None
+    )
+    assert (
+        scan_pool._run_spawned_scan_chunk(
+            (*chunks[1][:7], {(first_path, sha0): "None"})
+        )
+        is None
+    )
+    bad_fp = {(first_path, sha0): "0" * 64}
+    assert scan_pool._run_spawned_scan_chunk((*chunks[0][:7], bad_fp)) is None
+
+    # 3. String-keyed sources do not collide with Path-keyed cached entries.
+    str_chunk = (chunks[1][0], {str(p): d for p, d in files.items()}, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(str_chunk) is None
+
+    # 4. In-place AST mutation of cached tree invalidates cache and reparses fresh.
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is not None
+    cached_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    mutated_path = chunks[1][6][0][0]
+    cached_entry[1][mutated_path].body.append(ast.parse("x = 1").body[0])
+    assert scan_pool._run_spawned_scan_chunk(chunks[1]) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not cached_entry[1]

@@ -3435,6 +3435,175 @@ def _run_spawned_scan_chunk(payload):
             gc.set_threshold(*previous)
 
 
+_STOCK_AST_PARSE = ast.parse
+_STOCK_SPAWN_SNAPSHOTS = _spawn_snapshots
+_WORKER_MODEL_CACHE: dict[tuple, tuple] = {}
+
+
+def _stock_worker_helpers(audit, own_fn):
+    return (
+        ast.parse is _STOCK_AST_PARSE
+        and _spawn_snapshots is _STOCK_SPAWN_SNAPSHOTS
+        and getattr(own_fn, "__module__", None)
+        == "factoryline.credential_role_constructor_provider"
+        and getattr(audit._oracle_tree_fingerprint, "__module__", None)
+        == "factoryline.review_audits"
+    )
+
+
+def _sources_cache_digest(payload):
+    if isinstance(payload, dict):
+        if any(
+            not isinstance(p, Path) or type(raw) is not bytes
+            for p, raw in payload.items()
+        ):
+            return None
+        parts = sorted(
+            (str(p), hashlib.sha256(raw).hexdigest()) for p, raw in payload.items()
+        )
+        return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+    if (
+        isinstance(payload, tuple)
+        and len(payload) == 2
+        and isinstance(payload[0], dict)
+        and isinstance(payload[1], dict)
+        and payload[0].keys() == payload[1].keys()
+    ):
+        return _packed_sources_digest(payload[0], payload[1])
+    return None
+
+
+def _packed_sources_digest(bindings, packed):
+    parts = []
+    for p in sorted(bindings, key=str):
+        entry, raw = bindings[p], packed[p]
+        if (
+            not isinstance(p, Path)
+            or not isinstance(entry, tuple)
+            or len(entry) != 2
+            or type(entry[0]) is not int
+            or type(entry[1]) is not bytes
+            or type(raw) is not bytes
+        ):
+            return None
+        parts.append(
+            (str(p), entry[0], entry[1].hex(), hashlib.sha256(raw).hexdigest())
+        )
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+
+
+def _precomputed_cache_digest(precomputed):
+    if precomputed is None:
+        return ("none",)
+    if not isinstance(precomputed, dict):
+        return None
+    parts = []
+    for k, fp in precomputed.items():
+        if (
+            not isinstance(k, tuple)
+            or len(k) != 2
+            or not isinstance(k[0], Path)
+            or type(k[1]) is not str
+            or type(fp) is not str
+        ):
+            return None
+        parts.append((str(k[0]), k[1], fp))
+    parts.sort()
+    return ("dict", hashlib.sha256(repr(parts).encode("utf-8")).hexdigest())
+
+
+def _worker_cache_key(audit, workspace, raw_retained, model_paths, precomputed, own_fn):
+    if (
+        model_paths is None
+        or not isinstance(workspace, Path)
+        or not _stock_worker_helpers(audit, own_fn)
+    ):
+        return None
+    src_dig = _sources_cache_digest(raw_retained)
+    pre_dig = _precomputed_cache_digest(precomputed)
+    if src_dig is None or pre_dig is None:
+        return None
+    return (
+        workspace,
+        src_dig,
+        model_paths,
+        pre_dig,
+        own_fn,
+        getattr(own_fn, "__code__", None),
+        audit._oracle_tree_fingerprint,
+    )
+
+
+def _worker_cached_inputs(audit, key, items, workspace, own_fn):
+    cached = _WORKER_MODEL_CACHE.get(key)
+    if cached is None:
+        return None
+    retained, snapshots, fingerprints, selected = cached
+    check_paths = {item[0] for item in items}
+    for _, _, _, ctx in items:
+        for name in ctx.get("_spawn_callback_pins", ()):
+            check_paths.add(Path(name))
+    for path in check_paths:
+        tree = snapshots.get(path)
+        if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
+            path
+        ):
+            _WORKER_MODEL_CACHE.pop(key, None)
+            return None
+    model = own_fn(workspace, snapshots, selected, fingerprints)
+    if model is None:
+        _WORKER_MODEL_CACHE.pop(key, None)
+        return None
+    return retained, snapshots, fingerprints, selected, model
+
+
+def _resolve_worker_model(
+    audit, workspace, raw_retained, model_paths, precomputed, items, own_fn, restore_fn
+):
+    key = _worker_cache_key(
+        audit, workspace, raw_retained, model_paths, precomputed, own_fn
+    )
+    if key is not None:
+        hit = _worker_cached_inputs(audit, key, items, workspace, own_fn)
+        if hit is not None:
+            return (*hit, key, True)
+    retained = restore_fn(raw_retained)
+    if retained is None:
+        return None
+    parse = model_paths if model_paths is not None else [item[0] for item in items]
+    snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
+    model, selected = None, None
+    if model_paths is not None:
+        if len(snapshots) != len(model_paths):
+            return None
+        selected = {path: retained.get(path) for path in snapshots}
+        model = own_fn(workspace, snapshots, selected, fingerprints)
+        if model is None:
+            return None
+    return retained, snapshots, fingerprints, selected, model, key, False
+
+
+def _scan_worker_items(
+    audit, workspace, retained, snapshots, fingerprints, patterns, items, shared, rebind
+):
+    rows = []
+    for path, calls, bindings, context in items:
+        context = {**context, **shared}
+        tree = snapshots.get(path)
+        if tree is None or not rebind(context, snapshots, fingerprints):
+            return None
+        args = patterns, retained.get(path), tree, fingerprints.get(path)
+        rows.append(
+            (
+                path,
+                audit._security_scan_file_snapshot(
+                    workspace, path, calls, bindings, context, *args
+                ),
+            )
+        )
+    return rows
+
+
 def _scan_chunk(payload):
     """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
@@ -3444,24 +3613,23 @@ def _scan_chunk(payload):
         _rebind_worker_callbacks as rebind,
     )
 
-    workspace, retained, patterns, security_only, configs, model_paths, items = payload[
-        :7
-    ]
-    retained = _restore_scan_sources(retained)
-    if retained is None:
-        return None
+    workspace, raw_retained, patterns, security_only, configs, model_paths, items = (
+        payload[:7]
+    )
     precomputed = payload[7] if len(payload) > 7 else None
-    parse = model_paths if model_paths is not None else [item[0] for item in items]
-    snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
-    model = None
-    if model_paths is not None:
-        if len(snapshots) != len(model_paths):
-            return None
-        # The batch below checks every tree against these digests before any use.
-        selected = {path: retained.get(path) for path in snapshots}
-        model = _own_security_snapshot(workspace, snapshots, selected, fingerprints)
-        if model is None:
-            return None
+    resolved = _resolve_worker_model(
+        audit,
+        workspace,
+        raw_retained,
+        model_paths,
+        precomputed,
+        items,
+        _own_security_snapshot,
+        _restore_scan_sources,
+    )
+    if resolved is None:
+        return None
+    retained, snapshots, fingerprints, selected, model, cache_key, cache_hit = resolved
     model_out = {"source": model, "configuration_bytes": configs}
     shared = {
         "_security_source_context": (workspace, retained),
@@ -3470,29 +3638,53 @@ def _scan_chunk(payload):
         "_security_provider_batch_index": {},
         "_security_source_model": model,
     }
+    skip_owner = cache_hit or (
+        precomputed is None
+        and model is not None
+        and isinstance(workspace, Path)
+        and _stock_worker_helpers(audit, _own_security_snapshot)
+    )
     token = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
     try:
         inputs = snapshots, fingerprints, retained
         with ExitStack() as stack:
-            batch = prepared_security_snapshot_batch
-            try:
-                stack.enter_context(batch(audit, workspace, model_out, inputs))
-            except (audit.RuntimeAuditError, audit.ReviewAuditError):
-                return None  # The parent scans serially from its own trees.
-            if model_out["source"] is not model:
-                return None  # A digest did not match, so the batch rebuilt its trees.
-            rows = []
-            for path, calls, bindings, context in items:
-                context = {**context, **shared}
-                tree = snapshots.get(path)
-                if tree is None or not rebind(context, snapshots, fingerprints):
-                    return None
-                args = patterns, retained.get(path), tree, fingerprints.get(path)
-                scan = audit._security_scan_file_snapshot
-                rows.append(
-                    (path, scan(workspace, path, calls, bindings, context, *args))
+            if skip_owner:
+                stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
+            else:
+                stack.enter_context(
+                    prepared_security_snapshot_batch(
+                        audit, workspace, model_out, inputs
+                    )
                 )
-            return rows, _batch_settle(model_out)
+                if model_out["source"] is not model:
+                    return None
+            rows = _scan_worker_items(
+                audit,
+                workspace,
+                retained,
+                snapshots,
+                fingerprints,
+                patterns,
+                items,
+                shared,
+                rebind,
+            )
+            if rows is None:
+                return None
+            settle = _batch_settle(model_out)
+        if cache_key is not None and model is not None and selected is not None:
+            _WORKER_MODEL_CACHE.clear()
+            _WORKER_MODEL_CACHE[cache_key] = (
+                retained,
+                snapshots,
+                fingerprints,
+                selected,
+            )
+        return rows, settle
+    except (audit.RuntimeAuditError, audit.ReviewAuditError):
+        if cache_key is not None:
+            _WORKER_MODEL_CACHE.pop(cache_key, None)
+        return None
     finally:
         audit._SECURITY_ONLY_SCAN.reset(token)
 
@@ -3565,7 +3757,7 @@ def map_scan_jobs_spawned(
         return _spawn_fallback(reason)
     if any(part is None for part in parts):
         return _spawn_fallback("worker could not verify the full snapshot")
-    note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
+    note_scan_dispatch(mode="spawn", workers=min(workers, len(chunks)), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
 
