@@ -2162,6 +2162,37 @@ class LoopGuardState:
         self._failure_counts.clear()
         self.turns = 0
 
+    def export_state(self) -> dict[str, Any]:
+        """Serialize loop-guard state for cross-subprocess hook persistence."""
+        return {
+            "turns": self.turns,
+            "halts_triggered": self.halts_triggered,
+            "seen_states": sorted(self._seen_states),
+            "failure_counts": dict(self._failure_counts),
+            "halted_reason": self._halted_reason,
+        }
+
+    def restore_state(self, state: Mapping[str, Any]) -> None:
+        """Restore persisted loop-guard state from a prior hook subprocess."""
+        if not isinstance(state, Mapping) or not state:
+            return
+        if type(state.get("turns")) is int and state["turns"] >= 0:
+            self.turns = state["turns"]
+        if type(state.get("halts_triggered")) is int and state["halts_triggered"] >= 0:
+            self.halts_triggered = state["halts_triggered"]
+        seen = state.get("seen_states")
+        if isinstance(seen, list):
+            self._seen_states = {
+                str(x) for x in seen if isinstance(x, str) and x.strip()
+            }
+        fc = state.get("failure_counts")
+        if isinstance(fc, Mapping):
+            self._failure_counts = Counter(
+                {str(k): int(v) for k, v in fc.items() if type(v) is int and v > 0}
+            )
+        hr = state.get("halted_reason")
+        self._halted_reason = str(hr) if isinstance(hr, str) and hr.strip() else None
+
     def observe_turn(
         self, state_digest: str, *, failure_digest: str | None = None
     ) -> dict[str, Any]:
@@ -3808,3 +3839,165 @@ def render_evidence_card(
             f"Limitation: {lims[-1]}",
         )
     )
+
+
+def _session_state_path(repo_root: Path, session_id: str) -> Path:
+    safe_id = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:16]
+    state_dir = repo_root / ".factory" / "governor_state"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return state_dir / f"{safe_id}.json"
+
+
+def _load_loop_state(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_loop_state(path: Path, state: Mapping[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dict(state), sort_keys=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _extract_hook_target_paths(event: Mapping[str, Any], repo_root: Path) -> list[str]:
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, Mapping):
+        return []
+    raw_paths: list[str] = []
+    for key in ("file_path", "path", "target_file"):
+        val = tool_input.get(key)
+        if isinstance(val, str) and val.strip():
+            raw_paths.append(val.strip())
+    multi = tool_input.get("paths")
+    if isinstance(multi, Sequence) and not isinstance(multi, (str, bytes)):
+        raw_paths.extend(str(p).strip() for p in multi if str(p).strip())
+    rel_paths: list[str] = []
+    root_resolved = repo_root.resolve()
+    for item in raw_paths:
+        cand = Path(item)
+        if cand.is_absolute():
+            try:
+                rel_paths.append(cand.resolve().relative_to(root_resolved).as_posix())
+                continue
+            except ValueError:
+                pass
+        rel_paths.append(item)
+    return rel_paths
+
+
+def _record_shadow_hook_cert(
+    repo_root: Path,
+    receipt: CompiledReceipt,
+    verdict: Mapping[str, Any],
+    *,
+    role_id: str,
+    phase: str,
+    diff_sha: str,
+) -> tuple[str, str]:
+    blast = verdict.get("blast_radius") or {}
+    decision = str(verdict.get("decision") or "ESCALATE_HITL")
+    cert = issue_evidence_certificate(
+        rollout_stage="SHADOW",
+        git_tree_sha=diff_sha or "WORKTREE",
+        policy_digest=receipt.policy_digest,
+        domain_max_theta=float(blast.get("effective_theta", 0.30)),
+        beta_policy_flag=bool(blast.get("beta_requires_hitl", False)),
+        actor={"role_id": role_id, "phase": phase},
+        evidence_collected={
+            "sync_tier_ms": verdict.get("latency_ms", 0.0),
+            "decision": decision,
+            "violations_count": len(verdict.get("odrl_violations", ()))
+            + len(verdict.get("import_violations", ()))
+            + len(verdict.get("metric_violations", ())),
+        },
+        loop_telemetry=dict(verdict.get("loop_state") or {}),
+        gate_passed=(decision == "ALLOW"),
+    )
+    ledger = ShadowLedger(repo_root / ".factory" / "shadow_ledger.sqlite3")
+    domains = blast.get("domains") or ["repo"]
+    entry = ledger.record_certificate(
+        f"hook:{diff_sha or phase}", str(domains[-1]), cert
+    )
+    card = render_evidence_card(
+        cert,
+        blast_radius=blast,
+        violations_count=len(verdict.get("odrl_violations", ())),
+    )
+    return str(entry["entry_sha256"]), card
+
+
+def run_governor_shadow_hook(
+    *,
+    repo_root: Path,
+    phase: str,
+    event: Mapping[str, Any],
+    role_id: str = "claude_worker",
+    diff_sha: str = "",
+    failure_sig: str = "",
+    record_certificate: bool = False,
+) -> dict[str, Any]:
+    """Stage 0 Shadow Mode bridge for cli_agent.py hooks (persists LoopGuardState across subprocesses)."""
+    if os.environ.get("CF_GOVERNOR_DISABLE") == "1":
+        return {"stage": "DISABLED", "enforced": False}
+    root = Path(repo_root).resolve()
+    receipt = ensure_ontology_compiled(root)
+    session_id = str(event.get("session_id") or "default")
+    state_path = _session_state_path(root, session_id)
+    targets = _extract_hook_target_paths(event, root)
+    conn = sqlite3.connect(
+        f"{receipt.db_path.as_uri()}?mode=ro", uri=True, timeout=15.0
+    )
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        session = GovernorSession(conn, role_id)
+        session.loop_guard.restore_state(_load_loop_state(state_path))
+        try:
+            verdict = session.evaluate_turn(
+                state_digest=diff_sha or f"{phase}:{','.join(targets) or 'none'}",
+                changed_paths=targets,
+                tool_name=str(event.get("tool_name") or phase),
+                failure_digest=failure_sig or None,
+            )
+        except PlatformAdapterError as exc:
+            verdict = {
+                "decision": "DENY",
+                "latency_ms": 0.0,
+                "blast_radius": {
+                    "effective_theta": 1.0,
+                    "beta_requires_hitl": True,
+                    "domains": ["repo"],
+                },
+                "odrl_violations": [{"kind": "denied_path", "target": str(exc)}],
+                "import_violations": [],
+                "metric_violations": [],
+                "loop_state": session.loop_guard.export_state(),
+                "unblock_plan": [{"action": "REVERT_DENIED_PATH", "target": str(exc)}],
+            }
+        _save_loop_state(state_path, session.loop_guard.export_state())
+    finally:
+        conn.close()
+    cert_hash, card = (
+        _record_shadow_hook_cert(
+            root, receipt, verdict, role_id=role_id, phase=phase, diff_sha=diff_sha
+        )
+        if record_certificate
+        else (None, None)
+    )
+    enforce = os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce"
+    decision = str(verdict["decision"])
+    return {
+        "stage": "ENFORCE" if enforce else "SHADOW",
+        "enforced": enforce and decision in ("DENY", "HALT"),
+        "advisory_verdict": decision,
+        "beta_requires_hitl": bool(
+            (verdict.get("blast_radius") or {}).get("beta_requires_hitl", False)
+        ),
+        "directives": list(verdict.get("unblock_plan", ())),
+        "certificate_sha256": cert_hash,
+        "evidence_card": card,
+    }
