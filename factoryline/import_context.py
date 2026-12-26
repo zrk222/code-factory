@@ -4153,7 +4153,7 @@ def _db_python_initial_symbols(tree, nodes):
             for local, qualified in _db_import_bindings(node):
                 seen[local] = seen.get(local, 0) + 1
                 symbols[local] = qualified
-    for node in _db_tree_meta(tree)[2]:
+    for node in _db_tree_meta(tree, nodes=nodes)[2]:
         for local in _db_python_import_names(node):
             import_counts[local] = import_counts.get(local, 0) + 1
     return symbols, seen, import_counts

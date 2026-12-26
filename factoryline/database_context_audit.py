@@ -118,13 +118,14 @@ def _db_scan_call_or_sub(node, store_del):
     return False, False
 
 
-def _db_tree_meta(tree):
+def _db_tree_meta(tree, *, nodes=None):
     """Return compact per-tree DB index cached inside the active DB projection."""
     scope = _DB_PROJECTION.get()
     meta_map = getattr(scope, "meta", None) if scope is not None else None
     if meta_map is not None and tree in meta_map:
         return meta_map[tree]
-    nodes = _db_module_nodes(tree)
+    if nodes is None:
+        nodes = _db_module_nodes(tree)
     has_execute = has_migration = has_reflection = False
     import_froms, all_imports, store_del_attrs = [], [], set()
     attr_cls, imp_cls, imp_from_cls = ast.Attribute, ast.Import, ast.ImportFrom
