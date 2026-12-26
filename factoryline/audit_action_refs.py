@@ -3753,6 +3753,23 @@ def _cached_protocol_catalog(raw, expected_sha, reader):
     return entry
 
 
+def _query_owner(root, facts):
+    """A lexical link is a lookup hint only. Membership still requires identity."""
+    owner = facts.top_level.get(id(root))
+    if owner is not None:
+        return owner
+    for _ in range(32):
+        if type(root) is ast.Module:
+            return root
+        if type(root).__module__ != "ast":
+            return None
+        parent = root.__dict__.get("_security_lexical_scope")
+        if parent is None or parent is root:
+            return None
+        root = parent
+    return None
+
+
 def _valid_owned_roots(query_facts, roots) -> bool:
     if not roots:
         return False

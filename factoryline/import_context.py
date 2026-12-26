@@ -99,7 +99,7 @@ from .database_context_audit import (
     _db_python_write_names,
 )
 from itertools import islice
-import json
+from .runtime_audit_stateful import ast_disk_entries, write_ast_disk_entries
 import os
 import stat
 import sys
@@ -129,20 +129,6 @@ def _ast_fingerprint_cache_path() -> Path | None:
     return base / "ast-fingerprints-v3.json"
 
 
-def _ast_disk_entries(path):
-    if path.is_symlink() or not path.is_file():
-        return {}
-    with path.open("rb") as stream:
-        raw = stream.read(_AST_FP_MAX_DISK_BYTES + 1)
-    if len(raw) > _AST_FP_MAX_DISK_BYTES:
-        return {}
-    doc = json.loads(raw.decode("utf-8"))
-    if not isinstance(doc, dict) or doc.get("v") != 3:
-        return {}
-    entries = doc.get("entries")
-    return entries if isinstance(entries, dict) else {}
-
-
 def _ensure_ast_fingerprint_disk_loaded() -> None:
     global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
     path = _ast_fingerprint_cache_path()
@@ -154,7 +140,7 @@ def _ensure_ast_fingerprint_disk_loaded() -> None:
     if path is None:
         return
     try:
-        for key, value in _ast_disk_entries(path).items():
+        for key, value in ast_disk_entries(path, _AST_FP_MAX_DISK_BYTES).items():
             if (
                 isinstance(key, str)
                 and isinstance(value, str)
@@ -180,25 +166,7 @@ def flush_captured_ast_fingerprint_cache() -> None:
             return
         snapshot = dict(_AST_FP_CACHE)
         _AST_FP_DISK_DIRTY = False
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        if len(raw) > _AST_FP_MAX_DISK_BYTES:
-            return
-        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            _replace_with_retry(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    except OSError:
-        return
+    write_ast_disk_entries(path, snapshot, _AST_FP_MAX_DISK_BYTES, _replace_with_retry)
 
 
 def _stock_ast_capture(tree, raw, source_sha256):
@@ -249,7 +217,12 @@ def structural_ast_fingerprint(tree):
     if tree not in epoch.fingerprints:
         if not all(epoch.index.validate(path) for path in paths):
             return _uncached_structural_ast_fingerprint(tree)
-        epoch.fingerprints[tree] = _uncached_structural_ast_fingerprint(tree)
+        seed = epoch.verified_seeds.get(tree)
+        if type(seed) is not str or not all(
+            epoch.index.producer_fingerprints.get(path) == seed for path in paths
+        ):
+            seed = _uncached_structural_ast_fingerprint(tree)
+        epoch.fingerprints[tree] = seed
     return epoch.fingerprints[tree]
 
 
@@ -262,11 +235,15 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
     accepted = False
     try:
         source = (model_out or {}).get("source")
+        seeds = None
         if source is not None:
-            _prepare_security_snapshot_owner(
+            seeds = _prepare_security_snapshot_owner(
                 audit, workspace, model_out, source, inputs
             )
         with audit._security_snapshot_analysis_batch(model_out):
+            epoch = _FINGERPRINT_EPOCH.get()
+            if seeds and epoch is not None and epoch.active and epoch.index is source:
+                epoch.verified_seeds = seeds
             yield
         accepted = True
     finally:
@@ -276,6 +253,7 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
 
 def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs):
     from .credential_role_constructor_provider import (
+        _STOCK_ORACLE_TREE_FP_CODE,
         security_snapshot_model,
         verified_security_tree,
     )
@@ -333,6 +311,22 @@ def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs
     ):
         raise audit.RuntimeAuditError("E_INPUT_CHANGED", "Snapshot repair rejected.")
     model_out["source"] = model
+    if not stale and _stock_fingerprint_helpers(audit, _STOCK_ORACLE_TREE_FP_CODE):
+        return {tree: original_fingerprints[p] for p, tree in original_trees.items()}
+    return None
+
+
+def _stock_fingerprint_helpers(audit, code):
+    return (
+        getattr(audit._oracle_tree_fingerprint, "__code__", None) is code
+        and getattr(audit, "structural_ast_fingerprint", None)
+        is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
+        and _bounded_dump_digest is _STOCK_BOUNDED_DUMP_DIGEST
+        and _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        and ast.dump is _effects._AST_DUMP
+    )
 
 
 def _authenticated_snapshot_inventory(
@@ -391,6 +385,7 @@ def fingerprint_epoch(memo, state):
         state=state,
         owned=owned,
         fingerprints={},
+        verified_seeds={},
         active=False,
         query_facts=None,
         provider_walks={},
@@ -427,6 +422,7 @@ def fingerprint_epoch(memo, state):
         yield epoch
     finally:
         epoch.active = False
+        epoch.verified_seeds = None
         epoch.provider_walks.clear()
         epoch.provider_imports.clear()
         epoch.provider_digests = None
@@ -472,6 +468,8 @@ def _fingerprint_epoch_helpers():
         review_audits,
     )
 
+    from .audit_action_refs import _query_owner, _valid_owned_roots
+
     mod = sys.modules[__name__]
     ab = getattr(provider.ClassChainMemo, "analysis_batch", None)
     return (
@@ -493,6 +491,9 @@ def _fingerprint_epoch_helpers():
             "_captured_import_statement _attrs",
         ),
         fingerprint_epoch.__wrapped__,
+        _query_owner,
+        _valid_owned_roots,
+        _stock_fingerprint_helpers,
         *_attrs(
             _effects,
             "bounded_ast_text _compact_ast_text _direct_ast_children "
@@ -708,20 +709,16 @@ def _owned_ast_query_nodes(epoch, facts, module):
 
 
 def _owned_ast_query_covers(epoch, facts, roots):
-    """Enroll modules only until they cover the roots; a miss still tries them all."""
-    from .audit_action_refs import _valid_owned_roots
+    """An unknown owner skips this cache, never the underlying syntax query."""
+    from .audit_action_refs import _query_owner, _valid_owned_roots
 
-    if not roots:
-        return False
+    if _valid_owned_roots(facts, roots):
+        return True
     for root in roots:
-        owner = root if isinstance(root, ast.Module) else facts.top_level.get(id(root))
+        owner = _query_owner(root, facts)
         if owner in facts.waiting:
             _owned_ast_query_nodes(epoch, facts, owner)
-    while not _valid_owned_roots(facts, roots):
-        if not facts.waiting:
-            return False
-        _owned_ast_query_nodes(epoch, facts, next(iter(facts.waiting)))
-    return True
+    return _valid_owned_roots(facts, roots)
 
 
 def _owned_ast_query_facts(epoch, roots, *, source=None):
@@ -1151,6 +1148,10 @@ def _uncached_structural_ast_fingerprint(tree):
                 + encoded
             )
     return result.hex()
+
+
+_STOCK_UNCACHED_FP = _uncached_structural_ast_fingerprint
+_STOCK_BOUNDED_DUMP_DIGEST = _bounded_dump_digest
 
 
 def _structural_ast_leaf_digest(value):

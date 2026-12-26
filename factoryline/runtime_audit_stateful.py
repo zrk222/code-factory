@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from .failure_guidance import only_untraced_database_gaps
@@ -350,6 +352,42 @@ def evaluate_stateful(
 # Bound worker state to the exact repository snapshot before crediting a batch.
 _STOCK_AST_PARSE = ast.parse
 _WORKER_MODEL_CACHE: dict[tuple, tuple] = {}
+
+
+def ast_disk_entries(path, max_bytes):
+    if path.is_symlink() or not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return {}
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("v") != 3:
+        return {}
+    entries = doc.get("entries")
+    return entries if isinstance(entries, dict) else {}
+
+
+def write_ast_disk_entries(path, snapshot, max_bytes, replace):
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        if len(raw) > max_bytes:
+            return
+        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+    except OSError:
+        return
 
 
 def _stock_worker_helpers(audit, own_fn):

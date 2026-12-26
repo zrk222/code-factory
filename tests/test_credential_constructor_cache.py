@@ -3389,6 +3389,30 @@ def test_query_index_targets_the_last_modules_body_before_unrelated_trees(
     assert batch.accepted
 
 
+def test_foreign_binding_queries_leave_unrelated_sources_unparsed(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    external = ast.parse("outside = 1")
+    source = memo.index.snapshots[paths["source.py"]]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        for roots in ((external,), tuple(external.body)):
+            assert context._owned_ast_query_facts(epoch, roots) is None
+            assert len(epoch.query_facts.waiting) == 2
+        assert list(provider.binding_occurrences(external.body, "outside"))
+        assert len(epoch.query_facts.waiting) == 2
+        nested = source.body[-1].body[0]
+        nested._security_lexical_scope = source.body[-1]
+        source.body[-1]._security_lexical_scope = source
+        assert context._owned_ast_query_facts(epoch, (nested,)) is not None
+        assert len(epoch.query_facts.waiting) == 1
+        external.body[0]._security_lexical_scope = source
+        assert context._owned_ast_query_facts(epoch, tuple(external.body)) is None
+        assert len(epoch.query_facts.waiting) == 1
+    assert batch.accepted
+
+
 def test_query_index_enrolls_only_the_modules_it_is_asked_about(query_facts_memo):
     from factoryline import import_context as context
 
@@ -4005,6 +4029,49 @@ def prepared_snapshot_inputs(tmp_path):
     assert source is not None
     source.class_chain_memo = ClassChainMemo(source, {}, {}, audit)
     return trees, fingerprints, sources, {"source": source}
+
+
+def test_ast_disk_entries_respect_exact_size_and_failed_replace(tmp_path):
+    from factoryline.runtime_audit_stateful import (
+        ast_disk_entries,
+        write_ast_disk_entries,
+    )
+
+    path = tmp_path / "fingerprints.json"
+    entries = {"one": "f" * 64}
+    write_ast_disk_entries(path, entries, 512, type(path).replace)
+    original = path.read_bytes()
+    assert ast_disk_entries(path, len(original)) == entries
+    assert ast_disk_entries(path, len(original) - 1) == {}
+    write_ast_disk_entries(path, {"one": "b" * 64}, len(original) - 1, pytest.fail)
+
+    def interrupted(temp, destination):
+        assert destination == path and temp.read_bytes() != original
+        raise OSError("interrupted replace")
+
+    write_ast_disk_entries(path, {"two": "a" * 64}, 512, interrupted)
+    assert path.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_verified_seed_is_local_to_the_prepared_snapshot(
+    tmp_path, prepared_snapshot_inputs
+):
+    from factoryline import import_context as context
+
+    trees, fingerprints, retained, owner = prepared_snapshot_inputs
+    path, tree = next(iter(trees.items()))
+    with context.prepared_security_snapshot_batch(
+        audit, tmp_path, owner, (trees, fingerprints, retained)
+    ):
+        epoch = context._FINGERPRINT_EPOCH.get()
+        assert tree not in epoch.fingerprints
+        assert epoch.verified_seeds[tree] == fingerprints[path]
+        assert context.structural_ast_fingerprint(tree) == fingerprints[path]
+        assert epoch.index.validated[path]
+    assert epoch.verified_seeds is None
+    tree.body.clear()
+    assert context.structural_ast_fingerprint(tree) != fingerprints[path]
 
 
 def _prepared_snapshot_consume(root, inputs, scanner):
