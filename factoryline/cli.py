@@ -573,6 +573,7 @@ def _build_parser(
     add_first_lap_parser(sub)
     if first_lap_only:
         return p
+    _lazy_import("cli_setup", "add_parser")(sub)
 
     agui = sub.add_parser(
         "agui", help="emit controlled, deterministic AGUI-style review events"
@@ -2235,6 +2236,7 @@ _DIRECT_ROUTES = {
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),
         ("cli_first_lap", "first-lap first-proof scan check adopt"),
+        ("cli_setup", "setup"),
         (
             "cli_review_surfaces",
             "proof-card adoption counterexample guardrail resilience explain undo config-init pulse",
@@ -4773,6 +4775,10 @@ def main(argv=None) -> int:
         print(SCAN_LEGEND)
         return 0
     root = _root_from_argv(values, Path.cwd())
+    if values[:1] == ["setup"]:
+        # Setup owns its reversible receipt. A lifecycle log would dirty dry runs
+        # and recreate the state directory immediately after --remove.
+        return int(_dispatch(values))
     read_only = is_read_only_command(values)
     try:
         code = int(_dispatch(values))

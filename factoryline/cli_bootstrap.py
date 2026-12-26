@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 _QUICK_HELP = """Code Factory - find tests that miss broken code.
-Start here:
+  Set up a repo      factory setup --dry-run
   Check staged files factory check
   Try any one test   factory first-proof --mine
   Test my change     factory first-proof --since HEAD

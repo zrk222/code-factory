@@ -28,6 +28,7 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
+from .cli_setup_plan import extra_check_blocks
 from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
@@ -1792,11 +1793,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         row, scan, paths, report["policy"], compiler=compiler
     )
     blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
-    if getattr(args, "require_complete", False) and row["full_scan_state"] != "PASS":
-        blocked = True
-        scan_actions.append(
-            "The full scan must pass. Review missing lanes with factory scan . --deep --explain."
-        )
+    blocked |= extra_check_blocks(args, row, scan, scan_actions)
     if coverage := _worker_coverage(scan):
         row["worker_coverage"] = coverage
     if args.worker_config:
