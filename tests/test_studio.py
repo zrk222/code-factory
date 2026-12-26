@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -14297,11 +14297,13 @@ def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
     assert telemetry.live_ram_percent() is None
 
 
-def test_live_codex_output_rate_only_reads_the_pinned_session(tmp_path):
-    import sqlite3
-    from contextlib import closing
+@pytest.mark.parametrize("case", ["pinned", "other-session", "outside-sessions"])
+def test_live_codex_output_rate_only_reads_the_pinned_session(
+    tmp_path, monkeypatch, case
+):
+    from types import SimpleNamespace
 
-    from factoryline.agent_contract import codex_output_rate
+    from factoryline import savings
 
     path = tmp_path / "sessions" / "rollout-thread.jsonl"
     path.parent.mkdir()
@@ -14322,17 +14324,32 @@ def test_live_codex_output_rate_only_reads_the_pinned_session(tmp_path):
         ),
         encoding="utf-8",
     )
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)")
-        db.execute("INSERT INTO threads VALUES (?,?)", ("thread", str(path)))
-        assert codex_output_rate(db, tmp_path, "thread", 14) == {
-            "output_rate": 16.0,
-            "rate_at": 13,
-        }
-        assert not codex_output_rate(db, tmp_path, "other", 14)
-        moved = path.rename(tmp_path / path.name)
-        db.execute("UPDATE threads SET rollout_path=?", (str(moved),))
-        assert not codex_output_rate(db, tmp_path, "thread", 14)
+    if case == "outside-sessions":
+        path = path.rename(tmp_path / path.name)
+    session = "other" if case == "other-session" else "thread"
+    row = (session, str(tmp_path), 512, 13, str(path))
+    with closing(sqlite3.connect(tmp_path / "state_5.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
+            "updated_at INTEGER, rollout_path TEXT)"
+        )
+        db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
+
+    # Reopen through the meter so a rejected rollout cannot hide a failed DB read.
+    monkeypatch.setattr(savings, "time", SimpleNamespace(time=lambda: 14))
+    identity = {}
+    assert savings._codex_total(tmp_path, tmp_path, session, identity) == (512, 13)
+    assert identity == (
+        {"output_rate": 16.0, "rate_at": 13} if case == "pinned" else {}
+    )
+
+
+def test_codex_output_rate_drops_sample_if_meter_closes(tmp_path):
+    from factoryline.agent_contract import codex_output_rate
+
+    db = sqlite3.connect(":memory:")
+    db.close()
+    assert codex_output_rate(db, tmp_path, "thread", 14) == {}
 
 
 def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
