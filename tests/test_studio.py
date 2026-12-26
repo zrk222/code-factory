@@ -14296,6 +14296,100 @@ def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
     assert telemetry.live_ram_percent() is None
 
 
+def test_live_codex_output_rate_only_reads_the_pinned_session(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from factoryline.agent_contract import codex_output_rate
+
+    path = tmp_path / "sessions" / "rollout-thread.jsonl"
+    path.parent.mkdir()
+    path.write_text(
+        "".join(
+            json.dumps(
+                dict(
+                    timestamp=f"1970-01-01T00:00:{n:02d}Z",
+                    type="event_msg",
+                    payload=dict(
+                        type="token_count",
+                        info=dict(total_token_usage=dict(output_tokens=n * 16)),
+                    ),
+                )
+            )
+            + "\n"
+            for n in (11, 13)
+        ),
+        encoding="utf-8",
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE threads(id TEXT, rollout_path TEXT)")
+        db.execute("INSERT INTO threads VALUES (?,?)", ("thread", str(path)))
+        assert codex_output_rate(db, tmp_path, "thread", 14) == {
+            "output_rate": 16.0,
+            "rate_at": 13,
+        }
+        assert not codex_output_rate(db, tmp_path, "other", 14)
+        moved = path.rename(tmp_path / path.name)
+        db.execute("UPDATE threads SET rollout_path=?", (str(moved),))
+        assert not codex_output_rate(db, tmp_path, "thread", 14)
+
+
+def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
+    from factoryline.agent_contract import observe_output_rate
+
+    path = tmp_path / "sample.jsonl"
+
+    def event(second, total):
+        usage = dict(output_tokens=total, input_tokens=500000 * second)
+        return (
+            json.dumps(
+                dict(
+                    timestamp=f"1970-01-01T00:00:{second:02d}Z",
+                    type="event_msg",
+                    payload=dict(
+                        type="token_count", info=dict(total_token_usage=usage)
+                    ),
+                )
+            )
+            + "\n"
+        )
+
+    path.write_text(event(10, 30) + event(12, 80) + "{", encoding="utf-8")
+    assert observe_output_rate(path, "local", 13) == {
+        "output_rate": 25.0,
+        "rate_at": 12,
+    }
+    assert not observe_output_rate(path, "local", 43)
+    for value in (0, 30, True, "80", None):
+        path.write_text(event(10, 30) + event(12, value), encoding="utf-8")
+        assert not observe_output_rate(path, "local", 13)
+
+    def reply(second, identifier, side=False):
+        return (
+            json.dumps(
+                dict(
+                    type="assistant",
+                    sessionId="local",
+                    cwd=str(tmp_path),
+                    timestamp=f"1970-01-01T00:00:{second:02d}Z",
+                    isSidechain=side,
+                    message=dict(
+                        role="assistant", id=identifier, usage=dict(output_tokens=72)
+                    ),
+                )
+            )
+            + "\n"
+        )
+
+    path.write_text(
+        reply(10, "A") + reply(11, "B") + reply(12, "X", True) + reply(13, "B"),
+        encoding="utf-8",
+    )
+    assert observe_output_rate(path, "local", 14, tmp_path)["output_rate"] == 24
+    assert not observe_output_rate(path, "other", 14, tmp_path)
+    assert not observe_output_rate(path, "local", 14, tmp_path.parent)
+
+
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
     from factoryline.telemetry import live_deadline
@@ -14320,6 +14414,15 @@ def test_live_factory_file_rack_and_cpu_samples(tmp_path):
         )
         expect(rack).to_have_text("19 files")
         assert page.evaluate("sceneInput.files") == 19
+        assert page.evaluate("sceneInput.landing") == 1
+        assert page.evaluate("""() => {
+          const next={...batch, started_at:new Date(Date.now()+100).toISOString()};
+          report(next);report(next);
+          paintOutputRate({age:"current",rate_at:Math.floor(Date.now()/1000),output_rate:32});
+          return [sceneInput.landing,document.querySelector("#output-rate b").textContent];
+        }""") == [2, "32"]
+        page.evaluate("paintOutputRate(null)")
+        expect(page.locator("#output-rate b")).to_have_text("—")
         readings = page.evaluate("""() => {
           paint({...base,project:"other",operations:[],daily_check:null});
           report({...batch,exit_code:2});

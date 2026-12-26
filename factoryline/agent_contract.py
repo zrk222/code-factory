@@ -9,6 +9,9 @@ from . import canonical_json_bytes as _canonical_encode
 from hashlib import sha256
 import json
 import math
+import os
+import sqlite3
+from datetime import datetime
 import re
 from .audit_taxonomy import (
     _ACTION_REFERENCE_FIELDS,
@@ -767,3 +770,109 @@ def run_contract_command(args: Any) -> dict[str, Any]:
         mission_digest=args.mission_digest,
         contract_digest=args.contract_digest,
     )
+
+
+def _counter_path(value):
+    if not isinstance(value, str) or not value:
+        raise ValueError("Missing workspace")
+    return Path(value.removeprefix("\\\\?\\") if os.name == "nt" else value)
+
+
+def _usage_time(value):
+    if not isinstance(value, str):
+        raise ValueError("Missing counter time")
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing timezone")
+    return stamp.timestamp()
+
+
+def _codex_output(row):
+    event = row["payload"]
+    if row.get("type") != "event_msg" or event.get("type") != "token_count":
+        return None
+    usage = event["info"]["total_token_usage"]
+    return usage["output_tokens"], None
+
+
+def _claude_output(row, session, root):
+    if (
+        row.get("type") != "assistant"
+        or row.get("isSidechain")
+        or row.get("sessionId") != session
+        or _counter_path(row.get("cwd")) != root
+    ):
+        return None
+    message = row["message"]
+    identifier = message["id"]
+    if message["role"] == "assistant" and isinstance(identifier, str) and identifier:
+        return message["usage"]["output_tokens"], identifier
+    return None
+
+
+def _output_samples(lines, session, root):
+    for raw in reversed(lines):
+        if b'"output_tokens"' not in raw:
+            continue
+        row = json.loads(raw)
+        sample = (
+            _codex_output(row) if root is None else _claude_output(row, session, root)
+        )
+        if sample:
+            count, reply = sample
+            if type(count) is not int or not 0 <= count < 2**63:
+                return
+            yield _usage_time(row["timestamp"]), count, reply
+
+
+def observe_output_rate(path, session, now, root=None):
+    """Wall-clock output between two host updates, including pauses and tool time."""
+    try:
+        with path.open("rb") as stream:
+            start = max(0, stream.seek(0, 2) - 524288)
+            stream.seek(start)
+            lines = stream.read(524288).split(b"\n")[:-1]
+        samples = _output_samples(lines[bool(start) :], session, root)
+        stamp, total, reply = next(samples)
+        if not 0 <= now - stamp <= 30:
+            return {}
+        for prev, count, prior in samples:
+            if reply is not None and prior == reply:
+                continue
+            seconds = stamp - prev
+            delta = total - count if reply is None else total
+            if 0.25 <= seconds <= 60 and delta > 0:
+                return {"output_rate": round(delta / seconds, 1), "rate_at": int(stamp)}
+            break
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        StopIteration,
+        OverflowError,
+        RecursionError,
+    ):
+        pass
+    return {}
+
+
+def codex_output_rate(db, home, session, now):
+    """Use only the active session's own regular rollout file under CODEX_HOME."""
+
+    try:
+        row = db.execute(
+            "SELECT rollout_path FROM threads WHERE id=? LIMIT 1", (session,)
+        ).fetchone()
+        path = _counter_path(row[0])
+        if (
+            path.is_relative_to(home / "sessions")
+            and path.name.endswith("-" + session + ".jsonl")
+            and path.is_file()
+            and path.resolve() == home.resolve() / path.relative_to(home)
+        ):
+            return observe_output_rate(path, session, now)
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
+        pass
+    return {}

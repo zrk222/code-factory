@@ -1810,6 +1810,10 @@
     #usage-delta[data-live=true] {color:var(--accent);font-weight:650}
     #pair-count {font-variant-numeric:tabular-nums}
     #brief-event {font-size:clamp(11px,2.65cqi,.8rem);font-weight:650;line-height:1.5;color:var(--muted);overflow-wrap:anywhere}
+    .meter-stream {display:flex;align-items:center;gap:6px;justify-content:space-between}
+    #output-rate {margin-left:auto;white-space:nowrap;font:600 11px/1.45 ui-monospace,monospace;
+      padding:0 5px;background:#102435;color:#cdeafa;border:1px solid #496679;border-radius:4px}
+    #output-rate b {color:#70f3ca;font-variant-numeric:tabular-nums}
     #brief-event[data-tone="saved"] {color:var(--accent)}
     #brief-event[data-tone="more"] {color:var(--warm)}
     #brief-event[data-tone="stale"] {color:var(--muted);font-style:italic}
@@ -2864,7 +2868,10 @@
           <span id="pair-count">No matched runs</span>
           <button id="meter-open" type="button" aria-controls="token-lab" aria-label="Usage details">Details</button>
         </div>
-        <div id="brief-event" role="status" aria-atomic="true" hidden></div>
+        <div class="meter-stream">
+          <div id="brief-event" role="status" aria-atomic="true" hidden></div>
+          <span id="output-rate" title="Output tokens per second between recent editor reports, including tool time. A dash means no fresh sample."><b>—</b> tok/s</span>
+        </div>
         <span id="meter-warning" role="status" hidden></span>
       </article>
     </section>
@@ -3717,6 +3724,7 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
+      if(paused) paintOutputRate(null);
       agentFrameAt=null;
       paintAgent();
       if (paused) {pilotCheck.disabled=true; resetScope();}
@@ -4583,8 +4591,20 @@
         "Model family unavailable for recent sessions.";
       if (line.textContent!==text) line.textContent=text;
     }
+    let rateTimer;
+    function paintOutputRate(native) {
+      const value=document.querySelector("#output-rate b");
+      clearTimeout(rateTimer);
+      const age=Date.now()-native?.rate_at*1000, rate=native?.output_rate;
+      const recent=Number.isFinite(rate) && rate>0 && age>=0 && age<30000 &&
+        !paused && !failures && !document.hidden && native.age==="current";
+      value.textContent=recent?rate.toLocaleString(undefined,{maximumFractionDigits:1}):"—";
+      if (recent) rateTimer=setTimeout(()=>{value.textContent="—";},30000-age);
+    }
     const runDefinition=document.getElementById("meter-definition").textContent;
+    document.addEventListener("visibilitychange",()=>{ if (document.hidden) paintOutputRate(null); });
     function paintTokenSavings(savings, usage, host, local, thread, native, observed, sessionPairs, projection, totals) {
+      paintOutputRate(native);
       const editor=totals?.editor==="claude"?"Claude":totals?.editor==="codex"?"Codex":null;
       if(editor){
         savings=sessionPairs=usage=local=null;
@@ -4605,7 +4625,7 @@
       document.getElementById("manual-pair").hidden=Boolean(editor || native);
       paintBriefEvent(editor,context);
       document.getElementById("meter-period").textContent=tracked?"Since install":"Workspace";
-      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing.":runDefinition);
+      document.getElementById("meter-definition").textContent=(tracked?"Current session follows this IDE session across tabs and restarts. Since install includes only observed sessions in this editor. Codex counts increases after the first reading. Claude counts distinct replies including cached input. Earlier or missed activity is unknown. ":"Current session starts when Live opens. ")+(unit?"Used counts host tokens. Other columns compare each distinct CF brief against its full JSON in "+unit+". Smaller reports do not measure billing. The tok/s meter measures generated output between recent editor updates, including tool time. It clears after 30 seconds.":runDefinition);
       paintComparison(unit?context.lifetime:savings, "lifetime",unit);
       paintComparison(unit?context.session:sessionPairs, "session",unit);
       if(editor && !context) {
@@ -6761,7 +6781,7 @@
       const sunDir=M.norm([-.5,1.15,.78]);
       const sunView=M.mul(M.flat(9.6,6.2,1,34),M.look(sunDir.map((v,i)=>v*16+[-.6,.6,-.4][i]),[-.6,.6,-.4]));
 
-      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, camera=null, closed=0, lifted=0, barrier=0, stir=0;
+      let state=null, visible=false, frame=0, before=0, clock=0, sealClock=-1, rackClock=-1, camera=null, closed=0, lifted=0, barrier=0, stir=0;
       let pointer=[0,0], lean=[0,0], lost=false, lamps=null, ready=false, fence=null;
       // While work runs, every machine turns. drive is 1 at the station doing the work and lower at the others.
       let line=0, drive=[0,0,0,0], phase=[0,0,0,0];
@@ -6771,7 +6791,7 @@
         // The whole line stays in the picture. The camera only turns toward the active or failed station.
         const at=state.mode==="run"?[...state.active]:state.focus, pull=at.length?at.reduce((sum,i)=>sum+STATION_X[i],0)/at.length/STATION_X[3]:0;
         const spots=sealClock>=0?[3]:[], near=aspect<3.2 && spots.length && spots.length<4;
-        const low=near?STATION_X[Math.min(...spots)]-1.55:-6.6, high=near?STATION_X[Math.max(...spots)]+1.55:6.35;
+        const low=near?STATION_X[Math.min(...spots)]-1.55:-6.6, high=near && rackClock<0?STATION_X[Math.max(...spots)]+1.55:8.18;
         const box=[]; for (const x of [low,high]) for (const y of [0,near?3.15:3.35]) for (const z of [-1.3,1.35]) box.push([x,y,z]);
         if (high>4.8) for (const x of [4.15,5.45]) box.push([x,4.25,-.2]);
         const target=[(low+high)/2,1.25,0], yaw=near?.46-.12*wide:.66-.42*wide+pull*.09, pitch=near?.33:.44-.1*wide;
@@ -6796,8 +6816,16 @@
         const dwell=beat<.52?0:Math.sin((beat-.52)/.48*Math.PI);
         const pip=state.dark?[.36,1,.75]:[.02,.62,.42];
         add("hall",M.unit(),theme.strip.map(v=>v*(state.mode==="stop"?.25:1)),[...theme.hall,1]);
-        for(let i=0;i<Math.min(12,state.files);i++)
-          add("folder",move(7.385,.29+Math.floor(i/4)*.71+i%4*.154,-.26),[0,0,0]);
+        const stack=Math.min(12,state.slots);
+        for(let i=0;i<stack;i++) {
+          const y=.29+Math.floor(i/4)*.71+i%4*.154;
+          if(i!==stack-1 || rackClock<0) { add("folder",move(7.385,y,-.26),[0,0,0]); continue; }
+          // Arc from Receipt, then slide into the shelf from the open front.
+          const t=clamp(rackClock/.68,0,1), u=ease(t), drop=clamp((rackClock-.68)/.32,0,1);
+          const rise=Math.sin(Math.PI*t), settle=Math.sin(Math.PI*drop)*.055;
+          const place=move(4.8+2.585*u,2.8+(y-2.8)*u+rise*.87+settle,1.15-.3*u-1.11*ease(drop));
+          add("folder",chain(place,turnZ(-.28*rise),turnY(.32*rise)),[.04,.35,.22]);
+        }
         [6.5,7.4,8.3,9.2].forEach((x,i)=>add("medal",move(x,3.5,-3.32),[0,0,0],state.badges[i]?[1.35,.98,.4,1]:[.3,.34,.4,1]));
         add("belt",M.unit(),[0,0,0]);
         add("slats",move(run?(travel*PART_GAP)%.4:0,0,0),[0,0,0]);
@@ -6859,6 +6887,14 @@
         if (run && shown.pressed>.4) glow([1.6,1.2,.45],.7*shown.pressed,top(theme.run),.8*share(2));
         if (state.sealed) glow([4.8,3.4,-.45],1.25,top(theme.good),state.dark?.55:.34);
         if (run) for (let i=0;i<5;i++) { const t=(phase[0]*.8+i/5)%1; glow([-4.9+Math.sin(i*5)*.3,3.15+t*.7,-.1+Math.cos(i*7)*.3],.09,top(theme.run),(1-t)*.8*share(0)); }
+        if (rackClock>.73 && rackClock<1.38) {
+          const f=(rackClock-.73)/.65, y=.29+Math.floor((Math.min(12,state.slots)-1)/4)*.71;
+          for (let j=0;j<12;j++) {
+            const a=j*Math.PI/6, radius=.28+f*(.65+.3*(j%2));
+            glow([7.385+radius*Math.cos(a),y+.4+radius*Math.sin(a)+.34*f,.68],.096,
+              j%2?[1,.72,.16]:[.18,1,.72],1-f);
+          }
+        }
         if (shown.burst<1) {
           const t=sealClock, fade=1-shown.burst, color=[[.12,.85,.58],[.25,.68,.95],[1,.75,.25],[.7,.52,1]];
           quad([4.8,3.4,-.1],right.map(v=>v*(.5+t*2.2)),up.map(v=>v*(.5+t*2.2)),3,top(theme.good),fade*.9);
@@ -6936,9 +6972,10 @@
             phase=phase.map((v,i)=>v+step*(.4+.6*drive[i]));
           }
         }
+        if (rackClock>=0) { rackClock+=step; if (still || rackClock>=1.38) rackClock=-1; }
         if (sealClock>=0) { sealClock+=step; if (still || sealClock>=SEAL_SECONDS) sealClock=-1; }
         return camera.some((v,i)=>v!==aim[i]) || lamps.some((c,i)=>c.some((v,k)=>v!==lights[i][k])) || closed!==Number(state.sealed) ||
-          barrier!==Number(state.mode==="wait") || stir!==Number(!still && state.mode==="run") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0;
+          barrier!==Number(state.mode==="wait") || stir!==Number(!still && state.mode==="run") || lean.some((v,i)=>v!==(still?0:pointer[i])) || sealClock>=0 || rackClock>=0;
       }
       function tick(now) {
         frame=0;
@@ -6963,6 +7000,8 @@
       canvas.parentElement.dataset.quality=slow?"software":"full";
       return {
         update(next) {
+          if (!next.animate || !next.slots || next.mode==="stop" || next.project!==state?.project) rackClock=-1;
+          else if (next.landing && state && next.landing!==state.landing) rackClock=0;
           state=next;
           // The celebration belongs to a seal that still holds.
           if (!next.sealed || next.mode!=="idle") sealClock=-1;
@@ -7015,15 +7054,20 @@
       setTimeout(sampleLoad,2000);
     }
     setTimeout(sampleLoad,0);
+    let landing=0, shelfProject;
+    function finishedBatch(op) {
+      return op.brick==="factory" && ["check","scan"].includes(op.action) && op.status==="finished" &&
+        op.exit_code===0 && op.verdict==="PASS" && pinOK(op.receipt_sha256) &&
+        (op.action==="check" ? !op.observations : op.observations===0) && !op.policy_gaps?.length && !op.history_only;
+    }
     function completedBatch(data) {
       // The rack records completed work, independent of the current proof light.
+      const latest=data.operations?.find(finishedBatch);
+      if (Number.isSafeInteger(latest?.completed_files) && latest.completed_files>0) return latest.completed_files;
       const check=data.daily_check, count=check?.evidence?.files;
       if (check?.receipt_bound && pinOK(check.receipt_sha256) && check.verdict==="PASS" &&
           ["passed","repair"].includes(check.milestone) && Number.isSafeInteger(count) && count>0) return count;
-      const batch=data.operations?.find(op=>op.brick==="factory" && op.action==="scan" &&
-        op.status==="finished" && op.exit_code===0 && op.verdict==="PASS" && pinOK(op.receipt_sha256) &&
-        Number.isSafeInteger(op.completed_files) && op.completed_files>0);
-      return batch?.completed_files || 0;
+      return 0;
     }
     const sealBanner=pilotNode("hud-seal"), awardNodes=[...trail.querySelectorAll(".award")];
     let foundryScene, sceneInput, sceneKey, gameKey, receiptTotal=null, levels=[null,null,null,null], streak=0;
@@ -7198,6 +7242,14 @@
       if (!past) return [];
       const fresh=ended.filter(op=>!past.ended.has(key(op)) && !notRun(op) &&
         (past.live.has(key(op)) || Date.parse(op.started_at)>=past.newest));
+      const deposited=fresh.filter(finishedBatch);
+      if(deposited.length) {
+        landing+=deposited.length;
+        const counter=pilotNode("rack-count");
+        if(!reducedMotion.matches && floor.dataset.toneMode==="solo") counter.animate([
+          {transform:"scale(1)"},{transform:"scale(1.1)",backgroundColor:"#087253",color:"#fff"},
+          {transform:"scale(1)"}],{duration:560,delay:650});
+      }
       const scan=rows.find(op=>op.brick==="factory" && op.action==="scan");
       if (!resultSign.hidden && (!scan || data.active_by_brick?.factory || fresh.some(needsReview))) clearScanSign();
       if (scan && fresh.includes(scan) && scan.status==="finished" && !scan.resolved && !scan.history_only && !data.active_by_brick?.factory) {
@@ -7255,9 +7307,12 @@
       jump.dataset.repair=String(repair);
       const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
       if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
+      if(shelfProject!==data.project) { shelfProject=data.project; landing=0; seenWork=undefined; }
       noteFinishedWork(data,stopped);
+      const files=completedBatch(data), batches=(data.operations||[]).filter(finishedBatch);
+      const slots=batches.length?batches.reduce((n,row)=>n+(Number.isSafeInteger(row.completed_files)&&row.completed_files>0?row.completed_files:1),0):files;
       const line=JSON.stringify([work.map(o=>[o.brick,o.action]),detail,busy,issues,attentionCount.dataset.summary,waiting,paused,failures>0,
-        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse]);
+        transition?.started_at,pin,check?.receipt_sha256,scopeData?.state,trouble,glimpse,shelfProject,landing,slots,files]);
       if (line===lastLine) return paintScene();
       lastLine=line;
       pilotNode("pro-summary").textContent=detail;
@@ -7290,9 +7345,10 @@
       }
       if (!transition) delete floor.dataset.handoff;
       const busyStations=new Set((busy?[...stations]:glimpse||[]).map(name=>STAGE_KEYS.indexOf(name)).filter(i=>i>=0));
-      const files=completedBatch(data);
-      pilotNode("rack-count").textContent=files.toLocaleString()+(files===1?" file":" files");
-      sceneInput={files,mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
+      const rack=pilotNode("rack-count");
+      rack.textContent=files?files.toLocaleString()+(files===1?" file":" files"):batches.length?batches.length+(batches.length===1?" pass":" passes"):"0 files";
+      rack.title="Up to 12 recent folders · latest file count when available, otherwise passed scans and checks for this project";
+      sceneInput={files,slots,landing,project:shelfProject,mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
         focus:trouble.length?trouble:waiting?[2,3]:[]};
       paintScene();
       if (!pin) { delete floor.dataset.justSealed; sealBanner.hidden=true; }

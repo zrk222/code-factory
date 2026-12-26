@@ -15,6 +15,12 @@ from threading import Lock
 import time
 from typing import Any
 
+from .agent_contract import (
+    _counter_path,
+    _usage_time,
+    codex_output_rate,
+    observe_output_rate,
+)
 from .run_metrics import RUN_SCHEMA, _atomic_json, _normalize_usage
 from . import CodedError
 from itertools import islice
@@ -783,9 +789,9 @@ def _native_snapshot(root, host, session, home, window):
         if not home.is_absolute():
             return None
         if host == "codex":
-            total, stamp = _codex_total(root, home, session)
+            total, stamp = _codex_total(root, home, session, identity)
         elif host == "claude":
-            total, stamp, reply = _claude_latest(root, home, session)
+            total, stamp, reply = _claude_latest(root, home, session, identity)
             if reply:
                 identity["reply"] = reply
         else:
@@ -811,7 +817,7 @@ def _meter_file(home, path):
     return path
 
 
-def _codex_total(root, home, session):
+def _codex_total(root, home, session, identity):
     path = _meter_file(home, home / "state_5.sqlite")
     try:
         db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.02)
@@ -821,31 +827,17 @@ def _codex_total(root, home, session):
                 "SELECT tokens_used, updated_at, cwd FROM threads WHERE id=? LIMIT 1",
                 (session,),
             ).fetchone()
+            if _counter_path(cwd) not in (root, root.parent):
+                raise ValueError("Different workspace")
+            identity.update(codex_output_rate(db, home, session, time.time()))
         finally:
             db.close()
     except sqlite3.Error as exc:
         raise ValueError("Host counter unavailable") from exc
-    if _counter_path(cwd) not in (root, root.parent):
-        raise ValueError("Different workspace")
     return total, stamp
 
 
-def _counter_path(value):
-    if not isinstance(value, str) or not value:
-        raise ValueError("Missing workspace")
-    return Path(value.removeprefix("\\\\?\\") if os.name == "nt" else value)
-
-
-def _usage_time(value):
-    if not isinstance(value, str):
-        raise ValueError("Missing counter time")
-    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if stamp.tzinfo is None:
-        raise ValueError("Missing timezone")
-    return stamp.timestamp()
-
-
-def _claude_latest(root, home, session):
+def _claude_latest(root, home, session, identity):
     from .telemetry import _linked_session_root, read_reply_window
 
     project = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
@@ -878,7 +870,9 @@ def _claude_latest(root, home, session):
             hashlib.sha256(identifier.encode()).hexdigest() if identifier else None,
         )
 
-    return read_reply_window(_meter_file(home, path), session, decode)
+    path = _meter_file(home, path)
+    identity.update(observe_output_rate(path, session, time.time(), root))
+    return read_reply_window(path, session, decode)
 
 
 def _opencode_latest(root):
