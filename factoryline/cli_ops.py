@@ -13,6 +13,7 @@ from typing import Any
 
 from . import repo_coordination
 from .repo_coordination import (
+    WORKSPACE_GIT_ERRORS,
     _janitor_head as _janitor_head,
     _janitor_selected as _janitor_selected,
     _janitor_changed as _janitor_changed,
@@ -61,13 +62,11 @@ from dataclasses import asdict
 from io import BytesIO
 from itertools import chain
 from itertools import islice
-from subprocess import TimeoutExpired
 from types import SimpleNamespace
 import hashlib
 import os
 import re
 import shutil
-import subprocess
 
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
@@ -1155,6 +1154,15 @@ def _janitor_lead_reviews(
     return reviews
 
 
+def _janitor_json(executable, arguments, directory, failure, *, env=None):
+    from .assembly_process import run_cli_detailed
+
+    result = run_cli_detailed(executable, arguments, directory, timeout=90, env=env)
+    if not result["ok"]:
+        raise ValueError(failure)
+    return json.loads(result["stdout"])
+
+
 def _janitor_core_guard(stage: Path) -> list[dict]:
     if not any(name.startswith("GIT_") for name in os.environ):
         return guard(stage)
@@ -1164,16 +1172,13 @@ def _janitor_core_guard(stage: Path) -> list[dict]:
         "from factoryline.the_janitor_core import guard;"
         "print(json.dumps(guard(sys.argv[2])))"
     )
-    process = subprocess.run(
-        [sys.executable, "-I", "-c", code, source, str(stage)],
+    return _janitor_json(
+        sys.executable,
+        ["-I", "-c", code, source, str(stage)],
+        Path.cwd(),
+        "Could not review the isolated Git snapshot",
         env=_janitor_sandbox_git(),
-        capture_output=True,
-        timeout=180,
-        check=False,
     )
-    if process.returncode:
-        raise ValueError("Could not review the isolated Git snapshot")
-    return json.loads(process.stdout)
 
 
 _JANITOR_HISTORY_COMMITS = 500
@@ -1354,7 +1359,7 @@ def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) ->
             input=_janitor_history_tips(snapshot),
         )
         at_head = _janitor_head_blob(root, head, path) == oid if head else None
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {**unknown, "limitation": "git_evidence_unavailable"}
     events = {**unknown, **_janitor_history_event_rows(raw, path, oid, at_head)}
     commits = events["observed_introduction_commits"]
@@ -1362,7 +1367,7 @@ def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) ->
         return events
     try:
         refs, limited = _janitor_history_ref_ancestry(root, snapshot, commits)
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {
             **events,
             "coverage": "INCOMPLETE",
@@ -1415,7 +1420,7 @@ def _janitor_blame_head_leads(root: Path, snapshot: bytes, path: str) -> dict:
             _janitor_private_git(root, "rev-parse", "--is-shallow-repository").strip()
             == b"true"
         )
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {"coverage": "INCOMPLETE", "limitation": "git_evidence_unavailable"}
     events = _janitor_history_events(root, snapshot, oid, path)
     if (shallow or len(matches) > _JANITOR_HISTORY_LEADS) and not events["limitation"]:
@@ -1577,7 +1582,7 @@ def _janitor_history_role_snapshot(
             _, state, report = _janitor_classify(
                 stage, leads, {name: pair[1] for name, pair in bindings.items()}
             )
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return "SNAPSHOT_UNAVAILABLE", {}, {}
     status = "CAPTURED" if state == "CLASSIFIED" else "CLASSIFIER_INCOMPLETE"
     return status, report, bindings
@@ -2242,19 +2247,12 @@ def _janitor_time(value: str | None) -> Any:
 
 
 def _janitor_hsf_command(executable: str, directory: Path, arguments: list[str]) -> Any:
-    result = subprocess.run(
-        [executable, *arguments],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=90,
+    return _janitor_json(
+        executable,
+        arguments,
+        directory,
+        "Janitor HSF policy failed its compile or structured execution gate",
     )
-    if result.returncode:
-        raise ValueError(
-            "Janitor HSF policy failed its compile or structured execution gate"
-        )
-    return json.loads(result.stdout)
 
 
 def _janitor_hsf_stage(directory: Path, key: Any) -> tuple[Path, Path, Path]:
@@ -3043,11 +3041,9 @@ def _run_janitor(args: Any) -> int:
             workspace = Path(body["repo"]) if args.janitor_cmd == "blame" else root
             result = _janitor_store(workspace, body, key, args.receipt_out)
     except (
-        OSError,
-        ValueError,
+        *WORKSPACE_GIT_ERRORS,
         TypeError,
         KeyError,
-        TimeoutExpired,
         CodedRuntimeError,
         EnterpriseReceiptError,
     ) as exc:
@@ -3116,7 +3112,7 @@ def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
             history=args.history,
             allowlist=allowlist,
         )
-    except (OSError, ValueError, TimeoutExpired) as error:
+    except WORKSPACE_GIT_ERRORS as error:
         body = _janitor_body(
             "guard",
             root=str(root),
