@@ -873,6 +873,8 @@ def _prepare_test_oracle_scan(
         relative, audit._pytest_collection_settings(test_file_patterns)["python_files"]
     )
     if not (unittest_methods or inherited or pytest_file):
+        tree.__dict__.pop("_oracle_async_runner_fixtures", None)
+        tree.__dict__.pop("_oracle_mock_fixture_provenance", None)
         return False, oracle_aliases, set(), set(), unittest_methods, {}, inherited
     tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
     tree._oracle_mock_fixture_provenance = context.get("mock_fixture_provenance", {})

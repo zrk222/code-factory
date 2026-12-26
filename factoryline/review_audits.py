@@ -2626,7 +2626,7 @@ def _helper_has_oracle(
             scoped,
             None,
             frozenset(vacuous),
-            _test_oracle_body_nodes(node, dict(scoped)),
+            tuple(_test_oracle_body_nodes(node, dict(aliases))),
         ]
         memo[id(node)] = facts
     nodes = facts[5]

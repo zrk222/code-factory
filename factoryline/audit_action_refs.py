@@ -3760,15 +3760,16 @@ def _valid_owned_roots(query_facts, roots) -> bool:
     if valid_roots is None:
         valid_roots = set()
         query_facts.valid_roots = valid_roots
-    try:
-        if roots in valid_roots:
-            return True
-    except TypeError:
-        return False
+    cacheable = type(roots) is tuple and all(
+        type(n).__eq__ is object.__eq__ and type(n).__hash__ is object.__hash__
+        for n in roots
+    )
+    if cacheable and roots in valid_roots:
+        return True
     nodes = query_facts.nodes
     if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
         return False
-    if all(type(node).__eq__ is object.__eq__ for node in roots):
+    if cacheable:
         valid_roots.add(roots)
     return True
 

@@ -10069,3 +10069,55 @@ def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
     assert audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree) == []
     ut_findings = audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", ut_tree)
     assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in ut_findings)
+
+    # 4. EGM regression: stale oracle fixture sidecars are cleared on non-test skip.
+    prod_tree._oracle_async_runner_fixtures = {"stale": True}
+    prod_tree._oracle_mock_fixture_provenance = {"stale": True}
+    audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree)
+    assert not hasattr(prod_tree, "_oracle_async_runner_fixtures")
+    assert not hasattr(prod_tree, "_oracle_mock_fixture_provenance")
+
+    # 5. EGM regression: _security_scope_request_aliases without bind_security_call_scopes
+    # still pops non-import assignment shadowing matching the uncached path.
+    unbound_tree = ast.parse(
+        "import flask as f\ndef shadow():\n    f = object()\n    return f\n"
+    )
+    unbound_fn = unbound_tree.body[1]
+    tok2 = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(unbound_tree)
+    )
+    try:
+        u1 = scs._security_scope_request_aliases(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        u2 = scs._security_scope_request_aliases_uncached(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        assert u1 == u2 == {}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(tok2)
+
+    # 6. EGM regression: _valid_owned_roots handles unhashable list roots without TypeError drain.
+    from types import SimpleNamespace
+
+    n = ast.Pass()
+    qf = SimpleNamespace(nodes={id(n): (n, n)})
+    assert scan_pool._valid_owned_roots(qf, [n]) is True
+    assert scan_pool._valid_owned_roots(qf, (n,)) is True
+    assert (n,) in qf.valid_roots
+
+    # 7. EGM regression: _helper_has_oracle keeps outer aliases for comprehension target shadowing.
+    h_tree = ast.parse(
+        "from mod import check\n"
+        "def wrapper():\n"
+        "    check = lambda x: x\n"
+        "    return [check(x) for check in [1, 2]]\n"
+    )
+    assert not audit._helper_has_oracle(
+        {},
+        h_tree.body[1],
+        {"check": "mod.check"},
+        {"check"},
+        unittest_context=False,
+        require_strong=True,
+    )
