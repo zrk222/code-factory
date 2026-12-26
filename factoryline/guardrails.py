@@ -687,3 +687,55 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
             "additionalContext": context,
         }
     return reply
+
+
+def _local_display(env):
+    """Detect whether the current environment has a local desktop display."""
+    import sys
+
+    if any(
+        env.get(k)
+        for k in (
+            "CI",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "VSCODE_REMOTE_NAME",
+            "GITHUB_ACTIONS",
+            "SSH_TTY",
+            "CODESPACES",
+            "PYTEST_CURRENT_TEST",
+            "T3CODE_THREAD_ID",
+            "VSCODE_AGENT_FOLDER",
+            "FACTORY_LIVE_OPERATION",
+        )
+    ):
+        return False
+    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
+        return False
+    return sys.platform in ("win32", "darwin") or bool(
+        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+    )
+
+
+def _shell_host(env, editor_host):
+    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("DEEPSEEK_SESSION_ID"):
+        return "deepseek"
+    return editor_host(env)
+
+
+def _editor_host(env):
+    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
+        return "jetbrains"
+    if (
+        env.get("CURSOR_TRACE_ID")
+        or env.get("TERM_PROGRAM") == "cursor"
+        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
+    ):
+        return "cursor"
+    if env.get("TERM_PROGRAM") == "vscode":
+        return "vscode"
+    return None

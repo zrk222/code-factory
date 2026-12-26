@@ -18,65 +18,30 @@ With --detailed-exit-codes · 0=PASS, 1=FINDINGS, 2=BLOCKED, 3=ENTITLEMENT, 4=IN
 
 
 def _local_display(env):
-    import sys
+    from .guardrails import _local_display as check
 
-    if any(
-        env.get(k)
-        for k in (
-            "CI",
-            "SSH_CONNECTION",
-            "SSH_CLIENT",
-            "VSCODE_REMOTE_NAME",
-            "GITHUB_ACTIONS",
-            "SSH_TTY",
-            "CODESPACES",
-            "PYTEST_CURRENT_TEST",
-            "T3CODE_THREAD_ID",
-            "VSCODE_AGENT_FOLDER",
-            "FACTORY_LIVE_OPERATION",
-        )
-    ):
-        return False
-    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
-        return False
-    return sys.platform in ("win32", "darwin") or bool(
-        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
-    )
+    return check(env)
 
 
 def _shell_host(env, editor_host):
-    """Match local shell integrations without importing any IDE or browser SDK."""
+    from .guardrails import _shell_host as detect
 
-    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
-        return "claude"
-    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
-        return "opencode"
-    if env.get("DEEPSEEK_SESSION_ID"):
-        return "deepseek"
-    return editor_host(env)
+    return detect(env, editor_host)
 
 
 def _editor_host(env):
-    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
-        return "jetbrains"
-    if (
-        env.get("CURSOR_TRACE_ID")
-        or env.get("TERM_PROGRAM") == "cursor"
-        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
-    ):
-        return "cursor"
-    if env.get("TERM_PROGRAM") == "vscode":
-        return "vscode"
-    return None
+    from .guardrails import _editor_host as detect
+
+    return detect(env)
 
 
 def check_exit_code(verdict: str) -> int:
-    """Only completed advisory outcomes and an explicit no-op may exit zero."""
+    """Exit zero for PASS, WARN or NO_CHANGES."""
     return 0 if verdict in ("PASS", "WARN", "NO_CHANGES") else 2
 
 
 def canonical_json_bytes(value: object) -> bytes:
-    """Strict UTF-8 receipt encoding shared by byte-equivalent producers."""
+    """Strict UTF-8 receipt encoding."""
     return _json.dumps(
         value,
         ensure_ascii=False,
@@ -87,14 +52,14 @@ def canonical_json_bytes(value: object) -> bytes:
 
 
 def canonical_json_compat_bytes(value: object) -> bytes:
-    """Preserve existing UTF-8 receipt bytes, including legacy non-finite values."""
+    """Legacy UTF-8 encoding allows non-finite values."""
     return _json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=True
     ).encode("utf-8")
 
 
 def canonical_ascii_json_compat_bytes(value: object) -> bytes:
-    """Preserve existing ASCII-escaped receipt bytes and non-finite handling."""
+    """Preserve legacy ASCII receipt encoding."""
     return _json.dumps(
         value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=True
     ).encode("utf-8")
@@ -111,19 +76,19 @@ def canonical_sha(value: object) -> str:
 
 
 def canonical_or_bytes_sha(value: object) -> str:
-    """Hex SHA-256 of raw bytes, or of strict canonical JSON for other values."""
+    """Hash bytes directly or encode as strict JSON."""
     return sha256_hex(
         value if isinstance(value, bytes) else canonical_json_bytes(value)
     )
 
 
 def compat_sha(value: object) -> str:
-    """Hex SHA-256 of legacy-compatible UTF-8 canonical JSON."""
+    """Hash legacy UTF-8 JSON."""
     return sha256_hex(canonical_json_compat_bytes(value))
 
 
 def ascii_compat_sha(value: object) -> str:
-    """Hex SHA-256 of legacy-compatible ASCII canonical JSON."""
+    """Hash legacy ASCII JSON."""
     return sha256_hex(canonical_ascii_json_compat_bytes(value))
 
 
@@ -147,7 +112,7 @@ def read_bounded(stream, limit: int) -> bytes:
 
 
 def file_sha256(path) -> str:
-    """Hex SHA-256 of a file, streamed in 1 MiB chunks."""
+    """Stream SHA-256 in 1 MiB chunks."""
     digest = hashlib.sha256()
     with _Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -165,7 +130,7 @@ def atomic_text(path, content: str) -> str:
 
 
 def is_sha256_hex(value: object) -> bool:
-    """True for a lowercase 64-character hexadecimal digest string."""
+    """Check for 64 lowercase hex digits."""
     return (
         isinstance(value, str)
         and len(value) == 64
@@ -179,12 +144,12 @@ def utc_now() -> _datetime:
 
 
 def utc_iso() -> str:
-    """Current UTC time as ISO-8601 with microseconds and +00:00."""
+    """ISO UTC with microseconds and +00:00."""
     return utc_now().isoformat()
 
 
 def utc_stamp() -> str:
-    """Current UTC time as second-precision ISO-8601 with a Z suffix."""
+    """ISO UTC seconds with Z suffix."""
     return utc_now().replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 

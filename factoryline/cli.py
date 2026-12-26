@@ -606,6 +606,9 @@ def _build_parser(
     from .cli_review_surfaces import add_parser as add_review_surface_parsers
 
     add_review_surface_parsers(sub)
+    from .precision_memory import add_parser as add_precision_parser
+
+    add_precision_parser(sub)
 
     from .cli_runtime_proof import add_parser as add_runtime_proof_parsers
 
@@ -2246,6 +2249,7 @@ _DIRECT_ROUTES = {
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),
         ("cli_app", "app"),
+        ("precision_memory", "precision"),
     )
     for command in commands.split()
 }
