@@ -39,7 +39,7 @@ from .proof_delta_telemetry import (
 )
 from .telemetry import live_deadline, project_usage
 from .telemetry import _audit_history, _daily_policy_counts, _language_summary
-from .telemetry import reviewed_finding_count
+from .telemetry import reviewed_finding_count, live_ram_percent as live_ram_percent
 from .first_lap import _static_findings, _utc_today
 import stat
 from functools import lru_cache

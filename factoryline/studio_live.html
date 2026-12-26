@@ -1912,6 +1912,17 @@
     .game-hud [hidden] {display:none}
     .game-hud button:focus-visible,[data-cf-mode="factory"] .foundry-stage-pills button:focus-visible {outline:3px solid var(--accent);outline-offset:-1px}
     .game-hud svg {width:15px;height:15px;flex:none;fill:currentColor}
+    #game-hud .cpu-panel {color:#c5fbe9;background:#112333;border-color:#486477;
+      font:700 .75rem/1.1 ui-monospace,monospace;gap:3px;padding:2px 5px;pointer-events:none;min-height:27px}
+    #game-hud .cpu-panel svg {width:clamp(34px,9vw,100px);height:18px;fill:none}
+    .cpu-panel span {min-width:4ch;text-align:right}
+    #game-hud .cpu-panel:first-of-type {margin-left:auto}
+    #rack-count {display:none}
+    [data-cf-mode="factory"] #rack-count {display:block;grid-area:3/1;place-self:end end;z-index:1;
+      color:#dffdf3;background:#102737;border:1px solid #58778b;border-radius:5px;
+      margin:0 7px 6px;padding:4px 7px;font:700 12px/1.1 ui-monospace,monospace;pointer-events:none}
+    #rack-count::before {content:"";display:inline-block;width:10px;height:8px;margin-right:6px;
+      border:solid #75e5c5;border-width:0 1px 2px;background:repeating-linear-gradient(to top,#75e5c5 0 1px,transparent 1px 3px)}
     #hud-streak svg {color:var(--muted)}
     #hud-streak[data-hot="true"] svg {color:var(--warm)}
     .hud-medals {display:inline-flex;gap:3px}
@@ -2137,6 +2148,24 @@
 
       /* Floor console */
       .foundry-top,.game-hud>* {border-radius:6px;background:var(--fx-key),color-mix(in srgb,var(--panel) 95%,transparent);box-shadow:inset 0 1px 0 var(--fx-hi),0 2px 0 var(--fx-edge)}
+      #game-hud {gap:5px;align-items:center}
+      #game-hud button {min-height:27px;padding:2px 5px;font-size:.8125rem;gap:4px;position:relative}
+      #game-hud button::before {content:"";position:absolute;inset:-7px 0 -10px}
+      #hud-streak svg {width:12px;height:12px}
+      #hud-badges .hud-medals {gap:2px}
+      #hud-badges .hud-medals i {width:10px;height:10px}
+      .game-hud .cpu-panel {background:#112333;color:#c5fbe9;border-color:#486477;box-shadow:inset 0 1px 3px #0008}
+      #ram-panel {color:#cceaff}
+      @media (max-width:475px) {
+        #hud-badges .hud-medals {display:none}
+        #game-hud .cpu-panel {padding-inline:3px;gap:2px}
+      }
+      @media (max-width:390px) {
+        #game-hud {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));row-gap:9px}
+        #game-hud>* {justify-content:center}
+        #game-hud .cpu-panel:first-of-type {margin-left:0}
+        #game-hud .cpu-panel svg {flex:1;max-width:90px}
+      }
       .foundry-stage-pills {gap:2px;background:var(--fx-edge);border-top:2px solid var(--fx-edge)}
       .foundry-stage-pills button {background:var(--fx-key),var(--panel-2);font-family:var(--fx-label);letter-spacing:.03em}
       .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:var(--fx-key),color-mix(in srgb,var(--accent) 14%,var(--panel-2))}
@@ -3056,8 +3085,23 @@
         <div id="game-hud" class="game-hud">
           <button type="button" id="hud-streak"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.6 0c.5 2.9-3.9 4.4-3.9 8.2 0 .7.2 1.3.5 1.8-1-.4-1.6-1.4-1.6-2.6C2.500 8.500 2 9.700 2 11c0 3 2.700 5 6 5s6-2.100 6-5.300C14 6.200 9.700 5 8.600 0Zm-.4 14.200c-1.300 0-2.200-.8-2.200-2 0-1.500 1.700-2 1.900-3.700 1.200.9 2.400 2.100 2.400 3.700 0 1.200-.9 2-2.100 2Z"/></svg><span id="hud-streak-text">Streak –</span></button>
           <button type="button" id="hud-badges"><span class="hud-medals" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="hud-badges-text">Badges –</span></button>
+          <span class="cpu-panel" title="Computer CPU usage · last minute">
+            CPU <span id="cpu-value">—</span>
+            <svg aria-hidden="true" viewBox="0 0 90 24" preserveAspectRatio="none">
+              <path d="M0 2H90 M0 12H90 M0 22H90" stroke="#385466"/>
+              <polyline id="cpu-trace" fill="none" stroke="#68f4c7" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+          </span>
+          <span class="cpu-panel" id="ram-panel" title="Physical RAM in use · last minute">
+            RAM <span id="ram-value">—</span>
+            <svg aria-hidden="true" viewBox="0 0 90 24" preserveAspectRatio="none">
+              <path d="M0 2H90 M0 12H90 M0 22H90" stroke="#385466"/>
+              <polyline id="ram-trace" fill="none" stroke="#79cdff" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+            </svg>
+          </span>
           <strong id="hud-seal" hidden></strong>
         </div>
+        <span id="rack-count" title="Files in the latest completed batch for this project">0 files</span>
         <div id="foundry-stage-pills" class="foundry-stage-pills" role="group" aria-label="What each step does">
           <button type="button" data-stage="parse" data-tip="Find which files changed and which checks apply.">Prepare</button>
           <button type="button" data-stage="security" data-tip="Look for mistakes and security risks in your changes.">Check</button>
@@ -6517,13 +6561,17 @@
         // guard rail in front of the line
         for (let i=-3;i<=3;i++) { paint([.95,.66,.1],0,.4); rod([i*2.4,0,2.35],[i*2.4,.52,2.35],.045); }
         rod([-7.4,.5,2.35],[7.4,.5,2.35],.035); rod([-7.4,.27,2.35],[7.4,.27,2.35],.025);
-        // stock waiting at the intake and tool crates beside the vault
-        for (const [x,y,z,s,r] of [[-8.6,.42,-.9,.82,.2],[-8.75,1.13,-.85,.6,.5],[-9.4,.38,.3,.74,-.2],[7.7,.4,-1.5,.78,.3],[7.65,1.05,-1.5,.52,-.1]])
-          place(chain(move(x,y,z),turnY(r)),()=>{ paint([.62,.45,.27],0,.7); box(0,0,0,s,s,s,.03); steel();
-            for (const k of [-1,1]) { box(k*s*.36,0,0,.06,s*1.02,s*1.02,.01); box(0,k*s*.4,0,s*1.02,.06,s*1.02,.01); } });
+        // Open steel file rack at the receipt end. Each shelf holds four folders.
+        steel();
+        for (const x of [6.67,8.1]) box(x,1.2,-.38,.11,2.32,1.2,.025);
+        for (let i=0;i<=3;i++) box(7.385,.16+i*.71,-.38,1.5,.08,1.22,.018);
+        dark(); box(7.385,1.2,-.96,1.35,2.1,.05,.01);
       });
-      part("streak",()=>{ steel(); box(0,4.35,-3.35,2.9,.46,.16,.05); dark(); box(0,4.35,-3.26,2.7,.3,.03,.01);
-        for (let i=0;i<7;i++) { paint([.5,.5,.5],0,.4,2+i); box((i-3)*.36,4.35,-3.23,.26,.16,.05,.03); } });
+      part("folder",()=>{
+        paint([.08,.71,.54],0,.46); box(0,0,0,1.13,.102,1.08,.015);
+        paint([.9,.98,1],0,.5); box(.04,0,.54,.96,.05,.025,.005);
+        paint([1,.74,.14],0,.45); box(-.36,.01,.57,.27,.074,.06,.009);
+      });
       part("medal",()=>{
         steel(); prism([[-.34,.4],[.34,.4],[.34,-.4],[-.34,-.4]],.1,.03);
         paint([.75,.77,.8],1,.24); place(chain(move(0,0,.05),turnX(Math.PI/2)),()=>lathe([[0,0],[.27,0],[.29,.03],[.27,.06],[.21,.06],[.19,.04],[0,.04]],32));
@@ -6748,7 +6796,8 @@
         const dwell=beat<.52?0:Math.sin((beat-.52)/.48*Math.PI);
         const pip=state.dark?[.36,1,.75]:[.02,.62,.42];
         add("hall",M.unit(),theme.strip.map(v=>v*(state.mode==="stop"?.25:1)),[...theme.hall,1]);
-        add("streak",move(0,-.8,0),[0,0,0],[...(state.dark?[1,.66,.2]:[.95,.45,.02]),0],Math.min(7,state.streak));
+        for(let i=0;i<Math.min(12,state.files);i++)
+          add("folder",move(7.385,.29+Math.floor(i/4)*.71+i%4*.154,-.26),[0,0,0]);
         [6.5,7.4,8.3,9.2].forEach((x,i)=>add("medal",move(x,3.5,-3.32),[0,0,0],state.badges[i]?[1.35,.98,.4,1]:[.3,.34,.4,1]));
         add("belt",M.unit(),[0,0,0]);
         add("slats",move(run?(travel*PART_GAP)%.4:0,0,0),[0,0,0]);
@@ -6940,6 +6989,42 @@
     /* Game state. Every reading below comes from the current telemetry frame, never from a local counter. */
     const STAGE_KEYS=["parse","security","proof","seal"], LEVEL_STEPS=[1,3,7,15,30];
     const sceneBox=floor.querySelector(".foundry-scene"), sceneCanvas=sceneBox.querySelector("canvas");
+    const loadHistory={cpu:[],ram:[]};
+    function drawLoad(metric,n) {
+      const history=loadHistory[metric];
+      const valid=Number.isInteger(n) && n>=0 && n<=100;
+      if (!valid) history.length=0;
+      else {
+        history.push(n);
+        if (history.length>31) history.shift();
+      }
+      pilotNode(metric+"-value").textContent=valid?n+"%":"—";
+      pilotNode(metric+"-trace").setAttribute("points",history.map((v,i)=>
+        (90-3*(history.length-1-i))+","+(22-v*.2)).join(" "));
+    }
+    const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
+    async function sampleLoad() {
+      let sample;
+      try {
+        if (cpuVisible()) {
+          const res=await fetch("/api/live/cpu",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",redirect:"error",signal:pollSignal()});
+          if (res.ok) sample=await res.json();
+        }
+      } catch { /* Leave missing readings blank during reconnect. */ }
+      for(const metric of ["cpu","ram"]) drawLoad(metric,cpuVisible()?sample?.[metric+"_percent"]:null);
+      setTimeout(sampleLoad,2000);
+    }
+    setTimeout(sampleLoad,0);
+    function completedBatch(data) {
+      // The rack records completed work, independent of the current proof light.
+      const check=data.daily_check, count=check?.evidence?.files;
+      if (check?.receipt_bound && pinOK(check.receipt_sha256) && check.verdict==="PASS" &&
+          ["passed","repair"].includes(check.milestone) && Number.isSafeInteger(count) && count>0) return count;
+      const batch=data.operations?.find(op=>op.brick==="factory" && op.action==="scan" &&
+        op.status==="finished" && op.exit_code===0 && op.verdict==="PASS" && pinOK(op.receipt_sha256) &&
+        Number.isSafeInteger(op.completed_files) && op.completed_files>0);
+      return batch?.completed_files || 0;
+    }
     const sealBanner=pilotNode("hud-seal"), awardNodes=[...trail.querySelectorAll(".award")];
     let foundryScene, sceneInput, sceneKey, gameKey, receiptTotal=null, levels=[null,null,null,null], streak=0;
     const levelOf=count=>Number.isSafeInteger(count) && count>=0 ? LEVEL_STEPS.filter(step=>count>=step).length : null;
@@ -7205,7 +7290,9 @@
       }
       if (!transition) delete floor.dataset.handoff;
       const busyStations=new Set((busy?[...stations]:glimpse||[]).map(name=>STAGE_KEYS.indexOf(name)).filter(i=>i>=0));
-      sceneInput={mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
+      const files=completedBatch(data);
+      pilotNode("rack-count").textContent=files.toLocaleString()+(files===1?" file":" files");
+      sceneInput={files,mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
         focus:trouble.length?trouble:waiting?[2,3]:[]};
       paintScene();
       if (!pin) { delete floor.dataset.justSealed; sealBanner.hidden=true; }

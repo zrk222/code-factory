@@ -8724,6 +8724,21 @@ def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
     assert ports == [expected, expected]
 
 
+def test_live_retiring_build_retries_registered_port_only(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    live.publish_viewer(directory, 64453)
+    waits = []
+    monkeypatch.setattr(studio, "sleep", waits.append)
+    monkeypatch.setattr(live, "viewer_fingerprint", lambda: "b" * 64)
+    ports = studio._viewer_ports(tmp_path, directory)
+    assert next(ports) == 64453 and not waits
+    assert next(ports) == 64453 and waits == [1.15]
+    assert next(ports) == _workspace_port(tmp_path)
+    assert studio._viewer_port_hint(tmp_path / "other", directory) == 0
+
+
 def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
     from factoryline import studio
 
@@ -13076,6 +13091,11 @@ def test_live_brick_router_and_fixes_endpoints_are_token_gated_and_read_only(tmp
         hdr = {"X-Factory-Studio-Token": "route-tok"}
         try:
             assert _ops_http(addr, "GET", "/api/live/brick-router")[0] == 403
+            assert _ops_http(addr, "GET", "/api/live/cpu")[0] == 403
+            code, sample = _ops_http(addr, "GET", "/api/live/cpu", hdr)
+            assert code == 200 and set(sample) == {"cpu_percent", "ram_percent"}
+            for value in sample.values():
+                assert value is None or (type(value) is int and 0 <= value <= 100)
             assert _ops_http(addr, "GET", "/api/live/fixes")[0] == 403
 
             st, router_data = _ops_http(addr, "GET", "/api/live/brick-router", hdr)
@@ -14256,6 +14276,69 @@ _CANVAS_CHANGES = """async () => {
   }
   return changes;
 }"""
+
+
+def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from factoryline import telemetry
+
+    monkeypatch.setattr(telemetry, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(telemetry, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(telemetry, "_darwin_stats", lambda _: (10, 60, 15, 15))
+    assert telemetry.live_ram_percent() == 75
+    monkeypatch.setattr(telemetry, "sys", SimpleNamespace(platform="linux"))
+    memory = SimpleNamespace(read_text=lambda: "MemTotal: 100 kB\nMemAvailable: 45 kB")
+    monkeypatch.setattr(telemetry, "Path", lambda _: memory)
+    assert telemetry.live_ram_percent() == 55
+    memory.read_text = lambda: "MemTotal: 0 kB"
+    assert telemetry.live_ram_percent() is None
+
+
+def test_live_factory_file_rack_and_cpu_samples(tmp_path):
+    from factoryline.live_activity import _scan_summary
+    from factoryline.telemetry import live_deadline
+
+    row = {"verdict": "PASS", "receipt_sha256": "b" * 64, "observations": 0}
+    coverage = dict(complete=True, files_audited=19, files_discovered=19)
+    row.update(live_deadline(row, coverage))
+    assert _scan_summary(row)["completed_files"] == 19
+    for invalid in (True, -1, 18, 2**31):
+        counts = dict(coverage, files_audited=invalid)
+        assert not live_deadline({"verdict": "PASS"}, counts)
+    assert not live_deadline({"verdict": "BLOCK"}, coverage)
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        rack = page.locator("#rack-count")
+        expect(rack).to_have_text("0 files")
+        page.evaluate(
+            """row => {
+          window.batch={...command("scan","finished"),...row};
+          report(batch); report(batch);
+        }""",
+            row,
+        )
+        expect(rack).to_have_text("19 files")
+        assert page.evaluate("sceneInput.files") == 19
+        readings = page.evaluate("""() => {
+          paint({...base,project:"other",operations:[],daily_check:null});
+          report({...batch,exit_code:2});
+          drawLoad("cpu",0); drawLoad("cpu",61);
+          drawLoad("ram",30); drawLoad("ram",49);
+          const values=["cpu","ram"].map(k=>pilotNode(k+"-value").textContent);
+          drawLoad("cpu",null);
+          return [...values,pilotNode("cpu-value").textContent,
+            ...["cpu","ram"].map(k=>!!pilotNode(k+"-trace").getAttribute("points"))];
+        }""")
+        expect(rack).to_have_text("0 files")
+        assert page.evaluate("sceneInput.files") == 0
+        assert readings == ["61%", "49%", "—", False, True]
+        assert page.evaluate("""() => {
+          const keys=[...document.querySelectorAll("#game-hud button,.cpu-panel")];
+          const rects=keys.map(node=>node.getBoundingClientRect());
+          return rects.length===4 && rects.every(r=>r.height<=29 &&
+            r.right<=innerWidth && Math.abs(r.top-rects[0].top)<2);
+        }""")
 
 
 def test_live_factory_scan_result_flashes_once_and_routes_to_repair(tmp_path):

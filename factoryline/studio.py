@@ -14,7 +14,7 @@ import webbrowser
 from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Callable
 
 from . import canonical_json_compat_bytes as _guided_canonical
@@ -36,6 +36,7 @@ from .live_activity import (
     viewer_template,
 )
 from .meter import MeterLog, live_snapshot
+from .worker_budget import _pressure, shared_resource_budget
 from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
@@ -3579,8 +3580,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return view
 
     def _snapshot(self, root):
-        from .worker_budget import shared_resource_budget
-
         data = live_view_snapshot(root)
         data["review_context"] = True
         data["project"] = Path(root).name[:96]
@@ -3681,6 +3680,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/stream": self._serve_live_stream,
             "/api/live/ops-health": self._serve_ops_health,
             "/api/live/brick-router": self._serve_router_or_fixes,
+            "/api/live/cpu": self._serve_router_or_fixes,
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
             "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
@@ -3696,6 +3696,12 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
             return
         root = self.studio_root
+        if self.path == "/api/live/cpu":
+            self._json(
+                200,
+                {"cpu_percent": _pressure()[1], "ram_percent": live.live_ram_percent()},
+            )
+            return
         if self.path == "/api/live/brick-router":
             view = live_view_snapshot(root)
             self._json(
@@ -3820,16 +3826,13 @@ class _LiveServer(ThreadingHTTPServer):
 def _viewer_port_hint(root, directory):
     marker = live.live_record(directory / "viewer.json")
     port = marker.get("port")
-    identity = activity_identity(root)
     if type(port) is not int or not 32768 <= port <= 65535:
         return 0
-    if any(
-        marker.get(key) != identity[key]
-        for key in ("viewer_sha256", "workspace_sha256")
-    ):
+    build = marker.get("viewer_sha256")
+    if marker.get("workspace_sha256") != live._workspace_hash(root):
         return 0
     registry = live.live_record(directory / "viewer-builds.json")
-    return port if registry.get(identity["viewer_sha256"]) == port else 0
+    return port if isinstance(build, str) and registry.get(build) == port else 0
 
 
 # Below the Windows and macOS ephemeral range, so random binds rarely take it.
@@ -3846,9 +3849,15 @@ def _workspace_port(root) -> int:
 
 
 def _viewer_ports(root, directory):
-    """Last same-build port, then the workspace port and the ports after it."""
+    """Reuse the address only. Let a retiring build release its port before fallback."""
     if hint := _viewer_port_hint(root, directory):
         yield hint
+        if (
+            live.live_record(directory / "viewer.json").get("viewer_sha256")
+            != live.viewer_fingerprint()
+        ):
+            sleep(1.15)
+            yield hint
     offset = _workspace_port(root) - _WORKSPACE_PORT_BASE
     for step in range(_WORKSPACE_PORT_PROBES):
         yield _WORKSPACE_PORT_BASE + (offset + step) % _WORKSPACE_PORT_SPAN
@@ -3870,14 +3879,14 @@ def _activity_listener(root, directory, port, handler):
 def _watch_activity(server, directory):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
-    verify_after = monotonic() + 10
+    verify_after = monotonic() + 1
     try:
         while monotonic() - server.last_view < server.idle_seconds:
             server.handle_request()
             if monotonic() >= verify_after:
                 if _viewer_outdated():
                     break
-                verify_after = monotonic() + 10
+                verify_after = monotonic() + 1
     finally:
         if (ev := getattr(server, "shutdown_event", None)) is not None:
             ev.set()

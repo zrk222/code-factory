@@ -7,8 +7,7 @@ and marks conflicting observations instead of silently choosing one.
 
 from __future__ import annotations
 
-from collections import Counter
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import closing
 from functools import lru_cache
 from hashlib import sha256
@@ -16,16 +15,57 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path
 from threading import RLock
 from typing import Any
 from itertools import islice
+from .worker_budget import _darwin_stats
+
+
+def live_ram_percent():
+    """Estimate physical RAM in use without exposing capacity or process details."""
+    try:
+        if os.name == "nt":
+            import ctypes as c
+
+            state = (c.c_uint64 * 8)()
+            state[0] = c.sizeof(state)
+            if not c.windll.kernel32.GlobalMemoryStatusEx(state):
+                return None
+            total, available = state[1], state[2]
+        elif sys.platform == "darwin":
+            free, active, inactive, wired = _darwin_stats(2)
+            total, available = free + active + inactive + wired, free + inactive
+        else:
+            rows = Path("/proc/meminfo").read_text().splitlines()
+            mem = {r.split()[0]: int(r.split()[1]) for r in rows if r.startswith("Mem")}
+            total, available = mem["MemTotal:"], mem["MemAvailable:"]
+        if total > 0 and 0 <= available <= total:
+            return round(100 * (total - available) / total)
+    except (OSError, IndexError, KeyError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def _completed_scan_counts(row, coverage):
+    count = row.get("completed_files")
+    if coverage is not None:
+        counts = _deadline_counts({}, coverage)
+        if not counts or coverage.get("complete") is not True:
+            return {}
+        count = counts["audited"] if counts["audited"] == counts["total"] else None
+    if type(count) is int and 0 < count < 2**31:
+        return {"completed_files": count}
+    return {}
 
 
 def live_deadline(row, coverage=None):
     """Only expose bounded progress fields, never worker output or paths."""
+    if row.get("verdict") == "PASS":
+        return _completed_scan_counts(row, coverage)
     data = row.get("deadline")
     if not isinstance(data, dict) or row.get("verdict") != "INCOMPLETE":
         return {}
