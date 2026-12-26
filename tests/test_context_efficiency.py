@@ -8176,6 +8176,18 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert seen == [set(retained)]
     assert settle is None or settle[0] is True
 
+    # One compressed replica fits. Only four jobs can keep both it and
+    # the parent busy with at least two jobs per bucket.
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", 256)
+    sources = {tmp_path / f"unit{i}.py": b"x" * 100 for i in range(4)}
+    batch = [(path, (), {}, {}, None) for path in sources]
+    split = provider._spawn_scan_chunks
+    assert split(batch[:3], 2, tmp_path, sources, parent=True) is None
+    assert split(batch, 2, tmp_path, sources, parent=False) is None
+    paired = split(batch, 2, tmp_path, sources, parent=True)
+    assert [len(chunk[-1]) for chunk in paired] == [2, 2]
+    assert {job[0] for chunk in paired for job in chunk[-1]} == set(sources)
+
 
 @pytest.mark.parametrize("threshold", [(700, 10, 10), (1234, 15, 20)])
 def test_spawn_scan_budget_restores_gc_after_failure(monkeypatch, threshold):
