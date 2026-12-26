@@ -901,7 +901,7 @@ def _open_failure_stop(
     if not (found := _open_failure(folder, session, host)):
         return {}
     if post:
-        return _host_reply(host, "post-tool", _failure_text())
+        return _host_reply(host, "post-tool", _failure_text(found, redact=True))
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))

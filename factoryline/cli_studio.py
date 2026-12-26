@@ -1049,6 +1049,17 @@ def run_live_explain_help(root, directory, argv, env, operation) -> int:
     return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
 
 
+def _report_live_repair(operation):
+    """Give every wrapped IDE a repair step, including hosts without post-tool hooks."""
+    from .failure_guidance import _failure_text
+    from .live_activity import _needs_review
+
+    row = getattr(operation, "state", None)
+    if row and row.get("status") in ("finished", "interrupted") and _needs_review(row):
+        detail = f"`{row['brick']} {row['action']}`"
+        print(_failure_text(("", detail), redact=True), file=sys.stderr)
+
+
 def _run_live_operation(
     root: Path, directory: Path | None, command: list[str], host: str
 ) -> int:
@@ -1074,6 +1085,8 @@ def _run_live_operation(
             return
         try:
             operation.record(**state)
+            if state.get("status"):
+                _report_live_repair(operation)
         except OSError:
             if state.get("status"):
                 print(

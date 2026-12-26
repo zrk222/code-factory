@@ -20,6 +20,7 @@ import sys
 
 from . import __version__
 from .agent_contract import run_contract_command
+from .platform_adapters import run_governor_shadow_hook as _run_governor_shadow_hook
 from .repo_coordination import _check_dirty
 from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
@@ -473,15 +474,18 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )
     if not problem:
+        _governor_hook(event, "stop_gate", record_certificate=True)
         check = _verified_by(events, root)
         return (
             {
-                "systemMessage": f"\u2705 [CF VERIFIED] {check} "
-                "passed after the last code edit."
+                "systemMessage": f"\u2705 [CF VERIFIED] {check} passed after the last code edit."
             }
             if check
             else {}
         )
+    _governor_hook(
+        event, "stop_gate", failure_sig=problem[:120], record_certificate=True
+    )
     quoted = ", ".join(f'"{claim}"' for claim in claims)
     if not claims:
         return _strict_stop_response(problem, bool(event.get("stop_hook_active")))
@@ -755,6 +759,45 @@ def _cf_check_first(event: dict[str, Any], command: str) -> dict[str, Any]:
     )
 
 
+def _governor_hook(
+    event: dict[str, Any],
+    phase: str,
+    *,
+    failure_sig: str = "",
+    record_certificate: bool = False,
+) -> dict[str, Any]:
+    root = Path(str(event.get("cwd") or ".")).resolve()
+    if (
+        not (root / ".factory").is_dir()
+        and not (root / ".github" / "CODEOWNERS").is_file()
+    ):
+        return {"stage": "SHADOW", "enforced": False}
+    try:
+        return _run_governor_shadow_hook(
+            repo_root=root,
+            phase=phase,
+            event=event,
+            failure_sig=failure_sig,
+            record_certificate=record_certificate,
+        )
+    except Exception as exc:  # noqa: BLE001 - Stage 0 Shadow must never break host hooks
+        if os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce":
+            return {
+                "stage": "ENFORCE",
+                "enforced": True,
+                "advisory_verdict": "DENY",
+                "directives": [{"action": "REVERT_DENIED_PATH", "target": str(exc)}],
+            }
+        sys.stderr.write(
+            f"cf-governor shadow warning ({phase}): {type(exc).__name__}: {exc}\n"
+        )
+        return {
+            "stage": "SHADOW",
+            "enforced": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def _claude_pre_tool(event: object) -> dict[str, Any]:
     if not isinstance(event, dict) or event.get("hook_event_name") != "PreToolUse":
         raise ValueError("expected a Claude Code PreToolUse event")
@@ -763,6 +806,12 @@ def _claude_pre_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or "permissionDecision" in guard.get("hookSpecificOutput", {}):
         return guard
+    if name in _EDIT_TOOLS or name in _SHELL_TOOLS:
+        shadow = _governor_hook(event, "pre_tool_use")
+        if shadow.get("enforced"):
+            return _deny(
+                f"Code Factory Governor: {shadow.get('advisory_verdict')} {shadow.get('directives')}"
+            )
     if name in _SHELL_TOOLS:
         command = str((event.get("tool_input") or {}).get("command") or "")
         routed = _route_cf_command(command, str(event.get("cwd") or "."))
@@ -785,9 +834,13 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
     if off or event.get("tool_name") not in _SHELL_TOOLS:
         return {}
+    failed, fail_line = _host_output(event.get("tool_response"), _FAILED)
+    _governor_hook(
+        event, "post_tool_use", failure_sig=fail_line[:120] if failed else ""
+    )
     if alert := _open_failure_stop(event, "claude", post=True):
         return alert
-    if not name or _host_output(event.get("tool_response"), _FAILED)[0]:
+    if not name or failed:
         return {}
     _remember_run(event, name, _check_passed)
     background = inputs.get("run_in_background")

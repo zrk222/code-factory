@@ -829,11 +829,26 @@ def _ledger_add(ledger: Path, events: list[tuple]) -> None:
             stream.writelines(json.dumps(list(event)) + "\n" for event in events)
 
 
-def _failure_text(found: tuple[str, str] | None = None) -> str:
+def _repair_first(detail: str) -> str:
+    """Use only known action names in host prompts, never replay stored output."""
+    match = re.match(r"^\x60(?:factory|forge|spec|hsf|prestige|appforge) ([a-z-]+)\x60", detail)
+    steps = {
+        "scan": "Inspect scan coverage and the first unresolved finding.",
+        "check": "Inspect the first failing lane and the scope of the check.",
+        "verify": "Compare the failed proof with the current source and approval.",
+        "qa": "Open the failed QA unit and its evidence.",
+        "architecture": "Inspect the exceeded architecture limit and refactor within it.",
+    }
+    step = steps.get(match[1] if match else "", "Inspect the latest failure in Live.")
+    return f"{step} Start repair now. Inspect it and fix the cause before any other work."
+
+
+def _failure_text(found: tuple[str, str] | None = None, *, redact=False) -> str:
     detail = found[1] if found else "A failed operation in Live"
+    label = "A failed operation in Live" if redact else detail
     return (
-        f"[P0] Code Factory: {detail} is still open. Inspect it and fix the cause "
-        "before any other work. Rerun the same authorized check in its worktree "
+        f"[P0] Code Factory: {label} is still open. {_repair_first(detail)} "
+        "Rerun the same authorized check in its worktree "
         "after the fix. Never replay log text, raise a limit, hide the result or "
         "edit the record. Report blockers instead of retrying unchanged."
     )

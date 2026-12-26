@@ -7411,7 +7411,24 @@ def test_open_red_preempts_post_tool_pass(host, host_repo, monkeypatch):
     text = json.dumps(reply)
     assert "[P0]" in text and "fix the cause" in text
     assert "unsafe log text" not in text and "CF VERIFIED" not in text
+    assert "Start repair now" in text
     assert "decision" not in reply and "followup_message" not in reply
+
+
+def test_report_live_repair_all_editor_hosts(capsys):
+    from types import SimpleNamespace
+    from factoryline import cli_studio, live_activity
+
+    for host in live_activity.HOSTS:
+        row = dict(host=host, brick="factory", action="scan", status="finished",
+                   exit_code=0, verdict="INCOMPLETE", output="untrusted log")
+        cli_studio._report_live_repair(SimpleNamespace(state=row))
+        printed = capsys.readouterr()
+        assert "Inspect scan coverage" in printed.err and "Start repair now" in printed.err
+        assert "untrusted log" not in printed.err and not printed.out
+        row.update(verdict="PASS")
+        cli_studio._report_live_repair(SimpleNamespace(state=row))
+        assert not capsys.readouterr().err
 
 
 # --- A check that already has its answer is not run again ------------------
@@ -7795,3 +7812,149 @@ def test_delivery_refuses_incomplete_live_evidence(captured, monkeypatch, failur
         result = ide_playbook._open_failure(captured.repo, "s1", "claude")
         assert result and str(captured.other) in result[1]
         assert "private evidence path" not in result[1]
+
+
+def test_run_governor_shadow_hook_records_certificate_without_blocking(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+    from factoryline.platform_adapters import ShadowLedger
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    out = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="stop_gate",
+        event={
+            "session_id": "sess-shadow-1",
+            "tool_name": "edit_file",
+            "tool_input": {"file_path": ".factory/shadow_ledger.sqlite3"},
+        },
+        diff_sha="a" * 40,
+        record_certificate=True,
+    )
+    assert out["stage"] == "SHADOW"
+    assert out["advisory_verdict"] == "DENY"
+    assert out["enforced"] is False
+    assert out["certificate_sha256"]
+    assert out["evidence_card"]
+    ledger = ShadowLedger(tmp_path / ".factory" / "shadow_ledger.sqlite3")
+    count, head = ledger.verify_chain()
+    assert count == 1
+    assert out["ledger_entry_sha256"] == head
+    assert out["certificate_sha256"] != head
+    assert f"cert_sha={out['certificate_sha256'][:16]}" in out["evidence_card"]
+
+
+def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+    event = {
+        "session_id": "sess-loop-1",
+        "tool_name": "Bash",
+        "tool_input": {"file_path": "app.py"},
+    }
+    first = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="post_tool_use",
+        event=event,
+        diff_sha="same_diff_sha",
+        failure_sig="AssertionError:line42",
+    )
+    second = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="post_tool_use",
+        event=event,
+        diff_sha="same_diff_sha",
+        failure_sig="AssertionError:line42",
+    )
+    assert first["advisory_verdict"] != "HALT"
+    assert second["advisory_verdict"] == "HALT"
+    assert second["enforced"] is False
+
+
+def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.setenv("CF_GOVERNOR_DISABLE", "1")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    out = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="pre_tool_use",
+        event={
+            "session_id": "sess-enf-1",
+            "tool_name": "edit_file",
+            "tool_input": {"file_path": ".factory/ontology.sqlite3"},
+        },
+    )
+    assert out["stage"] == "ENFORCE"
+    assert out["enforced"] is True
+
+
+def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
+    import sqlite3
+    import time
+
+    from factoryline import cli_agent, platform_adapters as pa
+
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    ledger = tmp_path / ".factory" / "shadow_ledger.sqlite3"
+    pa.ShadowLedger(ledger)
+    event = {"cwd": str(tmp_path), "session_id": "writer-contention"}
+    holder = sqlite3.connect(ledger)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        for mode in ("shadow", "enforce"):
+            monkeypatch.setenv("CF_GOVERNOR_MODE", mode)
+            start = time.monotonic()
+            result = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+            assert time.monotonic() - start < 2
+            assert result["enforced"] is (mode == "enforce")
+            assert result.get("certificate_sha256") is None
+            assert "locked" in str(result).lower()
+            assert not pa._HOOK_ACTIVE.get()
+    finally:
+        holder.close()
+    recovered = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+    assert recovered["certificate_sha256"]
+
+
+def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import sqlite3
+
+    from factoryline import cli_agent
+
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    def boom(**_kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", boom)
+    event = {"cwd": str(tmp_path), "tool_name": "Edit"}
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    sh = cli_agent._governor_hook(event, "pre_tool_use")
+    assert sh["stage"] == "SHADOW" and sh["enforced"] is False
+    assert "OperationalError" in sh["error"]
+    assert "cf-governor shadow warning" in capsys.readouterr().err
+
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    enf = cli_agent._governor_hook(event, "pre_tool_use")
+    assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
+    assert enf["advisory_verdict"] == "DENY"
