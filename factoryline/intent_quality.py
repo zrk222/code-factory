@@ -12,9 +12,11 @@ from bisect import bisect_left
 import configparser
 from collections import Counter
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
+import stat
 from typing import Any, Callable
 import hashlib
 import re
@@ -5206,7 +5208,8 @@ _CONFLICT_PREFIX = "query_table_schema_conflict:"
 def _safe_candidate_file(root: Path, root_resolved: Path, rel: str) -> bool:
     target = root / rel
     try:
-        if target.is_symlink() or not target.is_file():
+        # Reject links and non-regular entries with one no-follow metadata read.
+        if not stat.S_ISREG(target.lstat().st_mode):
             return False
         return target.resolve().is_relative_to(root_resolved)
     except OSError:
@@ -5346,10 +5349,13 @@ def _static_imports(
         except (UnicodeDecodeError, SyntaxError):
             return []
     tc_names = _type_checking_aliases(parsed)
+    # A single import list may name the same module many times. Never carry
+    # filesystem observations over to the next source or scan.
+    local_probe = lru_cache(maxsize=512)(probe)
     found: list[str] = []
     seen: set[str] = set()
     for stmt in _iter_live_statements(list(getattr(parsed, "body", ())), tc_names):
-        for cand in _node_import_candidates(probe, rel, stmt):
+        for cand in _node_import_candidates(local_probe, rel, stmt):
             if cand not in seen:
                 seen.add(cand)
                 found.append(cand)
