@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import base64
 from collections import Counter, defaultdict
+import configparser
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -35,6 +38,7 @@ import re
 import sqlite3
 import threading
 import time
+import tomllib
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from . import CodedRuntimeError, utc_iso as _now
@@ -1136,3 +1140,834 @@ def compute_enterprise_telemetry(
         "by_platform": summary,
     }
     return {**body, "telemetry_sha256": _sha(body)}
+
+
+# --------------------------------------------------------------------------
+# 7. CF-Governor v2: Zero-Authoring Ontology Compiler, LoopGuard & Shadow Certs
+# --------------------------------------------------------------------------
+
+ONTOLOGY_SCHEMA_VERSION = "cf.ontology.v1"
+EVIDENCE_CERTIFICATE_SCHEMA = "cf.evidence_certificate.v1"
+ROLLOUT_STAGES = frozenset({"SHADOW", "CANARY", "EXPANDED"})
+_DEFAULT_THETA = 0.30
+_HIGH_RISK_THETA = 0.90
+_CODEOWNERS_LOCATIONS = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9_]+")
+_PATH_RULES_CACHE: dict[tuple[str, str], list[tuple[str, str, list[str], str]]] = {}
+
+_ONTOLOGY_STMTS = (
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    """CREATE TABLE IF NOT EXISTS domain_nodes (
+        domain_path TEXT PRIMARY KEY,
+        theta_gov REAL NOT NULL,
+        effective_theta REAL NOT NULL,
+        requires_hitl INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS domain_closure (
+        ancestor_path TEXT NOT NULL REFERENCES domain_nodes(domain_path),
+        descendant_path TEXT NOT NULL REFERENCES domain_nodes(domain_path),
+        depth INTEGER NOT NULL,
+        PRIMARY KEY (ancestor_path, descendant_path))""",
+    "CREATE INDEX IF NOT EXISTS idx_closure_desc ON domain_closure(descendant_path, depth)",
+    """CREATE TABLE IF NOT EXISTS path_rules (
+        rule_order INTEGER PRIMARY KEY,
+        pattern TEXT NOT NULL,
+        domain_path TEXT NOT NULL REFERENCES domain_nodes(domain_path),
+        owners_json TEXT NOT NULL,
+        source TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS import_contracts (
+        name TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        spec_json TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS metric_bounds (
+        name TEXT PRIMARY KEY,
+        domain_path TEXT NOT NULL REFERENCES domain_nodes(domain_path),
+        min_val REAL,
+        max_val REAL,
+        parametric_class TEXT NOT NULL CHECK (parametric_class IN ('PUBLIC_STANDARD', 'PROPRIETARY')))""",
+    """CREATE TABLE IF NOT EXISTS roles (
+        role_id TEXT PRIMARY KEY,
+        denied_paths TEXT NOT NULL,
+        denied_tools TEXT NOT NULL,
+        max_loop_turns INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS skills (
+        skill_id TEXT PRIMARY KEY,
+        skill_name TEXT NOT NULL,
+        capability_type TEXT NOT NULL,
+        quality_score REAL NOT NULL,
+        max_req_theta REAL NOT NULL,
+        requires_hitl INTEGER NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1)""",
+    "CREATE INDEX IF NOT EXISTS idx_skills_active_qual ON skills(is_active, quality_score)",
+    """CREATE TABLE IF NOT EXISTS skill_domains (
+        skill_id TEXT NOT NULL REFERENCES skills(skill_id),
+        domain_path TEXT NOT NULL REFERENCES domain_nodes(domain_path),
+        PRIMARY KEY (skill_id, domain_path))""",
+    """CREATE TABLE IF NOT EXISTS skill_roles (
+        skill_id TEXT NOT NULL REFERENCES skills(skill_id),
+        role_id TEXT NOT NULL,
+        PRIMARY KEY (skill_id, role_id))""",
+)
+
+_ONTOLOGY_TABLES = (
+    "skill_roles",
+    "skill_domains",
+    "skills",
+    "roles",
+    "metric_bounds",
+    "import_contracts",
+    "path_rules",
+    "domain_closure",
+    "domain_nodes",
+    "meta",
+)
+
+
+@dataclass(frozen=True)
+class CompiledReceipt:
+    """Receipt returned after compiling or validating ``.factory/ontology.sqlite3``."""
+
+    db_path: Path
+    policy_digest: str
+    domain_count: int
+    closure_rows: int
+    path_rules: int
+    import_contracts: int
+    compile_ms: float
+    rebuilt: bool = True
+
+
+@dataclass
+class _DomainSpec:
+    theta_gov: float = _DEFAULT_THETA
+    requires_hitl: int = 0
+
+
+def _norm_posix(raw: str) -> str:
+    return raw.replace("\\", "/").strip()
+
+
+def _ancestors(domain_path: str) -> list[tuple[str, int]]:
+    parts = [p for p in domain_path.split(".") if p]
+    return [(".".join(parts[:i]), len(parts) - i) for i in range(len(parts), 0, -1)]
+
+
+def _pattern_to_domain(pattern: str) -> str:
+    cleaned = _norm_posix(pattern).lstrip("/")
+    if not cleaned or cleaned in ("*", "**"):
+        return "repo"
+    parts = cleaned.split("/")
+    segs: list[str] = []
+    for idx, part in enumerate(parts):
+        if not part or any(ch in part for ch in "*?["):
+            break
+        if "." in part and idx == len(parts) - 1:
+            if segs:
+                break
+            part = part.rsplit(".", 1)[0]
+        slug = _SEGMENT_RE.sub("_", part).strip("_").lower()
+        if slug:
+            segs.append(slug)
+    return "repo." + ".".join(segs) if segs else "repo"
+
+
+def _harvest_codeowners(
+    repo_root: Path,
+) -> tuple[list[tuple[str, str, list[str]]], list[str]]:
+    rules: list[tuple[str, str, list[str]]] = []
+    digests: list[str] = []
+    for rel in _CODEOWNERS_LOCATIONS:
+        candidate = repo_root / rel
+        if not candidate.is_file():
+            continue
+        raw = candidate.read_bytes()
+        digests.append(f"codeowners:{rel}:{hashlib.sha256(raw).hexdigest()}")
+        for raw_line in raw.decode("utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            tokens = re.split(r"(?<!\\)\s+", line)
+            if len(tokens) < 2:
+                continue
+            pat = _norm_posix(tokens[0].replace("\\ ", " "))
+            owners = [t for t in tokens[1:] if not t.startswith("#")]
+            if owners:
+                rules.append((pat, _pattern_to_domain(pat), owners))
+        break
+    return rules, digests
+
+
+def _collect_il_modules(spec: Mapping[str, Any], discovered: set[str]) -> None:
+    for key in ("source_modules", "forbidden_modules", "modules", "layers"):
+        val = spec.get(key)
+        items = (
+            val if isinstance(val, list) else ([val] if isinstance(val, str) else [])
+        )
+        for mod in items:
+            clean = str(mod).split(":", 1)[0].strip().strip(".")
+            if clean:
+                discovered.add(f"repo.{clean.lower()}")
+
+
+def _harvest_pyproject_il(
+    repo_root: Path,
+    contracts: list[tuple[str, str, dict[str, Any]]],
+    discovered: set[str],
+    digests: list[str],
+) -> None:
+    pyproject = repo_root / "pyproject.toml"
+    if not pyproject.is_file():
+        return
+    raw = pyproject.read_bytes()
+    il = tomllib.loads(raw.decode("utf-8")).get("tool", {}).get("importlinter", {})
+    if not il:
+        return
+    digests.append(f"importlinter:pyproject.toml:{hashlib.sha256(raw).hexdigest()}")
+    for item in il.get("contracts", ()):
+        name = str(item.get("name") or f"contract_{len(contracts)}")
+        contracts.append((name, str(item.get("type", "forbidden")), dict(item)))
+        _collect_il_modules(item, discovered)
+
+
+def _harvest_ini_il(
+    repo_root: Path,
+    contracts: list[tuple[str, str, dict[str, Any]]],
+    discovered: set[str],
+    digests: list[str],
+) -> None:
+    for ini_name in (".importlinter", "setup.cfg"):
+        ini_path = repo_root / ini_name
+        if not ini_path.is_file():
+            continue
+        raw = ini_path.read_bytes()
+        cp = configparser.ConfigParser()
+        cp.read_string(raw.decode("utf-8", errors="replace"))
+        found = False
+        for sec in cp.sections():
+            if not sec.startswith("importlinter:contract:"):
+                continue
+            found = True
+            spec = {
+                k: [ln.strip() for ln in v.splitlines() if ln.strip()]
+                if "\n" in v
+                else v.strip()
+                for k, v in cp.items(sec)
+            }
+            name = str(spec.get("name") or sec.split(":", 2)[-1])
+            contracts.append((name, str(spec.get("type", "forbidden")), spec))
+            _collect_il_modules(spec, discovered)
+        if found:
+            digests.append(f"importlinter:{ini_name}:{hashlib.sha256(raw).hexdigest()}")
+
+
+def _harvest_invariants(repo_root: Path) -> tuple[dict[str, Any], list[str]]:
+    inv_path = repo_root / ".factory" / "invariants.toml"
+    if not inv_path.is_file():
+        return {}, []
+    raw = inv_path.read_bytes()
+    return tomllib.loads(raw.decode("utf-8")), [
+        f"invariants:{hashlib.sha256(raw).hexdigest()}"
+    ]
+
+
+def _ontology_source_digest(repo_root: Path) -> str:
+    digests: list[str] = []
+    for rel in _CODEOWNERS_LOCATIONS:
+        candidate = repo_root / rel
+        if candidate.is_file():
+            digests.append(
+                f"codeowners:{rel}:{hashlib.sha256(candidate.read_bytes()).hexdigest()}"
+            )
+            break
+    pyproject = repo_root / "pyproject.toml"
+    if pyproject.is_file():
+        raw = pyproject.read_bytes()
+        if tomllib.loads(raw.decode("utf-8")).get("tool", {}).get("importlinter"):
+            digests.append(
+                f"importlinter:pyproject.toml:{hashlib.sha256(raw).hexdigest()}"
+            )
+    for ini_name in (".importlinter", "setup.cfg"):
+        ini_path = repo_root / ini_name
+        if ini_path.is_file():
+            raw = ini_path.read_bytes()
+            if b"importlinter:contract:" in raw:
+                digests.append(
+                    f"importlinter:{ini_name}:{hashlib.sha256(raw).hexdigest()}"
+                )
+    inv_path = repo_root / ".factory" / "invariants.toml"
+    if inv_path.is_file():
+        digests.append(
+            f"invariants:{hashlib.sha256(inv_path.read_bytes()).hexdigest()}"
+        )
+    return "sha256:" + hashlib.sha256("\n".join(sorted(digests)).encode()).hexdigest()
+
+
+def _ensure_domain_hierarchy(domains: dict[str, _DomainSpec], domain_path: str) -> None:
+    for anc, _ in _ancestors(domain_path):
+        domains.setdefault(anc, _DomainSpec())
+
+
+def _compute_closure(
+    domains: dict[str, _DomainSpec],
+) -> tuple[dict[str, tuple[float, int]], list[tuple[str, str, int]]]:
+    effective: dict[str, tuple[float, int]] = {}
+    closure_rows: list[tuple[str, str, int]] = []
+    for dom in sorted(domains):
+        ancs = _ancestors(dom)
+        effective[dom] = (
+            max(domains[a].theta_gov for a, _ in ancs),
+            max(domains[a].requires_hitl for a, _ in ancs),
+        )
+        closure_rows.extend((anc, dom, depth) for anc, depth in ancs)
+    return effective, closure_rows
+
+
+def _build_skill_rows(
+    inv: Mapping[str, Any],
+    domains: dict[str, _DomainSpec],
+    effective: dict[str, tuple[float, int]],
+    closure_rows: list[tuple[str, str, int]],
+):
+    skills, skill_doms, skill_roles = [], [], []
+    for sid, cfg in inv.get("skills", {}).items():
+        tagged = [str(d) for d in cfg.get("domains", ["repo"])]
+        for dom in tagged:
+            _ensure_domain_hierarchy(domains, dom)
+            if dom not in effective:
+                ancs = _ancestors(dom)
+                effective[dom] = (
+                    max(domains[a].theta_gov for a, _ in ancs),
+                    max(domains[a].requires_hitl for a, _ in ancs),
+                )
+                closure_rows.extend((a, dom, depth) for a, depth in ancs)
+            skill_doms.append((sid, dom))
+        skills.append(
+            (
+                sid,
+                str(cfg.get("name", sid)),
+                str(cfg.get("capability", "general")),
+                float(cfg.get("quality", 1.0)),
+                max(effective[d][0] for d in tagged),
+                max(effective[d][1] for d in tagged),
+                1 if cfg.get("active", True) else 0,
+            )
+        )
+        skill_roles.extend((sid, str(r)) for r in cfg.get("roles", ()))
+    return skills, skill_doms, skill_roles
+
+
+def _write_ontology_db(out_db: Path, rows: Mapping[str, Any]) -> None:
+    with _cache_lock(out_db):
+        conn = sqlite3.connect(str(out_db), timeout=15.0, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout=15000")
+            _enable_wal(conn)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            with _tx(conn):
+                for stmt in _ONTOLOGY_STMTS:
+                    conn.execute(stmt)
+                for tbl in _ONTOLOGY_TABLES:
+                    conn.execute(f"DELETE FROM {tbl}")
+                conn.executemany(
+                    "INSERT INTO domain_nodes VALUES (?, ?, ?, ?)", rows["domains"]
+                )
+                conn.executemany(
+                    "INSERT OR IGNORE INTO domain_closure VALUES (?, ?, ?)",
+                    rows["closure"],
+                )
+                conn.executemany(
+                    "INSERT INTO path_rules VALUES (?, ?, ?, ?, ?)", rows["path_rules"]
+                )
+                conn.executemany(
+                    "INSERT INTO import_contracts VALUES (?, ?, ?)", rows["contracts"]
+                )
+                conn.executemany(
+                    "INSERT INTO metric_bounds VALUES (?, ?, ?, ?, ?)", rows["metrics"]
+                )
+                conn.executemany("INSERT INTO roles VALUES (?, ?, ?, ?)", rows["roles"])
+                conn.executemany(
+                    "INSERT INTO skills VALUES (?, ?, ?, ?, ?, ?, ?)", rows["skills"]
+                )
+                conn.executemany(
+                    "INSERT OR IGNORE INTO skill_domains VALUES (?, ?)",
+                    rows["skill_domains"],
+                )
+                conn.executemany(
+                    "INSERT OR IGNORE INTO skill_roles VALUES (?, ?)",
+                    rows["skill_roles"],
+                )
+                conn.executemany("INSERT INTO meta VALUES (?, ?)", rows["meta"])
+            conn.execute("PRAGMA optimize")
+        finally:
+            conn.close()
+
+
+def compile_ontology(repo_root: Path, db_path: Path | None = None) -> CompiledReceipt:
+    """Harvest CODEOWNERS, import-linter, and optional .factory/invariants.toml into .factory/ontology.sqlite3."""
+    t0 = time.perf_counter()
+    root = Path(repo_root).resolve()
+    out_db = (
+        Path(db_path) if db_path else root / ".factory" / "ontology.sqlite3"
+    ).resolve()
+    out_db.parent.mkdir(parents=True, exist_ok=True)
+    domains: dict[str, _DomainSpec] = {"repo": _DomainSpec()}
+    path_rules: list[tuple[str, str, list[str], str]] = []
+    source_digests: list[str] = []
+    co_rules, co_digs = _harvest_codeowners(root)
+    source_digests.extend(co_digs)
+    for pat, dom, owners in co_rules:
+        _ensure_domain_hierarchy(domains, dom)
+        path_rules.append((pat, dom, owners, "codeowners"))
+    il_contracts: list[tuple[str, str, dict[str, Any]]] = []
+    il_domains: set[str] = set()
+    _harvest_pyproject_il(root, il_contracts, il_domains, source_digests)
+    _harvest_ini_il(root, il_contracts, il_domains, source_digests)
+    for dom in il_domains:
+        _ensure_domain_hierarchy(domains, dom)
+    inv, inv_digs = _harvest_invariants(root)
+    source_digests.extend(inv_digs)
+    for dom, cfg in inv.get("domains", {}).items():
+        _ensure_domain_hierarchy(domains, dom)
+        spec = domains[dom]
+        if "theta_gov" in cfg:
+            spec.theta_gov = float(cfg["theta_gov"])
+        if "requires_hitl" in cfg:
+            spec.requires_hitl = 1 if bool(cfg["requires_hitl"]) else 0
+        for pat in cfg.get("paths", ()):
+            path_rules.append(
+                (_norm_posix(str(pat)), dom, list(cfg.get("owners", ())), "invariants")
+            )
+    effective, closure_rows = _compute_closure(domains)
+    metrics_rows = _build_metric_rows(inv, domains, effective, closure_rows)
+    role_rows = [
+        (
+            rid,
+            json.dumps([_norm_posix(p) for p in cfg.get("denied_paths", ())]),
+            json.dumps(list(cfg.get("denied_tools", ()))),
+            int(cfg.get("max_loop_turns", 12)),
+        )
+        for rid, cfg in inv.get("roles", {}).items()
+    ]
+    skill_rows, skill_doms, skill_roles = _build_skill_rows(
+        inv, domains, effective, closure_rows
+    )
+    policy_digest = (
+        "sha256:"
+        + hashlib.sha256("\n".join(sorted(source_digests)).encode("utf-8")).hexdigest()
+    )
+    _write_ontology_db(
+        out_db,
+        {
+            "domains": [
+                (d, domains[d].theta_gov, effective[d][0], effective[d][1])
+                for d in sorted(domains)
+            ],
+            "closure": closure_rows,
+            "path_rules": [
+                (idx, pat, dom, json.dumps(owners), src)
+                for idx, (pat, dom, owners, src) in enumerate(path_rules)
+            ],
+            "contracts": [
+                (n, k, json.dumps(s, sort_keys=True)) for n, k, s in il_contracts
+            ],
+            "metrics": metrics_rows,
+            "roles": role_rows,
+            "skills": skill_rows,
+            "skill_domains": skill_doms,
+            "skill_roles": skill_roles,
+            "meta": [
+                ("policy_digest", policy_digest),
+                ("schema_version", ONTOLOGY_SCHEMA_VERSION),
+            ],
+        },
+    )
+    return CompiledReceipt(
+        db_path=out_db,
+        policy_digest=policy_digest,
+        domain_count=len(domains),
+        closure_rows=len(set(closure_rows)),
+        path_rules=len(path_rules),
+        import_contracts=len(il_contracts),
+        compile_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        rebuilt=True,
+    )
+
+
+def _build_metric_rows(inv, domains, effective, closure_rows):
+    rows = []
+    for name, cfg in inv.get("metrics", {}).items():
+        dom = str(cfg.get("domain", "repo"))
+        _ensure_domain_hierarchy(domains, dom)
+        if dom not in effective:
+            ancs = _ancestors(dom)
+            effective[dom] = (
+                max(domains[a].theta_gov for a, _ in ancs),
+                max(domains[a].requires_hitl for a, _ in ancs),
+            )
+            closure_rows.extend((a, dom, d) for a, d in ancs)
+        rows.append(
+            (
+                name,
+                dom,
+                float(cfg["min"]) if "min" in cfg else None,
+                float(cfg["max"]) if "max" in cfg else None,
+                str(cfg.get("parametric_class", "PROPRIETARY")),
+            )
+        )
+    return rows
+
+
+def ensure_ontology_compiled(
+    repo_root: Path, db_path: Path | None = None
+) -> CompiledReceipt:
+    """Rebuild ``.factory/ontology.sqlite3`` only when source policy digests changed."""
+    t0 = time.perf_counter()
+    root = Path(repo_root).resolve()
+    out_db = (
+        Path(db_path) if db_path else root / ".factory" / "ontology.sqlite3"
+    ).resolve()
+    expected = _ontology_source_digest(root)
+    if out_db.is_file():
+        try:
+            conn = sqlite3.connect(f"{out_db.as_uri()}?mode=ro", uri=True, timeout=3.0)
+            try:
+                stored = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+                if (
+                    stored.get("policy_digest") == expected
+                    and stored.get("schema_version") == ONTOLOGY_SCHEMA_VERSION
+                ):
+                    dc = conn.execute("SELECT COUNT(*) FROM domain_nodes").fetchone()[0]
+                    cc = conn.execute("SELECT COUNT(*) FROM domain_closure").fetchone()[
+                        0
+                    ]
+                    pc = conn.execute("SELECT COUNT(*) FROM path_rules").fetchone()[0]
+                    ic = conn.execute(
+                        "SELECT COUNT(*) FROM import_contracts"
+                    ).fetchone()[0]
+                    return CompiledReceipt(
+                        db_path=out_db,
+                        policy_digest=expected,
+                        domain_count=dc,
+                        closure_rows=cc,
+                        path_rules=pc,
+                        import_contracts=ic,
+                        compile_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        rebuilt=False,
+                    )
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    return compile_ontology(root, out_db)
+
+
+def _match_codeowners(rel_path: str, pattern: str) -> bool:
+    rel = _norm_posix(rel_path).lstrip("/")
+    pat = _norm_posix(pattern)
+    anchored = pat.startswith("/")
+    pat = pat.lstrip("/")
+    if pat.endswith("/"):
+        prefix = pat.rstrip("/")
+        return (
+            rel == prefix
+            or rel.startswith(prefix + "/")
+            or (not anchored and f"/{prefix}/" in f"/{rel}")
+        )
+    if anchored or "/" in pat:
+        return fnmatch.fnmatchcase(rel, pat) or fnmatch.fnmatchcase(rel, pat + "/**")
+    return fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], pat) or fnmatch.fnmatchcase(
+        rel, f"**/{pat}"
+    )
+
+
+def _cached_path_rules(
+    conn: sqlite3.Connection,
+) -> list[tuple[str, str, list[str], str]]:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'policy_digest'").fetchone()
+    digest = row[0] if row else ""
+    db_file = conn.execute("PRAGMA database_list").fetchone()
+    key = (str(db_file[2]) if db_file else "", digest)
+    cached = _PATH_RULES_CACHE.get(key)
+    if cached is not None:
+        return cached
+    loaded = [
+        (pat, dom, json.loads(owners_json), src)
+        for pat, dom, owners_json, src in conn.execute(
+            "SELECT pattern, domain_path, owners_json, source FROM path_rules ORDER BY rule_order DESC"
+        ).fetchall()
+    ]
+    if len(_PATH_RULES_CACHE) > 16:
+        _PATH_RULES_CACHE.clear()
+    _PATH_RULES_CACHE[key] = loaded
+    return loaded
+
+
+def _resolve_path_domains(
+    rules: list[tuple[str, str, list[str], str]], changed_paths: Sequence[str]
+) -> tuple[set[str], dict[str, list[str]]]:
+    matched_domains: set[str] = set()
+    owners_by_path: dict[str, list[str]] = {}
+    for raw in changed_paths:
+        rel = _norm_posix(raw).lstrip("/")
+        matched = False
+        for pat, dom, owners, src in rules:
+            if _match_codeowners(rel, pat):
+                matched_domains.add(dom)
+                if src == "codeowners" and rel not in owners_by_path:
+                    owners_by_path[rel] = list(owners)
+                    matched = True
+                    break
+        if not matched:
+            matched_domains.add(_pattern_to_domain(rel))
+    return matched_domains, owners_by_path
+
+
+def lookup_paths_max_rule(
+    conn: sqlite3.Connection, changed_paths: Sequence[str]
+) -> dict[str, Any]:
+    """Resolve effective Max-Rule theta_gov, beta (requires_hitl), and owners across a diff in <1 ms."""
+    matched_domains, owners_by_path = _resolve_path_domains(
+        _cached_path_rules(conn), changed_paths
+    )
+    resolved = [
+        anc
+        for dom in matched_domains
+        for anc, _ in _ancestors(dom)
+        if conn.execute(
+            "SELECT 1 FROM domain_nodes WHERE domain_path = ?", (anc,)
+        ).fetchone()
+    ]
+    nodes = sorted(set(resolved)) or ["repo"]
+    placeholders = ",".join("?" for _ in nodes)
+    max_theta, req_hitl = conn.execute(
+        f"SELECT MAX(effective_theta), MAX(requires_hitl) FROM domain_nodes WHERE domain_path IN ({placeholders})",
+        nodes,
+    ).fetchone()
+    return {
+        "domains": nodes,
+        "effective_theta": float(max_theta),
+        "beta_requires_hitl": bool(req_hitl),
+        "owners": owners_by_path,
+    }
+
+
+def lookup_eligible_skills(
+    conn: sqlite3.Connection,
+    target_domain: str,
+    role_id: str,
+    required_capability: str | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """O(1)-indexed domain-hierarchical tool discovery + strict Max-Rule filter (<1 ms)."""
+    rows = conn.execute(
+        """
+        WITH dom_match AS (
+            SELECT sd.skill_id,
+                   MAX(CASE WHEN dc.depth = 0 THEN 1.0 ELSE 0.5 END) AS d_score
+            FROM skill_domains sd
+            JOIN domain_closure dc
+              ON dc.ancestor_path = sd.domain_path
+             AND dc.descendant_path = ?
+            GROUP BY sd.skill_id
+        )
+        SELECT s.skill_id, s.skill_name, s.quality_score, s.max_req_theta, s.requires_hitl,
+               (0.45 * COALESCE(dm.d_score, 0.0) +
+                0.30 * (CASE WHEN ? IS NOT NULL AND s.capability_type = ? THEN 1.0 ELSE 0.0 END) +
+                0.25 * (CASE WHEN sr.role_id IS NOT NULL THEN 1.0 ELSE 0.0 END)) AS score
+        FROM skills s
+        LEFT JOIN dom_match dm ON dm.skill_id = s.skill_id
+        LEFT JOIN skill_roles sr ON sr.skill_id = s.skill_id AND sr.role_id = ?
+        WHERE s.is_active = 1 AND s.quality_score >= s.max_req_theta
+        ORDER BY score DESC, s.quality_score DESC
+        LIMIT ?
+        """,
+        (target_domain, required_capability, required_capability, role_id, limit),
+    ).fetchall()
+    return [
+        {
+            "skill_id": r[0],
+            "skill_name": r[1],
+            "quality_score": r[2],
+            "max_req_theta": r[3],
+            "beta_requires_hitl": bool(r[4]),
+            "score": round(float(r[5]), 4),
+        }
+        for r in rows
+    ]
+
+
+class LoopGuardState:
+    """Tier A (<50 ms) deterministic cycle, edit-revert oscillation, and turn-cap breaker."""
+
+    def __init__(self, *, max_loop_turns: int = 12, max_repeat_failures: int = 3):
+        if type(max_loop_turns) is not int or max_loop_turns < 1:
+            raise PlatformAdapterError("E_LOOP_CONFIG", "max_loop_turns must be >= 1")
+        if type(max_repeat_failures) is not int or max_repeat_failures < 1:
+            raise PlatformAdapterError(
+                "E_LOOP_CONFIG", "max_repeat_failures must be >= 1"
+            )
+        self.max_loop_turns = max_loop_turns
+        self.max_repeat_failures = max_repeat_failures
+        self.turns = 0
+        self.halts_triggered = 0
+        self._state_history: list[str] = []
+        self._failure_counts: Counter[str] = Counter()
+
+    def observe_turn(
+        self, state_digest: str, *, failure_digest: str | None = None
+    ) -> dict[str, Any]:
+        """Record one agent turn and halt deterministically on cycle, repeat failure, or cap."""
+        self.turns += 1
+        reason = None
+        if len(self._state_history) >= 2 and state_digest == self._state_history[-2]:
+            reason = "OSCILLATION_DETECTED"
+        self._state_history.append(state_digest)
+        if failure_digest is not None:
+            self._failure_counts[failure_digest] += 1
+            if (
+                reason is None
+                and self._failure_counts[failure_digest] >= self.max_repeat_failures
+            ):
+                reason = "REPEAT_FAILURE"
+        if reason is None and self.turns > self.max_loop_turns:
+            reason = "MAX_TURNS_EXCEEDED"
+        if reason is not None:
+            self.halts_triggered += 1
+        return {
+            "halt": reason is not None,
+            "reason": reason,
+            "turns": self.turns,
+            "halts_triggered": self.halts_triggered,
+        }
+
+
+def _stage1_ready(
+    shadowed_prs: int,
+    human_rejection_rate: float,
+    post_merge_incidents: int,
+    ben2_cleared: bool,
+) -> bool:
+    return (
+        shadowed_prs >= 100
+        and human_rejection_rate < 0.01
+        and post_merge_incidents == 0
+        and ben2_cleared
+    )
+
+
+def _stage2_ready(
+    stage1_clean_days: int,
+    post_merge_incidents: int,
+    escape_rate_below_human_baseline: bool,
+) -> bool:
+    return (
+        stage1_clean_days >= 30
+        and post_merge_incidents == 0
+        and escape_rate_below_human_baseline
+    )
+
+
+def evaluate_stage_promotion(
+    current_stage: str,
+    *,
+    shadowed_prs: int,
+    human_rejection_rate: float,
+    post_merge_incidents: int,
+    ben2_cleared: bool,
+    beta_requires_hitl: bool,
+    effective_theta: float,
+    stage1_clean_days: int = 0,
+    escape_rate_below_human_baseline: bool = False,
+) -> dict[str, Any]:
+    """Evaluate Staged Auto-Merge Governor promotion with permanent HITL lock on high-risk domains."""
+    if current_stage not in ROLLOUT_STAGES:
+        raise PlatformAdapterError("E_STAGE_INVALID", f"unknown stage: {current_stage}")
+    if beta_requires_hitl or effective_theta >= _HIGH_RISK_THETA:
+        return {
+            "promoted": False,
+            "next_stage": "SHADOW",
+            "reason": "HIGH_RISK_PERMANENT_HITL",
+        }
+    if current_stage == "SHADOW":
+        ok = _stage1_ready(
+            shadowed_prs, human_rejection_rate, post_merge_incidents, ben2_cleared
+        )
+        return {
+            "promoted": ok,
+            "next_stage": "CANARY" if ok else "SHADOW",
+            "reason": "STAGE1_GATE_MET" if ok else "STAGE1_GATE_UNMET",
+        }
+    if current_stage == "CANARY":
+        ok = _stage2_ready(
+            stage1_clean_days, post_merge_incidents, escape_rate_below_human_baseline
+        )
+        return {
+            "promoted": ok,
+            "next_stage": "EXPANDED" if ok else "CANARY",
+            "reason": "STAGE2_GATE_MET" if ok else "STAGE2_GATE_UNMET",
+        }
+    return {"promoted": False, "next_stage": "EXPANDED", "reason": "ALREADY_EXPANDED"}
+
+
+def check_circuit_breaker(
+    current_stage: str,
+    *,
+    escaped_p0_p1_incidents: int,
+    rolling_30d_revert_rate: float,
+) -> dict[str, Any]:
+    """Auto-demote immediately to Stage 0 SHADOW on any P0/P1 escape or >1% revert rate."""
+    if current_stage not in ROLLOUT_STAGES:
+        raise PlatformAdapterError("E_STAGE_INVALID", f"unknown stage: {current_stage}")
+    tripped = escaped_p0_p1_incidents > 0 or rolling_30d_revert_rate > 0.01
+    return {
+        "tripped": tripped,
+        "next_stage": "SHADOW" if tripped else current_stage,
+        "page_owners": tripped,
+        "reason": "CIRCUIT_BREAKER_DEMOTION" if tripped else "HEALTHY",
+    }
+
+
+def issue_evidence_certificate(
+    *,
+    rollout_stage: str,
+    git_tree_sha: str,
+    policy_digest: str,
+    domain_max_theta: float,
+    beta_policy_flag: bool,
+    actor: Mapping[str, str],
+    evidence_collected: Mapping[str, Any],
+    loop_telemetry: Mapping[str, int],
+    gate_passed: bool,
+) -> dict[str, Any]:
+    """Emit ``cf.evidence_certificate.v1`` with explicit Shadow safety and soundness limitations."""
+    if rollout_stage not in ROLLOUT_STAGES:
+        raise PlatformAdapterError("E_STAGE_INVALID", f"unknown stage: {rollout_stage}")
+    high_risk = beta_policy_flag or domain_max_theta >= _HIGH_RISK_THETA
+    human_required = rollout_stage == "SHADOW" or high_risk or not gate_passed
+    if not gate_passed or high_risk:
+        advisory = "ESCALATE_HITL"
+    elif rollout_stage == "SHADOW":
+        advisory = "WOULD_AUTO_MERGE_STAGE1"
+    else:
+        advisory = "AUTO_MERGE_ELIGIBLE"
+    body = {
+        "schema": EVIDENCE_CERTIFICATE_SCHEMA,
+        "rollout_stage": rollout_stage,
+        "advisory_verdict": advisory,
+        "human_merge_required_now": human_required,
+        "beta_policy_flag": bool(beta_policy_flag),
+        "git_tree_sha": git_tree_sha,
+        "policy_digest": policy_digest,
+        "domain_max_theta": float(domain_max_theta),
+        "actor": dict(actor),
+        "evidence_collected": dict(evidence_collected),
+        "soundness_limitations": [
+            "Targeted mutation kill rate covers selected AST mutants only; does not prove general functional correctness.",
+            "Z3 checks apply only within the extracted intraprocedural/depth-1 taint model.",
+            "Shadow Mode certificate: human review and merge remain mandatory until Stage 1 promotion gate is met."
+            if rollout_stage == "SHADOW"
+            else "Evidence-Carrying certificate: bounded to declared checks and subject to automatic revert-on-incident.",
+        ],
+        "loop_telemetry": dict(loop_telemetry),
+    }
+    return {**body, "certificate_sha256": _sha(body)}
