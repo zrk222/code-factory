@@ -772,13 +772,30 @@ def _governor_hook(
         and not (root / ".github" / "CODEOWNERS").is_file()
     ):
         return {"stage": "SHADOW", "enforced": False}
-    return _run_governor_shadow_hook(
-        repo_root=root,
-        phase=phase,
-        event=event,
-        failure_sig=failure_sig,
-        record_certificate=record_certificate,
-    )
+    try:
+        return _run_governor_shadow_hook(
+            repo_root=root,
+            phase=phase,
+            event=event,
+            failure_sig=failure_sig,
+            record_certificate=record_certificate,
+        )
+    except Exception as exc:  # noqa: BLE001 - Stage 0 Shadow must never break host hooks
+        if os.environ.get("CF_GOVERNOR_MODE", "shadow").lower() == "enforce":
+            return {
+                "stage": "ENFORCE",
+                "enforced": True,
+                "advisory_verdict": "DENY",
+                "directives": [{"action": "REVERT_DENIED_PATH", "target": str(exc)}],
+            }
+        sys.stderr.write(
+            f"cf-governor shadow warning ({phase}): {type(exc).__name__}: {exc}\n"
+        )
+        return {
+            "stage": "SHADOW",
+            "enforced": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
 
 def _claude_pre_tool(event: object) -> dict[str, Any]:

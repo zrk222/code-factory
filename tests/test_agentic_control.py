@@ -7881,3 +7881,31 @@ def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
     )
     assert out["stage"] == "ENFORCE"
     assert out["enforced"] is True
+
+
+def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import sqlite3
+
+    from factoryline import cli_agent
+
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    def boom(**_kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", boom)
+    event = {"cwd": str(tmp_path), "tool_name": "Edit"}
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    sh = cli_agent._governor_hook(event, "pre_tool_use")
+    assert sh["stage"] == "SHADOW" and sh["enforced"] is False
+    assert "OperationalError" in sh["error"]
+    assert "cf-governor shadow warning" in capsys.readouterr().err
+
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    enf = cli_agent._governor_hook(event, "pre_tool_use")
+    assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
+    assert enf["advisory_verdict"] == "DENY"
