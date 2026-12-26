@@ -5199,7 +5199,9 @@ def _security_builtin_identity_proof(module, aliases, names, readonly_reflection
                     readonly_reflection and readonly_reflection(canonical, node, parent)
                 ):
                     return False
-    return not _provider_identity_uncertain(module, aliases, roots=("builtins",))
+    return not _provider_identity_uncertain(
+        module, aliases, roots=("builtins",), foreign_root="builtins"
+    )
 
 
 def _security_open_builtin_closed(call):

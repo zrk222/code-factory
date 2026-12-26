@@ -905,19 +905,12 @@ def _fp_class_meta(t):
     return meta
 
 
-def _fp_loc_coords(ndict):
+def _fp_loc_tail(ndict):
     eln = ndict.get("end_lineno")
     eco = ndict.get("end_col_offset")
     if eln is None or eco is None or "lineno" not in ndict or "col_offset" not in ndict:
         return None
-    return ndict["lineno"], ndict["col_offset"], eln, eco
-
-
-def _fp_loc_tail(ndict):
-    coords = _fp_loc_coords(ndict)
-    if coords is None:
-        return None
-    ln, co, eln, eco = coords
+    ln, co = ndict["lineno"], ndict["col_offset"]
     return f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
 
 
@@ -961,7 +954,9 @@ def _fp_emit_attribute(ndict, emit) -> bool:
 
 def _fp_emit_call(ndict, emit) -> bool:
     tail = _fp_loc_tail(ndict)
-    if tail is None or not {"func", "args", "keywords"} <= ndict.keys():
+    if tail is None or not (
+        "func" in ndict and "args" in ndict and "keywords" in ndict
+    ):
         return False
     emit("Call(func=")
     _fp_emit_compact_node(ndict["func"], emit)
@@ -1037,7 +1032,10 @@ def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
 
 def _fp_emit_compact_node(node, emit) -> None:
     t = type(node)
-    if isinstance(node, list):
+    if t is str or t is int or node is None or t is bool:
+        emit(repr(node))
+        return
+    if t is list or isinstance(node, list):
         emit("[")
         for i, item in enumerate(node):
             if i:

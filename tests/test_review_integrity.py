@@ -9300,6 +9300,45 @@ def test_phase4_scan_bottleneck_optimizations_parity_and_invalidation(
     assert scs.cached_yaml_argument_escapes is ara.cached_yaml_argument_escapes
 
 
+def test_builtin_identity_skips_only_proven_unrelated_siblings(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import finite_capture as fc, semantic_credential_sensor as sensor
+
+    owner = ast.parse("open(path)")
+    owner._oracle_source_sha256 = hashlib.sha256(b"open(path)").hexdigest()
+    unrelated = b"import os\nos.getcwd()"
+    sources = {"helper.py": unrelated}
+    owner._security_source_context = ("owner.py", sources)
+    parsed = ast.parse(unrelated)
+    parsed._oracle_source_sha256 = hashlib.sha256(unrelated).hexdigest()
+    owner._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+        "_security_source_model": SimpleNamespace(snapshots={"helper.py": parsed}),
+    }
+    inspected = []
+    collect = fc._foreign_provider_inputs
+
+    def count(module, data, *args):
+        inspected.append(data)
+        return collect(module, data, *args)
+
+    monkeypatch.setattr(fc, "_foreign_provider_inputs", count)
+
+    def closed():
+        return sensor._security_builtin_identity_proof(owner, {}, {"open"}, None)
+
+    assert closed()
+    assert not inspected
+    sources["helper.py"] = b"import builtins as api\napi.open = substitute"
+    assert not closed()
+    assert inspected == [sources["helper.py"]]
+    sources["helper.py"] = b"other = 42"
+    assert closed()
+    assert inspected[-1] == sources["helper.py"]  # stale snapshot must be analyzed
+
+
 def test_foreign_provider_lazy_batch_excludes_self_and_invalidates_changed_source():
     from factoryline import finite_capture as fc, source_provenance as provenance
 
