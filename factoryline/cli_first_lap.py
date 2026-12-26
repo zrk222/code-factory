@@ -615,13 +615,18 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
-    if staged and row["static_findings"] and row["complete"]:
+    if staged and (row["static_findings"] or row["leads"]):
         from .adoption import scan_gate
 
         gate = scan_gate(scan)
+        row["pattern_blocks"] = [
+            hit for hit in gate["block"] if hit.get("source") == "pattern"
+        ]
         if (
-            gate["decision"] == "PASS"
-            and len(gate["advisory"]) == row["static_findings"]
+            row["complete"]
+            and gate["decision"] == "PASS"
+            and sum(hit.get("source") != "pattern" for hit in gate["advisory"])
+            == row["static_findings"]
         ):
             row["harness_advisories"] = gate["advisory"]
     if observer := fast.get("patterns", {}).get("observer"):
@@ -645,6 +650,11 @@ def _check_static_actions(row, scan, paths=()):
             for f in _scan_findings(scan)[:5]
         ]
         actions.append("Review scan results before retrying. " + " ".join(locations))
+    if row.get("pattern_blocks"):
+        actions.extend(
+            f"Review {hit['rule_id']} at {hit['path']}:{hit['line']}."
+            for hit in row["pattern_blocks"][:5]
+        )
     if row.get("database_dialect_required"):
         from .live_activity import REPAIR_ACTIONS
 
@@ -696,7 +706,11 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append("Review Launch Check coverage and errors with factory scan --json.")
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular changed paths.")
-    if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):
+    advisory = any(
+        hit.get("source") != "pattern"
+        for hit in (scan.get("fast_checks") or {}).get("findings", [])
+    )
+    if _pattern_status(row) == "incomplete" or (advisory and policy != "observe"):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
@@ -1806,6 +1820,7 @@ def _daily_coverage(args, root, deadline, report, snapshot):
         row["full_scan_state"],
         row["static_state"],
     )
+    blocked = blocked or bool(row.get("pattern_blocks"))
     if getattr(args, "require_complete", False) and row["full_scan_state"] != "PASS":
         blocked = True
         scan_actions.append(
@@ -2742,6 +2757,8 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
+    if getattr(args, "require_complete", False) and result.get("coverage_gaps"):
+        return 2
     if getattr(args, "detailed_exit_codes", False):
         return _detailed_scan_exit(
             result, gate, completed, getattr(args, "require_complete", False)
@@ -3111,10 +3128,10 @@ def _render_scan_result(
 
 
 def _attach_fast_checks(result: dict, args: Any) -> None:
-    """Add advisory pattern and dependency checks to JSON and text output.
+    """Add offline pattern checks and advisory dependencies to JSON and text output.
 
     Skipped for --sarif (keeps the SARIF contract and pre-commit hook offline)
-    and when disabled. Never changes state, verdict or the exit code.
+    and when disabled. The gate uses pattern hits without altering the raw receipt.
     """
     if (
         result.get("schema") != "factory.repo-scan.v1"
@@ -3155,6 +3172,10 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
     print("result   : " + _paint(text, style))
     count = findings()
     _print_scan_gate(gate)
+    for language in result.get("coverage_gaps", []):
+        print(
+            f"coverage : {language} has no built-in pattern lane or verified worker coverage."
+        )
     if gate.get("accepted"):
         print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
     else:
@@ -3288,6 +3309,11 @@ def _scan_result_line(result: dict) -> tuple[str, str]:
         str(r.get("severity", "")).upper() for r in findings if r not in unjudged
     ]
     blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
+    if gate.get("decision") == "FAIL" and not accepted:
+        return (
+            f"{_plural(gate['failing'], 'new finding')} at {gate['threshold']} or above.",
+            "red",
+        )
     if accepted and gate.get("decision") == "FAIL":
         return (
             f"{_plural(gate['failing'], 'new finding')} at {gate['threshold']} or above; "
@@ -3451,10 +3477,10 @@ def _print_scan_findings(result: dict, hidden=()) -> int:
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
     )
-    print(
-        f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}"
-        + _severity_breakdown(displayed)
-    )
+    label = "results " if has_credential_leads else "findings"
+    if result.get("fast_checks", {}).get("patterns", {}).get("finding_count"):
+        label = "static  "
+    print(f"{label} : {len(displayed)}" + _severity_breakdown(displayed))
     for row in displayed:
         code = row.get("code", row.get("rule_id", row.get("finding_id", "FINDING")))
         label = row.get("severity", "INFO")

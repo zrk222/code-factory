@@ -741,9 +741,8 @@ def file_role(relative: str) -> str:
     if directories & {"test", "tests", "__tests__"} or (
         path.name == "conftest.py"
         or path.name.startswith("test_")
-        or path.name.endswith(
-            ("_test.py", ".test.js", ".spec.js", ".test.ts", ".spec.ts")
-        )
+        or path.name.endswith("_test.py")
+        or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", path.name)
     ):
         return "test"
     if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:

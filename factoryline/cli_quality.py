@@ -285,7 +285,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         description=(
             "Run local checks and authorized configured workers. Use --static-only "
             "to skip workers, --check-deps to look up pinned dependencies on OSV, "
-            "or --no-fast-checks to omit supplemental leads."
+            "or --no-fast-checks to skip built-in patterns and dependency checks."
         ),
         epilog=(
             "Exit 0: no blocking findings/checks (advisories may remain). Exit 1: "
@@ -293,8 +293,8 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
             "does not accept. Exit 2: blocked or invalid analysis, new HIGH or "
             "CRITICAL findings without --fail-on, or an incomplete result under --strict. "
             "Exit 3: workspace scan could not start due to quota or entitlement. "
-            "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
-            "Supplemental leads are advisory."
+            "INCOMPLETE means evidence gaps remain. Python and built-in pattern findings "
+            "feed the gate. Dependency leads are advisory."
         ),
     )
     roots = scan.add_mutually_exclusive_group()

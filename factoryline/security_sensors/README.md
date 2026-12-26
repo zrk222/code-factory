@@ -4,8 +4,9 @@ A static pattern scanner plus an OSV
 dependency check. It reports known risky code patterns and known-vulnerable
 library versions. It does not test for or exploit breaches.
 
-Also runs inside `factory scan` (advisory, see docs/START_HERE.md). Use
-`--check-deps` to opt into OSV or `--no-fast-checks` to omit the advisory block.
+In `factory scan`, built-in pattern findings participate in the severity gate.
+Dependency leads remain advisory. Use `--check-deps` to opt into OSV or
+`--no-fast-checks` to skip both checks.
 
 Run: `python -m factoryline.security_sensors [--sarif] [--exclude DIR] TARGET`
 Dependencies: `python -m factoryline.security_sensors.library_breaches TARGET [--fail-closed]`

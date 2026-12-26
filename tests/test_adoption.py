@@ -5405,7 +5405,20 @@ def test_staged_pattern_review_binds_index_even_in_build_folders(tmp_path, capsy
         ["git", "-C", str(tmp_path), "add", "-f", "--", "build/client.rs"], check=True
     )
     code.write_bytes(b"unstaged")
-    main(["scan", "--staged", "--root", str(tmp_path), "--json"])
+    assert (
+        main(
+            [
+                "scan",
+                "--staged",
+                "--root",
+                str(tmp_path),
+                "--json",
+                "--fail-on",
+                "medium",
+            ]
+        )
+        == 1
+    )
     result = json.loads(capsys.readouterr().out)
     review = result["fast_checks"]["patterns"]["observer"]
     [file] = review["files"]
@@ -5417,6 +5430,8 @@ def test_staged_pattern_review_binds_index_even_in_build_folders(tmp_path, capsy
     assert daily["pattern_review"]["observations_sha256"] == canonical_sha(review)
     assert daily["pattern_review"]["authority"] == "review_only"
     assert daily["leads"] == 1
+    assert daily["pattern_blocks"] == []
+    assert result["gate"]["block"][0]["severity"] == "MEDIUM"
 
 
 def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
@@ -9156,10 +9171,10 @@ def test_fixture_severity_is_only_a_display_choice(monkeypatch):
     monkeypatch.delenv("FACTORY_TEST_EVAL_LEVEL", raising=False)
     output = " ".join(format_fast_checks(fc))
     assert "INFO TSJS-EVAL-001 one.test.cjs" in output
-    assert "ERROR TSJS-EVAL-001 production.js" in output
+    assert "HIGH TSJS-EVAL-001 production.js" in output
     assert fc["findings"][0]["severity"] == "error"
     monkeypatch.setenv("FACTORY_TEST_EVAL_LEVEL", "original")
-    assert "ERROR TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
+    assert "MEDIUM TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
 
 
 def test_worker_setup_precedes_scan_summary(tmp_path, capsys):
