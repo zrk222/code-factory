@@ -1,8 +1,8 @@
 """Local, bounded policy and integrity checks plus optional advisory sensors.
 
 The file policy and staged integrity ledger are covered by the scan receipt.
-Separate fast_checks pattern and dependency leads remain advisory and
-outside run_receipt_sha256.
+Pattern leads feed the scan gate. Dependency leads remain advisory.
+Workspace fast_checks observations stay outside run_receipt_sha256.
 
 Network: the dependency check sends package ecosystem, name and version to
 api.osv.dev only when the lookup is explicitly requested and a manifest exists.
@@ -34,8 +34,13 @@ from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..runtime_audit_process import _scan_auth_key, git_inventory_names, source_language
-from ..worker_budget import optimal_worker_count, ordered_work
+from ..runtime_audit_process import (
+    _scan_auth_key,
+    git_inventory_names,
+    source_language,
+    shell_launcher,
+)
+from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
     EXT_LANG,
@@ -43,6 +48,7 @@ from .core import (
     iter_source_files,
     scan_tree,
     _workflow_structure,
+    _scan_work,
 )
 from ..launch_check_audit import (
     _client_rows,
@@ -88,6 +94,7 @@ _TEXT_KINDS = {
     **{ext: "source" for group in POLYGLOT_SUFFIXES.values() for ext in group},
     ".json": "json",
     ".toml": "toml",
+    ".xml": "xml",
     ".html": "html",
     ".htm": "html",
     ".md": "markdown",
@@ -115,9 +122,9 @@ def _policy_yaml_documents(text: str):
     import yaml
 
     try:
-        return list(
-            yaml.compose_all(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-        )
+        if yaml.__with_libyaml__:
+            return list(yaml.compose_all(text, Loader=yaml.CSafeLoader))
+        return list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except yaml.YAMLError:
         raise ValueError("invalid YAML") from None
 
@@ -147,6 +154,8 @@ def _staged_text_problem(
             json.loads(text, parse_constant=_reject_json_constant)
         elif kind == "toml":
             toml.loads(text)
+        elif kind == "xml":
+            _policy_xml(text)
         elif kind == "workflow":
             _check_workflow(text, name)
         elif kind == "source":
@@ -234,13 +243,7 @@ def _inspect_staged_text(root, scheduled, toml):
         problem = _staged_text_problem((root / name).read_bytes(), kind, toml, name)
         return name, kind, problem
 
-    if len(scheduled) >= 16:
-        workers = optimal_worker_count(
-            "io_bound", items=len(scheduled), env_var="FACTORY_SCAN_WORKERS", cap=12
-        )
-        if workers > 1:
-            return ordered_work(inspect_one, scheduled, workers)
-    return map(inspect_one, scheduled)
+    return _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
 
 
 def _sensor_cache_path(root: Path) -> Path | None:
@@ -271,6 +274,15 @@ def _captured_scan(root, files, sources):
     return report
 
 
+def _pattern_inputs(root, sources):
+    return [
+        name
+        for name, digest in sources.items()
+        if Path(name).suffix.lower() in EXT_LANG
+        or shell_launcher(root, root / name, digest or "")
+    ]
+
+
 def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
     unreadable = []
     if captured is None:
@@ -278,7 +290,7 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
             islice(iter_source_files(root, omitted=unreadable), MAX_SENSOR_FILES + 1)
         )
     else:
-        files = [name for name in captured if Path(name).suffix.lower() in EXT_LANG]
+        files = _pattern_inputs(root, captured)
     if len(files) > MAX_SENSOR_FILES:
         return {
             "state": "SKIPPED",
@@ -325,11 +337,15 @@ def _sensor_section(root: Path, captured=None) -> tuple[dict, list[dict]]:
 def captured_patterns(stage, sources, excluded):
     """Review only already captured, hash-bound Janitor bytes. No cache or network."""
 
-    files = [name for name in sources if Path(name).suffix.lower() in EXT_LANG]
-    missed = sum(Path(name).suffix.lower() in EXT_LANG for name in excluded)
-    if not files and not missed:
-        return {}
+    files = sources
+    missed = sum(
+        not Path(name).suffix or Path(name).suffix.lower() in EXT_LANG
+        for name in excluded
+    )
     try:
+        files = _pattern_inputs(stage, sources)
+        if not files and not missed:
+            return {}
         report = _captured_scan(stage, files, sources)
         observed = report["observer"]
     except (OSError, RuntimeError, ValueError):
@@ -477,28 +493,6 @@ def run_fast_checks(
     return out
 
 
-def format_dependency_checks(dependencies: dict) -> str:
-    state = dependencies.get("state")
-    if state in ("OK", "PARTIAL"):
-        return (
-            f"deps     : {dependencies['checked_count']} packages from {len(dependencies['manifests'])} manifest(s): "
-            f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
-            f"{dependencies['unpinned_count']} unpinned"
-            + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
-            + (
-                " (manifest coverage incomplete)"
-                if len(dependencies.get("manifest_sha256", dependencies["manifests"]))
-                != len(dependencies["manifests"])
-                else ""
-            )
-        )
-    if state == "NO_MANIFESTS":
-        return "deps     : no requirements or lockfiles found"
-    if state == "ERROR":
-        return f"deps     : check failed ({dependencies.get('message', '')})"
-    return ""
-
-
 def _pattern_summary(patterns, limit):
     lines = []
     state = patterns.get("state")
@@ -521,6 +515,12 @@ def _pattern_summary(patterns, limit):
     elif state in ("SKIPPED", "ERROR"):
         detail = patterns.get("reason") or patterns.get("message", "")
         lines.append(f"fast     : pattern checks {state.lower()} ({detail})")
+    observed = Counter(
+        row["language"] for row in patterns.get("observer", {}).get("files", [])
+    )
+    for language, count in sorted(observed.items()):
+        name = "JavaScript/TypeScript" if language == "ts_js" else language
+        lines.append(f"  {name} · built-in patterns checked {count} file(s)")
     return lines
 
 
@@ -533,6 +533,14 @@ def _display_level(row):
         and os.environ.get("FACTORY_TEST_EVAL_LEVEL", "info") == "info"
     ):
         return "INFO"
+    if row.get("source") == "pattern":
+        from ..precision_memory import file_role
+
+        if file_role(row["path"]) in {"test", "fixture"} and row["severity"] == "error":
+            return "MEDIUM"
+        return {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(
+            row["severity"], row["severity"].upper()
+        )
     return row["severity"].upper()
 
 
@@ -551,7 +559,11 @@ def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     extra = len(fc.get("findings", [])) - limit
     if extra > 0:
         lines.append(f"  (+{extra} more; use --json for all)")
-    if fc.get("findings"):
+    if any(row.get("source") == "pattern" for row in fc.get("findings", [])):
+        lines.append(
+            "fast     : pattern findings feed the gate. Dependency leads are advisory."
+        )
+    elif fc.get("findings"):
         lines.append("fast     : advisory only; does not change the exit code.")
     return lines
 
@@ -1054,6 +1066,7 @@ def _source_policy(text, language, row):
 
 
 _POLICY_REASONS = {
+    "interpreter": "Missing or conflicting shell interpreter. Check the shebang and file extension.",
     "unsupported_dependency": "Unsupported or incomplete dependency declaration. Check with the project package manager.",
     "table_shape": "Inconsistent columns or invalid quoting. Check the delimiter and export the table again.",
     "no_records": "No recognized data records. Check field names and supply a supported export.",

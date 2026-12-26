@@ -7,7 +7,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
@@ -4410,7 +4410,7 @@ const document = {getElementById(id) {return nodes[id] ??= {addEventListener(){}
 """
         + html[
             html.index("    function tokenDifference") : html.index(
-                "    function paintTokenSavings"
+                "    function showRecentModels"
             )
         ]
         + """
@@ -5449,9 +5449,13 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
                 const paint=()=>paintTokenSavings(null,null,null,null,null,null,null,null,null,{editor,install:null,comparison:{...context,latest}});
                 paint();
                 if(!cell('brief-event').includes('75 fewer')||!document.querySelector('#manual-pair').hidden) throw Error('missing live comparison');
+                const brief=document.querySelector('#brief-event');
+                const sample=brief.dataset.sample;
+                tickBriefAge(latest.at_ms+9000);
+                if(brief.dataset.age!=='9s ago'||brief.dataset.sample!==sample) throw Error('brief clock stalled or counted again');
                 latest.repeated=true; latest.sequence++;
                 paint();
-                if(!cell('brief-event').includes('Repeat')||cell('session-saved')!=='75') throw Error('recounted duplicate');
+                if(!cell('brief-event').includes('Repeat · counted once')||cell('session-saved')!=='75') throw Error('recounted duplicate');
                 latest.full='10';latest.brief='15';latest.repeated=false;latest.sequence++;
                 paint();
                 if(!cell('brief-event').includes('5 more')) throw Error('negative savings hidden');
@@ -8468,22 +8472,19 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                 }""")
                 # Each reply must come from the actual replacement viewer.
                 real_identity = studio.activity_identity
+                resume = "/activity/resume/" + page.evaluate("viewerScope")
                 other = tmp_path / "other"
                 other.mkdir()
-                for kind in ("workspace", "build", "access"):
+                for kind in ("workspace", "access", "editor"):
                     Viewer.studio_root = other if kind == "workspace" else tmp_path
                     Viewer.studio_token = "other-local-test-" + kind
                     with monkeypatch.context() as scoped:
-                        if kind == "build":
-                            scoped.setattr(
-                                studio,
-                                "activity_identity",
-                                lambda root: dict(
-                                    real_identity(root), viewer_sha256="0" * 64
-                                ),
-                            )
                         if kind == "access":
                             scoped.setattr(Viewer, "assistant", object(), raising=False)
+                        if kind == "editor":
+                            scoped.setattr(
+                                server, "workflow_scope", "other-editor", raising=False
+                            )
                         with page.expect_response(
                             lambda r: r.url.endswith("/activity")
                         ) as reply:
@@ -8494,6 +8495,13 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                             }""")
                         assert Viewer.studio_token in reply.value.text()
                         assert page.evaluate("token === 'first-local-test-session'")
+                        assert page.evaluate("viewerScope") not in reply.value.text()
+                        # Another viewer can take the port after the first response.
+                        rejected = page.request.get(
+                            page.url.split("/activity")[0] + resume
+                        )
+                        assert rejected.status == 409
+                        assert Viewer.studio_token not in rejected.text()
                 Viewer.studio_root = tmp_path
                 Viewer.studio_token = "second-local-test-session"
                 denied.clear()
@@ -8503,6 +8511,20 @@ def test_live_recovers_after_denied_frames_and_token_rotation(tmp_path, monkeypa
                     timeout=12000,
                 )
                 api.expect(page.locator("#connection")).to_have_text("Idle")
+                Viewer.studio_token = "third-local-test-session"
+                monkeypatch.setattr(
+                    studio,
+                    "activity_identity",
+                    lambda root: dict(real_identity(root), viewer_sha256="a" * 64),
+                )
+                with page.expect_navigation(
+                    wait_until="domcontentloaded", timeout=12000
+                ) as navigation:
+                    page.evaluate("() => { stopStream(); kickReconnect(); }")
+                assert navigation.value.url.endswith(resume)
+                page.wait_for_function(
+                    "() => streamActive && token === 'third-local-test-session'"
+                )
                 assert not errors
         finally:
             server.shutdown()
@@ -8608,7 +8630,10 @@ def test_live_viewer_preserves_local_ignore_policy(tmp_path):
     assert not marker.exists()
 
 
-def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypatch):
+@pytest.mark.parametrize("background", [True, False])
+def test_background_viewer_retires_changed_build_while_active(
+    tmp_path, monkeypatch, background
+):
     from factoryline import live_activity as live, studio
 
     now = 0
@@ -8616,8 +8641,8 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
 
     def request(server):
         nonlocal now
-        now += 5
-        assert now <= 10
+        now += 0.5
+        assert now <= 1
         server.last_view = now
 
     def outdated():
@@ -8627,10 +8652,13 @@ def test_background_viewer_retires_changed_build_while_active(tmp_path, monkeypa
     monkeypatch.setattr(studio, "monotonic", lambda: now)
     monkeypatch.setattr(studio._LiveServer, "handle_request", request)
     monkeypatch.setattr(studio, "_viewer_outdated", outdated)
-    studio.serve_activity(
-        tmp_path, live.live_directory(tmp_path, create=True), 0, background=True
+    monkeypatch.setattr(
+        studio._LiveServer, "serve_forever", lambda _: pytest.fail("unwatched server")
     )
-    assert checks == [10]
+    studio.serve_activity(
+        tmp_path, live.live_directory(tmp_path, create=True), 0, background=background
+    )
+    assert checks == [1]
 
 
 @pytest.mark.parametrize(
@@ -8679,7 +8707,8 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
     directory = live.live_directory(tmp_path, create=True)
     starts = []
 
-    def once(server, directory):
+    def once(server, directory, background):
+        assert background
         starts.append((server.server_port, server.RequestHandlerClass.studio_token))
         live.publish_viewer(directory, server.server_port)
 
@@ -8699,7 +8728,8 @@ def test_live_restart_preserves_the_url_and_rotates_the_token(tmp_path, monkeypa
 def _serve_live_ports(studio, live, monkeypatch):
     ports = []
 
-    def once(server, directory):
+    def once(server, directory, background):
+        assert background
         ports.append(server.server_port)
         live.publish_viewer(directory, server.server_port)
 
@@ -8722,6 +8752,21 @@ def test_live_viewer_keeps_its_workspace_port_across_build_restarts(
             (directory / name).unlink(missing_ok=True)
         studio.serve_activity(tmp_path, directory, 0, background=True)
     assert ports == [expected, expected]
+
+
+def test_live_retiring_build_retries_registered_port_only(tmp_path, monkeypatch):
+    from factoryline import live_activity as live, studio
+
+    directory = live.live_directory(tmp_path, create=True)
+    live.publish_viewer(directory, 64453)
+    waits = []
+    monkeypatch.setattr(studio, "sleep", waits.append)
+    monkeypatch.setattr(live, "viewer_fingerprint", lambda: "b" * 64)
+    ports = studio._viewer_ports(tmp_path, directory)
+    assert next(ports) == 64453 and not waits
+    assert next(ports) == 64453 and waits == [1.15]
+    assert next(ports) == _workspace_port(tmp_path)
+    assert studio._viewer_port_hint(tmp_path / "other", directory) == 0
 
 
 def test_live_workspace_ports_differ_by_root_and_stay_in_range(tmp_path):
@@ -9837,7 +9882,14 @@ def test_static_clean_requires_launch_check_coverage():
 
 @pytest.mark.parametrize(
     "phase",
-    ["Python import context", "Python fixture context", "Python project contracts"],
+    [
+        "Python import context",
+        "Python fixture context",
+        "Python project contracts",
+        "Python spawn analysis",
+        "Python fork analysis",
+        "Python serial analysis",
+    ],
 )
 def test_live_deadline_shows_true_coverage_without_raw_output(
     tmp_path, monkeypatch, phase
@@ -13076,6 +13128,11 @@ def test_live_brick_router_and_fixes_endpoints_are_token_gated_and_read_only(tmp
         hdr = {"X-Factory-Studio-Token": "route-tok"}
         try:
             assert _ops_http(addr, "GET", "/api/live/brick-router")[0] == 403
+            assert _ops_http(addr, "GET", "/api/live/cpu")[0] == 403
+            code, sample = _ops_http(addr, "GET", "/api/live/cpu", hdr)
+            assert code == 200 and set(sample) == {"cpu_percent", "ram_percent"}
+            for value in sample.values():
+                assert value is None or (type(value) is int and 0 <= value <= 100)
             assert _ops_http(addr, "GET", "/api/live/fixes")[0] == 403
 
             st, router_data = _ops_http(addr, "GET", "/api/live/brick-router", hdr)
@@ -14111,6 +14168,7 @@ def _factory_scene(
             page.goto(f"http://studio.test/activity?view={view}")
             api.expect(page.locator("#hud-streak")).to_have_text("Streak 0")
             page.evaluate("""() => {
+              window.livePoll=poll;
               poll=()=>{};
               window.command=(action,status,brick="factory",ms=400)=>({brick,action,status,elapsed_ms:ms,exit_code:0,
                 started_at:new Date().toISOString()});
@@ -14256,6 +14314,305 @@ _CANVAS_CHANGES = """async () => {
   }
   return changes;
 }"""
+
+
+def test_live_ram_percent_uses_available_memory_and_rejects_missing_counters(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+    from factoryline import telemetry
+
+    monkeypatch.setattr(telemetry, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(telemetry, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(telemetry, "_darwin_stats", lambda _: (10, 60, 15, 15))
+    assert telemetry.live_ram_percent() == 75
+    monkeypatch.setattr(telemetry, "sys", SimpleNamespace(platform="linux"))
+    memory = SimpleNamespace(read_text=lambda: "MemTotal: 100 kB\nMemAvailable: 45 kB")
+    monkeypatch.setattr(telemetry, "Path", lambda _: memory)
+    assert telemetry.live_ram_percent() == 55
+    memory.read_text = lambda: "MemTotal: 0 kB"
+    assert telemetry.live_ram_percent() is None
+
+
+@pytest.mark.parametrize("case", ["pinned", "other-session", "outside-sessions"])
+def test_live_codex_output_rate_only_reads_the_pinned_session(
+    tmp_path, monkeypatch, case
+):
+    from types import SimpleNamespace
+
+    from factoryline import savings
+
+    path = tmp_path / "sessions" / "rollout-thread.jsonl"
+    path.parent.mkdir()
+    path.write_text(
+        "".join(
+            json.dumps(
+                dict(
+                    timestamp=f"1970-01-01T00:00:{n:02d}Z",
+                    type="event_msg",
+                    payload=dict(
+                        type="token_count",
+                        info=dict(total_token_usage=dict(output_tokens=n * 16)),
+                    ),
+                )
+            )
+            + "\n"
+            for n in (11, 13)
+        ),
+        encoding="utf-8",
+    )
+    if case == "outside-sessions":
+        path = path.rename(tmp_path / path.name)
+    session = "other" if case == "other-session" else "thread"
+    row = (session, str(tmp_path), 512, 13, str(path))
+    with closing(sqlite3.connect(tmp_path / "state_5.sqlite")) as db, db:
+        db.execute(
+            "CREATE TABLE threads(id TEXT, cwd TEXT, tokens_used INTEGER, "
+            "updated_at INTEGER, rollout_path TEXT)"
+        )
+        db.execute("INSERT INTO threads VALUES (?,?,?,?,?)", row)
+
+    # Reopen through the meter so a rejected rollout cannot hide a failed DB read.
+    monkeypatch.setattr(savings, "time", SimpleNamespace(time=lambda: 14))
+    identity = {}
+    assert savings._codex_total(tmp_path, tmp_path, session, identity) == (512, 13)
+    assert identity == (
+        {"output_rate": 16.0, "rate_at": 13} if case == "pinned" else {}
+    )
+
+
+def test_codex_output_rate_drops_sample_if_meter_closes(tmp_path):
+    from factoryline.meter import codex_output_rate
+
+    db = sqlite3.connect(":memory:")
+    db.close()
+    assert codex_output_rate(db, tmp_path, "thread", 14) == {}
+
+
+def test_live_output_rate_is_scoped_to_generated_tokens(tmp_path):
+    from factoryline.meter import observe_output_rate
+
+    path = tmp_path / "sample.jsonl"
+
+    def event(second, total):
+        usage = dict(output_tokens=total, input_tokens=500000 * second)
+        return (
+            json.dumps(
+                dict(
+                    timestamp=f"1970-01-01T00:00:{second:02d}Z",
+                    type="event_msg",
+                    payload=dict(
+                        type="token_count", info=dict(total_token_usage=usage)
+                    ),
+                )
+            )
+            + "\n"
+        )
+
+    path.write_text(event(10, 30) + event(12, 80) + "{", encoding="utf-8")
+    assert observe_output_rate(path, "local", 13) == {
+        "output_rate": 25.0,
+        "rate_at": 12,
+    }
+    assert not observe_output_rate(path, "local", 43)
+    for value in (0, 30, True, "80", None):
+        path.write_text(event(10, 30) + event(12, value), encoding="utf-8")
+        assert not observe_output_rate(path, "local", 13)
+
+    def reply(second, identifier, side=False):
+        return (
+            json.dumps(
+                dict(
+                    type="assistant",
+                    sessionId="local",
+                    cwd=str(tmp_path),
+                    timestamp=f"1970-01-01T00:00:{second:02d}Z",
+                    isSidechain=side,
+                    message=dict(
+                        role="assistant", id=identifier, usage=dict(output_tokens=72)
+                    ),
+                )
+            )
+            + "\n"
+        )
+
+    path.write_text(
+        reply(10, "A") + reply(11, "B") + reply(12, "X", True) + reply(13, "B"),
+        encoding="utf-8",
+    )
+    assert observe_output_rate(path, "local", 14, tmp_path)["output_rate"] == 24
+    assert not observe_output_rate(path, "other", 14, tmp_path)
+    assert not observe_output_rate(path, "local", 14, tmp_path.parent)
+
+
+def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        page.evaluate("""() => {
+          clearTimeout(timer);
+          stopStream();
+          poll=window.livePoll;
+          failures=3;
+          reconnect.hidden=false;
+          isActive=false;
+          idleTag="stale";
+          paintFoundryFloor();
+          window.reads=[];
+          const native=window.fetch;
+          window.fetch=(url,opts)=>{
+            if(url==="/api/live/stream") return Promise.resolve(new Response("",{status:404}));
+            if(url!=="/api/live") return native(url,opts);
+            reads.push(opts);
+            if(reads.length===1) return new Promise((_,reject)=>
+              opts.signal.addEventListener("abort",()=>reject(new Error("cancelled"))));
+            if(!window.onlineAgain) return Promise.reject(new Error("offline"));
+            return Promise.resolve(Response.json({...base,restored:true}));
+          };
+          poll();
+        }""")
+        button = page.locator("#reconnect")
+        button.click()
+        expect(page.locator("#reconnect-help")).to_contain_text(
+            "factory-live --root . --attach"
+        )
+        expect(page.locator("#reconnect-help")).to_be_visible()
+        assert page.evaluate("""reads[0].signal.aborted &&
+          reads[0].headers["If-None-Match"]==="stale" && !("If-None-Match" in reads[1].headers)""")
+        page.evaluate("clearTimeout(timer); window.onlineAgain=true")
+        button.click()
+        expect(button).to_be_hidden()
+        expect(page.locator("#reconnect-help")).to_be_hidden()
+        expect(page.locator("#foundry-status-pill")).not_to_have_text("Disconnected")
+        assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
+
+
+def test_live_compact_factory_header_and_visible_next_step(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        expect(page.locator("#foundry-jump")).to_be_visible()
+        sizes = page.evaluate("""() => {
+          const header=document.querySelector("header.bar");
+          const keys=[...header.querySelectorAll("button,#appforge-gallery")].filter(b=>b.offsetWidth);
+          return [header.offsetHeight,Math.max(...keys.map(b=>b.offsetHeight)),
+            document.querySelector(".foundry-top").offsetHeight];
+        }""")
+        assert sizes[0] <= 115 and sizes[1] <= 30 and 34 <= sizes[2] <= 38, sizes
+        for state in ("idle", "cooking", "waiting", "sealed", "alert", "paused"):
+            visible = page.evaluate(
+                """state => {
+              const floor=document.querySelector("#foundry-floor");
+              for(const name of ["cooking","waiting","sealed","alert","paused"])
+                floor.dataset[name]=String(state===name);
+              return [...floor.querySelectorAll(".check-signal path")]
+                .filter(p=>getComputedStyle(p).display!=="none").map(p=>p.dataset.signal);
+            }""",
+                state,
+            )
+            assert visible == [state]
+        for width in (320, 360, 390, 456, 515, 768):
+            page.set_viewport_size({"width": width, "height": 686})
+            assert page.evaluate("""() => {
+              const bar=document.querySelector(".foundry-top");
+              const header=document.querySelector("header.bar");
+              const lamp=document.querySelector("#connection").getBoundingClientRect();
+              const adjacent=[...header.querySelectorAll("button,a")].filter(e=>e.offsetWidth);
+              return adjacent.every(e=>{
+                const r=e.getBoundingClientRect();
+                return r.bottom<=lamp.top || r.top>=lamp.bottom || r.right<=lamp.left || r.left>=lamp.right;
+              }) && [bar,header].every(e=>e.scrollWidth<=e.clientWidth)
+                && document.documentElement.scrollWidth<=innerWidth;
+            }"""), width
+
+
+def test_live_factory_file_rack_and_cpu_samples(tmp_path):
+    from factoryline.live_activity import _scan_summary
+    from factoryline.telemetry import live_deadline
+
+    row = {"verdict": "PASS", "receipt_sha256": "b" * 64, "observations": 0}
+    coverage = dict(complete=True, files_audited=19, files_discovered=19)
+    row.update(live_deadline(row, coverage))
+    assert _scan_summary(row)["completed_files"] == 19
+    for invalid in (True, -1, 18, 2**31):
+        counts = dict(coverage, files_audited=invalid)
+        assert not live_deadline({"verdict": "PASS"}, counts)
+    assert not live_deadline({"verdict": "BLOCK"}, coverage)
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        rack = page.locator("#rack-count")
+        assert page.evaluate("""() => {
+          const bar=document.querySelector(".foundry-top");
+          const copy=bar.cloneNode(true);
+          copy.querySelector("#foundry-status-pill").textContent="Disconnected";
+          copy.querySelector("#foundry-now-cooking").textContent="Live updates stopped.";
+          copy.querySelector("#foundry-jump").hidden=true;
+          copy.querySelector("#foundry-handoff-chip").hidden=true;
+          bar.after(copy);
+          const fits=copy.offsetHeight>=22 && copy.offsetHeight<=24 &&
+            copy.scrollWidth<=copy.clientWidth;
+          copy.remove();
+          const stages=[...document.querySelectorAll("#foundry-stage-pills > button")];
+          return fits && stages.length===4 && stages.every(step=>
+            step.offsetHeight>=38 && step.offsetHeight<=40 && step.scrollWidth<=step.clientWidth &&
+            step.scrollHeight<=step.clientHeight);
+        }""")
+        expect(rack).to_have_text("0 files")
+        page.evaluate(
+            """row => {
+          window.batch={...command("scan","finished"),...row};
+          report(batch); report(batch);
+        }""",
+            row,
+        )
+        expect(rack).to_have_text("19 files")
+        assert page.evaluate("sceneInput.files") == 19
+        assert page.evaluate("sceneInput.landing") == 1
+        assert page.evaluate("""() => {
+          const next={...batch, started_at:new Date(Date.now()+100).toISOString()};
+          report(next);report(next);
+          paintOutputRate({age:"current",rate_at:Math.floor(Date.now()/1000),output_rate:32});
+          return [sceneInput.landing,document.querySelector("#output-rate b").textContent];
+        }""") == [2, "32"]
+        for width in (515, 360):
+            page.set_viewport_size({"width": width, "height": 686})
+            assert page.evaluate("""() => {
+              const meter=document.querySelector("#output-rate");
+              const card=document.querySelector("#token-savings");
+              // Each viewport gets its own series even if resizing crosses a second.
+              paintOutputRate(null);
+              const height=card.offsetHeight;
+              const sample={age:"current",source:"codex",rate_at:Math.floor(Date.now()/1000)-2,output_rate:16};
+              paintOutputRate(sample);
+              sample.rate_at+=1;
+              sample.output_rate=32;
+              paintOutputRate(sample);
+              paintOutputRate(sample);
+              const points=document.querySelector("#rate-trace").points;
+              return points.length===2 && points[0].y>points[1].y &&
+                meter.getBoundingClientRect().bottom<=document.querySelector("#meter-table").getBoundingClientRect().top &&
+                card.offsetHeight===height && card.scrollWidth<=card.clientWidth;
+            }""")
+        page.evaluate(
+            "paintOutputRate({age:'current',rate_at:Date.now()/1000-31,output_rate:32})"
+        )
+        expect(page.locator("#output-rate b")).to_have_text("—")
+        assert page.locator("#rate-trace").get_attribute("points") == ""
+        page.set_viewport_size({"width": 456, "height": 686})
+        readings = page.evaluate("""() => {
+          paint({...base,project:"other",operations:[],daily_check:null});
+          report({...batch,exit_code:2});
+          drawLoad("cpu",0); drawLoad("cpu",61);
+          drawLoad("ram",30); drawLoad("ram",49);
+          const values=["cpu","ram"].map(k=>pilotNode(k+"-value").textContent);
+          drawLoad("cpu",null);
+          return [...values,pilotNode("cpu-value").textContent,
+            ...["cpu","ram"].map(k=>!!pilotNode(k+"-trace").getAttribute("points"))];
+        }""")
+        expect(rack).to_have_text("0 files")
+        assert page.evaluate("sceneInput.files") == 0
+        assert readings == ["61%", "49%", "—", False, True]
+        assert page.evaluate("""() => {
+          const keys=[...document.querySelectorAll("#game-hud button,.cpu-panel")];
+          const rects=keys.map(node=>node.getBoundingClientRect());
+          return rects.length===4 && rects.every(r=>r.height<=29 &&
+            r.right<=innerWidth && Math.abs(r.top-rects[0].top)<2);
+        }""")
 
 
 def test_live_factory_scan_result_flashes_once_and_routes_to_repair(tmp_path):
@@ -14660,11 +15017,13 @@ _FACTORY_STRIP_READING = """async state => {
 }"""
 
 
-def _assert_one_row_strip(page):
+def _assert_one_row_strip(page, mode):
     names = page.evaluate("Object.keys(strip)")
     seen = {n: page.evaluate(_FACTORY_STRIP_READING, n) for n in names}
     for state in seen.values():
-        assert 43.9 <= state["height"] <= 44.1, state
+        assert state["height"] == pytest.approx(
+            32.5 if mode == "factory" else 44, abs=0.1
+        ), state
         assert not state["cut"] and state["size"] >= 12 and state["wide"] <= 0, state
         assert state["name"].startswith(state["lead"]), state
     assert seen["timeout"]["lead"] == "Scan timed out"
@@ -14688,7 +15047,7 @@ def test_live_next_action_is_one_row_and_opens_the_whole_reason(tmp_path, mode):
         )
         for width in (360, 410, 450, 1280):
             page.set_viewport_size({"width": width, "height": 591})
-            _assert_one_row_strip(page)
+            _assert_one_row_strip(page, mode)
         page.set_viewport_size({"width": 410, "height": 591})
         page.evaluate("strip.timeout()")
         page.locator("#focus-step").click()
@@ -14760,6 +15119,10 @@ def test_live_factory_failed_scan_page_is_short_and_keeps_every_detail(tmp_path)
 
 def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
     with _factory_scene(tmp_path, 410, 591, view="guided&panel=1") as (page, expect):
+        counters = page.locator("#summary .stat-card:not(.stat-tokens)")
+        assert (
+            counters.evaluate_all("cards => cards.map(c => c.offsetHeight)") == [37] * 4
+        )
         page.evaluate("""() => {
           const old={brick:"factory",action:"scan",status:"finished",exit_code:2,
             verdict:"INCOMPLETE",started_at:"2026-01-01T00:00:00Z",history_only:true};
@@ -14789,7 +15152,13 @@ def test_live_factory_counters_fit_with_an_earlier_unverified_run(tmp_path):
                 stacked:rows.every((r,i) => !i || r.top>=rows[i-1].bottom-1)};
             }""")
             assert tile["inside"] and tile["stacked"] and tile["drawn"], (width, tile)
-            assert tile["height"] <= 110, (width, tile)
+            if width <= 880:
+                heights = counters.evaluate_all(
+                    "cards => cards.map(c => c.offsetHeight)"
+                )
+                assert heights == [52] * 4, (width, heights)
+            else:
+                assert tile["height"] <= 110, (width, tile)
             assert tile["tap"] >= 44 or width > 880, (width, tile)
 
 
@@ -15212,3 +15581,80 @@ def test_live_recheck_staged_matches_only_same_root_and_profile(
             boot._recheck_input(root, root, opts, 0)
     else:
         assert boot._recheck_input(root, root, opts, 0)[2] == failure
+
+
+def test_assembly_input_id_binds_checkout_and_complete_spec(tmp_path):
+    from factoryline.receipt_index import assembly_input_id
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for checkout in (first, second):
+        (checkout / "specs").mkdir(parents=True)
+        (checkout / "specs" / "feature.md").write_bytes(b"a" * 65537)
+    original = assembly_input_id(first, "feature")
+    assert original and original != assembly_input_id(second, "feature")
+    (first / "specs" / "feature.md").write_bytes(b"a" * 65536 + b"b")
+    assert assembly_input_id(first, "feature") != original
+    assert assembly_input_id(first, "missing") is None
+    with pytest.raises(ValueError, match="explicit Assembly feature"):
+        assembly_input_id(first, "../feature")
+
+
+def test_assembly_scope_requires_current_binding_and_exact_invocation(tmp_path):
+    from factoryline.receipt_index import (
+        ASSEMBLY_FLAGS,
+        assembly_input_id,
+        assembly_scope,
+    )
+
+    spec = tmp_path / "specs" / "feature.md"
+    spec.parent.mkdir()
+    spec.write_text("v1")
+    args = (
+        "continue",
+        "feature",
+        *ASSEMBLY_FLAGS,
+        assembly_input_id(tmp_path, "feature"),
+    )
+    scope = assembly_scope((tmp_path, args))
+    preview = assembly_scope((tmp_path, (*args, "--dry-run")))
+    assert scope and preview and scope != preview
+    for invalid in (
+        [],
+        (tmp_path,),
+        (tmp_path, list(args)),
+        (tmp_path, args[:6]),
+        (tmp_path, ("assemble", *args[1:])),
+        (tmp_path, (*args[:2], "--bad", *args[3:])),
+        (tmp_path, (*args, "--force")),
+        (tmp_path, (*args[:6], "")),
+        (tmp_path, ("continue", "../feature", *args[2:])),
+    ):
+        assert assembly_scope(invalid) is None
+    spec.write_text("v2")
+    assert assembly_scope((tmp_path, args)) is None
+    assert (
+        assembly_scope((tmp_path, (*args[:6], assembly_input_id(tmp_path, "feature"))))
+        == scope
+    )
+
+
+@pytest.mark.parametrize(
+    ("app", "amount", "reply"),
+    [
+        ("antigravity-0123456789ab", 0, None),
+        ("antigravity-0123456789ab", None, "reply"),
+        ("antigravity-0123456789a", None, None),
+        ("other-session", None, None),
+        ("codex-session", True, None),
+        ("claude-session", 2**63, None),
+        ("codex-session", -1, None),
+    ],
+)
+def test_install_totals_invalid_observation_never_opens_storage(
+    tmp_path, monkeypatch, app, amount, reply
+):
+    from factoryline import telemetry
+
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    assert telemetry.install_totals(tmp_path, app, amount, reply=reply) is None
+    assert not list(tmp_path.iterdir())

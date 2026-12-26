@@ -1515,10 +1515,10 @@ def _baseline_candidates(rows, entries, renames):
         yield row, entries.get(candidate) if fid and ids[fid] == 1 else None
 
 
-def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: dict):
+def _match_baseline(rows, entries: dict, day: str, renames: dict):
     """Split findings into accepted entries and new counts by severity."""
     accepted, matched, expired, fresh = [], set(), 0, Counter()
-    for row, entry in _baseline_candidates(_static_findings(result), entries, renames):
+    for row, entry in _baseline_candidates(rows, entries, renames):
         severity = str(row.get("severity") or "UNKNOWN").upper()
         if (
             entry
@@ -1625,14 +1625,17 @@ _TS_LIB_DIGEST = "d4243a638a7c78fc4639b3e137d8188614ac86bff506fe3981fece31e70890
 _TS_PROGRAM = """
 const ts=require('./typescript.js'), fs=require('node:fs');
 const names=JSON.parse(fs.readFileSync('inputs.json','utf8'));
-const opts={strict:true, noEmit:true, noResolve:true, types:[], skipLibCheck:true,
+const declarations=names.some(name=>name.endsWith('.d.ts'));
+const opts={strict:true, noEmit:true, noResolve:true, types:[], skipLibCheck:!declarations,
     target:ts.ScriptTarget.ES2022, lib:['lib.es2022.d.ts'], module:ts.ModuleKind.ESNext};
+if(declarations) opts.lib.push('lib.dom.d.ts');
 const program=ts.createProgram(names,opts);
 let checked=0;
 for(const name of names){
     const source=program.getSourceFile(name);
     if(!source || !ts.isExternalModule(source)) process.exit(2);
-    const refs=ts.preProcessFile(source.text);
+    if(source.isDeclarationFile && source.statements.some(ts.isModuleDeclaration)) process.exit(2);
+    const refs=ts.preProcessFile(source.text, true, true);
     if(refs.importedFiles.length || refs.referencedFiles.length ||
        refs.libReferenceDirectives.length || refs.typeReferenceDirectives.length) process.exit(2);
     checked++;
@@ -1649,7 +1652,7 @@ _JS_SUFFIXES = (".js", ".mjs", ".cjs")
 def _isolated_ts_source(name, data):
     return (
         name.endswith(".ts")
-        and not name.endswith(".d.ts")
+        and (not name.endswith(".d.ts") or re.search(rb"(?m)^\s*export\b", data))
         and 0 < len(data) <= 262144
         and b"\0" not in data
         and b"@ts-" not in data.lower()
@@ -1745,8 +1748,9 @@ def _compile_staged_typescript(blobs, root, deadline):
         target = Path(folder).resolve()
         _copy_ts_lib(lib, target)
         names = []
-        for i, raw in enumerate(blobs.values()):
-            names.append(f"unit{i}.ts")
+        for i, (name, raw) in enumerate(blobs.items()):
+            suffix = ".d.ts" if name.endswith(".d.ts") else ".ts"
+            names.append(f"unit{i}{suffix}")
             (target / names[-1]).write_bytes(raw)
         (target / "inputs.json").write_text(json.dumps(names), encoding="utf8")
         error = "Staged TypeScript verification failed. Check Node permissions, imports and strict type diagnostics."
@@ -1755,7 +1759,12 @@ def _compile_staged_typescript(blobs, root, deadline):
             node, pin, target, deadline, ["-e", _TS_PROGRAM], error, expected
         )
     return _staged_node_result(
-        blobs, pin, "isolated-strict-es2022", compiler_sha256=_TS_LIB_DIGEST
+        blobs,
+        pin,
+        "isolated-strict-es2022-dom"
+        if any(n.endswith(".d.ts") for n in blobs)
+        else "isolated-strict-es2022",
+        compiler_sha256=_TS_LIB_DIGEST,
     )
 
 
@@ -1811,7 +1820,7 @@ def _staged_source_blobs(root, deadline, paths, scope, predicate, label, *, prio
             raise ValueError(f"Staged {label} content changed.")
         if predicate is not None and not predicate(name, data):
             raise ValueError(
-                f"Review declaration files, suppressed diagnostics or oversized {label} inputs separately."
+                f"Review unsupported declarations, suppressed diagnostics or oversized {label} inputs separately."
             )
         data.decode("utf8")
         blobs[name] = data

@@ -47,12 +47,12 @@ not turn a source merge into release approval.
 | Official MCP Registry | `io.github.zrk222/code-factory` local stdio descriptor | Protected registry workflow after core publication | Public registry entry and green registry job |
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
-| VS Code / Open VSX | `factoryline-vscode-2.0.0.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
-| JetBrains | `factoryline-intellij-2.0.0.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
-| Devin | `code-factory-evidence` plugin 2.0.0 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
-| OpenCode | Native `code-factory-opencode` plugin 2.0.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
-| Muse | [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
-| Codex and Claude Code | Code Factory for LangGraph 2.0.0 | Local MCP plugin for core 0.56.1 | A local install does not establish directory approval |
+| VS Code / Open VSX | `factoryline-vscode-2.1.0.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
+| JetBrains | `factoryline-intellij-2.1.0.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
+| Devin | `code-factory-evidence` plugin 2.1.0 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
+| OpenCode | Native `code-factory-opencode` plugin 2.1.0 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
+| Muse | 2.1.0 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.0 | Local MCP plugin for core 0.56.2 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Verify the release handoff
@@ -75,6 +75,10 @@ run `gh attestation verify path/to/file.whl --repo zrk222/code-factory`.
 Use the [beginner](https://github.com/zrk222/code-factory#10-reasons-for-beginners) and [senior engineer](https://github.com/zrk222/code-factory#10-reasons-for-senior-engineers) lists for GitHub, PyPI and linked previews. When a channel has room for one example, use this excerpt.
 
 > Leave more room for code in your AI conversation. In one session, two architecture reports and one PR check took 36,124 input tokens. The three CF briefs took 871. That’s [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (97.6%). All three verdicts stayed visible, including the blocked check.
+
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
+Before publication, refresh the final PR and the linked checkpoint together. Verify the meter timestamps, keep each editor separate, exclude test sessions and label missing host data. Use the same link for GitHub, PyPI, the MCP Registry, WebMCP, Muse, Hugging Face, Zenodo, editor stores and previews.
 
 This measures report size only. Whole-session savings and provider charges are unknown. Use the evidence link for short listings. For Muse, attribute the comparison to the local Code Factory CLI. The hosted connector reads existing summaries.
 
@@ -102,6 +106,17 @@ later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.
 
+### Editor and plugin candidates 2.1.0
+
+VS Code Marketplace and Open VSX use the same VSIX. JetBrains uses a
+separately verified ZIP. Check the OpenCode tarball against its package
+manifest and the Muse MCP handshake against its plugin version. Devin,
+the session recorder and both LangGraph clients carry the same candidate
+version. Public downloads stay on their released versions until accepted.
+
+Core 0.56.2 and its MCP descriptor have a separate version. The core
+cadence exception does not cover editor packages.
+
 ### Editors 2.0.0
 
 VS Code and Open VSX recover scan results after missed file events.
@@ -109,6 +124,10 @@ JetBrains adapts checks to indexing and Power Save Mode and prepares a focused J
 The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
+
+### Core 0.56.2 candidate
+
+The candidate package is `factoryline-code-factory==0.56.2`. Publication and integration verification are pending.
 
 ### Core 0.56.1
 

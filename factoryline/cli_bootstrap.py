@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 _QUICK_HELP = """Code Factory - find tests that miss broken code.
-Start here:
+  Set up a repo      factory setup --dry-run
   Check staged files factory check
   Try any one test   factory first-proof --mine
   Test my change     factory first-proof --since HEAD
@@ -62,6 +62,9 @@ def _scan_worker():
 
     options, reuse = json.loads(sys.argv[1])
     stats = dict(reuse=reuse, python_ms=0, python_files_reused=0)
+    deadline = options.pop("_scan_deadline", None)
+    if deadline is not None:
+        stats["_scan_deadline"] = deadline
     stats_token = _SCAN_STATS.set(stats)
 
     def emit(event):
@@ -71,6 +74,7 @@ def _scan_worker():
     progress_token = _SCAN_PROGRESS.set((os.getpid(), emit))
     try:
         result = run_scan_child(_local_analysis, Namespace(**options), stats)
+        stats.pop("_scan_deadline", None)
         payload = {"result": result, "stats": stats}
     except (OSError, ValueError) as exc:
         payload = {"error": str(exc)}
@@ -129,21 +133,8 @@ def _report_rejection(run):
         return run()
     except SystemExit as stopped:
         if _parser_rejected(stopped):
-            _note_not_run()
+            _agent_rules()._note_not_run()
         raise
-
-
-def _note_not_run():
-    from . import live_activity as live
-
-    name = os.environ.get("FACTORY_LIVE_OPERATION", "")
-    try:
-        path = live._DIRECT.get() or live.live_directory(Path.cwd()) / name
-        if live._OPERATION_FILE.fullmatch(path.name) and live.live_record(path):
-            note = path.with_suffix(".current")
-            live.write_live_record(note, {"not_run": "usage"})
-    except (OSError, ValueError):
-        pass  # Without the note, Live keeps the exit as an open issue.
 
 
 # --- Runtime gate ----------------------------------------------------------
@@ -155,6 +146,10 @@ _AGENT_ENV = (
     "FACTORY_LIVE_HOST",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
+    "T3CODE_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+    "DEEPSEEK_SESSION_ID",
+    "CURSOR_TRACE_ID",
 )
 
 
@@ -190,25 +185,30 @@ def _gated(values, run):
         if not found:
             return run()
         print(rules._failure_text(found), file=sys.stderr)
-        _note_not_run()
+        rules._note_not_run()
         return 2
     event = {
         "cwd": str(root),
-        "session_id": " ".join(["runtime", *(os.getenv(k, "") for k in _AGENT_ENV)]),
+        "session_id": "runtime:" + json.dumps([os.getenv(k) for k in _AGENT_ENV]),
         "tool_input": {"command": " ".join(["factory", *values])},
+        "argv": values,
     }
     if not found and rules._repeat_guard(event, "factory check"):
-        _say_unchanged("--json" in flags)
+        _say_unchanged("--json" in flags, event.get("prior"))
         return 0
-    code = run()
+    token = rules._running_check.set(event)
+    try:
+        code = run()
+    finally:
+        rules._running_check.reset(token)
     if code == 0:
         rules._remember_run(event, "factory check", lambda *_: True)
     return code
 
 
-def _say_unchanged(as_json):
+def _say_unchanged(as_json, prior=None):
     """Point at the earlier answer. This is never a new pass."""
-    print(_agent_rules()._unchanged_message(as_json))
+    print(_agent_rules()._unchanged_message(as_json, prior))
 
 
 def _observed_code(values):

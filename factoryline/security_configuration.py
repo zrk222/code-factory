@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from .precision_memory import file_role as file_role
 
 
 _SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)

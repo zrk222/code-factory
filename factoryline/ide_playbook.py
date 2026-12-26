@@ -1,8 +1,4 @@
-"""Vendor-neutral, low-vocabulary onboarding map for IDEs and coding agents.
-
-It also writes the hook entries that wire Code Factory into each agent host
-and keeps the per-session hook ledger that ``cli_agent`` reads.
-"""
+"""IDE onboarding, hook installation and the per-session agent ledger."""
 
 from __future__ import annotations
 
@@ -20,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
+from .failure_guidance import _deny as _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
 from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
@@ -36,7 +32,8 @@ from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _edits_nothing,
     _REDIRECT,
     _shell_text,
-    _ships,
+    _guard_operation,
+    record_repair,
     _without_heredocs,
 )
 
@@ -228,6 +225,7 @@ def ide_playbook() -> dict[str, Any]:
         "marker": "FACTORY_IDE_AGENT_PLAYBOOK_READ_ONLY",
         "action_summary": "Give IDEs and coding agents a short plain-language map of when to use each Code Factory capability before action.",
         "default_path": "start prove challenge runtime_assurance trace handoff".split(),
+        "assembly": _ASSEMBLY_HINT.strip(),
         "capability_packs": list(PLAYBOOK),
         "ui_contract": {
             "panels": [
@@ -299,11 +297,11 @@ def ide_playbook() -> dict[str, Any]:
 
 
 _PANE_START = "factory-live --root . --host claude --attach"
-
-
+_ASSEMBLY_HINT = (
+    " For approved Assembly, call factory.next_action with the feature ID. Run preview_argv, "
+    "then authorized continue_argv unchanged via Live. Let CF run the stages. Read the receipt. Stop for decisions or repairs."
+)
 _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['agent', 'stop-gate']))"
-
-
 _HOSTS = ("codex", "cursor", "copilot", "junie")
 
 
@@ -563,6 +561,7 @@ def _claude_start(event):
                         (_live_pane_hint(root), _open_work(root, str(session or ""))),
                     )
                 )
+                + _ASSEMBLY_HINT
             ),
         }
     }
@@ -657,6 +656,7 @@ def _host_live_start(root, host, session):
     )
     if not note:
         return {}
+    note += _ASSEMBLY_HINT
     if host == "codex":
         if url:
             note += " Use open_in_codex with a browser target and this exact URL. Reuse the workspace tab."
@@ -803,7 +803,7 @@ def _sibling_roots(folder: Path) -> list[Path]:
     return list(dict.fromkeys([root, git.parent, *others]))
 
 
-def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
+def _first_open(live: Any, root: Path, own="") -> tuple[str, str] | None:
     """Use Live recovery semantics, allowing the failed action itself to rerun."""
     try:
         try:
@@ -813,10 +813,12 @@ def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
         events, _ = live._workspace_operations(
             root, strict=True, locate=lambda _: directory
         )
+        allowed = own if isinstance(own, frozenset) else {own}
         rows = [
             {"heartbeat_at": None, **row}
             for row in events
-            if row["action"] != own and row["status"] != "running"
+            if allowed.isdisjoint((row["action"], live._retry_key(row)))
+            and row["status"] != "running"
         ]
         live._command_activity(rows)
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
@@ -835,7 +837,7 @@ def _first_open(live: Any, root: Path, own: str = "") -> tuple[str, str] | None:
 
 
 def _open_failure(
-    folder: Path, session: str, host: str, own: str = ""
+    folder: Path, session: str, host: str, own=""
 ) -> tuple[str, str] | None:
     """This session's first open failure in any worktree of the repository."""
     live = _live_module()
@@ -856,7 +858,7 @@ def _open_failure(
                 f"in {here}, unreadable worktree metadata ({type(exc).__name__})",
             )
         for other in siblings:
-            if other != here and (found := _first_open(live, other, own)):
+            if other != here and (found := _first_open(live, other)):
                 return found
     return None
 
@@ -891,6 +893,10 @@ def _failure_stop(
     )
 
 
+def _p0_decision(raw, host, folder):
+    return _guard_operation(raw, host, folder, _open_failure, _repo_root)
+
+
 def _open_failure_stop(
     event: dict[str, Any], host: str, *, post: bool = False
 ) -> dict[str, Any]:
@@ -898,26 +904,13 @@ def _open_failure_stop(
     keys = ("session_id", "sessionId", "conversation_id")
     session = str(next((event[k] for k in keys if event.get(k)), ""))
     folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
-    if not (found := _open_failure(folder, session, host)):
+    if not (found := _open_failure(_live_child(folder) or folder, session, host)):
         return {}
     if post:
-        return _host_reply(host, "post-tool", _failure_text())
+        return _host_reply(host, "post-tool", _failure_text(found, redact=True))
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
-
-
-def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
-    """Refuse shipping on an open failure; name the failure on any other call."""
-    folder = Path(str(event.get("cwd") or ".")).resolve()
-    found = _open_failure(folder, str(event.get("session_id") or ""), "claude")
-    if not found:
-        return {}
-    command = str((event.get("tool_input") or {}).get("command") or "")
-    if shell and _ships(command):
-        return _deny(_failure_text(found))
-    note = {"hookEventName": "PreToolUse", "additionalContext": _failure_text(found)}
-    return {"hookSpecificOutput": note}
 
 
 def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
@@ -951,7 +944,7 @@ def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
 
 
 def _host_hooks_plan(args: Any) -> tuple:
-    """Plan the post-tool and stop hooks in one host's hook file, replacing older ones."""
+    """Install native host events while preserving hooks owned by the user."""
     user_file, project_file, post_event, stop_event = _HOST_FILES[args.host]
     if not args.user and project_file is None:
         raise ValueError(f"{args.host} reads hooks only from ~/{user_file}; use --user")
@@ -965,7 +958,8 @@ def _host_hooks_plan(args: Any) -> tuple:
     if not isinstance(hooks, dict):
         raise ValueError(f"{target} must hold a JSON object with a hooks object")
     merged = dict(hooks)
-    events = [(post_event, "post-tool"), (stop_event, "stop")]
+    pre_event = "PreToolUse" if args.host in {"codex", "junie"} else "preToolUse"
+    events = [(pre_event, "pre-tool"), (post_event, "post-tool"), (stop_event, "stop")]
     if args.host != "junie":
         events.insert(
             0, ("SessionStart" if args.host == "codex" else "sessionStart", "start")

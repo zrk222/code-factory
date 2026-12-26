@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import json
 import logging
+from importlib import import_module
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from datetime import datetime, timezone
+from . import __version__
 
 if TYPE_CHECKING:
     from .entitlement_http_server import ServiceConfig
@@ -395,16 +398,6 @@ def run(args: Any) -> int | None:
     return None
 
 
-"""Bounded, lazily loaded commercial policy, usage and entitlement CLI.
-
-These commands inspect the approved commercial model and local usage state.
-`activate` redeems a Stripe-issued license key against the entitlement
-service (the only network path in this group); `serve` runs that service
-for the operator. There is no checkout, telemetry or purchase path here —
-checkout happens on Stripe's page.
-"""
-
-
 COMMERCIAL_COMMAND_GROUP = "commercial"
 COMMERCIAL_OWNER = "commercial-model-maintainers"
 
@@ -417,17 +410,20 @@ def add_commercial_parser(sub: Any) -> None:
     )
     commercial_sub = s.add_subparsers(required=True, dest="commercial_cmd")
 
+    scan = commercial_sub.add_parser(
+        "scan", help="run an explicitly metered workspace scan"
+    )
+    scan.add_argument("--root", default=".")
+    scan.add_argument("--json", action="store_true", help="emit the scan receipt")
+    scan.add_argument("--deep", action="store_true")
+
     plan = commercial_sub.add_parser(
         "plan", help="show the configured commercial policy and activation state"
     )
     plan.add_argument(
         "--policy", help="policy JSON path (defaults to the bundled policy)"
     )
-    plan.add_argument(
-        "--json",
-        action="store_true",
-        help="accepted for compatibility; output is always JSON",
-    )
+    plan.add_argument("--json", action="store_true", help="output is always JSON")
 
     usage = commercial_sub.add_parser(
         "usage", help="show local allowance usage for the current period"
@@ -460,16 +456,11 @@ def add_commercial_parser(sub: Any) -> None:
     entitlements.add_argument("--version", default="0.0.0")
     entitlements.add_argument("--json", action="store_true")
 
-    activate = commercial_sub.add_parser(
-        "activate",
-        help="redeem a Stripe license key and import the issued entitlement",
-    )
-    activate.add_argument("--license-key", required=True)
-    activate.add_argument(
-        "--service-url",
-        default=None,
-        help="entitlement service URL (default: $FACTORY_ENTITLEMENT_SERVICE_URL or http://127.0.0.1:8765)",
-    )
+    activate = commercial_sub.add_parser("activate", help="redeem a seat token")
+    key = activate.add_mutually_exclusive_group(required=True)
+    key.add_argument("token", nargs="?", help="seat token issued at checkout")
+    key.add_argument("--license-key")
+    activate.add_argument("--service-url", help="override the token service URL")
     activate.add_argument(
         "--no-save-refresh",
         action="store_true",
@@ -512,16 +503,15 @@ def add_commercial_parser(sub: Any) -> None:
     serve.add_argument("--state-path", default=None)
 
 
-def _print_commercial(payload: Any, as_json: bool) -> None:
+def _print_commercial(payload: Any, as_json: bool) -> int:
     if as_json or not isinstance(payload, str):
         print(json.dumps(payload, indent=2, sort_keys=True))
     else:
         print(payload)
+    return 0
 
 
-def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -> dict:
-    from .enterprise_enforcement import effective_commercial_mode
-
+def _commercial_plan_payload(args: Any, policy_mod: Any) -> dict:
     policy = (
         policy_mod.load_policy(args.policy)
         if getattr(args, "policy", None)
@@ -530,8 +520,8 @@ def _commercial_plan_payload(args: Any, policy_mod: Any, commercial_mode: Any) -
     return {
         "revision": policy.revision,
         "activation": policy.activation,
-        "mode": commercial_mode(),
-        "effective_mode": effective_commercial_mode(),
+        "mode": policy_mod.commercial_mode(),
+        "effective_mode": policy_mod.effective_commercial_mode(),
         "local_audits": "unlimited",
         "prelaunch_free_until": policy.prelaunch_free_until.isoformat(),
         "payment_provider": "stripe",
@@ -604,13 +594,9 @@ def _commercial_entitlements_payload(
     }
 
 
-def _commercial_usage_payload(
-    args: Any, now: datetime, ledger_type: Any, policy: Any
-) -> dict:
-    from .enterprise_enforcement import scan_home
-
-    state = ledger_type().load(now)
-    scan_state = ledger_type(scan_home()).load(now)
+def _commercial_usage_payload(args: Any, now: datetime, policy: Any) -> dict:
+    state = policy.UsageLedger().load(now)
+    scan_state = policy.UsageLedger(policy.scan_home()).load(now)
     period = policy.period_for(state.effective_now(now))
     subjects = sorted(
         {
@@ -662,12 +648,17 @@ def _commercial_activate(args: Any) -> int:
         activate_with_license_key,
     )
 
+    default_url = (
+        "https://code-factory-entitlements.vercel.app"
+        if getattr(args, "token", None)
+        else DEFAULT_ENTITLEMENT_SERVICE_URL
+    )
     service_url = (
         args.service_url
         or os.environ.get("FACTORY_ENTITLEMENT_SERVICE_URL")
-        or DEFAULT_ENTITLEMENT_SERVICE_URL
+        or default_url
     )
-    license_key = (args.license_key or "").strip()
+    license_key = (args.license_key or args.token).strip()
     try:
         payload = activate_with_license_key(
             service_url=service_url, license_key=license_key
@@ -868,54 +859,81 @@ def _commercial_ledger_command(args: Any, now: datetime) -> int:
     return 0
 
 
-def _dispatch_commercial_cmd(
-    args: Any,
-    now: datetime,
-    policy_mod: Any,
-    commercial_mode: Any,
-    product: str,
-    import_entitlement: Any,
-    load_entitlements: Any,
-    usage_ledger: Any,
-) -> int:
+def run_metered_scan(options, billing):
+    """Use the ordinary bounded scanner only after the explicit quota gate admits it."""
+    root = Path(options.root).resolve()
+    if not root.is_dir():
+        print("Commercial scan requires a workspace directory.", file=sys.stderr)
+        return 2
+    argv = ["scan", "--root", str(root), "--json"]
+    if options.deep:
+        argv.append("--deep")
+    scanner = import_module(".cli_first_lap", __package__)
+    parser = argparse.ArgumentParser()
+    scanner.add_scan_parser(parser.add_subparsers(dest="cmd"))
+    args = parser.parse_args(argv)
+    try:
+        admission = billing.admit_scan(
+            subject=billing.resolve_commercial_subject(),
+            root=root,
+            staged=False,
+            deep=args.deep,
+            version=__version__,
+        )
+    except billing.CommercialAdmissionError as exc:
+        error = {
+            "code": exc.code,
+            "message": exc.message,
+            "decision": exc.decision.as_dict() if exc.decision else None,
+        }
+        print(json.dumps(error) if options.json else exc.message)
+        return 2
+    completed = False
+    try:
+        result, code, completed = scanner._execute_scan_request(args, False)
+        _print_commercial(
+            result if options.json else result.get("verdict", "INCOMPLETE"),
+            options.json,
+        )
+        return code
+    finally:
+        billing.settle_scan(
+            admission, outcome="completed" if completed else "tool_error"
+        )
+
+
+def _dispatch_commercial_cmd(args: Any, now: datetime, policy_mod: Any) -> int:
     cmd = args.commercial_cmd
+    if cmd == "scan":
+        return run_metered_scan(args, policy_mod)
     if cmd == "founding":
         data, code = policy_mod.founding_record(args.founding_cmd, args.seat_file, now)
         _print_commercial(data if args.json else data["message"], args.json)
         return code
     handlers = {
-        "plan": lambda: (
-            _print_commercial(
-                _commercial_plan_payload(args, policy_mod, commercial_mode), True
-            ),
-            0,
-        )[1],
-        "usage": lambda: (
-            _print_commercial(
-                _commercial_usage_payload(args, now, usage_ledger, policy_mod), True
-            ),
-            0,
-        )[1],
+        "plan": lambda: _print_commercial(
+            _commercial_plan_payload(args, policy_mod), True
+        ),
+        "usage": lambda: _print_commercial(
+            _commercial_usage_payload(args, now, policy_mod),
+            True,
+        ),
         "export": lambda: _commercial_ledger_command(args, now),
         "reset": lambda: _commercial_ledger_command(args, now),
-        "import-entitlement": lambda: (
-            _print_commercial(
-                {
-                    "imported": import_entitlement(
-                        args.envelope, trust_root_path=args.trust_root
-                    ).as_dict()
-                },
-                True,
+        "import-entitlement": lambda: _print_commercial(
+            {
+                "imported": policy_mod.import_entitlement(
+                    args.envelope, trust_root_path=args.trust_root
+                ).as_dict()
+            },
+            True,
+        ),
+        "entitlements": lambda: _print_commercial(
+            _commercial_entitlements_payload(
+                args, now, policy_mod.PRODUCT, policy_mod.load_entitlements
             ),
-            0,
-        )[1],
-        "entitlements": lambda: (
-            _print_commercial(
-                _commercial_entitlements_payload(args, now, product, load_entitlements),
-                True,
-            ),
-            0,
-        )[1],
+            True,
+        ),
         "activate": lambda: _commercial_activate(args),
         "refresh": lambda: _commercial_refresh(args),
         "doctor": lambda: _commercial_doctor(args, now),
@@ -932,38 +950,16 @@ def run_commercial(args: Any) -> int:
     """Execute one commercial command."""
     now = datetime.now(timezone.utc)
     from . import enterprise_enforcement as policy_mod
-    from .enterprise_enforcement import CommercialPolicyError, commercial_mode
-    from .enterprise_receipts import (
-        PRODUCT,
-        CommercialEntitlementError,
-        import_entitlement,
-        load_entitlements,
-    )
-    from .enterprise_ops import CommercialUsageError, UsageLedger
 
     try:
-        return _dispatch_commercial_cmd(
-            args,
-            now,
-            policy_mod,
-            commercial_mode,
-            PRODUCT,
-            import_entitlement,
-            load_entitlements,
-            UsageLedger,
-        )
+        return _dispatch_commercial_cmd(args, now, policy_mod)
     except (
-        CommercialPolicyError,
-        CommercialEntitlementError,
-        CommercialUsageError,
+        policy_mod.CommercialPolicyError,
+        policy_mod.CommercialEntitlementError,
+        policy_mod.CommercialUsageError,
     ) as exc:
         print(str(exc))
         return 2
-
-
-# ---------------------------------------------------------------------------
-# HTTP server (stdlib only)
-# ---------------------------------------------------------------------------
 
 
 def run_service(config: ServiceConfig) -> None:

@@ -12,7 +12,6 @@ import sysconfig
 from tempfile import NamedTemporaryFile
 import os
 
-
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
 MCP_SETUP_MARKER = "FACTORY_MCP_CONFIG_READY"
 MCP_SETUP_MARKERS = (
@@ -22,23 +21,9 @@ MCP_SETUP_MARKERS = (
     "MCP_COPY_ONLY",
     "MCP_CLIENT_CONFIG_COPYABLE",
 )
-_CLIENTS = (
-    "generic",
-    "claude",
-    "deepseek",
-    "jetbrains",
-    "muse",
-    "vscode",
-    "cursor",
-    "opencode",
-    "codex",
-    "junie",
-    "copilot",
-    "devin",
-    "blitzy",
-    "mastra",
-    "t3",
-    "antigravity",
+_CLIENTS = tuple(
+    "generic claude deepseek jetbrains muse vscode cursor opencode codex junie "
+    "copilot devin blitzy mastra t3 antigravity".split()
 )
 DEVIN_TOOLS = (
     "verify_claim",
@@ -67,6 +52,67 @@ def _workspace(root: Path | str) -> Path:
             "workspace root must be an existing directory", "MCP_ROOT_REJECTED"
         )
     return workspace
+
+
+def _receipts():
+    """Keep Assembly dependencies out of the IDE's MCP startup path."""
+    return import_module(".receipt_index", __package__)
+
+
+def _handoff_id(root, feature):
+    try:
+        return _receipts().assembly_input_id(root, feature)
+    except ValueError as exc:
+        raise McpSetupError(str(exc)) from exc
+
+
+def verify_assembly_handoff(root, feature, expected, retry=()):
+    """Recheck workspace, spec and open failures before an IDE starts Assembly."""
+    workspace = _workspace(root)
+    if not expected or _handoff_id(workspace, feature) != expected:
+        raise McpSetupError(
+            "Workspace or spec changed. Request a fresh Assembly handoff."
+        )
+    require_assembly_ready(workspace, retry)
+
+
+def require_assembly_ready(root, retry=(), *previews):
+    """Use the same failure ledger for native IDE commands and MCP."""
+    rules = import_module(".ide_playbook", __package__)
+    workspace = Path(root).resolve()
+    own = set()
+    for attempt in (retry, *previews):
+        if not attempt:
+            continue
+        live = rules._live_module()
+        action = attempt[0]
+        target = live.retry_target(workspace, "factory", action, attempt)
+        if target:
+            own.add(("factory", action, live.compat_sha(target)))
+            if action == "continue" and (scope := _receipts().assembly_scope(target)):
+                own.add(("factory", "continue", scope))
+    if rules._open_failure(workspace, "", "terminal", frozenset(own)):
+        raise McpSetupError("Repair the open CF failure before resuming Assembly.")
+
+
+def assembly_handoff(root: Path, feature: object) -> dict[str, object]:
+    """Render the local CLI route. Only CF may resolve gates and execute stages."""
+    stages = import_module(".protocol", __package__).ASSEMBLY_STAGE_KEYS
+    binding = _handoff_id(root, feature)
+    argv = ["factory", "continue", feature, *_receipts().ASSEMBLY_FLAGS, binding]
+    return {
+        "marker": "FACTORY_ASSEMBLY_HANDOFF",
+        "feature": feature,
+        "execution": "NOT_RUN",
+        "stage_order": [f"{module}:{stage}" for module, stage in stages],
+        "preview_argv": [*argv, "--dry-run"] if binding else None,
+        "continue_argv": argv if binding else None,
+        "next_action": (
+            "Preview the plan. Let CF run authorized stages and stop at the first failure or human gate."
+            if binding
+            else "Provide the workspace spec before continuing Assembly."
+        ),
+    }
 
 
 def _command(root: Path, client: str = "generic") -> list[str]:
@@ -260,7 +306,17 @@ def _evidence_profile_result(method: str, params: object, result: dict) -> dict:
     from . import mcp
 
     if method == "initialize":
-        return {**result, "capabilities": {"tools": {}}}
+        return {
+            **result,
+            "capabilities": {"tools": {}},
+            "instructions": (
+                "Read local evidence only. Delegate approved deterministic Assembly to "
+                "factory continue FEATURE --summary-json --dry-run in the project terminal. "
+                "Run the returned continue_argv unchanged only when authorized. "
+                "Stop at failures, missing arguments or human decisions. "
+                "Read the receipt before reporting results. This profile cannot execute stages."
+            ),
+        }
     if method == "tools/list":
         return {
             **result,
@@ -1030,8 +1086,15 @@ _TOOL_SPECS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
     ),
     (
         "factory.next_action",
-        "Read the shared daily action and legacy Graph Ops recommendation without executing either.",
-        None,
+        "Read the daily action, or pass an explicit feature for the local Code Factory Assembly handoff. No stage runs here.",
+        _obj(
+            {
+                "feature": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$",
+                }
+            }
+        ),
     ),
     (
         "factory.list_receipts",

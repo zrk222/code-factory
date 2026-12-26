@@ -1,0 +1,204 @@
+"""Compare hash-bound static observations from successive local workspace scans."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from . import compat_sha
+from .context_protocol_audit import _scan_auth_key
+from .proof_delta import _new_evidence
+from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
+from .repo_scan_lanes import _read_python_scan, _seal_python_scan
+from .security_sensors.core import _disk_cache_file_lock
+
+
+def _history(root):
+    cache = _static_scan_cache_dir()
+    if cache is None or cache.resolve() != cache or cache.is_relative_to(root):
+        raise ValueError("Scan history cache is unavailable.")
+    identity = sha256(("scan-delta-v1:" + str(root)).encode()).digest()
+    shard = cache / ("python-" + identity.hex()[:24])
+    if shard.resolve() != shard:
+        raise ValueError("Scan history cache is redirected.")
+    _make_scan_shard(shard)
+    key = _scan_auth_key(root)
+    if not key:
+        raise ValueError("Scan history authentication is unavailable.")
+    return shard / "observations-delta.bin", key, (identity,)
+
+
+def _compare(previous, result):
+    static = result["static_security"]
+    lane = static.get("python_ast_security", static)
+    coverage = lane.get("audit_coverage", {})
+    if not coverage.get("complete") and lane.get("state") != "NO_SOURCES":
+        raise ValueError("Static source observations are incomplete.")
+    if result.get("divergent_index_paths"):
+        raise ValueError("The working snapshot differs from staged bytes.")
+    if result["assessment"]["files_truncated"]:
+        raise ValueError("The source inventory is truncated.")
+    findings = sorted(
+        ({"path": r["path"], "sha256": r["finding_id"]} for r in result["results"]),
+        key=lambda row: (row["path"], row["sha256"]),
+    )
+    old = (previous or {}).get("findings", [])
+    measured = {r["path"] for r in lane.get("sources", [])}
+    measured.update(r["path"] for r in findings)
+    measured.update(result.get("unavailable_paths", []))
+    if result.get("scope") == "full":
+        # An omitted directory cannot prove that its previously observed children disappeared.
+        inventory = {r["path"]: r for r in result["file_policy"]["files"]}
+        directories = {p for p, row in inventory.items() if row.get("directory")}
+        for row in old:
+            path = row["path"]
+            if path not in inventory and all(
+                p.as_posix() not in directories for p in Path(path).parents
+            ):
+                measured.add(path)
+    compared = [r for r in old if r["path"] in measured]
+    untouched = [r for r in old if r["path"] not in measured]
+    added = _new_evidence(compared, findings)
+    disappeared = _new_evidence(findings, compared)
+    added_ids = {r["sha256"] for r in added}
+    persistent = [r for r in findings if r["sha256"] not in added_ids]
+    groups = {
+        "new": added,
+        "still_present": persistent,
+        "no_longer_observed": disappeared,
+    }
+    delta = {
+        "state": "compared" if previous is not None else "first_observation",
+        "prior_receipt_sha256": (previous or {}).get("receipt_sha256"),
+        "scope": "static findings at measured paths",
+        "counts": {name: len(rows) for name, rows in groups.items()},
+        **{
+            name: [{"path": r["path"], "finding_id": r["sha256"]} for r in rows]
+            for name, rows in groups.items()
+        },
+    }
+    return delta, untouched + findings
+
+
+def _receipt(result, delta):
+    receipt = {**result, "schema": "factory.repo-scan.v2", "delta": delta}
+    receipt["observation_receipt_sha256"] = result["run_receipt_sha256"]
+    receipt.pop("run_receipt_sha256")
+    receipt["run_receipt_sha256"] = compat_sha(receipt)
+    return receipt
+
+
+def observation(result):
+    """Recover the original scan identity after validating the delta wrapper."""
+    if result.get("schema") != "factory.repo-scan.v2":
+        return result
+    scan = dict(result)
+    digest = scan.pop("run_receipt_sha256", None)
+    if digest != compat_sha(scan) or not isinstance(scan.get("delta"), dict):
+        raise ValueError("Invalid comparison receipt. Re-run factory scan.")
+    scan.pop("delta")
+    scan["schema"] = "factory.repo-scan.v1"
+    scan["run_receipt_sha256"] = scan.pop("observation_receipt_sha256", None)
+    return scan
+
+
+def _validate_history_lock(path):
+    lock = path.with_suffix(path.suffix + ".lock")
+    if path.resolve() != path or lock.resolve() != lock:
+        raise ValueError("Scan history is redirected.")
+    if lock.exists() and lock.stat().st_nlink != 1:
+        raise ValueError("Scan history lock is hard-linked.")
+
+
+def _update_scan_history(path, key, scope, result, explicit):
+    with _disk_cache_file_lock(path) as acquired:
+        if not acquired:
+            raise ValueError("Scan history is busy.")
+        previous = _read_python_scan(path, key, scope)
+        if path.exists() and previous is None:
+            raise ValueError("Previous scan history could not be authenticated.")
+        delta, findings = _compare(previous, result)
+        receipt = (
+            _receipt(result, delta) if explicit or previous is not None else result
+        )
+        state = {
+            "findings": findings,
+            "receipt_sha256": receipt["run_receipt_sha256"],
+        }
+        if not _seal_python_scan(path, key, scope, json.dumps(state)):
+            raise ValueError("Scan history exceeds its byte budget.")
+        return receipt
+
+
+def compare_scan(args, result, code):
+    """Advance only complete observations; leave verification and exit decisions intact."""
+    if result.get("scope") not in {"full", "changed"}:
+        return result, code
+    explicit = getattr(args, "since_last", False)
+    try:
+        path, key, scope = _history(Path(args.root).resolve())
+        _validate_history_lock(path)
+        return _update_scan_history(path, key, scope, result, explicit), code
+    except (ValueError, OSError, KeyError, TypeError) as exc:
+        receipt = _receipt(result, {"state": "unavailable", "reason": str(exc)})
+        return receipt, (code or 2) if explicit else code
+
+
+def output_contract(discovery):
+    """Extend a fresh v1 discovery document, including its existing error alternative."""
+    schema = discovery["output_schema"]
+    schema["$id"] = "urn:code-factory:repo-scan:v2"
+    schema["title"] = "Code Factory scan with static finding comparisons"
+    schema["description"] = "The comparison covers only the measured static findings."
+    receipt = schema["oneOf"][0]
+    digest = {"$ref": "#/$defs/sha256"}
+    receipt["required"].extend(["delta", "observation_receipt_sha256"])
+    names = ("new", "still_present", "no_longer_observed")
+    member = {
+        "type": "object",
+        "required": ["path", "finding_id"],
+        "properties": {"path": {"type": "string"}, "finding_id": digest},
+    }
+    schema["$defs"]["finding_list"] = {"type": "array", "items": member}
+    comparison = {
+        "type": "object",
+        "required": ["state", "counts", "scope", "prior_receipt_sha256", *names],
+        "properties": {
+            "state": {"enum": ["compared", "first_observation"]},
+            "scope": {"type": "string"},
+            "prior_receipt_sha256": {"anyOf": [digest, {"type": "null"}]},
+            "counts": {
+                "type": "object",
+                "required": list(names),
+                "properties": {n: {"type": "integer", "minimum": 0} for n in names},
+            },
+            **{n: {"$ref": "#/$defs/finding_list"} for n in names},
+        },
+    }
+    unavailable = {
+        "type": "object",
+        "required": ["state", "reason"],
+        "properties": {"state": {"const": "unavailable"}, "reason": {"type": "string"}},
+    }
+    receipt["properties"].update(
+        schema={"const": "factory.repo-scan.v2"},
+        observation_receipt_sha256=digest,
+        delta={"oneOf": [comparison, unavailable]},
+    )
+    return {**discovery, "contract_sha256": compat_sha(schema)}
+
+
+def print_delta(result):
+    """Print added and resolved findings, or explain why comparison is unavailable."""
+    if delta := result.get("delta"):
+        if "counts" not in delta:
+            print("Scan comparison unavailable:", delta["reason"])
+        else:
+            print(
+                "Since last scan:",
+                ", ".join(
+                    f"{name.replace('_', ' ')} {count}"
+                    for name, count in delta["counts"].items()
+                ),
+            )

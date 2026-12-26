@@ -19,16 +19,20 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath
 import signal
 import subprocess
 import sys
 import tempfile
+import tokenize
 from typing import Any, Callable, Iterable, Sequence
 
 
@@ -43,6 +47,7 @@ from .continuity import (
 )
 from .hybrid_retrieval import (
     VECTOR_DIM,
+    HybridIndex,
     HybridIndexError,
     _numpy,
     embed_text,
@@ -90,6 +95,24 @@ def _sha(value: Any) -> str:
 
 def _is_int(value: object) -> bool:
     return type(value) is int
+
+
+_POLYGLOT_EXT = {
+    ".ts": "c_style",
+    ".tsx": "c_style",
+    ".js": "c_style",
+    ".jsx": "c_style",
+    ".go": "c_style",
+    ".rs": "c_style",
+    ".sql": "sql",
+    ".tf": "hash_brace",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+}
+_DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|fn|func|pub\s+fn|resource|module|CREATE\s+(?:TABLE|VIEW|INDEX|FUNCTION))\s+([A-Za-z0-9_\"'\.-]+)",
+    re.IGNORECASE,
+)
 
 
 def _normalize_rel_path(rel_path: object) -> str | None:
@@ -216,6 +239,152 @@ def waiver_memory_ref(
     return "precision-waiver:v2:" + _sha(binding)
 
 
+# Polyglot Structural Anchors (String-Preserving Lexer for TS/Go/Rust/SQL/IaC)
+# --------------------------------------------------------------------------
+
+
+def _strip_comments_lexer(text: str, style: str) -> str:
+    """Strip line/block comments while preserving quoted string literals."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    quote: str | None = None
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if style in ("c_style", "sql") and ch == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        if (
+            (style == "c_style" and ch == "/" and nxt == "/")
+            or (style == "sql" and ch == "-" and nxt == "-")
+            or (style in ("hash_brace", "yaml") and ch == "#")
+        ):
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _normalize_code(text: str, style: str) -> str:
+    stripped = _strip_comments_lexer(text, style)
+    return "\n".join(
+        " ".join(line.split()) for line in stripped.split("\n") if line.strip()
+    )
+
+
+def _brace_delta(line: str, style: str) -> tuple[int, bool]:
+    """Count net ``{``/``}`` outside string literals and comments."""
+    cleaned = _strip_comments_lexer(line, style)
+    depth, saw, quote, i, n = 0, False, None, 0, len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if quote is not None:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+            saw = True
+        elif ch == "}":
+            depth -= 1
+            saw = True
+        i += 1
+    return depth, saw
+
+
+def _enclosing_block(lines: list[str], line: int, style: str) -> tuple[int, int, str]:
+    start, symbol = line, "<block>"
+    for idx in range(line, 0, -1):
+        match = _DECL_RE.match(lines[idx - 1])
+        if match:
+            start, symbol = idx, match.group(1)
+            break
+    if style == "sql":
+        end = line
+        for idx in range(start, len(lines) + 1):
+            end = idx
+            if ";" in _strip_comments_lexer(lines[idx - 1], style) and idx >= line:
+                break
+        return start, end, symbol
+    if style == "yaml":
+        return start, line, symbol
+    depth, saw_brace, end = 0, False, line
+    for idx in range(start, len(lines) + 1):
+        delta, saw = _brace_delta(lines[idx - 1], style)
+        depth += delta
+        saw_brace = saw_brace or saw
+        end = idx
+        if saw_brace and depth <= 0:
+            if idx < line:
+                return line, line, "<block>"
+            break
+    return start, end, symbol
+
+
+def _polyglot_style(norm: str) -> tuple[str, str] | None:
+    name = PurePosixPath(norm).name
+    if name == "Dockerfile":
+        return "hash_brace", "dockerfile"
+    ext = PurePosixPath(norm).suffix.lower()
+    style = _POLYGLOT_EXT.get(ext)
+    return (style, ext.lstrip(".")) if style else None
+
+
+def polyglot_structural_anchor(
+    rel_path: str, source: str, line: int
+) -> dict[str, Any] | None:
+    """Compute a comment/whitespace-invariant structural hash anchor for Python or polyglot files."""
+    norm = _normalize_rel_path(rel_path)
+    if norm is None or type(line) is not int or line < 1:
+        return None
+    if norm.endswith(".py"):
+        anchor = finding_anchor(source, line)
+        return {**anchor, "language": "python"} if anchor else None
+    style_lang = _polyglot_style(norm)
+    if style_lang is None:
+        return None
+    try:
+        lines = split_source_lines(source)
+    except HybridIndexError:
+        return None
+    if line > len(lines):
+        return None
+    style, lang = style_lang
+    start, end, symbol = _enclosing_block(lines, line, style)
+    normalized = _normalize_code("\n".join(lines[start - 1 : end]), style)
+    if not normalized:
+        return None
+    return {
+        "language": lang,
+        "symbol": symbol,
+        "span": [start, end],
+        "stmt_index": line - start,
+        "ast_subtree_hash": hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
+    }
+
+
 def _read_source(root: Path, norm_path: str) -> str | None:
     try:
         current = root
@@ -226,7 +395,8 @@ def _read_source(root: Path, norm_path: str) -> str | None:
         candidate = current.resolve()
         if not candidate.is_relative_to(root) or not candidate.is_file():
             return None
-        data = candidate.read_bytes()
+        with candidate.open("rb") as stream:
+            data = stream.read(MAX_SOURCE_BYTES + 1)
     except (OSError, ValueError):
         return None
     if len(data) > MAX_SOURCE_BYTES:
@@ -560,12 +730,36 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 # --------------------------------------------------------------------------
 
 
-def _is_test_path(rel_path: str) -> bool:
-    parts = rel_path.replace("\\", "/").split("/")
-    name = parts[-1]
-    return (
-        "tests" in parts[:-1] or name.startswith("test_") or name.endswith("_test.py")
+def _is_test_path(directories: set[str], name: str) -> bool:
+    return bool(
+        directories & {"test", "tests", "__tests__"}
+        or (
+            name == "conftest.py"
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+            or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", name)
+        )
     )
+
+
+@lru_cache(maxsize=4096)
+def file_role(relative: str) -> str:
+    """Classify repository paths conservatively for finding review and display."""
+    path = PurePosixPath(relative.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or ":" in relative:
+        return "product"
+    directories = set(path.parts[:-1])
+    if directories & {"fixture", "fixtures", "__fixtures__"}:
+        return "fixture"
+    if _is_test_path(directories, path.name):
+        return "test"
+    if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
+        return "docs"
+    if "generated" in directories or path.name.endswith(
+        (".generated.py", ".generated.js")
+    ):
+        return "generated"
+    return "product"
 
 
 def _signature(rel_path: str, node: ast.AST) -> str:
@@ -586,10 +780,134 @@ def _calls_name(node: ast.AST, name: str) -> bool:
     return False
 
 
+def _framing_spans(tree, lines):
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, *_DEFS)) or not node.body:
+            continue
+        first = node.body[0]
+        if not isinstance(first, ast.Expr) or not isinstance(first.value, ast.Constant):
+            continue
+        if not isinstance(first.value.value, str):
+            continue
+        # AST columns are UTF-8 byte offsets. Tokenizer columns count characters.
+        end = first.end_lineno
+        start_col = len(lines[first.lineno - 1].encode()[: first.col_offset].decode())
+        end_col = len(lines[end - 1].encode()[: first.end_col_offset].decode())
+        yield (first.lineno, start_col), (end, end_col)
+
+
+def strip_framing_preserve_lines(source: str, *, tree=None) -> str:
+    """Mask non-executable framing in a review copy, retaining original positions."""
+    lines = split_source_lines(source)
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    spans = list(_framing_spans(tree or ast.parse(source), lines))
+    spans.extend((t.start, t.end) for t in tokens if t.type == tokenize.COMMENT)
+    for (start, left), (end, right) in spans:
+        for i in range(start, end + 1):
+            raw = lines[i - 1]
+            lo = left if i == start else 0
+            hi = right if i == end else len(raw.rstrip("\r"))
+            lines[i - 1] = raw[:lo] + " " * (hi - lo) + raw[hi:]
+    return "\n".join(lines)
+
+
+_GUARDS = (
+    "require_",
+    "check_",
+    "verify_",
+    "validate_",
+    "authorize",
+    "ensure_",
+    "assert_",
+    "permission_",
+    "login_required",
+)
+_ROUTES = {"get", "post", "put", "patch", "delete", "route", "api_route"}
+
+
+def _guard_names(fn):
+    names = set()
+    for dec in fn.decorator_list:
+        target = dec.func if isinstance(dec, ast.Call) else dec
+        if isinstance(target, (ast.Name, ast.Attribute)):
+            name = ast.unparse(target)
+            if name.rsplit(".", 1)[-1].startswith(_GUARDS):
+                names.add("@" + name)
+    pending = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (*_DEFS, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Call) and isinstance(
+            node.func, (ast.Name, ast.Attribute)
+        ):
+            name = ast.unparse(node.func)
+            if name.rsplit(".", 1)[-1].startswith(_GUARDS):
+                names.add(name + "()")
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _sibling_groups(tree):
+    groups = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            yield [
+                fn
+                for fn in node.body
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and not fn.name.startswith("_")
+            ]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and dec.func.attr in _ROUTES
+                ):
+                    groups.setdefault(ast.unparse(dec.func), []).append(node)
+                    break
+    yield from groups.values()
+
+
+def detect_symmetry_gaps(source, rel_path, min_peers=3, quorum=0.75):
+    """Suggest missing guards within one class or matching router and method."""
+    if (
+        not _is_int(min_peers)
+        or min_peers < 3
+        or type(quorum) not in (float, int)
+        or not 0.75 <= quorum <= 1
+    ):
+        raise PrecisionMemoryError(
+            "E_QUORUM_INVALID", "Need three peers and at least 75% agreement"
+        )
+    findings = []
+    for group in _sibling_groups(ast.parse(source)):
+        if len(group) < min_peers:
+            continue
+        guards = {fn: _guard_names(fn) for fn in group}
+        counts = Counter(g for names in guards.values() for g in names)
+        common = {g for g, n in counts.items() if n >= len(group) * quorum}
+        for fn in group:
+            for guard in sorted(common - guards[fn]):
+                findings.append(
+                    dict(
+                        code="SIBLING_GUARD_GAP",
+                        path=rel_path,
+                        line=fn.lineno,
+                        guard=guard,
+                        matching=counts[guard],
+                        total=len(group),
+                        tier="NOTE",
+                        severity="MEDIUM",
+                    )
+                )
+    return findings
+
+
 def _direct_callers(files: dict[str, str], target_name: str, target_path: str):
-    callers = []
     for rel_path in sorted(files):
-        if _is_test_path(rel_path):
+        if file_role(rel_path) in {"test", "fixture"}:
             continue
         try:
             split_source_lines(files[rel_path])
@@ -603,8 +921,15 @@ def _direct_callers(files: dict[str, str], target_name: str, target_path: str):
             ):
                 continue
             if _calls_name(node, target_name):
-                callers.append((rel_path, node))
-    return callers
+                yield rel_path, node, tree
+
+
+def _masked_lines(files, path, tree, cache):
+    if path not in cache:
+        cache[path] = split_source_lines(
+            strip_framing_preserve_lines(files[path], tree=tree)
+        )
+    return cache[path]
 
 
 def micro_bundle(
@@ -615,12 +940,13 @@ def micro_bundle(
     max_lines: int = MICRO_BUNDLE_MAX_LINES,
 ) -> dict[str, Any]:
     """Target definition plus depth-1 callers, hard-capped at ``max_lines``."""
+    if not _is_int(max_lines) or not 1 <= max_lines <= MICRO_BUNDLE_MAX_LINES:
+        raise PrecisionMemoryError("E_CAP_INVALID", "max_lines must be in [1, 180]")
     source = files.get(target_path)
     anchor = finding_anchor(source, target_line) if source is not None else None
     if anchor is None:
         return {"status": "TARGET_UNBOUND", "lines": [], "line_count": 0}
     start, end = anchor["span"]
-    lines = split_source_lines(source)
     if end - start + 2 > max_lines:
         return {
             "status": "TARGET_EXCEEDS_BUDGET",
@@ -628,17 +954,22 @@ def micro_bundle(
             "line_count": 0,
             "target": anchor,
         }
+    lines = split_source_lines(strip_framing_preserve_lines(source))
+    masked = {target_path: lines}
     bundle = [f"# target {target_path}:{start}-{end}", *lines[start - 1 : end]]
     tiers = {"full": [], "signature": []}
     target_leaf = anchor["symbol"].split(".")[-1].split("#")[0]
-    for rel_path, node in _direct_callers(files, target_leaf, target_path):
-        caller_lines = split_source_lines(files[rel_path])[
-            _span(node)[0] - 1 : node.end_lineno
-        ]
-        if len(bundle) + len(caller_lines) + 1 <= max_lines:
-            bundle += [f"# caller {rel_path}:{_span(node)[0]}", *caller_lines]
+    for rel_path, node, tree in _direct_callers(files, target_leaf, target_path):
+        if len(bundle) >= max_lines:
+            break
+        first = _span(node)[0]
+        if len(bundle) + node.end_lineno - first + 2 <= max_lines:
+            caller_lines = _masked_lines(files, rel_path, tree, masked)[
+                first - 1 : node.end_lineno
+            ]
+            bundle += [f"# caller {rel_path}:{first}", *caller_lines]
             tiers["full"].append(f"{rel_path}:{node.name}")
-        elif len(bundle) + 1 <= max_lines:
+        else:
             bundle.append("# " + _signature(rel_path, node))
             tiers["signature"].append(f"{rel_path}:{node.name}")
     return {
@@ -762,22 +1093,22 @@ exec(compile(_src, '<repro>', 'exec'), {'__name__': '__main__'})
 
 
 def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=0.5,
+                check=False,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired):
         pass
+    # Restricted Windows hosts can deny taskkill even for our own child.
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=1)
 
 
 def _validate_repro(code, timeout_seconds):
@@ -787,14 +1118,14 @@ def _validate_repro(code, timeout_seconds):
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
         or not math.isfinite(timeout_seconds)
-        or not 0 < timeout_seconds <= 60.0
+        or not 0 < timeout_seconds <= 3.0
     ):
         raise PrecisionMemoryError(
-            "E_TIMEOUT_INVALID", "timeout_seconds must be finite in (0, 60]"
+            "E_TIMEOUT_INVALID", "timeout_seconds must be finite in (0, 3]"
         )
 
 
-def run_counterexample(code: str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
+def run_counterexample(code: str, *, timeout_seconds: float = 3.0) -> dict[str, Any]:
     """Run a synthesized repro in an isolated interpreter with sockets disabled.
 
     Uses ``python -I``, an empty environment, a temp directory, a wall-clock
@@ -897,12 +1228,21 @@ def isotonic_predict(model: Sequence[tuple[float, float]], score: float) -> floa
 def _tier(row: dict[str, Any]) -> tuple[str, str]:
     if row.get("waived") or (row.get("z3") or {}).get("verdict") == "UNSAT":
         return "ABSTAIN", "refuted_or_waived"
+    if not row.get("product_consumer") and file_role(row.get("path") or "") in {
+        "test",
+        "fixture",
+    }:
+        return "NOTE", "test_harness"
     raw_p = row.get("calibrated_p")
     probability = float(raw_p) if raw_p is not None else 0.0
     if row.get("execution_verified"):
         return "BLOCK", "execution_verified"
+    if row.get("static_severity_block") is True:
+        return "BLOCK", "static_severity"
     if probability >= BLOCK_THRESHOLD and row.get("dual_blind_agreement"):
         return "BLOCK", "calibrated_dual_agreement"
+    if row.get("verifier_wants_dismiss") is True:
+        return "NOTE", "E_UNWITNESSED_DISMISSAL"
     if probability >= NOTE_THRESHOLD:
         return "NOTE", "calibrated"
     return "ABSTAIN", "below_note_threshold"
@@ -910,8 +1250,8 @@ def _tier(row: dict[str, Any]) -> tuple[str, str]:
 
 def route_findings(rows: Sequence[dict[str, Any]], *, block_cap: int = BLOCK_CAP):
     """Three-tier routing with a hard per-PR BLOCK cap; overflow is kept as NOTE."""
-    if not _is_int(block_cap) or block_cap < 0:
-        raise PrecisionMemoryError("E_CAP_INVALID", "block_cap must be >= 0")
+    if not _is_int(block_cap) or not 1 <= block_cap <= BLOCK_CAP:
+        raise PrecisionMemoryError("E_CAP_INVALID", "block_cap must be in [1, 3]")
     routed = [
         {**row, "tier": tier, "tier_reason": reason}
         for row in rows
@@ -972,7 +1312,33 @@ def add_parser(sub: Any) -> None:
     for parser in (sync, query):
         parser.add_argument("--tenant", required=True)
         parser.add_argument("--scope", required=True)
-    for parser in (dismiss, apply, sync, query):
+    gate = commands.add_parser("gate", help="evaluate drop-in agent stop-hook gate")
+    gate.add_argument("--report", required=True)
+    gate.add_argument(
+        "--platform",
+        default="generic",
+        choices=("blitzy", "devin", "factory_ai", "generic", "mastra"),
+    )
+    gate.add_argument("--max-blocks", type=int, default=BLOCK_CAP)
+    gate.add_argument(
+        "--review-file",
+        action="append",
+        default=[],
+        help="Include a workspace Python file for sibling review and local bundles (repeatable)",
+    )
+    sarif = commands.add_parser(
+        "sarif", help="export scan report findings to SARIF 2.1.0"
+    )
+    sarif.add_argument("--report", required=True)
+    bundle = commands.add_parser(
+        "bundle-export", help="export signed redacted org waiver bundle"
+    )
+    bundle.add_argument("--db", required=True)
+    bundle.add_argument("--tenant", required=True)
+    bundle.add_argument("--subject", required=True)
+    bundle.add_argument("--roles", default="reader")
+    bundle.add_argument("--scope", required=True)
+    for parser in (dismiss, apply, sync, query, gate, sarif, bundle):
         parser.add_argument("--root", default=".")
 
 
@@ -1014,8 +1380,6 @@ def _run_apply(args):
 
 
 def _run_index(args):
-    from .hybrid_retrieval import HybridIndex
-
     _numpy()
     index = HybridIndex(args.root, args.tenant, args.scope)
     if args.precision_cmd == "index-sync":
@@ -1026,22 +1390,46 @@ def _run_index(args):
     }
 
 
-def run(args: Any) -> int:
-    """Dispatch ``factory precision`` and print JSON; coded failures exit 2."""
-    from .hybrid_retrieval import HybridIndexError
+def _review_sources(root, paths):
+    files = {}
+    for raw in paths:
+        key = _normalize_rel_path(raw)
+        if not key or not key.endswith(".py") or len(files) >= 32:
+            raise PrecisionMemoryError(
+                "E_REVIEW_PATH", "Expected up to 32 relative Python paths"
+            )
+        text = _read_source(Path(root).resolve(), key)
+        if text is None:
+            raise PrecisionMemoryError(
+                "E_REVIEW_SOURCE", "Cannot read bounded workspace source"
+            )
+        files[key] = text
+    return files
 
-    handlers = {"dismiss": _run_dismiss, "apply": _run_apply}
-    handler = handlers.get(args.precision_cmd, _run_index)
+
+def run(args: Any, platform_handler=None) -> int:
+    """Dispatch ``factory precision`` and print JSON; coded failures exit 2."""
+    handlers = {
+        "dismiss": _run_dismiss,
+        "apply": _run_apply,
+    }
     try:
-        payload = handler(args)
-    except (PrecisionMemoryError, ContinuityError, HybridIndexError) as exc:
+        if args.precision_cmd in ("gate", "sarif", "bundle-export"):
+            if platform_handler is None:
+                raise PrecisionMemoryError(
+                    "E_INPUT", "Use factory precision for platform commands"
+                )
+            payload = platform_handler(args)
+        else:
+            payload = handlers.get(args.precision_cmd, _run_index)(args)
+    except CodedRuntimeError as exc:
         print(json.dumps({"error": exc.code, "message": exc.message}), file=sys.stderr)
         return 2
     except (OSError, ValueError) as exc:
         print(json.dumps({"error": "E_INPUT", "message": str(exc)}), file=sys.stderr)
         return 2
     print(json.dumps(payload, indent=2, sort_keys=True, default=str))
-    return 0
+    return int(payload.get("exit_code", 0)) if args.precision_cmd == "gate" else 0
 
 
 # --------------------------------------------------------------------------

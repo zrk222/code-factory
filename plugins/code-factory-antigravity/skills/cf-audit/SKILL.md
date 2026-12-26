@@ -7,7 +7,7 @@ description: Unified Code Factory auditor and contract compiler workflow for Ant
 
 ## 1. Fast Per-Edit Audit Loop
 
-Call `factory_audit_file` with up to 25 changed workspace paths. Antigravity hooks (`PostToolUse`, `PreInvocation`, `Stop`) automatically audit agent edits and surface new findings.
+Read `factory_context_brief` first. Repair open failures before continuing. Antigravity hooks (`PostToolUse`, `PreInvocation`, `Stop`) surface new findings. Check `factory_live_panel` and call `factory_audit_file` in batches of 25 for edits missing current evidence, including terminal edits. Reuse a result only when its source and baseline still match.
 
 For each returned file:
 
@@ -39,7 +39,7 @@ Use Code Factory's compiler pipeline when turning requirements into verified cod
 
 - `factory prd grill` — Interrogate and seal PRD/specification ambiguities before coding.
 - `factory target` — Compile and validate target contracts and scope definitions.
-- `factory assemble` — Assemble and verify contract-bound deliverables.
+- Pass the agreed `feature` ID to `factory_next_action`. Run `preview_argv` via Live. In the same trusted workspace, use the exact `continue_argv` when authorized. Keep `--handoff-id` in every command, including `resume_argv`. Stop for a missing command, repair or human decision. Let CF run the stages and read its receipt. A preview, skipped check or unchanged result provides no new verification.
 - `factory studio` — Launch the local interactive review surface for contracts and receipts.
 
 **Evidence boundaries:** Never invent pass states, never hide `unsupported`/`unavailable`/`not_run` outcomes, and never claim approval, merge, or production readiness without independently verified receipts.

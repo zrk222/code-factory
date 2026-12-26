@@ -40,6 +40,7 @@ from functools import partial
 
 
 _DB_PROJECTION = ContextVar("db_projection", default=None)
+_DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
 _CLEAN_DB_TREES: weakref.WeakSet = weakref.WeakSet()
 
 
@@ -92,7 +93,7 @@ _DB_EXPORT_UNSAFE_ATTRS = frozenset(
 
 def _db_scan_attr_meta(node, store_del, store_del_attrs):
     attr = node.attr
-    has_exec = attr == "execute"
+    has_exec = attr in _DB_EXEC_ATTRS
     has_refl = False
     if isinstance(node.ctx, store_del):
         store_del_attrs.add(attr)
@@ -1292,21 +1293,20 @@ def _db_python_class_witnesses(rows, provider, class_name, import_module):
                 )
         if not aliases:
             continue
+        nodes = _db_module_nodes(tree)
         if any(
             isinstance(n, ast.Name)
             and n.id in aliases
             and isinstance(n.ctx, (ast.Store, ast.Del))
             or isinstance(n, ast.arg)
             and n.arg in aliases
-            for n in ast.walk(tree)
+            for n in nodes
         ):
             continue
         parents = {
-            child: parent
-            for parent in ast.walk(tree)
-            for child in ast.iter_child_nodes(parent)
+            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
         }
-        for call in ast.walk(tree):
+        for call in nodes:
             if _db_python_class_witness_accepted(call, aliases, parents, tree):
                 witnesses.append({"path": path, "sha256": digest, "call": call})
     return witnesses

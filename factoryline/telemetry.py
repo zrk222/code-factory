@@ -1,14 +1,8 @@
-"""Reconcile local FactoryLine telemetry into a privacy-safe inventory.
-
-Telemetry is intentionally an inventory, not an outcome claim.  It joins the
-receipt, run, trace, and meter ledgers by stable run ids, preserves unknowns,
-and marks conflicting observations instead of silently choosing one.
-"""
+"""Join local telemetry by stable IDs, preserving unknowns and conflicts."""
 
 from __future__ import annotations
 
-from collections import Counter
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import closing
 from functools import lru_cache
 from hashlib import sha256
@@ -16,16 +10,57 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from pathlib import Path
 from threading import RLock
 from typing import Any
 from itertools import islice
+from .worker_budget import _darwin_stats
+
+
+def live_ram_percent():
+    """Estimate physical RAM in use without exposing capacity or process details."""
+    try:
+        if os.name == "nt":
+            import ctypes as c
+
+            state = (c.c_uint64 * 8)()
+            state[0] = c.sizeof(state)
+            if not c.windll.kernel32.GlobalMemoryStatusEx(state):
+                return None
+            total, available = state[1], state[2]
+        elif sys.platform == "darwin":
+            free, active, inactive, wired = _darwin_stats(2)
+            total, available = free + active + inactive + wired, free + inactive
+        else:
+            rows = Path("/proc/meminfo").read_text().splitlines()
+            mem = {r.split()[0]: int(r.split()[1]) for r in rows if r.startswith("Mem")}
+            total, available = mem["MemTotal:"], mem["MemAvailable:"]
+        if total > 0 and 0 <= available <= total:
+            return round(100 * (total - available) / total)
+    except (OSError, IndexError, KeyError, ValueError, AttributeError):
+        return None
+    return None
+
+
+def _completed_scan_counts(row, coverage):
+    count = row.get("completed_files")
+    if coverage is not None:
+        counts = _deadline_counts({}, coverage)
+        if not counts or coverage.get("complete") is not True:
+            return {}
+        count = counts["audited"] if counts["audited"] == counts["total"] else None
+    if type(count) is int and 0 < count < 2**31:
+        return {"completed_files": count}
+    return {}
 
 
 def live_deadline(row, coverage=None):
     """Only expose bounded progress fields, never worker output or paths."""
+    if row.get("verdict") == "PASS":
+        return _completed_scan_counts(row, coverage)
     data = row.get("deadline")
     if not isinstance(data, dict) or row.get("verdict") != "INCOMPLETE":
         return {}
@@ -41,6 +76,9 @@ def live_deadline(row, coverage=None):
         "Python fixture context",
         "Python project contracts",
         "Python file analysis",
+        "Python spawn analysis",
+        "Python fork analysis",
+        "Python serial analysis",
         "fast checks",
     )
     if (
@@ -440,14 +478,21 @@ def read_reply_window(path, session, decode):
             return rows[-1] if rows else None
 
 
+def _meter_host(app, amount, reply):
+    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
+        return None
+    host = app.partition("-")[0]
+    if host in {"codex", "claude"}:
+        return host
+    valid_id = re.fullmatch(r"antigravity-[a-f0-9]{12}", app)
+    return host if valid_id and amount is None and reply is None else None
+
+
 def install_totals(folder, app, amount, reports=(), *, reply=None, live_event=False):
     """Count growth across sessions of the same editor on this installation."""
     if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
         return None
-    if amount is not None and (type(amount) is not int or not 0 <= amount < 2**63):
-        return None
-    host = app.partition("-")[0]
-    if host not in {"codex", "claude"}:
+    if (host := _meter_host(app, amount, reply)) is None:
         return None
     key = sha256(app.encode()).hexdigest()
     try:
@@ -479,9 +524,8 @@ def _observed_meter(folder, app, amount, reply, window):
 def _meter_window(folder):
     # Other CLI processes can add comparisons while the host counter is idle.
     try:
-        return (folder / "usage-v1.sqlite3").stat().st_mtime_ns, int(
-            time.monotonic()
-        ) // 2
+        stamp = (folder / "usage-v1.sqlite3").stat().st_mtime_ns
+        return stamp, int(time.monotonic()) // 2
     except OSError:
         return None
 
@@ -505,9 +549,8 @@ def _native_totals(app, native):
 
 def _session_reports(app):
     host = app.partition("-")[0]
-    variable = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}.get(
-        host
-    )
+    variables = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
+    variable = variables.get(host)
     session = variable and os.getenv(variable)
     if not session or app != host + "-" + sha256(session.encode()).hexdigest()[:12]:
         return None

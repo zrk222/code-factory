@@ -12,9 +12,11 @@ from bisect import bisect_left
 import configparser
 from collections import Counter
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from hashlib import sha256
 import os
 from pathlib import Path, PurePosixPath
+import stat
 from typing import Any, Callable
 import hashlib
 import re
@@ -3802,7 +3804,7 @@ def _oracle_source_snapshots(
             digest = sha256(data).hexdigest()
             reused = take_prefetched_tree(path, data, digest, stock_parse_ok)
             if reused is not None:
-                _clear_analysis_sidecars(reused)
+                _clear_analysis_sidecars(reused, enroll=True)
                 tree = measure_parse(lambda *a, **k: reused, data, root, path)
             else:
                 tree = measure_parse(ast.parse, data, root, path)
@@ -3810,8 +3812,9 @@ def _oracle_source_snapshots(
             tree._oracle_source_sha256 = digest
             for node in tree.body:
                 node._oracle_layout = None
-            for node in fast_ast_nodes(tree):
-                node.__dict__["_scan_bound_names"] = None
+            if reused is None:
+                for node in fast_ast_nodes(tree):
+                    node.__dict__["_scan_bound_names"] = None
             _db_register_clean_tree(tree)
             snapshots[path] = tree
         except (OSError, SyntaxError, UnicodeError, runtime_error):
@@ -3819,7 +3822,7 @@ def _oracle_source_snapshots(
     return snapshots
 
 
-def _clear_analysis_sidecars(tree):
+def _clear_analysis_sidecars(tree, *, enroll=False):
     """Remove transient oracle and security annotations before tree reuse."""
     preserved = {"_oracle_source_lines", "_oracle_source_sha256"}
     prefixes = ("_oracle_", "_scan_", "_security_", "_implementation_", "_db_")
@@ -3836,8 +3839,11 @@ def _clear_analysis_sidecars(tree):
                         pending.append(item)
             elif isinstance(val, ast_cls):
                 pending.append(val)
-        for name in [k for k in ndict if k.startswith(prefixes) and k not in preserved]:
-            del ndict[name]
+        for name in tuple(ndict):
+            if name[:1] == "_" and name.startswith(prefixes) and name not in preserved:
+                del ndict[name]
+        if enroll:
+            ndict["_scan_bound_names"] = None
 
 
 def database_structure(
@@ -5206,7 +5212,8 @@ _CONFLICT_PREFIX = "query_table_schema_conflict:"
 def _safe_candidate_file(root: Path, root_resolved: Path, rel: str) -> bool:
     target = root / rel
     try:
-        if target.is_symlink() or not target.is_file():
+        # Reject links and non-regular entries with one no-follow metadata read.
+        if not stat.S_ISREG(target.lstat().st_mode):
             return False
         return target.resolve().is_relative_to(root_resolved)
     except OSError:
@@ -5303,36 +5310,41 @@ def _import_stems(
 
 
 def _resolve_import_candidates(
-    root: Path, importer_rel: str, module: str | None, level: int, names: list[str]
+    probe: Callable[[str], bool],
+    importer_rel: str,
+    module: str | None,
+    level: int,
+    names: list[str],
 ) -> list[str]:
     candidates: list[str] = []
-    root_resolved = root.resolve()
     for stem in _import_stems(importer_rel, module, level, names):
         if not stem or any(p in _DDL_IGNORED_PARTS or p in {".", ".."} for p in stem):
             continue
         for suffix in (".py", "/__init__.py"):
             rel = "/".join(stem) + suffix
-            if _safe_candidate_file(root, root_resolved, rel):
+            if probe(rel):
                 candidates.append(rel)
     return candidates
 
 
-def _node_import_candidates(root: Path, rel: str, node: ast.AST) -> list[str]:
+def _node_import_candidates(
+    probe: Callable[[str], bool], rel: str, node: ast.AST
+) -> list[str]:
     if isinstance(node, ast.Import):
         out: list[str] = []
         for alias in node.names:
-            out.extend(_resolve_import_candidates(root, rel, alias.name, 0, []))
+            out.extend(_resolve_import_candidates(probe, rel, alias.name, 0, []))
         return out
     if isinstance(node, ast.ImportFrom):
         names = [alias.name for alias in node.names]
         return _resolve_import_candidates(
-            root, rel, node.module, node.level or 0, names
+            probe, rel, node.module, node.level or 0, names
         )
     return []
 
 
 def _static_imports(
-    root: Path, rel: str, raw: bytes, tree: ast.AST | None
+    probe: Callable[[str], bool], rel: str, raw: bytes, tree: ast.AST | None
 ) -> list[str]:
     parsed = tree
     if parsed is None:
@@ -5341,10 +5353,13 @@ def _static_imports(
         except (UnicodeDecodeError, SyntaxError):
             return []
     tc_names = _type_checking_aliases(parsed)
+    # A single import list may name the same module many times. Never carry
+    # filesystem observations over to the next source or scan.
+    local_probe = lru_cache(maxsize=512)(probe)
     found: list[str] = []
     seen: set[str] = set()
     for stmt in _iter_live_statements(list(getattr(parsed, "body", ())), tc_names):
-        for cand in _node_import_candidates(root, rel, stmt):
+        for cand in _node_import_candidates(local_probe, rel, stmt):
             if cand not in seen:
                 seen.add(cand)
                 found.append(cand)
@@ -5359,6 +5374,7 @@ def _collect_imported_ddl_for_file(
     read_source: Callable[[Path, str], bytes],
     iq: Any,
     read_cache: dict[str, tuple[bytes, str] | None],
+    probe: Callable[[str], bool],
 ) -> dict[str, tuple[bytes, str]]:
     visited = {seed_rel}
     queue: list[tuple[str, bytes, ast.AST | None, int]] = [
@@ -5370,8 +5386,8 @@ def _collect_imported_ddl_for_file(
         rel, raw, tree, depth = queue.pop(0)
         if depth >= _MAX_IMPORT_DEPTH:
             continue
-        for cand in _static_imports(root, rel, raw, tree):
-            if cand in visited or cand in selected or examined >= _MAX_MODULES:
+        for cand in _static_imports(probe, rel, raw, tree):
+            if cand in visited or examined >= _MAX_MODULES:
                 continue
             visited.add(cand)
             if cand not in read_cache:
@@ -5646,9 +5662,19 @@ def _collect_per_file_ddl_resolutions(
     consulted_map: dict[str, tuple[bytes, str]] = {}
     all_resolved = dict(base_tables)
     all_conflicts: set[str] = set()
+    resolved_root = None
+
+    def probe(rel: str) -> bool:
+        nonlocal resolved_root
+        if rel in selected:
+            return False
+        if resolved_root is None:
+            resolved_root = root.resolve()
+        return _safe_candidate_file(root, resolved_root, rel)
+
     for seed_rel in seed_files:
         ddl_mods = _collect_imported_ddl_for_file(
-            root, seed_rel, selected, trees, read_source, iq, read_cache
+            root, seed_rel, selected, trees, read_source, iq, read_cache, probe
         )
         if not ddl_mods:
             continue

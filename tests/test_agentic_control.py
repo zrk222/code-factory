@@ -6923,6 +6923,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     first = install("codex")
     assert first["updated"] is True and first["events"] == [
         "SessionStart",
+        "PreToolUse",
         "PostToolUse",
         "Stop",
     ]
@@ -6975,7 +6976,15 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     )
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
-    assert set(junie) == {"PostToolUse", "Stop"}
+    assert set(junie) == {"PreToolUse", "PostToolUse", "Stop"}
+    for provider, data, name in (
+        ("codex", hooks, "PreToolUse"),
+        ("cursor", cursor["hooks"], "preToolUse"),
+        ("copilot", copilot["hooks"], "preToolUse"),
+        ("junie", junie, "PreToolUse"),
+    ):
+        assert len(data[name]) == 1
+        assert f"--host {provider} --event pre-tool" in json.dumps(data[name])
     assert "/opt/cf/bin/factory" in junie["Stop"][0]["hooks"][0]["command"]
 
 
@@ -7256,7 +7265,7 @@ def test_open_failure_blocks_shipping_even_with_hooks_off(
 
 @pytest.mark.parametrize(
     "command",
-    ["git commit -m 'git push later'", "pytest -q", "rg 'gh pr merge'", "git status"],
+    ["pytest -q", "rg 'gh pr merge'", "git status"],
 )
 def test_open_failure_leaves_the_fix_possible_and_names_it(
     captured, capsys, monkeypatch, command
@@ -7265,6 +7274,129 @@ def test_open_failure_leaves_the_fix_possible_and_names_it(
     reply = _try(captured, capsys, monkeypatch, command)
     assert "permissionDecision" not in reply
     assert "before any other work" in reply["additionalContext"]
+
+
+@pytest.mark.parametrize(
+    "host", ["codex", "cursor", "copilot", "junie", "opencode", "claude"]
+)
+def test_p0_before_tool_prevents_unrelated_work_until_exact_recovery(
+    captured, monkeypatch, host
+):
+    from factoryline import guardrails, live_activity as live
+
+    monkeypatch.setenv("FACTORY_AGENT_HOOKS", "off")
+    monkeypatch.setenv("FACTORY_CLAUDE_HOOKS", "off")
+    monkeypatch.chdir(captured.repo)
+    label = "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    monkeypatch.setenv("FACTORY_LIVE_APP", label)
+
+    def before(tool, args, folder=captured.repo):
+        event = dict(cwd=str(folder), session_id="s1")
+        if host == "copilot":
+            event.update(toolName=tool, toolArgs=json.dumps(args))
+        else:
+            event.update(tool_name=tool, tool_input=args)
+        if host == "claude":
+            from factoryline.cli_agent import _claude_pre_tool
+
+            return _claude_pre_tool(dict(event, hook_event_name="PreToolUse")).get(
+                "hookSpecificOutput", {}
+            )
+        out = _host(host, "pre-tool", event)
+        return out.get("hookSpecificOutput", out)
+
+    def denied(answer):
+        return (
+            answer.get("permission")
+            or answer.get("permissionDecision")
+            or answer.get("decision")
+        ) == "deny"
+
+    change = {"file_path": "fix.py"}
+    assert not before("Edit", change)
+    captured.record()
+    refusal = before("Edit", change)
+    assert denied(refusal)
+    body = next(
+        v for v in refusal.values() if isinstance(v, str) and "agent repair" in v
+    )
+    ref = body.split("agent repair ")[1].split()[0]
+    assert "[P0]" in body and len(ref) == 24
+    for cmd in (
+        "git push",
+        "git commit -am work",
+        "pytest && touch x",
+        "pytest > bad",
+        "rg --pre helper data",
+    ):
+        assert denied(before("Bash", {"command": cmd}))
+    for cmd in (
+        "git status",
+        "python -m pytest -q",
+        "factory-live --root . --host codex -- factory check --json",
+        f"factory agent repair {ref} fix.py",
+    ):
+        assert not denied(before("Bash", {"command": cmd}))
+    assert not denied(before("Read", change))
+    assert guardrails.record_repair(ref, ["fix.py"])["release_approval"] is False
+    assert not denied(before("Edit", change))
+    assert denied(before("Edit", {"file_path": "other.py"}))
+    assert denied(before("Edit", change, captured.other))
+    assert denied(
+        before(
+            "apply_patch",
+            {"command": "*** Update File: fix.py\n*** Move to: other.py\n"},
+        )
+    )
+    assert denied(
+        before(
+            "apply_patch",
+            {"command": "*** Update File: fix.py\n*** Add File: other.py\n"},
+        )
+    )
+    assert denied(before("Bash", {"command": "git push"}))
+    with pytest.raises(ValueError):
+        guardrails.record_repair(ref, ["../outside"])
+    with pytest.raises(ValueError):
+        guardrails.record_repair(ref, [".factory/live/state.json"])
+    with monkeypatch.context() as clock:
+        now = guardrails.time.time()
+        clock.setattr(guardrails.time, "time", lambda: now + 901)
+        assert denied(before("Edit", change))
+    captured.record(exit_code=0, measured=False)
+    assert denied(before("Edit", {"file_path": "other.py"}))
+    captured.record(exit_code=0)
+    assert before("Edit", {"file_path": "other.py"}) == {}
+    captured.record()
+    assert denied(before("Edit", change))
+    assert live.live_app() == label
+
+
+def test_p0_parent_session_sees_its_registered_checkout(captured, monkeypatch):
+    from factoryline import guardrails, ide_playbook
+
+    captured.record()
+    parent = captured.repo.parent
+
+    def child(p):
+        return captured.repo if p == parent else None
+
+    monkeypatch.setattr(guardrails, "_live_child", child)
+    monkeypatch.setattr(ide_playbook, "_live_child", child)
+    monkeypatch.setenv(
+        "FACTORY_LIVE_APP", "claude-" + hashlib.sha256(b"s1").hexdigest()[:12]
+    )
+    event = dict(
+        cwd=str(parent),
+        session_id="s1",
+        tool_name="Bash",
+        tool_input={"command": "git push"},
+    )
+    assert (
+        _host("codex", "pre-tool", event)["hookSpecificOutput"]["permissionDecision"]
+        == "deny"
+    )
+    assert _host("codex", "stop", event)["decision"] == "block"
 
 
 def test_a_passing_rerun_lifts_the_block(captured, capsys, monkeypatch) -> None:
@@ -7411,7 +7543,33 @@ def test_open_red_preempts_post_tool_pass(host, host_repo, monkeypatch):
     text = json.dumps(reply)
     assert "[P0]" in text and "fix the cause" in text
     assert "unsafe log text" not in text and "CF VERIFIED" not in text
+    assert "Start repair now" in text
     assert "decision" not in reply and "followup_message" not in reply
+
+
+def test_report_live_repair_all_editor_hosts(capsys):
+    from types import SimpleNamespace
+    from factoryline import cli_studio, live_activity
+
+    for host in live_activity.HOSTS:
+        row = dict(
+            host=host,
+            brick="factory",
+            action="scan",
+            status="finished",
+            exit_code=0,
+            verdict="INCOMPLETE",
+            output="untrusted log",
+        )
+        cli_studio._report_live_repair(SimpleNamespace(state=row))
+        printed = capsys.readouterr()
+        assert (
+            "Inspect scan coverage" in printed.err and "Start repair now" in printed.err
+        )
+        assert "untrusted log" not in printed.err and not printed.out
+        row.update(verdict="PASS")
+        cli_studio._report_live_repair(SimpleNamespace(state=row))
+        assert not capsys.readouterr().err
 
 
 # --- A check that already has its answer is not run again ------------------
@@ -7453,6 +7611,59 @@ def checked(tmp_path, monkeypatch, capsys):
 
 
 _CF_RUN = "factory-live --root . --host claude -- factory check --staged"
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [
+        "T3CODE_THREAD_ID",
+        "OPENCODE_SESSION_ID",
+        "DEEPSEEK_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CLAUDE_CODE_SESSION_ID",
+        "CURSOR_TRACE_ID",
+        "FACTORY_LIVE_HOST",
+        "FACTORY_LIVE_APP",
+    ],
+)
+def test_agent_check_reuses_only_its_own_receipt(
+    checked, identity, monkeypatch, capsys
+):
+    from factoryline import cli_agent, cli_bootstrap, cli_first_lap
+
+    for key in cli_bootstrap._AGENT_ENV:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv(identity, "thread-A")
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: None)
+    checked.repo = checked.repo.rename(checked.repo.with_name("project with spaces"))
+    args = SimpleNamespace(root=str(checked.repo), json=True)
+    command = ["check", "--staged", "--json", "--root", args.root]
+    calls = []
+
+    def check():
+        calls.append(True)
+        return cli_first_lap._emit_check(
+            args, {"verdict": "WARN", "receipt_sha256": "a" * 64}
+        )
+
+    def run():
+        assert cli_bootstrap._gated(command, check) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert run()["verdict"] == "WARN"
+    reused = run()
+    assert len(calls) == 1 and reused["verdict"] == "UNCHANGED"
+    assert reused["prior_receipt_sha256"] == "a" * 64
+    assert reused["prior_verdict"] == "WARN" and not reused["release_approval"]
+    use = {"id": "r", "name": "Bash", "input": {"command": _CF_RUN}}
+    assert cli_agent._tool_event(use, {"r": (False, json.dumps(reused))}) is None
+    monkeypatch.setenv(identity, "thread-B")
+    assert run()["verdict"] == "WARN" and len(calls) == 2
+    (checked.repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    assert run()["verdict"] == "WARN" and len(calls) == 3
+    monkeypatch.setattr(cli_agent, "_open_failure", lambda *_: ("id", "BLOCK"))
+    assert run()["verdict"] == "WARN" and len(calls) == 4
 
 
 @pytest.mark.parametrize("as_json", [True, False])
@@ -7795,3 +8006,290 @@ def test_delivery_refuses_incomplete_live_evidence(captured, monkeypatch, failur
         result = ide_playbook._open_failure(captured.repo, "s1", "claude")
         assert result and str(captured.other) in result[1]
         assert "private evidence path" not in result[1]
+
+
+def test_run_governor_shadow_hook_records_certificate_without_blocking(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+    from factoryline.platform_adapters import ShadowLedger
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    out = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="stop_gate",
+        event={
+            "session_id": "sess-shadow-1",
+            "tool_name": "edit_file",
+            "tool_input": {"file_path": ".factory/shadow_ledger.sqlite3"},
+        },
+        diff_sha="a" * 40,
+        record_certificate=True,
+    )
+    assert out["stage"] == "SHADOW"
+    assert out["advisory_verdict"] == "DENY"
+    assert out["enforced"] is False
+    assert out["certificate_sha256"]
+    assert out["evidence_card"]
+    ledger = ShadowLedger(tmp_path / ".factory" / "shadow_ledger.sqlite3")
+    count, head = ledger.verify_chain()
+    assert count == 1
+    assert out["ledger_entry_sha256"] == head
+    assert out["certificate_sha256"] != head
+    assert f"cert_sha={out['certificate_sha256'][:16]}" in out["evidence_card"]
+
+
+def test_governor_shadow_persists_loop_guard_across_subprocess_turns(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    (tmp_path / ".factory").mkdir()
+    (tmp_path / ".factory" / "settings.json").write_text(
+        '{"CF_GOVERNOR_MODE": "enforce", "CF_GOVERNOR_DISABLE": "1"}'
+    )
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+    event = {
+        "session_id": "sess-loop-1",
+        "tool_name": "Bash",
+        "tool_input": {"file_path": "app.py"},
+    }
+    first = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="post_tool_use",
+        event=event,
+        diff_sha="same_diff_sha",
+        failure_sig="AssertionError:line42",
+    )
+    second = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="post_tool_use",
+        event=event,
+        diff_sha="same_diff_sha",
+        failure_sig="AssertionError:line42",
+    )
+    assert first["advisory_verdict"] != "HALT"
+    assert second["advisory_verdict"] == "HALT"
+    assert second["stage"] == "SHADOW"
+    assert second["enforced"] is False
+
+
+def test_governor_enforce_opt_in_blocks_only_when_explicitly_enabled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from factoryline.cli_agent import _run_governor_shadow_hook
+
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    monkeypatch.setenv("CF_GOVERNOR_DISABLE", "1")
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    out = _run_governor_shadow_hook(
+        repo_root=tmp_path,
+        phase="pre_tool_use",
+        event={
+            "session_id": "sess-enf-1",
+            "tool_name": "edit_file",
+            "tool_input": {"file_path": ".factory/ontology.sqlite3"},
+        },
+    )
+    assert out["stage"] == "ENFORCE"
+    assert out["enforced"] is True
+
+
+def test_governor_busy_ledger_does_not_stall_the_host(tmp_path, monkeypatch):
+    import sqlite3
+    import time
+
+    from factoryline import cli_agent, platform_adapters as pa
+
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    ledger = tmp_path / ".factory" / "shadow_ledger.sqlite3"
+    pa.ShadowLedger(ledger)
+    event = {"cwd": str(tmp_path), "session_id": "writer-contention"}
+    holder = sqlite3.connect(ledger)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        for mode in ("shadow", "enforce"):
+            monkeypatch.setenv("CF_GOVERNOR_MODE", mode)
+            start = time.monotonic()
+            result = cli_agent._governor_hook(
+                event, "stop_gate", record_certificate=True
+            )
+            assert time.monotonic() - start < 2
+            assert result["enforced"] is (mode == "enforce")
+            assert result.get("certificate_sha256") is None
+            assert "locked" in str(result).lower()
+            assert not pa._HOOK_ACTIVE.get()
+    finally:
+        holder.close()
+    recovered = cli_agent._governor_hook(event, "stop_gate", record_certificate=True)
+    assert recovered["certificate_sha256"]
+
+
+@pytest.mark.parametrize("verdict", ["DENY", "HALT"])
+def test_governor_shadow_repair_visible_even_after_passing_command(
+    tmp_path, monkeypatch, verdict
+):
+    from factoryline import cli_agent as host
+
+    (tmp_path / ".factory").mkdir()
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    monkeypatch.delenv("CF_GOVERNOR_DISABLE", raising=False)
+    monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
+    monkeypatch.setattr(host, "_p0_decision", lambda *args: {})
+    monkeypatch.setattr(host, "_read_session", lambda *_: [])
+    monkeypatch.setattr(host, "_verified_by", lambda *_: "factory check")
+    monkeypatch.setattr(host, "_check_passed", lambda *args: True)
+    monkeypatch.setattr(
+        host,
+        "_run_governor_shadow_hook",
+        lambda **kw: dict(
+            stage="SHADOW",
+            enforced=False,
+            advisory_verdict=verdict,
+            directives=[{"target": "private/target"}],
+        ),
+    )
+    event = dict(
+        cwd=str(tmp_path),
+        tool_name="Bash",
+        tool_input={
+            "command": "factory-live --root . --host claude -- factory check --staged"
+        },
+        tool_response={"stdout": "PASS", "exit_code": 0},
+    )
+    pre = host._claude_pre_tool(
+        dict(event, hook_event_name="PreToolUse", tool_input={"command": "git status"})
+    )
+    post = host._claude_post_tool(dict(event, hook_event_name="PostToolUse"))
+    stop = host._stop_gate_decision(event, strict=True)
+    assert stop.get("decision") != "block"
+    assert pre.get("hookSpecificOutput", {}).get("permissionDecision") != "deny"
+    for reply in (pre, post, stop):
+        assert verdict in reply["systemMessage"]
+        assert "private/target" not in str(reply)
+        assert "CF VERIFIED" not in str(reply)
+
+
+def test_governor_shadow_hook_fails_open_on_error_and_enforce_fails_closed(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import sqlite3
+
+    from factoryline import cli_agent
+
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "CODEOWNERS").write_text("* @core\n", encoding="utf-8")
+
+    def boom(**_kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(cli_agent, "_run_governor_shadow_hook", boom)
+    event = {"cwd": str(tmp_path), "tool_name": "Edit"}
+
+    monkeypatch.delenv("CF_GOVERNOR_MODE", raising=False)
+    sh = cli_agent._governor_hook(event, "pre_tool_use")
+    assert sh["stage"] == "SHADOW" and sh["enforced"] is False
+    assert "OperationalError" in sh["error"]
+    assert "cf-governor shadow warning" in capsys.readouterr().err
+
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce")
+    enf = cli_agent._governor_hook(event, "pre_tool_use")
+    assert enf["stage"] == "ENFORCE" and enf["enforced"] is True
+    assert enf["advisory_verdict"] == "DENY"
+
+
+def test_governor_transient_writer_retries_only_before_transaction(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+    from contextlib import closing
+    from factoryline import platform_adapters as pa
+
+    ledger = pa.ShadowLedger(tmp_path / "ledger.sqlite3")
+    with closing(sqlite3.connect(ledger.db_path, isolation_level=None)) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        sleeps = []
+
+        def release_writer(seconds):
+            sleeps.append(seconds)
+            holder.execute("ROLLBACK")
+
+        monkeypatch.setattr(pa.time, "sleep", release_writer)
+        with pa._hook_budget():
+            written = ledger.record_heartbeat("test")
+            holder.execute("BEGIN IMMEDIATE")
+            with pytest.raises(sqlite3.OperationalError) as error:
+                ledger.record_heartbeat("test")
+            assert pa.governor_database_busy(error.value)
+        assert sleeps == [0.02]
+    assert ledger.verify_chain() == (1, written["entry_sha256"])
+
+
+def test_governor_host_event_invoked_once_only_in_governed_workspaces(tmp_path):
+    from factoryline.platform_adapters import governor_host_event
+
+    event = {"cwd": str(tmp_path)}
+    calls = []
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return {"enforced": True, "advisory_verdict": "DENY"}
+
+    assert not governor_host_event(capture, event, "pre_tool_use")["enforced"]
+    assert not calls
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/CODEOWNERS").write_text("* @owner\n")
+    decision = governor_host_event(capture, event, "post_tool_use", failure_sig="test")
+    assert decision == {"enforced": True, "advisory_verdict": "DENY"}
+    assert calls == [
+        dict(
+            repo_root=tmp_path.resolve(),
+            phase="post_tool_use",
+            event=event,
+            failure_sig="test",
+        )
+    ]
+
+
+@pytest.mark.parametrize("enforce", [False, True])
+def test_governor_storage_failure_visible_on_hooks_without_verification(
+    tmp_path, monkeypatch, capsys, enforce
+):
+    from factoryline import cli_agent as host
+
+    (tmp_path / ".factory").mkdir()
+    monkeypatch.setenv("CF_GOVERNOR_MODE", "enforce" if enforce else "shadow")
+
+    def fail(**kwargs):
+        raise OSError("private/file/contents")
+
+    monkeypatch.setattr(host, "_run_governor_shadow_hook", fail)
+    monkeypatch.setattr(host, "_open_failure_stop", lambda *args, **kwargs: {})
+    monkeypatch.setattr(host, "_read_session", lambda *_: [])
+    monkeypatch.setattr(host, "_verified_by", lambda *_: "factory check")
+    event = {
+        "cwd": str(tmp_path),
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo hello"},
+    }
+    pre = host._claude_pre_tool(dict(event, hook_event_name="PreToolUse"))
+    post = host._claude_post_tool(dict(event, hook_event_name="PostToolUse"))
+    stop = host._stop_gate_decision(event, strict=True)
+    assert (stop.get("decision") == "block") is enforce
+    assert (
+        pre.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+    ) is enforce
+    for reply in (pre, post, stop):
+        assert "retry the check" in str(reply)
+        assert "CF VERIFIED" not in str(reply)
+        assert "private/file" not in str(reply)
+    assert "private/file" not in capsys.readouterr().err

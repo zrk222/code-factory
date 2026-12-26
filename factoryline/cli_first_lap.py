@@ -12,6 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from . import cli_scan_delta, cli_scan_scope
+from .cli_scan_scope import _scan_partition
 from .repo_coordination import (
     CheckDeadline,
     UnknownCheckBase,
@@ -28,7 +30,8 @@ from .repo_coordination import (
     _remaining,
 )
 from .cli_foundations import _check_options
-from .failure_guidance import nothing_staged, print_database_notes
+from .cli_setup_plan import extra_check_blocks
+from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
     add_scan_parser as add_scan_parser,
@@ -85,6 +88,7 @@ from .cli_runtime_proof import (
     _run_first_proof_on_repo as _run_first_proof_on_repo,
 )
 from .cli_ide import (
+    _scan_result_line as _scan_result_line,
     _find_test_fn as _find_test_fn,
     _suggest_assertion_diff as _suggest_assertion_diff,
     _assert_upgrade as _assert_upgrade,
@@ -124,7 +128,6 @@ from .worker_budget import (
     _SCAN_STATS,
     _freeze_full_collection_survivors as _freeze_full_collection_survivors,
     run_scan_child,
-    scan_progress,
     seal_deadline,
     supervised_scan,
 )
@@ -581,6 +584,7 @@ def _worker_status(scan):
 
 
 def _check_scan(scan, staged):
+    scan = cli_scan_delta.observation(scan)
     if scan.get("schema") != "factory.repo-scan.v1" or not scan.get(
         "run_receipt_sha256"
     ):
@@ -615,6 +619,21 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
+    if row["leads"] or (staged and row["static_findings"]):
+        from .adoption import scan_gate
+
+        gate = scan_gate(scan)
+        row["pattern_blocks"] = [
+            hit for hit in gate["block"] if hit.get("source") == "pattern"
+        ]
+        if (
+            staged
+            and row["complete"]
+            and gate["decision"] == "PASS"
+            and sum(hit.get("source") != "pattern" for hit in gate["advisory"])
+            == row["static_findings"]
+        ):
+            row["harness_advisories"] = gate["advisory"]
     if observer := fast.get("patterns", {}).get("observer"):
         row["pattern_review"] = {
             "authority": "review_only",
@@ -628,20 +647,29 @@ def _check_scan(scan, staged):
 def _check_static_actions(row, scan, paths=()):
     actions = []
     state = row["static_state"]
-    if state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED":
+    if not row.get("harness_advisories") and (
+        state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED"
+    ):
         locations = [
             f"{ascii(str(f.get('path', '?')))}:{f.get('line', '?')} {f.get('code', '')}"
             for f in _scan_findings(scan)[:5]
         ]
         actions.append("Review scan results before retrying. " + " ".join(locations))
+    if row.get("pattern_blocks"):
+        actions.extend(
+            f"Review {hit['rule_id']} at {hit['path']}:{hit['line']}."
+            for hit in row["pattern_blocks"][:5]
+        )
     if row.get("database_dialect_required"):
         from .live_activity import REPAIR_ACTIONS
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
-        js = row.get("javascript", {})
-        docs = row.get("document_checks", {}).get("files", {})
-        checked = js["inputs"] if js.get("state") == "PASS" else docs
+        checked = set(row.get("document_checks", {}).get("files", {}))
+        for language in ("javascript", "typescript"):
+            evidence = row.get(language, {})
+            if evidence.get("state") == "PASS":
+                checked.update(evidence.get("inputs", {}))
         if paths and set(paths) == set(checked):
             return actions
         actions.append(
@@ -665,6 +693,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
+    row.pop("typescript", None)
     other = _non_python_suffixes(paths)
     languages = first_lap.document_and_language_gaps(
         other, paths, row, policy, scan, compiler, contract._validated_forge_acceptance
@@ -685,7 +714,11 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append("Review Launch Check coverage and errors with factory scan --json.")
     if row["omitted"]:
         gaps.append("Inspect excluded, deleted or nonregular changed paths.")
-    if _pattern_status(row) == "incomplete" or (row["leads"] and policy != "observe"):
+    advisory = any(
+        hit.get("source") != "pattern"
+        for hit in (scan.get("fast_checks") or {}).get("findings", [])
+    )
+    if _pattern_status(row) == "incomplete" or (advisory and policy != "observe"):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
@@ -1791,12 +1824,12 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     scan_actions = _check_scan_actions(
         row, scan, paths, report["policy"], compiler=compiler
     )
-    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
-    if getattr(args, "require_complete", False) and row["full_scan_state"] != "PASS":
-        blocked = True
-        scan_actions.append(
-            "The full scan must pass. Review missing lanes with factory scan . --deep --explain."
-        )
+    blocked = not row.get("harness_advisories") and "BLOCKED" in (
+        row["full_scan_state"],
+        row["static_state"],
+    )
+    blocked |= bool(row.get("pattern_blocks"))
+    blocked |= extra_check_blocks(args, row, scan, scan_actions)
     if coverage := _worker_coverage(scan):
         row["worker_coverage"] = coverage
     if args.worker_config:
@@ -2328,6 +2361,8 @@ def _seal_check(report):
 def _emit_check(args, report):
     from .cli_review_surfaces import record_cli_check
 
+    if (event := _running_check.get()) is not None:
+        event["reported"] = report["verdict"], report.get("receipt_sha256")
     record_cli_check(Path(args.root).resolve(), report)
     if args.json:
         print(json.dumps(report, sort_keys=True), flush=True)
@@ -2627,31 +2662,18 @@ def _scan_staged(args: Any) -> dict:
     return result
 
 
-def _scan_partition(value: str | None) -> tuple[int, int] | None:
-    if value is None:
-        return None
-    try:
-        index, count = map(int, value.split("/"))
-        if 1 <= index <= count <= 2000 and count >= 2:
-            return index, count
-    except ValueError:
-        pass
-    raise ValueError(
-        "--partition needs INDEX/COUNT with 1 <= INDEX <= COUNT and 2 <= COUNT <= 2000"
-    )
-
-
-def _workspace_scan(args: Any) -> dict:
+def _workspace_scan(args: Any, *, root=None, scan_scope=None) -> dict:
     from .adoption import run_repo_scan
 
     partition = _scan_partition(getattr(args, "partition", None))
     if partition and args.check_deps:
         raise ValueError("--partition cannot use --check-deps")
     return run_repo_scan(
-        Path(args.root).resolve(),
+        root or Path(args.root).resolve(),
+        **({"scan_scope": scan_scope} if scan_scope else {}),
         max_files=args.max_files,
         source_partition=partition,
-        deep=args.deep,
+        deep=False if root else args.deep,
         bind_static_scope=not args.deep,
         **({"worktree": True} if getattr(args, "worktree", False) else {}),
         worker_config=args.worker_config,
@@ -2726,6 +2748,8 @@ def _apply_scan_gate(result: dict, args: Any, baseline, completed: bool) -> int:
         result.pop("run_receipt_sha256", None)
         result["scan_sha256"] = compat_sha(result)
         result["run_receipt_sha256"] = compat_sha(result)
+    if getattr(args, "require_complete", False) and result.get("coverage_gaps"):
+        return 2
     if getattr(args, "detailed_exit_codes", False):
         return _detailed_scan_exit(
             result, gate, completed, getattr(args, "require_complete", False)
@@ -2871,11 +2895,7 @@ def _record_scan_timing(result, stats, staged):
 def _local_analysis(args, stats):
     if getattr(args, "staged", False):
         return _scan_staged(args)
-    result = _workspace_scan(args)
-    stats["phase"] = "fast checks"
-    scan_progress(phase=stats["phase"])
-    _attach_fast_checks(result, args)
-    return result
+    return cli_scan_scope.analyze(args, stats, _workspace_scan, _attach_fast_checks)
 
 
 def _execute_scan_request(
@@ -2936,6 +2956,8 @@ def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
     from fnmatch import fnmatchcase
 
+    cli_scan_delta.print_delta(result)
+    cli_scan_scope.print_changed(result, elapsed)
     rows = _scan_findings(result)
     if "deadline" in result or "worker_failure" in result:
         _print_scan_summary(result, code, lambda: _print_scan_findings(result))
@@ -3039,6 +3061,8 @@ def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
+            if getattr(args, "since_last", False):
+                contract = cli_scan_delta.output_contract(contract)
         except (OSError, ValueError, UnicodeError):
             return _scan_interface_error()
         print(json.dumps(contract, indent=2, sort_keys=True))
@@ -3050,6 +3074,7 @@ def _run_scan(args: Any) -> int:
     try:
         _scan_preferences(args)
         baseline = _scan_baseline_request(args)
+        args.changed_default = cli_scan_scope.default_changed(args)
     except (OSError, ValueError) as exc:
         print(f"scan refused: {exc}", file=sys.stderr)
         return 2
@@ -3069,6 +3094,7 @@ def _run_scan(args: Any) -> int:
             result,
             static_only=not (args.deep or args.staged or args.require_complete or code),
         )
+    result, code = cli_scan_delta.compare_scan(args, result, code)
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )
@@ -3094,11 +3120,11 @@ def _render_scan_result(
     return code
 
 
-def _attach_fast_checks(result: dict, args: Any) -> None:
-    """Add advisory pattern and dependency checks to JSON and text output.
+def _attach_fast_checks(result: dict, args: Any, *, root=None) -> None:
+    """Add offline pattern checks and advisory dependencies to JSON and text output.
 
     Skipped for --sarif (keeps the SARIF contract and pre-commit hook offline)
-    and when disabled. Never changes state, verdict or the exit code.
+    and when disabled. The gate uses pattern hits without altering the raw receipt.
     """
     if (
         result.get("schema") != "factory.repo-scan.v1"
@@ -3110,7 +3136,9 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     from .security_sensors.fast_checks import run_fast_checks
 
     result["fast_checks"] = run_fast_checks(
-        Path(args.root).resolve(), deps=getattr(args, "check_deps", False)
+        root or Path(args.root).resolve(),
+        deps=getattr(args, "check_deps", False),
+        **({"captured": result["source_hashes"]} if root else {}),
     )
 
 
@@ -3139,6 +3167,10 @@ def _print_scan_summary(result: dict, code: int, findings=lambda: 0) -> int:
     print("result   : " + _paint(text, style))
     count = findings()
     _print_scan_gate(gate)
+    for language in result.get("coverage_gaps", []):
+        print(
+            f"coverage : {language} has no built-in pattern lane or verified worker coverage."
+        )
     if gate.get("accepted"):
         print(f"before baseline: state {result['state']}, verdict {result['verdict']}")
     else:
@@ -3248,72 +3280,6 @@ def _print_repo_scan(
             "details  : factory scan . --explain adds the coverage scope, "
             "exit-code legend and evidence notes"
         )
-
-
-_BLOCKING_SEVERITIES = ("CRITICAL", "HIGH")
-# Findings that mean "could not check", not "found a problem".
-_UNJUDGED_RULES = {
-    "SECURITY_AUDIT_INCOMPLETE",
-    "SECURITY_SOURCE_TOO_LARGE",
-    "SECURITY_SOURCE_UNREADABLE",
-    "SECURITY_FINDING_CONSERVATION_FAILED",
-}
-
-
-def _scan_result_line(result: dict) -> tuple[str, str]:
-    """One plain sentence a newcomer can act on, ahead of the evidence detail."""
-    gate = result.get("gate") or {}
-    accepted = {row.get("finding_id") for row in gate.get("accepted_findings", [])}
-    findings = [
-        r for r in _scan_findings(result) if r.get("finding_id") not in accepted
-    ]
-    unjudged = [r for r in findings if r.get("code") in _UNJUDGED_RULES]
-    severities = [
-        str(r.get("severity", "")).upper() for r in findings if r not in unjudged
-    ]
-    blocking = [s for s in _BLOCKING_SEVERITIES if s in severities]
-    if accepted and gate.get("decision") == "FAIL":
-        return (
-            f"{_plural(gate['failing'], 'new finding')} at {gate['threshold']} or above; "
-            f"{len(accepted)} accepted by the baseline.",
-            "red",
-        )
-    if accepted and gate.get("decision") == "PASS" and severities:
-        return (
-            f"{_plural(len(severities), 'new finding')} below the {gate['threshold']} threshold; "
-            f"{len(accepted)} accepted by the baseline.",
-            "bold",
-        )
-    if blocking and gate.get("decision") != "BLOCKED":
-        count = sum(s in _BLOCKING_SEVERITIES for s in severities)
-        detail = ", ".join(f"{severities.count(s)} {s}" for s in blocking)
-        return f"{_plural(count, 'problem')} to fix before release ({detail}).", "red"
-    blocked = result.get("state") in {"BLOCKED", "INVALID"}
-    if (
-        unjudged
-        or gate.get("decision") == "BLOCKED"
-        or (blocked and gate.get("decision") != "PASS")
-    ):
-        return "The scan could not check everything; see why below.", "red"
-    from .security_sensors.fast_checks import launch_headline
-
-    if launch := launch_headline(result.get("fast_checks")):
-        return launch, "red"
-    if severities:
-        return (
-            f"No blocking problems; {_plural(len(severities), 'note')} below.",
-            "bold",
-        )
-    if accepted:
-        return f"No new problems; {len(accepted)} accepted by the baseline.", "green"
-    coverage = result.get("static_security", {}).get("audit_coverage", {})
-    coverage = coverage.get("python_ast_security", coverage)
-    checked = _plural(coverage.get("files_audited", 0), "Python file")
-    if result.get("source_partition"):
-        return f"No problems in this partition ({checked}); scan the others.", "bold"
-    if result.get("state") == "PASS" and result.get("verdict") == "PASS":
-        return f"No problems found in {checked}.", "green"
-    return f"No problems found in {checked} (static checks; coverage below).", "bold"
 
 
 class FactoryParser(argparse.ArgumentParser):
@@ -3435,10 +3401,10 @@ def _print_scan_findings(result: dict, hidden=()) -> int:
     has_credential_leads = any(
         row.get("code") == "SECURITY_HARDCODED_SECRET" for row in displayed
     )
-    print(
-        f"{'results ' if has_credential_leads else 'findings'} : {len(displayed)}"
-        + _severity_breakdown(displayed)
-    )
+    label = "results " if has_credential_leads else "findings"
+    if result.get("fast_checks", {}).get("patterns", {}).get("finding_count"):
+        label = "static  "
+    print(f"{label} : {len(displayed)}" + _severity_breakdown(displayed))
     for row in displayed:
         code = row.get("code", row.get("rule_id", row.get("finding_id", "FINDING")))
         label = row.get("severity", "INFO")

@@ -580,18 +580,21 @@ def polyglot_language(path):
     return _POLYGLOT_FILES.get(dot + ext.lower())
 
 
-def _local_sources(inputs):
+def _local_sources(inputs, launchers=()):
     indexed = {}
     for source in inputs:
-        lang = polyglot_language(source["path"])
+        path = source["path"]
+        lang = "shell" if path in launchers else polyglot_language(path)
         if lang and not source.get("directory"):
             indexed.setdefault(lang, []).append(source)
     return indexed
 
 
-def bind_local_policy(rows, policy, inputs, *, static_only):
+def bind_local_policy(rows, policy, inputs, *, static_only, indexes=None):
     """Attach local evidence only for a one-to-one inventory. Never grant worker credit."""
-    expected, checked = _local_sources(inputs), _local_sources(policy["files"])
+    if indexes is None:
+        indexes = _local_sources(inputs), _local_sources(policy["files"])
+    expected, checked = indexes
     for row in rows:
         entries = expected.get(row["language"], [])
         items = checked.get(row["language"], [])
@@ -807,7 +810,10 @@ _RULE_FIXES = {
 
 
 def _scan_findings(result: dict) -> list:
-    findings = list(result.get("static_security", {}).get("findings", []))
+    leads = (result.get("gate") or {}).get("advisory", [])
+    advisory = {r["finding_id"]: r for r in leads if r.get("finding_id")}
+    static = result.get("static_security", {}).get("findings", [])
+    findings = [advisory.get(row.get("finding_id"), row) for row in static]
     findings.extend(result.get("text_integrity", {}).get("findings", []))
     deep = result.get("deep_audit") or {}
     findings.extend(deep.get("native_domains", {}).get("findings", []))

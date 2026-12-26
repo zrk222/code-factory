@@ -6,6 +6,36 @@ connection; a separately configured, loopback-only Streamable HTTP adapter is
 available for clients that require HTTP. Both surfaces are read-only. Cursor,
 OpenCode, and Codex have copy-only stdio renderers below.
 
+## Let Code Factory run Assembly
+
+For an approved feature, give the project to CF once. It runs the deterministic
+stages in order, checks prior receipts against current inputs and stops for a
+failure or a human decision. An agent can use the summary to investigate a gap
+without spending model tokens repeating the checks.
+
+1. In the full MCP profile call `factory.next_action` with the agreed feature ID,
+   for example `{"feature":"checkout"}`. Antigravity uses `factory_next_action`.
+2. Resolve any open failure first. In the same project terminal, preview with
+   the returned `preview_argv`. Keep the arguments separate, including
+   `--handoff-id`. A changed spec or different working directory invalidates it.
+3. When authorized, run `continue_argv` through the host's Live wrapper.
+   Check the returned stage statuses and receipt. A preview creates no proof.
+   Exit 3 requires a human decision. Exit 1 means a stage halted. Exit 2
+   means the command could not run as requested.
+
+MCP provides the plan and evidence. Only an authorized local terminal can run
+the stages. With an evidence-only client, use `factory continue checkout
+--summary-json --dry-run` in the intended project. After reviewing the plan,
+use its exact `continue_argv` when authorized. Stop if the command is missing.
+At a human gate, wait for the decision before using `resume_argv`. Both commands
+retain the workspace and spec binding. A changed spec requires a fresh preview.
+Signing, publication and paid reviews require their own authorization.
+
+If a stage fails, fix its cause and request the same feature again in that
+checkout. CF binds the new preview to the current spec. A failed preview must
+pass before execution can resume. A successful preview never clears a failed
+execution. Other open failures still block the handoff.
+
 ## Prerequisites
 
 Install the published package in the same environment that the client can
@@ -103,7 +133,7 @@ through their own hook files. Run `factory agent host-hook --host codex
 Cursor and Copilot get project hooks in `.codex/hooks.json`,
 `.cursor/hooks.json` or `.github/hooks/code-factory.json`. Junie reads hooks
 only from `~/.junie/config.json`, so it needs `--user`. The command adds a
-post-tool hook and a stop hook, keeps your other hooks and replaces earlier
+pre-tool hook, a post-tool hook and a stop hook, keeps your other hooks and replaces earlier
 Code Factory entries. Codex also asks you to trust new hooks in `/hooks`.
 The first code edit of a session runs `factory doctor --strict`. The pass is
 cached as it is for Claude. That edit also names the Live pane. A foreground
@@ -125,8 +155,14 @@ stays open until the same command stops failing, or until a complete check of
 committed work finds nothing. While one of the session's failures is open, in any
 worktree of the repository:
 
-- Claude Code refuses `git push`, publishing commands, and creating or merging a
-  pull request. Every other shell or edit call names the failure to fix.
+- With current hooks enabled, Claude Code, Codex, Cursor, Copilot, Junie and
+  the OpenCode plugin stop unrelated writes and shipping before the tool runs.
+  The agent can still read files, diagnose the issue and run checks.
+- To repair code, the agent runs `factory agent repair REF path/to/file.py`
+  in the failed checkout, using the P0 reference from the hook. It can list
+  multiple files. The declaration expires after 15 minutes and applies only
+  to that failure. It grants no release permission. Run the failing check
+  again after the edit. The original result stays in history.
 - Claude Code, Codex, Cursor, Copilot and Junie refuse to end the turn. After three
   refusals for one failure the turn ends and names what is still open, so a fix
   that needs your decision can reach you.
@@ -140,8 +176,10 @@ Code Factory's own runtime applies the same rule, so it does not depend on a hoo
 - **WebMCP in the Live pane:** each result carries `required_next: FIX_OPEN_FAILURE`.
   Baseline and waiver drafts are refused. A recheck draft is allowed.
 
-The hooks read local shell commands. It does not see a push made through an MCP
-connector or another program. Cursor, Copilot and Junie give a command no session
+Reinstall older hooks to add pre-tool checks. They cover tools the host sends
+to the hook. T3 uses the selected provider's hooks. Editors without a pre-tool
+event retain the CF runtime checks described above. An external process or a
+connector outside the hook can still perform actions. Cursor, Copilot and Junie give a command no session
 id, so for them a failure from any of that host's sessions in the repository
 counts. For Copilot that includes checks run in a terminal without a host.
 
@@ -438,7 +476,8 @@ side pane's **+** menu.
 The plugin goes in `.agents/plugins/code-factory`. Git ignores it, because its
 files hold paths from this PC. Add `--global` to install it in
 `~/.gemini/config/plugins` for every workspace. The hooks then follow the open
-workspace, but the pane and tools stay bound to `--root`. The installer never
+workspace. For global installs the MCP server uses its launch directory
+(`--root .`). Project installs pin the selected directory. The installer never
 edits Antigravity's `config.json` and never replaces a file you changed.
 
 - **After each edit:** Code Factory checks that file for syntax errors, known
@@ -449,6 +488,12 @@ edits Antigravity's `config.json` and never replaces a file you changed.
 - **In the pane:** see findings for each edited file, send one to the agent,
   open the file, or apply the Windows CPU steps. To restore the earlier power
   plan, run `factory doctor --optimize-cpu --revert`.
+
+When the local tokenizer is available, the plugin compares each complete
+finding summary sent before a model call with its full findings. It stores
+counts and a digest separately from Codex and Claude Code. Set
+`FACTORY_AUTO_USAGE=off` to disable this meter. The [three editor checkpoint](SAVINGS_TRACKER.md#three-editor-checkpoint)
+separates adapter measurements from native editor history.
 
 Findings stay in `.factory/agy-findings.json`. No findings does not prove a
 change is correct. Files changed by terminal commands are not checked, so run

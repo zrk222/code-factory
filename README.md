@@ -135,6 +135,8 @@ Say you’re vibe coding a little online shop. Your AI assistant has built a car
 
 **How much can shorter reports save in daily use?** Over hundreds of reports on one development machine, the summaries contained [4,486,619 fewer tokens in Codex and 2,648,308 fewer in Claude Code](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#release-0561). Those are separate totals since installation. How much you save depends on what you would otherwise send to your assistant.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 [Try a checkout example](https://github.com/zrk222/code-factory/blob/main/docs/OVERVIEW.md#run-the-demo-yourself) · [Plan your first feature](https://github.com/zrk222/code-factory/blob/main/docs/INTAKE_GRILL.md)
 
 ### 10 reasons for senior engineers
@@ -250,12 +252,11 @@ lanes, denominators and limits.
 
 ## Launch Readiness Report
 
-[Preview the report checkout](https://code-factory-entitlements.vercel.app/report.html) for **US$29 total, once**. The intended report uses an existing scan to create a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. A live purchase and successful report retrieval remain unverified. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
+The report costs **US$29 total, once**. The intended report uses an existing scan to create a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. A live purchase and successful report retrieval remain unverified. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
 
 ## Full Suite seats
 
-The published plan and checkout links are available. A live purchase, seat
-activation and refund have not yet been verified end to end.
+Test-mode checkout through seat activation and quota enforcement is awaiting provider verification. A live purchase and refund also remain unverified.
 
 **Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
@@ -269,7 +270,7 @@ The allowances below cover Proof Agent workflows and explicitly metered integrat
 
 Prices are in US dollars. Stripe may show a local currency total. The Canadian dollar quote included a 4% currency conversion fee. Check the currency, conversion fee and total before confirming.
 
-[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
+After receiving a seat token, run `factory commercial activate <token>`. Use `factory commercial scan --root . --json` for an explicitly metered scan. Use `factory status --json` to see the local seat, counters and next UTC reset.
 
 The documented key-claim process uses your checkout email within 30 minutes of payment. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
@@ -579,23 +580,17 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.1**
+**Code Factory 0.56.2** (unpublished integration candidate)
 
-- **IDE checks** — The terminal and MCP server now follow the selected Live host. Generate settings for Claude Code, JetBrains, VS Code, OpenCode, Junie, DeepSeek or Muse with `factory mcp config`. Existing installations keep their settings. [Match your editor and server](docs/AI_CLIENTS.md).
-- **Antigravity and Live** — Review a local audit summary before sharing it. The preview hides the project label by default. Antigravity identifies saved results as snapshots. Live rechecks the scope before exporting a clean result and asks you to review the preview again if the evidence changed.
-- **CLI and MCP reports** — `factory share --json` and `factory.share_report` use the same evidence checks. A clean verdict requires current file contents and a matching, receipt-bound daily check. An optional public label appears in exports. No report grants permission to release.
-- **Scanner reliability** — Warm scans keep validating Python compilation under the current warning settings. The scanner ignores malformed fingerprint caches, keeps the worker pool available across changes in concurrency and retains eligible completed work after an interruption. Checks can reuse authenticated Python analysis across temporary Git snapshots when the checkout, inputs and configuration match. Large scans can still exceed the 90-second budget.
-- **Troubleshooting** — A failed staged recheck shows file counts, findings and database coverage gaps without printing file paths or finding text.
-- **Local file checks** — Code Factory parses citation YAML and validates PNG container structure and chunk checksums. Corrupt, truncated and trailing data remain visible as gaps. Image contents and animation playback need separate review.
-- **Enterprise checks** — The Python API can scan native code boundaries, flag hidden Unicode controls and export a dependency inventory in CycloneDX or SPDX format. A skipped symlink leaves the enterprise tree scan incomplete.
-- **SQLite checks** — The scanner follows table definitions from imported modules. Conflicting definitions and SQL found only in comments or docstrings cannot establish a table's schema.
-- **Faster checks for open failures** — Code Factory checks the current worktree first. It reuses unchanged Git directory pointers and reads failure records again before delivery. Unreadable Live records block delivery. The release check looks beyond the visible history for unresolved failures. A repeated check on unchanged code still cannot earn a new pass.
-- **T3 Code Inbox** — Send a recorded First Proof result to your local T3 workflow. A missed break opens one question for review. Sending the same receipt again keeps the same run. [Set up Inbox](docs/T3_CODE.md).
-- **Learn by watching** — Follow the Live animation from preparation to receipt, or choose reduced motion for the still preview. The [beginner guide](docs/OVERVIEW.md) follows a small project from a first change to a repeatable test.
-- **Check your running version** — Live WebMCP now reports the core version in `factory.capabilities`. The [Muse setup guide](docs/MCP_REGISTRY.md#muse-code-plugin-catalog) shows how to match the local CLI to the registry.
-- **Regression coverage** — The test suite now checks nested worktree discovery and strengthens eight suites covering proof, continuity, integrations and audit behavior. The standalone Muse installer uses one file list for validation and copying.
+- **Setup.** The proposed setup command installs repository checks, recognizes its generated files on repeat runs and refuses to overwrite user configuration.
+- **Diff scans.** The proposed default scans changed Git paths and reuses eligible evidence. Full scans remain available.
+- **Finding changes.** Stable finding IDs support comparing reports to see which findings appeared or cleared.
+- **Test noise.** Test-harness findings remain visible separately from product findings used by the gate.
+- **Language coverage.** Reports distinguish built-in pattern checks from configured native analysis and identify missing language lanes.
+- **Commercial seats.** Signed seat activation enables an explicitly metered commercial scan with usage and reset information. Hosted Stripe checkout still needs provider verification.
+- **IDE recovery.** The integration list includes hook recovery from #975 and worktree-scoped repair command validation and finding-count changes from #976.
 
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.1)
+- [Changelog](CHANGELOG.md) · [Release notes when published](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
 
 ## Reference
 
@@ -610,6 +605,6 @@ Historical [repository self-audit receipt](evidence/self-audit/quality-reassessm
 [Commercial availability](docs/COMMERCIAL_PACKAGING.md) ·
 [Documentation index](docs/DOCUMENTATION_INDEX.json)
 
-Like Code Factory? [Star on GitHub](https://github.com/zrk222/code-factory) or [leave a one-time tip on Stripe](https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00).
+Like Code Factory? [Star on GitHub](https://github.com/zrk222/code-factory).
 
 <!-- mcp-name: io.github.zrk222/code-factory -->

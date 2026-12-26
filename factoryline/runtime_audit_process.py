@@ -121,6 +121,38 @@ def source_language(name: str, raw: bytes) -> str:
     return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else other)
 
 
+def sensor_language(name: str, raw: bytes, suffix_kind: str | None) -> str | None:
+    """Never assign a shell detector when the launcher names another interpreter."""
+    if suffix_kind not in {None, "shell", "powershell"}:
+        return suffix_kind
+    if suffix_kind and not raw.startswith(b"#!"):
+        return suffix_kind
+    kind = source_language(name, raw)
+    if kind in {"shell", "powershell"} and suffix_kind in {None, kind}:
+        return kind
+    return None
+
+
+def shell_launcher(root: Path, path: Path, expected: str | None = None) -> bool:
+    """Identify extensionless shell scripts without executing or following them."""
+    if path.suffix:
+        return False
+    if not regular_target_within(root, path.absolute()):
+        raise OSError(None, "Unsafe launcher path", str(path))
+    with path.open("rb") as stream:
+        header = stream.readline(4097)
+        # Verify even a negative classification: an edit may remove the shebang.
+        if expected is not None:
+            digest = hashlib.sha256(header)
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+            if digest.hexdigest() != expected:
+                raise ValueError("Launcher differs from the captured snapshot")
+    if len(header) > 4096 and header.startswith(b"#!"):
+        raise OSError(None, "Unbounded launcher directive", str(path))
+    return sensor_language(path.name, header, None) is not None
+
+
 def git_inventory_names(
     root: Path, tracked: bool, *, ignored: bool = False, pathspecs: tuple[str, ...] = ()
 ) -> set[str]:

@@ -41,17 +41,22 @@ from .first_lap import (
     _utc_today,
 )
 from .run_metrics import _SHA256
+from .deep_audit_io import local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+from .cli_scan_scope import (
+    _bind_file_policy as _bind_file_policy,
+    _worker_inputs,
+    inspect_worker_config,
+)
 from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
 from .workspace_advisor import (
     _enclosing_python_symbol,
+    _workspace_inventory,
     _local_python_reuse,
     _manifest_paths,
     _normalized_code_span,
 )
 from . import compat_sha as _sha
-from .runtime_audit_common import RuntimeAuditError
-from .runtime_audit_common import require_digest
 import time
 
 
@@ -137,8 +142,6 @@ def _lane(
         "CLEAN": "MEASURED",
         "OBSERVED": "MEASURED",
         "NOT_APPLICABLE": "NOT_APPLICABLE",
-        "NOT_RUN": "NOT_MEASURED",
-        "INCOMPLETE": "NOT_MEASURED",
         "BLOCKED": "BLOCKED",
         "INVALID": "BLOCKED",
         "REVIEW_REQUIRED": "REVIEW_REQUIRED",
@@ -185,7 +188,6 @@ def _receipt_inventory(
     if not evidence_root.is_dir():
         return []
     rows: list[dict[str, Any]] = []
-    from .deep_audit_io import local_file
 
     for path in evidence_root.rglob("*"):
         if not any(path.match(pattern) for pattern in patterns) or not path.is_file():
@@ -305,7 +307,7 @@ class _KeptScanRows:
         self.stats, self.reused, self.clean = stats, reused, clean
         self.unchanged = unchanged
         self.rows, self.second, self.bound = {}, {}, set()
-        self.written, self.cost = -math.inf, 0
+        self.written, self.cost, self.reserve = -math.inf, 0, 0.5
 
     def _stamp(self):
         """See an edit even when a stopped scan never reaches its final check."""
@@ -343,9 +345,8 @@ class _KeptScanRows:
         self.before = self.first + len(self.second)
         scan_progress(python_files_reused=self.first)
         # A worker pool can hit the limit before any chunk returns a row.
-        self.stats["serial_rows"] = saved.get("first") == self.first
+        self.stats["serial_rows"] = saved.get("spawn_pending") is True
         self.stats["keep_row"], self.stats["second_pass"] = self.keep, self
-        self._write()
 
     def lookup(self, relative, data, tree, patterns):
         if relative in self.rows:
@@ -389,15 +390,17 @@ class _KeptScanRows:
     def _save(self, now=False):
         """Aim to spend about a twentieth of the scan on saving it."""
         start = time.monotonic()
-        if now or start - self.written >= min(
-            _KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost)
-        ):
+        gap = min(_KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost))
+        urgent = self.stats.get("_scan_deadline", math.inf) - start <= 15
+        if now or start - self.written >= gap or (urgent and self.cost < self.reserve):
             self._write()
             self.written = time.monotonic()
             self.cost = self.written - start
+            if urgent:
+                self.reserve -= self.cost
 
-    def _write(self):
-        kept = {"first": self.first, "rows": self.rows, "second": self.second}
+    def _write(self, *, spawn_pending=False):
+        kept = dict(rows=self.rows, second=self.second, spawn_pending=spawn_pending)
         text = json.dumps(kept)
         with suppress(OSError):
             stored = self._stamp() == self.stamp and _seal_python_scan(
@@ -611,91 +614,6 @@ def _python_audit_lanes(
 
 
 _WORKER_CONFIG = ".factory/native-worker-config.json"
-
-
-def _worker_inputs(workspace, config):
-    """Resolve the same bounded files for read-only inspection and execution."""
-    from .deep_audit_io import LIMIT, local_file, strict_json
-
-    with local_file(workspace, config).open("rb") as stream:
-        settings = strict_json(stream.read(LIMIT + 1))
-    scope = settings.pop("scope", "full")
-    required = {
-        "manifest",
-        "manifest_sha256",
-        "authorization",
-        "trust_root",
-        "trust_root_sha256",
-    }
-    if set(settings) != required or scope not in ("full", "local-static"):
-        raise ValueError(
-            "Worker configuration fields or scope do not match the execution contract"
-        )
-    return dict(
-        manifest=local_file(workspace, settings["manifest"]),
-        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
-        authorization=local_file(workspace, settings["authorization"]),
-        trust_root=local_file(workspace, settings["trust_root"]),
-        trust_root_sha256=require_digest(
-            settings["trust_root_sha256"], "trust_root_sha256"
-        ),
-        **({"local_static": True} if scope == "local-static" else {}),
-    )
-
-
-def inspect_worker_config(
-    workspace: Path, config: str, *, workspace_only=False
-) -> dict:
-    """Check the signed plan offline. Do not launch tools or grant coverage."""
-    from .deep_audit_contract import load_execution_manifest
-    from .deep_audit_attestation import verify_execution_authorization
-
-    report = dict(
-        executed=False, coverage_verified=False, independent_review_required=True
-    )
-    stage = "configuration"
-    try:
-        inputs = _worker_inputs(workspace, config)
-        stage = "manifest"
-        local = inputs.pop("local_static", False)
-        plan = load_execution_manifest(
-            inputs.pop("manifest"),
-            inputs["manifest_sha256"],
-            candidate_root=workspace,
-            local_static=local,
-            workspace_only=workspace_only,
-        )
-        stage = "authorization"
-        verify_execution_authorization(plan, **inputs)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
-        return dict(report, state="BLOCKED", stage=stage, code=code)
-    return dict(
-        report,
-        state="SIGNATURE_VERIFIED",
-        scope="local-static" if local else "full",
-        manifest_sha256=inputs["manifest_sha256"],
-        trust_root_sha256=inputs["trust_root_sha256"],
-        candidate_sha256=plan["candidate_sha256"],
-        lanes=len(plan["lanes"]),
-        static_languages=_static_plan_modes(plan),
-    )
-
-
-def _static_plan_modes(plan):
-    """Report static declarations only after the signed plan has been verified."""
-    from .deep_audit_io import LANGUAGES
-
-    modes = {}
-    for lane in plan["lanes"]:
-        if lane["family"] != "static":
-            continue
-        for language in lane["languages"]:
-            if language in LANGUAGES:
-                modes.setdefault(language, "limited")
-                if lane["mode"] == "interprocedural-full":
-                    modes[language] = "full"
-    return dict(sorted(modes.items()))
 
 
 def project_readiness(workspace: Path) -> dict:
@@ -916,6 +834,11 @@ def _non_python_security_lane(
             if paths := _native_static_paths(row, source_paths):
                 observed.append(row)
                 covered.update(paths)
+        # A mixed project can have launchers without any .sh or .ps1 files.
+        if "shell" not in non_python and {"shell", "powershell"}.intersection(
+            inventory["languages"]
+        ):
+            non_python.append("shell")
         language_results = []
         for language in non_python:
             group = {
@@ -1425,7 +1348,6 @@ def _prewarm_observations(workspace):
     """Use precisely the normal, offline, unpartitioned Python input contract."""
     from .pytest_collection_audit import advisory_collection_context
     from .review_audits import _validate_source_file_limit
-    from .workspace_advisor import _workspace_inventory
 
     root = Path(workspace).resolve(strict=True)
     stats = dict(prewarm=True, reuse=True, python_files_reused=0)
@@ -1513,12 +1435,9 @@ def _repo_scan_state(
     if deep_audit is not None:
         state = deep_audit["state"]
         return state, state
-    findings = static_security.get("findings", [])
-    if static_security.get("state") in {"BLOCKED", "INVALID"}:
-        return "BLOCKED", "BLOCKED"
-    if findings:
-        return "INCOMPLETE", "INCOMPLETE"
-    if static_security.get("regressions"):
+    if static_security.get("state") in {"BLOCKED", "INVALID"} or (
+        not static_security.get("findings") and static_security.get("regressions")
+    ):
         return "BLOCKED", "BLOCKED"
     return "INCOMPLETE", "INCOMPLETE"
 
@@ -1527,6 +1446,8 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     """Name each block that no baseline or severity threshold may clear."""
     if "deadline" in result:
         return ["DEADLINE"]
+    if result.get("unavailable_paths") or result.get("divergent_index_paths"):
+        return ["CHANGED_BYTES_UNMEASURED"]
     if result.get("state") not in {"BLOCKED", "INVALID"}:
         return []
     from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
@@ -1576,6 +1497,49 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _pattern_gate_rows(result):
+    """Project built-in rule hits separately from dependency and launch advice."""
+    fast = result.get("fast_checks") or {}
+    observer = fast.get("patterns", {}).get("observer", {})
+    sources = {
+        row["path_sha256"]: row["source_sha256"] for row in observer.get("files", [])
+    }
+    for row in fast.get("findings", []):
+        if row.get("source") != "pattern":
+            continue
+        digest = sources.get(sha256(row["path"].encode()).hexdigest())
+        yield {
+            **row,
+            "severity": {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(
+                row["severity"], row["severity"]
+            ),
+            "finding_id": _sha([row["path"], row["line"], row["rule_id"], digest]),
+        }
+
+
+def _classify_gate_findings(result):
+    """Separate advisory fixture observations before applying baseline policy."""
+    from .security_configuration import file_role
+
+    eligible, advisory, patterns = [], [], []
+    for row in [*_static_findings(result), *_pattern_gate_rows(result)]:
+        role = file_role(row.get("path") or "")
+        if (
+            role in {"test", "fixture"}
+            and not row.get("product_consumer")
+            and _finding_rule(row) not in _UNACCEPTABLE_FINDINGS
+        ):
+            severity = row.get("severity")
+            if _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]:
+                severity = "MEDIUM"
+            advisory.append({**row, "role": role, "severity": severity})
+        elif row.get("source") == "pattern":
+            patterns.append(row)
+        else:
+            eligible.append(row)
+    return eligible, advisory, patterns
+
+
 def scan_gate(
     result: dict[str, Any],
     *,
@@ -1591,15 +1555,19 @@ def scan_gate(
     day = (today or _utc_today()).isoformat()
     threshold = (fail_on or "high").upper()
     entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+    eligible, advisory, patterns = _classify_gate_findings(result)
     accepted, matched, expired, fresh = _match_baseline(
-        result, entries, day, (baseline or {}).get("rename_sha256", {})
+        eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )
+    # Pattern observations have no baseline authority.
+    fresh.update(row["severity"] for row in patterns)
     failing = sum(
         count
         for severity, count in fresh.items()
         if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
     )
     reasons = _scan_block_reasons(result)
+    accepted_ids = {entry["finding_id"] for entry in accepted}
     return {
         "schema": "factory.scan-gate.v1",
         "fail_on": fail_on.upper() if fail_on else None,
@@ -1608,6 +1576,13 @@ def scan_gate(
         "reasons": reasons,
         "new_counts": dict(sorted(fresh.items())),
         "failing": failing,
+        "advisory": advisory,
+        "block": [
+            row
+            for row in [*eligible, *patterns]
+            if _severity_rank(row.get("severity")) >= _SEVERITY_RANK[threshold]
+            and row.get("finding_id") not in accepted_ids
+        ],
         "accepted": len(accepted),
         "accepted_findings": [
             {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}
@@ -1866,22 +1841,23 @@ def _validate_scan_profile(
         )
 
 
-def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
-    if source_partition:
-        return
-    from .deep_audit_contract import _gitleaks_disable_rule as disable
-    from .security_sensors.fast_checks import check_file_policy
+def _shell_launchers(inputs, files):
+    """Use only extensionless interpreters found in both bounded snapshots."""
+    launchers = {
+        row["path"]
+        for row in files
+        if row.get("language") in ("shell", "powershell")
+        and not Path(row["path"]).suffix
+        and not row.get("directory")
+    }
+    if launchers:
+        launchers.intersection_update(
+            r["path"] for r in inputs if not r.get("directory")
+        )
+    return launchers
 
-    if result["assessment"]["files_truncated"]:
-        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
-    options = dict(static=result["static_security"], disable_rule=disable)
-    report = check_file_policy(workspace, file_inputs, max_files, **options)
-    result["file_policy"] = report
-    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
-        result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
-
-def _polyglot_coverage(scan, error, file_inputs=()):
+def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
@@ -1891,14 +1867,26 @@ def _polyglot_coverage(scan, error, file_inputs=()):
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
-    captured = _local_sources(file_inputs) if groups else {}
     files = scan.get("file_policy", {}).get("files", [])
-    policy = _local_sources(files) if groups else {}
-    return [
+    launchers = _shell_launchers(file_inputs, files)
+    captured = _local_sources(file_inputs, launchers)
+    policy = _local_sources(files, launchers)
+    counts = inventory["file_types"].copy()
+    counts["shell"] = counts.get("shell", 0) + len(launchers)
+    rows = [
         _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
-        for name, count in sorted(inventory["file_types"].items())
+        for name, count in sorted(counts.items())
         if count and name in POLYGLOT_SUFFIXES
     ]
+    if bind_local and not inventory["files_truncated"]:
+        bind_local_policy(
+            rows,
+            scan["file_policy"],
+            file_inputs,
+            indexes=(captured, policy),
+            static_only=scan.get("deep_audit") is None and not error,
+        )
+    return rows
 
 
 def _language_coverage(name, count, status, group, captured, policy):
@@ -1963,15 +1951,19 @@ def _seal_repo_scan_result(
     if security_error:
         result["static_security_error"] = security_error
     if not source_partition and (
-        rows := _polyglot_coverage(result, security_error, file_inputs)
+        rows := _polyglot_coverage(result, security_error, file_inputs, bind_local=True)
     ):
-        if not result["assessment"]["files_truncated"]:
-            bind_local_policy(
-                rows,
-                result["file_policy"],
-                file_inputs,
-                static_only=result.get("deep_audit") is None and not security_error,
+        from .security_sensors.core import EXT_LANG, RULES
+
+        result["coverage_gaps"] = [
+            row["language"]
+            for row in rows
+            if row["covered"] < row["sources"]
+            and any(
+                not RULES.get(EXT_LANG.get(ext))
+                for ext in POLYGLOT_SUFFIXES[row["language"]]
             )
+        ]
         result["worker_coverage"] = rows
         result["worker_missing"] = {
             r["language"]: r["sources"] - r["covered"] for r in rows

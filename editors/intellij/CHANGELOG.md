@@ -1,5 +1,10 @@
 # FactoryLine for IntelliJ Changelog
 
+## 2.1.0 - 2026-12-26
+
+- Pair the editor with Code Factory core 0.56.2. Review unresolved checks in Live and rerun the affected check in the same workspace.
+- Install the CLI separately. The editor package grants no release approval.
+
 ## 2.0.0 - 2026-12-18
 
 - Adapt new CF checks to CPU availability, indexing, Power Save Mode and overlapping runs.

@@ -1,11 +1,4 @@
-"""Deterministic AGUI-style review events for Code Factory.
-
-This module is a provider-neutral presentation adapter.  It does not claim to
-implement the complete external AGUI transport or an open-ended generative UI.
-It converts existing local, read-only proof projections and MCP2 MRT payloads
-into a small controlled/declarative event vocabulary that an IDE or dashboard
-can render with its own component catalog.
-"""
+"""Project local review evidence into IDE and dashboard events."""
 
 from __future__ import annotations
 
@@ -759,6 +752,13 @@ def _agy_pre_invocation(payload: dict[str, Any]) -> dict[str, object]:
             f"{blocking} blocking\n\n{listing}"
         },
     }
+    if os.getenv("FACTORY_LIVE_APP") == "antigravity" and len(fresh) <= _AGY_MAX_LINES:
+        try:
+            import_module(".meter", __package__).record_antigravity_brief(
+                payload.get("conversationId"), fresh, message["systemMessage"]
+            )
+        except Exception:  # noqa: BLE001 - metering must never swallow the finding
+            pass
     return {"injectSteps": [{"systemMessage": message}]}
 
 

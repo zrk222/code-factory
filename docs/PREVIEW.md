@@ -85,6 +85,8 @@ steps without giving the connector access to your checkout.
 
 Across 85 distinct reports from Codex and Claude Code, CF briefs took **26,219 tokens** versus **2,172,470** for full JSON. That’s [2,146,251 fewer report tokens (98.8%)](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#codex-and-claude-code). Agents and optional model reviews still use tokens.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 **35,253 fewer input tokens across three reports.**
 In a [tracked Code Factory session](SAVINGS_TRACKER.md#tracked-session),
 the briefs used 871 tokens instead of 36,124. The shortest route to a

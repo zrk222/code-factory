@@ -5497,6 +5497,374 @@ def _agy_call(root: Path, method: str, **params):
     return dispatch_antigravity_profile(request, root)
 
 
+@pytest.mark.parametrize(
+    "profile",
+    "codex claude antigravity vscode t3 opencode cursor jetbrains junie copilot deepseek generic muse blitzy mastra".split(),
+)
+def test_ide_assembly_uses_the_protocol_and_stops_on_failure(
+    tmp_path, monkeypatch, profile
+):
+    from factoryline import ide_playbook
+    from factoryline.protocol import ASSEMBLY_STAGE_KEYS
+
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
+    args = mcp_connection_config(tmp_path, profile)["connection"]["args"]
+    assert args[:4] == ["mcp", "serve", "--root", str(tmp_path.resolve())]
+    transport = args[args.index("--profile") + 1] if "--profile" in args else "full"
+    name = "factory_next_action" if profile == "antigravity" else "factory.next_action"
+
+    def invoke(**arguments):
+        frame = {**request, "params": {"name": name, "arguments": arguments}}
+        output = StringIO()
+        assert (
+            serve_stdio(
+                tmp_path,
+                input_stream=StringIO(json.dumps(frame) + "\n"),
+                output_stream=output,
+                profile=transport,
+            )
+            == 0
+        )
+        return json.loads(output.getvalue())
+
+    for bad in ("", "--help", "../escape", "test && echo", None):
+        assert "error" in invoke(feature=bad)
+    assert "error" in invoke(feature="build", approve=True)
+    assert _content(invoke(feature="build"))["continue_argv"] is None
+    (tmp_path / "specs").mkdir()
+    (tmp_path / "specs/build.md").write_text("# Build", encoding="utf-8")
+    before = _files(tmp_path)
+    plan = _content(invoke(feature="build"))
+    assert plan["stage_order"] == [":".join(key) for key in ASSEMBLY_STAGE_KEYS]
+    assert plan["execution"] == "NOT_RUN" and not any(plan["authority"].values())
+    assert plan["continue_argv"][:-1] == [
+        "factory",
+        "continue",
+        "build",
+        "--root",
+        ".",
+        "--summary-json",
+        "--handoff-id",
+    ]
+    assert len(plan["continue_argv"][-1]) == 64
+    assert plan["preview_argv"] == [*plan["continue_argv"], "--dry-run"]
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("failed", "check"))
+    blocked = _content(invoke(feature="build"))
+    assert blocked["state"] == "BLOCK" and "continue_argv" not in blocked
+    assert _files(tmp_path) == before
+
+
+def test_ide_handoff_rejects_wrong_checkout_or_edited_spec(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, ide_playbook, mcp_setup
+
+    for folder in ("left", "right"):
+        specs = tmp_path / folder / "specs"
+        specs.mkdir(parents=True)
+        (specs / "build.md").write_text("# Build", encoding="utf-8")
+    left, right = tmp_path / "left", tmp_path / "right"
+    argv = mcp_setup.assembly_handoff(left, "build")["continue_argv"]
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    mcp_setup.verify_assembly_handoff(left, "build", argv[-1])
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("failed", "scan"))
+    assert cli.main([*argv[1:], "--root", str(left)]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+    for target in (right, left):
+        if target == left:
+            (left / "specs/build.md").write_text("# Changed", encoding="utf-8")
+        assert cli.main([*argv[1:], "--root", str(target)]) == 2
+        assert "Workspace or spec changed" in capsys.readouterr().err
+        assert not (target / ".factory").exists()
+
+
+def test_ide_terminal_preview_and_human_resume_keep_the_same_spec(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, continuation, ide_playbook
+
+    spec = tmp_path / "specs" / "sample.md"
+    spec.parent.mkdir()
+    spec.write_text("# First", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: None)
+    calls = []
+
+    def assemble(root, feature, dry_run):
+        calls.append((feature, dry_run))
+        return {
+            "root": str(root),
+            "feature": feature,
+            "dry_run": dry_run,
+            "run_id": "ide-preview",
+            "stages": [],
+            "paused_at": None if dry_run else "architecture_approval",
+        }
+
+    monkeypatch.setattr(continuation, "assemble", assemble)
+    assert cli.main(["continue", "--dry-run", "--summary-json"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["receipt"] is None and calls == [("sample", True)]
+    argv = preview["continue_argv"]
+    assert argv[:3] == ["factory", "continue", "sample"]
+    assert argv[-2] == "--handoff-id" and len(argv[-1]) == 64
+    for option in ("--release-contract", "--usage-json", "--package"):
+        assert cli.main([*argv[1:], option, "extra"]) == 2
+        assert "cannot add" in capsys.readouterr().err
+    assert cli.main(argv[1:]) == 3
+    paused = json.loads(capsys.readouterr().out)
+    resume = paused["next_action"]["resume_argv"]
+    assert resume == argv
+    assert paused["status"] == "waiting_for_human" and paused["receipt"]
+    spec.write_text("# Changed", encoding="utf-8")
+    assert cli.main(resume[1:]) == 2
+    assert "Workspace or spec changed" in capsys.readouterr().err
+    assert calls == [("sample", True), ("sample", False)]
+
+
+def test_ide_assembly_refuses_unbound_execution_on_open_failure(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import cli, ide_playbook
+
+    def never(*args, **kwargs):
+        pytest.fail("Assembly must stop before starting a stage")
+
+    monkeypatch.setattr(ide_playbook, "_open_failure", lambda *_: ("fail", "scan"))
+    monkeypatch.setattr("factoryline.continuation.assemble", never)
+    monkeypatch.setattr("factoryline.assembly.assemble_cli", never)
+    for command in ("continue", "assemble"):
+        assert cli.main([command, "sample", "--root", str(tmp_path)]) == 2
+        assert "Repair the open CF failure" in capsys.readouterr().err
+    assert not (tmp_path / ".factory" / "runs").exists()
+
+
+def test_ide_assembly_retry_only_for_matching_work_and_never_for_a_preview(
+    tmp_path, monkeypatch
+):
+    from factoryline import ide_playbook, live_activity as live, mcp_setup
+
+    def pin(root, args):
+        return live.compat_sha(live.retry_target(root, "factory", args[0], args))
+
+    args = [
+        "continue",
+        "cart",
+        "--root",
+        ".",
+        "--summary-json",
+        "--handoff-id",
+        "a" * 64,
+    ]
+    row = {
+        "brick": "factory",
+        "action": "continue",
+        "host": "codex",
+        "status": "finished",
+        "started_at": "2026-12-26T10:00:00Z",
+        "heartbeat_at": "2026-12-26T10:00:01Z",
+        "exit_code": 3,
+        "target_sha256": pin(tmp_path, args),
+    }
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    events = {tmp_path: [row], sibling: []}
+    monkeypatch.setattr(ide_playbook, "_repo_root", lambda folder: folder)
+    monkeypatch.setattr(ide_playbook, "_sibling_roots", lambda _: [sibling])
+    monkeypatch.setattr(live, "live_directory", lambda folder: folder)
+    monkeypatch.setattr(
+        live, "_workspace_operations", lambda root, **kw: (events[root], None)
+    )
+    mcp_setup.require_assembly_ready(tmp_path, args)
+    for other in (
+        [*args, "--dry-run"],
+        ["continue", "other"],
+        ["continue", "cart", "--intent-status"],
+        [*args[:-1], "b" * 64],
+        ["assemble", "cart"],
+    ):
+        assert pin(tmp_path, other) != row["target_sha256"]
+        with pytest.raises(mcp_setup.McpSetupError, match="Repair"):
+            mcp_setup.require_assembly_ready(tmp_path, other)
+    events[sibling].append(dict(row))
+    with pytest.raises(mcp_setup.McpSetupError, match="Repair"):
+        mcp_setup.require_assembly_ready(tmp_path, args)
+
+
+def test_bound_assembly_repair_across_spec_edit_keeps_other_work_blocked(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli, continuation, ide_playbook, live_activity as live, mcp
+    from factoryline.mcp_setup import assembly_handoff
+
+    root = tmp_path.resolve()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "assembly-repair")
+    spec = root / "specs" / "cart.md"
+    spec.parent.mkdir()
+    spec.write_text("# Initial", encoding="utf-8")
+    (spec.parent / "other.md").write_text("# Other", encoding="utf-8")
+    folder = live.live_directory(root, create=True)
+
+    def request(feature="cart"):
+        params = {"name": "factory.next_action", "arguments": {"feature": feature}}
+        return json.loads(mcp._tools_call(root, params)["content"][0]["text"])
+
+    def finish(argv, code):
+        target = live.retry_target(root, "factory", "continue", argv[1:])
+        op = live.LiveOperation(
+            folder, "factory", "continue", "terminal", target=target
+        )
+        op.record(status="finished", exit_code=code)
+        return op
+
+    def blocked():
+        return bool(ide_playbook._open_failure(root, "", "terminal"))
+
+    def preview(root, feature, dry_run):
+        assert dry_run and feature == "cart"
+        return dict(
+            root=str(root),
+            feature=feature,
+            dry_run=True,
+            run_id="preview",
+            stages=[],
+            paused_at=None,
+        )
+
+    monkeypatch.setattr(continuation, "assemble", preview)
+    old = assembly_handoff(root, "cart")["continue_argv"]
+    first = finish(old, 1)
+    assert blocked()
+    assert request()["continue_argv"] == old
+    assert request()["repair"] is True
+    assert request("other")["state"] == "BLOCK"
+    spec.write_text("# Corrected", encoding="utf-8")
+    assert cli.main(old[1:]) == 2
+    assert "Workspace or spec changed" in capsys.readouterr().err
+    fresh = request()
+    execute = fresh["continue_argv"]
+    assert execute != old
+    assert cli.main(fresh["preview_argv"][1:]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    assert cli.main(["continue", "cart", "--dry-run", "--summary-json"]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    finish(fresh["preview_argv"], 0)
+    finish(assembly_handoff(root, "other")["continue_argv"], 0)
+    paused = finish(execute, 3)
+    assert blocked()
+    second = finish(execute, 0)
+    assert not blocked()
+    assert first.state["target_sha256"] != second.state["target_sha256"]
+    live._retire_operation(first.path, first.state)
+    live._retire_operation(paused.path, paused.state)
+    live._retire_operation(second.path, second.state)
+    assert not blocked()
+    finish(fresh["preview_argv"], 1)
+    spec.write_text("# Revised again", encoding="utf-8")
+    retry = request()
+    assert retry["repair"] and retry["continue_argv"] is None
+    assert request("other")["state"] == "BLOCK"
+    fresh = assembly_handoff(root, "cart")
+    execute = fresh["continue_argv"]
+    assert cli.main(execute[1:]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+    assert cli.main(["continue", "cart", "--dry-run", "--summary-json"]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    assert cli.main(retry["preview_argv"][1:]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    finish(retry["preview_argv"], 0)
+    assert not blocked()
+    assert request()["continue_argv"] == execute
+    # A pre-upgrade record can only match the original exact argument digest.
+    legacy = finish(execute, 1)
+    legacy.state.pop("assembly_scope_sha256")
+    live._retire_operation(legacy.path, legacy.state)
+    assert blocked()
+    assert request()["continue_argv"] == execute
+    followup = finish(execute, 0)
+    assert not blocked()
+    live._retire_operation(followup.path, followup.state)
+    assert not blocked()
+    finish(execute, 1)
+    finish(assembly_handoff(root, "other")["continue_argv"], 1)
+    assert request()["state"] == "BLOCK"
+    assert cli.main(fresh["preview_argv"][1:]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+
+
+def test_antigravity_counts_delivered_findings_once_and_keeps_hosts_separate(
+    tmp_path, monkeypatch
+):
+    from factoryline import agui, telemetry
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("FACTORY_LIVE_APP", "antigravity")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE", raising=False)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    payload = _agy_payload(root)
+    first = agui.antigravity_hook("pre-invocation", payload)
+    message = first["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert agui.antigravity_hook("pre-invocation", payload) == {}
+    folder = tmp_path / ".factoryline"
+    app = "antigravity-" + hashlib.sha256(b"c1").hexdigest()[:12]
+    rows = telemetry.install_totals(folder, app, None)
+    assert rows["session"] is None and rows["install"] is None
+    actual = rows["comparison"]["session"]
+    assert actual["pairs"] == 1 and actual["brief"] == str(len(message))
+    assert int(actual["full"]) > 0
+    assert telemetry.install_totals(folder, app, 100) is None
+    for editor in ("codex", "claude"):
+        assert (
+            telemetry.install_totals(folder, editor + "-abc", None)["comparison"]
+            is None
+        )
+    assert b"app.rb" not in (folder / "usage-v1.sqlite3").read_bytes()
+    _agy_edit(root, "app.rb", _AGY_OLD)
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    assert agui.antigravity_hook("pre-invocation", payload) == first
+    assert (
+        telemetry.install_totals(folder, app, None)["comparison"]["lifetime"] == actual
+    )
+
+
+def test_antigravity_meter_failure_cannot_drop_a_warning(tmp_path, monkeypatch):
+    from factoryline import agui, meter
+
+    root = _agy_workspace(tmp_path, text=_AGY_OLD)
+    monkeypatch.setenv("FACTORY_LIVE_APP", "antigravity")
+    _agy_edit(root, "app.rb", _AGY_BAD)
+    calls = []
+
+    def failed(*args):
+        calls.append(True)
+        raise OSError("meter offline")
+
+    monkeypatch.setattr(meter, "record_antigravity_brief", failed)
+    assert "injectSteps" in agui.antigravity_hook("pre-invocation", _agy_payload(root))
+    assert calls == [True]
+
+
+def test_antigravity_does_not_record_missing_or_disabled_measurements(
+    tmp_path, monkeypatch
+):
+    from factoryline import meter, telemetry
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: len)
+    monkeypatch.setenv("FACTORY_AUTO_USAGE", "off")
+    meter.record_antigravity_brief("c1", ["finding"], "short")
+    monkeypatch.delenv("FACTORY_AUTO_USAGE")
+    for session in (None, "", " ", "x" * 81):
+        meter.record_antigravity_brief(session, ["finding"], "short")
+    monkeypatch.setattr(telemetry, "_cached_tokenizer", lambda: None)
+    meter.record_antigravity_brief("c1", ["finding"], "short")
+    assert not (tmp_path / ".factoryline").exists()
+
+
 def test_antigravity_profile_serves_the_pane_and_guards_app_tools(
     tmp_path, monkeypatch
 ):
@@ -5602,7 +5970,12 @@ def _agy_plugin_hook(folder: Path, event: str, payload: object, **env):
         [sys.executable, str(script), event],
         input=json.dumps(payload).encode(),
         capture_output=True,
-        env=os.environ | {"PYTHONPATH": str(Path(mcp.__file__).parents[1])} | env,
+        env=os.environ
+        | {
+            "PYTHONPATH": str(Path(mcp.__file__).parents[1]),
+            "FACTORY_AUTO_USAGE": "off",
+        }
+        | env,
         timeout=60,
         check=True,
     )

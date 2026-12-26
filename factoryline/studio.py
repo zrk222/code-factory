@@ -14,7 +14,7 @@ import webbrowser
 from functools import lru_cache, partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any, Callable
 
 from . import canonical_json_compat_bytes as _guided_canonical
@@ -36,6 +36,7 @@ from .live_activity import (
     viewer_template,
 )
 from .meter import MeterLog, live_snapshot
+from .worker_budget import _pressure, shared_resource_budget
 from .policy_compiler import live_cpu_optimize_response as _live_cpu
 from .product_missions import (
     ProductMissionError,
@@ -3482,10 +3483,9 @@ def _viewer_outdated() -> bool:
         return True
 
 
-def _activity_html(token: str, binding: str = "") -> str:
-    return viewer_template("studio_live.html", token).replace(
-        "__LIVE_BINDING__", binding
-    )
+def _activity_html(token: str, binding: str = "", scope: str = "") -> str:
+    html = viewer_template("studio_live.html", token)
+    return html.replace("__LIVE_BINDING__", binding).replace("__LIVE_SCOPE__", scope)
 
 
 # The activity viewer is read-only (POST is refused), so IDE and agent panes
@@ -3579,8 +3579,6 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
         return view
 
     def _snapshot(self, root):
-        from .worker_budget import shared_resource_budget
-
         data = live_view_snapshot(root)
         data["review_context"] = True
         data["project"] = Path(root).name[:96]
@@ -3647,10 +3645,10 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
 
     def _serve_live_get(self) -> bool:
         route = self.path.partition("?")[0]
-        if route in ("/", "/activity", "/api/live/health") and _viewer_outdated():
-            message = (
-                "This viewer is out of date. Reopen Code Factory from your project."
-            )
+        resume = route.startswith("/activity/resume/")
+        page = resume or route in ("/", "/activity")
+        if (page or route == "/api/live/health") and _viewer_outdated():
+            message = "Viewer out of date. Reopen Code Factory from your project."
             if route == "/api/live/health":
                 self._error(409, "VIEWER_OUTDATED", message)
             else:
@@ -3668,12 +3666,18 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
                 data["schema"] = "factory.live-assisted.v1"
             self._json(200, data)
             return True
-        if self.path.partition("?")[0] in {"/", "/activity"}:
+        if page:
             identity = activity_identity(self.studio_root)
             identity["assisted"] = getattr(self, "assistant", None) is not None
+            identity["app"] = live_app()
             binding = _guided_digest(_guided_canonical(identity))
+            del identity["viewer_sha256"]
+            scope = _guided_digest(_guided_canonical(identity))
+            if resume and route != "/activity/resume/" + scope:
+                self._error(409, "VIEWER_CHANGED", "Reopen Live from your project.")
+                return True
             self.server.idle_seconds = 12 * 60 * 60  # A hidden tab stops polling.
-            self._serve_html(lambda token: _activity_html(token, binding))
+            self._serve_html(lambda token: _activity_html(token, binding, scope))
             return True
         handler = {
             "/api/live/reporting": self._serve_reporting,
@@ -3681,6 +3685,7 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             "/api/live/stream": self._serve_live_stream,
             "/api/live/ops-health": self._serve_ops_health,
             "/api/live/brick-router": self._serve_router_or_fixes,
+            "/api/live/cpu": self._serve_router_or_fixes,
             "/api/live/fixes": self._serve_router_or_fixes,
             "/api/live/launch-check": self._serve_router_or_fixes,
             "/api/live/optimize-cpu": partial(_live_cpu, self, apply=False),
@@ -3696,6 +3701,12 @@ class _ActivityHandler(_LiveTransport, _StudioHandler):
             self._error(403, "TOKEN_REQUIRED", "Use the local activity tab")
             return
         root = self.studio_root
+        if self.path == "/api/live/cpu":
+            self._json(
+                200,
+                {"cpu_percent": _pressure()[1], "ram_percent": live.live_ram_percent()},
+            )
+            return
         if self.path == "/api/live/brick-router":
             view = live_view_snapshot(root)
             self._json(
@@ -3820,16 +3831,13 @@ class _LiveServer(ThreadingHTTPServer):
 def _viewer_port_hint(root, directory):
     marker = live.live_record(directory / "viewer.json")
     port = marker.get("port")
-    identity = activity_identity(root)
     if type(port) is not int or not 32768 <= port <= 65535:
         return 0
-    if any(
-        marker.get(key) != identity[key]
-        for key in ("viewer_sha256", "workspace_sha256")
-    ):
+    build = marker.get("viewer_sha256")
+    if marker.get("workspace_sha256") != live._workspace_hash(root):
         return 0
     registry = live.live_record(directory / "viewer-builds.json")
-    return port if registry.get(identity["viewer_sha256"]) == port else 0
+    return port if isinstance(build, str) and registry.get(build) == port else 0
 
 
 # Below the Windows and macOS ephemeral range, so random binds rarely take it.
@@ -3846,9 +3854,15 @@ def _workspace_port(root) -> int:
 
 
 def _viewer_ports(root, directory):
-    """Last same-build port, then the workspace port and the ports after it."""
+    """Reuse the address only. Let a retiring build release its port before fallback."""
     if hint := _viewer_port_hint(root, directory):
         yield hint
+        if (
+            live.live_record(directory / "viewer.json").get("viewer_sha256")
+            != live.viewer_fingerprint()
+        ):
+            sleep(1.15)
+            yield hint
     offset = _workspace_port(root) - _WORKSPACE_PORT_BASE
     for step in range(_WORKSPACE_PORT_PROBES):
         yield _WORKSPACE_PORT_BASE + (offset + step) % _WORKSPACE_PORT_SPAN
@@ -3867,21 +3881,16 @@ def _activity_listener(root, directory, port, handler):
     return _LiveServer((LOOPBACK_HOST, port), handler)
 
 
-def _watch_activity(server, directory):
+def _watch_activity(server, directory, background):
     publish_viewer(directory, server.server_port)
     server.timeout = 1
-    verify_after = monotonic() + 10
-    try:
-        while monotonic() - server.last_view < server.idle_seconds:
-            server.handle_request()
-            if monotonic() >= verify_after:
-                if _viewer_outdated():
-                    break
-                verify_after = monotonic() + 10
-    finally:
-        if (ev := getattr(server, "shutdown_event", None)) is not None:
-            ev.set()
-        live._notify_live_change()
+    verify_after = monotonic() + 1
+    while not background or monotonic() - server.last_view < server.idle_seconds:
+        server.handle_request()
+        if monotonic() >= verify_after:
+            if _viewer_outdated():
+                break
+            verify_after = monotonic() + 1
 
 
 def serve_activity(
@@ -3913,14 +3922,14 @@ def serve_activity(
         server.shutdown_event = threading.Event()
         print(f"http://{LOOPBACK_HOST}:{server.server_port}/activity", flush=True)
         try:
-            if background:
-                _watch_activity(server, directory)
-            elif finished is not None:
+            if finished is not None:
                 server.timeout = 0.25
                 while not finished():
                     server.handle_request()
-            else:
+            elif assistant is not None:
                 server.serve_forever()
+            else:
+                _watch_activity(server, directory, background)
         except KeyboardInterrupt:
             pass
         finally:

@@ -181,10 +181,22 @@ class _ScanProgress:
             },
         }
 
+    def worker_exit(self, budget, child):
+        """Keep partial evidence and identify the failed worker exit."""
+        cleaned = child["cleanup_confirmed"]
+        result = self.partial(budget, cleaned)
+        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
+        result["static_security"]["audit_coverage"]["reason"] = cause
+        result["state"] = "INVALID"
+        failure = result.pop("deadline")
+        failure.update(exit_code=child["exit_code"], reason=child["reason"] or cause)
+        result["worker_failure"] = failure
+        return result
+
 
 def _analysis_options(args):
     fields = (
-        "root max_files deep staged partition worktree worker_config oracle_evidence "
+        "root max_files deep full changed_default staged partition worktree worker_config oracle_evidence "
         "oracle_trust_root oracle_trust_sha256 oracle_environment_sha256 "
         "check_deps sarif no_fast_checks"
     ).split()
@@ -208,17 +220,17 @@ def supervised_scan(args, stats, local, process):
     options = _analysis_options(args)
     progress = _ScanProgress(stats)
     package = Path(__file__).resolve().parents[1]
-    launch = (
-        process._SCAN_LAUNCH
-        + "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
-    )
+    worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
+    launch = process._SCAN_LAUNCH + worker
 
     scratch = (
         TemporaryDirectory(prefix="factory-scan-")
-        if options["staged"]
+        if options["staged"] or options["changed_default"]
         else nullcontext()
     )
     with scratch as options["_scratch"]:
+        if os.name == "nt":
+            options["_scan_deadline"] = monotonic() + budget
         child = process.run_cli_detailed(
             sys.executable,
             ["-I", "-c", launch, str(package), json.dumps([options, stats["reuse"]])],
@@ -230,17 +242,7 @@ def supervised_scan(args, stats, local, process):
     if child["reason"] == "stage timed out":
         return progress.partial(budget, child["cleanup_confirmed"])
     if not child["ok"]:
-        cleaned = child["cleanup_confirmed"]
-        result = progress.partial(budget, cleaned)
-        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
-        result["static_security"]["audit_coverage"]["reason"] = cause
-        result["state"] = "INVALID"
-        result["worker_failure"] = dict(
-            result.pop("deadline"),
-            exit_code=child["exit_code"],
-            reason=child["reason"] or cause,
-        )
-        return result
+        return progress.worker_exit(budget, child)
     payload = json.loads(child["stdout"])
     if "error" in payload:
         raise ValueError(payload["error"])
@@ -731,7 +733,6 @@ def _worker_results(run, items, workers, kind):
 _SPAWN_POOL_LOCK = Lock()
 _SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
-_SPAWN_POOL_SIZE = 8  # The scan limit. Processes start on demand.
 
 
 def spawn_pool_failure() -> str | None:
@@ -754,9 +755,10 @@ def persistent_spawn_pool(workers: int):
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
             return _SPAWN_POOL
-        # Never retire the executor under a caller still preparing its first submission.
+        bounded = "_scan_deadline" in (_SCAN_STATS.get() or {})
+        limit = min(4, os.cpu_count() or 2) if bounded else 8
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(_SPAWN_POOL_SIZE, mp_context=context)
+        pool = ProcessPoolExecutor(limit, mp_context=context)
         _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)

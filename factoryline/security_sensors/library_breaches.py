@@ -83,6 +83,28 @@ def parse_requirements(text: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def format_dependency_checks(dependencies: dict) -> str:
+    state = dependencies.get("state")
+    if state in ("OK", "PARTIAL"):
+        return (
+            f"deps     : {dependencies['checked_count']} packages from {len(dependencies['manifests'])} manifest(s): "
+            f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
+            f"{dependencies['unpinned_count']} unpinned"
+            + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
+            + (
+                " (manifest coverage incomplete)"
+                if len(dependencies.get("manifest_sha256", dependencies["manifests"]))
+                != len(dependencies["manifests"])
+                else ""
+            )
+        )
+    if state == "NO_MANIFESTS":
+        return "deps     : no requirements or lockfiles found"
+    if state == "ERROR":
+        return f"deps     : check failed ({dependencies.get('message', '')})"
+    return ""
+
+
 def _locked_version(value):
     # Do not forward URL, range or local-path values as package versions.
     if isinstance(value, str) and re.fullmatch(r"[0-9][A-Za-z0-9.!+_-]*", value):

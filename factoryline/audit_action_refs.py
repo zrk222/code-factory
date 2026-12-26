@@ -9,6 +9,7 @@ import gc
 import sys
 import re
 import json
+from . import worker_budget
 from .worker_budget import _SCAN_STATS, run_scan_child, scan_file_progress
 import threading
 from collections import Counter, OrderedDict
@@ -19,7 +20,6 @@ from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 
-from .failure_guidance import only_untraced_database_gaps
 from .runtime_audit_common import canonical_bytes
 from .import_context import _declaration_bindings
 from .repo_coordination import (
@@ -51,7 +51,20 @@ from .import_context import binding_walker_epoch
 from .import_context import prepared_security_snapshot_batch, with_discarded_sources
 from .runtime_audit_common import RuntimeAuditError
 from collections import defaultdict
-from contextlib import ExitStack
+from .runtime_audit_stateful import (
+    database_note as database_note,
+    record_database_note as record_database_note,
+    _security_scan_action_summary as _security_scan_action_summary,
+    _WORKER_MODEL_CACHE as _WORKER_MODEL_CACHE,
+    _checkpoint_chunk,
+    _collect_windowed_batches as _windowed,
+    _LocalScanError,
+    _spawn_snapshots,
+    _spawn_replica_limit,
+    _spawn_precomputed_fingerprints,
+    _skip_scan_startup,
+    _use_windowed_dispatch,
+)
 from types import MappingProxyType
 import os
 
@@ -281,60 +294,6 @@ def _security_scan_state(
     if not files:
         return "NO_SOURCES"
     return "FINDINGS" if findings else "CLEAN"
-
-
-_DATABASE_NOTE_LIMIT = 20
-
-
-def _database_alone_incomplete(scan, security, database):
-    """Any other cause of an incomplete scan rewrites the state or the summary."""
-    coverage = security["audit_coverage"]
-    return (
-        scan["state"] != "BLOCKED"
-        and {security["state"], database.get("status")} == {"INCOMPLETE"}
-        and security.get("action_summary")
-        == _security_scan_action_summary("INCOMPLETE")
-        and coverage.get("complete") is True
-        and bool(coverage.get("files_audited"))
-    )
-
-
-def database_note(scan: dict) -> dict | None:
-    """List untraced details. A visible schema makes a missing table a real problem."""
-    security = scan["static_security"]
-    database = security.get("database_context") or {}
-    gaps = database.get("gaps")
-    if not gaps or not _database_alone_incomplete(scan, security, database):
-        return None
-    if not only_untraced_database_gaps(database):
-        return None
-    return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
-
-
-def record_database_note(row: dict, scan: dict, policy: str) -> bool:
-    """Attach the note to a scan lane. A blocking policy keeps its required action."""
-    note = database_note(scan) if row["static_state"] == "INCOMPLETE" else None
-    if note and policy != "block" and not row["static_findings"]:
-        row["database_note"] = note
-        return True
-    if note and note["gaps"] == ["database_dialect_confirmation_required"]:
-        row["database_dialect_required"] = True
-    return False
-
-
-def _security_scan_action_summary(state: str) -> str:
-    if state == "INCOMPLETE":
-        return (
-            "Some sources or database details could not be verified. "
-            "Review the reported coverage gaps and rerun after resolving them."
-        )
-    if state == "NO_SOURCES":
-        return (
-            "No eligible Python sources were found; no security conclusions were drawn."
-        )
-    if state == "CLEAN":
-        return "No high-risk static security or quality patterns found."
-    return "Resolve each listed finding and rerun this deterministic scan before release review."
 
 
 def _application_configuration_hashes(class_profiles):
@@ -3374,6 +3333,8 @@ def last_scan_dispatch():
 
 def note_scan_dispatch(**fields):
     """Record how per-file scans ran. Reports carry it outside audit_sha256."""
+    if fields.get("mode") in ("serial", "fork"):
+        worker_budget.scan_progress(phase=f"Python {fields['mode']} analysis")
     record = _SCAN_DISPATCH.get()
     if record is not None:
         record.update(fields)
@@ -3385,6 +3346,8 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     from .worker_budget import optimal_worker_count, spawn_pool_running
 
     warm = spawn_pool_running()
+    if _skip_scan_startup(_SCAN_STATS.get(), job_count, warm, worker_budget.monotonic):
+        return 1
     floor = _SPAWN_SCAN_WARM_BYTES if warm else _SPAWN_SCAN_COLD_BYTES
     if job_count < 2 or source_bytes < floor:
         return 1
@@ -3396,26 +3359,6 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
             "process_pool", items=job_count, env_var="FACTORY_SCAN_WORKERS", cap=8
         ),
     )
-
-
-def _spawn_snapshots(audit, retained, model_paths, precomputed=None):
-    """Parse the parent's whole model so cross-file rules see every source."""
-    snapshots, fingerprints = {}, {}
-    known = precomputed or {}
-    for path in model_paths:
-        raw = retained.get(path)
-        try:
-            tree = ast.parse(raw)
-        except (SyntaxError, ValueError, TypeError, RecursionError):
-            continue
-        sha = hashlib.sha256(raw).hexdigest()
-        tree._oracle_source_sha256 = sha
-        snapshots[path] = tree
-        fp = known.get((path, sha))
-        fingerprints[path] = (
-            fp if fp is not None else audit._oracle_tree_fingerprint(tree)
-        )
-    return snapshots, fingerprints
 
 
 def _run_spawned_scan_chunk(payload):
@@ -3435,66 +3378,67 @@ def _run_spawned_scan_chunk(payload):
             gc.set_threshold(*previous)
 
 
+_STOCK_SPAWN_SNAPSHOTS = _spawn_snapshots
+
+
+def _warm_scan_imports():
+    """Load the regular worker dependencies without accepting any source data."""
+    from .review_audits import _security_scan_file_snapshot
+
+    return _security_scan_file_snapshot.__name__
+
+
+def warm_scan_pool(stats):
+    """Overlap Windows imports with preparation, respecting the replica budget."""
+    from .credential_role_constructor_provider import _SPAWN_WIRE_BYTES
+
+    bundle = stats.get("_prescan")
+    if (
+        not bundle
+        or worker_budget.spawn_pool_running()
+        or worker_budget.spawn_pool_failure()
+    ):
+        return
+    retained = bundle[2][0]
+    if _skip_scan_startup(stats, len(retained), False, worker_budget.monotonic):
+        return
+    size = sum(map(len, retained.values()))
+    workers = spawn_scan_workers(len(retained), size)
+    if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
+        return
+    count = min(4, _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES))
+    executor = None
+    try:
+        executor = worker_budget.persistent_spawn_pool(count)
+        for _ in range(count):
+            executor.submit(_warm_scan_imports)
+    except (OSError, RuntimeError) as exc:
+        worker_budget.retire_spawn_pool(
+            f"worker startup: {type(exc).__name__}", expected=executor
+        )
+
+
 def _scan_chunk(payload):
-    """Scan one chunk in a spawned worker; return its rows and batch settle state."""
     from . import review_audits as audit
     from .credential_role_constructor_provider import (
         _own_security_snapshot,
         _restore_scan_sources,
+        _SPAWN_WIRE_BYTES,
         _rebind_worker_callbacks as rebind,
     )
 
-    workspace, retained, patterns, security_only, configs, model_paths, items = payload[
-        :7
-    ]
-    retained = _restore_scan_sources(retained)
-    if retained is None:
-        return None
-    precomputed = payload[7] if len(payload) > 7 else None
-    parse = model_paths if model_paths is not None else [item[0] for item in items]
-    snapshots, fingerprints = _spawn_snapshots(audit, retained, parse, precomputed)
-    model = None
-    if model_paths is not None:
-        if len(snapshots) != len(model_paths):
-            return None
-        # The batch below checks every tree against these digests before any use.
-        selected = {path: retained.get(path) for path in snapshots}
-        model = _own_security_snapshot(workspace, snapshots, selected, fingerprints)
-        if model is None:
-            return None
-    model_out = {"source": model, "configuration_bytes": configs}
-    shared = {
-        "_security_source_context": (workspace, retained),
-        "_security_launch_configs": configs,
-        "_security_provider_mutation_cache": {},
-        "_security_provider_batch_index": {},
-        "_security_source_model": model,
-    }
-    token = audit._SECURITY_ONLY_SCAN.set(bool(security_only))
-    try:
-        inputs = snapshots, fingerprints, retained
-        with ExitStack() as stack:
-            batch = prepared_security_snapshot_batch
-            try:
-                stack.enter_context(batch(audit, workspace, model_out, inputs))
-            except (audit.RuntimeAuditError, audit.ReviewAuditError):
-                return None  # The parent scans serially from its own trees.
-            if model_out["source"] is not model:
-                return None  # A digest did not match, so the batch rebuilt its trees.
-            rows = []
-            for path, calls, bindings, context in items:
-                context = {**context, **shared}
-                tree = snapshots.get(path)
-                if tree is None or not rebind(context, snapshots, fingerprints):
-                    return None
-                args = patterns, retained.get(path), tree, fingerprints.get(path)
-                scan = audit._security_scan_file_snapshot
-                rows.append(
-                    (path, scan(workspace, path, calls, bindings, context, *args))
-                )
-            return rows, _batch_settle(model_out)
-    finally:
-        audit._SECURITY_ONLY_SCAN.reset(token)
+    return _checkpoint_chunk(
+        payload,
+        _spawn_snapshots,
+        _spawn_snapshots is _STOCK_SPAWN_SNAPSHOTS,
+        prepared_security_snapshot_batch,
+        _batch_settle,
+        audit,
+        _own_security_snapshot,
+        _restore_scan_sources,
+        rebind,
+        _SPAWN_WIRE_BYTES,
+    )
 
 
 def _merge_spawned_chunks(source_model_out, parts, order=None):
@@ -3506,10 +3450,23 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
     return rows
 
 
-def _collect_spawned_parts(pool, chunks, local=None):
+_SPAWN_JOB_LOCK = threading.Lock()
+
+
+def _collect_windowed_batches(pool, chunks, local, max_in_flight):
+    return _windowed(
+        pool, chunks, local, max_in_flight, _run_spawned_scan_chunk, scan_file_progress
+    )
+
+
+def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
     """Checkpoint ready chunks immediately, preserving deterministic batch order."""
     from .credential_role_constructor_provider import _collect_scan_batches
 
+    if _use_windowed_dispatch(chunks, local, max_in_flight):
+        return _collect_windowed_batches(
+            pool, chunks, local, max(1, int(max_in_flight))
+        )
     return _collect_scan_batches(
         pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
     )
@@ -3522,52 +3479,72 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
+def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
+    local = (jobs, scan, retained)
+    worker_budget.scan_progress(phase="Python spawn analysis")
+    pool = None
+    try:
+        if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+            kept._write(spawn_pending=True)
+        pool = worker_budget.persistent_spawn_pool(replicas)
+        return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
+    except _LocalScanError as exc:
+        raise exc.cause from None
+    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
+        reason = f"{type(exc).__name__}: {exc}"[:200]
+        worker_budget.retire_spawn_pool(reason, expected=pool)
+        return _spawn_fallback(reason)
+
+
+def _finish_spawn_batch(parts, jobs, replicas, model):
+    if parts is None:
+        return None
+    if any(part is None for part in parts):
+        return _spawn_fallback("worker could not verify the full snapshot")
+    note_scan_dispatch(mode="spawn", workers=min(replicas, len(parts)), fallback=None)
+    order = {job[0]: idx for idx, job in enumerate(jobs)}
+    return _merge_spawned_chunks(model, parts, order=order)
+
+
 def map_scan_jobs_spawned(
     jobs, workspace, retained, patterns, security_only, model, scan=None
 ):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .credential_role_constructor_provider import (
-        _spawn_precomputed_fingerprints,
+        _SPAWN_WIRE_BYTES,
         _spawn_scan_chunks,
     )
-    from .worker_budget import persistent_spawn_pool, retire_spawn_pool
-    from .worker_budget import spawn_pool_failure
 
     work = sum(len(retained.get(job[0]) or b"") for job in jobs)
     workers = spawn_scan_workers(len(jobs), work)
     if workers < 2:
         return None
-    if spawn_pool_failure() is not None:
-        return note_scan_dispatch(fallback="pool disabled: " + spawn_pool_failure())
-    source = (model or {}).get("source")
-    configs = (model or {}).get("configuration_bytes", {})
-    paths = None if source is None else tuple(source.snapshots)
-    precomputed = _spawn_precomputed_fingerprints(source)
-    settings = patterns, security_only, configs, paths
-    chunks = _spawn_scan_chunks(
-        jobs,
-        workers,
-        workspace,
-        retained,
-        *settings,
-        precomputed=precomputed,
-        parent=scan is not None,
-    )
-    if chunks is None:
-        return note_scan_dispatch(fallback="context not transferable")
-    pool = None
+    if (failure := worker_budget.spawn_pool_failure()) is not None:
+        return note_scan_dispatch(fallback="pool disabled: " + failure)
+    if not _SPAWN_JOB_LOCK.acquire(blocking=False):
+        return note_scan_dispatch(fallback="spawn pool busy")
     try:
-        pool = persistent_spawn_pool(workers)
-        parts = _collect_spawned_parts(pool, chunks, (jobs, scan, retained))
-    except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
-        reason = f"{type(exc).__name__}: {exc}"[:200]
-        retire_spawn_pool(reason, expected=pool)
-        return _spawn_fallback(reason)
-    if any(part is None for part in parts):
-        return _spawn_fallback("worker could not verify the full snapshot")
-    note_scan_dispatch(mode="spawn", workers=len(chunks), fallback=None)
-    order = {job[0]: idx for idx, job in enumerate(jobs)}
-    return _merge_spawned_chunks(model, parts, order=order)
+        source = (model or {}).get("source")
+        configs = (model or {}).get("configuration_bytes", {})
+        paths = None if source is None else tuple(source.snapshots)
+        precomputed = _spawn_precomputed_fingerprints(source)
+        settings = patterns, security_only, configs, paths
+        chunks = _spawn_scan_chunks(
+            jobs,
+            workers,
+            workspace,
+            retained,
+            *settings,
+            precomputed=precomputed,
+            parent=scan is not None,
+        )
+        if chunks is None:
+            return note_scan_dispatch(fallback="context not transferable")
+        replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
+        parts = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
+        return _finish_spawn_batch(parts, jobs, replicas, model)
+    finally:
+        _SPAWN_JOB_LOCK.release()
 
 
 def _batch_memo(source_model_out):
@@ -3795,6 +3772,26 @@ def _cached_protocol_catalog(raw, expected_sha, reader):
     return entry
 
 
+def _query_owner(root, facts):
+    """A lexical link is a lookup hint only. Membership still requires identity."""
+    owner = facts.top_level.get(id(root))
+    if owner is not None:
+        return owner
+    for _ in range(32):
+        if type(root) is ast.Module:
+            return root
+        if type(root).__module__ != "ast":
+            return None
+        hint = root.__dict__.get("_oracle_module")
+        if type(hint) is ast.Module and hint in facts.waiting:
+            return hint
+        parent = root.__dict__.get("_security_lexical_scope")
+        if parent is None or parent is root:
+            return None
+        root = parent
+    return None
+
+
 def _valid_owned_roots(query_facts, roots) -> bool:
     if not roots:
         return False
@@ -3802,15 +3799,16 @@ def _valid_owned_roots(query_facts, roots) -> bool:
     if valid_roots is None:
         valid_roots = set()
         query_facts.valid_roots = valid_roots
-    try:
-        if roots in valid_roots:
-            return True
-    except TypeError:
-        return False
+    cacheable = type(roots) is tuple and all(
+        type(n).__eq__ is object.__eq__ and type(n).__hash__ is object.__hash__
+        for n in roots
+    )
+    if cacheable and roots in valid_roots:
+        return True
     nodes = query_facts.nodes
     if any(nodes.get(id(node), (None,))[0] is not node for node in roots):
         return False
-    if all(type(node).__eq__ is object.__eq__ for node in roots):
+    if cacheable:
         valid_roots.add(roots)
     return True
 

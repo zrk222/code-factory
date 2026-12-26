@@ -5429,17 +5429,24 @@ def _spawn_scan_chunks(
             return None
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
-    buckets = [[] for _ in range(bucket_count)]
-    loads = [0] * bucket_count
+    # Compressed project models exceed the worker cache limit. Splitting them
+    # further makes each subchunk parse the entire project again.
+    whole_model = len(settings) >= 4 and settings[3] is not None
+    if (
+        len(cleaned) >= 64
+        and workers > 1
+        and not (whole_model and isinstance(sources, tuple))
+    ):
+        bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
+    buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
     for item in ranked:
         slot = min(range(bucket_count), key=loads.__getitem__)
         buckets[slot].append(item)
         loads[slot] += len(retained.get(item[0]) or b"") or 1
     head = (workspace, sources, *settings)
-    if precomputed is not None:
-        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
-    return [(*head, bucket) for bucket in buckets if bucket]
+    tail = (precomputed,) if precomputed is not None else ()
+    return [(*head, bucket, *tail) for bucket in buckets if bucket]
 
 
 def _local_scan_batch(chunks, local):
@@ -5485,17 +5492,6 @@ def _collect_scan_batches(pool, chunks, local, run_chunk, progress):
         for future in pending:
             future.cancel()
     return parts
-
-
-def _spawn_precomputed_fingerprints(source):
-    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
-    fps = getattr(source, "producer_fingerprints", None)
-    if not fps:
-        return None
-    inv = getattr(source, "inventory", {})
-    return {
-        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
-    }
 
 
 def _own_security_snapshot(root, snapshots, selected, fingerprints, existing=None):

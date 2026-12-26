@@ -371,6 +371,11 @@ test("project actions bind to the installed reader without serializing secrets o
   assert.doesNotMatch(raw, /private-sentinel|--repair|--notify-home/);
   assert.equal(scripts.length, 4);
   const enabled = JSON.parse(execFileSync(process.execPath, [script, "--project-actions", "--inbox"]));
+  const prefix = `node "${script}" --current-thread `;
+  assert.deepEqual(enabled.scripts.map(item => item.command), [
+    "--mission --summary", "--status --json", "--status --watch 3600", "--proof",
+    "--status --inbox", "--status --inbox --watch 3600",
+  ].map(flags => prefix + flags));
   const actions = enabled.scripts.filter(item => item.command.includes("--inbox"));
   assert.equal(actions.length, 2);
   assert.ok(actions.every(item => item.command.includes("--status") && !item.command.includes("--proof")));

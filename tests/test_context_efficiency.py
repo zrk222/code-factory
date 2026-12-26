@@ -7119,6 +7119,24 @@ def test_streaming_ast_fingerprint_bounds_wide_and_deep_trees():
     assert len(_audit_refactor._oracle_tree_fingerprint(deep)) == 64
 
 
+def test_fast_fingerprint_sizes_count_slotted_children_and_reject_cycles():
+    from factoryline import import_context as ic
+
+    class Wrapper(ast.AST):
+        __slots__ = ("items",)
+        _fields = ("items",)
+
+    child = ast.parse("value = 1")
+    root = Wrapper(items=[child, child])
+    reference = ic._subtree_ast_sizes(root)
+    measured = ic._fast_subtree_ast_sizes(root)
+    assert measured[id(root)] == reference[id(root)] == 1 + 2 * reference[id(child)]
+    root.items = [child] * 150
+    assert ic._fast_subtree_ast_sizes(root)[id(root)] == 129
+    root.items.append(root)
+    assert ic._fast_subtree_ast_sizes(root) == {}
+
+
 def test_streaming_ast_fingerprint_shared_subtrees_and_cycle_rejection():
     shared = ast.Constant(value="data")
     for _ in range(24):
@@ -8026,7 +8044,7 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     retained = {path: b"value = 1\n"}
     trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
     source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
-    known = scan_snapshot_provider._spawn_precomputed_fingerprints(source)
+    known = scan_pool._spawn_precomputed_fingerprints(source)
     assert known == {(path, source.inventory[path]): fingerprints[path]}
     calls = []
     original = audit._oracle_tree_fingerprint
@@ -8175,6 +8193,18 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert [path for path, _ in rows] == [caller]
     assert seen == [set(retained)]
     assert settle is None or settle[0] is True
+
+    # One compressed replica fits. Only four jobs can keep both it and
+    # the parent busy with at least two jobs per bucket.
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", 256)
+    sources = {tmp_path / f"unit{i}.py": b"x" * 100 for i in range(4)}
+    batch = [(path, (), {}, {}, None) for path in sources]
+    split = provider._spawn_scan_chunks
+    assert split(batch[:3], 2, tmp_path, sources, parent=True) is None
+    assert split(batch, 2, tmp_path, sources, parent=False) is None
+    paired = split(batch, 2, tmp_path, sources, parent=True)
+    assert [len(chunk[-1]) for chunk in paired] == [2, 2]
+    assert {job[0] for chunk in paired for job in chunk[-1]} == set(sources)
 
 
 @pytest.mark.parametrize("threshold", [(700, 10, 10), (1234, 15, 20)])
@@ -8329,6 +8359,57 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
     assert {first_dispatch["mode"], second_dispatch["mode"]} <= {"serial", "fork"}
     assert first["audit_sha256"] == second["audit_sha256"]
     assert "scan_dispatch" not in first
+
+
+def test_scan_warmup_respects_remaining_time_and_memory(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    requests, sent = [], []
+
+    class Pool:
+        def submit(self, fn, *args):
+            sent.append((fn, args))
+
+    def pool(count):
+        requests.append(count)
+        return Pool()
+
+    monkeypatch.setattr(budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *args: 8)
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    raw = bytes(512 * 1024)
+    retained = dict.fromkeys(range(58), raw)
+    stats = {"_scan_deadline": 29, "_prescan": (None, (), (retained,))}
+    scan_pool.warm_scan_pool(stats)
+    assert not requests
+    stats["_scan_deadline"] = 100
+    scan_pool.warm_scan_pool(stats)
+    assert requests == [2] and len(sent) == 2
+    assert all(fn is scan_pool._warm_scan_imports and not args for fn, args in sent)
+    retained.clear()
+    retained.update(dict.fromkeys(range(20), raw))
+    scan_pool.warm_scan_pool(stats)
+    assert requests == [2]
+
+
+def test_supervised_scan_avoids_cold_spawn_near_deadline(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **k: 8)
+    monkeypatch.setattr(scan_pool, "os", _Namespace_refactor(name="nt"))
+    stats = {"_scan_deadline": 29.9}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 1
+        stats["_scan_deadline"] = 30
+        assert scan_pool.spawn_scan_workers(20, 28 << 20) == 1
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 8
+    finally:
+        budget._SCAN_STATS.reset(token)
 
 
 def test_spawn_scan_pool_waits_for_measured_break_even(monkeypatch):
@@ -9813,3 +9894,368 @@ def test_fixed_eval_local_init_call_risk_preserves_same_name_function_and_class(
         assert fc._fixed_eval_builtin_provider_risk(ast.parse(src)) is True
     safe = "def trigger():\n    return 1\nclass trigger:\n    pass\ntrigger()\n"
     assert fc._fixed_eval_builtin_provider_risk(ast.parse(safe)) is False
+
+
+def test_spawn_worker_model_cache_reuses_subchunks_and_rejects_drift(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+
+    files = {}
+    for i in range(64):
+        p = tmp_path / f"mod_{i:02d}.py"
+        data = f"def fn_{i}(x):\n    return x + {i}\n".encode("utf-8")
+        p.write_bytes(data)
+        files[p] = data
+
+    jobs = [(p, (), {}, {}, None) for p in files]
+    model_paths = tuple(files)
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 4, tmp_path, files, set(), True, {}, model_paths
+    )
+    assert chunks is not None and len(chunks) > 4
+    assert sum(len(ch[6]) for ch in chunks) == 64
+
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    r0 = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert r0 is not None and len(scan_pool._WORKER_MODEL_CACHE) == 1
+    first_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    r1 = scan_pool._run_spawned_scan_chunk(chunks[1])
+    assert r1 is not None
+    # Sub-chunk 2 reused the exact verified snapshot dict without reparsing.
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is first_entry[1]
+
+    # 1. Source byte drift between sub-chunks forces cache miss and fresh parse.
+    drifted_files = dict(files)
+    first_path = chunks[1][6][0][0]
+    drifted_files[first_path] = b"def drifted():\n    return eval('1')\n"
+    drifted_chunk = (chunks[1][0], drifted_files, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(drifted_chunk) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not first_entry[1]
+
+    # 2. Forged precomputed digest (including None vs "None") misses cache and fails closed.
+    sha0 = hashlib.sha256(files[first_path]).hexdigest()
+    assert (
+        scan_pool._run_spawned_scan_chunk((*chunks[0][:7], {(first_path, sha0): None}))
+        is not None
+    )
+    assert (
+        scan_pool._run_spawned_scan_chunk(
+            (*chunks[1][:7], {(first_path, sha0): "None"})
+        )
+        is None
+    )
+    bad_fp = {(first_path, sha0): "0" * 64}
+    assert scan_pool._run_spawned_scan_chunk((*chunks[0][:7], bad_fp)) is None
+
+    # 3. String-keyed sources do not collide with Path-keyed cached entries.
+    str_chunk = (chunks[1][0], {str(p): d for p, d in files.items()}, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(str_chunk) is None
+
+    # 4. In-place AST mutation of cached tree invalidates cache and reparses fresh.
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is not None
+    cached_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    mutated_path = chunks[1][6][0][0]
+    cached_entry[1][mutated_path].body.append(ast.parse("x = 1").body[0])
+    assert scan_pool._run_spawned_scan_chunk(chunks[1]) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not cached_entry[1]
+
+
+def test_compressed_whole_project_builds_each_worker_snapshot_once(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    from factoryline import worker_budget
+
+    retained = {tmp_path / f"{i}.py": b"#" * (200 + i) for i in range(96)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    source = SimpleNamespace(snapshots=retained)
+    submitted, progress, sizes, phases = [], [], [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            assert chunk[5] == tuple(retained)
+            assert scan_snapshot_provider._restore_scan_sources(chunk[1]) == retained
+            submitted.append(chunk)
+            future = Future()
+            future.set_result(([(job[0], "worker") for job in chunk[6]], None))
+            return future
+
+    def pool(size):
+        sizes.append(size)
+        return Pool()
+
+    # Two child snapshots fit. A compressed model cannot be reused across chunks.
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 12_000)
+    monkeypatch.setattr(
+        worker_budget, "scan_progress", lambda **e: phases.append(e["phase"])
+    )
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(
+        scan_pool, "scan_file_progress", lambda p, r: progress.append((p, r))
+    )
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {"source": source}, lambda *_: "parent"
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 2 and sizes == [2]
+    assert phases == ["Python spawn analysis"]
+    assert sorted(progress) == sorted(rows)
+    lengths = [len(retained[p]) for p, role in progress if role == "parent"]
+    assert lengths and lengths == sorted(lengths) and progress[0][1] == "parent"
+
+
+def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+
+    from factoryline import worker_budget
+
+    # 64 files * 200 KB = 12.8 MiB (> 8 MiB _SPAWN_WIRE_BYTES -> compressed, replicas=2 at workers=4).
+    retained = {
+        tmp_path / f"big_{i:02d}.py": (f"x = {i}\n" + "#" * 200_000).encode()
+        for i in range(64)
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    pool_sizes, in_flight_peak = [], [0]
+    active = set()
+
+    class TrackedFuture(Future):
+        def result(self, timeout=None):
+            active.remove(self)
+            return super().result(timeout)
+
+    class BoundedPool:
+        def __init__(self, fail_first=False):
+            self.fail_first = fail_first
+            self.calls = 0
+
+        def submit(self, fn, chunk):
+            self.calls += 1
+            fut = TrackedFuture()
+            active.add(fut)
+            in_flight_peak[0] = max(in_flight_peak[0], len(active))
+            if self.fail_first and self.calls == 1:
+                fut.set_result(None)
+            else:
+                fut.set_result(([(item[0], "worker") for item in chunk[6]], None))
+            return fut
+
+    def scan_local(path, *_):
+        return "parent"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "scan_file_progress", lambda path, row: row)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+
+    def make_pool(size):
+        pool_sizes.append(size)
+        return BoundedPool(fail_first=False)
+
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", make_pool)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {}, scan_local
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert pool_sizes == [2]  # capped to replicas=2 (never expanded to 4!)
+    assert in_flight_peak[0] == 2 and not active
+    assert any(r == "parent" for _, r in rows) and any(r == "worker" for _, r in rows)
+
+    # If a worker sub-chunk returns None while parent succeeded on others, fail closed (return None)
+    # and abort early without submitting all remaining chunks.
+    fail_pool = BoundedPool(fail_first=True)
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _s: fail_pool)
+    assert (
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, scan_local
+        )
+        is None
+    )
+    assert fail_pool.calls < 4
+
+    # Concurrent spawn lock fails over cleanly to serial instead of sharing the pool.
+    with scan_pool._SPAWN_JOB_LOCK:
+        assert (
+            scan_pool.map_scan_jobs_spawned(
+                jobs, tmp_path, retained, (), True, {}, scan_local
+            )
+            is None
+        )
+
+    # Off-by-one: when scan=None and len(chunks) == replicas + 1, windowed dispatch still engages.
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, None, retained), 2) is True
+    )
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, scan_local, retained), 2)
+        is False
+    )
+
+    # Direct _collect_windowed_batches with max_in_flight=0 clamps to 1 without infinite loop.
+    tiny_pool = BoundedPool(fail_first=False)
+    tiny_chunk = (tmp_path, retained, (), True, {}, None, [jobs[0][:4]])
+    got = scan_pool._collect_windowed_batches(tiny_pool, [tiny_chunk], None, 0)
+    assert len(got) == 1 and got[0] is not None
+
+    # Legitimate parent scan_fn error propagates without retiring the healthy spawn pool.
+    retired = []
+    monkeypatch.setattr(
+        worker_budget, "retire_spawn_pool", lambda *a, **kw: retired.append(a)
+    )
+    monkeypatch.setattr(
+        worker_budget, "persistent_spawn_pool", lambda _s: BoundedPool(fail_first=False)
+    )
+
+    def failing_local(path, *_):
+        raise ValueError("local-boom")
+
+    with pytest.raises(ValueError, match="local-boom"):
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, failing_local
+        )
+    assert retired == []
+
+
+def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
+    import ast
+    from factoryline import (
+        import_context as ic,
+        intent_quality as iq,
+        review_audits as audit,
+        review_integrity as ri,
+        semantic_credential_sensor as scs,
+    )
+
+    # 1. _fast_implementation_mock_findings preserves production mock detection & fixture/test exclusions.
+    src = (
+        "import pytest\n"
+        "from unittest.mock import MagicMock\n"
+        "def prod():\n"
+        "    return MagicMock()\n"
+        "@pytest.fixture\n"
+        "def fx():\n"
+        "    return MagicMock()\n"
+        "def test_ok():\n"
+        "    return MagicMock()\n"
+    )
+    findings = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(src), src
+    )
+    mock_hits = [f for f in findings if f["code"] == "QUALITY_PRODUCTION_MOCK"]
+    assert len(mock_hits) == 1 and mock_hits[0]["line"] == 4
+    ordered = src + "first = MagicMock()\nsecond = MagicMock()\n"
+    hits = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(ordered), ordered
+    )
+    assert [f["line"] for f in hits if f["code"] == "QUALITY_PRODUCTION_MOCK"] == [
+        4,
+        10,
+        11,
+    ]
+
+    # 2. _security_scope_request_aliases preserves local import & global shadowing inside functions.
+    req_src = (
+        "import flask as f\n"
+        "def no_imp(x):\n"
+        "    y = x\n"
+        "    return y\n"
+        "def with_imp():\n"
+        "    a = 1\n"
+        "    import django as f\n"
+        "    b = f\n"
+    )
+    tree = ast.parse(req_src)
+    ic.bind_security_call_scopes(tree)
+    fn_no, fn_with = tree.body[1], tree.body[2]
+    token = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(tree)
+    )
+    try:
+        a1 = scs._security_scope_request_aliases(fn_no, {"f": "flask"}, fn_no.body[1])
+        a2 = scs._security_scope_request_aliases_uncached(
+            fn_no, {"f": "flask"}, fn_no.body[1]
+        )
+        assert a1 == a2 == {"f": "flask"}
+        b1 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b1_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b2 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        b2_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        assert b1 == b1_u == {} and b2 == b2_u == {"f": "django"}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
+
+    # 3. _prepare_test_oracle_scan skips non-test files but still catches unittest.TestCase in any file.
+    prod_tree = ast.parse("def helper():\n    assert 1 == 1\n")
+    ut_tree = ast.parse(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_empty(self):\n        x = 1\n"
+    )
+    assert audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree) == []
+    ut_findings = audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", ut_tree)
+    assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in ut_findings)
+
+    # 4. EGM regression: stale oracle fixture sidecars are cleared on non-test skip.
+    prod_tree._oracle_async_runner_fixtures = {"stale": True}
+    prod_tree._oracle_mock_fixture_provenance = {"stale": True}
+    audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree)
+    assert not hasattr(prod_tree, "_oracle_async_runner_fixtures")
+    assert not hasattr(prod_tree, "_oracle_mock_fixture_provenance")
+
+    # 5. EGM regression: _security_scope_request_aliases without bind_security_call_scopes
+    # still pops non-import assignment shadowing matching the uncached path.
+    unbound_tree = ast.parse(
+        "import flask as f\ndef shadow():\n    f = object()\n    return f\n"
+    )
+    unbound_fn = unbound_tree.body[1]
+    tok2 = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(unbound_tree)
+    )
+    try:
+        u1 = scs._security_scope_request_aliases(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        u2 = scs._security_scope_request_aliases_uncached(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        assert u1 == u2 == {}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(tok2)
+
+    # 6. EGM regression: _valid_owned_roots handles unhashable list roots without TypeError drain.
+    from types import SimpleNamespace
+
+    n = ast.Pass()
+    qf = SimpleNamespace(nodes={id(n): (n, n)})
+    assert scan_pool._valid_owned_roots(qf, [n]) is True
+    assert scan_pool._valid_owned_roots(qf, (n,)) is True
+    assert (n,) in qf.valid_roots
+
+    # 7. EGM regression: _helper_has_oracle keeps outer aliases for comprehension target shadowing.
+    h_tree = ast.parse(
+        "from mod import check\n"
+        "def wrapper():\n"
+        "    check = lambda x: x\n"
+        "    return [check(x) for check in [1, 2]]\n"
+    )
+    assert not audit._helper_has_oracle(
+        {},
+        h_tree.body[1],
+        {"check": "mod.check"},
+        {"check"},
+        unittest_context=False,
+        require_strong=True,
+    )

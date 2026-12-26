@@ -501,3 +501,80 @@ def test_resolve_imported_ddl_tables_preserves_truncated_evidence(tmp_path):
         == []
     )
     assert result == {"status": "INCOMPLETE", "gaps": ["query_table_unresolved:items"]}
+
+
+def test_selected_ddl_imports_skip_probes_but_other_paths_stay_checked(
+    tmp_path, monkeypatch
+):
+    from factoryline import intent_quality as iq
+
+    probes = []
+    resolutions = []
+    resolve = Path.resolve
+
+    def record_resolution(path, *args, **kwargs):
+        if path == tmp_path:
+            resolutions.append(path)
+        return resolve(path, *args, **kwargs)
+
+    def reject(root, resolved, rel):
+        probes.append(rel)
+        return False
+
+    monkeypatch.setattr(Path, "resolve", record_resolution)
+    monkeypatch.setattr(iq, "_safe_candidate_file", reject)
+    selected = {
+        "a.py": b"import local\nfrom other import item\nimport other\n",
+        "b.py": b"import other\n",
+        "local.py": b"",
+    }
+    iq._collect_per_file_ddl_resolutions(
+        tmp_path,
+        ["a.py", "b.py"],
+        selected,
+        None,
+        set(),
+        {},
+        "sqlite",
+        _read_source,
+        iq,
+    )
+    assert "local.py" not in probes
+    assert "local/__init__.py" in probes
+    assert probes.count("other.py") == 2
+    assert resolutions == [tmp_path]
+
+
+def test_ddl_candidate_one_probe_and_rechecks_after_changes(tmp_path, monkeypatch):
+    from factoryline import intent_quality as iq
+
+    original = Path.stat
+    reads = []
+    target = tmp_path / "schema.py"
+    resolved = tmp_path.resolve()
+
+    def count(path, *args, **kwargs):
+        if path == target:
+            reads.append(kwargs.get("follow_symlinks", True))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", count)
+    assert not iq._safe_candidate_file(tmp_path, resolved, target.name)
+    assert reads == [False]
+    target.write_bytes(b"")
+    assert iq._safe_candidate_file(tmp_path, resolved, target.name)
+    assert not iq._safe_candidate_file(tmp_path, resolved, ".")
+
+
+def test_ddl_candidate_rejects_symlink_before_following_it(tmp_path, monkeypatch):
+    import stat
+    from types import SimpleNamespace
+
+    from factoryline import intent_quality as iq
+
+    resolved = tmp_path.resolve()
+    (tmp_path / "schema.py").write_bytes(b"")
+    monkeypatch.setattr(
+        Path, "lstat", lambda self: SimpleNamespace(st_mode=stat.S_IFLNK)
+    )
+    assert not iq._safe_candidate_file(tmp_path, resolved, "schema.py")

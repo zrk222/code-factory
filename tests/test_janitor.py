@@ -781,6 +781,61 @@ def _janitor_fixture_ledger(home, cli_ops, signer):
     )
 
 
+def test_janitor_git_timeout_preserves_process_contract(tmp_path, monkeypatch):
+    from subprocess import TimeoutExpired
+
+    from factoryline import cli_ops, repo_coordination
+
+    def timeout(argv, **options):
+        raise TimeoutExpired(
+            argv, options["timeout"], output=b"partial", stderr=b"error"
+        )
+
+    monkeypatch.setattr(repo_coordination.subprocess, "run", timeout)
+    with pytest.raises(TimeoutExpired) as failure:
+        cli_ops._janitor_git(tmp_path, "status")
+    assert isinstance(failure.value, repo_coordination.WORKSPACE_GIT_ERRORS)
+    assert failure.value.timeout == 30
+    assert failure.value.stdout == b"partial" and failure.value.stderr == b"error"
+
+
+def test_janitor_core_guard_isolates_git_environment(tmp_path, monkeypatch):
+    from factoryline import cli_ops
+
+    _janitor_make_repo(tmp_path)
+    expected = _janitor.guard(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated"))
+    assert cli_ops._janitor_core_guard(tmp_path) == expected
+
+
+def test_janitor_hsf_command_preserves_argv_and_directory(tmp_path):
+    import sys
+
+    from factoryline import cli_ops
+
+    code = "import json,os,sys;print(json.dumps([os.getcwd(),sys.argv[1:]]))"
+    result = cli_ops._janitor_hsf_command(sys.executable, tmp_path, ["-c", code, "a b"])
+    assert result == [str(tmp_path), ["a b"]]
+
+
+@pytest.mark.parametrize(
+    "reason", ["stage timed out", "launch failed", "cleanup unconfirmed"]
+)
+def test_janitor_rejects_unconfirmed_child_results(tmp_path, monkeypatch, reason):
+    from factoryline import assembly_process, cli_ops
+
+    def failed(*args, **kwargs):
+        assert kwargs["timeout"] == 90
+        return {"ok": False, "reason": reason, "stdout": b"[]", "exit_code": 0}
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", failed)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated"))
+    with pytest.raises(ValueError, match="isolated Git snapshot"):
+        cli_ops._janitor_core_guard(tmp_path)
+    with pytest.raises(ValueError, match="HSF policy failed"):
+        cli_ops._janitor_hsf_command("hsf", tmp_path, [])
+
+
 def test_janitor_hsf_rotation_uses_signed_ledger(tmp_path, janitor_signers):
     import shutil
 

@@ -6,6 +6,8 @@ Check a change beside the thread that produced it. For parallel feature work, ke
 
 Keep the thread focused by sharing the verdict first. In a three-report CLI sample, CF briefs used [35,253 fewer input tokens](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#tracked-session) (36,124 to 871) and kept every verdict.
 
+[Compare the same two reports in Codex, Claude Code and Antigravity](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint). The briefs used 3,116 tokens versus 5,247 for the full reports in a local adapter test.
+
 Install Code Factory and its bricks on the T3 Code environment that owns the
 project. Run `factory doctor --strict` there to check the active installation.
 
@@ -20,9 +22,10 @@ project. Run `factory doctor --strict` there to check the active installation.
 3. Run **Open Code Factory activity** in the same thread. Open its running
    server in the thread Browser pane. Use the exact loopback URL printed by the
    terminal if port discovery has yet to list it.
-4. Run `factory assemble FEATURE` or `factory continue FEATURE` in that
-   worktree. Each brick shows its observed stage. **Open evidence** opens Graph
-   Ops for receipts and gate state.
+4. Give `factory.next_action` the agreed `feature` ID. In that thread’s
+   worktree, use Live to run `preview_argv`, then the authorized
+   `continue_argv` unchanged. Keep `--handoff-id` so another thread’s checkout
+   cannot accept the preview. **Open evidence** shows receipts and gate state.
 
 ## Follow a thread in T3 Inbox
 
@@ -98,9 +101,11 @@ The active brick shows a sampled basename for supported file operations. Very
 short operations may finish between refreshes. Usage is per thread, not per app.
 These views share local user permissions and do not isolate credentials.
 
-For a T3 or Claude Code turn, use `factory continue FEATURE --root . --summary-json`.
-Read `status` and `next_action` before continuing. At `waiting_for_human`, surface
-the requested decision and pause. Inspect native receipts in Graph Ops for detail.
+Without the full MCP profile, preview in the T3 or Claude Code terminal with
+`factory continue FEATURE --root . --summary-json --dry-run`. Run only the
+returned `continue_argv` when authorized. Stop if it is missing. Read `status`
+and `next_action`. At `waiting_for_human`, surface the decision and pause. Use
+the returned `resume_argv` after approval. A changed spec needs a new preview.
 
 ## See AppForge mobile designs in T3
 

@@ -22,7 +22,7 @@ from .import_context import (
     _bound_names as _bound_names,
     provider_imports,
 )
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1369,13 +1369,17 @@ def _literal_credential_candidate(node, target):
 def _literal_assignment_diagnostic(
     relative: str, node: ast.Assign | ast.AnnAssign, target: ast.expr, aliases=None
 ) -> dict[str, Any] | None:
-    from .captured_security_audit import captured_noncredential_assignment
+    from .captured_security_audit import (
+        captured_noncredential_assignment,
+    )
 
     if not _literal_credential_candidate(node, target):
         return None
     if captured_noncredential_assignment(node, target, aliases or {}):
         return None
-    if _fixture_secret_key(relative, node, target):
+    from .source_provenance import fixture_secret_key
+
+    if fixture_secret_key(sys.modules[__name__], relative, node, target):
         return _security_finding(
             "SECURITY_TEST_KEY_PLACEHOLDER",
             relative,
@@ -1394,38 +1398,6 @@ def _literal_assignment_diagnostic(
         name=target.id,
         **_credential_role_witness(node, target, aliases or {}),
     )
-
-
-def _fixture_secret_key(relative, node, target):
-    path = Path(relative)
-    return (
-        "tests" in path.parts[:-1]
-        and (path.name == "conftest.py" or path.name.startswith("test_"))
-        and isinstance(target, ast.Name)
-        and target.id == "SECRET_KEY"
-        and isinstance(node.value, ast.Constant)
-        and node.value.value in {"test key", "test-key", "test_key"}
-        and _local_pytest_key(node)
-    )
-
-
-def _local_pytest_key(node):
-    from . import mock_fixture_provenance as provenance
-
-    func = _security_parent(node)
-    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    tree = _security_parent(func)
-    if not isinstance(tree, ast.Module) or len(func.decorator_list) != 1:
-        return False
-    if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(func)):
-        return False
-    audit = sys.modules[__name__]
-    aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-    fixtures = provenance._source_fixture_declarations(tree, aliases, audit)
-    return fixtures.get(func.name) == [
-        (func, True)
-    ] and provenance._pytest_fixture_provider_safe(tree, audit)
 
 
 def _security_parent(node: ast.AST) -> ast.AST | None:
@@ -2619,12 +2591,17 @@ def _helper_has_oracle(
     facts = memo.get(id(node))
     if facts is None or facts[0] is not node or facts[1] is not aliases:
         scoped = _scope_security_aliases(aliases, node)
-        # Lexical bindings only overwrite or remove names. Replaying this scope
-        # cannot add information, including for shadowed or restored imports.
         vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
-        facts = [node, aliases, scoped, None, frozenset(vacuous)]
+        facts = [
+            node,
+            aliases,
+            scoped,
+            None,
+            frozenset(vacuous),
+            tuple(_test_oracle_body_nodes(node, dict(aliases))),
+        ]
         memo[id(node)] = facts
-    nodes = _test_oracle_body_nodes(node, dict(facts[2]))
+    nodes = facts[5]
     if _has_local_assertion(
         node,
         dict(facts[2]),
@@ -4415,7 +4392,10 @@ def _build_oracle_context(
         }
         for caller, target, kind, symbol, strength in sorted(edges)
     ]
+    from .source_provenance import bind_product_imports
+
     validate_initializers()
+    bind_product_imports(root, contexts)
     return contexts, edges
 
 
@@ -5104,6 +5084,15 @@ def _tenant_read_findings(
     ]
 
 
+def _append_oracle_findings(findings, hollow, weak):
+    if hollow is not None and not (
+        weak is not None and hollow["code"] == "QUALITY_UNKNOWN_TEST_ORACLE"
+    ):
+        findings.append(hollow)
+    if weak is not None and not (hollow and hollow["code"] == "QUALITY_HOLLOW_TEST"):
+        findings.append(weak)
+
+
 def _test_oracle_findings(
     relative: str,
     nodes: list[ast.AST],
@@ -5129,6 +5118,17 @@ def _test_oracle_findings(
             isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
             for parent, _child in parents.get(id(node), ())
         ):
+            continue
+        # A test-shaped function in conftest is advisory, not proof of collection.
+        if Path(relative).name == "conftest.py" and not node.decorator_list:
+            hollow = _hollow_test_finding(
+                relative,
+                node,
+                _scope_security_aliases(aliases, node),
+                test_function_patterns=collection_settings["python_functions"],
+            )
+            if hollow is not None:
+                findings.append(hollow)
             continue
         if not _collected_test_function(
             relative,
@@ -5195,14 +5195,7 @@ def _test_oracle_findings(
             weak_helper_names=weak_helper_names,
             test_function_patterns=collection_settings["python_functions"],
         )
-        if hollow is not None and not (
-            weak is not None and hollow["code"] == "QUALITY_UNKNOWN_TEST_ORACLE"
-        ):
-            findings.append(hollow)
-        if weak is not None and not (
-            hollow and hollow["code"] == "QUALITY_HOLLOW_TEST"
-        ):
-            findings.append(weak)
+        _append_oracle_findings(findings, hollow, weak)
     return findings
 
 
@@ -5444,27 +5437,13 @@ def _security_scan_tree(
         relative, tree, nodes, aliases
     )
     context = oracle_context or {}
-    if security_only:
-        oracle_aliases, helper_names, weak_helper_names = {}, set(), set()
-        unittest_methods, class_helpers = set(), {}
-    else:
-        oracle_aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-        tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
-        tree._oracle_mock_fixture_provenance = context.get(
-            "mock_fixture_provenance", {}
-        )
-        helper_memo: dict = {}
-        local_helpers = _local_assertion_helpers(tree, oracle_aliases, memo=helper_memo)
-        helper_names = local_helpers | set(context.get("helpers", ()))
-        weak_helper_names = _local_weak_assertion_helpers(
-            tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
-        ) | set(context.get("weak_helpers", ()))
-        unittest_methods = _unittest_test_methods(tree, oracle_aliases)
-        for cls in tree.body:
-            if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
-                unittest_methods.update(id(method) for method in cls.body)
-        class_helpers = _class_oracle_helpers(tree, oracle_aliases, unittest_methods)
+    oracle = None
+    if not security_only:
+        from .runtime_audit_stateful import _prepare_test_oracle_scan
 
+        oracle = _prepare_test_oracle_scan(
+            sys.modules[__name__], relative, tree, context, test_file_patterns
+        )
     findings = _tenant_read_findings(
         relative, nodes, tenant_read_calls, aliases, tenant_read_bindings or {}
     )
@@ -5480,22 +5459,20 @@ def _security_scan_tree(
         )
     )
     findings.extend(source_sink_findings)
-    if not security_only:
+    if oracle is not None:
         findings.extend(
             _test_oracle_findings(
                 relative,
                 nodes,
-                oracle_aliases,
-                helper_names,
-                unittest_methods,
-                class_helpers,
-                weak_helper_names,
+                oracle[1],
+                oracle[2],
+                oracle[4],
+                oracle[5],
+                oracle[3],
                 context.get("click_runners", set()),
                 context.get("typecheck", False),
                 test_file_patterns,
-                _pytest_inherited_method_ids(
-                    tree, context.get("pytest_inherited", set())
-                ),
+                oracle[6],
                 context.get("flask_apps", set()),
                 context.get("callback_invokers", {}),
                 context,
@@ -5511,6 +5488,9 @@ def _security_scan_tree(
     from .security_sensors import enterprise_security_findings
 
     findings.extend(enterprise_security_findings(path, relative, tree, source_text))
+    if consumer := context.get("product_consumer"):
+        for finding in findings:
+            finding["product_consumer"] = consumer
     retain_native_observations(tree, path, findings)
     return findings
 
@@ -5719,6 +5699,11 @@ def _scan_security_sources_inner(
     snapshot_rows = {}
 
     scan_progress(phase="Python context", total=len(files))
+    stats = _SCAN_STATS.get()
+    if stats and stats.get("_scan_deadline") is not None:
+        from .audit_action_refs import warm_scan_pool
+
+        warm_scan_pool(stats)
 
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""
@@ -5786,9 +5771,7 @@ def _scan_security_sources_inner(
     findings.sort(
         key=lambda item: (item["path"], item["line"], item["code"], item["column"])
     )
-    counts: dict[str, int] = {}
-    for finding in findings:
-        counts[finding["code"]] = counts.get(finding["code"], 0) + 1
+    counts = dict(Counter(finding["code"] for finding in findings))
     if primitive_source_bytes_out is not None:
         captured_application = _app_source_bytes(
             workspace,
