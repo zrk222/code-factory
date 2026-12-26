@@ -5429,17 +5429,17 @@ def _spawn_scan_chunks(
             return None
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
-    buckets = [[] for _ in range(bucket_count)]
-    loads = [0] * bucket_count
+    if len(cleaned) >= 64 and workers > 1:
+        bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
+    buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
     for item in ranked:
         slot = min(range(bucket_count), key=loads.__getitem__)
         buckets[slot].append(item)
         loads[slot] += len(retained.get(item[0]) or b"") or 1
     head = (workspace, sources, *settings)
-    if precomputed is not None:
-        return [(*head, bucket, precomputed) for bucket in buckets if bucket]
-    return [(*head, bucket) for bucket in buckets if bucket]
+    tail = (precomputed,) if precomputed is not None else ()
+    return [(*head, bucket, *tail) for bucket in buckets if bucket]
 
 
 def _local_scan_batch(chunks, local):
