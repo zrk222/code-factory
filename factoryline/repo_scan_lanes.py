@@ -340,9 +340,8 @@ class _KeptScanRows:
         self.before = self.first + len(self.second)
         scan_progress(python_files_reused=self.first)
         # A worker pool can hit the limit before any chunk returns a row.
-        self.stats["serial_rows"] = saved.get("first") == self.first
+        self.stats["serial_rows"] = saved.get("spawn_pending") is True
         self.stats["keep_row"], self.stats["second_pass"] = self.keep, self
-        self._write()
 
     def lookup(self, relative, data, tree, patterns):
         if relative in self.rows:
@@ -395,8 +394,8 @@ class _KeptScanRows:
             if urgent:
                 self.reserve -= self.cost
 
-    def _write(self):
-        kept = {"first": self.first, "rows": self.rows, "second": self.second}
+    def _write(self, *, spawn_pending=False):
+        kept = dict(rows=self.rows, second=self.second, spawn_pending=spawn_pending)
         text = json.dumps(kept)
         with suppress(OSError):
             stored = self._stamp() == self.stamp and _seal_python_scan(
