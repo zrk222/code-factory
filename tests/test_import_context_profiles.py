@@ -2928,3 +2928,336 @@ def test_indexed_schedule_matches_segment_comparison_and_refuses_partial_batches
     monkeypatch.setattr(reuse, "evaluate_proofs", lambda *a, **kw: {"items": []})
     with pytest.raises(ValueError):
         plan_incremental(tmp_path, manifest)
+
+
+def test_import_context_prep_cold_repeat_one_edit_parity(tmp_path):
+    """Verify cold, repeat-cached, and one-edit oracle prep parity on a bounded fixture."""
+    pkg = tmp_path / "pkg"
+    sub = pkg / "sub"
+    tests_dir = tmp_path / "tests"
+    sub.mkdir(parents=True)
+    tests_dir.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (sub / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "base.py").write_text(
+        "class BaseContract:\n    def check(self, x):\n        return x > 0\n",
+        encoding="utf-8",
+    )
+    (pkg / "helpers.py").write_text(
+        "def assert_positive(val):\n    assert val > 0\n",
+        encoding="utf-8",
+    )
+    service = sub / "service.py"
+    service.write_text(
+        "import os\nimport json\nimport sqlite3\n"
+        "from pkg.base import BaseContract\n\n"
+        "class Service(BaseContract):\n"
+        "    def run(self, x):\n"
+        "        return self.check(x)\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "conftest.py").write_text(
+        "import pytest\n\n@pytest.fixture\ndef sample_val():\n    return 5\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "test_service.py").write_text(
+        "from pkg.helpers import assert_positive\n"
+        "from pkg.sub.service import Service\n\n"
+        "def test_run(sample_val):\n"
+        "    assert_positive(Service().run(sample_val))\n",
+        encoding="utf-8",
+    )
+    files = sorted(tmp_path.rglob("*.py"))
+
+    audit._ORACLE_CONTEXT_CACHE.clear()
+    cold_ctx, _, cold_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    rep_ctx, _, rep_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    assert rep_edges == cold_edges
+    assert rep_ctx.keys() == cold_ctx.keys()
+    for p in cold_ctx:
+        assert rep_ctx[p]["helpers"] == cold_ctx[p]["helpers"]
+
+    # One-line edit must invalidate cache and match uncached recomputation exactly.
+    service.write_text(
+        service.read_text(encoding="utf-8") + "\n# one-line edit\n",
+        encoding="utf-8",
+    )
+    edit_ctx, _, edit_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=True
+    )
+    fresh_ctx, _, fresh_edges, _ = audit._project_oracle_context(
+        tmp_path, files, cache_enabled=False
+    )
+    assert edit_edges == fresh_edges
+    assert edit_ctx.keys() == fresh_ctx.keys()
+    for p in fresh_ctx:
+        assert edit_ctx[p]["helpers"] == fresh_ctx[p]["helpers"]
+
+
+def test_import_probe_batch_ancestor_miss_detects_new_dir_and_mutation(
+    tmp_path, monkeypatch
+):
+    """Ancestor-miss fast path must invalidate on newly created dirs, mutations, or patches."""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    mod = pkg / "mod.py"
+    mod.write_text("VALUE = 1\n", encoding="utf-8")
+    eligible = {mod.resolve(): mod}
+    batch = capture._ImportProbeBatch(tmp_path, eligible)
+
+    # Probe path under absent top-level 'src' directory (ancestor miss).
+    absent = tmp_path / "src" / "pkg" / "mod.py"
+    assert batch.probe(absent, batch.resolved) is None
+    assert str(absent) in batch._fast_misses
+    assert batch.current() is True
+
+    # Creating the missing ancestor directory invalidates current() immediately.
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    assert batch.current() is False
+    src_dir.rmdir()
+    assert batch.current() is True
+
+    # Resolve cache hits cleanly and clears on ALL dict mutations (including setdefault/popitem/|=).
+    node = ast.parse("from pkg import mod\n").body[0]
+    first = capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    assert first == mod
+    assert batch._resolve_cache
+    batch[mod.resolve()] = mod
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    batch.setdefault(mod.resolve(), mod)
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    batch |= {mod.resolve(): mod}
+    assert not batch._resolve_cache
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    k_pop, v_pop = batch.popitem()
+    assert not batch._resolve_cache
+    batch[k_pop] = v_pop
+
+    # Monkeypatching _select_resolved_import or captured_import_path bypasses _resolve_cache.
+    capture.resolve_import_source(
+        tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+    )
+    assert batch._resolve_cache
+    with monkeypatch.context() as patch:
+        patch.setattr(capture, "_select_resolved_import", lambda *a, **kw: None)
+        assert (
+            capture.resolve_import_source(
+                tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+            )
+            is None
+        )
+    with monkeypatch.context() as patch:
+        patch.setattr(capture, "captured_import_path", lambda *a, **kw: False)
+        assert (
+            capture.resolve_import_source(
+                tmp_path, pkg / "caller.py", node, "pkg", batch, "mod", captured=False
+            )
+            is None
+        )
+
+    # Case-mismatched existing ancestor (e.g. Src/ vs src/) must NOT false-miss via _fast_misses.
+    alt = tmp_path / "AltCase"
+    alt.mkdir()
+    alt_mod = alt / "m.py"
+    alt_mod.write_text("Z = 1\n", encoding="utf-8")
+    cb = capture._ImportProbeBatch(tmp_path, {alt_mod.resolve(): alt_mod})
+    assert not capture._batch_ancestor_miss(
+        cb, tmp_path / "altcase" / "m.py", cb.resolved
+    )
+
+    # Swapping helper after fast misses invalidates current() and fresh batches use patched helper.
+    calls = []
+
+    def fake_live(choice, root):
+        calls.append(choice)
+        return None
+
+    batch.helper = fake_live
+    assert batch.current() is False
+    monkeypatch.setattr(capture, "live_import_path", fake_live)
+    fresh_batch = capture._ImportProbeBatch(tmp_path, eligible)
+    assert (
+        capture.resolve_import_source(
+            tmp_path,
+            pkg / "caller.py",
+            node,
+            "pkg",
+            fresh_batch,
+            "mod",
+            captured=False,
+        )
+        is None
+    )
+    assert calls
+
+
+def test_bound_names_and_ast_parent_map_parity_with_subclasses_and_walrus():
+    """Fast _bound_names and _ast_parent_map must match stock AST semantics exactly."""
+    src = (
+        "import os, sys as s\n"
+        "from pkg.mod import a as b\n"
+        "from pkg.mod2 import *\n"
+        "x = [i for i in items if (y := i)]\n"
+        "try:\n"
+        "    pass\n"
+        "except ValueError as err:\n"
+        "    pass\n"
+        "def fn(p):\n"
+        "    inner = 1\n"
+        "match val:\n"
+        "    case [head, *tail]:\n"
+        "        pass\n"
+        "    case {'k': v, **rest}:\n"
+        "        pass\n"
+    )
+    tree = ast.parse(src)
+    assert capture._bound_names(tree.body[0]) == {"os", "s"}
+    assert capture._bound_names(tree.body[1]) == {"b"}
+    assert capture._bound_names(tree.body[2]) == {"*"}
+    assert capture._bound_names(tree.body[3]) == {"x", "y"}
+    assert capture._bound_names(tree.body[4]) == {"err"}
+    assert capture._bound_names(tree.body[5]) == {"fn"}
+    assert capture._bound_names(tree.body[6]) == {"head", "tail", "v", "rest"}
+
+    class SubName(ast.Name):
+        pass
+
+    class SubStore(ast.Store):
+        pass
+
+    custom = ast.Assign(
+        targets=[SubName(id="custom_var", ctx=SubStore())], value=ast.Constant(1)
+    )
+    assert capture._bound_names(custom) == {"custom_var"}
+    # Falsy Name.id must NOT be added, and Constant with AST value must still be walked.
+    empty_assign = ast.Assign(
+        targets=[ast.Name(id="", ctx=ast.Store())],
+        value=ast.Constant(value=ast.Name(id="hidden_var", ctx=ast.Store())),
+    )
+    assert capture._bound_names(empty_assign) == {"hidden_var"}
+
+    nodes = (
+        tuple(ast.walk(tree))
+        + (custom, custom.targets[0], custom.value)
+        + (
+            empty_assign,
+            empty_assign.targets[0],
+            empty_assign.value,
+            empty_assign.value.value,
+        )
+    )
+    expected_by_id = {
+        id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
+    }
+    expected_by_obj = {
+        child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
+    }
+    assert capture._ast_parent_map(nodes, by_id=True) == expected_by_id
+    assert capture._ast_parent_map(nodes, by_id=False) == expected_by_obj
+
+
+def test_db_python_fast_paths_preserve_sqlite_safety_and_context_exports():
+    """Optimized DB symbol, safety, and activity checks must preserve exact outcomes."""
+    from types import SimpleNamespace
+
+    plain = ast.parse("def f(x):\n    return x + 1\n")
+    safe_sql = ast.parse(
+        "import sqlite3\ndef run(conn):\n    return conn.execute('SELECT 1')\n"
+    )
+    mut_sql = ast.parse("import sqlite3\nsetattr(sqlite3, 'connect', fake)\n")
+    star_sql = ast.parse("import sqlite3\nfrom other import *\n")
+    super_sql = ast.parse("import sqlite3\nsuper = 1\n")
+
+    scope = SimpleNamespace(nodes={}, symbols={}, meta={}, cm_cache={}, remaining=50000)
+    token = capture._DB_PROJECTION.set(scope)
+    try:
+        assert capture._db_python_symbols(plain) == ({}, set())
+        assert plain in scope.symbols
+        assert capture._db_python_sqlite_module_safety(plain) == (True, True, True)
+        assert capture._db_python_sqlite_module_safety(safe_sql) == (
+            False,
+            False,
+            False,
+        )
+        assert capture._db_python_sqlite_module_safety(mut_sql) == (True, False, False)
+        assert capture._db_python_sqlite_module_safety(star_sql) == (True, True, True)
+        assert capture._db_python_sqlite_module_safety(super_sql) == (
+            False,
+            False,
+            True,
+        )
+        assert capture._db_node_has_db_activity(plain.body[0], {}) is False
+        assert (
+            capture._db_node_has_db_activity(safe_sql.body[1], {"sqlite3": "sqlite3"})
+            is True
+        )
+        # Exhausted remaining budget must not cache empty symbols unconditionally.
+        scope.remaining = 0
+        plain2 = ast.parse("x = 1\n")
+        assert capture._db_python_symbols(plain2) == ({}, set())
+        assert plain2 not in scope.symbols
+    finally:
+        capture._DB_PROJECTION.reset(token)
+
+
+def test_new_import_context_helpers_bound_in_cache_epochs(tmp_path, monkeypatch):
+    """Every new optimization helper must participate in cache epoch invalidation."""
+    from factoryline import context_protocol_audit as cpa
+
+    res_helpers = capture.import_resolution_helpers()
+    fp_helpers = capture._fingerprint_epoch_helpers()
+    db_helpers = capture._db_context_traversal_refactor_helpers()
+    for fn in (
+        capture._batch_ancestor_miss,
+        capture._batch_dir_cf,
+        capture._batch_resolve_stock,
+        capture._clear_resolve_op,
+        capture._probe_name,
+        capture._scan_dir_names,
+        capture.batch_probe_import_path,
+        capture.batch_probes_current,
+    ):
+        assert fn in res_helpers
+    for fn in (
+        capture._ast_parent_map,
+        capture._walk_bound_names,
+        capture._is_plain_const,
+        capture._push_ast_children,
+        capture._stock_ast_fields,
+        capture._fp_loc_tail,
+        capture._fp_ctx_str,
+    ):
+        assert fn in fp_helpers
+    for fn in (
+        capture._ast_parent_map,
+        capture._is_plain_const,
+        capture._push_ast_children,
+        capture._stock_ast_fields,
+        capture._attrs,
+    ):
+        assert fn in db_helpers
+    assert not [
+        h
+        for h in res_helpers
+        if callable(h) and "<locals>" in getattr(h, "__qualname__", "")
+    ]
+
+    before = audit._oracle_context_cache_key(tmp_path, [], {})
+    assert cpa._persistent_key(before)
+    monkeypatch.setattr(capture, "_batch_ancestor_miss", lambda *a, **kw: False)
+    assert audit._oracle_context_cache_key(tmp_path, [], {}) != before
