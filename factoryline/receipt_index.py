@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+import os
 import json
 import re
 from pathlib import Path, PurePosixPath
@@ -38,6 +39,46 @@ _MAX_STEP_PATHS = 20
 _MAX_STEPS = 40
 _TRACE_INPUT = re.compile(r"^sha256:[0-9a-f]{64}$")
 _TRACE_TOKEN = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+
+
+ASSEMBLY_FLAGS = ("--root", ".", "--summary-json", "--handoff-id")
+
+
+def assembly_input_id(root: Path, feature: object) -> str | None:
+    """Bind IDE arguments to this checkout and spec without disclosing either."""
+    if not isinstance(feature, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
+    ):
+        raise ValueError("Expected an explicit Assembly feature ID")
+    spec = root / "specs" / f"{feature}.md"
+    try:
+        if spec.resolve() != spec or not spec.is_file():
+            return None
+        digest = hashlib.sha256(os.fsencode(os.path.normcase(spec)) + b"\0")
+        with spec.open("rb") as source:
+            for chunk in iter(lambda: source.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except (OSError, RuntimeError):
+        return None
+
+
+def assembly_scope(target):
+    """Link valid feature retries without using a previous spec as authorization."""
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    root, args = target
+    if not isinstance(args, tuple) or len(args) < 7 or args[0] != "continue":
+        return None
+    if args[7:] not in ((), ("--dry-run",)) or args[2:6] != ASSEMBLY_FLAGS:
+        return None
+    try:
+        if args[6] and assembly_input_id(Path(root), args[1]) == args[6]:
+            key = b"\0".join(map(os.fsencode, (root, *args[:2], *args[7:])))
+            return hashlib.sha256(key).hexdigest()
+    except ValueError:
+        pass
+    return None
 
 
 def _mutation_identity(activation, proof):

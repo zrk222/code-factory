@@ -5692,6 +5692,108 @@ def test_ide_assembly_retry_only_for_matching_work_and_never_for_a_preview(
         mcp_setup.require_assembly_ready(tmp_path, args)
 
 
+def test_bound_assembly_repair_across_spec_edit_keeps_other_work_blocked(
+    tmp_path, monkeypatch, capsys
+):
+    from factoryline import cli, continuation, ide_playbook, live_activity as live, mcp
+    from factoryline.mcp_setup import assembly_handoff
+
+    root = tmp_path.resolve()
+    monkeypatch.chdir(root)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "assembly-repair")
+    spec = root / "specs" / "cart.md"
+    spec.parent.mkdir()
+    spec.write_text("# Initial", encoding="utf-8")
+    (spec.parent / "other.md").write_text("# Other", encoding="utf-8")
+    folder = live.live_directory(root, create=True)
+
+    def request(feature="cart"):
+        params = {"name": "factory.next_action", "arguments": {"feature": feature}}
+        return json.loads(mcp._tools_call(root, params)["content"][0]["text"])
+
+    def finish(argv, code):
+        target = live.retry_target(root, "factory", "continue", argv[1:])
+        op = live.LiveOperation(
+            folder, "factory", "continue", "terminal", target=target
+        )
+        op.record(status="finished", exit_code=code)
+        return op
+
+    def blocked():
+        return bool(ide_playbook._open_failure(root, "", "terminal"))
+
+    def preview(root, feature, dry_run):
+        assert dry_run and feature == "cart"
+        return dict(
+            root=str(root),
+            feature=feature,
+            dry_run=True,
+            run_id="preview",
+            stages=[],
+            paused_at=None,
+        )
+
+    monkeypatch.setattr(continuation, "assemble", preview)
+    old = assembly_handoff(root, "cart")["continue_argv"]
+    first = finish(old, 1)
+    assert blocked()
+    assert request()["continue_argv"] == old
+    assert request()["repair"] is True
+    assert request("other")["state"] == "BLOCK"
+    spec.write_text("# Corrected", encoding="utf-8")
+    assert cli.main(old[1:]) == 2
+    assert "Workspace or spec changed" in capsys.readouterr().err
+    fresh = request()
+    execute = fresh["continue_argv"]
+    assert execute != old
+    assert cli.main(fresh["preview_argv"][1:]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    assert cli.main(["continue", "cart", "--dry-run", "--summary-json"]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    finish(fresh["preview_argv"], 0)
+    finish(assembly_handoff(root, "other")["continue_argv"], 0)
+    paused = finish(execute, 3)
+    assert blocked()
+    second = finish(execute, 0)
+    assert not blocked()
+    assert first.state["target_sha256"] != second.state["target_sha256"]
+    live._retire_operation(first.path, first.state)
+    live._retire_operation(paused.path, paused.state)
+    live._retire_operation(second.path, second.state)
+    assert not blocked()
+    finish(fresh["preview_argv"], 1)
+    spec.write_text("# Revised again", encoding="utf-8")
+    retry = request()
+    assert retry["repair"] and retry["continue_argv"] is None
+    assert request("other")["state"] == "BLOCK"
+    fresh = assembly_handoff(root, "cart")
+    execute = fresh["continue_argv"]
+    assert cli.main(execute[1:]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+    assert cli.main(["continue", "cart", "--dry-run", "--summary-json"]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    assert cli.main(retry["preview_argv"][1:]) == 0
+    assert json.loads(capsys.readouterr().out)["continue_argv"] == execute
+    finish(retry["preview_argv"], 0)
+    assert not blocked()
+    assert request()["continue_argv"] == execute
+    # A pre-upgrade record can only match the original exact argument digest.
+    legacy = finish(execute, 1)
+    legacy.state.pop("assembly_scope_sha256")
+    live._retire_operation(legacy.path, legacy.state)
+    assert blocked()
+    assert request()["continue_argv"] == execute
+    followup = finish(execute, 0)
+    assert not blocked()
+    live._retire_operation(followup.path, followup.state)
+    assert not blocked()
+    finish(execute, 1)
+    finish(assembly_handoff(root, "other")["continue_argv"], 1)
+    assert request()["state"] == "BLOCK"
+    assert cli.main(fresh["preview_argv"][1:]) == 2
+    assert "Repair the open CF failure" in capsys.readouterr().err
+
+
 def test_antigravity_counts_delivered_findings_once_and_keeps_hosts_separate(
     tmp_path, monkeypatch
 ):

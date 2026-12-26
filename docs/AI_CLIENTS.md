@@ -31,6 +31,11 @@ At a human gate, wait for the decision before using `resume_argv`. Both commands
 retain the workspace and spec binding. A changed spec requires a fresh preview.
 Signing, publication and paid reviews require their own authorization.
 
+If a stage fails, fix its cause and request the same feature again in that
+checkout. CF binds the new preview to the current spec. A failed preview must
+pass before execution can resume. A successful preview never clears a failed
+execution. Other open failures still block the handoff.
+
 ## Prerequisites
 
 Install the published package in the same environment that the client can

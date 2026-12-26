@@ -812,10 +812,11 @@ def _first_open(live: Any, root: Path, own="") -> tuple[str, str] | None:
         events, _ = live._workspace_operations(
             root, strict=True, locate=lambda _: directory
         )
+        allowed = own if isinstance(own, frozenset) else {own}
         rows = [
             {"heartbeat_at": None, **row}
             for row in events
-            if own not in (row["action"], live._retry_key(row))
+            if allowed.isdisjoint((row["action"], live._retry_key(row)))
             and row["status"] != "running"
         ]
         live._command_activity(rows)

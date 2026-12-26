@@ -12,9 +12,6 @@ import sysconfig
 from tempfile import NamedTemporaryFile
 import os
 
-from .protocol import ASSEMBLY_STAGE_KEYS
-
-
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
 MCP_SETUP_MARKER = "FACTORY_MCP_CONFIG_READY"
 MCP_SETUP_MARKERS = (
@@ -24,23 +21,9 @@ MCP_SETUP_MARKERS = (
     "MCP_COPY_ONLY",
     "MCP_CLIENT_CONFIG_COPYABLE",
 )
-_CLIENTS = (
-    "generic",
-    "claude",
-    "deepseek",
-    "jetbrains",
-    "muse",
-    "vscode",
-    "cursor",
-    "opencode",
-    "codex",
-    "junie",
-    "copilot",
-    "devin",
-    "blitzy",
-    "mastra",
-    "t3",
-    "antigravity",
+_CLIENTS = tuple(
+    "generic claude deepseek jetbrains muse vscode cursor opencode codex junie "
+    "copilot devin blitzy mastra t3 antigravity".split()
 )
 DEVIN_TOOLS = (
     "verify_claim",
@@ -71,23 +54,16 @@ def _workspace(root: Path | str) -> Path:
     return workspace
 
 
-def _handoff_id(root: Path, feature: object) -> str | None:
-    """Bind IDE arguments to this checkout and spec without disclosing either."""
-    if not isinstance(feature, str) or not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature
-    ):
-        raise McpSetupError("Expected an explicit Assembly feature ID")
-    spec = root / "specs" / f"{feature}.md"
+def _receipts():
+    """Keep Assembly dependencies out of the IDE's MCP startup path."""
+    return import_module(".receipt_index", __package__)
+
+
+def _handoff_id(root, feature):
     try:
-        if spec.resolve() != spec or not spec.is_file():
-            return None
-        digest = sha256(os.fsencode(os.path.normcase(spec)) + b"\0")
-        with spec.open("rb") as source:
-            for chunk in iter(lambda: source.read(65536), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-    except (OSError, RuntimeError):
-        return None
+        return _receipts().assembly_input_id(root, feature)
+    except ValueError as exc:
+        raise McpSetupError(str(exc)) from exc
 
 
 def verify_assembly_handoff(root, feature, expected, retry=()):
@@ -100,31 +76,35 @@ def verify_assembly_handoff(root, feature, expected, retry=()):
     require_assembly_ready(workspace, retry)
 
 
-def require_assembly_ready(root, retry=()):
+def require_assembly_ready(root, retry=(), *previews):
     """Use the same failure ledger for native IDE commands and MCP."""
     rules = import_module(".ide_playbook", __package__)
     workspace = Path(root).resolve()
-    own = ""
-    if retry:
+    own = set()
+    for attempt in (retry, *previews):
+        if not attempt:
+            continue
         live = rules._live_module()
-        target = live.retry_target(workspace, "factory", retry[0], retry)
+        action = attempt[0]
+        target = live.retry_target(workspace, "factory", action, attempt)
         if target:
-            own = ("factory", retry[0], live.compat_sha(target))
-    if rules._open_failure(workspace, "", "terminal", own):
+            own.add(("factory", action, live.compat_sha(target)))
+            if action == "continue" and (scope := _receipts().assembly_scope(target)):
+                own.add(("factory", "continue", scope))
+    if rules._open_failure(workspace, "", "terminal", frozenset(own)):
         raise McpSetupError("Repair the open CF failure before resuming Assembly.")
 
 
 def assembly_handoff(root: Path, feature: object) -> dict[str, object]:
     """Render the local CLI route. Only CF may resolve gates and execute stages."""
+    stages = import_module(".protocol", __package__).ASSEMBLY_STAGE_KEYS
     binding = _handoff_id(root, feature)
-    argv = ["factory", "continue", feature, "--root", ".", "--summary-json"]
-    if binding:
-        argv.extend(["--handoff-id", binding])
+    argv = ["factory", "continue", feature, *_receipts().ASSEMBLY_FLAGS, binding]
     return {
         "marker": "FACTORY_ASSEMBLY_HANDOFF",
         "feature": feature,
         "execution": "NOT_RUN",
-        "stage_order": [f"{module}:{stage}" for module, stage in ASSEMBLY_STAGE_KEYS],
+        "stage_order": [f"{module}:{stage}" for module, stage in stages],
         "preview_argv": [*argv, "--dry-run"] if binding else None,
         "continue_argv": argv if binding else None,
         "next_action": (

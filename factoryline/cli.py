@@ -3097,17 +3097,19 @@ def _continuation_exit_code(report: dict) -> int:
 
 def _continuation_preflight(a):
     """Bind a terminal preview before Assembly sees the spec or runs a stage."""
+    preview = a.summary_json and a.dry_run and not (a.release_contract or a.usage_json)
     if a.handoff_id is not None:
         if a.persist_intent or a.package or a.release_contract or a.usage_json:
             raise ValueError(
                 "An IDE handoff cannot add packaging, policy or usage inputs."
             )
-        _lazy_import("mcp_setup", "verify_assembly_handoff")(
-            a.root, a.feature, a.handoff_id, a.assembly_args
-        )
-    elif not a.dry_run or a.summary_json:
+        if not preview:
+            _lazy_import("mcp_setup", "verify_assembly_handoff")(
+                a.root, a.feature, a.handoff_id, a.assembly_args
+            )
+    elif not preview and (not a.dry_run or a.summary_json):
         _lazy_import("mcp_setup", "require_assembly_ready")(a.root, a.assembly_args)
-    if a.summary_json and a.dry_run and not (a.release_contract or a.usage_json):
+    if preview:
         a.feature, _ = _lazy_import("continuation", "resolve_feature")(
             a.root, a.feature
         )
@@ -3115,10 +3117,17 @@ def _continuation_preflight(a):
             Path(a.root).resolve(), a.feature
         )
         argv = handoff["continue_argv"]
-        if a.handoff_id and (not argv or a.handoff_id != argv[-1]):
+        if a.handoff_id is not None and (not argv or a.handoff_id != argv[-1]):
             raise ValueError(
                 "Workspace or spec changed. Request a fresh Assembly handoff."
             )
+        preview_argv = handoff["preview_argv"]
+        _lazy_import("mcp_setup", "require_assembly_ready")(
+            a.root,
+            argv[1:] if argv else (),
+            preview_argv[1:] if preview_argv else (),
+            a.assembly_args,
+        )
         return argv
     return None
 

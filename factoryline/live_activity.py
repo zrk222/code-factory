@@ -508,16 +508,7 @@ OPERATION_LIMIT = 128
 STALE_RETENTION_SECONDS = 86400
 BRIDGE_ACTIONS = frozenset(
     f"redteam-{name}"
-    for name in (
-        "wire",
-        "status",
-        "doctor",
-        "submit",
-        "jobs",
-        "report",
-        "call",
-        "drop-zone",
-    )
+    for name in "wire status doctor submit jobs report call drop-zone".split()
 )
 OPERATIONS = {
     *BRIDGE_ACTIONS,
@@ -824,14 +815,9 @@ def live_input_file(root, brick, args):
     """Recognize only explicit, single-file companion inputs in the workspace."""
     if _brick_name(brick) not in _INPUT_BRICKS:
         return None
-    if len(args) < 2 or args[0] not in {
+    if len(args) < 2 or args[0] not in _PRESTIGE_INPUTS | {
         "strict",
         "compile",
-        "audit",
-        "critique",
-        "verify-tokens",
-        "render-audit",
-        "challenge",
         "verify",
     }:
         return None
@@ -882,7 +868,8 @@ def _worker_scope(arguments):
 
 
 def _retry_key(row):
-    return row.get("brick"), row.get("action"), row.get("target_sha256")
+    pin = row.get("assembly_scope_sha256") or row.get("target_sha256")
+    return row.get("brick"), row.get("action"), pin
 
 
 def _matchable(row):
@@ -1119,6 +1106,11 @@ class LiveOperation:
     def _bind_target(self, target, scan_scope):
         self.state["target_sha256"] = compat_sha(target)
         action = self.state["action"]
+        if self.state["brick"] == "factory" and action == "continue":
+            from .receipt_index import assembly_scope
+
+            if scope := assembly_scope(target):
+                self.state["assembly_scope_sha256"] = scope
         if alias := _challenge_alias(self.state["brick"], action, target):
             self.state["format_target_sha256"] = alias
         if action == "scan" and scan_scope and (pin := scan_scope(target)):
@@ -1388,6 +1380,8 @@ def _operation_fields(row):
     for key in ("target_sha256", "format_target_sha256", "review_target_sha256"):
         if _weekly_digest(row.get(key)):
             fields[key] = row[key]
+    if action == "continue" and _weekly_digest(row.get("assembly_scope_sha256")):
+        fields["assembly_scope_sha256"] = row["assembly_scope_sha256"]
     return {
         **fields,
         **({"current_file": filename} if filename else {}),
@@ -3366,7 +3360,9 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
 def _alternate_retry(row):
     if not _successful_retry(row):
         return None
-    if row.get("brick") == "prestige" and row.get("action") == "challenge":
+    if row.get("assembly_scope_sha256"):
+        pin = row.get("target_sha256")
+    elif row.get("brick") == "prestige" and row.get("action") == "challenge":
         pin = row.get("format_target_sha256")
     elif (
         row.get("brick") == "factory"
@@ -3384,6 +3380,8 @@ def _alternate_retry(row):
 
 
 def _retry_applicable(old, new):
+    if new.get("assembly_scope_sha256"):
+        return old.get("target_sha256") == new.get("target_sha256")
     if new.get("brick") == "prestige":
         return old.get("exit_code") == 2
     return (
