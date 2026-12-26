@@ -2041,15 +2041,22 @@ def _implementation_fixture_scope(
     module: ast.AST = scope
     while module in parents:
         module = parents[module]
-    aliases = _implementation_aliases_for(
-        module, parents, _implementation_imports(module.body), module
-    )
+    fcache = getattr(module, "_implementation_fixture_cache", None)
+    if fcache is not None and scope in fcache:
+        return fcache[scope]
+    mod_imp = getattr(module, "_implementation_module_imports", None)
+    if mod_imp is None:
+        mod_imp = _implementation_imports(module.body)
+    aliases = _implementation_aliases_for(module, parents, mod_imp, module)
     aliases.setdefault("pytest", "")
     aliases.setdefault("_pytest", "")
-    return bool(
+    result = bool(
         _implementation_decorator_names(scope, aliases)
         & {"pytest.fixture", "_pytest.fixture"}
     )
+    if fcache is not None:
+        fcache[scope] = result
+    return result
 
 
 def _implementation_aliases_for(
@@ -2338,31 +2345,18 @@ def _implementation_mock_findings(
     parents: dict[ast.AST, ast.AST],
     module_aliases: dict[str, str],
 ) -> list[dict[str, Any]]:
-    findings = []
-    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
-        if _implementation_is_test_function(call, parents):
-            continue
-        aliases = _implementation_aliases_for(call, parents, module_aliases, tree)
-        api = _implementation_call_name(call.func, aliases)
-        if api not in _MOCK_APIS:
-            continue
-        findings.append(
-            {
-                "code": "QUALITY_PRODUCTION_MOCK",
-                "severity": "MEDIUM",
-                "path": relative,
-                "line": call.lineno,
-                "column": call.col_offset,
-                "message": "Production code constructs or applies a test-mocking API; review whether this is an intentional adapter seam.",
-                "facts": {
-                    "rule": "production-mock-provenance",
-                    "api": api,
-                    "intent": "UNKNOWN_REVIEW_REQUIRED",
-                    "action": "Confirm the mocked dependency is an intentional production seam and not placeholder behavior.",
-                },
-            }
-        )
-    return findings
+    from .runtime_audit_stateful import _fast_implementation_mock_findings
+
+    return _fast_implementation_mock_findings(
+        relative,
+        tree,
+        parents,
+        module_aliases,
+        _MOCK_APIS,
+        _implementation_scope_aliases,
+        _implementation_call_name,
+        _implementation_fixture_scope,
+    )
 
 
 def implementation_completeness_findings(
@@ -2394,9 +2388,12 @@ def implementation_completeness_findings(
         for name, target in (aliases or {}).items()
         if isinstance(name, str) and isinstance(target, str)
     }
-    module_aliases = {**_implementation_imports(tree.body), **supplied}
+    mod_imports = _implementation_imports(tree.body)
+    module_aliases = {**mod_imports, **supplied}
     parents = _implementation_parents(tree)
     tree._implementation_alias_cache = {}
+    tree._implementation_fixture_cache = {}
+    tree._implementation_module_imports = mod_imports
     try:
         findings = _implementation_comment_findings(
             relative, source, tree, parents, module_aliases
@@ -2417,7 +2414,12 @@ def implementation_completeness_findings(
             ),
         )
     finally:
-        tree.__dict__.pop("_implementation_alias_cache", None)
+        for attr in (
+            "_implementation_alias_cache",
+            "_implementation_fixture_cache",
+            "_implementation_module_imports",
+        ):
+            tree.__dict__.pop(attr, None)
 
 
 def _invalidate_mutable_constants(statement, known):

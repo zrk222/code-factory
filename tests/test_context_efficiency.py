@@ -9992,3 +9992,80 @@ def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed
             jobs, tmp_path, retained, (), True, {}, failing_local
         )
     assert retired == []
+
+
+def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
+    import ast
+    from factoryline import (
+        import_context as ic,
+        intent_quality as iq,
+        review_audits as audit,
+        review_integrity as ri,
+        semantic_credential_sensor as scs,
+    )
+
+    # 1. _fast_implementation_mock_findings preserves production mock detection & fixture/test exclusions.
+    src = (
+        "import pytest\n"
+        "from unittest.mock import MagicMock\n"
+        "def prod():\n"
+        "    return MagicMock()\n"
+        "@pytest.fixture\n"
+        "def fx():\n"
+        "    return MagicMock()\n"
+        "def test_ok():\n"
+        "    return MagicMock()\n"
+    )
+    findings = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(src), src
+    )
+    mock_hits = [f for f in findings if f["code"] == "QUALITY_PRODUCTION_MOCK"]
+    assert len(mock_hits) == 1 and mock_hits[0]["line"] == 4
+
+    # 2. _security_scope_request_aliases preserves local import & global shadowing inside functions.
+    req_src = (
+        "import flask as f\n"
+        "def no_imp(x):\n"
+        "    y = x\n"
+        "    return y\n"
+        "def with_imp():\n"
+        "    a = 1\n"
+        "    import django as f\n"
+        "    b = f\n"
+    )
+    tree = ast.parse(req_src)
+    ic.bind_security_call_scopes(tree)
+    fn_no, fn_with = tree.body[1], tree.body[2]
+    token = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(tree)
+    )
+    try:
+        a1 = scs._security_scope_request_aliases(fn_no, {"f": "flask"}, fn_no.body[1])
+        a2 = scs._security_scope_request_aliases_uncached(
+            fn_no, {"f": "flask"}, fn_no.body[1]
+        )
+        assert a1 == a2 == {"f": "flask"}
+        b1 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b1_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b2 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        b2_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        assert b1 == b1_u == {} and b2 == b2_u == {"f": "django"}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
+
+    # 3. _prepare_test_oracle_scan skips non-test files but still catches unittest.TestCase in any file.
+    prod_tree = ast.parse("def helper():\n    assert 1 == 1\n")
+    ut_tree = ast.parse(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_empty(self):\n        x = 1\n"
+    )
+    assert audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree) == []
+    ut_findings = audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", ut_tree)
+    assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in ut_findings)

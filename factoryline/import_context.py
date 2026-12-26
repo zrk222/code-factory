@@ -713,8 +713,14 @@ def _owned_ast_query_covers(epoch, facts, roots):
 
     if not roots:
         return False
+    if _valid_owned_roots(facts, roots):
+        return True
     for root in roots:
-        owner = root if isinstance(root, ast.Module) else facts.top_level.get(id(root))
+        owner = (
+            root
+            if isinstance(root, ast.Module)
+            else facts.top_level.get(id(root)) or getattr(root, "_oracle_module", None)
+        )
         if owner in facts.waiting:
             _owned_ast_query_nodes(epoch, facts, owner)
     while not _valid_owned_roots(facts, roots):
