@@ -579,7 +579,7 @@ def _inventory_dirs(base, workspace, dirs, policy):
 
 
 def _workspace_inventory(
-    workspace: Path, *, limit: int = 10_000, policy=None
+    workspace: Path, *, limit: int = 10_000, policy=None, supporting_inputs=()
 ) -> dict[str, Any]:
     """Collect only relative file metadata for an immediate, safe assessment."""
     rows: list[dict[str, Any]] = []
@@ -601,9 +601,10 @@ def _workspace_inventory(
             if base == workspace and name == ".git":
                 continue
             path = base / name
-            entry = _inventory_policy_entry(
-                path, path.relative_to(workspace).as_posix()
-            )
+            relative = path.relative_to(workspace).as_posix()
+            if relative in supporting_inputs:
+                continue
+            entry = _inventory_policy_entry(path, relative)
             if policy is not None:
                 policy.append(entry)
             rows.append({"path": entry["path"], "bytes": entry.get("bytes", 0)})

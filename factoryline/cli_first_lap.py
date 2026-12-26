@@ -12,6 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from . import cli_scan_delta, cli_scan_scope
+from .cli_scan_scope import _scan_partition
 from .repo_coordination import (
     CheckDeadline,
     UnknownCheckBase,
@@ -125,7 +127,6 @@ from .worker_budget import (
     _SCAN_STATS,
     _freeze_full_collection_survivors as _freeze_full_collection_survivors,
     run_scan_child,
-    scan_progress,
     seal_deadline,
     supervised_scan,
 )
@@ -2626,31 +2627,18 @@ def _scan_staged(args: Any) -> dict:
     return result
 
 
-def _scan_partition(value: str | None) -> tuple[int, int] | None:
-    if value is None:
-        return None
-    try:
-        index, count = map(int, value.split("/"))
-        if 1 <= index <= count <= 2000 and count >= 2:
-            return index, count
-    except ValueError:
-        pass
-    raise ValueError(
-        "--partition needs INDEX/COUNT with 1 <= INDEX <= COUNT and 2 <= COUNT <= 2000"
-    )
-
-
-def _workspace_scan(args: Any) -> dict:
+def _workspace_scan(args: Any, *, root=None, scan_scope=None) -> dict:
     from .adoption import run_repo_scan
 
     partition = _scan_partition(getattr(args, "partition", None))
     if partition and args.check_deps:
         raise ValueError("--partition cannot use --check-deps")
     return run_repo_scan(
-        Path(args.root).resolve(),
+        root or Path(args.root).resolve(),
+        **({"scan_scope": scan_scope} if scan_scope else {}),
         max_files=args.max_files,
         source_partition=partition,
-        deep=args.deep,
+        deep=False if root else args.deep,
         bind_static_scope=not args.deep,
         **({"worktree": True} if getattr(args, "worktree", False) else {}),
         worker_config=args.worker_config,
@@ -2870,11 +2858,7 @@ def _record_scan_timing(result, stats, staged):
 def _local_analysis(args, stats):
     if getattr(args, "staged", False):
         return _scan_staged(args)
-    result = _workspace_scan(args)
-    stats["phase"] = "fast checks"
-    scan_progress(phase=stats["phase"])
-    _attach_fast_checks(result, args)
-    return result
+    return cli_scan_scope.analyze(args, stats, _workspace_scan, _attach_fast_checks)
 
 
 def _execute_scan_request(
@@ -2935,6 +2919,8 @@ def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
     from fnmatch import fnmatchcase
 
+    cli_scan_delta.print_delta(result)
+    cli_scan_scope.print_changed(result, elapsed)
     rows = _scan_findings(result)
     if "deadline" in result or "worker_failure" in result:
         _print_scan_summary(result, code, lambda: _print_scan_findings(result))
@@ -3038,6 +3024,8 @@ def _run_scan(args: Any) -> int:
     if getattr(args, "output_contract", False):
         try:
             contract = scan_output_contract()
+            if getattr(args, "since_last", False):
+                contract = cli_scan_delta.output_contract(contract)
         except (OSError, ValueError, UnicodeError):
             return _scan_interface_error()
         print(json.dumps(contract, indent=2, sort_keys=True))
@@ -3049,6 +3037,7 @@ def _run_scan(args: Any) -> int:
     try:
         _scan_preferences(args)
         baseline = _scan_baseline_request(args)
+        args.changed_default = cli_scan_scope.default_changed(args)
     except (OSError, ValueError) as exc:
         print(f"scan refused: {exc}", file=sys.stderr)
         return 2
@@ -3068,6 +3057,7 @@ def _run_scan(args: Any) -> int:
             result,
             static_only=not (args.deep or args.staged or args.require_complete or code),
         )
+    result, code = cli_scan_delta.compare_scan(args, result, code)
     return _render_scan_result(
         result, args, code, elapsed=time.perf_counter() - started
     )
@@ -3093,7 +3083,7 @@ def _render_scan_result(
     return code
 
 
-def _attach_fast_checks(result: dict, args: Any) -> None:
+def _attach_fast_checks(result: dict, args: Any, *, root=None) -> None:
     """Add advisory pattern and dependency checks to JSON and text output.
 
     Skipped for --sarif (keeps the SARIF contract and pre-commit hook offline)
@@ -3109,7 +3099,9 @@ def _attach_fast_checks(result: dict, args: Any) -> None:
     from .security_sensors.fast_checks import run_fast_checks
 
     result["fast_checks"] = run_fast_checks(
-        Path(args.root).resolve(), deps=getattr(args, "check_deps", False)
+        root or Path(args.root).resolve(),
+        deps=getattr(args, "check_deps", False),
+        **({"captured": result["source_hashes"]} if root else {}),
     )
 
 
