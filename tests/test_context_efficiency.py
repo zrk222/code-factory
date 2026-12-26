@@ -8364,6 +8364,31 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
     assert Context().run(observe) == {"mode": "serial"}
 
 
+def test_supervised_prescan_retains_only_transferable_large_inputs(tmp_path):
+    from factoryline import context_efficiency as ce, review_audits as audit
+
+    raw = b"#" * 999_999 + b"\n"
+    files = []
+    stats = {"_capture_prescan": True}
+    token = ce._SCAN_STATS.set(stats)
+    try:
+        for size in (17, 34):
+            while len(files) < size:
+                path = tmp_path / f"module{len(files)}.py"
+                path.write_bytes(raw)
+                files.append(path)
+            assert ce._scan_input_key(tmp_path, {}) is not None
+            retained, bindings, _, safe = stats.pop("_prescan")[2]
+            assert safe and len(bindings) == size
+            assert len(retained) == (17 if size == 17 else 0)
+            assert all(data == raw for data in retained.values())
+        assert not audit._oracle_source_inputs(tmp_path, files[:17], retention_limit=1)[
+            0
+        ]
+    finally:
+        ce._SCAN_STATS.reset(token)
+
+
 def test_spawn_scan_parent_covers_second_bucket_with_one_child(tmp_path, monkeypatch):
     from concurrent.futures import Future
 

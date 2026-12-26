@@ -12,6 +12,7 @@ from .atomic_review_audit import (
     _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
     scan_prefetched_trees,
+    scan_retention_options,
     retain_native_observations,
 )
 from .import_context import (
@@ -27,7 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from .worker_budget import scan_file_progress, scan_identity, scan_progress
+from .worker_budget import _SCAN_STATS, scan_file_progress, scan_identity, scan_progress
 import operator
 import os as os
 from pathlib import Path, PureWindowsPath
@@ -3918,6 +3919,7 @@ def _project_oracle_context(
         provider_source_inventory,
     )
 
+    opts = scan_retention_options(_SCAN_STATS.get(), files)
     (
         (source_bytes, source_bindings, manifest, source_cacheable),
         (
@@ -3930,7 +3932,7 @@ def _project_oracle_context(
     ) = _oracle_prescan_inputs(
         root,
         files,
-        lambda: _oracle_source_inputs(root, files),
+        lambda: _oracle_source_inputs(root, files, **opts),
         lambda: integrity.oracle_configuration(
             root, files, _declared_typecheck_sources, _security_source_bytes, MAX_BYTES
         ),
@@ -3952,12 +3954,11 @@ def _project_oracle_context(
     )
     identity = scan_identity(root)
     capture = root if identity != str(root) else None
-    cache_key = _oracle_context_cache_key(
-        root, manifest, config_identity, capture_identity=identity if capture else None
-    )
-    if _oracle_context_cache_eligible(
-        cache_enabled, source_cacheable, config_cacheable
-    ):
+    if capture:
+        opts["capture_identity"] = identity
+    cache_key = _oracle_context_cache_key(root, manifest, config_identity, **opts)
+    cache_flags = cache_enabled, source_cacheable, config_cacheable
+    if _oracle_context_cache_eligible(*cache_flags):
         cached = _oracle_context_cache_read(cache_key)
         if capture and cached is not None:
             cached = _restore_capture(cached, root, files)
@@ -4068,9 +4069,7 @@ def _project_oracle_context(
     edges += contracts._static_type_edges(
         root, typecheck_sources | ty_sources, config_bindings, ty_sources
     )
-    if _oracle_context_cache_eligible(
-        cache_enabled, source_cacheable, config_cacheable
-    ):
+    if _oracle_context_cache_eligible(*cache_flags):
         _oracle_context_cache_write(cache_key, contexts, edges, capture)
     if security_snapshot_consumer is not None:
         try:

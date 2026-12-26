@@ -19,7 +19,7 @@ import tempfile
 import threading
 import tokenize
 from contextlib import closing
-from .atomic_review_audit import consume_prescan_inputs
+from .atomic_review_audit import consume_prescan_inputs, scan_retention_options
 from .worker_budget import _SCAN_STATS as _SCAN_STATS, scan_identity, scan_file_progress
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -770,7 +770,10 @@ def _scan_input_key(root, options):
     limit = options.get("max_files")
     if not files or len(files) > audit._validate_source_file_limit(limit):
         return None
-    source_bytes, sources, manifest, safe = audit._oracle_source_inputs(root, files)
+    opts = scan_retention_options(_SCAN_STATS.get(), files)
+    source_bytes, sources, manifest, safe = audit._oracle_source_inputs(
+        root, files, **opts
+    )
     if not safe:
         return None
     # Bind tests and hooks globally, without collecting them a second time.
@@ -827,13 +830,9 @@ def _scan_input_key(root, options):
 def _oracle_prescan_inputs(
     root, files, read_inputs, read_config, *, cache_enabled=True
 ):
+    stats = _SCAN_STATS.get()
     return consume_prescan_inputs(
-        _SCAN_STATS.get(),
-        root,
-        files,
-        read_inputs,
-        read_config,
-        cache_enabled=cache_enabled,
+        stats, root, files, read_inputs, read_config, cache_enabled=cache_enabled
     )
 
 

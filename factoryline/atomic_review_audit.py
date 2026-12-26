@@ -1872,6 +1872,14 @@ def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, by
     return flags
 
 
+def scan_retention_options(stats, files):
+    """Keep a supervised scan's input and cache identity within the 32 MiB worker envelope."""
+    # A file is bounded at 1,000,000 bytes. Smaller batches fit the ordinary 16 MiB.
+    if isinstance(stats, dict) and len(files) >= 17:
+        return {"retention_limit": 32 * 1024 * 1024}
+    return {}
+
+
 def consume_prescan_inputs(
     stats, root, files, read_inputs, read_config, *, cache_enabled=True
 ):
