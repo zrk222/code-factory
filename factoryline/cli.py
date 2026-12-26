@@ -3938,10 +3938,10 @@ def _graph_lineage_error(schema: str, exc: Exception, code: str | None = None) -
 
 def _graph_lineage_continuity(a) -> int:
     try:
-        payload = _lazy_import("candidate_lineage", "verify_candidate_lineage")(
+        payload = _lazy_import("assembly", "verify_candidate_lineage")(
             Path(a.root), Path(a.manifest)
         )
-    except _lazy_import("candidate_lineage", "CandidateLineageError") as exc:
+    except _lazy_import("assembly", "CandidateLineageError") as exc:
         return _graph_lineage_error("factory.candidate-lineage-error.v1", exc)
     print(
         json.dumps(payload, indent=2, sort_keys=True)

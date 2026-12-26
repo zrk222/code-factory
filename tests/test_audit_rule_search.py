@@ -69,7 +69,7 @@ from factoryline.contract import sha_of
 from factoryline.deep_audit_contract import _adapter_sources
 from factoryline.deep_audit_io import LIMIT, bound_bytes, source_language
 from factoryline.deep_audit_loop import deep_scan_projection
-from factoryline.domain_ontology import domain_ontology_template
+from factoryline.cli_domain import domain_ontology_template
 from factoryline.enterprise_receipts import dsse_pae
 from factoryline.lifecycle_ledger import lifecycle_template
 from factoryline.operations_control import operations_control_template

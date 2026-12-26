@@ -987,7 +987,10 @@ def _architecture_summary(report: dict) -> str:
     counts = "  ".join(f"{grade} {n}" for grade, n in grades["counts"].items())
     decision = report["decision"]
     if decision == "HEALTHY":
-        decision = "AT LIMIT" if metrics.get("at_capacity") else "WITHIN LIMITS"
+        full = metrics.get("at_capacity")
+        decision = "AT LIMIT" if full else "WITHIN LIMITS"
+        if grades["grade"] == "F":
+            decision = "AT LIMIT (GRADE F)" if full else "DEGRADED (GRADE F)"
     lines = [
         f"Budget decision {decision}  |  Package grade {grades['grade']}",
         f"Module grades  {counts}",

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from threading import Barrier
 import pytest
-from factoryline.domain_ontology import validate_domain_ontology
+from factoryline.cli_domain import validate_domain_ontology
 from factoryline.e2e_proof import verify_e2e_proof
 from factoryline.journey_proof import create_failure_capsule
 from factoryline.lifecycle_ledger import (

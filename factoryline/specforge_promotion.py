@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 from .revenueforge import AUTHORITY, RevenueForgeError
-from .specforge_packet import (
+from .revenueforge import (
     delivery_packet_findings as _spec_findings,
     delivery_state_findings as _forge_findings,
     specforge_digest as _sha,
