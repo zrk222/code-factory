@@ -3370,6 +3370,25 @@ def query_facts_memo(tmp_path):
     return memo, paths
 
 
+def test_query_index_targets_the_last_modules_body_before_unrelated_trees(
+    query_facts_memo,
+):
+    from factoryline import import_context as context
+
+    memo, _ = query_facts_memo
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        first, last = epoch.owned
+        facts = context._owned_ast_query_facts(epoch, tuple(last.body))
+        assert list(facts.waiting) == [first]
+        assert context._owned_ast_query_facts(epoch, (first,)) is facts
+        assert not facts.waiting
+        assert (
+            context._owned_ast_query_facts(epoch, (ast.parse("x=0").body[0],)) is None
+        )
+    assert batch.accepted
+
+
 def test_query_index_enrolls_only_the_modules_it_is_asked_about(query_facts_memo):
     from factoryline import import_context as context
 

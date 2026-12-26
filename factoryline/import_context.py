@@ -699,11 +699,11 @@ def _owned_ast_query_nodes(epoch, facts, module):
     stock = _stock_ast_fields()
     while pending:
         node = pending.pop()
-        row = nodes.get(id(node))
-        owners = row[1:] if row is not None else ()
-        if module in owners:
+        # AST contexts and operators are shared singletons. One strong reference
+        # proves identity without rebuilding an owner tuple on every visit.
+        if id(node) in nodes:
             continue
-        nodes[id(node)] = (node, *owners, module)
+        nodes[id(node)] = (node, module)
         _push_ast_children(node, pending, stock)
 
 
@@ -711,11 +711,14 @@ def _owned_ast_query_covers(epoch, facts, roots):
     """Enroll modules only until they cover the roots; a miss still tries them all."""
     from .audit_action_refs import _valid_owned_roots
 
+    if not roots:
+        return False
     for root in roots:
-        if isinstance(root, ast.Module) and root in facts.waiting:
-            _owned_ast_query_nodes(epoch, facts, root)
+        owner = root if isinstance(root, ast.Module) else facts.top_level.get(id(root))
+        if owner in facts.waiting:
+            _owned_ast_query_nodes(epoch, facts, owner)
     while not _valid_owned_roots(facts, roots):
-        if not roots or not facts.waiting:
+        if not facts.waiting:
             return False
         _owned_ast_query_nodes(epoch, facts, next(iter(facts.waiting)))
     return True
@@ -733,6 +736,7 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
             nodes={},
+            top_level={id(stmt): mod for mod in epoch.owned for stmt in mod.body},
             waiting=dict.fromkeys(epoch.owned),
             bindings={},
             imports={},
