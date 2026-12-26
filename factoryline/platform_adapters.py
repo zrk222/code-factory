@@ -28,7 +28,7 @@ from collections import Counter, defaultdict
 import configparser
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import functools
 import hashlib
 import hmac
@@ -324,6 +324,40 @@ class ModuleCacheIndex:
         finally:
             db.close()
         return self._verify_cached_row(norm, expected_source_sha256, row, edge_rows)
+
+    def reverse_dependents(self, changed_paths: Iterable[str]) -> set[str]:
+        """Return verified transitive reverse-importer closure; fail closed on tamper or missing DB."""
+        seeds = {d for raw in changed_paths if (d := _norm_path(raw))}
+        if not seeds:
+            return set()
+        db = self._open_ro()
+        if db is None:
+            raise PlatformAdapterError(
+                "E_CACHE_UNAVAILABLE", "module cache DB unavailable"
+            )
+        try:
+            db.execute("BEGIN")
+            impacted = self._reverse_closure(db, seeds)
+            for path in sorted(impacted):
+                row = db.execute(
+                    "SELECT source_sha256, deps_json, payload_blob, entry_sha256 FROM module_entries WHERE rel_path = ?",
+                    (path,),
+                ).fetchone()
+                if row is None:
+                    continue
+                edges = db.execute(
+                    "SELECT imported FROM module_edges WHERE importer = ? ORDER BY imported",
+                    (path,),
+                ).fetchall()
+                if self._verify_cached_row(path, str(row[0]), row, edges) is None:
+                    raise PlatformAdapterError(
+                        "E_CACHE_TAMPER", f"tampered module cache entry: {path}"
+                    )
+            return impacted
+        except sqlite3.Error as exc:
+            raise PlatformAdapterError("E_CACHE_UNAVAILABLE", str(exc)) from exc
+        finally:
+            db.close()
 
     def invalidate(self, changed_paths: Iterable[str]) -> set[str]:
         """Invalidate changed paths and their full transitive reverse-importer closure."""
@@ -1453,12 +1487,20 @@ def _harvest_ini_il(
             if not sec.startswith("importlinter:contract:"):
                 continue
             found = True
-            spec = {
-                k: [ln.strip() for ln in v.splitlines() if ln.strip()]
-                if "\n" in v
-                else v.strip()
-                for k, v in cp.items(sec)
+            spec: dict[str, Any] = {}
+            list_keys = {
+                "source_modules",
+                "forbidden_modules",
+                "modules",
+                "layers",
+                "containers",
+                "ignore_imports",
             }
+            for k, v in cp.items(sec):
+                if "\n" in v or k in list_keys:
+                    spec[k] = [ln.strip() for ln in v.splitlines() if ln.strip()]
+                else:
+                    spec[k] = v.strip()
             name = str(spec.get("name") or sec.split(":", 2)[-1])
             _add_contract(
                 contracts, seen, name, str(spec.get("type", "forbidden")), spec
@@ -2034,8 +2076,44 @@ def lookup_eligible_skills(
     return out[:lim]
 
 
+@dataclass(frozen=True)
+class RolloutPolicy:
+    """Explicit, auditable Stage 0 -> Stage 2 auto-merge & circuit-breaker safety thresholds."""
+
+    stage1_min_shadowed_prs: int = 100
+    stage1_max_human_rejection_rate: float = 0.01
+    stage1_max_incidents: int = 0
+    stage2_min_clean_days: int = 30
+    breaker_max_incidents: int = 0
+    breaker_max_30d_revert_rate: float = 0.01
+    max_ground_truth_lag_hours: float = 24.0
+    high_risk_theta: float = _HIGH_RISK_THETA
+    permanent_hitl_on_beta: bool = True
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "stage1_min_shadowed_prs": self.stage1_min_shadowed_prs,
+            "stage1_max_human_rejection_rate": self.stage1_max_human_rejection_rate,
+            "stage1_max_incidents": self.stage1_max_incidents,
+            "stage2_min_clean_days": self.stage2_min_clean_days,
+            "breaker_max_incidents": self.breaker_max_incidents,
+            "breaker_max_30d_revert_rate": self.breaker_max_30d_revert_rate,
+            "max_ground_truth_lag_hours": self.max_ground_truth_lag_hours,
+            "high_risk_theta": self.high_risk_theta,
+            "permanent_hitl_on_beta": self.permanent_hitl_on_beta,
+        }
+
+
+DEFAULT_ROLLOUT_POLICY = RolloutPolicy()
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_PROTECTED_GOVERNANCE_PATHS = (
+    ".factory/*.sqlite3",
+    ".factory/*.sqlite3-*",
+)
+
+
 class LoopGuardState:
-    """Tier A (<50 ms) deterministic cycle, edit-revert oscillation, and turn-cap breaker."""
+    """Tier A (<50 ms) deterministic cycle, oscillation, and turn-cap breaker (latched HALT)."""
 
     def __init__(self, *, max_loop_turns: int = 12, max_repeat_failures: int = 3):
         self.max_loop_turns = _req_int(max_loop_turns, "max_loop_turns", minimum=1)
@@ -2046,14 +2124,24 @@ class LoopGuardState:
         self.halts_triggered = 0
         self._seen_states: set[str] = set()
         self._failure_counts: Counter[str] = Counter()
+        self._halted_reason: str | None = None
+
+    def reset(self) -> None:
+        """Clear latched HALT after explicit human intervention."""
+        self._halted_reason = None
+        self._seen_states.clear()
+        self._failure_counts.clear()
+        self.turns = 0
 
     def observe_turn(
         self, state_digest: str, *, failure_digest: str | None = None
     ) -> dict[str, Any]:
-        """Record one agent turn and halt deterministically on any cycle, repeat failure, or cap."""
+        """Record one agent turn; once halted, remains latched HALT until explicit reset()."""
         digest = _req_text(state_digest, "state_digest")
         self.turns += 1
-        reason = "OSCILLATION_DETECTED" if digest in self._seen_states else None
+        reason = self._halted_reason
+        if reason is None and digest in self._seen_states:
+            reason = "OSCILLATION_DETECTED"
         self._seen_states.add(digest)
         if failure_digest is not None:
             f_dig = _req_text(failure_digest, "failure_digest")
@@ -2066,6 +2154,7 @@ class LoopGuardState:
         if reason is None and self.turns > self.max_loop_turns:
             reason = "MAX_TURNS_EXCEEDED"
         if reason is not None:
+            self._halted_reason = reason
             self.halts_triggered += 1
         return {
             "halt": reason is not None,
@@ -2080,25 +2169,35 @@ def _stage1_ready(
     human_rejection_rate: float,
     post_merge_incidents: int,
     ben2_cleared: bool,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
 ) -> bool:
     return (
-        shadowed_prs >= 100
-        and human_rejection_rate < 0.01
-        and post_merge_incidents == 0
+        shadowed_prs >= policy.stage1_min_shadowed_prs
+        and human_rejection_rate < policy.stage1_max_human_rejection_rate
+        and post_merge_incidents <= policy.stage1_max_incidents
         and ben2_cleared
     )
 
 
 def _stage2_ready(
     stage1_clean_days: int,
+    human_rejection_rate: float,
     post_merge_incidents: int,
+    ben2_cleared: bool,
     escape_rate_below_human_baseline: bool,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
 ) -> bool:
     return (
-        stage1_clean_days >= 30
-        and post_merge_incidents == 0
+        stage1_clean_days >= policy.stage2_min_clean_days
+        and human_rejection_rate < policy.stage1_max_human_rejection_rate
+        and post_merge_incidents <= policy.stage1_max_incidents
+        and ben2_cleared
         and escape_rate_below_human_baseline
     )
+
+
+def _is_permanent_hitl(beta: bool, theta: float, policy: RolloutPolicy) -> bool:
+    return (beta and policy.permanent_hitl_on_beta) or theta >= policy.high_risk_theta
 
 
 def evaluate_stage_promotion(
@@ -2112,6 +2211,7 @@ def evaluate_stage_promotion(
     effective_theta: float,
     stage1_clean_days: int = 0,
     escape_rate_below_human_baseline: bool = False,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
 ) -> dict[str, Any]:
     """Evaluate Staged Auto-Merge Governor promotion with permanent HITL lock on high-risk domains."""
     if current_stage not in ROLLOUT_STAGES:
@@ -2126,21 +2226,21 @@ def evaluate_stage_promotion(
     below = _req_bool(
         escape_rate_below_human_baseline, "escape_rate_below_human_baseline"
     )
-    if beta or theta >= _HIGH_RISK_THETA:
+    if _is_permanent_hitl(beta, theta, policy):
         return {
             "promoted": False,
             "next_stage": "SHADOW",
             "reason": "HIGH_RISK_PERMANENT_HITL",
         }
     if current_stage == "SHADOW":
-        ok = _stage1_ready(prs, rej, inc, ben2)
+        ok = _stage1_ready(prs, rej, inc, ben2, policy)
         return {
             "promoted": ok,
             "next_stage": "CANARY" if ok else "SHADOW",
             "reason": "STAGE1_GATE_MET" if ok else "STAGE1_GATE_UNMET",
         }
     if current_stage == "CANARY":
-        ok = _stage2_ready(days, inc, below)
+        ok = _stage2_ready(days, rej, inc, ben2, below, policy)
         return {
             "promoted": ok,
             "next_stage": "EXPANDED" if ok else "CANARY",
@@ -2154,13 +2254,16 @@ def check_circuit_breaker(
     *,
     escaped_p0_p1_incidents: int,
     rolling_30d_revert_rate: float,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
 ) -> dict[str, Any]:
-    """Auto-demote immediately to Stage 0 SHADOW on any P0/P1 escape or >1% revert rate."""
+    """Auto-demote immediately to Stage 0 SHADOW on any P0/P1 escape or >=1% 30d revert rate."""
     if current_stage not in ROLLOUT_STAGES:
         raise PlatformAdapterError("E_STAGE_INVALID", f"unknown stage: {current_stage}")
     esc = _req_int(escaped_p0_p1_incidents, "escaped_p0_p1_incidents")
     rev = _req_unit(rolling_30d_revert_rate, "rolling_30d_revert_rate")
-    tripped = esc > 0 or rev > 0.01
+    tripped = (
+        esc > policy.breaker_max_incidents or rev >= policy.breaker_max_30d_revert_rate
+    )
     return {
         "tripped": tripped,
         "next_stage": "SHADOW" if tripped else current_stage,
@@ -2172,7 +2275,7 @@ def check_circuit_breaker(
 def _certificate_limitations(rollout_stage: str, human_required: bool) -> list[str]:
     notes = [
         "Targeted mutation kill rate covers selected AST mutants only; does not prove general functional correctness.",
-        "Z3 checks apply only within the extracted intraprocedural/depth-1 taint model.",
+        "Static AST import/taint analysis does not cover dynamic importlib/__import__ edges or unmodeled runtime paths.",
     ]
     if rollout_stage == "SHADOW":
         notes.append(
@@ -2189,6 +2292,17 @@ def _certificate_limitations(rollout_stage: str, human_required: bool) -> list[s
     return notes
 
 
+def _cert_advisory(
+    rollout_stage: str, passed: bool, high_risk: bool
+) -> tuple[bool, str]:
+    human_required = rollout_stage == "SHADOW" or high_risk or not passed
+    if not passed or high_risk:
+        return human_required, "ESCALATE_HITL"
+    if rollout_stage == "SHADOW":
+        return human_required, "WOULD_AUTO_MERGE_STAGE1"
+    return human_required, "AUTO_MERGE_ELIGIBLE"
+
+
 def issue_evidence_certificate(
     *,
     rollout_stage: str,
@@ -2200,8 +2314,10 @@ def issue_evidence_certificate(
     evidence_collected: Mapping[str, Any],
     loop_telemetry: Mapping[str, int],
     gate_passed: bool,
+    base_commit_sha: str | None = None,
+    signing_key: bytes | None = None,
 ) -> dict[str, Any]:
-    """Emit ``cf.evidence_certificate.v1`` with explicit Shadow safety and soundness limitations."""
+    """Emit ``cf.evidence_certificate.v1`` with explicit Shadow safety, TTL timestamp & optional HMAC."""
     if rollout_stage not in ROLLOUT_STAGES:
         raise PlatformAdapterError("E_STAGE_INVALID", f"unknown stage: {rollout_stage}")
     tree = _req_text(git_tree_sha, "git_tree_sha")
@@ -2213,18 +2329,10 @@ def issue_evidence_certificate(
         raise PlatformAdapterError(
             "E_CERT_EVIDENCE", "gate_passed=True requires non-empty evidence_collected"
         )
-    high_risk = beta or theta >= _HIGH_RISK_THETA
-    human_required = rollout_stage == "SHADOW" or high_risk or not passed
-    advisory = (
-        "ESCALATE_HITL"
-        if not passed or high_risk
-        else (
-            "WOULD_AUTO_MERGE_STAGE1"
-            if rollout_stage == "SHADOW"
-            else "AUTO_MERGE_ELIGIBLE"
-        )
+    human_required, advisory = _cert_advisory(
+        rollout_stage, passed, beta or theta >= _HIGH_RISK_THETA
     )
-    body = {
+    body: dict[str, Any] = {
         "schema": EVIDENCE_CERTIFICATE_SCHEMA,
         "rollout_stage": rollout_stage,
         "advisory_verdict": advisory,
@@ -2233,6 +2341,7 @@ def issue_evidence_certificate(
         "git_tree_sha": tree,
         "policy_digest": p_dig,
         "domain_max_theta": theta,
+        "issued_at": _now(),
         "actor": dict(actor),
         "evidence_collected": dict(evidence_collected),
         "soundness_limitations": _certificate_limitations(
@@ -2240,7 +2349,14 @@ def issue_evidence_certificate(
         ),
         "loop_telemetry": dict(loop_telemetry),
     }
-    return {**body, "certificate_sha256": _sha(body)}
+    if base_commit_sha is not None:
+        body["base_commit_sha"] = _req_text(base_commit_sha, "base_commit_sha")
+    out = {**body, "certificate_sha256": _sha(body)}
+    if signing_key is not None:
+        out["certificate_hmac_sha256"] = hmac.new(
+            signing_key, _canonical(body), hashlib.sha256
+        ).hexdigest()
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -2251,6 +2367,10 @@ SHADOW_OUTCOMES = frozenset(
     {"HUMAN_MERGED", "HUMAN_REJECTED", "REVERTED", "P0_P1_INCIDENT"}
 )
 _LEDGER_GENESIS = "sha256:" + ("0" * 64)
+_TEST_PATH_RE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]+\.py$|_test\.py$",
+    re.IGNORECASE,
+)
 
 _SHADOW_LEDGER_STMTS = (
     """CREATE TABLE IF NOT EXISTS shadow_entries (
@@ -2266,8 +2386,23 @@ _SHADOW_LEDGER_STMTS = (
 )
 
 
+def _as_str_list(val: Any) -> list[str]:
+    if isinstance(val, str):
+        return [val.strip()] if val.strip() else []
+    if isinstance(val, (list, tuple)):
+        return [str(x).strip() for x in val if str(x).strip()]
+    return []
+
+
+def _is_package_file(rel_path: str) -> bool:
+    norm = _norm_changed_path(rel_path)
+    return norm == "__init__.py" or norm.endswith("/__init__.py")
+
+
 def _path_to_module(rel_path: str) -> str:
     norm = _norm_changed_path(rel_path)
+    if norm == "__init__.py":
+        return ""
     if norm.endswith("/__init__.py"):
         norm = norm[: -len("/__init__.py")]
     elif norm.endswith(".py"):
@@ -2275,28 +2410,78 @@ def _path_to_module(rel_path: str) -> str:
     return norm.replace("/", ".").strip(".")
 
 
+def _clean_layer_name(raw: str, containers: Sequence[str]) -> list[str]:
+    base = raw.split(":", 1)[0].strip()
+    siblings = [s.strip().strip(".") for s in base.split("|") if s.strip()]
+    if not containers:
+        return siblings
+    out: list[str] = []
+    for sib in siblings:
+        if "." in sib:
+            out.append(sib)
+        else:
+            out.extend(f"{c.strip().strip('.')}.{sib}" for c in containers if c.strip())
+    return out
+
+
 def _module_matches(mod: str, prefix: str) -> bool:
     clean = prefix.split(":", 1)[0].strip().strip(".")
     return bool(clean) and (mod == clean or mod.startswith(clean + "."))
 
 
-def _extract_python_imports(
-    tree: ast.AST, current_module: str
+def _is_type_checking_guard(node: ast.If) -> bool:
+    test = node.test
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+
+def _walk_without_type_checking(tree: ast.AST, ignore_tc: bool) -> list[ast.AST]:
+    nodes: list[ast.AST] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        cur = stack.pop()
+        nodes.append(cur)
+        if ignore_tc and isinstance(cur, ast.If) and _is_type_checking_guard(cur):
+            stack.extend(cur.orelse)
+            continue
+        stack.extend(ast.iter_child_nodes(cur))
+    return nodes
+
+
+def _resolve_import_from(
+    node: ast.ImportFrom, pkg_parts: Sequence[str]
 ) -> list[tuple[int, str]]:
-    pkg_parts = current_module.split(".")[:-1]
+    base = node.module or ""
+    if node.level > 0:
+        keep = len(pkg_parts) - (node.level - 1)
+        prefix = ".".join(pkg_parts[: max(0, keep)])
+        base = f"{prefix}.{base}".strip(".") if prefix else base
+    found: list[tuple[int, str]] = []
+    if base:
+        found.append((node.lineno, base))
+    for alias in node.names:
+        if alias.name != "*":
+            full = f"{base}.{alias.name}" if base else alias.name
+            found.append((node.lineno, full))
+    return found
+
+
+def _extract_python_imports(
+    tree: ast.AST,
+    current_module: str,
+    *,
+    is_package: bool = False,
+    ignore_type_checking: bool = False,
+) -> list[tuple[int, str]]:
+    parts = [p for p in current_module.split(".") if p]
+    pkg_parts = parts if is_package else parts[:-1]
     imports: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in _walk_without_type_checking(tree, ignore_type_checking):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                imports.append((node.lineno, alias.name))
+            imports.extend((node.lineno, alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level > 0:
-                keep = len(pkg_parts) - (node.level - 1)
-                prefix = ".".join(pkg_parts[: max(0, keep)])
-                base = f"{prefix}.{base}".strip(".") if prefix else base
-            if base:
-                imports.append((node.lineno, base))
+            imports.extend(_resolve_import_from(node, pkg_parts))
     return imports
 
 
@@ -2307,14 +2492,14 @@ def _eval_forbidden_contract(
     imports: Sequence[tuple[int, str]],
     rel: str,
 ) -> list[dict[str, Any]]:
-    srcs = spec.get("source_modules", ())
-    forb = spec.get("forbidden_modules", ())
-    if not any(_module_matches(mod, str(s)) for s in srcs):
+    srcs = _as_str_list(spec.get("source_modules"))
+    forb = _as_str_list(spec.get("forbidden_modules"))
+    if not any(_module_matches(mod, s) for s in srcs):
         return []
     return [
         {"contract": name, "kind": "forbidden", "path": rel, "line": ln, "import": imp}
         for ln, imp in imports
-        if any(_module_matches(imp, str(f)) for f in forb)
+        if any(_module_matches(imp, f) for f in forb)
     ]
 
 
@@ -2325,11 +2510,21 @@ def _eval_layers_contract(
     imports: Sequence[tuple[int, str]],
     rel: str,
 ) -> list[dict[str, Any]]:
-    layers = [str(x) for x in spec.get("layers", ())]
-    src_idx = next((i for i, lyr in enumerate(layers) if _module_matches(mod, lyr)), -1)
+    containers = _as_str_list(spec.get("containers"))
+    layers = [
+        _clean_layer_name(x, containers) for x in _as_str_list(spec.get("layers"))
+    ]
+    src_idx = next(
+        (
+            i
+            for i, grp in enumerate(layers)
+            if any(_module_matches(mod, lyr) for lyr in grp)
+        ),
+        -1,
+    )
     if src_idx <= 0:
         return []
-    higher = layers[:src_idx]
+    higher = [lyr for grp in layers[:src_idx] for lyr in grp]
     return [
         {"contract": name, "kind": "layers", "path": rel, "line": ln, "import": imp}
         for ln, imp in imports
@@ -2344,7 +2539,7 @@ def _eval_independence_contract(
     imports: Sequence[tuple[int, str]],
     rel: str,
 ) -> list[dict[str, Any]]:
-    mods = [str(x) for x in spec.get("modules", ())]
+    mods = _as_str_list(spec.get("modules"))
     mine = next((m for m in mods if _module_matches(mod, m)), None)
     if mine is None:
         return []
@@ -2362,6 +2557,62 @@ def _eval_independence_contract(
     ]
 
 
+def _eval_one_import_file(
+    rel: str,
+    source: str,
+    contracts: Sequence[tuple[str, str, Mapping[str, Any]]],
+) -> list[dict[str, Any]]:
+    evaluators = {
+        "forbidden": _eval_forbidden_contract,
+        "layers": _eval_layers_contract,
+        "independence": _eval_independence_contract,
+    }
+    try:
+        tree = ast.parse(source, filename=rel)
+    except SyntaxError as exc:
+        return [
+            {
+                "contract": "syntax",
+                "kind": "parse_error",
+                "path": rel,
+                "line": exc.lineno or 1,
+                "import": "",
+            }
+        ]
+    mod = _path_to_module(rel)
+    is_pkg = _is_package_file(rel)
+    imports_all = _extract_python_imports(
+        tree, mod, is_package=is_pkg, ignore_type_checking=False
+    )
+    imports_no_tc = _extract_python_imports(
+        tree, mod, is_package=is_pkg, ignore_type_checking=True
+    )
+    violations: list[dict[str, Any]] = []
+    for name, kind, spec in contracts:
+        fn = evaluators.get(kind)
+        if fn is None:
+            violations.append(
+                {
+                    "contract": name,
+                    "kind": "unsupported_contract",
+                    "path": rel,
+                    "line": 1,
+                    "import": kind,
+                }
+            )
+            continue
+        chosen = (
+            imports_no_tc if spec.get("ignore_type_checking") is True else imports_all
+        )
+        seen_lines: set[tuple[str, str, int]] = set()
+        for v in fn(name, spec, mod, chosen, rel):
+            k = (v["contract"], v["path"], int(v["line"]))
+            if k not in seen_lines:
+                seen_lines.add(k)
+                violations.append(v)
+    return violations
+
+
 def check_import_contracts(
     conn: sqlite3.Connection, changed_sources: Mapping[str, str]
 ) -> list[dict[str, Any]]:
@@ -2374,36 +2625,24 @@ def check_import_contracts(
     ]
     if not contracts or not changed_sources:
         return []
-    evaluators = {
-        "forbidden": _eval_forbidden_contract,
-        "layers": _eval_layers_contract,
-        "independence": _eval_independence_contract,
-    }
     violations: list[dict[str, Any]] = []
     for raw_path, source in sorted(changed_sources.items()):
         rel = _norm_changed_path(raw_path)
-        if not rel.endswith(".py"):
-            continue
-        try:
-            tree = ast.parse(source, filename=rel)
-        except SyntaxError as exc:
-            violations.append(
-                {
-                    "contract": "syntax",
-                    "kind": "parse_error",
-                    "path": rel,
-                    "line": exc.lineno or 1,
-                    "import": "",
-                }
-            )
-            continue
-        mod = _path_to_module(rel)
-        imports = _extract_python_imports(tree, mod)
-        for name, kind, spec in contracts:
-            fn = evaluators.get(kind)
-            if fn is not None:
-                violations.extend(fn(name, spec, mod, imports, rel))
+        if rel.endswith(".py"):
+            violations.extend(_eval_one_import_file(rel, source, contracts))
     return violations
+
+
+def _fold_binop(op: ast.operator, left: float, right: float) -> float | None:
+    if isinstance(op, ast.Add):
+        return left + right
+    if isinstance(op, ast.Sub):
+        return left - right
+    if isinstance(op, ast.Mult):
+        return left * right
+    if isinstance(op, ast.Div) and right != 0.0:
+        return left / right
+    return None
 
 
 def _literal_number(node: ast.AST) -> float | None:
@@ -2417,43 +2656,109 @@ def _literal_number(node: ast.AST) -> float | None:
         inner = _literal_number(node.operand)
         if inner is not None:
             return -inner if isinstance(node.op, ast.USub) else inner
+    if isinstance(node, ast.BinOp):
+        lv, rv = _literal_number(node.left), _literal_number(node.right)
+        if lv is not None and rv is not None:
+            return _fold_binop(node.op, lv, rv)
+    return None
+
+
+def _target_metric_name(tgt: ast.AST) -> str | None:
+    if isinstance(tgt, ast.Name):
+        return tgt.id.lower()
+    if isinstance(tgt, ast.Attribute):
+        return tgt.attr.lower()
+    if (
+        isinstance(tgt, ast.Subscript)
+        and isinstance(tgt.slice, ast.Constant)
+        and isinstance(tgt.slice.value, str)
+    ):
+        return tgt.slice.value.lower()
     return None
 
 
 def _extract_numeric_assignments(tree: ast.AST) -> list[tuple[str, int, float]]:
+    """Extract module- and class-scope numeric constants (avoiding unrelated local vars)."""
     found: list[tuple[str, int, float]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            val = _literal_number(node.value)
-            if val is not None:
-                for tgt in node.targets:
-                    if isinstance(tgt, ast.Name):
-                        found.append((tgt.id.lower(), node.lineno, val))
-        elif (
-            isinstance(node, ast.AnnAssign)
-            and isinstance(node.target, ast.Name)
-            and node.value is not None
-        ):
-            val = _literal_number(node.value)
-            if val is not None:
-                found.append((node.target.id.lower(), node.lineno, val))
+    bodies: list[list[ast.stmt]] = [list(getattr(tree, "body", ()))]
+    while bodies:
+        for stmt in bodies.pop():
+            if isinstance(stmt, ast.ClassDef):
+                bodies.append(list(stmt.body))
+            elif isinstance(stmt, ast.Assign):
+                val = _literal_number(stmt.value)
+                if val is not None:
+                    for tgt in stmt.targets:
+                        name = _target_metric_name(tgt)
+                        if name is not None:
+                            found.append((name, stmt.lineno, val))
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                val = _literal_number(stmt.value)
+                name = _target_metric_name(stmt.target)
+                if val is not None and name is not None:
+                    found.append((name, stmt.lineno, val))
     return found
 
 
 def _metric_out_of_bounds(val: float, lo: float | None, hi: float | None) -> bool:
+    if not math.isfinite(val):
+        return True
     if lo is not None and val < lo:
         return True
     return hi is not None and val > hi
 
 
+def _domain_applies(file_domains: set[str], bound_domain: str) -> bool:
+    return bound_domain == "repo" or bound_domain in file_domains
+
+
+def _eval_one_metric_file(
+    rel: str,
+    source: str,
+    bounds: Mapping[str, tuple[str, str, float | None, float | None]],
+) -> list[dict[str, Any]]:
+    try:
+        tree = ast.parse(source, filename=rel)
+    except SyntaxError as exc:
+        return [
+            {
+                "metric": "syntax",
+                "kind": "parse_error",
+                "path": rel,
+                "line": exc.lineno or 1,
+                "value": None,
+                "min": None,
+                "max": None,
+            }
+        ]
+    file_doms = {anc for anc, _ in _ancestors(_pattern_to_domain(rel))}
+    found: list[dict[str, Any]] = []
+    for key, ln, val in _extract_numeric_assignments(tree):
+        if key not in bounds:
+            continue
+        orig, bdom, lo, hi = bounds[key]
+        if _domain_applies(file_doms, bdom) and _metric_out_of_bounds(val, lo, hi):
+            found.append(
+                {
+                    "metric": orig,
+                    "path": rel,
+                    "line": ln,
+                    "value": val,
+                    "min": lo,
+                    "max": hi,
+                }
+            )
+    return found
+
+
 def check_metric_bounds(
     conn: sqlite3.Connection, changed_sources: Mapping[str, str]
 ) -> list[dict[str, Any]]:
-    """Enforce SQLite ``metric_bounds`` numeric literals via stdlib ``ast.parse``."""
+    """Enforce SQLite ``metric_bounds`` numeric literals (domain-scoped, fail-closed on syntax error)."""
     bounds = {
-        str(name).lower(): (str(name), lo, hi)
-        for name, lo, hi in conn.execute(
-            "SELECT name, min_val, max_val FROM metric_bounds"
+        str(name).lower(): (str(name), str(dom), lo, hi)
+        for name, dom, lo, hi in conn.execute(
+            "SELECT name, domain_path, min_val, max_val FROM metric_bounds"
         ).fetchall()
     }
     if not bounds or not changed_sources:
@@ -2461,50 +2766,84 @@ def check_metric_bounds(
     violations: list[dict[str, Any]] = []
     for raw_path, source in sorted(changed_sources.items()):
         rel = _norm_changed_path(raw_path)
+        if rel.endswith(".py"):
+            violations.extend(_eval_one_metric_file(rel, source, bounds))
+    return violations
+
+
+def _dirty_reverse_edges(
+    changed_sources: Mapping[str, str] | None,
+) -> dict[str, list[str]]:
+    """Overlay freshly AST-parsed imports from dirty changed_sources onto reverse_deps."""
+    if not changed_sources or len(changed_sources) < 2:
+        return {}
+    edges: dict[str, list[str]] = defaultdict(list)
+    mod_map = {
+        _path_to_module(p): _norm_changed_path(p)
+        for p in changed_sources
+        if p.endswith(".py")
+    }
+    for raw_path, source in changed_sources.items():
+        rel = _norm_changed_path(raw_path)
         if not rel.endswith(".py"):
             continue
         try:
             tree = ast.parse(source, filename=rel)
         except SyntaxError:
             continue
-        for key, ln, val in _extract_numeric_assignments(tree):
-            if key in bounds:
-                orig, lo, hi = bounds[key]
-                if _metric_out_of_bounds(val, lo, hi):
-                    violations.append(
-                        {
-                            "metric": orig,
-                            "path": rel,
-                            "line": ln,
-                            "value": val,
-                            "min": lo,
-                            "max": hi,
-                        }
-                    )
-    return violations
+        mod = _path_to_module(rel)
+        for _, imp in _extract_python_imports(
+            tree, mod, is_package=_is_package_file(rel)
+        ):
+            target = mod_map.get(imp) or (
+                f"{imp.replace('.', '/')}.py" if "." in imp else None
+            )
+            if target and target != rel:
+                edges[target].append(rel)
+    return dict(edges)
 
 
 def _expand_reverse_dependents(
     direct: Sequence[str],
     reverse_deps: Mapping[str, Sequence[str]] | None,
     cache_index: ModuleCacheIndex | None,
+    *,
+    changed_sources: Mapping[str, str] | None = None,
+    max_depth: int | None = None,
 ) -> set[str]:
     affected: set[str] = set(direct)
-    if cache_index is not None:
-        affected.update(cache_index.reverse_dependents(direct))
-    if reverse_deps:
-        norm_rev = {
-            _norm_changed_path(k): [_norm_changed_path(v) for v in vs]
-            for k, vs in reverse_deps.items()
-        }
-        frontier = list(affected)
-        while frontier:
-            cur = frontier.pop()
-            for dep in norm_rev.get(cur, ()):
-                if dep not in affected:
-                    affected.add(dep)
-                    frontier.append(dep)
+    dirty_edges = _dirty_reverse_edges(changed_sources)
+    frontier: list[tuple[str, int]] = [(p, 0) for p in direct]
+    while frontier:
+        cur, depth = frontier.pop()
+        if max_depth is not None and depth >= max_depth:
+            continue
+        neighbors: set[str] = set()
+        if cache_index is not None:
+            neighbors.update(cache_index.reverse_dependents([cur]))
+        if reverse_deps:
+            raw_deps = (
+                reverse_deps.get(cur) or reverse_deps.get(cur.replace("/", "\\")) or ()
+            )
+            neighbors.update(_norm_changed_path(v) for v in raw_deps)
+        neighbors.update(dirty_edges.get(cur, ()))
+        for dep in neighbors:
+            if dep not in affected:
+                affected.add(dep)
+                frontier.append((dep, depth + 1))
     return affected
+
+
+def _is_test_path(rel_path: str) -> bool:
+    return _TEST_PATH_RE.search(rel_path) is not None
+
+
+def _req_path_seq(changed_paths: Sequence[str]) -> list[str]:
+    if isinstance(changed_paths, (str, bytes)):
+        raise PlatformAdapterError(
+            "E_GOV_PATH", "changed_paths must be a sequence of paths, not str"
+        )
+    return sorted({_norm_changed_path(p) for p in changed_paths})
 
 
 def compute_blast_radius(
@@ -2513,21 +2852,34 @@ def compute_blast_radius(
     *,
     reverse_deps: Mapping[str, Sequence[str]] | None = None,
     cache_index: ModuleCacheIndex | None = None,
+    changed_sources: Mapping[str, str] | None = None,
     case_insensitive: bool | None = None,
+    max_depth: int | None = None,
 ) -> dict[str, Any]:
-    """Escalate governance Max-Rule across transitive reverse dependents of changed files."""
-    direct = sorted({_norm_changed_path(p) for p in changed_paths})
-    all_affected = sorted(_expand_reverse_dependents(direct, reverse_deps, cache_index))
+    """Escalate governance Max-Rule across production transitive reverse dependents (excluding test-only deps)."""
+    direct = _req_path_seq(changed_paths)
+    all_affected = _expand_reverse_dependents(
+        direct,
+        reverse_deps,
+        cache_index,
+        changed_sources=changed_sources,
+        max_depth=max_depth,
+    )
+    extra = sorted(all_affected - set(direct))
+    prod_deps = [p for p in extra if not _is_test_path(p)]
+    test_deps = [p for p in extra if _is_test_path(p)]
+    prod_scope = sorted(set(direct) | set(prod_deps))
     direct_gov = lookup_paths_max_rule(conn, direct, case_insensitive=case_insensitive)
     blast_gov = lookup_paths_max_rule(
-        conn, all_affected, case_insensitive=case_insensitive
+        conn, prod_scope, case_insensitive=case_insensitive
     )
     escalated = blast_gov["effective_theta"] > direct_gov["effective_theta"] or (
         blast_gov["beta_requires_hitl"] and not direct_gov["beta_requires_hitl"]
     )
     return {
         "direct_paths": direct,
-        "transitive_dependents": sorted(set(all_affected) - set(direct)),
+        "transitive_dependents": prod_deps,
+        "test_dependents": test_deps,
         "direct_theta": direct_gov["effective_theta"],
         "effective_theta": blast_gov["effective_theta"],
         "beta_requires_hitl": blast_gov["beta_requires_hitl"],
@@ -2545,8 +2897,16 @@ def _load_role_policy(
         (role_id,),
     ).fetchone()
     if row is None:
-        return [], set(), 12
-    return list(json.loads(row[0])), set(json.loads(row[1])), int(row[2])
+        any_roles = conn.execute("SELECT COUNT(*) FROM roles").fetchone()[0]
+        if any_roles > 0:
+            raise PlatformAdapterError(
+                "E_ROLE_UNKNOWN", f"unregistered role_id: {role_id}"
+            )
+        return list(_PROTECTED_GOVERNANCE_PATHS), set(), 12
+    denied_paths = list(
+        dict.fromkeys([*_PROTECTED_GOVERNANCE_PATHS, *json.loads(row[0])])
+    )
+    return denied_paths, set(json.loads(row[1])), int(row[2])
 
 
 def plan_minimal_unblock(
@@ -2596,7 +2956,11 @@ def plan_minimal_unblock(
                 "allowed_range": [v.get("min"), v.get("max")],
             }
         )
-    if decision == "ESCALATE_HITL":
+    if (
+        decision == "ESCALATE_HITL"
+        or bool(blast_radius.get("beta_requires_hitl"))
+        or float(blast_radius.get("effective_theta", 0.0)) >= _HIGH_RISK_THETA
+    ):
         steps.append(
             {
                 "action": "REQUEST_DOMAIN_OWNERS",
@@ -2625,12 +2989,25 @@ class GovernorSession:
         self._conn = conn
         self.role_id = _req_text(role_id, "role_id")
         self._case_insensitive = case_insensitive
-        denied_paths, denied_tools, max_turns = _load_role_policy(conn, self.role_id)
-        self._denied_paths = denied_paths
-        self._denied_tools = denied_tools
+        self._role_data_ver = -1
+        self._denied_paths: list[str] = []
+        self._denied_tools: set[str] = set()
+        max_turns = self._refresh_role_policy()
         self.loop_guard = LoopGuardState(
             max_loop_turns=max_turns, max_repeat_failures=max_repeat_failures
         )
+
+    def _refresh_role_policy(self) -> int:
+        dv = int((self._conn.execute("PRAGMA data_version").fetchone() or (0,))[0])
+        if dv == self._role_data_ver and self._denied_paths:
+            return self.loop_guard.max_loop_turns
+        denied_paths, denied_tools, max_turns = _load_role_policy(
+            self._conn, self.role_id
+        )
+        self._denied_paths = denied_paths
+        self._denied_tools = denied_tools
+        self._role_data_ver = dv
+        return max_turns
 
     def _check_odrl(
         self, changed_paths: Sequence[str], tool_name: str | None
@@ -2641,8 +3018,7 @@ class GovernorSession:
             and _req_text(tool_name, "tool_name") in self._denied_tools
         ):
             violations.append({"kind": "denied_tool", "target": tool_name})
-        for raw in changed_paths:
-            rel = _norm_changed_path(raw)
+        for rel in changed_paths:
             for pat in self._denied_paths:
                 if _match_codeowners(rel, pat, case_insensitive=self._case_insensitive):
                     violations.append(
@@ -2664,16 +3040,20 @@ class GovernorSession:
     ) -> dict[str, Any]:
         """Run all Tier-A deterministic checks in one fail-closed turn verdict + unblock plan."""
         t0 = time.perf_counter()
-        odrl = self._check_odrl(changed_paths, tool_name)
+        self._refresh_role_policy()
+        sources = dict(changed_sources or {})
+        all_paths = _req_path_seq([*(_req_path_seq(changed_paths)), *sources.keys()])
+        odrl = self._check_odrl(all_paths, tool_name)
         blast = compute_blast_radius(
             self._conn,
-            changed_paths,
+            all_paths,
             reverse_deps=reverse_deps,
             cache_index=cache_index,
+            changed_sources=sources,
             case_insensitive=self._case_insensitive,
         )
-        imp_v = check_import_contracts(self._conn, changed_sources or {})
-        met_v = check_metric_bounds(self._conn, changed_sources or {})
+        imp_v = check_import_contracts(self._conn, sources)
+        met_v = check_metric_bounds(self._conn, sources)
         loop = self.loop_guard.observe_turn(state_digest, failure_digest=failure_digest)
         if loop["halt"]:
             decision = "HALT"
@@ -2706,11 +3086,48 @@ class GovernorSession:
         }
 
 
-class ShadowLedger:
-    """Append-only, hash-chained SQLite WAL ledger for empirical Stage 0 -> Stage 2 governance."""
+def _parse_iso_utc(raw: str) -> datetime:
+    text = _req_text(raw, "timestamp").replace("Z", "+00:00")
+    dt = datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        raise PlatformAdapterError(
+            "E_TIME_NAIVE", f"naive timestamp disallowed: {raw!r}"
+        )
+    return dt.astimezone(timezone.utc)
 
-    def __init__(self, db_path: Path):
+
+def _ledger_entry_digest(
+    seq: int,
+    etype: str,
+    pr: str,
+    env: str,
+    ts: str,
+    pjson: str,
+    prev_sha: str,
+    signing_key: bytes | None,
+) -> str:
+    body = _canonical(
+        {
+            "seq": seq,
+            "entry_type": etype,
+            "pr_id": pr,
+            "envelope": env,
+            "recorded_at": ts,
+            "payload_json": pjson,
+            "prev_sha256": prev_sha,
+        }
+    )
+    if signing_key is not None:
+        return "hmac-sha256:" + hmac.new(signing_key, body, hashlib.sha256).hexdigest()
+    return "sha256:" + hashlib.sha256(body).hexdigest()
+
+
+class ShadowLedger:
+    """Append-only, hash-chained (and optionally HMAC-signed) SQLite WAL governance ledger."""
+
+    def __init__(self, db_path: Path, *, signing_key: bytes | None = None):
         self.db_path = Path(db_path).resolve()
+        self._signing_key = signing_key
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         with _cache_lock(self.db_path):
             conn = sqlite3.connect(
@@ -2719,7 +3136,7 @@ class ShadowLedger:
             try:
                 conn.execute("PRAGMA busy_timeout=15000")
                 _enable_wal(conn)
-                conn.execute("PRAGMA synchronous=NORMAL")
+                conn.execute("PRAGMA synchronous=FULL")
                 with _tx(conn):
                     for stmt in _SHADOW_LEDGER_STMTS:
                         conn.execute(stmt)
@@ -2727,17 +3144,24 @@ class ShadowLedger:
                 conn.close()
 
     def _append(
-        self, entry_type: str, pr_id: str, envelope: str, payload: Mapping[str, Any]
+        self,
+        entry_type: str,
+        pr_id: str,
+        envelope: str,
+        payload: Mapping[str, Any],
+        *,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
         pr = _req_text(pr_id, "pr_id")
         env = _req_text(envelope, "envelope")
-        now = _now()
+        now = _parse_iso_utc(recorded_at).isoformat() if recorded_at else _now()
         with _cache_lock(self.db_path):
             conn = sqlite3.connect(
                 str(self.db_path), timeout=15.0, isolation_level=None
             )
             try:
                 conn.execute("PRAGMA busy_timeout=15000")
+                conn.execute("PRAGMA synchronous=FULL")
                 with _tx(conn):
                     row = conn.execute(
                         "SELECT seq, entry_sha256 FROM shadow_entries ORDER BY seq DESC LIMIT 1"
@@ -2745,16 +3169,15 @@ class ShadowLedger:
                     seq = (int(row[0]) + 1) if row else 1
                     prev_sha = str(row[1]) if row else _LEDGER_GENESIS
                     payload_json = _canonical(dict(payload)).decode("utf-8")
-                    entry_sha = "sha256:" + _sha(
-                        {
-                            "seq": seq,
-                            "entry_type": entry_type,
-                            "pr_id": pr,
-                            "envelope": env,
-                            "recorded_at": now,
-                            "payload_json": payload_json,
-                            "prev_sha256": prev_sha,
-                        }
+                    entry_sha = _ledger_entry_digest(
+                        seq,
+                        entry_type,
+                        pr,
+                        env,
+                        now,
+                        payload_json,
+                        prev_sha,
+                        self._signing_key,
                     )
                     conn.execute(
                         "INSERT INTO shadow_entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2774,14 +3197,28 @@ class ShadowLedger:
                 conn.close()
 
     def record_certificate(
-        self, pr_id: str, envelope: str, certificate: Mapping[str, Any]
+        self,
+        pr_id: str,
+        envelope: str,
+        certificate: Mapping[str, Any],
+        *,
+        recorded_at: str | None = None,
     ) -> dict[str, Any]:
-        """Append an issued ``cf.evidence_certificate.v1`` to the hash-chained ledger."""
+        """Append a digest-verified ``cf.evidence_certificate.v1`` to the hash-chained ledger."""
         if certificate.get("schema") != EVIDENCE_CERTIFICATE_SCHEMA:
             raise PlatformAdapterError("E_LEDGER_CERT", "invalid certificate schema")
         cert_sha = _req_text(
             certificate.get("certificate_sha256"), "certificate_sha256"
         )
+        body = {
+            k: v
+            for k, v in certificate.items()
+            if k not in ("certificate_sha256", "certificate_hmac_sha256")
+        }
+        if not _HEX64_RE.fullmatch(cert_sha) or not hmac.compare_digest(
+            cert_sha, _sha(body)
+        ):
+            raise PlatformAdapterError("E_LEDGER_CERT", "certificate digest mismatch")
         advisory = _req_text(certificate.get("advisory_verdict"), "advisory_verdict")
         return self._append(
             "CERTIFICATE",
@@ -2793,28 +3230,63 @@ class ShadowLedger:
                 "rollout_stage": certificate.get("rollout_stage"),
                 "git_tree_sha": certificate.get("git_tree_sha"),
             },
+            recorded_at=recorded_at,
         )
 
-    def record_outcome(self, pr_id: str, envelope: str, outcome: str) -> dict[str, Any]:
+    def record_outcome(
+        self,
+        pr_id: str,
+        envelope: str,
+        outcome: str,
+        *,
+        recorded_at: str | None = None,
+    ) -> dict[str, Any]:
         """Append a ground-truth human/production outcome to the hash-chained ledger."""
         if outcome not in SHADOW_OUTCOMES:
             raise PlatformAdapterError(
                 "E_LEDGER_OUTCOME", f"unknown outcome: {outcome}"
             )
-        return self._append("OUTCOME", pr_id, envelope, {"outcome": outcome})
-
-    def verify_chain(self) -> tuple[int, str]:
-        """Verify every hash link from genesis; fail closed on any deletion or tamper."""
-        conn = sqlite3.connect(
-            f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=3.0
+        return self._append(
+            "OUTCOME", pr_id, envelope, {"outcome": outcome}, recorded_at=recorded_at
         )
+
+    def record_heartbeat(
+        self,
+        envelope: str,
+        *,
+        source: str = "git_sync",
+        recorded_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a ground-truth revert/incident sync heartbeat to bound ingestion lag."""
+        return self._append(
+            "HEARTBEAT",
+            f"heartbeat:{_req_text(source, 'source')}",
+            envelope,
+            {"source": source},
+            recorded_at=recorded_at,
+        )
+
+    def _read_and_verify_rows(
+        self,
+        *,
+        expected_min_seq: int = 0,
+        expected_head_sha256: str | None = None,
+    ) -> tuple[list[tuple[Any, ...]], str]:
         try:
-            rows = conn.execute(
-                "SELECT seq, entry_type, pr_id, envelope, recorded_at, payload_json, prev_sha256, entry_sha256 "
-                "FROM shadow_entries ORDER BY seq ASC"
-            ).fetchall()
-        finally:
-            conn.close()
+            conn = sqlite3.connect(
+                f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=15.0
+            )
+            try:
+                conn.execute("PRAGMA busy_timeout=15000")
+                conn.execute("BEGIN")
+                rows = conn.execute(
+                    "SELECT seq, entry_type, pr_id, envelope, recorded_at, payload_json, prev_sha256, entry_sha256 "
+                    "FROM shadow_entries ORDER BY seq ASC"
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error as exc:
+            raise PlatformAdapterError("E_LEDGER_UNAVAILABLE", str(exc)) from exc
         prev = _LEDGER_GENESIS
         for expected_seq, row in enumerate(rows, start=1):
             seq, etype, pr, env, ts, pjson, prev_sha, entry_sha = row
@@ -2822,58 +3294,127 @@ class ShadowLedger:
                 raise PlatformAdapterError(
                     "E_LEDGER_TAMPER", f"chain break at seq={seq}"
                 )
-            expected_sha = "sha256:" + _sha(
-                {
-                    "seq": int(seq),
-                    "entry_type": etype,
-                    "pr_id": pr,
-                    "envelope": env,
-                    "recorded_at": ts,
-                    "payload_json": pjson,
-                    "prev_sha256": prev_sha,
-                }
+            expected_sha = _ledger_entry_digest(
+                int(seq), etype, pr, env, ts, pjson, prev_sha, self._signing_key
             )
-            if str(entry_sha) != expected_sha:
+            if not hmac.compare_digest(str(entry_sha), expected_sha):
                 raise PlatformAdapterError(
                     "E_LEDGER_TAMPER", f"digest mismatch at seq={seq}"
                 )
             prev = expected_sha
-        return len(rows), prev
+        if len(rows) < expected_min_seq:
+            raise PlatformAdapterError(
+                "E_LEDGER_TAMPER", "ledger truncated below checkpoint"
+            )
+        if expected_head_sha256 is not None and not hmac.compare_digest(
+            prev, expected_head_sha256
+        ):
+            raise PlatformAdapterError(
+                "E_LEDGER_TAMPER", "ledger head mismatch against checkpoint"
+            )
+        return rows, prev
 
-    def _tally_envelope_rows(self, env: str) -> tuple[int, float, float, int]:
-        conn = sqlite3.connect(
-            f"{self.db_path.as_uri()}?mode=ro", uri=True, timeout=3.0
+    def verify_chain(
+        self,
+        *,
+        expected_min_seq: int = 0,
+        expected_head_sha256: str | None = None,
+    ) -> tuple[int, str]:
+        """Verify every hash link (and optional external checkpoint); fail closed on tamper/truncation."""
+        rows, head = self._read_and_verify_rows(
+            expected_min_seq=expected_min_seq,
+            expected_head_sha256=expected_head_sha256,
         )
-        try:
-            rows = conn.execute(
-                "SELECT entry_type, pr_id, payload_json FROM shadow_entries WHERE envelope = ? ORDER BY seq ASC",
-                (env,),
-            ).fetchall()
-        finally:
-            conn.close()
-        would_auto: set[str] = set()
-        rejected: set[str] = set()
-        reverted: set[str] = set()
-        incidents = 0
-        for etype, pr_id, pjson in rows:
-            data = json.loads(pjson)
+        return len(rows), head
+
+    @staticmethod
+    def _accumulate_outcome(
+        out: Any,
+        pr_id: str,
+        is_recent: bool,
+        sets: dict[str, set[str]],
+    ) -> None:
+        if out == "HUMAN_MERGED":
+            sets["merged"].add(pr_id)
+            if is_recent:
+                sets["merged_30d"].add(pr_id)
+        elif out == "HUMAN_REJECTED":
+            sets["rejected"].add(pr_id)
+        elif out == "REVERTED" and is_recent:
+            sets["reverted_30d"].add(pr_id)
+        elif out == "P0_P1_INCIDENT":
+            sets["incidents"].add(pr_id)
+
+    def _verify_and_tally(
+        self,
+        env: str,
+        *,
+        now_dt: datetime | None = None,
+        expected_min_seq: int = 0,
+        expected_head_sha256: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically verify the full hash chain and compute rolling-30d & completeness stats in one snapshot."""
+        rows, head_sha = self._read_and_verify_rows(
+            expected_min_seq=expected_min_seq,
+            expected_head_sha256=expected_head_sha256,
+        )
+        now = now_dt or datetime.now(timezone.utc)
+        cutoff_30d = now - timedelta(days=30)
+        sets: dict[str, set[str]] = {
+            "would_auto": set(),
+            "merged": set(),
+            "rejected": set(),
+            "reverted_30d": set(),
+            "merged_30d": set(),
+            "incidents": set(),
+        }
+        last_heartbeat: datetime | None = None
+        for _, etype, pr_id, row_env, ts, pjson, _, _ in rows:
+            if row_env != env:
+                continue
+            try:
+                data = json.loads(pjson)
+                row_dt = _parse_iso_utc(ts)
+            except (json.JSONDecodeError, ValueError, PlatformAdapterError) as exc:
+                raise PlatformAdapterError("E_LEDGER_TAMPER", str(exc)) from exc
             if etype == "CERTIFICATE" and data.get("advisory_verdict") in (
                 "WOULD_AUTO_MERGE_STAGE1",
                 "AUTO_MERGE_ELIGIBLE",
             ):
-                would_auto.add(str(pr_id))
+                sets["would_auto"].add(str(pr_id))
             elif etype == "OUTCOME":
-                out = data.get("outcome")
-                if out == "HUMAN_REJECTED":
-                    rejected.add(str(pr_id))
-                elif out == "REVERTED":
-                    reverted.add(str(pr_id))
-                elif out == "P0_P1_INCIDENT":
-                    incidents += 1
-        total = len(would_auto)
-        rej_rate = (len(rejected & would_auto) / total) if total else 0.0
-        rev_rate = (len(reverted & would_auto) / total) if total else 0.0
-        return total, rej_rate, rev_rate, incidents
+                self._accumulate_outcome(
+                    data.get("outcome"), str(pr_id), row_dt >= cutoff_30d, sets
+                )
+            elif etype == "HEARTBEAT":
+                last_heartbeat = (
+                    row_dt if last_heartbeat is None else max(last_heartbeat, row_dt)
+                )
+        resolved = sets["would_auto"] & (
+            sets["merged"] | sets["rejected"] | sets["reverted_30d"]
+        )
+        resolved_count = len(resolved)
+        denom_30d = len(sets["merged_30d"] | sets["reverted_30d"])
+        return {
+            "verified_entries": len(rows),
+            "chain_head_sha256": head_sha,
+            "shadowed_prs": resolved_count,
+            "unresolved_prs": len(sets["would_auto"] - resolved),
+            "human_rejection_rate": (
+                len(sets["rejected"] & resolved) / resolved_count
+                if resolved_count
+                else 0.0
+            ),
+            "rolling_30d_revert_rate": (
+                len(sets["reverted_30d"]) / denom_30d if denom_30d else 0.0
+            ),
+            "p0_p1_incidents": len(sets["incidents"]),
+            "ground_truth_lag_hours": (
+                round((now - last_heartbeat).total_seconds() / 3600.0, 4)
+                if last_heartbeat is not None
+                else None
+            ),
+        }
 
     def evaluate_envelope_rollout(
         self,
@@ -2885,94 +3426,233 @@ class ShadowLedger:
         effective_theta: float,
         stage1_clean_days: int = 0,
         escape_rate_below_human_baseline: bool = False,
+        policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
+        require_fresh_heartbeat: bool = False,
+        now_dt: datetime | None = None,
+        expected_min_seq: int = 0,
+        expected_head_sha256: str | None = None,
     ) -> dict[str, Any]:
-        """Derive Stage 0->1->2 promotion & circuit-breaker decision strictly from verified ledger rows."""
+        """Derive Stage 0->1->2 promotion & circuit-breaker decision strictly from one verified snapshot."""
         env = _req_text(envelope, "envelope")
-        verified_entries, head_sha = self.verify_chain()
-        total, rej_rate, rev_rate, incidents = self._tally_envelope_rows(env)
+        stats = self._verify_and_tally(
+            env,
+            now_dt=now_dt,
+            expected_min_seq=expected_min_seq,
+            expected_head_sha256=expected_head_sha256,
+        )
         breaker = check_circuit_breaker(
             current_stage,
-            escaped_p0_p1_incidents=incidents,
-            rolling_30d_revert_rate=rev_rate,
+            escaped_p0_p1_incidents=stats["p0_p1_incidents"],
+            rolling_30d_revert_rate=stats["rolling_30d_revert_rate"],
+            policy=policy,
         )
-        promo = (
-            {
+        lag = stats["ground_truth_lag_hours"]
+        stale_gt = require_fresh_heartbeat and (
+            lag is None or lag > policy.max_ground_truth_lag_hours
+        )
+        if breaker["tripped"]:
+            promo = {
                 "promoted": False,
                 "next_stage": "SHADOW",
                 "reason": "CIRCUIT_BREAKER_DEMOTION",
             }
-            if breaker["tripped"]
-            else evaluate_stage_promotion(
+        elif stale_gt:
+            promo = {
+                "promoted": False,
+                "next_stage": "SHADOW",
+                "reason": "GROUND_TRUTH_STALE",
+            }
+        elif stats["unresolved_prs"] > 0 and current_stage == "SHADOW":
+            promo = {
+                "promoted": False,
+                "next_stage": "SHADOW",
+                "reason": "GROUND_TRUTH_INCOMPLETE",
+            }
+        else:
+            promo = evaluate_stage_promotion(
                 current_stage,
-                shadowed_prs=total,
-                human_rejection_rate=rej_rate,
-                post_merge_incidents=incidents,
+                shadowed_prs=stats["shadowed_prs"],
+                human_rejection_rate=stats["human_rejection_rate"],
+                post_merge_incidents=stats["p0_p1_incidents"],
                 ben2_cleared=ben2_cleared,
                 beta_requires_hitl=beta_requires_hitl,
                 effective_theta=effective_theta,
                 stage1_clean_days=stage1_clean_days,
                 escape_rate_below_human_baseline=escape_rate_below_human_baseline,
+                policy=policy,
             )
-        )
         return {
             "envelope": env,
-            "verified_entries": verified_entries,
-            "chain_head_sha256": head_sha,
-            "shadowed_prs": total,
-            "human_rejection_rate": round(rej_rate, 6),
-            "revert_rate": round(rev_rate, 6),
-            "p0_p1_incidents": incidents,
+            "policy": policy.as_dict(),
+            "verified_entries": stats["verified_entries"],
+            "chain_head_sha256": stats["chain_head_sha256"],
+            "shadowed_prs": stats["shadowed_prs"],
+            "unresolved_prs": stats["unresolved_prs"],
+            "human_rejection_rate": round(stats["human_rejection_rate"], 6),
+            "revert_rate": round(stats["rolling_30d_revert_rate"], 6),
+            "p0_p1_incidents": stats["p0_p1_incidents"],
+            "ground_truth_lag_hours": lag,
             "circuit_breaker": breaker,
             "promotion": promo,
         }
+
+
+def _check_auto_merge_claim_invariants(
+    certificate: Mapping[str, Any],
+    stage: Any,
+    theta: float,
+    policy: RolloutPolicy,
+) -> list[str]:
+    if certificate.get("human_merge_required_now") is not False:
+        return []
+    reasons: list[str] = []
+    if stage == "SHADOW":
+        reasons.append("SHADOW_REQUIRES_HUMAN_MERGE")
+    if certificate.get("advisory_verdict") != "AUTO_MERGE_ELIGIBLE":
+        reasons.append("ADVISORY_NOT_AUTO_MERGE_ELIGIBLE")
+    if certificate.get("beta_policy_flag") is True or theta >= policy.high_risk_theta:
+        reasons.append("HIGH_RISK_REQUIRES_HITL")
+    if not certificate.get("evidence_collected"):
+        reasons.append("MISSING_EVIDENCE")
+    return reasons
+
+
+def _check_cert_ttl(
+    certificate: Mapping[str, Any], max_age_s: float | None
+) -> list[str]:
+    if max_age_s is None:
+        return []
+    try:
+        age = (
+            datetime.now(timezone.utc)
+            - _parse_iso_utc(str(certificate.get("issued_at", "")))
+        ).total_seconds()
+        return ["CERTIFICATE_EXPIRED"] if (age < 0 or age > max_age_s) else []
+    except (PlatformAdapterError, ValueError):
+        return ["INVALID_ISSUED_AT"]
+
+
+def _check_cert_claims(
+    certificate: Mapping[str, Any],
+    policy: RolloutPolicy,
+    max_age_s: float | None,
+) -> list[str]:
+    reasons: list[str] = []
+    stage = certificate.get("rollout_stage")
+    if stage not in ROLLOUT_STAGES:
+        reasons.append("UNKNOWN_ROLLOUT_STAGE")
+    if type(certificate.get("human_merge_required_now")) is not bool:
+        reasons.append("INVALID_HUMAN_MERGE_FLAG")
+    if type(certificate.get("beta_policy_flag")) is not bool:
+        reasons.append("INVALID_BETA_FLAG")
+    try:
+        theta = _req_unit(certificate.get("domain_max_theta"), "domain_max_theta")
+    except PlatformAdapterError:
+        theta = 1.0
+        reasons.append("INVALID_THETA")
+    reasons.extend(
+        _check_auto_merge_claim_invariants(certificate, stage, theta, policy)
+    )
+    reasons.extend(_check_cert_ttl(certificate, max_age_s))
+    return reasons
 
 
 def _check_cert_digest_and_binding(
     certificate: Mapping[str, Any],
     expected_git_tree_sha: str,
     ontology_conn: sqlite3.Connection,
+    *,
+    expected_base_commit_sha: str | None = None,
+    signing_key: bytes | None = None,
 ) -> list[str]:
     reasons: list[str] = []
     if certificate.get("schema") != EVIDENCE_CERTIFICATE_SCHEMA:
         reasons.append("INVALID_SCHEMA")
     claimed_sha = certificate.get("certificate_sha256")
-    body = {k: v for k, v in certificate.items() if k != "certificate_sha256"}
+    body = {
+        k: v
+        for k, v in certificate.items()
+        if k not in ("certificate_sha256", "certificate_hmac_sha256")
+    }
     try:
         expected_sha = _sha(body)
+        if not (
+            isinstance(claimed_sha, str)
+            and _HEX64_RE.fullmatch(claimed_sha)
+            and hmac.compare_digest(claimed_sha, expected_sha)
+        ):
+            reasons.append("CERTIFICATE_DIGEST_MISMATCH")
+        if signing_key is not None:
+            claimed_mac = certificate.get("certificate_hmac_sha256")
+            expected_mac = hmac.new(
+                signing_key, _canonical(body), hashlib.sha256
+            ).hexdigest()
+            if not (
+                isinstance(claimed_mac, str)
+                and hmac.compare_digest(claimed_mac, expected_mac)
+            ):
+                reasons.append("CERTIFICATE_SIGNATURE_INVALID")
     except (TypeError, ValueError):
-        expected_sha = ""
-    if not isinstance(claimed_sha, str) or not hmac.compare_digest(
-        claimed_sha, expected_sha
-    ):
         reasons.append("CERTIFICATE_DIGEST_MISMATCH")
     if certificate.get("git_tree_sha") != _req_text(
         expected_git_tree_sha, "expected_git_tree_sha"
     ):
         reasons.append("GIT_TREE_SHA_MISMATCH")
-    row = ontology_conn.execute(
-        "SELECT value FROM meta WHERE key = 'policy_digest'"
-    ).fetchone()
-    live_digest = str(row[0]) if row else ""
-    if not live_digest or certificate.get("policy_digest") != live_digest:
+    if expected_base_commit_sha is not None and certificate.get(
+        "base_commit_sha"
+    ) != _req_text(expected_base_commit_sha, "expected_base_commit_sha"):
+        reasons.append("BASE_COMMIT_MISMATCH")
+    meta = dict(ontology_conn.execute("SELECT key, value FROM meta").fetchall())
+    if not meta.get("policy_digest") or certificate.get("policy_digest") != meta.get(
+        "policy_digest"
+    ):
         reasons.append("STALE_POLICY_DIGEST")
+    if meta.get("content_digest") and meta.get("content_digest") != _db_content_digest(
+        ontology_conn
+    ):
+        reasons.append("ONTOLOGY_DB_TAMPERED")
     return reasons
 
 
 def _check_cert_ledger_state(
-    shadow_ledger: ShadowLedger | None, envelope: str | None
+    stage: Any,
+    shadow_ledger: ShadowLedger | None,
+    envelope: str | None,
+    policy: RolloutPolicy,
+    require_fresh_heartbeat: bool,
 ) -> list[str]:
-    if shadow_ledger is None:
+    if stage != "SHADOW":
+        if shadow_ledger is None:
+            return ["SHADOW_LEDGER_REQUIRED"]
+        if envelope is None:
+            return ["ENVELOPE_REQUIRED"]
+    if shadow_ledger is None or envelope is None:
         return []
     try:
-        shadow_ledger.verify_chain()
-    except PlatformAdapterError:
-        return ["SHADOW_LEDGER_TAMPERED"]
-    if envelope is None:
-        return []
-    _, _, rev_rate, incidents = shadow_ledger._tally_envelope_rows(
-        _req_text(envelope, "envelope")
+        stats = shadow_ledger._verify_and_tally(_req_text(envelope, "envelope"))
+    except PlatformAdapterError as exc:
+        return [
+            "SHADOW_LEDGER_TAMPERED"
+            if exc.code == "E_LEDGER_TAMPER"
+            else "SHADOW_LEDGER_UNAVAILABLE"
+        ]
+    reasons: list[str] = []
+    if stage != "SHADOW" and stats["shadowed_prs"] < policy.stage1_min_shadowed_prs:
+        reasons.append("ENVELOPE_NOT_PROMOTED")
+    breaker = check_circuit_breaker(
+        str(stage) if stage in ROLLOUT_STAGES else "SHADOW",
+        escaped_p0_p1_incidents=stats["p0_p1_incidents"],
+        rolling_30d_revert_rate=stats["rolling_30d_revert_rate"],
+        policy=policy,
     )
-    return ["CIRCUIT_BREAKER_TRIPPED"] if (incidents > 0 or rev_rate > 0.01) else []
+    if breaker["tripped"]:
+        reasons.append("CIRCUIT_BREAKER_TRIPPED")
+    lag = stats["ground_truth_lag_hours"]
+    if require_fresh_heartbeat and (
+        lag is None or lag > policy.max_ground_truth_lag_hours
+    ):
+        reasons.append("GROUND_TRUTH_STALE")
+    return reasons
 
 
 def verify_merge_certificate(
@@ -2982,19 +3662,31 @@ def verify_merge_certificate(
     ontology_conn: sqlite3.Connection,
     shadow_ledger: ShadowLedger | None = None,
     envelope: str | None = None,
+    expected_base_commit_sha: str | None = None,
+    signing_key: bytes | None = None,
+    max_age_s: float | None = None,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
+    require_fresh_heartbeat: bool = False,
 ) -> dict[str, Any]:
-    """Fail-closed Merge-Queue verifier for ``cf.evidence_certificate.v1`` (digest, commit, policy & ledger)."""
+    """Fail-closed Merge-Queue verifier for ``cf.evidence_certificate.v1`` (crypto, commit, policy & ledger)."""
     reasons = _check_cert_digest_and_binding(
-        certificate, expected_git_tree_sha, ontology_conn
+        certificate,
+        expected_git_tree_sha,
+        ontology_conn,
+        expected_base_commit_sha=expected_base_commit_sha,
+        signing_key=signing_key,
     )
-    reasons.extend(_check_cert_ledger_state(shadow_ledger, envelope))
+    reasons.extend(_check_cert_claims(certificate, policy, max_age_s))
     stage = certificate.get("rollout_stage")
-    if stage not in ROLLOUT_STAGES:
-        reasons.append("UNKNOWN_ROLLOUT_STAGE")
+    reasons.extend(
+        _check_cert_ledger_state(
+            stage, shadow_ledger, envelope, policy, require_fresh_heartbeat
+        )
+    )
     human_req = (
         bool(reasons)
         or stage == "SHADOW"
-        or bool(certificate.get("human_merge_required_now", True))
+        or (certificate.get("human_merge_required_now") is not False)
     )
     return {
         "valid": not reasons,
@@ -3002,6 +3694,42 @@ def verify_merge_certificate(
         "human_merge_required_now": human_req,
         "auto_merge_allowed": (not reasons) and (not human_req),
     }
+
+
+def verify_merge_time_atomic(
+    certificate: Mapping[str, Any],
+    *,
+    repo_root: Path,
+    expected_git_tree_sha: str,
+    shadow_ledger: ShadowLedger | None = None,
+    envelope: str | None = None,
+    expected_base_commit_sha: str | None = None,
+    signing_key: bytes | None = None,
+    max_age_s: float | None = 3600.0,
+    policy: RolloutPolicy = DEFAULT_ROLLOUT_POLICY,
+    require_fresh_heartbeat: bool = False,
+) -> dict[str, Any]:
+    """Atomic merge-time TOCTOU re-verification against live on-disk policy sources & ShadowLedger."""
+    receipt = ensure_ontology_compiled(repo_root)
+    conn = sqlite3.connect(
+        f"{receipt.db_path.as_uri()}?mode=ro", uri=True, timeout=15.0
+    )
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        return verify_merge_certificate(
+            certificate,
+            expected_git_tree_sha=expected_git_tree_sha,
+            ontology_conn=conn,
+            shadow_ledger=shadow_ledger,
+            envelope=envelope,
+            expected_base_commit_sha=expected_base_commit_sha,
+            signing_key=signing_key,
+            max_age_s=max_age_s,
+            policy=policy,
+            require_fresh_heartbeat=require_fresh_heartbeat,
+        )
+    finally:
+        conn.close()
 
 
 def render_evidence_card(
@@ -3013,9 +3741,18 @@ def render_evidence_card(
     """Render a 4-line human-review Evidence Card for HITL PRs."""
     stage = certificate.get("rollout_stage", "SHADOW")
     verdict = certificate.get("advisory_verdict", "ESCALATE_HITL")
-    theta = certificate.get("domain_max_theta", 1.0)
+    raw_theta = certificate.get("domain_max_theta", 1.0)
+    theta = (
+        float(raw_theta)
+        if isinstance(raw_theta, (int, float))
+        and not isinstance(raw_theta, bool)
+        and math.isfinite(float(raw_theta))
+        else 1.0
+    )
     hitl = (
-        "REQUIRED" if certificate.get("human_merge_required_now", True) else "OPTIONAL"
+        "REQUIRED"
+        if certificate.get("human_merge_required_now") is not False
+        else "OPTIONAL"
     )
     esc = ""
     if blast_radius and blast_radius.get("escalated"):
