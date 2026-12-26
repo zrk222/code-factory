@@ -89,6 +89,20 @@ def _receipt(result, delta):
     return receipt
 
 
+def observation(result):
+    """Recover the original scan identity after validating the delta wrapper."""
+    if result.get("schema") != "factory.repo-scan.v2":
+        return result
+    scan = dict(result)
+    digest = scan.pop("run_receipt_sha256", None)
+    if digest != compat_sha(scan) or not isinstance(scan.get("delta"), dict):
+        raise ValueError("Invalid comparison receipt. Re-run factory scan.")
+    scan.pop("delta")
+    scan["schema"] = "factory.repo-scan.v1"
+    scan["run_receipt_sha256"] = scan.pop("observation_receipt_sha256", None)
+    return scan
+
+
 def compare_scan(args, result, code):
     """Advance only complete observations; leave verification and exit decisions intact."""
     if result.get("scope") not in {"full", "changed"}:

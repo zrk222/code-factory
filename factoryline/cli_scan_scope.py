@@ -14,6 +14,22 @@ from .deep_audit_io import _source_bytes
 from .repo_coordination import git_environment_without_overrides, run_workspace_git
 
 
+def _scan_merge_base(git):
+    default_ref = git(
+        "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", optional=True
+    ).strip()
+    if not default_ref:
+        default_ref = git(
+            "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}", optional=True
+        ).strip()
+    fallback_refs = ("origin/main", "origin/master", "main", "master")
+    for ref in (default_ref.decode("utf-8"),) if default_ref else fallback_refs:
+        merge = git("merge-base", ref, "HEAD", optional=True).strip()
+        if merge:
+            return merge.decode("ascii")
+    return None
+
+
 def changed_scan_paths(root: Path):
     """Select current paths from the branch, index, working tree and untracked set."""
     if not (root / ".git").exists():
@@ -40,22 +56,7 @@ def changed_scan_paths(root: Path):
     head = git("rev-parse", "--verify", "HEAD", optional=True).strip()
     base = None
     if head:
-        default_ref = git(
-            "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", optional=True
-        ).strip()
-        if not default_ref:
-            default_ref = git(
-                "rev-parse",
-                "--verify",
-                "refs/remotes/origin/HEAD^{commit}",
-                optional=True,
-            ).strip()
-        fallback_refs = ("origin/main", "origin/master", "main", "master")
-        for ref in (default_ref.decode("utf-8"),) if default_ref else fallback_refs:
-            merge = git("merge-base", ref, "HEAD", optional=True).strip()
-            if merge:
-                base = merge.decode("ascii")
-                break
+        base = _scan_merge_base(git)
         if base is None:
             # A checkout without an identifiable default branch needs full coverage.
             return None, [], []

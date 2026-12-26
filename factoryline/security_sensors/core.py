@@ -138,6 +138,18 @@ RULES: dict[str, list[dict]] = {
             pattern=r"\b(eval\s*\(|new\s+Function\s*\()",
         ),
         dict(
+            rule_id="TSJS-SQLI-007",
+            severity="error",
+            cwe="89",
+            message="SQL built with a dynamic value. Bind parameters separately.",
+            pattern=(
+                r"(?i)(?:[=(:,]|return\s+)\s*[\"\x27`]"
+                r"\s*(?:select|insert|update|delete|with)\b"
+                r"[^\n]{0,512}?(?:[\"\x27`]\s*\+\s*[\w$({]|\$\{)"
+            ),
+            unless=r"^\s*(?://|/\*|\*)",
+        ),
+        dict(
             rule_id="TSJS-DHI-002",
             prefilter="dangerouslySetInnerHTML",
             severity="warning",

@@ -1,8 +1,8 @@
 """Local, bounded policy and integrity checks plus optional advisory sensors.
 
 The file policy and staged integrity ledger are covered by the scan receipt.
-Separate fast_checks pattern and dependency leads remain advisory and
-outside run_receipt_sha256.
+Pattern leads feed the scan gate. Dependency leads remain advisory.
+Workspace fast_checks observations stay outside run_receipt_sha256.
 
 Network: the dependency check sends package ecosystem, name and version to
 api.osv.dev only when the lookup is explicitly requested and a manifest exists.
@@ -524,6 +524,12 @@ def _pattern_summary(patterns, limit):
     elif state in ("SKIPPED", "ERROR"):
         detail = patterns.get("reason") or patterns.get("message", "")
         lines.append(f"fast     : pattern checks {state.lower()} ({detail})")
+    observed = Counter(
+        row["language"] for row in patterns.get("observer", {}).get("files", [])
+    )
+    for language, count in sorted(observed.items()):
+        name = "JavaScript/TypeScript" if language == "ts_js" else language
+        lines.append(f"  {name} · built-in patterns checked {count} file(s)")
     return lines
 
 
@@ -536,6 +542,14 @@ def _display_level(row):
         and os.environ.get("FACTORY_TEST_EVAL_LEVEL", "info") == "info"
     ):
         return "INFO"
+    if row.get("source") == "pattern":
+        from ..precision_memory import file_role
+
+        if file_role(row["path"]) in {"test", "fixture"} and row["severity"] == "error":
+            return "MEDIUM"
+        return {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(
+            row["severity"], row["severity"].upper()
+        )
     return row["severity"].upper()
 
 
@@ -554,7 +568,11 @@ def format_fast_checks(fc: dict, limit: int = 20) -> list[str]:
     extra = len(fc.get("findings", [])) - limit
     if extra > 0:
         lines.append(f"  (+{extra} more; use --json for all)")
-    if fc.get("findings"):
+    if any(row.get("source") == "pattern" for row in fc.get("findings", [])):
+        lines.append(
+            "fast     : pattern findings feed the gate. Dependency leads are advisory."
+        )
+    elif fc.get("findings"):
         lines.append("fast     : advisory only; does not change the exit code.")
     return lines
 

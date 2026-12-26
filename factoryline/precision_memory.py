@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 import hashlib
 import io
@@ -729,12 +730,28 @@ def healthy_repo_fp_rates(false_positives: int, pull_requests: int, lines_of_cod
 # --------------------------------------------------------------------------
 
 
-def _is_test_path(rel_path: str) -> bool:
-    parts = rel_path.replace("\\", "/").split("/")
-    name = parts[-1]
-    return (
-        "tests" in parts[:-1] or name.startswith("test_") or name.endswith("_test.py")
-    )
+@lru_cache(maxsize=4096)
+def file_role(relative: str) -> str:
+    path = PurePosixPath(relative.replace("\\", "/"))
+    if path.is_absolute() or ".." in path.parts or ":" in relative:
+        return "product"
+    directories = set(path.parts[:-1])
+    if directories & {"fixture", "fixtures", "__fixtures__"}:
+        return "fixture"
+    if directories & {"test", "tests", "__tests__"} or (
+        path.name == "conftest.py"
+        or path.name.startswith("test_")
+        or path.name.endswith("_test.py")
+        or re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z", path.name)
+    ):
+        return "test"
+    if directories & {"doc", "docs"} or path.suffix in {".md", ".rst"}:
+        return "docs"
+    if "generated" in directories or path.name.endswith(
+        (".generated.py", ".generated.js")
+    ):
+        return "generated"
+    return "product"
 
 
 def _signature(rel_path: str, node: ast.AST) -> str:
@@ -882,7 +899,7 @@ def detect_symmetry_gaps(source, rel_path, min_peers=3, quorum=0.75):
 
 def _direct_callers(files: dict[str, str], target_name: str, target_path: str):
     for rel_path in sorted(files):
-        if _is_test_path(rel_path):
+        if file_role(rel_path) in {"test", "fixture"}:
             continue
         try:
             split_source_lines(files[rel_path])
@@ -1203,6 +1220,11 @@ def isotonic_predict(model: Sequence[tuple[float, float]], score: float) -> floa
 def _tier(row: dict[str, Any]) -> tuple[str, str]:
     if row.get("waived") or (row.get("z3") or {}).get("verdict") == "UNSAT":
         return "ABSTAIN", "refuted_or_waived"
+    if not row.get("product_consumer") and file_role(row.get("path") or "") in {
+        "test",
+        "fixture",
+    }:
+        return "NOTE", "test_harness"
     raw_p = row.get("calibrated_p")
     probability = float(raw_p) if raw_p is not None else 0.0
     if row.get("execution_verified"):

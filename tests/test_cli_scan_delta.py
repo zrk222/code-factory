@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from factoryline import compat_sha
 from factoryline.cli import main
 
@@ -57,6 +59,13 @@ def test_since_last_measures_three_states_and_renames(tmp_path, capsys, monkeypa
     code, first = scan("--since-last")
     assert code == 2 and first["schema"] == "factory.repo-scan.v2"
     assert first["delta"]["state"] == "first_observation"
+    from factoryline.cli_scan_delta import observation
+
+    assert (
+        observation(first)["run_receipt_sha256"] == first["observation_receipt_sha256"]
+    )
+    with pytest.raises(ValueError, match="Invalid comparison receipt"):
+        observation({**first, "delta": {"state": "unavailable"}})
     original = first["delta"]["new"]
     assert len(original) == 1
     source.write_text("value = 1\n")

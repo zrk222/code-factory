@@ -1574,6 +1574,26 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     return reasons
 
 
+def _pattern_gate_rows(result):
+    """Project built-in rule hits separately from dependency and launch advice."""
+    fast = result.get("fast_checks") or {}
+    observer = fast.get("patterns", {}).get("observer", {})
+    sources = {
+        row["path_sha256"]: row["source_sha256"] for row in observer.get("files", [])
+    }
+    for row in fast.get("findings", []):
+        if row.get("source") != "pattern":
+            continue
+        digest = sources.get(sha256(row["path"].encode()).hexdigest())
+        yield {
+            **row,
+            "severity": {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(
+                row["severity"], row["severity"]
+            ),
+            "finding_id": _sha([row["path"], row["line"], row["rule_id"], digest]),
+        }
+
+
 def scan_gate(
     result: dict[str, Any],
     *,
@@ -1589,15 +1609,36 @@ def scan_gate(
     day = (today or _utc_today()).isoformat()
     threshold = (fail_on or "high").upper()
     entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+    from .security_configuration import file_role
+
+    eligible, advisory, patterns = [], [], []
+    for row in [*_static_findings(result), *_pattern_gate_rows(result)]:
+        role = file_role(row.get("path") or "")
+        if (
+            role in {"test", "fixture"}
+            and not row.get("product_consumer")
+            and _finding_rule(row) not in _UNACCEPTABLE_FINDINGS
+        ):
+            severity = row.get("severity")
+            if _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]:
+                severity = "MEDIUM"
+            advisory.append({**row, "role": role, "severity": severity})
+        elif row.get("source") == "pattern":
+            patterns.append(row)
+        else:
+            eligible.append(row)
     accepted, matched, expired, fresh = _match_baseline(
-        result, entries, day, (baseline or {}).get("rename_sha256", {})
+        eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )
+    # Pattern observations have no baseline authority.
+    fresh.update(row["severity"] for row in patterns)
     failing = sum(
         count
         for severity, count in fresh.items()
         if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
     )
     reasons = _scan_block_reasons(result)
+    accepted_ids = {entry["finding_id"] for entry in accepted}
     return {
         "schema": "factory.scan-gate.v1",
         "fail_on": fail_on.upper() if fail_on else None,
@@ -1606,6 +1647,13 @@ def scan_gate(
         "reasons": reasons,
         "new_counts": dict(sorted(fresh.items())),
         "failing": failing,
+        "advisory": advisory,
+        "block": [
+            row
+            for row in [*eligible, *patterns]
+            if _severity_rank(row.get("severity")) >= _SEVERITY_RANK[threshold]
+            and row.get("finding_id") not in accepted_ids
+        ],
         "accepted": len(accepted),
         "accepted_findings": [
             {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}
@@ -1970,6 +2018,17 @@ def _seal_repo_scan_result(
                 file_inputs,
                 static_only=result.get("deep_audit") is None and not security_error,
             )
+        from .security_sensors.core import EXT_LANG, RULES
+
+        result["coverage_gaps"] = [
+            row["language"]
+            for row in rows
+            if row["covered"] < row["sources"]
+            and any(
+                not RULES.get(EXT_LANG.get(ext))
+                for ext in POLYGLOT_SUFFIXES[row["language"]]
+            )
+        ]
         result["worker_coverage"] = rows
         result["worker_missing"] = {
             r["language"]: r["sources"] - r["covered"] for r in rows
