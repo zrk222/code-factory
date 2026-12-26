@@ -10,8 +10,6 @@ import time
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add, _ledger_events
 
 from .contract import Receipt
-
-
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -757,8 +755,11 @@ _P0_CHECK = re.compile(
     r"|(?:go|cargo|dotnet)\s+test",
     re.I,
 )
+_P0_WRAPPER = re.compile(
+    r'(?:(?:rtk +proxy +)?factory-live +--root +(?P<root>"[^"]+"|[^\s"]+) +--host +(?P<host>[a-z]+)(?: +--app +(?P<app>[a-z0-9-]+))? +-- +)',
+    re.I,
+)
 _P0_CF = re.compile(
-    r"(?:(?:rtk\s+proxy\s+)?factory-live\b.*?\s+--\s+)?"
     r"(?:factory\s+(?:scan|check|doctor|status|audit|verify|architecture|first-proof|explain)"
     r"|forge\s+(?:verify-tests|qa|smoke)|hsf\s+harness\s+check|spec\s+verify)\b",
     re.I,
@@ -799,7 +800,12 @@ def record_repair(failure, paths):
 
 def _repair_files(raw, inputs, tool):
     if tool == "apply_patch":
-        data = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
+        data = str(
+            inputs.get("command")
+            or inputs.get("patch")
+            or inputs.get("patchText")
+            or inputs.get("input")
+        )
         moves = re.findall(r"^\*\*\* Move to: (.+?)\s*$", data, re.M)
         return _PATCH_FILES.findall(data) + moves
     if tool in _HOST_EDITS or tool in {"write_file", "edit_file", "patch"}:
@@ -832,29 +838,85 @@ def _declared_repair(paths, root, ref, repo_root):
     )
 
 
-def _p0_shell(command, ref, same):
-    """Admit simple diagnostics only. A compound shell can hide a second write."""
-    if not command or re.search(r"[\r\n;&|<>$(){}\x60]", command) or _ships(command):
+_P0_ARG = re.compile(
+    r"""(?:"([\\\w .:/=+_-]+)"|'([\\\w .:/=+_-]+)'|([\\\w.:/=+_-]+))(?=\s|$)"""
+)
+
+
+def _p0_args(command):
+    args = []
+    while command:
+        match = _P0_ARG.match(command)
+        if not match:
+            return []
+        args.append(next(word for word in match.groups() if word is not None))
+        command = command[match.end() :].lstrip()
+    return args
+
+
+def _p0_cf_args(args, cwd):
+    switches = "--json --staged --strict --strict-release --deep --full --changed --quick --verify-workers".split()
+    words = iter(args)
+    for word in words:
+        if word in {
+            "--root",
+            "--contract",
+            "--observations",
+            "--time-budget",
+            "--since",
+        }:
+            value = next(words, "")
+            if not value or value.startswith("-"):
+                return False
+            if word == "--root" and (cwd / value).resolve() != cwd:
+                return False
+            if word == "--time-budget" and not re.fullmatch(r"[1-9][0-9]{0,3}", value):
+                return False
+            if word in {"--contract", "--observations"} and not (
+                cwd / value
+            ).resolve().is_relative_to(cwd / ".factory"):
+                return False
+        elif word.startswith("-") and word not in switches:
+            return False
+    return True
+
+
+def _test_arg_ok(arg, cwd):
+    if arg.startswith("-"):
+        return arg in {"-q", "-v", "-vv", "-x", "--maxfail=1"}
+    return (cwd / arg.split("::")[0]).resolve().is_relative_to(cwd)
+
+
+def _p0_shell(command, ref, same, cwd, host=None, app=None):
+    if re.search(r"[\r\n;&|<>$()\x60]", command):
         return False
-    if _WRITE_OPTION.search(command) or re.search(
-        r"(?i)(?:^|\s)(?:--(?:output|pre|exec|ext-diff|fix|unsafe-fixes|report|write|apply|open|install|publish)\b|-[oi]\b)",
-        command,
-    ):
+    if wrapper := _P0_WRAPPER.match(command):
+        if (
+            (cwd / wrapper["root"].strip('"')).resolve() != cwd
+            or (wrapper["app"] and host and wrapper["host"] != host)
+            or wrapper["app"] not in (None, app)
+        ):
+            return False
+        command = command[wrapper.end() :]
+    args = _p0_args(command)
+    if not args or _ships(command):
         return False
+    options = [arg for arg in args if arg.startswith("-")]
     if _P0_READER.fullmatch(command):
-        return True
+        flags = "-- -n -i -l -F -S -U --files --cached --staged --stat --short"
+        extra = "--name-only --oneline --show-current --show-toplevel --hidden --line-number --color=never"
+        return set(options) <= set((flags + " " + extra).split())
     if not same:
         return False
-    repair = re.fullmatch(
-        r"(?:(?:rtk\s+proxy\s+)?factory-live\b.*?\s+--\s+)?factory\s+agent\s+repair\s+([a-f0-9]{24})\s+.+",
-        command,
-    )
+    repair = re.fullmatch(r"factory +agent +repair +([a-f0-9]{24}) +.+", command)
     if repair:
         return repair[1] == ref
     check = _P0_CHECK.match(command)
-    return bool(
-        _P0_CF.match(command) or (check and command[check.end() :][:1] in ("", " "))
-    )
+    if check and command[check.end() :][:1] in ("", " "):
+        return all(
+            _test_arg_ok(arg, cwd) for arg in _p0_args(command[check.end() :].strip())
+        )
+    return bool(_P0_CF.match(command)) and _p0_cf_args(args, cwd)
 
 
 def _p0_reply(host, message):
@@ -891,7 +953,7 @@ def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
             same = found[0].startswith(f"{target}:") and not found[0].endswith(
                 ":unreadable"
             )
-            return found, ref, same, target, cwd
+            return found, ref, same, target, cwd, session
     return None
 
 
@@ -904,10 +966,14 @@ def _guard_operation(raw, host, folder, find, repo_root):
         scope = _p0_scope(raw, inputs, folder, host, find, repo_root, paths)
         if not scope:
             return {}
-        found, ref, same, root, cwd = scope
+        found, ref, same, root, cwd, session = scope
         command = raw.get("command") or inputs.get("command") or inputs.get("cmd")
         if tool in _HOST_SHELLS or (not tool and command):
-            allowed = _p0_shell(str(command or "").strip(), ref, same)
+            app = (
+                os.environ.get("FACTORY_LIVE_APP")
+                or f"{host}-{sha256(session.encode()).hexdigest()[:12]}"
+            )
+            allowed = _p0_shell(str(command or "").strip(), ref, same, cwd, host, app)
         elif tool in _P0_READ_TOOLS and not command:
             allowed = True
         else:

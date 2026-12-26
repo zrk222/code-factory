@@ -22,7 +22,7 @@ from .import_context import (
     _bound_names as _bound_names,
     provider_imports,
 )
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -5780,9 +5780,7 @@ def _scan_security_sources_inner(
     findings.sort(
         key=lambda item: (item["path"], item["line"], item["code"], item["column"])
     )
-    counts: dict[str, int] = {}
-    for finding in findings:
-        counts[finding["code"]] = counts.get(finding["code"], 0) + 1
+    counts = dict(Counter(finding["code"] for finding in findings))
     if primitive_source_bytes_out is not None:
         captured_application = _app_source_bytes(
             workspace,
