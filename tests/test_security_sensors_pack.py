@@ -1864,6 +1864,17 @@ def _policy_rows_from_files(root: Path, files: dict[str, str]) -> list[dict]:
     return rows
 
 
+def test_js_regex_body_requires_closed_classes_and_preserves_escapes():
+    from factoryline.polyglot_policy_audit import _JS_REGEX_BODY
+
+    for literal in (r"/[a/]/gi", r"/a\/b/", r"/[\]\\/]/", r"/\[x/"):
+        assert _JS_REGEX_BODY.fullmatch(literal)
+    assert _JS_REGEX_BODY.match("/[oops/") is None
+    assert _JS_REGEX_BODY.match("/[a\r]/") is None
+    assert _JS_REGEX_BODY.match("/" + "[a]" * 8192) is None
+    assert _JS_REGEX_BODY.match("/[" + r"\]" * 8192) is None
+
+
 def test_js_policy_precision_paired_positive_and_clean(tmp_path):
     from factoryline.security_sensors.fast_checks import check_file_policy
 

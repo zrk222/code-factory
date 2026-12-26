@@ -2180,6 +2180,19 @@ def _batch_resolve_stock(eligible, root):
     )
 
 
+def _import_resolution_key(path, node, module, imported):
+    is_from = isinstance(node, ast.ImportFrom)
+    return path.parent, is_from, (node.level or 0) if is_from else 0, module, imported
+
+
+def _cache_resolution(eligible, key, result):
+    if (
+        len(eligible._resolve_cache) < 8192
+        and len(eligible.probes) + len(eligible._fast_misses) < 16384
+    ):
+        eligible._resolve_cache[key] = result
+
+
 def resolve_import_source(
     root,
     path,
@@ -2200,14 +2213,7 @@ def resolve_import_source(
         root_abs, sources = root, eligible.paths
     else:
         if _batch_resolve_stock(eligible, root):
-            is_from = isinstance(node, ast.ImportFrom)
-            rkey = (
-                path.parent,
-                is_from,
-                (node.level or 0) if is_from else 0,
-                module,
-                imported,
-            )
+            rkey = _import_resolution_key(path, node, module, imported)
             if rkey in eligible._resolve_cache:
                 return eligible._resolve_cache[rkey]
         sources = eligible
@@ -2228,12 +2234,8 @@ def resolve_import_source(
     result = _select_resolved_import(
         matches, captured, imported, source_index, eligible, package_binding_exclude
     )
-    if (
-        rkey is not None
-        and len(eligible._resolve_cache) < 8192
-        and len(eligible.probes) + len(eligible._fast_misses) < 16384
-    ):
-        eligible._resolve_cache[rkey] = result
+    if rkey is not None:
+        _cache_resolution(eligible, rkey, result)
     return result
 
 
@@ -2700,7 +2702,7 @@ def import_resolution_helpers():
             "_captured_package_namespace_dynamic _captured_package_statement_safe _captured_package_literal "
             "_captured_package_hashable _captured_package_unary_literal _captured_child_module_identity_stable "
             "_foreign_source_silent _provider_path_conflicts resolve_import_source _clear_resolve_op "
-            "_batch_dir_cf _batch_ancestor_miss _batch_resolve_stock _probe_name _scan_dir_names "
+            "_batch_dir_cf _batch_ancestor_miss _batch_resolve_stock _import_resolution_key _cache_resolution _probe_name _scan_dir_names "
             "batch_probe_import_path batch_probes_current _matching_import_sources _select_resolved_import "
             "_captured_import_choice captured_import_inventory_matches captured_symbol_imports "
             "captured_import_parent_modules live_import_path captured_relative_import unique_import_source "

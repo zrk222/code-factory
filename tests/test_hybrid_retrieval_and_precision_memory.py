@@ -694,6 +694,77 @@ def test_corrupt_vector_and_large_nul_query(tmp_path):
     assert exc.value.code == "E_VECTOR_CORRUPT"
 
 
+def test_chunk_file_and_context_header_keep_split_source_lines():
+    source = "def total():\n    return 'a\u2028b'\n"
+    assert hr.split_source_lines(source) == [
+        "def total():",
+        "    return 'a\u2028b'",
+        "",
+    ]
+    chunks = hr.chunk_file("total.py", source.encode())
+    assert [(c.symbol, c.start_line, c.end_line) for c in chunks] == [
+        ("total", 1, 2),
+        ("<module>", 3, 3),
+    ]
+    assert "\n".join(c.text for c in chunks) == source
+    text = hr.chunk_text("total.txt", source)
+    assert [(c.symbol, c.text, c.end_line) for c in text] == [("<text>", source, 3)]
+    header = hr.context_header("repo", chunks[0], ["z", "a"])
+    assert "path:total.py" in header and "imports:a,z" in header
+
+
+def test_head_files_and_working_files_diverge_on_dirty_or_deleted_paths(tmp_path):
+    root = _repo(tmp_path, {"a.py": "a = 1", "b.py": "b = 2"})
+    (root / "a.py").write_bytes(b"a = 3")
+    (root / "b.py").unlink()
+    dirty = hr.dirty_or_deleted_paths(root)
+    assert dirty == {"a.py", "b.py"}
+    assert hr.head_files(root) == {"a.py": b"a = 1", "b.py": b"b = 2"}
+    working = hr.working_files(root, dirty)
+    assert working == hr.walk_files(root) == {"a.py": b"a = 3"}
+    with pytest.raises(hr.HybridIndexError, match="tier"):
+        hr.HybridIndex(root, "tenant", "scope").sync_tier("invalid", working, dirty)
+
+
+def test_waiver_memory_ref_and_finding_item_id_bind_distinct_evidence():
+    args = ("rule", "a.py", "fn", "ast")
+    assert pm.waiver_memory_ref(*args, "0") != pm.waiver_memory_ref(*args, "1")
+    row = dict(code="rule", path="a.py", line=2, column=1)
+    assert pm.finding_item_id(row) == pm.finding_item_id(dict(row, verdict="WARN"))
+    assert pm.finding_item_id(row) != pm.finding_item_id(dict(row, line=3))
+
+
+def test_scan_retention_options_do_not_expand_unsupervised_scans():
+    from factoryline.atomic_review_audit import scan_retention_options
+
+    assert scan_retention_options({}, range(16)) == {}
+    assert scan_retention_options(None, range(17)) == {}
+    assert scan_retention_options({}, range(17)) == {"retention_limit": 32 * 1024**2}
+
+
+def test_checked_markdown_and_document_and_language_gaps_preserve_unsupported_input():
+    from factoryline.first_lap import document_and_language_gaps
+    from factoryline.workflow_audit import checked_markdown
+
+    row = {"document_checks": {"stale": True}}
+    assert checked_markdown(
+        [".unknown"], ["a.unknown"], row, "block", {}, None, None
+    ) == [".unknown"]
+    assert "document_checks" not in row
+    assert document_and_language_gaps(
+        [".unknown"], ["a.unknown"], {}, "block", {}, None, None
+    ) == ["Python static coverage excludes .unknown. Run the matching language checks."]
+
+
+def test_has_mutable_env_checks_indexed_bindings_without_container_id():
+    from types import SimpleNamespace
+    from factoryline.security_effect_audit import has_mutable_env
+
+    value = SimpleNamespace(container_id=None, items=[])
+    assert not has_mutable_env({"a": value}, SimpleNamespace)
+    assert has_mutable_env({("a", 1): value}, SimpleNamespace)
+
+
 def test_core_cli_works_without_precision_extras():
     program = """
 import sys

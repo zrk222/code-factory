@@ -289,23 +289,25 @@ def _checked_html(names, row, scope, compiler, capture):
 def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
     """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
-    if other in ([".html"], [".htm"]) and compiler and policy in ("warn", "observe"):
-        pages = [p for p in paths if Path(p).suffix.lower() in other]
-        if _checked_html(
-            pages, row, (scan or {}).get("staged_scope"), compiler, capture
+    if compiler and policy in ("warn", "observe"):
+        scope = (scan or {}).get("staged_scope")
+        if _verified_page_or_packet(
+            other, paths, row, scope, compiler, capture, validate
         ):
             return []
-    if (
-        other == [".json"]
-        and len(paths) == 1
-        and validate
-        and compiler
-        and policy in ("warn", "observe")
-        and _checked_acceptance(
-            paths[0], row, (scan or {}).get("staged_scope"), compiler, capture, validate
-        )
-    ):
-        return []
+    return _remaining_markdown(other, paths, row, policy, scan, compiler, capture)
+
+
+def _verified_page_or_packet(other, paths, row, scope, compiler, capture, validate):
+    if other in ([".html"], [".htm"]):
+        pages = [p for p in paths if Path(p).suffix.lower() in other]
+        return _checked_html(pages, row, scope, compiler, capture)
+    if other == [".json"] and len(paths) == 1 and validate:
+        return _checked_acceptance(paths[0], row, scope, compiler, capture, validate)
+    return False
+
+
+def _remaining_markdown(other, paths, row, policy, scan, compiler, capture):
     names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
     if not names or policy == "block" or not _document_fully_checked(row, len(names)):
         return other

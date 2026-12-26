@@ -1,6 +1,7 @@
 """AST-only implementation contracts and hash-bound project contract helpers."""
 
 import ast
+from . import fast_ast_nodes
 from .atomic_review_audit import (
     fast_stable_import_index,
     select_contract_candidates,
@@ -361,7 +362,7 @@ def _method_contract(node, parents):
         isinstance(item, ast.Call)
         and isinstance(item.func, ast.Name)
         and item.func.id == owner.name
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     ):
         return False
     if "subclasses must override" in documentation or (
@@ -387,7 +388,7 @@ def _shadowed_error(scope):
             and (item.asname or item.name.split(".")[0]) == "NotImplementedError"
         )
         or (isinstance(item, ast.arg) and item.arg == "NotImplementedError")
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 
@@ -589,7 +590,7 @@ def _bind_imported_base(root, path, child, source, symbol, tree, contexts, edges
         or isinstance(n, ast.Name)
         and isinstance(n.ctx, (ast.Store, ast.Del))
         and n.id == symbol
-        for n in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     ):
         return
     methods = {
@@ -665,7 +666,7 @@ def _stable_base_contract(tree, owner):
             isinstance(n, ast.alias)
             and (n.asname or n.name.split(".")[0]) == owner.name
         )
-        for n in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     )
 
 
@@ -772,7 +773,7 @@ def _stable_api_origin(node, parents, aliases, targets):
         and isinstance(item.ctx, (ast.Store, ast.Del))
         and ast.unparse(item).split(".")[0] in roots
         for scope in scopes
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 

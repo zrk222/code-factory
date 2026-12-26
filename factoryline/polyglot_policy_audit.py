@@ -73,7 +73,10 @@ _JS_LANGS = frozenset({"javascript", "typescript"})
 _XREF_LANGS = frozenset({"javascript", "typescript", "kotlin", "shell"})
 _BOOL_LITERALS = frozenset({"true", "false", "0", "1"})
 _BLOCK_MARK = re.compile(r"/\*|\*/")
-_JS_REGEX_BODY = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n])+/[a-z]*")
+# Escapes, character classes and ordinary characters have disjoint first bytes.
+_JS_REGEX_BODY = re.compile(
+    r"/(?:\\[^\r\n\u2028\u2029]|\[(?:\\[^\r\n\u2028\u2029]|[^\]\\\r\n\u2028\u2029])*\]|[^/\\\[\r\n\u2028\u2029])+/[a-z]*"
+)
 _REGEX_PRECEDE_KW = frozenset(
     "return case throw in of typeof void delete await yield new else do".split()
 )

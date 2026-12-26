@@ -47,7 +47,12 @@ _JWT_TEST_FIXTURE_TYPES = {
 
 def fixture_bindings_for_source(tree):
     """Index source fixtures and record closed mock-provider and inert-assertion evidence for each fixture name."""
-
+    if not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.decorator_list
+        for node in tree.body
+    ):
+        return {}
     aliases = audit._scope_security_aliases(audit._module_security_aliases(tree), tree)
     fixtures = _source_fixture_declarations(tree, aliases, audit)
     if not fixtures:

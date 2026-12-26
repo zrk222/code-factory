@@ -9796,3 +9796,17 @@ def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
         ara.take_prefetched_tree,
     ):
         assert fn in contract_helpers
+
+
+def test_fixed_eval_local_init_call_risk_preserves_same_name_function_and_class():
+    import ast
+    from factoryline import finite_capture as fc
+
+    for src in (
+        "def trigger():\n    eval(x)\ntrigger()\nclass trigger:\n    pass\n",
+        "class trigger:\n    pass\ndef trigger():\n    eval(x)\ntrigger()\n",
+        "def trigger():\n    return 1\nclass trigger:\n    def __init__(self):\n        eval(x)\ntrigger()\n",
+    ):
+        assert fc._fixed_eval_builtin_provider_risk(ast.parse(src)) is True
+    safe = "def trigger():\n    return 1\nclass trigger:\n    pass\ntrigger()\n"
+    assert fc._fixed_eval_builtin_provider_risk(ast.parse(safe)) is False

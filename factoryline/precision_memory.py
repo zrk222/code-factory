@@ -780,13 +780,7 @@ def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
         pass
 
 
-def run_counterexample(code: str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
-    """Run a synthesized repro in an isolated interpreter with sockets disabled.
-
-    Uses ``python -I``, an empty environment, a temp directory, a wall-clock
-    timeout with process-tree cleanup, bounded output capture and socket-level
-    network denial.  It is a bounded runner, not an OS security sandbox.
-    """
+def _validate_repro(code, timeout_seconds):
     if not isinstance(code, str) or not code.strip() or len(code) > 64_000:
         raise PrecisionMemoryError("E_REPRO_INVALID", "repro code must be bounded text")
     if (
@@ -798,6 +792,16 @@ def run_counterexample(code: str, *, timeout_seconds: float = 5.0) -> dict[str, 
         raise PrecisionMemoryError(
             "E_TIMEOUT_INVALID", "timeout_seconds must be finite in (0, 60]"
         )
+
+
+def run_counterexample(code: str, *, timeout_seconds: float = 5.0) -> dict[str, Any]:
+    """Run a synthesized repro in an isolated interpreter with sockets disabled.
+
+    Uses ``python -I``, an empty environment, a temp directory, a wall-clock
+    timeout with process-tree cleanup, bounded output capture and socket-level
+    network denial.  It is a bounded runner, not an OS security sandbox.
+    """
+    _validate_repro(code, timeout_seconds)
     env = {"PYTHONIOENCODING": "utf-8"}
     if os.name == "nt" and "SYSTEMROOT" in os.environ:
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
@@ -832,14 +836,7 @@ def run_counterexample(code: str, *, timeout_seconds: float = 5.0) -> dict[str, 
     }
 
 
-def isotonic_fit(
-    scores: Sequence[float], labels: Sequence[int]
-) -> list[tuple[float, float]]:
-    """Pool-adjacent-violators fit; aggregates ties before merging."""
-    if not scores or len(scores) != len(labels):
-        raise PrecisionMemoryError(
-            "E_CALIBRATION_INVALID", "need paired scores and 0/1 labels"
-        )
+def _calibration_groups(scores, labels):
     grouped: dict[float, list[float]] = {}
     for score, label in zip(scores, labels):
         if (
@@ -855,6 +852,18 @@ def isotonic_fit(
         bucket = grouped.setdefault(float(score), [0.0, 0.0])
         bucket[0] += float(label)
         bucket[1] += 1.0
+    return grouped
+
+
+def isotonic_fit(
+    scores: Sequence[float], labels: Sequence[int]
+) -> list[tuple[float, float]]:
+    """Pool-adjacent-violators fit; aggregates ties before merging."""
+    if not scores or len(scores) != len(labels):
+        raise PrecisionMemoryError(
+            "E_CALIBRATION_INVALID", "need paired scores and 0/1 labels"
+        )
+    grouped = _calibration_groups(scores, labels)
     blocks: list[list[float]] = []
     for score in sorted(grouped):
         total, weight = grouped[score]
