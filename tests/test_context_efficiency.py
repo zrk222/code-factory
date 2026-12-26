@@ -9992,3 +9992,139 @@ def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed
             jobs, tmp_path, retained, (), True, {}, failing_local
         )
     assert retired == []
+
+
+def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
+    import ast
+    from factoryline import (
+        import_context as ic,
+        intent_quality as iq,
+        review_audits as audit,
+        review_integrity as ri,
+        semantic_credential_sensor as scs,
+    )
+
+    # 1. _fast_implementation_mock_findings preserves production mock detection & fixture/test exclusions.
+    src = (
+        "import pytest\n"
+        "from unittest.mock import MagicMock\n"
+        "def prod():\n"
+        "    return MagicMock()\n"
+        "@pytest.fixture\n"
+        "def fx():\n"
+        "    return MagicMock()\n"
+        "def test_ok():\n"
+        "    return MagicMock()\n"
+    )
+    findings = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(src), src
+    )
+    mock_hits = [f for f in findings if f["code"] == "QUALITY_PRODUCTION_MOCK"]
+    assert len(mock_hits) == 1 and mock_hits[0]["line"] == 4
+    ordered = src + "first = MagicMock()\nsecond = MagicMock()\n"
+    hits = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(ordered), ordered
+    )
+    assert [f["line"] for f in hits if f["code"] == "QUALITY_PRODUCTION_MOCK"] == [
+        4, 10, 11
+    ]
+
+    # 2. _security_scope_request_aliases preserves local import & global shadowing inside functions.
+    req_src = (
+        "import flask as f\n"
+        "def no_imp(x):\n"
+        "    y = x\n"
+        "    return y\n"
+        "def with_imp():\n"
+        "    a = 1\n"
+        "    import django as f\n"
+        "    b = f\n"
+    )
+    tree = ast.parse(req_src)
+    ic.bind_security_call_scopes(tree)
+    fn_no, fn_with = tree.body[1], tree.body[2]
+    token = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(tree)
+    )
+    try:
+        a1 = scs._security_scope_request_aliases(fn_no, {"f": "flask"}, fn_no.body[1])
+        a2 = scs._security_scope_request_aliases_uncached(
+            fn_no, {"f": "flask"}, fn_no.body[1]
+        )
+        assert a1 == a2 == {"f": "flask"}
+        b1 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b1_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b2 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        b2_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        assert b1 == b1_u == {} and b2 == b2_u == {"f": "django"}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
+
+    # 3. _prepare_test_oracle_scan skips non-test files but still catches unittest.TestCase in any file.
+    prod_tree = ast.parse("def helper():\n    assert 1 == 1\n")
+    ut_tree = ast.parse(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_empty(self):\n        x = 1\n"
+    )
+    assert audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree) == []
+    ut_findings = audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", ut_tree)
+    assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in ut_findings)
+
+    # 4. EGM regression: stale oracle fixture sidecars are cleared on non-test skip.
+    prod_tree._oracle_async_runner_fixtures = {"stale": True}
+    prod_tree._oracle_mock_fixture_provenance = {"stale": True}
+    audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree)
+    assert not hasattr(prod_tree, "_oracle_async_runner_fixtures")
+    assert not hasattr(prod_tree, "_oracle_mock_fixture_provenance")
+
+    # 5. EGM regression: _security_scope_request_aliases without bind_security_call_scopes
+    # still pops non-import assignment shadowing matching the uncached path.
+    unbound_tree = ast.parse(
+        "import flask as f\ndef shadow():\n    f = object()\n    return f\n"
+    )
+    unbound_fn = unbound_tree.body[1]
+    tok2 = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(unbound_tree)
+    )
+    try:
+        u1 = scs._security_scope_request_aliases(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        u2 = scs._security_scope_request_aliases_uncached(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        assert u1 == u2 == {}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(tok2)
+
+    # 6. EGM regression: _valid_owned_roots handles unhashable list roots without TypeError drain.
+    from types import SimpleNamespace
+
+    n = ast.Pass()
+    qf = SimpleNamespace(nodes={id(n): (n, n)})
+    assert scan_pool._valid_owned_roots(qf, [n]) is True
+    assert scan_pool._valid_owned_roots(qf, (n,)) is True
+    assert (n,) in qf.valid_roots
+
+    # 7. EGM regression: _helper_has_oracle keeps outer aliases for comprehension target shadowing.
+    h_tree = ast.parse(
+        "from mod import check\n"
+        "def wrapper():\n"
+        "    check = lambda x: x\n"
+        "    return [check(x) for check in [1, 2]]\n"
+    )
+    assert not audit._helper_has_oracle(
+        {},
+        h_tree.body[1],
+        {"check": "mod.check"},
+        {"check"},
+        unittest_context=False,
+        require_strong=True,
+    )

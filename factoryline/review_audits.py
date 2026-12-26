@@ -2619,12 +2619,17 @@ def _helper_has_oracle(
     facts = memo.get(id(node))
     if facts is None or facts[0] is not node or facts[1] is not aliases:
         scoped = _scope_security_aliases(aliases, node)
-        # Lexical bindings only overwrite or remove names. Replaying this scope
-        # cannot add information, including for shadowed or restored imports.
         vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
-        facts = [node, aliases, scoped, None, frozenset(vacuous)]
+        facts = [
+            node,
+            aliases,
+            scoped,
+            None,
+            frozenset(vacuous),
+            tuple(_test_oracle_body_nodes(node, dict(aliases))),
+        ]
         memo[id(node)] = facts
-    nodes = _test_oracle_body_nodes(node, dict(facts[2]))
+    nodes = facts[5]
     if _has_local_assertion(
         node,
         dict(facts[2]),
@@ -5444,27 +5449,13 @@ def _security_scan_tree(
         relative, tree, nodes, aliases
     )
     context = oracle_context or {}
-    if security_only:
-        oracle_aliases, helper_names, weak_helper_names = {}, set(), set()
-        unittest_methods, class_helpers = set(), {}
-    else:
-        oracle_aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-        tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
-        tree._oracle_mock_fixture_provenance = context.get(
-            "mock_fixture_provenance", {}
-        )
-        helper_memo: dict = {}
-        local_helpers = _local_assertion_helpers(tree, oracle_aliases, memo=helper_memo)
-        helper_names = local_helpers | set(context.get("helpers", ()))
-        weak_helper_names = _local_weak_assertion_helpers(
-            tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
-        ) | set(context.get("weak_helpers", ()))
-        unittest_methods = _unittest_test_methods(tree, oracle_aliases)
-        for cls in tree.body:
-            if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
-                unittest_methods.update(id(method) for method in cls.body)
-        class_helpers = _class_oracle_helpers(tree, oracle_aliases, unittest_methods)
+    oracle = None
+    if not security_only:
+        from .runtime_audit_stateful import _prepare_test_oracle_scan
 
+        oracle = _prepare_test_oracle_scan(
+            sys.modules[__name__], relative, tree, context, test_file_patterns
+        )
     findings = _tenant_read_findings(
         relative, nodes, tenant_read_calls, aliases, tenant_read_bindings or {}
     )
@@ -5480,22 +5471,20 @@ def _security_scan_tree(
         )
     )
     findings.extend(source_sink_findings)
-    if not security_only:
+    if oracle and oracle[0]:
         findings.extend(
             _test_oracle_findings(
                 relative,
                 nodes,
-                oracle_aliases,
-                helper_names,
-                unittest_methods,
-                class_helpers,
-                weak_helper_names,
+                oracle[1],
+                oracle[2],
+                oracle[4],
+                oracle[5],
+                oracle[3],
                 context.get("click_runners", set()),
                 context.get("typecheck", False),
                 test_file_patterns,
-                _pytest_inherited_method_ids(
-                    tree, context.get("pytest_inherited", set())
-                ),
+                oracle[6],
                 context.get("flask_apps", set()),
                 context.get("callback_invokers", {}),
                 context,

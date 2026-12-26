@@ -822,3 +822,115 @@ def _security_scan_action_summary(state: str) -> str:
     if state == "CLEAN":
         return "No high-risk static security or quality patterns found."
     return "Resolve each listed finding and rerun this deterministic scan before release review."
+
+
+def _fast_implementation_mock_findings(
+    relative: str,
+    tree: ast.Module,
+    parents: dict[ast.AST, ast.AST],
+    module_aliases: dict[str, str],
+    mock_apis: Any,
+    scope_aliases_fn: Any,
+    call_name_fn: Any,
+    fixture_scope_fn: Any,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    fn_types = (ast.FunctionDef, ast.AsyncFunctionDef)
+    scope_types = (*fn_types, ast.ClassDef, ast.Lambda)
+    stack: list[tuple[ast.AST, bool, dict[str, str]]] = [
+        (tree, False, scope_aliases_fn(tree, module_aliases))
+    ]
+    while stack:
+        node, in_test, aliases = stack.pop()
+        if isinstance(node, ast.Call) and not in_test:
+            api = call_name_fn(node.func, aliases)
+            if api in mock_apis:
+                findings.append(
+                    {
+                        "code": "QUALITY_PRODUCTION_MOCK",
+                        "severity": "MEDIUM",
+                        "path": relative,
+                        "line": node.lineno,
+                        "column": node.col_offset,
+                        "message": "Production code constructs or applies a test-mocking API; review whether this is an intentional adapter seam.",
+                        "facts": {
+                            "rule": "production-mock-provenance",
+                            "api": api,
+                            "intent": "UNKNOWN_REVIEW_REQUIRED",
+                            "action": "Confirm the mocked dependency is an intentional production seam and not placeholder behavior.",
+                        },
+                    }
+                )
+        if isinstance(node, scope_types):
+            in_test = in_test or (
+                isinstance(node, fn_types)
+                and (node.name.startswith("test_") or fixture_scope_fn(node, parents))
+            )
+            aliases = scope_aliases_fn(node, aliases)
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, in_test, aliases))
+    return findings
+
+
+def _scope_has_import_or_global(scope: ast.AST, memo: dict[str, Any]) -> bool:
+    flags = memo.setdefault("scope_imp", {})
+    if scope in flags:
+        return flags[scope]
+    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    hit, pending = False, list(getattr(scope, "body", ()))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, skip):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal)):
+            hit = True
+            break
+        pending.extend(ast.iter_child_nodes(node))
+    flags[scope] = hit
+    return hit
+
+
+def _prepare_test_oracle_scan(
+    audit: Any,
+    relative: str,
+    tree: ast.AST,
+    context: dict[str, Any],
+    test_file_patterns: Any,
+):
+    oracle_aliases = audit._scope_security_aliases(
+        audit._module_security_aliases(tree), tree
+    )
+    unittest_methods = audit._unittest_test_methods(tree, oracle_aliases)
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
+            unittest_methods.update(id(method) for method in cls.body)
+    inherited = audit._pytest_inherited_method_ids(
+        tree, context.get("pytest_inherited", set())
+    )
+    pytest_file = audit._pytest_file_matches(
+        relative, audit._pytest_collection_settings(test_file_patterns)["python_files"]
+    )
+    if not (unittest_methods or inherited or pytest_file):
+        tree.__dict__.pop("_oracle_async_runner_fixtures", None)
+        tree.__dict__.pop("_oracle_mock_fixture_provenance", None)
+        return False, oracle_aliases, set(), set(), unittest_methods, {}, inherited
+    tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
+    tree._oracle_mock_fixture_provenance = context.get("mock_fixture_provenance", {})
+    helper_memo: dict = {}
+    local_helpers = audit._local_assertion_helpers(
+        tree, oracle_aliases, memo=helper_memo
+    )
+    helpers = local_helpers | set(context.get("helpers", ()))
+    weak = audit._local_weak_assertion_helpers(
+        tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
+    ) | set(context.get("weak_helpers", ()))
+    class_helpers = audit._class_oracle_helpers(tree, oracle_aliases, unittest_methods)
+    return (
+        True,
+        oracle_aliases,
+        helpers,
+        weak,
+        unittest_methods,
+        class_helpers,
+        inherited,
+    )

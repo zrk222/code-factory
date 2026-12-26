@@ -4518,33 +4518,41 @@ def _new_security_request_alias_memo(tree):
 
 def _security_scope_request_aliases(scope, aliases, flow_statement=None):
     """Resolve request aliases, reusing only exact-prefix results in one scan."""
-    from . import intent_quality as request_contracts
-
-    from . import review_integrity
-    from . import review_audits as audit
+    from . import (
+        intent_quality as request_contracts,
+        review_audits as audit,
+        review_integrity,
+    )
+    from .runtime_audit_stateful import _scope_has_import_or_global
 
     memo = request_contracts._SECURITY_REQUEST_ALIAS_MEMO.get()
     module = review_integrity._security_module_scope(scope) if scope else None
     if not memo or module is None or module is not memo["tree"]:
         return _security_scope_request_aliases_uncached(scope, aliases, flow_statement)
+    is_fn = isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))
+    has_sets = hasattr(scope, "_security_local_names") and hasattr(
+        scope, "_security_parameter_names"
+    )
+    skip_apply = is_fn and has_sets and not _scope_has_import_or_global(scope, memo)
+    eff_stop = None if skip_apply else flow_statement
     alias_items = tuple(sorted(aliases.items()))
-    key = (module, scope, flow_statement, alias_items)
-    cached = memo["values"].get(key)
-    if cached is not None:
+    key = (module, scope, eff_stop, alias_items)
+    if (cached := memo["values"].get(key)) is not None:
         return dict(cached)
     if isinstance(scope, ast.Module):
         resolved = _security_request_alias_module_bindings(
             module, alias_items, flow_statement
         )
-    elif isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    elif is_fn:
         resolved = _security_request_alias_module_bindings(module, alias_items, None)
-        local_names = set(getattr(scope, "_security_local_names", set()))
-        local_names.update(getattr(scope, "_security_parameter_names", set()))
-        for name in local_names:
+        for name in set(getattr(scope, "_security_local_names", ())) | set(
+            getattr(scope, "_security_parameter_names", ())
+        ):
             resolved.pop(name, None)
-        resolved = review_integrity._security_apply_import_bindings(
-            scope.body, resolved, flow_statement, audit
-        )
+        if not skip_apply:
+            resolved = review_integrity._security_apply_import_bindings(
+                scope.body, resolved, flow_statement, audit
+            )
     else:
         resolved = _security_request_alias_module_bindings(module, alias_items, None)
     _security_store_request_alias_bindings(memo, key, alias_items, resolved)

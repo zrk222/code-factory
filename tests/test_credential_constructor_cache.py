@@ -3389,6 +3389,23 @@ def test_query_index_targets_the_last_modules_body_before_unrelated_trees(
     assert batch.accepted
 
 
+def test_oracle_module_hint_requires_identity(query_facts_memo):
+    from factoryline import import_context as context
+
+    memo, paths = query_facts_memo
+    source = memo.index.snapshots[paths["source.py"]]
+    nested = source.body[-1].body[0]
+    foreign = ast.parse("outside = 1").body[0]
+    with memo.analysis_batch() as batch:
+        epoch = context._FINGERPRINT_EPOCH.get()
+        nested._oracle_module = source
+        assert context._owned_ast_query_facts(epoch, (nested,)) is not None
+        foreign._oracle_module = source
+        assert context._owned_ast_query_facts(epoch, (foreign,)) is None
+        assert len(epoch.query_facts.waiting) == 1
+    assert batch.accepted
+
+
 def test_foreign_binding_queries_leave_unrelated_sources_unparsed(query_facts_memo):
     from factoryline import import_context as context
 
