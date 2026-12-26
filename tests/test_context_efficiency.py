@@ -9058,6 +9058,9 @@ def test_oracle_cache_document_round_trip_and_disk_fallback(monkeypatch):
 def test_oracle_cache_shares_only_common_provider_paths(tmp_path, monkeypatch):
     from factoryline import context_protocol_audit as repo
 
+    # Earlier oracle resets disable disk access for the process. This test
+    # explicitly exercises a private on-disk round trip and restores that policy.
+    monkeypatch.setattr(repo, "_PCC_DISK_DISABLED", False)
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
     field = "mock_provider_capability_paths"
     paths = [f"src/provider_{i:04d}.py" for i in range(1024)]
