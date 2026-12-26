@@ -5678,6 +5678,31 @@ def _build_capture_manifest(fc, module, sources, digest_fn):
     return tuple(rows), wildcard_for_all
 
 
+def normalized_provider_source(data, store, normalize):
+    """Share normalized UTF-8 across root probes within one captured batch."""
+    import sys
+
+    cache = None
+    if type(store) is dict and type(data) is bytes:
+        cache = store.setdefault("_normalized_sources", {})
+        key = (data, normalize, getattr(normalize, "__code__", None))
+        if key in cache:
+            return cache[key]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text.startswith("\ufeff"):
+        return None
+    normalized = normalize("NFKC", text).encode("utf-8")
+    if cache is not None and len(cache) < 2048:
+        size = cache.get("bytes", 0) + sys.getsizeof(normalized)
+        if size <= 16 * 1024 * 1024:
+            cache[key] = normalized
+            cache["bytes"] = size
+    return normalized
+
+
 def _capture_batch_state(fc, module, sources, batch_index, agg_key, digest_fn):
     val_snapshot = tuple(sources.items())
     cached = batch_index.get(agg_key)

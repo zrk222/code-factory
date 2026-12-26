@@ -8662,6 +8662,62 @@ def test_foreign_source_is_silent_only_without_the_name(source, root, silent):
     assert not _foreign_source_silent(module, "other.py", data, "0" * 64, root)
 
 
+def test_normalized_provider_source_rejects_invalid_text_and_stale_normalizers():
+    import unicodedata
+
+    from factoryline.source_provenance import normalized_provider_source
+
+    store = {}
+    raw = "import \uff53hlex".encode()
+    for invalid in (b"\xff", b"\xef\xbb\xbfimport json"):
+        assert normalized_provider_source(invalid, store, unicodedata.normalize) is None
+    assert (
+        normalized_provider_source(raw, store, unicodedata.normalize) == b"import shlex"
+    )
+    assert normalized_provider_source(raw, store, lambda _form, s: s) == raw
+
+
+def test_foreign_normalization_is_batch_local_and_bound_to_source(monkeypatch):
+    import unicodedata
+    from types import SimpleNamespace
+
+    from factoryline.import_context import _foreign_source_silent
+
+    normalize, observed = unicodedata.normalize, []
+
+    def counted(form, text):
+        if text.startswith("import "):
+            observed.append(text)
+        return normalize(form, text)
+
+    monkeypatch.setattr(unicodedata, "normalize", counted)
+    tree = ast.parse("")
+    model = SimpleNamespace(snapshots={"a.py": tree})
+    batch = {}
+    tree._security_oracle_context = {
+        "_security_source_model": model,
+        "_security_provider_batch_index": batch,
+    }
+
+    def silent(source, root):
+        data = source.encode()
+        digest = tree._oracle_source_sha256 = hashlib.sha256(data).hexdigest()
+        return _foreign_source_silent(tree, "a.py", data, digest, root)
+
+    source = "import \uff53hlex"
+    assert silent(source, "json")
+    assert not silent(source, "shlex")
+    assert observed == [source]
+    changed = "import \uff4ason"
+    assert not silent(changed, "json")
+    batch.clear()
+    assert not silent(changed, "json")
+    assert observed == [source, changed, changed]
+    for i in range(512):
+        assert silent(f"import helper_{i}", "shlex")
+    assert len(batch) < 4  # Leave the provider index available for batch facts.
+
+
 def test_absent_ascii_provider_skips_the_boundary_regex(monkeypatch):
     from types import SimpleNamespace
 

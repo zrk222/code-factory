@@ -39,7 +39,6 @@ from .security_effect_audit import (
 )
 import hashlib
 import io
-from functools import partial
 import re
 import tokenize
 import unicodedata
@@ -540,6 +539,9 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
     store = (
         context.get("_security_provider_batch_index") if type(context) is dict else None
     )
+    if type(store) is dict:
+        # Per-source entries must not evict the shared provider inventories.
+        store = store.setdefault("_source_encoding", {})
     cached_enc = cached_utf8_ascii_flags(
         data,
         source_hash,
@@ -552,12 +554,14 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
         return False  # Another codec can spell the name with different bytes.
     if cached_enc[1] and root.isascii():
         return foreign_root_absent_ascii(data, root.encode())
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    normal = partial(unicodedata.normalize, "NFKC")
-    return not text.startswith("\ufeff") and normal(root) not in normal(text)
+    from .source_provenance import normalized_provider_source
+
+    data_nfkc = normalized_provider_source(data, store, unicodedata.normalize)
+    return (
+        data_nfkc is not None
+        and unicodedata.normalize("NFKC", root).encode("utf-8", "surrogatepass")
+        not in data_nfkc
+    )
 
 
 def _provider_source_digest(module, data):
