@@ -42,6 +42,7 @@ from .first_lap import (
 )
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+from .runtime_audit_common import RuntimeAuditError, require_digest
 from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
 from .workspace_advisor import (
     _enclosing_python_symbol,
@@ -50,8 +51,6 @@ from .workspace_advisor import (
     _normalized_code_span,
 )
 from . import compat_sha as _sha
-from .runtime_audit_common import RuntimeAuditError
-from .runtime_audit_common import require_digest
 import time
 
 
@@ -137,8 +136,6 @@ def _lane(
         "CLEAN": "MEASURED",
         "OBSERVED": "MEASURED",
         "NOT_APPLICABLE": "NOT_APPLICABLE",
-        "NOT_RUN": "NOT_MEASURED",
-        "INCOMPLETE": "NOT_MEASURED",
         "BLOCKED": "BLOCKED",
         "INVALID": "BLOCKED",
         "REVIEW_REQUIRED": "REVIEW_REQUIRED",
@@ -1515,12 +1512,9 @@ def _repo_scan_state(
     if deep_audit is not None:
         state = deep_audit["state"]
         return state, state
-    findings = static_security.get("findings", [])
-    if static_security.get("state") in {"BLOCKED", "INVALID"}:
-        return "BLOCKED", "BLOCKED"
-    if findings:
-        return "INCOMPLETE", "INCOMPLETE"
-    if static_security.get("regressions"):
+    if static_security.get("state") in {"BLOCKED", "INVALID"} or (
+        not static_security.get("findings") and static_security.get("regressions")
+    ):
         return "BLOCKED", "BLOCKED"
     return "INCOMPLETE", "INCOMPLETE"
 
@@ -1529,6 +1523,8 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     """Name each block that no baseline or severity threshold may clear."""
     if "deadline" in result:
         return ["DEADLINE"]
+    if result.get("unavailable_paths") or result.get("divergent_index_paths"):
+        return ["CHANGED_BYTES_UNMEASURED"]
     if result.get("state") not in {"BLOCKED", "INVALID"}:
         return []
     from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS

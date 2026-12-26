@@ -322,10 +322,10 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     )
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
+        "--full",
         "--deep",
         action="store_true",
-        default=True,
-        help="use the default full local scan (retained for compatibility)",
+        help="scan the entire workspace and run all applicable local lanes",
     )
     scan_scope.add_argument(
         "--worktree",

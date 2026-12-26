@@ -184,7 +184,7 @@ class _ScanProgress:
 
 def _analysis_options(args):
     fields = (
-        "root max_files deep staged partition worktree worker_config oracle_evidence "
+        "root max_files deep full changed_default staged partition worktree worker_config oracle_evidence "
         "oracle_trust_root oracle_trust_sha256 oracle_environment_sha256 "
         "check_deps sarif no_fast_checks"
     ).split()
@@ -215,7 +215,7 @@ def supervised_scan(args, stats, local, process):
 
     scratch = (
         TemporaryDirectory(prefix="factory-scan-")
-        if options["staged"]
+        if options["staged"] or options["changed_default"]
         else nullcontext()
     )
     with scratch as options["_scratch"]:

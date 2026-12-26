@@ -1222,6 +1222,7 @@ def run_repo_scan(
     source_partition: tuple[int, int] | None = None,
     bind_static_scope: bool = False,
     worktree: bool = False,
+    scan_scope: dict | None = None,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -1241,7 +1242,12 @@ def run_repo_scan(
 
     file_inputs = []
     with _measure_phase("source_inventory"):
-        inventory = _workspace_inventory(workspace, policy=file_inputs)
+        supporting = (scan_scope or {}).get("supporting_inputs", {})
+        inventory = _workspace_inventory(
+            workspace,
+            policy=file_inputs,
+            **({"supporting_inputs": supporting} if supporting else {}),
+        )
     oracle_options = _validated_oracle_options(
         oracle_options, int(inventory.get("file_types", {}).get("python", 0))
     )
@@ -1281,6 +1287,14 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
+    if scan_scope:
+        result.update(scan_scope, results=static_security.get("findings", []))
+        if scan_scope["scope"] == "changed":
+            result["evidence_limits"].insert(
+                0,
+                "Only current working bytes at changed paths were measured. Cross-file context "
+                "and runtime lanes are unmeasured. Use --staged to inspect exact index bytes.",
+            )
     if bind_static_scope and not deep and not source_partition:
         result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
