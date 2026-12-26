@@ -325,7 +325,46 @@ class ModuleCacheIndex:
             db.close()
         return self._verify_cached_row(norm, expected_source_sha256, row, edge_rows)
 
-    def reverse_dependents(self, changed_paths: Iterable[str]) -> set[str]:
+    @staticmethod
+    def _bounded_reverse_closure(
+        db: sqlite3.Connection, seeds: set[str], max_depth: int
+    ) -> set[str]:
+        impacted = set(seeds)
+        frontier = [(s, 0) for s in seeds]
+        while frontier:
+            cur, depth = frontier.pop()
+            if depth >= max_depth:
+                continue
+            for (imp,) in db.execute(
+                "SELECT importer FROM module_edges WHERE imported = ?", (cur,)
+            ):
+                if imp not in impacted:
+                    impacted.add(imp)
+                    frontier.append((imp, depth + 1))
+        return impacted
+
+    def _verify_closure_integrity(
+        self, db: sqlite3.Connection, impacted: set[str]
+    ) -> None:
+        for path in sorted(impacted):
+            row = db.execute(
+                "SELECT source_sha256, deps_json, payload_blob, entry_sha256 FROM module_entries WHERE rel_path = ?",
+                (path,),
+            ).fetchone()
+            if row is None:
+                continue
+            edges = db.execute(
+                "SELECT imported FROM module_edges WHERE importer = ? ORDER BY imported",
+                (path,),
+            ).fetchall()
+            if self._verify_cached_row(path, str(row[0]), row, edges) is None:
+                raise PlatformAdapterError(
+                    "E_CACHE_TAMPER", f"tampered module cache entry: {path}"
+                )
+
+    def reverse_dependents(
+        self, changed_paths: Iterable[str], *, max_depth: int | None = None
+    ) -> set[str]:
         """Return verified transitive reverse-importer closure; fail closed on tamper or missing DB."""
         seeds = {d for raw in changed_paths if (d := _norm_path(raw))}
         if not seeds:
@@ -337,22 +376,12 @@ class ModuleCacheIndex:
             )
         try:
             db.execute("BEGIN")
-            impacted = self._reverse_closure(db, seeds)
-            for path in sorted(impacted):
-                row = db.execute(
-                    "SELECT source_sha256, deps_json, payload_blob, entry_sha256 FROM module_entries WHERE rel_path = ?",
-                    (path,),
-                ).fetchone()
-                if row is None:
-                    continue
-                edges = db.execute(
-                    "SELECT imported FROM module_edges WHERE importer = ? ORDER BY imported",
-                    (path,),
-                ).fetchall()
-                if self._verify_cached_row(path, str(row[0]), row, edges) is None:
-                    raise PlatformAdapterError(
-                        "E_CACHE_TAMPER", f"tampered module cache entry: {path}"
-                    )
+            impacted = (
+                self._reverse_closure(db, seeds)
+                if max_depth is None
+                else self._bounded_reverse_closure(db, seeds, max_depth)
+            )
+            self._verify_closure_integrity(db, impacted)
             return impacted
         except sqlite3.Error as exc:
             raise PlatformAdapterError("E_CACHE_UNAVAILABLE", str(exc)) from exc
@@ -2813,24 +2842,28 @@ def _expand_reverse_dependents(
 ) -> set[str]:
     affected: set[str] = set(direct)
     dirty_edges = _dirty_reverse_edges(changed_sources)
-    frontier: list[tuple[str, int]] = [(p, 0) for p in direct]
-    while frontier:
-        cur, depth = frontier.pop()
-        if max_depth is not None and depth >= max_depth:
-            continue
+    wave: list[str] = list(direct)
+    depth = 0
+    while wave and (max_depth is None or depth < max_depth):
+        next_wave: list[str] = []
         neighbors: set[str] = set()
         if cache_index is not None:
-            neighbors.update(cache_index.reverse_dependents([cur]))
-        if reverse_deps:
-            raw_deps = (
-                reverse_deps.get(cur) or reverse_deps.get(cur.replace("/", "\\")) or ()
-            )
-            neighbors.update(_norm_changed_path(v) for v in raw_deps)
-        neighbors.update(dirty_edges.get(cur, ()))
+            neighbors.update(cache_index.reverse_dependents(wave, max_depth=1))
+        for cur in wave:
+            if reverse_deps:
+                raw = (
+                    reverse_deps.get(cur)
+                    or reverse_deps.get(cur.replace("/", "\\"))
+                    or ()
+                )
+                neighbors.update(_norm_changed_path(v) for v in raw)
+            neighbors.update(dirty_edges.get(cur, ()))
         for dep in neighbors:
             if dep not in affected:
                 affected.add(dep)
-                frontier.append((dep, depth + 1))
+                next_wave.append(dep)
+        wave = next_wave
+        depth += 1
     return affected
 
 
@@ -3607,11 +3640,19 @@ def _check_cert_digest_and_binding(
         "policy_digest"
     ):
         reasons.append("STALE_POLICY_DIGEST")
-    if meta.get("content_digest") and meta.get("content_digest") != _db_content_digest(
-        ontology_conn
-    ):
+    if not meta.get("content_digest") or meta.get(
+        "content_digest"
+    ) != _db_content_digest(ontology_conn):
         reasons.append("ONTOLOGY_DB_TAMPERED")
     return reasons
+
+
+def _ledger_not_promoted(stats: Mapping[str, Any], policy: RolloutPolicy) -> bool:
+    return (
+        stats["shadowed_prs"] < policy.stage1_min_shadowed_prs
+        or stats["human_rejection_rate"] >= policy.stage1_max_human_rejection_rate
+        or stats["unresolved_prs"] > 0
+    )
 
 
 def _check_cert_ledger_state(
@@ -3637,7 +3678,7 @@ def _check_cert_ledger_state(
             else "SHADOW_LEDGER_UNAVAILABLE"
         ]
     reasons: list[str] = []
-    if stage != "SHADOW" and stats["shadowed_prs"] < policy.stage1_min_shadowed_prs:
+    if stage != "SHADOW" and _ledger_not_promoted(stats, policy):
         reasons.append("ENVELOPE_NOT_PROMOTED")
     breaker = check_circuit_breaker(
         str(stage) if stage in ROLLOUT_STAGES else "SHADOW",

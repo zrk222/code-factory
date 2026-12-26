@@ -990,6 +990,45 @@ def test_shadow_ledger_and_merge_cert_mutation_killers(tmp_path: Path) -> None:
     assert rej_res["human_rejection_rate"] == 0.01
     assert rej_res["promotion"]["promoted"] is False
 
+    # R1 + R2: CANARY cert on an envelope with >=1% HUMAN_REJECTED fails closed with ENVELOPE_NOT_PROMOTED;
+    # deleting meta.content_digest fails closed with ONTOLOGY_DB_TAMPERED.
+    conn2 = sqlite3.connect(str(receipt.db_path))
+    try:
+        rec2 = pa.ensure_ontology_compiled(tmp_path)
+        c_rej = pa.issue_evidence_certificate(
+            rollout_stage="CANARY",
+            git_tree_sha="tree_rej",
+            policy_digest=rec2.policy_digest,
+            domain_max_theta=0.30,
+            beta_policy_flag=False,
+            actor={"role_id": "w"},
+            evidence_collected={"ok": True},
+            loop_telemetry={"turns": 1},
+            gate_passed=True,
+        )
+        v_rej = pa.verify_merge_certificate(
+            c_rej,
+            expected_git_tree_sha="tree_rej",
+            ontology_conn=conn2,
+            shadow_ledger=led2,
+            envelope="env/**",
+        )
+        assert v_rej["valid"] is False and "ENVELOPE_NOT_PROMOTED" in v_rej["reasons"]
+        assert v_rej["auto_merge_allowed"] is False
+
+        conn2.execute("DELETE FROM meta WHERE key = 'content_digest'")
+        conn2.commit()
+        v_del = pa.verify_merge_certificate(
+            c_rej,
+            expected_git_tree_sha="tree_rej",
+            ontology_conn=conn2,
+            shadow_ledger=led2,
+            envelope="env/**",
+        )
+        assert "ONTOLOGY_DB_TAMPERED" in v_del["reasons"]
+    finally:
+        conn2.close()
+
 
 def _seed_governor_repo(root: Path) -> Path:
     (root / ".github").mkdir(parents=True, exist_ok=True)
