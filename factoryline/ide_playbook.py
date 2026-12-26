@@ -22,7 +22,9 @@ from typing import Any
 
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add
 from .failure_guidance import _ledger_events
+from .guardrails import _host_entry, _HOST_FILES
 from .guardrails import (  # noqa: F401 - cli_agent reads them here
+    _live_child,
     _cd_check_rerun,
     _PATCH_FILES,
     _HOST_EDITS,
@@ -305,20 +307,6 @@ _STOP_SCRIPT = "import sys; from factoryline.cli import main; sys.exit(main(['ag
 _HOSTS = ("codex", "cursor", "copilot", "junie")
 
 
-# host: (user file, project file, post-tool event, stop event)
-_HOST_FILES = {
-    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
-    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
-    "copilot": (
-        ".copilot/hooks/code-factory.json",
-        ".github/hooks/code-factory.json",
-        "postToolUse",
-        "agentStop",
-    ),
-    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
-}
-
-
 def _repo_root(folder: Path) -> Path | None:
     return next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
 
@@ -429,11 +417,16 @@ _STRICT_STOP_SCRIPT = _STOP_SCRIPT.replace("'stop-gate'", "'stop-gate', '--stric
 
 
 def _stop_gate_command(strict: bool = False) -> str:
-    if factory := shutil.which("factory"):
-        flag = " --strict" if strict else ""
-        return f'"{Path(factory).resolve()}" agent stop-gate{flag}'
+    if shutil.which("factory"):
+        return "factory agent stop-gate" + (" --strict" if strict else "")
     script = _STRICT_STOP_SCRIPT if strict else _STOP_SCRIPT
-    return f'"{sys.executable}" -c "{script}"'
+    # Project settings travel between machines. Keep the checkout off sys.path.
+    python = (
+        "python3"
+        if not shutil.which("python") and shutil.which("python3")
+        else "python"
+    )
+    return f'{python} -P -c "{script}"'
 
 
 def _has_strict_stop_hook(stop: list) -> bool:
@@ -452,7 +445,7 @@ def _managed_stop_hook(hook: object) -> bool:
     cmd = str(hook.get("command", "")).strip()
     return bool(
         re.fullmatch(
-            rf'"[^"]+" -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
+            rf'(?:"[^"]+"|python3? -P) -c "(?:{re.escape(_STOP_SCRIPT)}|{re.escape(_STRICT_STOP_SCRIPT)})"',
             cmd,
         )
         or re.fullmatch(
@@ -613,23 +606,24 @@ _PAGE_LOST_SECONDS = 90  # a connected page renews its stream within 55 seconds
 _PANE_REMIND_SECONDS = 300
 
 
-def _attach_live(root: Path) -> str | None:
+def _attach_live(root: Path, host: str = "claude") -> str | None:
     """Reuse this folder's Live viewer, or start one; return its URL."""
-    if url := _live_url(root):
+    if host == "claude" and (url := _live_url(root)):
         return url
     home = str(Path(__file__).resolve().parent.parent)
     argv = [
         sys.executable,
+        "-I",
         "-c",
         _LIVE_ATTACH,
         home,
         "--root",
         str(root),
         "--host",
-        "claude",
+        host,
     ]
     try:
-        subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
+        done = subprocess.run(  # noqa: S603 - fixed interpreter and arguments, no shell
             [*argv, "--attach"],
             capture_output=True,
             stdin=subprocess.DEVNULL,
@@ -638,7 +632,41 @@ def _attach_live(root: Path) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return _live_url(root)
+    if host == "claude":
+        return _live_url(root)
+    if done.returncode == 0:
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/activity", line)
+            if match and 0 < int(match[1]) <= 65535:
+                return line
+    return None
+
+
+def _host_live_start(root, host, session):
+    """Attach without running a check or putting startup in the evidence ledger."""
+    from . import _local_display
+
+    if os.getenv("FACTORY_LIVE_AUTO", "auto").lower() != "auto" or not _local_display(
+        os.environ
+    ):
+        return {}
+    url = _attach_live(root, host) or ""
+    key = hashlib.sha256(f"{host}\0{session}\0{root}".encode()).hexdigest()[:24]
+    note = _pane_note(url, key).replace(
+        _PANE_START, _PANE_START.replace("claude", host)
+    )
+    if not note:
+        return {}
+    if host == "codex":
+        if url:
+            note += " Use open_in_codex with a browser target and this exact URL. Reuse the workspace tab."
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": note,
+            }
+        }
+    return {"additional_context" if host == "cursor" else "additionalContext": note}
 
 
 def _page_lost(url: str, state: Path) -> bool:
@@ -852,7 +880,7 @@ def _failure_stop(
         refused = 0
     if refused >= _STOP_REFUSALS:
         return (
-            f"Code Factory: the turn ended with a failure still open. {found[1]}. "
+            f"[P0] Code Factory: the turn ended with a failure still open. {found[1]}. "
             "Fix it before anything else.",
             "",
         )
@@ -863,13 +891,17 @@ def _failure_stop(
     )
 
 
-def _open_failure_stop(event: dict[str, Any], host: str) -> dict[str, Any]:
+def _open_failure_stop(
+    event: dict[str, Any], host: str, *, post: bool = False
+) -> dict[str, Any]:
     """Refuse to end a turn on an open failure. No setting turns this off."""
     keys = ("session_id", "sessionId", "conversation_id")
     session = str(next((event[k] for k in keys if event.get(k)), ""))
     folder = Path(str(event.get("cwd") or event.get("project_path") or ".")).resolve()
     if not (found := _open_failure(folder, session, host)):
         return {}
+    if post:
+        return _host_reply(host, "post-tool", _failure_text())
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))
@@ -886,42 +918,6 @@ def _failure_guard(event: dict[str, Any], shell: bool) -> dict[str, Any]:
         return _deny(_failure_text(found))
     note = {"hookEventName": "PreToolUse", "additionalContext": _failure_text(found)}
     return {"hookSpecificOutput": note}
-
-
-def _host_command(host: str, event: str, windows: bool = False) -> str:
-    found = shutil.which("factory")
-    if not found:
-        raise ValueError("install the factory command on PATH before adding hooks")
-    exe = Path(found).resolve().as_posix()
-    if not re.fullmatch(r"[\w./:+-]+", exe):
-        exe = f'& "{exe}"' if windows else f'"{exe}"'
-    return f"{exe} agent host-hook --host {host} --event {event}"
-
-
-def _host_entry(host: str, event: str) -> dict[str, Any]:
-    timeout = 60 if event == "post-tool" else 30
-    if host == "cursor":
-        return {
-            "command": _host_command(host, event, os.name == "nt"),
-            "timeout": timeout,
-        }
-    if host == "copilot":
-        command = _host_command(host, event)
-        return {
-            "type": "command",
-            "command": command,
-            "bash": command,
-            "powershell": _host_command(host, event, windows=True),
-            "timeoutSec": timeout,
-        }
-    hook = {
-        "type": "command",
-        "command": _host_command(host, event),
-        "timeout": timeout,
-    }
-    if event == "post-tool":
-        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
-    return {"hooks": [hook]}
 
 
 def _install_codex_plan_skill(base: Path) -> dict[str, Any]:
@@ -969,14 +965,19 @@ def _host_hooks_plan(args: Any) -> tuple:
     if not isinstance(hooks, dict):
         raise ValueError(f"{target} must hold a JSON object with a hooks object")
     merged = dict(hooks)
-    for name, event in ((post_event, "post-tool"), (stop_event, "stop")):
+    events = [(post_event, "post-tool"), (stop_event, "stop")]
+    if args.host != "junie":
+        events.insert(
+            0, ("SessionStart" if args.host == "codex" else "sessionStart", "start")
+        )
+    for name, event in events:
         current = merged.get(name, [])
         if not isinstance(current, list):
             raise ValueError(f"{target} hooks.{name} must be a list")
         kept = [
             entry for entry in current if "agent host-hook" not in json.dumps(entry)
         ]
-        merged[name] = [*kept, _host_entry(args.host, event)]
+        merged[name] = [*kept, _host_entry(args.host, event, args.user)]
     config = {**data, "hooks": merged}
     if args.host in {"cursor", "copilot"}:
         config.setdefault("version", 1)
@@ -991,7 +992,7 @@ def _host_hooks_plan(args: Any) -> tuple:
             "schema": "factory.host-hooks-install.v1",
             "host": args.host,
             "path": str(target),
-            "events": [post_event, stop_event],
+            "events": [name for name, _ in events],
             "updated": changed,
             "release_approval": False,
         },

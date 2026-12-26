@@ -1140,6 +1140,78 @@ def _scan_security_and_deep_audit(
         )
 
 
+def _input_summary(paths, checked, total):
+    bindings = sorted((p, checked[p]) for p in paths if p in checked)
+    return dict(
+        discovered=total,
+        checked=len(bindings),
+        checked_paths=[path for path, _ in bindings],
+        missing=total - len(bindings),
+        manifest_sha256=_digest(bindings),
+        scope="local_file_policy",
+        authority="none",
+    )
+
+
+def _bind_local_inputs(scan, source_partition):
+    if scan.get("deep_audit") and not source_partition:
+        scan["local_inputs"] = _local_input_evidence(scan)
+
+
+def _document_summary(docs, checked, count, excluded):
+    """Reconcile the inventory without awarding coverage for excluded cache rows."""
+    if len(docs) != count:
+        return {**_input_summary(set(), checked, count), "excluded_paths": []}
+    result = _input_summary(docs - excluded, checked, count)
+    result["missing"] -= len(excluded)
+    result["excluded_paths"] = sorted(excluded)
+    return result
+
+
+def _excluded_cache_document(row, policy):
+    return (
+        row.get("reason_code") == "tool_cache"
+        and row.get("handling") == "excluded"
+        and any(
+            row["path"].startswith(f + "/") for f in policy.get("scope_exclusions", {})
+        )
+    )
+
+
+def _local_input_evidence(scan):
+    """Join only the sealed policy snapshot. No independent or worker credit."""
+    policy = scan["file_policy"]
+    lanes = {
+        r["measurement_id"]: r.get("result") or {} for r in scan["deep_audit"]["lanes"]
+    }
+    manifests = set(lanes.get("dependencies_and_supply_chain", {}).get("manifests", []))
+    count = scan["assessment"]["file_types"].get("docs", 0)
+    docs, checked, seen = set(), {}, set()
+    excluded = set()
+    valid = policy.get("digest") == _sha(
+        {k: v for k, v in policy.items() if k != "digest"}
+    )
+    for row in policy["files"] if valid else ():
+        path = row["path"]
+        if path in seen:
+            checked.pop(path, None)
+            excluded.discard(path)
+            continue
+        seen.add(path)
+        if path.lower().endswith((".md", ".rst")) and not row.get("directory"):
+            docs.add(path)
+            if _excluded_cache_document(row, policy):
+                excluded.add(path)
+        if row.get("reason_code") or row.get("truncated"):
+            continue
+        if re.fullmatch("[0-9a-f]{64}", str(row.get("sha256", ""))):
+            checked[path] = row["sha256"]
+    return dict(
+        documentation=_document_summary(docs, checked, count, excluded),
+        dependencies=_input_summary(manifests, checked, len(manifests)),
+    )
+
+
 def run_repo_scan(
     root: Path,
     *,
@@ -1212,6 +1284,7 @@ def run_repo_scan(
     if bind_static_scope and not deep and not source_partition:
         result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
+    _bind_local_inputs(result, source_partition)
     if worktree:
         result["worktree"] = {
             "state": "UNCOMMITTED",

@@ -625,12 +625,10 @@ def _check_scan(scan, staged):
     return row
 
 
-def _check_static_actions(row, scan):
+def _check_static_actions(row, scan, paths=()):
     actions = []
-    if row["static_state"] == "FINDINGS" or "BLOCKED" in (
-        row["full_scan_state"],
-        row["static_state"],
-    ):
+    state = row["static_state"]
+    if state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED":
         locations = [
             f"{ascii(str(f.get('path', '?')))}:{f.get('line', '?')} {f.get('code', '')}"
             for f in _scan_findings(scan)[:5]
@@ -640,14 +638,17 @@ def _check_static_actions(row, scan):
         from .live_activity import REPAIR_ACTIONS
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
-    elif row["static_state"] == "NO_SOURCES":
+    elif state == "NO_SOURCES":
+        js = row.get("javascript", {})
+        docs = row.get("document_checks", {}).get("files", {})
+        checked = js["inputs"] if js.get("state") == "PASS" else docs
+        if paths and set(paths) == set(checked):
+            return actions
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
         )
-    elif (
-        row["static_state"] not in {"CLEAN", "FINDINGS", "BLOCKED"}
-        or not row["complete"]
-        or not row["audited"]
+    elif state not in {"CLEAN", "FINDINGS", "BLOCKED"} or not (
+        row["complete"] and row["audited"]
     ):
         actions.append(
             "Check static coverage, file limits and parse errors with factory scan."
@@ -660,10 +661,15 @@ def _non_python_suffixes(paths):
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
-    from . import audit_action_refs, first_lap
+    from . import audit_action_refs, contract, first_lap
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
-    gaps = [] if noted else _check_static_actions(row, scan)
+    row.pop("javascript", None)
+    other = _non_python_suffixes(paths)
+    languages = first_lap.document_and_language_gaps(
+        other, paths, row, policy, scan, compiler, contract._validated_forge_acceptance
+    )
+    gaps = [] if noted else _check_static_actions(row, scan, paths)
     policy_report = row.get("file_policy", {})
     if policy_report.get("leads") or policy_report.get("gaps"):
         gaps.append(
@@ -683,12 +689,7 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
         gaps.append(
             "Inspect offline pattern coverage and advisory leads with factory scan."
         )
-    other = first_lap.discharge_checked_markdown(
-        _non_python_suffixes(paths), paths, row, policy
-    )
-    return gaps + first_lap.staged_language_gaps(
-        other, paths, row, scan, compiler, policy
-    )
+    return gaps + languages
 
 
 def _reprove_once(root, deadline, args, activation):

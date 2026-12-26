@@ -595,7 +595,7 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
             directory / ".gitignore",
             b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
             b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
-            b"/operation-*.json\n/operation-*.daily\n/context/\n",
+            b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n",
         )
     return directory
 

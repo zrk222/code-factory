@@ -776,7 +776,10 @@ def test_polyglot_coverage_requires_unique_current_inventory():
 
     group = dict(
         language="swift",
-        sources=[{"path": "s.swift"}, {"path": "t.swift"}],
+        sources=[
+            {"path": "s.swift", "sha256": "a" * 64},
+            {"path": "t.swift", "sha256": "b" * 64},
+        ],
         covered=1,
         covered_paths=["s.swift"],
         state="INCOMPLETE",
@@ -786,6 +789,9 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     scan = dict(
         assessment=inventory,
         static_security={"languages": [group]},
+        file_policy={
+            "files": [dict(files[0], sha256="a" * 64), dict(files[1], sha256="b" * 64)]
+        },
         deep_audit={
             "lanes": [
                 dict(measurement_id="native_worker_execution", state="REVIEW_REQUIRED")
@@ -795,6 +801,25 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     assert _polyglot_coverage(scan, None, files) == [
         dict(language="swift", sources=2, covered=1, state="INCOMPLETE")
     ]
+    # A same-size replacement after the native snapshot cannot inherit its credit.
+    policy = scan["file_policy"]["files"]
+    for change in (
+        {"sha256": "c" * 64},
+        {"sha256": None},
+        {"reason_code": "budget"},
+        {"truncated": True},
+    ):
+        tampered = dict(
+            scan, file_policy={"files": [dict(policy[0], **change), policy[1]]}
+        )
+        assert _polyglot_coverage(tampered, None, files)[0]["covered"] == 0
+    for rows in ([], [*policy, policy[0]]):
+        assert (
+            _polyglot_coverage(dict(scan, file_policy={"files": rows}), None, files)[0][
+                "covered"
+            ]
+            == 0
+        )
     for damage in (
         dict(sources=[{"path": "s.swift"}, {"path": "s.swift"}]),
         dict(sources=[{"path": "s.swift"}, {"path": "other.swift"}]),
@@ -2022,6 +2047,33 @@ def test_repo_scan_deep_high_severity_security_pattern_blocks(tmp_path: Path) ->
     assert result["deep_audit"]["state"] == "BLOCKED"
 
 
+def test_scan_binds_current_docs_and_manifests_without_granting_worker_credit(tmp_path):
+    from factoryline.adoption import _local_input_evidence
+
+    (tmp_path / "README.md").write_bytes(b"# App\n")
+    (tmp_path / "package.json").write_bytes(b'{"name":"sample"}\n')
+    (tmp_path / "fake.sbom.json").write_bytes(b"{}")
+    result = run_repo_scan(tmp_path, deep=True)
+    evidence = result["local_inputs"]
+    assert evidence["documentation"]["checked"] == 1
+    assert evidence["dependencies"]["checked"] == 1
+    assert evidence["documentation"]["checked_paths"] == ["README.md"]
+    assert evidence["dependencies"]["checked_paths"] == ["package.json"]
+    assert (
+        evidence["dependencies"]["manifest_sha256"]
+        != evidence["documentation"]["manifest_sha256"]
+    )
+    assert result["state"] != "PASS"
+    files = result["file_policy"]["files"]
+    doc = next(r for r in files if r["path"] == "README.md")
+    old = doc["sha256"]
+    doc["sha256"] = "f" * 64
+    assert _local_input_evidence(result)["documentation"]["checked"] == 0
+    doc["sha256"] = old
+    files.append(doc)
+    assert _local_input_evidence(result)["documentation"]["checked"] == 0
+
+
 def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
     tmp_path: Path,
 ) -> None:
@@ -2034,6 +2086,7 @@ def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
     assert lanes["python_ast_security"]["state"] == "NOT_APPLICABLE"
     assert lanes["non_python_security"]["state"] == "NOT_MEASURED"
     assert lanes["dependencies_and_supply_chain"]["state"] == "NOT_MEASURED"
+    assert result["worker_missing"] == {"typescript": 1}
     assert result["deep_audit"]["coverage"]["audit_rate"] < 1
 
 
@@ -8399,6 +8452,36 @@ def test_python_scan_reuses_only_unchanged_local_work(tmp_path, capsys, monkeypa
         previous = result
     monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", "off")
     assert _gate_scan(repo, capsys)[2]["scan_sha256"] == previous["scan_sha256"]
+
+
+def test_python_scan_reuses_calls_only_after_verified_comment_append(
+    tmp_path, capsys, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    for name in ("a", "b", "c"):
+        (repo / f"{name}.py").write_bytes(b"def value(x):\n    return max(0, x)\n")
+    _gate_scan(repo, capsys)
+    source = repo / "a.py"
+    for suffix, expected in (
+        (b"\n# change notes\r\n", 2),
+        (b"# comment\nvalue = 4\n", 0),
+        (b"# type: ignore\n", 0),
+    ):
+        source.write_bytes(source.read_bytes() + suffix)
+        cached = _gate_scan(repo, capsys)[2]
+        assert cached["timing"]["python_files_reused"] == expected
+        with monkeypatch.context() as cold:
+            cold.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+            assert _gate_scan(repo, capsys)[2]["scan_sha256"] == cached["scan_sha256"]
+    source.write_bytes(
+        source.read_bytes().replace(b"max", b"min") + b"# change notes\n"
+    )
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+    source.write_bytes(b"def value(x):\n    return min(0, x)\n# change notes\n")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
 
 
 def test_python_scan_rechecks_reverse_contract_dependency(

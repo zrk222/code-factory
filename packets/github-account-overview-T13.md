@@ -1,4 +1,4 @@
-# TASK PACKET T13 — github-account-overview
+# TASK PACKET T13 â€” github-account-overview
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ Use provider exact totals to distinguish exactly-at-limit global search results 
 ## Slice (you may only create/modify files here + tests)
 factoryline
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - factoryline/github_account_overview.py
 - tests/test_github_account_overview.py
 
@@ -28,4 +28,4 @@ factoryline
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -c "import os; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'; import pytest; raise SystemExit(pytest.main(['-p','pytest_asyncio.plugin','-q','tests/test_github_account_overview.py']))"` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -c "import os; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'; import pytest; raise SystemExit(pytest.main(['-p','pytest_asyncio.plugin','-q','tests/test_github_account_overview.py']))"` â€” must pass. Then STOP and report the diff summary.

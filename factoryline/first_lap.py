@@ -1772,12 +1772,33 @@ def _check_staged_javascript(blobs, root, deadline):
     return _staged_node_result(blobs, pin, "isolated-syntax-check")
 
 
-def _staged_source_blobs(root, deadline, paths, scope, predicate, label):
+def _prior_regular_blobs(root, deadline, raw, names):
+    """Read old objects only from the same pinned index diff, never a moving HEAD."""
+    from .repo_coordination import _check_git
+
+    fields = raw.split(b"\0")
+    prior = {}
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        name = path.decode("utf-8", "surrogateescape")
+        if name not in names:
+            continue
+        mode, current, oid, _, status = meta.split()
+        if mode != b":100644" or current != b"100644" or status != b"M":
+            continue
+        obj = oid.decode("ascii")
+        if int(_check_git(root, deadline, "cat-file", "-s", obj)) <= 1_048_576:
+            prior[name] = _check_git(root, deadline, "cat-file", "blob", obj)
+    return prior
+
+
+def _staged_source_blobs(root, deadline, paths, scope, predicate, label, *, prior=None):
     from .repo_coordination import _check_git, _index_changes, _INDEX_DIFF
 
     raw = _check_git(root, deadline, *_INDEX_DIFF)
     if sha256(raw).hexdigest() != scope.get("change_sha256"):
         raise ValueError(f"Staged {label} snapshot changed.")
+    if prior is not None:
+        return _prior_regular_blobs(root, deadline, raw, prior)
     _, entries = _index_changes(raw)
     objects = dict(entries)
     expected = {p["path"]: p["sha256"] for p in scope["captured"]}
@@ -1809,56 +1830,23 @@ def _staged_js_blobs(root, deadline, paths, scope):
     )
 
 
-_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
-_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
-_DOCUMENT_FILES = frozenset(
-    "authors changelog code_of_conduct contributing history license notice readme "
-    "roadmap security support".split()
-)
-_AGENT_WORDS = frozenset(
-    """
-    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
-    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
-    qwen rule rules skill skills steering style styles workflow workflows
-    """.split()
-)
-
-
-def _is_plain_document(path):
-    """Recognize documentation. Any other Markdown may be directing an agent."""
-    item = Path(path.lower())
-    folders = item.parts[:-1]
-    if "." in item.stem or any(part.startswith(".") for part in folders):
-        return False
-    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
-        return False
-    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
-
-
-def _markdown_fully_checked(row, total):
-    """Both text checks must have read every document and reported nothing."""
-    integrity = row.get("text_integrity") or {}
-    structure = row.get("file_policy") or {}
-    text = integrity.get("coverage", {}).get("markdown", {})
-    counted = {text.get("checked"), structure.get("counts", {}).get("markdown")}
-    problems = (
-        text.get("failed"),
-        integrity.get("omitted_count"),
-        structure.get("gaps"),
-        structure.get("leads"),
-        row["omitted"],
+def document_and_language_gaps(other, paths, row, policy, scan, compiler, validate):
+    """Return staged coverage gaps after checking documents and language-specific evidence."""
+    other = discharge_checked_markdown(
+        other, paths, row, policy, scan, compiler, validate
     )
-    return counted == {total} and not any(problems)
+    return staged_language_gaps(other, paths, row, scan, compiler, policy)
 
 
-def discharge_checked_markdown(other, paths, row, policy):
-    """Stop asking for a language check on documentation that was fully checked."""
-    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
-    if policy == "block" or not _markdown_fully_checked(row, len(names)):
-        return other
-    if not all(map(_is_plain_document, names)):
-        return other
-    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
+def discharge_checked_markdown(
+    other, paths, row, policy, scan=None, compiler=None, validate=None
+):
+    """Check Markdown coverage against the staged bytes before clearing its warning."""
+    from .workflow_audit import checked_markdown
+
+    return checked_markdown(
+        other, paths, row, policy, scan, compiler, _staged_source_blobs, validate
+    )
 
 
 def _checked_workflows(names, row, scope, compiler):

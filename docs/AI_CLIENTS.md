@@ -196,6 +196,18 @@ Run a local `factory check` in a trusted worktree. With the matching FactoryLine
 
 Use the browser inside your IDE by default. In Codex or Claude Code, open the local address from `factory live --attach` in the project’s browser pane. Reuse that pane for the current workspace. Supported editor extensions open their own panels. A terminal without a browser can print the local address without opening another window.
 
+After upgrading, run `factory agent host-hook --host codex --install --user` to
+register session startup alongside the edit and stop hooks. Substitute `cursor`
+or `copilot` for those clients. Review the hooks in your editor and start a new
+session. A local session requests a Live viewer before the first edit. The host
+controls whether a browser opens. Set `FACTORY_LIVE_AUTO=off` to opt out.
+
+If the editor opens a non-Git parent folder containing several checkouts, select
+one for Live in `~/.factory/live-roots.json`. For example,
+`{"/home/me/projects": "storefront"}` selects the direct child
+`/home/me/projects/storefront`. Use the absolute folder path as the key.
+This selection only affects the Live viewer. Checks still use the actual repo.
+
 **Use the same results in your IDE, MCP server and terminal.** Open Live with
 `factory-live --root . --host opencode --attach`. Replace `opencode` with
 `claude`, `codex`, `jetbrains`, `junie`, `vscode`, `cursor`, `muse` or

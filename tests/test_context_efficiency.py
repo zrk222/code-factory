@@ -8364,6 +8364,78 @@ def test_scan_dispatch_is_detached_and_serial_work_never_starts_pool(monkeypatch
     assert Context().run(observe) == {"mode": "serial"}
 
 
+def test_supervised_prescan_retains_only_transferable_large_inputs(tmp_path):
+    from factoryline import context_efficiency as ce, review_audits as audit
+
+    raw = b"#" * 999_999 + b"\n"
+    files = []
+    stats = {"_capture_prescan": True}
+    token = ce._SCAN_STATS.set(stats)
+    try:
+        for size in (17, 34):
+            while len(files) < size:
+                path = tmp_path / f"module{len(files)}.py"
+                path.write_bytes(raw)
+                files.append(path)
+            assert ce._scan_input_key(tmp_path, {}) is not None
+            retained, bindings, _, safe = stats.pop("_prescan")[2]
+            assert safe and len(bindings) == size
+            assert len(retained) == (17 if size == 17 else 0)
+            assert all(data == raw for data in retained.values())
+        assert not audit._oracle_source_inputs(tmp_path, files[:17], retention_limit=1)[
+            0
+        ]
+    finally:
+        ce._SCAN_STATS.reset(token)
+
+
+def test_spawn_scan_parent_covers_second_bucket_with_one_child(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    from factoryline import worker_budget
+
+    retained = {tmp_path / f"{i}.py": b"#" * 900_000 for i in range(32)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    submitted, local = [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            submitted.append(chunk)
+            assert scan_snapshot_provider._restore_scan_sources(chunk[1]) == retained
+            future = Future()
+            future.set_result(([(job[0], "worker") for job in chunk[6]], None))
+            return future
+
+    def scan(path, *_):
+        local.append(path)
+        return "parent"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "scan_file_progress", lambda path, row: row)
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _: Pool())
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    args = jobs, tmp_path, retained, (), True, {}
+    assert scan_pool.map_scan_jobs_spawned(*args) is None
+    rows = scan_pool.map_scan_jobs_spawned(*args, scan)
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 1 and len(local) == 16
+    assert sum(row == "worker" for _, row in rows) == 16
+    # Two replicas fit in 64 MiB. The parent already owns its snapshot.
+    submitted.clear()
+    local.clear()
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 8)
+    rows = scan_pool.map_scan_jobs_spawned(*args, scan)
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 2 and len(local) == 11
+    # With too few jobs to involve the parent, never ship a third copy.
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs[:5], 8, tmp_path, retained, set(), True, {}, tuple(retained), parent=True
+    )
+    assert chunks is not None and len(chunks) == 2
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 3)
+    assert scan_pool.map_scan_jobs_spawned(*args, scan) is None
+
+
 def test_spawn_scan_chunks_large_source_preserves_bytes_and_worker_budget(tmp_path):
     # Each source is below the file limit, but together exceed one worker's wire budget.
     retained = {
@@ -8983,6 +9055,41 @@ def test_oracle_cache_document_round_trip_and_disk_fallback(monkeypatch):
         )
 
 
+def test_oracle_cache_shares_only_common_provider_paths(tmp_path, monkeypatch):
+    from factoryline import context_protocol_audit as repo
+
+    # Earlier oracle resets disable disk access for the process. This test
+    # explicitly exercises a private on-disk round trip and restores that policy.
+    monkeypatch.setattr(repo, "_PCC_DISK_DISABLED", False)
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    field = "mock_provider_capability_paths"
+    paths = [f"src/provider_{i:04d}.py" for i in range(1024)]
+    rows = {Path(str(i)): {field: paths, "n": i} for i in range(413)}
+    cache = {}
+
+    def encode(path, row, _):
+        return {"path": str(path), **row}
+
+    def decode(row, _):
+        return {field: row[field], "n": row["n"]}
+
+    raw = repo.write_oracle_disk_document(
+        "shared", rows, [], encode, None, cache, cache
+    )
+    assert raw.count("src/provider_0000.py") == 1
+    assert all(row[field] is paths for row in rows.values())
+    doc, _ = repo.read_oracle_disk_document("shared", cache, cache)
+    restored, edges = repo.decode_oracle_cache_document(doc, decode, None)
+    assert restored == rows and not edges
+    assert restored[Path("0")][field] is not paths
+    doc["contexts"][0][field] = ["different.py"]
+    with pytest.raises(ValueError):
+        repo.decode_oracle_cache_document(doc, decode, None)
+    distinct = {Path("one"): rows[Path("0")], Path("two"): {field: [], "n": 2}}
+    doc, _ = repo.encode_oracle_cache_document(distinct, [], encode, None)
+    assert repo.decode_oracle_cache_document(doc, decode, None) == (distinct, [])
+
+
 def test_oracle_cache_lru_and_expiration():
     from collections import OrderedDict
     from factoryline import context_protocol_audit as repo
@@ -9040,3 +9147,669 @@ def test_write_db_disk_cache_bytes_validates_before_persistence(monkeypatch):
     assert not repo.write_db_disk_cache_bytes("key", b"{}", mem_cache={})
     assert repo.write_db_disk_cache_bytes("key", b'{"tables":[]}')
     assert writes == [("db", "key", {"tables": []})]
+
+
+def test_consume_prescan_inputs_is_scoped_and_single_use(tmp_path):
+    from factoryline.atomic_review_audit import consume_prescan_inputs
+
+    files = (tmp_path / "a.py", tmp_path / "b.py")
+    inputs = ({"a.py": b"old"}, [], [], True)
+    config = ({"a.py"}, [], "digest", True, {})
+    bundle = (tmp_path, files, inputs, config)
+
+    def take(stats, paths=files, root=tmp_path, enabled=True):
+        return consume_prescan_inputs(
+            stats,
+            root,
+            paths,
+            lambda: "fresh",
+            lambda: "reloaded",
+            cache_enabled=enabled,
+        )
+
+    stats = {"_prescan": bundle}
+    found, settings = take(stats)
+    assert (found, settings) == (inputs, config)
+    assert found[0] is not inputs[0] and settings[0] is not config[0]
+    assert take(stats) == ("fresh", "reloaded")
+    for options in (
+        {"paths": files[::-1]},
+        {"root": tmp_path.parent},
+        {"enabled": False},
+    ):
+        stats = {"_prescan": bundle}
+        assert take(stats, **options) == ("fresh", "reloaded")
+        assert "_prescan" not in stats
+
+
+def test_prescan_dedup_cold_repeat_one_edit_parity_and_unretained_ast_fp_cache(
+    tmp_path, monkeypatch
+):
+    from factoryline import context_efficiency as ce
+    from factoryline import credential_role_constructor_provider as crcp
+    from factoryline import import_context as ic
+    from factoryline import repo_coordination as coord
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    (ws / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    (ws / "app.py").write_text("def run(x):\n    return x + 1\n", encoding="utf-8")
+    (ws / "helper.py").write_text("def clean(v):\n    return v\n", encoding="utf-8")
+    (ws / "utils.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    cache_root = tmp_path / "scan_cache"
+    cache_root.mkdir()
+    ast_cache = tmp_path / "ast_fp.json"
+    monkeypatch.setattr(coord, "_static_scan_cache_dir", lambda: cache_root)
+    monkeypatch.setattr(ic, "_ast_fingerprint_cache_path", lambda: ast_cache)
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    audit._oracle_context_cache_clear()
+
+    def run_cached():
+        stats = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+        tok = lanes._SCAN_STATS.set(stats)
+        try:
+            res = lanes._cached_python_lane(audit.security_scan, ws)
+        finally:
+            lanes._SCAN_STATS.reset(tok)
+        return res, stats
+
+    def strip_volatiles(rep):
+        return {
+            "state": rep["state"],
+            "sources": rep["sources"],
+            "findings": rep["findings"],
+            "audit_coverage": rep["audit_coverage"],
+        }
+
+    # 1. Cold run: _project_oracle_context reuses _scan_memo's manifest/config (0 redundant pre-DB pass)
+    import inspect
+
+    input_callers = []
+    orig_inputs = audit._oracle_source_inputs
+
+    def count_inputs(*args, **kwargs):
+        input_callers.append(inspect.currentframe().f_back.f_code.co_name)
+        return orig_inputs(*args, **kwargs)
+
+    monkeypatch.setattr(audit, "_oracle_source_inputs", count_inputs)
+    cold, cold_stats = run_cached()
+    assert "_project_oracle_context" not in input_callers
+    assert all(caller == "_scan_input_key" for caller in input_callers)
+    assert cold_stats["cache"] == "stored"
+    baseline_cold = audit.security_scan(ws, cache_enabled=False)
+    assert strip_volatiles(cold) == strip_volatiles(baseline_cold)
+
+    # 2. Repeat run: full cache hit with byte-identical output
+    repeat, repeat_stats = run_cached()
+    assert repeat_stats["cache"] == "reused"
+    # The isolated CLI worker serializes stats with the result on a full hit.
+    assert "_prescan" not in repeat_stats
+    assert json.loads(json.dumps(repeat_stats)) == repeat_stats
+    assert strip_volatiles(repeat) == strip_volatiles(cold)
+
+    # 3. One-edit run: updates cleanly and matches uncached baseline byte-for-byte
+    (ws / "helper.py").write_text(
+        "def clean(v):\n    return eval(v)\n", encoding="utf-8"
+    )
+    input_callers.clear()
+    one_edit, edit_stats = run_cached()
+    assert "_project_oracle_context" not in input_callers
+    assert all(caller == "_scan_input_key" for caller in input_callers)
+    assert edit_stats["cache"] == "stored"
+    baseline_edit = audit.security_scan(ws, cache_enabled=False)
+    assert strip_volatiles(one_edit) == strip_volatiles(baseline_edit)
+    assert one_edit["sources"] != cold["sources"]
+
+    # 4. Unretained (source_bytes={}) AST fingerprint cache: cold -> repeat (0 uncached) -> one-edit (1 uncached)
+    monkeypatch.setattr(audit, "_oracle_source_inputs", orig_inputs)
+    ast_cache.unlink(missing_ok=True)
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    files = audit._security_source_files(ws)
+    _, bindings, _, _ = audit._oracle_source_inputs(ws, files)
+    uncached_calls = []
+    orig_fp = ic._uncached_structural_ast_fingerprint
+
+    def track_fp(tree):
+        uncached_calls.append(getattr(tree, "_oracle_source_sha256", None))
+        return orig_fp(tree)
+
+    monkeypatch.setattr(ic, "_uncached_structural_ast_fingerprint", track_fp)
+    _, fps_cold = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert len(uncached_calls) == len(files)
+    assert ast_cache.is_file()
+
+    # Clear memory cache too so repeat proves disk-cache load works with source_bytes={}
+    ic._AST_FP_CACHE.clear()
+    ic._AST_FP_DISK_LOADED = False
+    uncached_calls.clear()
+    _, fps_repeat = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert uncached_calls == []
+    assert fps_repeat == fps_cold
+
+    (ws / "utils.py").write_text("VALUE = 99\n", encoding="utf-8")
+    _, bindings2, _, _ = audit._oracle_source_inputs(ws, files)
+    uncached_calls.clear()
+    _, fps_edit = crcp.security_source_snapshots(audit, ws, files, {}, bindings2)
+    assert len(uncached_calls) == 1
+    assert fps_edit[ws / "app.py"] == fps_cold[ws / "app.py"]
+    assert fps_edit[ws / "utils.py"] != fps_cold[ws / "utils.py"]
+    assert ce._scan_input_key(ws, {}) is not None
+
+
+def test_prescan_dedup_detects_change_during_read_and_preserves_scope(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_coordination as coord
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    for skip in (".git", ".venv", "__pycache__", "node_modules"):
+        (ws / skip).mkdir()
+        (ws / skip / "ignored.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "pkg").mkdir()
+    (ws / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "README.md").write_text("# readme\n", encoding="utf-8")
+    (ws / "app.py").write_text("def run(x):\n    return x\n", encoding="utf-8")
+    (ws / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+
+    # Exact byte-identical scope vs os.walk
+    expected = sorted(
+        [ws / "app.py", ws / "pkg" / "mod.py"],
+        key=lambda p: p.relative_to(ws).as_posix(),
+    )
+    assert audit._security_source_files(ws) == expected
+
+    cache_root = tmp_path / "scan_cache"
+    cache_root.mkdir()
+    monkeypatch.setattr(coord, "_static_scan_cache_dir", lambda: cache_root)
+    audit._oracle_context_cache_clear()
+
+    # File mutated between _scan_memo and _project_oracle_context must fail closed
+    orig_proj = audit._project_oracle_context
+    mutated = {"done": False}
+
+    def mutate_before_project(root, files, *args, **kwargs):
+        if not mutated["done"]:
+            mutated["done"] = True
+            (ws / "app.py").write_text(
+                "def run(x):\n    return eval(x)\n", encoding="utf-8"
+            )
+        return orig_proj(root, files, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_project_oracle_context", mutate_before_project)
+    stats = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+    tok = lanes._SCAN_STATS.set(stats)
+    try:
+        with pytest.raises(audit.ReviewAuditError, match="Evidence changed.*app.py"):
+            lanes._cached_python_lane(audit.security_scan, ws)
+    finally:
+        lanes._SCAN_STATS.reset(tok)
+    assert "_prescan" not in stats
+
+    # File added between _scan_memo and security_scan discards _prescan and includes new file
+    monkeypatch.setattr(audit, "_project_oracle_context", orig_proj)
+    orig_files = audit._security_source_files
+    added = {"done": False}
+
+    def add_before_scan(root):
+        if (
+            not added["done"]
+            and lanes._SCAN_STATS.get()
+            and "_prescan" in lanes._SCAN_STATS.get()
+        ):
+            added["done"] = True
+            (ws / "extra.py").write_text("Y = 2\n", encoding="utf-8")
+        return orig_files(root)
+
+    monkeypatch.setattr(audit, "_security_source_files", add_before_scan)
+    stats2 = {"reuse": True, "python_files_reused": 0, "cache": "miss"}
+    tok = lanes._SCAN_STATS.set(stats2)
+    try:
+        rep = lanes._cached_python_lane(audit.security_scan, ws)
+    finally:
+        lanes._SCAN_STATS.reset(tok)
+    assert any(r["path"] == "extra.py" for r in rep["sources"])
+    assert "_prescan" not in stats2
+
+
+def test_poisoned_and_stale_ast_fingerprint_cache_entries_are_rejected(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    import sys
+
+    from factoryline import credential_role_constructor_provider as crcp
+    from factoryline import import_context as ic
+    from factoryline import review_audits as audit
+
+    ws = tmp_path / "repo"
+    (ws / ".factory").mkdir(parents=True)
+    app = ws / "app.py"
+    code = b"def run(user_input):\n    return eval(user_input)\n"
+    app.write_bytes(code)
+    digest = hashlib.sha256(code).hexdigest()
+
+    ast_cache = tmp_path / "ast-fingerprints-v3.json"
+    monkeypatch.setattr(ic, "_ast_fingerprint_cache_path", lambda: ast_cache)
+
+    def reset_ast_cache():
+        ic._AST_FP_CACHE.clear()
+        ic._AST_FP_DISK_LOADED = False
+        ic._AST_FP_DISK_DIRTY = False
+
+    ver = sys.version_info
+    cache_key = f"{digest}:{ver[0]}.{ver[1]}.{ver[2]}:v3:{int(ic._effects._SHOW_NONE)}"
+    real_tree = ast.parse(code)
+    real_tree._oracle_source_sha256 = digest
+    real_fp = ic._uncached_structural_ast_fingerprint(real_tree)
+
+    # 1. Malformed JSON, wrong schema version, non-hex, and short digest entries are ignored.
+    for payload in (
+        "{not-json",
+        json.dumps({"v": 2, "entries": {cache_key: "a" * 64}}),
+        json.dumps({"v": 3, "entries": {cache_key: "z" * 64}}),
+        json.dumps({"v": 3, "entries": {cache_key: "a" * 63}}),
+    ):
+        ast_cache.write_text(payload, encoding="utf-8")
+        reset_ast_cache()
+        got = ic.captured_source_ast_fingerprint(real_tree, True, digest, flush=False)
+        assert got == real_fp
+
+    # 2. Poisoned valid-hex-but-wrong-digest entry is rejected by model & transport verification,
+    #    and security_scan still produces exact findings without trusting the poisoned digest.
+    poisoned_fp = "f" * 64 if real_fp != "f" * 64 else "0" * 64
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    files = [app]
+    _, bindings, _, _ = audit._oracle_source_inputs(ws, files)
+    snaps, fps = crcp.security_source_snapshots(audit, ws, files, {}, bindings)
+    assert fps[app] == poisoned_fp
+    # Public model validation rejects poisoned digest immediately.
+    assert crcp.security_snapshot_model(ws, snaps, {app: code}, fps) is None
+    # Transport verifier detects mismatch against real tree and reparses from verified bytes.
+    reparsed = crcp.verified_security_tree(
+        audit, ws, app, code, bindings[0], snaps[app], fps[app]
+    )
+    assert reparsed is not snaps[app]
+    assert ic._uncached_structural_ast_fingerprint(reparsed) == real_fp
+
+    # Full security_scan under poisoned disk cache:
+    # - Unretained (retention_limit=1): verified_security_tree rejects poisoned digest, reparses, matches clean scan.
+    # - Retained (default cap): _prepare_security_snapshot_owner fails closed with E_INPUT_CHANGED.
+    ast_cache.unlink(missing_ok=True)
+    reset_ast_cache()
+    clean = audit.security_scan(ws, cache_enabled=False)
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    audit._oracle_context_cache_clear()
+    orig_inputs = audit._oracle_source_inputs
+    monkeypatch.setattr(
+        audit,
+        "_oracle_source_inputs",
+        lambda r, fs, _orig=orig_inputs: _orig(r, fs, retention_limit=1),
+    )
+    under_poison = audit.security_scan(ws, cache_enabled=True)
+    assert under_poison["findings"] == clean["findings"]
+    assert under_poison["sources"] == clean["sources"]
+
+    monkeypatch.setattr(audit, "_oracle_source_inputs", orig_inputs)
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    audit._oracle_context_cache_clear()
+    with pytest.raises(audit.RuntimeAuditError, match="Snapshot repair rejected"):
+        audit.security_scan(ws, cache_enabled=True)
+
+    # 3. Stale/mismatched _oracle_source_sha256 vs verified_hashes and non-bytes/non-True raw bypass cache.
+    ast_cache.write_text(
+        json.dumps({"v": 3, "entries": {cache_key: poisoned_fp}}), encoding="utf-8"
+    )
+    reset_ast_cache()
+    stale_tree = ast.parse(b"x = 1\n")
+    stale_tree._oracle_source_sha256 = digest
+    stale_real_fp = ic._uncached_structural_ast_fingerprint(stale_tree)
+    # Wrong verified_hashes forces fresh fingerprint (does NOT return poisoned_fp).
+    fps_stale, _ = crcp._captured_security_snapshot_model(
+        audit,
+        ws,
+        {app: stale_tree},
+        {},
+        own=False,
+        fresh_capture=True,
+        verified_hashes={app: "e" * 64},
+    )
+    assert fps_stale[app] == stale_real_fp
+    # Non-bytes, non-True raw (e.g. truthy string or int 1) must be rejected by _stock_ast_capture.
+    for bad_raw in ("not-bytes", 1, None, [b"x"]):
+        assert not ic._stock_ast_capture(real_tree, bad_raw, digest)
+        assert (
+            ic.captured_source_ast_fingerprint(real_tree, bad_raw, digest, flush=False)
+            == real_fp
+        )
+
+
+def test_cold_prep_optimizations_parity_invalidation_and_toctou_rejection(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    from types import SimpleNamespace
+
+    from factoryline import (
+        atomic_review_audit as ara,
+        context_efficiency as ce,
+        database_context_audit as dca,
+        implementation_audit as ia,
+        intent_quality as iq,
+        review_audits as ra,
+    )
+
+    # 1. Verified pytest -> snapshot AST handoff rejects stale bytes, wrong digest, non-Module,
+    #    monkeypatched ast.parse, and enforces single-use pop.
+    p = tmp_path / "test_sample.py"
+    raw = b"def test_ok():\n    assert 1 == 1\n"
+    dig = hashlib.sha256(raw).hexdigest()
+    tree = ast.parse(raw)
+    with ara.scan_prefetched_trees():
+        # MEDIUM-2: record_prefetched_tree rejects mismatched digest.
+        ara.record_prefetched_tree(p, raw, "0" * 64, tree)
+        assert ara.take_prefetched_tree(p, raw, "0" * 64, True) is None
+        # MEDIUM-2: take_prefetched_tree pops entry even when stock_parse_ok=False.
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, dig, False) is None
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, b"other\n", dig, True) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, "0" * 64, True) is None
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        assert ara.take_prefetched_tree(p, raw, dig, True) is tree
+        # Single-use pop: second take returns None.
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
+        # Monkeypatched ast.parse disables recording.
+        monkeypatch.setattr(ast, "parse", lambda *a, **kw: tree)
+        ara.record_prefetched_tree(p, raw, dig, tree)
+        monkeypatch.undo()
+        assert ara.take_prefetched_tree(p, raw, dig, True) is None
+
+    # HIGH-5: Forged _db_callee_context on prefetched tree is scrubbed by _oracle_source_snapshots,
+    #         and external _db_clean_sidecars=True attribute is never trusted.
+    dirty_raw = b"import sqlite3\ndef run():\n    f()\n"
+    dirty_dig = hashlib.sha256(dirty_raw).hexdigest()
+    dirty_p = tmp_path / "dirty_prefetch.py"
+    dirty_tree = ast.parse(dirty_raw)
+    dirty_tree.body[1].body[0].value._db_callee_context = {"forged": True}
+    with ara.scan_prefetched_trees():
+        ara.record_prefetched_tree(dirty_p, dirty_raw, dirty_dig, dirty_tree)
+        snaps_clean = iq._oracle_source_snapshots(
+            tmp_path,
+            [dirty_p],
+            {dirty_p: dirty_raw},
+            ra._security_source_bytes,
+            ra._measure_parse,
+            RuntimeError,
+            1_000_000,
+        )
+    assert not hasattr(snaps_clean[dirty_p].body[1].body[0].value, "_db_callee_context")
+    ext_dirty = ast.parse(dirty_raw)
+    ext_dirty._db_clean_sidecars = True
+    ext_dirty.body[1].body[0].value._db_callee_context = {"forged": True}
+    dca._db_clear_callee_contexts(ext_dirty)
+    assert not hasattr(ext_dirty.body[1].body[0].value, "_db_callee_context")
+
+    # 2. Lazy warm DB streaming hits cache without parsing, matches eager mode bit-for-bit on
+    #    BLOCKER-1 (non-signaled SyntaxError, limit-gap + SyntaxError), HIGH-1 (discovery/digest
+    #    parity on SyntaxError & TOCTOU), and monkeypatched ast.parse.
+    ws = tmp_path / "dbws"
+    ws.mkdir()
+    app = ws / "app.py"
+    valid_src = b"import sqlite3\ndef run():\n    c = sqlite3.connect(':memory:')\n    c.execute('SELECT 1')\n"
+    app.write_bytes(valid_src)
+    inv = [{"path": "app.py", "state": "read", "retained": False}]
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    cold_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    assert cold_db["queries"]
+
+    # Warm hit: deferred streaming skips ast.parse and matches cold_db identically.
+    streamed, _ = iq._db_streamed_sources(
+        ws, inv, ra._security_source_bytes, None, defer_parse=True
+    )
+    assert "app.py" in streamed.deferred and not streamed.trees
+    warm_db = ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    assert warm_db == cold_db
+
+    # BLOCKER-1 Repro A: non-signaled SyntaxError file must stay INCOMPLETE (never NOT_APPLICABLE).
+    ws_ns = tmp_path / "dbws_nosig"
+    ws_ns.mkdir()
+    (ws_ns / "broken.py").write_bytes(b"def broken(:\n")
+    inv_ns = [{"path": "broken.py", "state": "read", "retained": False}]
+    ns_deferred = ce._database_workspace_context(
+        ws_ns, {}, ra._security_source_bytes, inv_ns, _allow_defer=True
+    )
+    ns_eager = ce._database_workspace_context(
+        ws_ns, {}, ra._security_source_bytes, inv_ns, _allow_defer=False
+    )
+    assert ns_deferred == ns_eager
+    assert ns_deferred["status"] == "INCOMPLETE"
+    assert ns_deferred["gaps"] == ["database_python_source_retention_limit:broken.py"]
+    assert ns_deferred["discovery"]["inventory_complete"] is False
+    assert ns_deferred["discovery"]["python_sources_complete"] is False
+
+    # BLOCKER-1 Repro B + HIGH-1: SyntaxError alongside >1MiB .sql file matches eager bit-for-bit.
+    (ws / "big.sql").write_bytes(b"SELECT 1;\n" * 120_000)
+    app.write_bytes(b"import sqlite3\ndef broken(:\n")
+    bad_deferred = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=True
+    )
+    bad_eager = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=False
+    )
+    assert bad_deferred == bad_eager
+    assert "database_python_source_retention_limit:app.py" in bad_deferred["gaps"]
+    (ws / "big.sql").unlink()
+
+    # HIGH-1: Signaled SyntaxError alone matches eager discovery/digest bit-for-bit.
+    bad_only_def = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=True
+    )
+    bad_only_eag = ce._database_workspace_context(
+        ws, {}, ra._security_source_bytes, inv, _allow_defer=False
+    )
+    assert bad_only_def == bad_only_eag
+    assert bad_only_def["discovery"]["source_selection"] == "not_applicable"
+    assert "python_sources_streamed" not in bad_only_def["discovery"]
+
+    # Cache miss with TOCTOU disk mutation between digest and deferred parse must fail closed.
+    app.write_bytes(valid_src + b"# mutated\n")
+    reads = [0]
+
+    def mutating_read(root, rel):
+        reads[0] += 1
+        if reads[0] == 1:
+            return valid_src + b"# v1\n"
+        return valid_src + b"# v2_toctou\n"
+
+    toctou_db = ce.database_workspace_context(ws, {}, mutating_read, inv)
+    assert toctou_db["status"] == "INCOMPLETE"
+    assert "database_python_source_retention_limit:app.py" in toctou_db["gaps"]
+
+    # Monkeypatched ast.parse forces eager parsing (defer_parse=False).
+    orig_parse = ast.parse
+    parse_calls = []
+
+    def counting_parse(src, *a, **kw):
+        parse_calls.append(kw.get("filename"))
+        return orig_parse(src, *a, **kw)
+
+    app.write_bytes(valid_src)
+    monkeypatch.setattr(ast, "parse", counting_parse)
+    ce.database_workspace_context(ws, {}, ra._security_source_bytes, inv)
+    monkeypatch.undo()
+    assert "app.py" in parse_calls
+
+    # 3. _db_python_context_export_stable + _db_fast_parents + _db_tree_meta parity
+    #    including HIGH-3 (DerivedList, monkeypatched ast.iter_child_nodes, @property Call)
+    #    and LOW-1 (multi-inheritance AST subclass) and LOW-2 (monkeypatched iq._db_python_contextmanagers).
+    class DerivedList(list):
+        pass
+
+    t_clean = ast.parse("def helper():\n    return 1\n")
+    t_refl = ast.parse("setattr(obj, 'x', 1)\n")
+    t_attr = ast.parse("mod.helper = lambda: 2\n")
+    t_shadow = ast.parse(
+        "from m import helper\ndef f():\n    helper = lambda: None\n    return helper\n"
+    )
+    t_shadow.body[1].body = DerivedList(t_shadow.body[1].body)
+    scope = SimpleNamespace(
+        nodes={},
+        symbols={},
+        remaining=3_000_000,
+        meta={},
+        cm_cache={},
+        has_callee_ctx=set(),
+        has_field_ctx=set(),
+        unique_paths=set(),
+        exports_scanned=False,
+    )
+    tok = dca._DB_PROJECTION.set(scope)
+    try:
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean)], "m", "helper", iq._db_python_import_module
+            )
+            is True
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("s", t_shadow)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is True
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("other", t_refl)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is False
+        )
+        assert (
+            dca._db_python_context_export_stable(
+                [("m", t_clean), ("other", t_attr)],
+                "m",
+                "helper",
+                iq._db_python_import_module,
+            )
+            is False
+        )
+
+        # HIGH-3: @property ast.Call subclass + monkeypatched ast.iter_child_nodes.
+        class PropCall(ast.Call):
+            def __init__(self, target):
+                self._target = target
+                self.args = []
+                self.keywords = []
+
+            @property
+            def func(self):
+                return self._target
+
+        nm = ast.Name(id="helper", ctx=ast.Load())
+        pc = PropCall(nm)
+        assert dca._db_fast_parents([pc, nm])[nm] is pc
+        iter_seen = []
+        orig_iter = ast.iter_child_nodes
+        monkeypatch.setattr(
+            ast, "iter_child_nodes", lambda n: (iter_seen.append(n), orig_iter(n))[1]
+        )
+        assert dca._db_fast_parents([pc, nm])[nm] is pc
+        monkeypatch.undo()
+        assert iter_seen
+
+        # LOW-1: Dual(ast.Attribute, ast.Call) triggers both attr & call checks.
+        class DualNode(ast.Attribute, ast.Call):
+            pass
+
+        dual = DualNode()
+        dual.attr = "execute"
+        dual.ctx = ast.Load()
+        dual.func = ast.Name(id="setattr", ctx=ast.Load())
+        dual.value = ast.Name(id="x", ctx=ast.Load())
+        dual.args = []
+        dual.keywords = []
+        dual_mod = ast.Module(body=[ast.Expr(value=dual)], type_ignores=[])
+        meta = dca._db_tree_meta(dual_mod)
+        assert meta[0] is True and meta[4] is True
+    finally:
+        dca._DB_PROJECTION.reset(tok)
+
+    # 4. HIGH-2 + HIGH-4: select_contract_candidates + _bind_resolved_contracts handle DerivedList
+    #    and every new contract helper is registered in project_contract_helpers().
+    base_p, child_p, mut_p = ws / "base.py", ws / "child.py", ws / "mut.py"
+    base_t = ast.parse(
+        "class Base:\n    def run(self):\n        raise NotImplementedError\n"
+    )
+    child_t = ast.parse(
+        "from base import Base\nclass Child(Base):\n    def run(self):\n        return 1\n"
+    )
+    mut_t = ast.parse("import base\nbase.Base()\n")
+    mut_t.body = DerivedList(mut_t.body)
+    snaps = {base_p: base_t, child_p: child_t}
+    resolved = {base_p: {}, child_p: {"Base": (base_p, "Base")}}
+    ctxs = {base_p: {}, child_p: {}}
+    edges = []
+    ia._bind_resolved_contracts(ws, snaps, ctxs, edges, resolved)
+    assert ctxs[base_p].get("implementation_contract_lines") == {2}
+    assert len(edges) == 1
+
+    # DerivedList in mutator module must still block the contract identically!
+    snaps2 = {base_p: base_t, child_p: child_t, mut_p: mut_t}
+    resolved2 = {
+        base_p: {},
+        child_p: {"Base": (base_p, "Base")},
+        mut_p: {"base": (base_p, None)},
+    }
+    ctxs2 = {base_p: {}, child_p: {}, mut_p: {}}
+    edges2 = []
+    ia._bind_resolved_contracts(ws, snaps2, ctxs2, edges2, resolved2)
+    assert "implementation_contract_lines" not in ctxs2[base_p]
+    assert edges2 == []
+    contract_helpers = iq.project_contract_helpers()
+    for fn in (
+        ara.select_contract_candidates,
+        ara.fast_stable_import_index,
+        ara.take_prefetched_tree,
+    ):
+        assert fn in contract_helpers
+
+
+def test_fixed_eval_local_init_call_risk_preserves_same_name_function_and_class():
+    import ast
+    from factoryline import finite_capture as fc
+
+    for src in (
+        "def trigger():\n    eval(x)\ntrigger()\nclass trigger:\n    pass\n",
+        "class trigger:\n    pass\ndef trigger():\n    eval(x)\ntrigger()\n",
+        "def trigger():\n    return 1\nclass trigger:\n    def __init__(self):\n        eval(x)\ntrigger()\n",
+    ):
+        assert fc._fixed_eval_builtin_provider_risk(ast.parse(src)) is True
+    safe = "def trigger():\n    return 1\nclass trigger:\n    pass\ntrigger()\n"
+    assert fc._fixed_eval_builtin_provider_risk(ast.parse(safe)) is False

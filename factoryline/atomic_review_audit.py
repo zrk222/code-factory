@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import ast
 from contextlib import contextmanager
+from .test_callback_closure import (
+    record_prefetched_tree as record_prefetched_tree,
+    scan_prefetched_trees as scan_prefetched_trees,
+    take_prefetched_tree as take_prefetched_tree,
+)
 from functools import lru_cache
 import gc
 from hashlib import sha256
@@ -20,7 +25,6 @@ import stat
 import sys
 import tempfile
 from threading import RLock
-from types import SimpleNamespace
 import unicodedata
 import uuid
 from typing import Any
@@ -1614,6 +1618,30 @@ def _yaml_source_map(context):
     return context[1] if isinstance(context, tuple) and len(context) == 2 else None
 
 
+class _ScanBuiltinOwner:
+    """Dynamic scan-context owner so clearing _security_source_model invalidates reuse."""
+
+    __slots__ = (
+        "_security_source_context",
+        "_security_oracle_context",
+        "_security_builtin_identity_cache",
+        "_fallback_model",
+    )
+
+    def __init__(self, src_ctx, ctx, fallback_model):
+        self._security_source_context = src_ctx
+        self._security_oracle_context = ctx
+        self._security_builtin_identity_cache = {}
+        self._fallback_model = fallback_model
+
+    @property
+    def _security_source_model(self):
+        ctx = self._security_oracle_context
+        if type(ctx) is dict and "_security_source_model" in ctx:
+            return ctx.get("_security_source_model")
+        return self._fallback_model
+
+
 def cached_yaml_argument_escapes(module, helpers):
     """Share the YAML argument-escape predicate across files sharing one scan source map."""
     consumer_fn, readonly_fn = helpers[0], helpers[1]
@@ -1633,10 +1661,8 @@ def cached_yaml_argument_escapes(module, helpers):
         hit = batch_index.get(key)
         if hit is not None and hit[0] == snap:
             return hit[1]
-        owner = SimpleNamespace(
-            _security_source_context=src_ctx,
-            _security_oracle_context=ctx,
-            _security_builtin_identity_cache={},
+        owner = _ScanBuiltinOwner(
+            src_ctx, ctx, getattr(module, "_security_source_model", None)
         )
 
         def argument_escapes(node, local_aliases, parents):
@@ -1844,3 +1870,125 @@ def cached_utf8_ascii_flags(data, source_hash, store, epoch, detect_encoding, by
     if cache_key is not None and len(enc_cache) < 4096:
         enc_cache[cache_key] = (data, flags)
     return flags
+
+
+def scan_retention_options(stats, files):
+    """Keep a supervised scan's input and cache identity within the 32 MiB worker envelope."""
+    # A file is bounded at 1,000,000 bytes. Smaller batches fit the ordinary 16 MiB.
+    if isinstance(stats, dict) and len(files) >= 17:
+        return {"retention_limit": 32 * 1024 * 1024}
+    return {}
+
+
+def consume_prescan_inputs(
+    stats, root, files, read_inputs, read_config, *, cache_enabled=True
+):
+    """Consume one-shot pre-scan manifest/config only for an exact same-scan match."""
+    bundle = stats.pop("_prescan", None) if isinstance(stats, dict) else None
+    if (
+        cache_enabled
+        and isinstance(bundle, tuple)
+        and bundle[0] == root
+        and bundle[1] == tuple(files)
+    ):
+        sb, bindings, manifest, safe = bundle[2]
+        types, cfg_bindings, cfg_id, cfg_valid, benchmarks = bundle[3]
+        return (dict(sb), list(bindings), list(manifest), safe), (
+            set(types),
+            list(cfg_bindings),
+            cfg_id,
+            cfg_valid,
+            benchmarks,
+        )
+    return read_inputs(), read_config()
+
+
+def _file_contract_targets(tree, imports, snapshots):
+    targets = set()
+    for child in tree.body:
+        if not isinstance(child, ast.ClassDef) or child.decorator_list:
+            continue
+        for base in child.bases:
+            if isinstance(base, ast.Name) and base.id in imports:
+                source, symbol = imports[base.id]
+                if symbol is not None and source in snapshots:
+                    targets.add((source, symbol))
+    return targets
+
+
+def select_contract_candidates(snapshots, resolved):
+    """Return only files referencing imported base classes and files able to block them."""
+    subclass_paths, target_pairs = [], set()
+    for path, tree in snapshots.items():
+        imports = resolved[path]
+        if not imports:
+            continue
+        found = _file_contract_targets(tree, imports, snapshots)
+        if found:
+            subclass_paths.append(path)
+            target_pairs.update(found)
+    if not target_pairs:
+        return [], set(), set(), []
+    target_sources = {source for source, _ in target_pairs}
+    needed = set(subclass_paths) | {
+        path
+        for path in snapshots
+        if any(
+            (src, sym) in target_pairs or (sym is None and src in target_sources)
+            for src, sym in resolved[path].values()
+        )
+    }
+    ordered = [p for p in snapshots if p in needed]
+    return subclass_paths, target_pairs, target_sources, ordered
+
+
+def _append_ast_children_fast(node, append, extend, stock_fields: bool):
+    nt = type(node)
+    if nt is ast.Name:
+        return
+    ndict = node.__dict__
+    if not stock_fields or "_fields" in ndict or nt.__module__ != "ast":
+        extend(ast.iter_child_nodes(node))
+        return
+    ast_cls, list_cls = ast.AST, list
+    for field in nt._fields:
+        value = ndict.get(field)
+        if isinstance(value, list_cls):
+            for item in value:
+                if isinstance(item, ast_cls):
+                    append(item)
+        elif isinstance(value, ast_cls):
+            append(value)
+
+
+def fast_stable_import_index(tree, track_fn, stock_fields: bool):
+    """Build (imports, unstable, module_calls) in one iterative pass with minimal overhead."""
+    imports, unstable, module_calls = {}, set(), {}
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            track_fn(stmt, unstable, module_calls, imports)
+    pending = [tree]
+    pop, append, extend = pending.pop, pending.append, pending.extend
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    relevant = (ast.Call, ast.Attribute, *defs)
+    store_del = (ast.Store, ast.Del)
+    while pending:
+        node = pop()
+        if isinstance(node, relevant):
+            track_fn(node, unstable, module_calls)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
+            unstable.add(node.id)
+        _append_ast_children_fast(node, append, extend, stock_fields)
+    return imports, unstable, module_calls
+
+
+def _push_ast_children(node, pending, stock):
+    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
+        pending.extend(ast.iter_child_nodes(node))
+        return
+    for field in node._fields:
+        value = node.__dict__.get(field)
+        if isinstance(value, list):
+            pending.extend(item for item in value if isinstance(item, ast.AST))
+        elif isinstance(value, ast.AST):
+            pending.append(value)

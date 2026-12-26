@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from . import SCAN_LEGEND, _editor_host, _shell_host
+from . import SCAN_LEGEND, _editor_host, _local_display, _shell_host
 import os
 
 if TYPE_CHECKING:
@@ -798,31 +798,6 @@ def _auto_panel(values, host):
         return host
     # Codex consumes the loopback address in its own browser pane.
     return None if host == "codex" else _editor_host(env)
-
-
-def _local_display(env):
-    if any(
-        env.get(k)
-        for k in (
-            "CI",
-            "SSH_CONNECTION",
-            "SSH_CLIENT",
-            "VSCODE_REMOTE_NAME",
-            "GITHUB_ACTIONS",
-            "SSH_TTY",
-            "CODESPACES",
-            "PYTEST_CURRENT_TEST",
-            "T3CODE_THREAD_ID",
-            "VSCODE_AGENT_FOLDER",
-            "FACTORY_LIVE_OPERATION",
-        )
-    ):
-        return False
-    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
-        return False
-    return sys.platform in ("win32", "darwin") or bool(
-        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
-    )
 
 
 def _local_client(values, host, panel=None):

@@ -23,6 +23,7 @@ from typing import Any
 
 from . import canonical_ascii_json_compat_bytes
 from .repo_coordination import _static_scan_cache_dir
+from .runtime_audit_process import _scan_auth_key
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -1609,34 +1610,6 @@ def _atomic_replace(tmp_path: Path, dest: Path) -> None:
             raise
 
 
-def _scan_auth_key(workspace):
-    """Never trust a key in the checkout or in the configurable cache directory."""
-    home = Path.home().resolve() / ".factoryline"
-    if home.resolve() != home or home.is_relative_to(workspace):
-        return None
-    home.mkdir(mode=0o700, exist_ok=True, parents=True)
-    path = home / "python-scan-v1.key"
-    try:
-        with os.fdopen(
-            os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
-                0o600,
-            ),
-            "wb",
-        ) as f:
-            f.write(os.urandom(32))
-    except FileExistsError:
-        pass
-    meta = path.lstat()
-    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
-        return None
-    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
-        return None
-    key = path.read_bytes() if meta.st_size == 32 else b""
-    return key if len(key) == 32 else None
-
-
 def _context_auth_tag(dkey: str, encoded: bytes) -> str:
     """Authenticate both the request identity and result outside the shared cache."""
     key = _scan_auth_key(Path.cwd().resolve())
@@ -1742,10 +1715,14 @@ def decode_oracle_cache_document(
     document: dict[str, Any], decode_context: Any, decode_structural: Any
 ) -> tuple[dict[Path, Any], list[Any]]:
     """Decode one verified oracle context cache payload into live structures."""
-    contexts = {
-        Path(item["path"]): decode_context(item, decode_structural)
-        for item in document["contexts"]
-    }
+    contexts = {}
+    field = "mock_provider_capability_paths"
+    for item in document["contexts"]:
+        if field in document:
+            if field in item or not isinstance(document[field], list):
+                raise ValueError("Invalid shared provider paths")
+            item = {**item, field: document[field]}
+        contexts[Path(item["path"])] = decode_context(item, decode_structural)
     return contexts, document["edges"]
 
 
@@ -1761,6 +1738,15 @@ def encode_oracle_cache_document(
         for path, context in sorted(contexts.items(), key=lambda item: str(item[0]))
     ]
     document = {"contexts": rows, "edges": edges}
+    # bind_provider_inventory gives every module the same workspace list.
+    # Keep it once, without modifying the caller's records or combining distinct lists.
+    field = "mock_provider_capability_paths"
+    shared = rows[0].get(field) if len(rows) > 1 else None
+    if isinstance(shared, list) and all(row.get(field) is shared for row in rows):
+        document[field] = shared
+        document["contexts"] = [
+            {k: v for k, v in row.items() if k != field} for row in rows
+        ]
     return document, json.dumps(document, sort_keys=True, separators=(",", ":"))
 
 

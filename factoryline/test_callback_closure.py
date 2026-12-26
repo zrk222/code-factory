@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 import re
 
 
@@ -414,3 +417,53 @@ def _option_is_untouched(option, owner, trees):
         if uses != (2 if path == owner else 0):
             return False
     return True
+
+
+_PREFETCHED_SOURCE_ASTS: ContextVar[dict | None] = ContextVar(
+    "prefetched_source_asts", default=None
+)
+_STOCK_ARA_AST_PARSE = ast.parse
+
+
+@contextmanager
+def scan_prefetched_trees():
+    """Hold single-use verified ASTs parsed during pytest collection within one scan."""
+    store: dict = {}
+    token = _PREFETCHED_SOURCE_ASTS.set(store)
+    try:
+        yield store
+    finally:
+        store.clear()
+        _PREFETCHED_SOURCE_ASTS.reset(token)
+
+
+def record_prefetched_tree(path, raw: bytes, digest: str, tree) -> None:
+    """Record a freshly parsed AST for same-scan reuse only when ast.parse is stock."""
+    store = _PREFETCHED_SOURCE_ASTS.get()
+    if (
+        store is not None
+        and ast.parse is _STOCK_ARA_AST_PARSE
+        and type(tree) is ast.Module
+        and isinstance(raw, bytes)
+        and isinstance(digest, str)
+        and len(store) < 2048
+        and sha256(raw).hexdigest() == digest
+    ):
+        store[path] = (raw, digest, tree)
+
+
+def take_prefetched_tree(path, raw: bytes, digest: str, stock_parse_ok: bool):
+    """Consume a verified same-scan AST once when exact bytes, digest, and parser match."""
+    store = _PREFETCHED_SOURCE_ASTS.get()
+    if store is None:
+        return None
+    entry = store.pop(path, None)
+    if (
+        stock_parse_ok
+        and entry is not None
+        and entry[1] == digest
+        and entry[0] == raw
+        and type(entry[2]) is ast.Module
+    ):
+        return entry[2]
+    return None

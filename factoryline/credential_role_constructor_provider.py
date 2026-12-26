@@ -5277,7 +5277,7 @@ _STOCK_MEASURE_PARSE = audit._measure_parse
 
 
 def _captured_security_snapshot_model(
-    audit, root, snapshots, sources, *, own, fresh_capture=False
+    audit, root, snapshots, sources, *, own, fresh_capture=False, verified_hashes=None
 ):
     """Fingerprint a just-captured generation once; own the model from those digests."""
     use_cache = (
@@ -5292,9 +5292,12 @@ def _captured_security_snapshot_model(
         for path, tree in snapshots.items():
             raw = sources.get(path)
             digest = getattr(tree, "_oracle_source_sha256", None)
-            if isinstance(raw, bytes) and isinstance(digest, str):
+            verified = isinstance(raw, bytes) or (
+                verified_hashes is not None and digest == verified_hashes.get(path)
+            )
+            if verified and isinstance(digest, str):
                 fingerprints[path] = captured_source_ast_fingerprint(
-                    tree, raw, digest, flush=False
+                    tree, raw if isinstance(raw, bytes) else True, digest, flush=False
                 )
             else:
                 fingerprints[path] = audit._oracle_tree_fingerprint(tree)
@@ -5329,13 +5332,13 @@ _SPAWN_LOCAL_KEYS = frozenset(
 _SPAWN_WIRE_BYTES = 8 * 1024 * 1024
 
 
-def _spawn_sources(retained, workers):
+def _spawn_sources(retained, workers, parent=False):
     """Keep the wire limit per worker and bound total expanded bytes across workers."""
     size = sum(map(len, retained.values()))
     if size <= _SPAWN_WIRE_BYTES:
         return workers, dict(retained)
     slots = workers * _SPAWN_WIRE_BYTES // size
-    if slots < 2 or size > 32 * 1024 * 1024:
+    if slots < (1 if parent else 2) or size > 32 * 1024 * 1024:
         return 0, None
     packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
     if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
@@ -5407,13 +5410,18 @@ def _spawn_scan_context(ctx, retained):
     return kept
 
 
-def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precomputed=None):
+def _spawn_scan_chunks(
+    jobs, workers, workspace, retained, *settings, precomputed=None, parent=False
+):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
         return None
-    workers, sources = _spawn_sources(retained, workers)
+    replicas, sources = _spawn_sources(retained, workers, parent and len(jobs) >= 4)
     if sources is None:
         return None
+    # Only count the existing parent snapshot when _local_scan_batch uses it.
+    use_parent = parent and replicas < workers and len(jobs) >= 2 * (replicas + 1)
+    workers = replicas + int(use_parent)
     cleaned = []
     for path, calls, bindings, ctx, _tree in jobs:
         kept = _spawn_scan_context(ctx, retained)
@@ -5436,7 +5444,7 @@ def _spawn_scan_chunks(jobs, workers, workspace, retained, *settings, precompute
 
 def _local_scan_batch(chunks, local):
     """Use the parent snapshot for one balanced bucket during worker startup."""
-    if not local or local[1] is None or len(chunks) < 3:
+    if not local or local[1] is None or len(chunks) < 2:
         return []
     jobs, _, retained = local
     if len(jobs) < 2 * len(chunks):
@@ -5621,6 +5629,7 @@ def security_source_snapshots(
         source_bytes,
         own=model_out is not None,
         fresh_capture=native_parse,
+        verified_hashes=source_hashes,
     )
     if model_out is not None:
         model_out["source"] = model

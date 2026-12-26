@@ -113,7 +113,7 @@ def test_specforge_promotion_fails_closed_on_intent_drift_and_missing_selected_g
         ],
         "required_gates": ["oracle_firewall", "independent_challenge"],
     }
-    from factoryline.specforge_packet import (
+    from factoryline.revenueforge import (
         delivery_packet_findings,
         delivery_state_findings,
         specforge_digest,

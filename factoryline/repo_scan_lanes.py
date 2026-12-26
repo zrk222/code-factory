@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
-from collections import Counter, defaultdict
+from collections import Counter
 from contextlib import suppress
 from hashlib import sha256
 import hmac
@@ -42,7 +42,7 @@ from .first_lap import (
 )
 from .run_metrics import _SHA256
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import POLYGLOT_SUFFIXES
+from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
 from .workspace_advisor import (
     _enclosing_python_symbol,
     _local_python_reuse,
@@ -426,6 +426,8 @@ def _cached_python_lane(scan, root, **options):
         )
         return result
     finally:
+        # A complete hit skips scan(), leaving the private source snapshot in stats.
+        _drop_scan_hooks(stats)
         stats["python_ms"] = round((time.perf_counter() - started) * 1000)
         stats["phase"] = "checking coverage"
 
@@ -433,10 +435,10 @@ def _cached_python_lane(scan, root, **options):
 def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     # The HMAC binds shared inputs and the previous report's source digests.
-    # A partial match can supply clean rows, never a whole-workspace verdict.
     if saved and saved["sources"] == memo[2][1]:
         return saved
-    clean = saved and _local_python_reuse(saved, reused, matches_test)
+    inputs = stats.get("_prescan")
+    clean = saved and _local_python_reuse(saved, reused, matches_test, inputs)
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 
@@ -449,7 +451,7 @@ def _store_python_scan(memo, result, stats):
 
 
 def _drop_scan_hooks(stats):
-    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows"):
+    for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
         stats.pop(name, None)
 
 
@@ -493,10 +495,7 @@ def _reuse_python_observations(scan, root, options, stats):
         memo = None
     if not memo and stats.get("prewarm"):
         raise ValueError("Workspace cannot be cached.")
-    try:
-        result = scan(root, **options)
-    finally:
-        _drop_scan_hooks(stats)
+    result = scan(root, **options)
     stable = False
     try:
         if memo and result.get("sources") == memo[2][1] and unchanged():
@@ -1116,14 +1115,8 @@ def _native_domain_projection(lanes: list[dict[str, Any]]) -> dict[str, Any]:
     )
     domains = []
     findings = []
-    for family in (
-        "static",
-        "secrets",
-        "configuration",
-        "dependencies",
-        "runtime",
-        "fuzz",
-    ):
+    families = ("static", "secrets", "configuration", "dependencies", "runtime", "fuzz")
+    for family in families:
         workers = [
             row for row in execution.get("lanes", []) if row.get("family") == family
         ]
@@ -1876,13 +1869,13 @@ def _validate_scan_profile(
 def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
     if source_partition:
         return
+    from .deep_audit_contract import _gitleaks_disable_rule as disable
     from .security_sensors.fast_checks import check_file_policy
 
     if result["assessment"]["files_truncated"]:
         file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
-    report = check_file_policy(
-        workspace, file_inputs, max_files, static=result["static_security"]
-    )
+    options = dict(static=result["static_security"], disable_rule=disable)
+    report = check_file_policy(workspace, file_inputs, max_files, **options)
     result["file_policy"] = report
     if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
@@ -1892,37 +1885,23 @@ def _polyglot_coverage(scan, error, file_inputs=()):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
-    state = next(
-        (
-            row.get("state")
-            for row in plan
-            if row["measurement_id"] == "native_worker_execution"
-        ),
-        "NOT_RUN",
-    )
+    workers = [r for r in plan if r["measurement_id"] == "native_worker_execution"]
+    state = workers[0].get("state") if len(workers) == 1 else "NOT_RUN"
     languages = scan["static_security"].get("languages", [])
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
-    captured = defaultdict(list)
-    if groups:
-        suffixes = {
-            suffix for name in groups for suffix in POLYGLOT_SUFFIXES.get(name, ())
-        }
-        for row in file_inputs:
-            path = row["path"]
-            _, dot, extension = path.rpartition(".")
-            suffix = dot + extension.lower()
-            if suffix in suffixes and not row.get("directory"):
-                captured[suffix].append((path, "reason_code" not in row))
+    captured = _local_sources(file_inputs) if groups else {}
+    files = scan.get("file_policy", {}).get("files", [])
+    policy = _local_sources(files) if groups else {}
     return [
-        _language_coverage(name, count, state, groups.get(name, {}), captured)
+        _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
         for name, count in sorted(inventory["file_types"].items())
         if count and name in POLYGLOT_SUFFIXES
     ]
 
 
-def _language_coverage(name, count, status, group, captured):
+def _language_coverage(name, count, status, group, captured, policy):
     state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
     covered = 0
     sources, measured = group.get("sources"), group.get("covered")
@@ -1935,9 +1914,9 @@ def _language_coverage(name, count, status, group, captured):
     ):
         return dict(language=name, sources=count, covered=covered, state=state)
     # An unreadable path belongs in the inventory, but never earns coverage.
-    inputs = [pair for suffix in POLYGLOT_SUFFIXES[name] for pair in captured[suffix]]
-    expected = _unique_coverage_paths([path for path, _ in inputs])
-    readable = {path for path, valid in inputs if valid}
+    inputs = captured.get(name, [])
+    expected = _unique_coverage_paths([row["path"] for row in inputs])
+    readable = _current_worker_paths(inputs, policy.get(name, []), sources)
     paths = _unique_coverage_paths([row.get("path") for row in sources])
     observed = _unique_coverage_paths(group.get("covered_paths"))
     if (
@@ -1956,6 +1935,27 @@ def _language_coverage(name, count, status, group, captured):
     return dict(language=name, sources=count, covered=covered, state=state)
 
 
+def _current_worker_paths(inputs, policy, sources):
+    if _unique_coverage_paths([r["path"] for r in policy]) != {
+        r["path"] for r in inputs
+    }:
+        return set()
+    digests = {
+        r["path"]: r.get("sha256")
+        for r in policy
+        if "reason_code" not in r and not r.get("truncated")
+    }
+    readable = {r["path"] for r in inputs if "reason_code" not in r}
+    return {
+        r["path"]
+        for r in sources
+        if isinstance(r.get("path"), str)
+        and r["path"] in readable
+        and _SHA256.fullmatch(str(r.get("sha256")))
+        and digests.get(r["path"]) == r["sha256"]
+    }
+
+
 def _seal_repo_scan_result(
     result, security_error, source_partition, file_inputs
 ) -> dict[str, Any]:
@@ -1965,8 +1965,6 @@ def _seal_repo_scan_result(
     if not source_partition and (
         rows := _polyglot_coverage(result, security_error, file_inputs)
     ):
-        from .protocol import bind_local_policy
-
         if not result["assessment"]["files_truncated"]:
             bind_local_policy(
                 rows,
@@ -1975,6 +1973,9 @@ def _seal_repo_scan_result(
                 static_only=result.get("deep_audit") is None and not security_error,
             )
         result["worker_coverage"] = rows
+        result["worker_missing"] = {
+            r["language"]: r["sources"] - r["covered"] for r in rows
+        }
     if source_partition:
         index, count = source_partition
         inventory = result["assessment"]

@@ -60,6 +60,7 @@ from .release_route_integrity import (
 from .source_provenance import NativeOraclePayload as NativeOraclePayload
 from . import _source_binding_helpers as _package_source_binding_helpers
 from . import _fresh_tree_index
+from .security_effect_audit import TLS_VERIFY_PROVIDERS as _TLS_VERIFY_PROVIDERS
 from .primitive_observation_binding import (
     credential_context_cache_schema as credential_context_cache_schema,
     valid_source_span,
@@ -2462,12 +2463,7 @@ def tls_verification_disabled(call: str, node: ast.Call) -> bool:
     """Recognize explicit verification bypasses on known TLS API boundaries."""
     if call == "ssl._create_unverified_context":
         return True
-    methods = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
-    supported = {
-        f"{module}.{method}" for module in ("requests", "httpx") for method in methods
-    }
-    supported.update({"httpx.Client", "httpx.AsyncClient", "httpx.stream"})
-    if call not in supported:
+    if call not in _TLS_VERIFY_PROVIDERS:
         return False
     return any(
         keyword.arg == "verify"

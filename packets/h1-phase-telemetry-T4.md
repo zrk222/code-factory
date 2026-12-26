@@ -1,4 +1,4 @@
-# TASK PACKET T4 — h1-phase-telemetry
+# TASK PACKET T4 â€” h1-phase-telemetry
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ capture child launch/wait/cleanup and exercise paired enabled/disabled semantic 
 ## Slice (you may only create/modify files here + tests)
 factoryline
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - factoryline/assembly_process.py
 - tests/test_assembly_process.py
 
@@ -69,4 +69,4 @@ No independent factory candidate rules; receipt phases are descriptive measureme
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `python -m pytest tests/test_assembly_process.py -q` — must pass. Then STOP and report the diff summary.
+Run: `python -m pytest tests/test_assembly_process.py -q` â€” must pass. Then STOP and report the diff summary.

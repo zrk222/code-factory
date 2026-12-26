@@ -24,6 +24,8 @@ from .repo_coordination import _check_dirty
 from .failure_guidance import _remember_run, _repeat_guard, _unchanged_message
 from .runtime_audit_common import RuntimeAuditError
 from .ide_playbook import (
+    _live_child,
+    _host_live_start,
     _cd_check_rerun,
     _blocks,
     _claude_prompt,
@@ -124,7 +126,7 @@ def add_parser(sub: Any) -> None:
     command("claude-post-tool", help="show CF VERIFIED after a successful check")
     host_hook = command("host-hook", help="run Codex, Cursor, Copilot or Junie hooks")
     host_hook.add_argument("--host", choices=_HOSTS, required=True)
-    host_hook.add_argument("--event", choices=("post-tool", "stop"))
+    host_hook.add_argument("--event", choices=("start", "post-tool", "stop"))
     host_hook.add_argument(
         "--install",
         action="store_true",
@@ -781,14 +783,15 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     command = str(inputs.get("command") or "")
     name = _verification_name(command)
     off = os.environ.get("FACTORY_CLAUDE_HOOKS", "").lower() in _HOOKS_OFF
-    if off or event.get("tool_name") not in _SHELL_TOOLS or not name:
+    if off or event.get("tool_name") not in _SHELL_TOOLS:
         return {}
-    if _host_output(event.get("tool_response"), _FAILED)[0]:
+    if alert := _open_failure_stop(event, "claude", post=True):
+        return alert
+    if not name or _host_output(event.get("tool_response"), _FAILED)[0]:
         return {}
     _remember_run(event, name, _check_passed)
-    if name.split()[0] not in _CF_CHECK_TOOLS:
-        return {}
-    if inputs.get("run_in_background") or "|" in command:
+    background = inputs.get("run_in_background")
+    if name.split()[0] not in _CF_CHECK_TOOLS or background or "|" in command:
         return {}
     response = event.get("tool_response")
     output = response
@@ -804,13 +807,10 @@ def _claude_post_tool(event: object) -> dict[str, Any]:
     return {"systemMessage": message}
 
 
-# --- Codex, Cursor, Copilot and Junie hooks -------------------------------
-# After every tool call a per-session ledger records code edits and CF checks, so
-# the stop hook needs no host transcript. The rules match Claude's.
 def _host_events(raw: dict[str, Any]) -> list[tuple]:
     """Classify one host tool call with the rules the Claude stop gate uses."""
-    inputs, tool = _host_inputs(raw), str(raw.get("tool_name") or raw.get("toolName"))
-    tool = tool.lower()
+    inputs = _host_inputs(raw)
+    tool = str(raw.get("tool_name") or raw.get("toolName")).lower()
     if tool == "apply_patch":
         patch = str(inputs.get("command") or inputs.get("patch") or inputs.get("input"))
         paths = _PATCH_FILES.findall(patch) or [""]
@@ -887,18 +887,23 @@ def _host_hook(args: Any, raw: object) -> dict[str, Any]:
             return stop
     if os.environ.get("FACTORY_AGENT_HOOKS", "").lower() in _HOOKS_OFF:
         return {}
-    root = _repo_root(Path(str(folder)).resolve())
+    path = Path(str(folder)).resolve()
+    root = _repo_root(path) or (_live_child(path) if args.event == "start" else None)
     if root is None:
         return {}
     session = (
         raw.get("session_id") or raw.get("sessionId") or raw.get("conversation_id")
     )
+    if args.event == "start":
+        return _host_live_start(root, args.host, session)
     ledger = _ledger(args.host, f"{os.path.normcase(root)}\0{session or ''}")
     events = _ledger_events(ledger)
     if args.event == "stop":
         return _host_stop(args.host, raw, events, root, ledger)
     new = _host_events(raw)
     _ledger_add(ledger, new)
+    if alert := _open_failure_stop({**raw, "cwd": folder}, args.host, post=True):
+        return alert
     notes = []
     if any(_code_edit(e, root) for e in new) and not any(
         _code_edit(e, root) for e in events
@@ -932,14 +937,19 @@ def _install_stop_gate(root: str) -> dict[str, Any]:
 
 def _run_stop_gate(args: Any) -> dict[str, Any]:
     if args.agent_cmd == "host-hook" and args.install:
-        return _install_settings(_host_hooks_plan(args))
+        try:
+            return _install_settings(_host_hooks_plan(args))
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc)) from None
     if getattr(args, "install", False):
         return _install_stop_gate(args.root)
     raw = sys.stdin.read(1024 * 1024 + 1)
     event = json.loads(raw) if len(raw) <= 1024 * 1024 else None
     if args.agent_cmd == "host-hook":
         if not args.event:
-            raise ValueError("host-hook needs --event post-tool or stop, or --install")
+            raise ValueError(
+                "host-hook needs --event start, post-tool or stop, or --install"
+            )
         return _host_hook(args, event)
     claude = (_claude_start, _claude_prompt, _claude_pre_tool, _claude_post_tool)
     if hook := dict(zip(_CLAUDE_COMMANDS, claude)).get(args.agent_cmd):

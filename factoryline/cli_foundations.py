@@ -987,7 +987,10 @@ def _architecture_summary(report: dict) -> str:
     counts = "  ".join(f"{grade} {n}" for grade, n in grades["counts"].items())
     decision = report["decision"]
     if decision == "HEALTHY":
-        decision = "AT LIMIT" if metrics.get("at_capacity") else "WITHIN LIMITS"
+        full = metrics.get("at_capacity")
+        decision = "AT LIMIT" if full else "WITHIN LIMITS"
+        if grades["grade"] == "F":
+            decision = "AT LIMIT (GRADE F)" if full else "DEGRADED (GRADE F)"
     lines = [
         f"Budget decision {decision}  |  Package grade {grades['grade']}",
         f"Module grades  {counts}",
@@ -1613,6 +1616,12 @@ def _build_doctor_check_result(
 
 def _add_assemble_subparser(sub: Any) -> None:
     s = sub.add_parser("assemble", help="run the assembly line for a feature")
+    s.add_argument(
+        "--restart-failed",
+        type=Path,
+        metavar="ARCHIVED_CONTRACT",
+        help="start a fresh sequence after a failed stage, preserving the old policy",
+    )
     s.add_argument("feature")
     s.add_argument("--root", default=".")
     s.add_argument("--dry-run", action="store_true")

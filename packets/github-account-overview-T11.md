@@ -1,4 +1,4 @@
-# TASK PACKET T11 — github-account-overview
+# TASK PACKET T11 â€” github-account-overview
 <!-- One session. Finish, verify, stop. Context resets after this. -->
 
 ## Your single task
@@ -7,7 +7,7 @@ Specify and validate account-wide searches, repository attribution, truncation, 
 ## Slice (you may only create/modify files here + tests)
 specs
 
-## Files in scope (R_f — read nothing else except context/PROGRESS.md)
+## Files in scope (R_f â€” read nothing else except context/PROGRESS.md)
 - specs/github-account-overview.md
 - specs/junie-factoryline-taxonomy-v1.md
 
@@ -30,4 +30,4 @@ specs
 ## CONSTITUTION DIGEST: one task only; read ONLY listed files; tests ship with code; never touch skeleton/; never add deps without ADR; never leave stubs; decision logic goes to the factory, not inline; stop and ask on ambiguity.
 
 ## Definition of done
-Run: `rtk proxy python -c "import subprocess,sys; commands=[['specline','validate','github-account-overview','--root','.'],['specline','validate','junie-factoryline-taxonomy-v1','--root','.']]; results=[subprocess.run(c).returncode for c in commands]; raise SystemExit(0 if all(code==0 for code in results) else 1)"` — must pass. Then STOP and report the diff summary.
+Run: `rtk proxy python -c "import subprocess,sys; commands=[['specline','validate','github-account-overview','--root','.'],['specline','validate','junie-factoryline-taxonomy-v1','--root','.']]; results=[subprocess.run(c).returncode for c in commands]; raise SystemExit(0 if all(code==0 for code in results) else 1)"` â€” must pass. Then STOP and report the diff summary.

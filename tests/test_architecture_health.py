@@ -2077,6 +2077,45 @@ def test_architecture_summary_and_d_share_budget(tmp_path, capsys):
     assert "E_ARCH_D_MODULE_RATIO" in {i["code"] for i in report["regressions"]}
 
 
+def test_architecture_summary_never_reports_healthy_over_grade_f_package():
+    from factoryline.cli_foundations import _architecture_summary
+
+    base_report = {
+        "decision": "HEALTHY",
+        "metrics": {
+            "at_capacity": [],
+            "d_module_ratio": 0.05,
+            "core_modules": 134,
+            "modularity": {
+                "grade": "F",
+                "counts": {"A": 10, "B": 0, "C": 0, "D": 0, "F": 1},
+                "modules": {
+                    "cli": {
+                        "grade": "F",
+                        "lines": 4829,
+                        "fan_out": 73,
+                        "drivers": ["lines", "fan_out"],
+                    }
+                },
+            },
+        },
+        "policy": {"budgets": {"max_core_modules": 140, "max_d_module_ratio": 0.142}},
+        "regressions": [],
+        "baseline_debt": [],
+        "next_action": "Architecture budgets are within policy.",
+    }
+    headline_degraded = _architecture_summary(base_report).splitlines()[0]
+    assert "Budget decision DEGRADED (GRADE F)" in headline_degraded
+    assert (
+        "HEALTHY" not in headline_degraded and "WITHIN LIMITS" not in headline_degraded
+    )
+
+    base_report["metrics"]["at_capacity"] = ["max_core_modules"]
+    headline_limit = _architecture_summary(base_report).splitlines()[0]
+    assert "Budget decision AT LIMIT (GRADE F)" in headline_limit
+    assert "HEALTHY" not in headline_limit
+
+
 def test_repository_evidence_specialists_have_owned_contracts():
     root = Path(__file__).resolve().parents[1]
     manifest = json.loads((root / "architecture-boundaries.json").read_bytes())

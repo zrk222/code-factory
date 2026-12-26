@@ -1,7 +1,6 @@
 """Read-only Python pattern and guard-path audits; never release authority.
 
-These are bounded syntactic analyses, not a symbolic executor or a security
-certification. A declared guard must raise on denial and must not be rebound.
+Bounded syntax checks require guards to raise on denial and remain bound.
 """
 
 from __future__ import annotations
@@ -12,6 +11,8 @@ from .atomic_review_audit import (
     ReviewAuditError as ReviewAuditError,
     _scan_gc_budget as _scan_gc_budget,
     build_audit_fingerprint,
+    scan_prefetched_trees,
+    scan_retention_options,
     retain_native_observations,
 )
 from .import_context import (
@@ -27,9 +28,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from .worker_budget import scan_file_progress, scan_identity, scan_progress
+from .worker_budget import _SCAN_STATS, scan_file_progress, scan_identity, scan_progress
 import operator
-import os
+import os as os
 from pathlib import Path, PureWindowsPath
 import re
 import sys
@@ -74,6 +75,7 @@ from .audit_action_refs import (
     with_captured_declaration_proof as with_decl_proof,
 )
 from .finite_capture import closed_shell_finding, shell_execution_calls
+from .security_effect_audit import SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
@@ -819,16 +821,18 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
     layout = getattr(node, "_oracle_layout", None)
     if layout is None:
         nodes = [child for statement in node.body for child in _body_nodes(statement)]
-        parents = _oracle_ancestor_map(node.body, node)
+        parents = _oracle_ancestor_map(node.body, node, skip_nested=True)
         if hasattr(node, "_oracle_layout"):
             node._oracle_layout = (nodes, parents)
     else:
         nodes, parents = layout
-    for child in nodes:
-        ancestors = parents.get(id(child), ())
-        child._oracle_ancestors = ancestors
-        child._oracle_parent = ancestors[-1][0] if ancestors else None
-        child._oracle_scope = node
+    if layout is None or (
+        nodes and getattr(nodes[0], "_oracle_scope", None) is not node
+    ):
+        for child in nodes:
+            ancestors = parents.get(id(child), ())
+            child._oracle_ancestors, child._oracle_scope = ancestors, node
+            child._oracle_parent = ancestors[-1][0] if ancestors else None
     shadowed_calls: set[int] = set()
     for child in nodes:
         if not isinstance(
@@ -858,7 +862,7 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
 
 
 def _oracle_ancestor_map(
-    body: list[ast.stmt], scope: ast.AST | None = None
+    body: list[ast.stmt], scope: ast.AST | None = None, *, skip_nested: bool = False
 ) -> dict[int, tuple]:
     """Map every descendant to its lineage, visiting children as iter_child_nodes."""
     parents = {}
@@ -870,6 +874,8 @@ def _oracle_ancestor_map(
         pop, push = pending.pop, pending.append
         while pending:
             parent, ancestors = pop()
+            if skip_nested and isinstance(parent, _BODY_SKIP):
+                continue
             values = parent.__dict__
             for field in parent._fields:
                 value = values.get(field)
@@ -1267,7 +1273,8 @@ def _security_call_finding(
     call: str, relative: str, node: ast.Call
 ) -> dict[str, Any] | None:
     """Dispatch primitive rules once, preserving their specific configuration gates."""
-
+    if call not in _SECURITY_CALL_NAMES:
+        return None
     if call in {"eval", "exec", "builtins.eval", "builtins.exec"}:
         return _dynamic_execution_finding(call, relative, node)
     if call == "os.system":
@@ -1478,14 +1485,7 @@ def _literal_assignment_diagnostics(
 
 
 def _security_source_files(root: Path) -> list[Path]:
-    ignored = {
-        ".git",
-        ".factory",
-        ".venv",
-        "venv",
-        "__pycache__",
-        "node_modules",
-    }
+    ignored = {".git", ".factory", ".venv", "venv", "__pycache__", "node_modules"}
     # Prune ignored descendants, never workspace parents: absolute /tmp roots
     # previously caused false CLEAN scans with zero inspected files.
     files = []
@@ -3913,25 +3913,33 @@ def _project_oracle_context(
     """Resolve local imports and return retained bytes without executing repository code."""
     if database_context_out is not None:
         database_context_out.clear()
-    source_bytes, source_bindings, manifest, source_cacheable = _oracle_source_inputs(
-        root, files
-    )
     from .context_efficiency import (
+        _oracle_prescan_inputs,
         bind_provider_inventory,
         provider_source_inventory,
     )
 
+    opts = scan_retention_options(_SCAN_STATS.get(), files)
+    (
+        (source_bytes, source_bindings, manifest, source_cacheable),
+        (
+            typecheck_sources,
+            config_bindings,
+            config_identity,
+            config_cacheable,
+            benchmarks,
+        ),
+    ) = _oracle_prescan_inputs(
+        root,
+        files,
+        lambda: _oracle_source_inputs(root, files, **opts),
+        lambda: integrity.oracle_configuration(
+            root, files, _declared_typecheck_sources, _security_source_bytes, MAX_BYTES
+        ),
+        cache_enabled=cache_enabled,
+    )
     python_inventory = provider_source_inventory(
         root, source_bytes, manifest, python_inventory_out
-    )
-    (
-        typecheck_sources,
-        config_bindings,
-        config_identity,
-        config_cacheable,
-        benchmarks,
-    ) = integrity.oracle_configuration(
-        root, files, _declared_typecheck_sources, _security_source_bytes, MAX_BYTES
     )
     config_identity = contracts.import_configuration(
         config_identity, collection_identity, len(files)
@@ -3946,12 +3954,11 @@ def _project_oracle_context(
     )
     identity = scan_identity(root)
     capture = root if identity != str(root) else None
-    cache_key = _oracle_context_cache_key(
-        root, manifest, config_identity, capture_identity=identity if capture else None
-    )
-    if _oracle_context_cache_eligible(
-        cache_enabled, source_cacheable, config_cacheable
-    ):
+    if capture:
+        opts["capture_identity"] = identity
+    cache_key = _oracle_context_cache_key(root, manifest, config_identity, **opts)
+    cache_flags = cache_enabled, source_cacheable, config_cacheable
+    if _oracle_context_cache_eligible(*cache_flags):
         cached = _oracle_context_cache_read(cache_key)
         if capture and cached is not None:
             cached = _restore_capture(cached, root, files)
@@ -4062,9 +4069,7 @@ def _project_oracle_context(
     edges += contracts._static_type_edges(
         root, typecheck_sources | ty_sources, config_bindings, ty_sources
     )
-    if _oracle_context_cache_eligible(
-        cache_enabled, source_cacheable, config_cacheable
-    ):
+    if _oracle_context_cache_eligible(*cache_flags):
         _oracle_context_cache_write(cache_key, contexts, edges, capture)
     if security_snapshot_consumer is not None:
         try:
@@ -5670,7 +5675,7 @@ def _security_snapshot_analysis_batch(model_out):
 
 
 def _scan_security_sources(workspace, files, *args, **kwargs):
-    with _scan_gc_budget(len(files)):
+    with _scan_gc_budget(len(files)), scan_prefetched_trees():
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)
 
 

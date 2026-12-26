@@ -9,6 +9,8 @@ import ast
 from .implementation_audit import _push_ast_children, _stock_ast_fields
 from .runtime_audit_common import RuntimeAuditError
 from .atomic_review_audit import (
+    _probe_name,
+    _scan_dir_names,
     batch_probe_import_path,
     batch_probes_current,
     cached_utf8_ascii_flags,
@@ -44,7 +46,9 @@ import unicodedata
 from copy import deepcopy
 from collections import OrderedDict, defaultdict
 
+from . import database_context_audit as _dca
 from .database_context_audit import (
+    _db_tree_meta,
     _DB_PROJECTION,
     _db_module_nodes,
     _db_python_call as _db_python_call,
@@ -64,26 +68,18 @@ from .database_context_audit import (
     _db_python_argparse_proven as _db_python_argparse_proven,
     _db_python_argparse_uses_safe as _db_python_argparse_uses_safe,
     _db_python_argument_names,
-    _db_python_class_witness_accepted,
     _db_python_class_witnesses,
     _db_python_connection_call as _db_python_connection_call,
     _db_python_constructor_arg_safe as _db_python_constructor_arg_safe,
     _db_python_constructor_called_methods,
-    _db_python_context_body,
     _db_python_context_export_stable,
     _db_python_context_name_stable,
     _db_python_context_path_kind as _db_python_context_path_kind,
-    _db_python_contextmanager_argument,
-    _db_python_contextmanager_descriptor,
     _db_python_contextmanagers,
     _db_python_control_flow_branches,
     _db_python_escaped_receivers,
     _db_python_export_identity_functions as _db_python_export_identity_functions,
     _db_python_forget_escaped_schema,
-    _db_python_guard_descriptor,
-    _db_python_guard_mode,
-    _db_python_guard_passthrough,
-    _db_python_guard_stable,
     _db_python_guarded_contextmanagers,
     _db_python_http_stdlib_digest as _db_python_http_stdlib_digest,
     _db_python_import_before_call,
@@ -96,15 +92,11 @@ from .database_context_audit import (
     _db_python_resolve as _db_python_resolve,
     _db_python_safe_path_default as _db_python_safe_path_default,
     _db_python_self_or_field_mutated,
-    _db_python_server_field_contexts,
     _db_python_sqlite_connect as _db_python_sqlite_connect,
     _db_python_sqlite_path_kind as _db_python_sqlite_path_kind,
     _db_python_target_names as _db_python_target_names,
     _db_python_with_bindings,
-    _db_python_witnessed_field_contexts_impl,
     _db_python_write_names,
-    _db_server_graph_identity_functions,
-    _db_witness_identity_functions,
 )
 from itertools import islice
 import json
@@ -212,7 +204,7 @@ def flush_captured_ast_fingerprint_cache() -> None:
 def _stock_ast_capture(tree, raw, source_sha256):
     return (
         type(tree) is ast.Module
-        and isinstance(raw, bytes)
+        and (isinstance(raw, bytes) or raw is True)
         and isinstance(source_sha256, str)
         and getattr(tree, "_oracle_source_sha256", None) == source_sha256
         and ast.parse is _STOCK_AST_PARSE
@@ -468,96 +460,65 @@ def bind_fingerprint_epoch(check_binding):
     return check
 
 
+def _attrs(obj, names):
+    return tuple(getattr(obj, n) for n in names.split())
+
+
 def _fingerprint_epoch_helpers():
     """Use the producer's existing callable identity/code epoch protocol."""
-    from . import credential_role_constructor_provider as provider
-    from . import credential_role_identity_effects as effects
-    from . import review_audits
+    from . import (
+        credential_role_constructor_provider as provider,
+        credential_role_identity_effects as effects,
+        review_audits,
+    )
 
+    mod = sys.modules[__name__]
+    ab = getattr(provider.ClassChainMemo, "analysis_batch", None)
     return (
-        fingerprint_epoch,
+        *_attrs(
+            mod,
+            "fingerprint_epoch bind_fingerprint_epoch _fingerprint_epoch_helpers "
+            "structural_ast_fingerprint _provider_source_digest _is_plain_const "
+            "_uncached_structural_ast_fingerprint _structural_ast_leaf_digest "
+            "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
+            "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
+            "_queue_unmeasured_children _structural_ast_fields _iter_ast_nodes "
+            "_direct_ast_children _collect_comp_targets _collect_import_bound_names "
+            "_bound_names _bound_names_uncached _walk_bound_names _binding_name "
+            "_FUNCTION_NODES _FINGERPRINT_EPOCH epoch_binding_occurrences "
+            "binding_walker_epoch _owned_ast_query_facts _owned_ast_query_nodes "
+            "_owned_ast_query_covers provider_walk provider_imports _ast_parent_map "
+            "provider_inputs provider_registry_possible _captured_import_candidates "
+            "_raw_import_candidates _bind_import_parent_mapping "
+            "_captured_import_statement _attrs",
+        ),
         fingerprint_epoch.__wrapped__,
-        bind_fingerprint_epoch,
-        _fingerprint_epoch_helpers,
-        structural_ast_fingerprint,
-        _provider_source_digest,
-        _uncached_structural_ast_fingerprint,
-        _structural_ast_leaf_digest,
-        _bounded_dump_digest,
-        _effects.bounded_ast_text,
-        _effects._compact_ast_text,
-        _subtree_ast_sizes,
-        _node_subtree_total,
-        _queue_unmeasured_children,
-        _structural_ast_fields,
-        _iter_ast_nodes,
-        _direct_ast_children,
-        _collect_comp_targets,
-        _collect_import_bound_names,
-        # Both the caller's aliases and lookups inside the shared traversal matter.
-        _effects._direct_ast_children,
-        _effects._node_subtree_total,
-        _effects._queue_unmeasured_children,
-        _bound_names,
-        _bound_names_uncached,
-        _binding_name,
-        _FUNCTION_NODES,
-        _FINGERPRINT_EPOCH,
+        *_attrs(
+            _effects,
+            "bounded_ast_text _compact_ast_text _direct_ast_children "
+            "_node_subtree_total _queue_unmeasured_children",
+        ),
         SimpleNamespace,
-        ast.Module,
-        ast.AST,
-        ast.dump,
-        ast.parse,
-        ast.iter_child_nodes,
         hashlib.sha256,
         OrderedDict,
-        provider.SourceSnapshotIndex,
-        provider.SourceSnapshotIndex.__init__,
-        provider.SourceSnapshotIndex.validate,
-        provider.SourceSnapshotIndex._matches_snapshot,
-        provider._ast_matches_source,
-        provider._view,
+        *_attrs(ast, "Module AST dump parse iter_child_nodes walk iter_fields"),
+        *_attrs(
+            provider,
+            "SourceSnapshotIndex _ast_matches_source _view copy ast hashlib "
+            "ClassChainMemo _helper_snapshot _helper_identity _provider_snapshot "
+            "_same_helper_epoch helper_epochs_valid binding_occurrences "
+            "_binding_occurrence_events _binds _SCOPES _COMPREHENSIONS",
+        ),
+        *_attrs(provider.SourceSnapshotIndex, "__init__ validate _matches_snapshot"),
         provider.copy.deepcopy,
-        provider.ast,
-        provider.hashlib,
         effects.bind_fingerprint_epoch,
-        provider.ClassChainMemo,
         getattr(provider.ClassChainMemo, "valid", None),
         getattr(provider.ClassChainMemo, "matches", None),
-        getattr(provider.ClassChainMemo, "analysis_batch", None),
-        getattr(
-            getattr(provider.ClassChainMemo, "analysis_batch", None),
-            "__wrapped__",
-            None,
-        ),
-        provider._helper_snapshot,
-        provider._helper_identity,
-        provider._provider_snapshot,
-        provider._same_helper_epoch,
-        provider.helper_epochs_valid,
-        epoch_binding_occurrences,
-        binding_walker_epoch,
-        _owned_ast_query_facts,
-        _owned_ast_query_nodes,
-        _owned_ast_query_covers,
-        provider_walk,
-        provider_imports,
+        ab,
+        getattr(ab, "__wrapped__", None),
         review_audits.provider_imports,
-        provider_inputs,
-        provider_registry_possible,
         MappingProxyType,
         provider.finite_capture._provider_alias_bindings,
-        _captured_import_candidates,
-        _raw_import_candidates,
-        _bind_import_parent_mapping,
-        _captured_import_statement,
-        provider.binding_occurrences,
-        provider._binding_occurrence_events,
-        provider._binds,
-        provider._SCOPES,
-        provider._COMPREHENSIONS,
-        ast.walk,
-        ast.iter_fields,
     )
 
 
@@ -649,6 +610,34 @@ def provider_imports(nodes):
     return epoch.provider_imports[tree]
 
 
+def _is_plain_const(node):
+    return type(node) is ast.Constant and not isinstance(
+        node.__dict__.get("value"), (ast.AST, list)
+    )
+
+
+def _ast_parent_map(nodes, *, by_id=True):
+    """Map child AST nodes (or their ids) to parent nodes with stock fast path."""
+    parents, stock, ast_cls, list_cls = {}, _stock_ast_fields(), ast.AST, list
+    for node in nodes:
+        nt, nd = type(node), node.__dict__
+        if not stock or "_fields" in nd or nt.__module__ != "ast":
+            for child in ast.iter_child_nodes(node):
+                parents[id(child) if by_id else child] = node
+            continue
+        if _is_plain_const(node):
+            continue
+        for field in nt._fields:
+            val = nd.get(field)
+            if isinstance(val, list_cls):
+                for item in val:
+                    if isinstance(item, ast_cls):
+                        parents[id(item) if by_id else item] = node
+            elif isinstance(val, ast_cls):
+                parents[id(val) if by_id else val] = node
+    return parents
+
+
 def provider_inputs(nodes):
     """Reuse syntax indexes for exact owned walks. Re-evaluate all policy decisions."""
     from .finite_capture import _provider_alias_bindings
@@ -660,9 +649,7 @@ def provider_inputs(nodes):
     )
     if owned and tree in epoch.provider_inputs:
         return epoch.provider_inputs[tree]
-    parents = {
-        id(child): node for node in nodes for child in ast.iter_child_nodes(node)
-    }
+    parents = _ast_parent_map(nodes, by_id=True)
     bindings = _provider_alias_bindings(nodes)
     if not owned:
         return parents, bindings
@@ -840,43 +827,24 @@ def _collect_subtree_children(node, sizes):
     """Gather child AST work for postorder sizing without generator overhead."""
     ast_cls, list_cls = ast.AST, list
     leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
-    ndict = node.__dict__
-    total = 1
-    cids = None
-    to_push = None
+    ndict, total, cids, to_push = node.__dict__, 1, None, None
     for field in node._fields:
         val = ndict.get(field)
-        if isinstance(val, list_cls):
-            for item in val:
-                leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
-                if leaf_sz:
-                    total += leaf_sz
-                elif isinstance(item, ast_cls):
-                    iid = id(item)
-                    if iid in sizes:
-                        total += sizes[iid]
-                    else:
-                        cids = [iid] if cids is None else (cids.append(iid) or cids)
-                        to_push = (
-                            [(item, None, 0)]
-                            if to_push is None
-                            else (to_push.append((item, None, 0)) or to_push)
-                        )
-            continue
-        leaf_sz = _fp_is_plain_leaf(val, leaf_types, name_t, lsd)
-        if leaf_sz:
-            total += leaf_sz
-        elif isinstance(val, ast_cls):
-            iid = id(val)
-            if iid in sizes:
-                total += sizes[iid]
-            else:
-                cids = [iid] if cids is None else (cids.append(iid) or cids)
-                to_push = (
-                    [(val, None, 0)]
-                    if to_push is None
-                    else (to_push.append((val, None, 0)) or to_push)
-                )
+        for item in val if isinstance(val, list_cls) else (val,):
+            leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
+            if leaf_sz:
+                total += leaf_sz
+            elif isinstance(item, ast_cls):
+                iid = id(item)
+                if iid in sizes:
+                    total += sizes[iid]
+                else:
+                    cids = [iid] if cids is None else (cids.append(iid) or cids)
+                    to_push = (
+                        [(item, None, 0)]
+                        if to_push is None
+                        else (to_push.append((item, None, 0)) or to_push)
+                    )
     return total, cids, to_push
 
 
@@ -944,111 +912,80 @@ def _fp_loc_coords(ndict):
     return ndict["lineno"], ndict["col_offset"], eln, eco
 
 
-def _fp_emit_name(ndict, emit) -> bool:
+def _fp_loc_tail(ndict):
     coords = _fp_loc_coords(ndict)
-    if coords is None or "id" not in ndict or "ctx" not in ndict:
-        return False
-    ctx_v = ndict["ctx"]
-    ctx_t = type(ctx_v)
+    if coords is None:
+        return None
+    ln, co, eln, eco = coords
+    return f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
+
+
+def _fp_ctx_str(ndict):
+    ctx_v = ndict.get("ctx")
+    if ctx_v is None:
+        return None
     ctx_d = ctx_v.__dict__
     if "_fields" in ctx_d or "_attributes" in ctx_d:
+        return None
+    return _FP_EMPTY_EMITTERS.get(type(ctx_v))
+
+
+def _fp_emit_name(ndict, emit) -> bool:
+    tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
+    if tail is None or ctx_s is None or "id" not in ndict:
         return False
-    ctx_s = _FP_EMPTY_EMITTERS.get(ctx_t)
-    if ctx_s is None:
-        return False
-    ln, co, eln, eco = coords
-    emit(
-        f"Name(id={ndict['id']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
-        f"end_lineno={eln!r}, end_col_offset={eco!r})"
-    )
+    emit(f"Name(id={ndict['id']!r}, ctx={ctx_s}{tail}")
     return True
 
 
 def _fp_emit_constant(ndict, emit) -> bool:
-    coords = _fp_loc_coords(ndict)
-    if coords is None or "value" not in ndict:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or "value" not in ndict:
         return False
-    ln, co, eln, eco = coords
     kind = ndict.get("kind")
-    if kind is None and not _effects._SHOW_NONE:
-        emit(
-            f"Constant(value={ndict['value']!r}, lineno={ln!r}, col_offset={co!r}, "
-            f"end_lineno={eln!r}, end_col_offset={eco!r})"
-        )
-    else:
-        emit(
-            f"Constant(value={ndict['value']!r}, kind={kind!r}, lineno={ln!r}, "
-            f"col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-        )
+    extra = "" if kind is None and not _effects._SHOW_NONE else f", kind={kind!r}"
+    emit(f"Constant(value={ndict['value']!r}{extra}{tail}")
     return True
 
 
 def _fp_emit_attribute(ndict, emit) -> bool:
-    coords = _fp_loc_coords(ndict)
-    if (
-        coords is None
-        or "value" not in ndict
-        or "attr" not in ndict
-        or "ctx" not in ndict
-    ):
+    tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
+    if tail is None or ctx_s is None or "value" not in ndict or "attr" not in ndict:
         return False
-    ctx_v = ndict["ctx"]
-    ctx_d = ctx_v.__dict__
-    if "_fields" in ctx_d or "_attributes" in ctx_d:
-        return False
-    ctx_s = _FP_EMPTY_EMITTERS.get(type(ctx_v))
-    if ctx_s is None:
-        return False
-    ln, co, eln, eco = coords
     emit("Attribute(value=")
     _fp_emit_compact_node(ndict["value"], emit)
-    emit(
-        f", attr={ndict['attr']!r}, ctx={ctx_s}, lineno={ln!r}, col_offset={co!r}, "
-        f"end_lineno={eln!r}, end_col_offset={eco!r})"
-    )
+    emit(f", attr={ndict['attr']!r}, ctx={ctx_s}{tail}")
     return True
 
 
 def _fp_emit_call(ndict, emit) -> bool:
-    coords = _fp_loc_coords(ndict)
-    if (
-        coords is None
-        or "func" not in ndict
-        or "args" not in ndict
-        or "keywords" not in ndict
-    ):
+    tail = _fp_loc_tail(ndict)
+    if tail is None or not {"func", "args", "keywords"} <= ndict.keys():
         return False
-    ln, co, eln, eco = coords
     emit("Call(func=")
     _fp_emit_compact_node(ndict["func"], emit)
     emit(", args=")
     _fp_emit_compact_node(ndict["args"], emit)
     emit(", keywords=")
     _fp_emit_compact_node(ndict["keywords"], emit)
-    emit(
-        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-    )
+    emit(tail)
     return True
 
 
 def _fp_emit_expr(ndict, emit) -> bool:
-    coords = _fp_loc_coords(ndict)
-    if coords is None or "value" not in ndict:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or "value" not in ndict:
         return False
-    ln, co, eln, eco = coords
     emit("Expr(value=")
     _fp_emit_compact_node(ndict["value"], emit)
-    emit(
-        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-    )
+    emit(tail)
     return True
 
 
 def _fp_emit_keyword(ndict, emit) -> bool:
-    coords = _fp_loc_coords(ndict)
-    if coords is None or "value" not in ndict:
+    tail = _fp_loc_tail(ndict)
+    if tail is None or "value" not in ndict:
         return False
-    ln, co, eln, eco = coords
     arg_v = ndict.get("arg")
     emit(
         "keyword(value="
@@ -1056,9 +993,7 @@ def _fp_emit_keyword(ndict, emit) -> bool:
         else f"keyword(arg={arg_v!r}, value="
     )
     _fp_emit_compact_node(ndict["value"], emit)
-    emit(
-        f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-    )
+    emit(tail)
     return True
 
 
@@ -1077,15 +1012,14 @@ def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
     if not f_prefixes and not has_attrs:
         emit(empty_r)
         return
-    coords = None
+    tail = None
     if has_attrs:
-        coords = _fp_loc_coords(ndict) if is_loc else None
-        if coords is None:
+        tail = _fp_loc_tail(ndict) if is_loc else None
+        if tail is None:
             emit(ast.dump(node, include_attributes=True, **_effects._DUMP_OPTIONS))
             return
     emit(open_p)
-    first = True
-    show_none = _effects._SHOW_NONE
+    first, show_none = True, _effects._SHOW_NONE
     for name, pref, is_def in f_prefixes:
         val = ndict.get(name, _FP_MISSING)
         if val is _FP_MISSING:
@@ -1097,29 +1031,16 @@ def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
         first = False
         emit(pref)
         _fp_emit_compact_node(val, emit)
-    if coords is not None:
-        if not first:
-            emit(", ")
-        ln, co, eln, eco = coords
-        emit(
-            f"lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
-        )
-    else:
-        emit(")")
+    emit(tail[2:] if (tail is not None and first) else (tail or ")"))
 
 
 def _fp_emit_compact_node(node, emit) -> None:
     t = type(node)
     if isinstance(node, list):
-        if not node:
-            emit("[]")
-            return
         emit("[")
-        first = True
-        for item in node:
-            if not first:
+        for i, item in enumerate(node):
+            if i:
                 emit(", ")
-            first = False
             _fp_emit_compact_node(item, emit)
         emit("]")
         return
@@ -2094,46 +2015,96 @@ def captured_symbol_imports(source, audit):
 
 def presentation_role_helpers():
     """Bind data-role caches to their shared origin, transfer and consumer machinery."""
-    from . import credential_role_paths as paths, finite_capture as transfer
-    from . import credential_role_constructor_provider as roles
+    from . import (
+        credential_role_constructor_provider as roles,
+        credential_role_paths as paths,
+        finite_capture as transfer,
+    )
     from .pytest_collection_audit import captured_pytest_helpers
 
+    keep = {
+        "_captured_field_successors",
+        "captured_call_scalar",
+        "_captured_unique_scalar_assignment",
+        "_INVALID_CAPTURED_SUCCESSORS",
+    }
     return (
         presentation_role_helpers,
         *captured_pytest_helpers(),
         *(
-            helper
-            for name, helper in vars(paths).items()
-            if name.startswith("_presentation_local_api_url_")
+            h
+            for n, h in vars(paths).items()
+            if n.startswith("_presentation_local_api_url_")
         ),
         *(
-            helper
-            for name, helper in vars(transfer).items()
-            if name.startswith(
+            h
+            for n, h in vars(transfer).items()
+            if n.startswith(
                 ("captured_value_use_", "_captured_value_", "_captured_call_scalar")
             )
-            or name
-            in {
-                "_captured_field_successors",
-                "captured_call_scalar",
-                "_captured_unique_scalar_assignment",
-                "_INVALID_CAPTURED_SUCCESSORS",
-            }
+            or n in keep
         ),
-        *(
-            getattr(roles, name)
-            for name in (
-                "binding_dominates",
-                "_binding_precedes_sibling",
-                "module_literal_binding",
-                "import_is_stable",
-                "_valid_literal_assignment",
-                "_target_member",
-                "_declaration_role",
-                "_fact",
-            )
+        *_attrs(
+            roles,
+            "binding_dominates _binding_precedes_sibling module_literal_binding "
+            "import_is_stable _valid_literal_assignment _target_member "
+            "_declaration_role _fact",
         ),
     )
+
+
+def _clear_resolve_op(op):
+    def wrapped(self, *args, **kwargs):
+        self._resolve_cache.clear()
+        return op(self, *args, **kwargs)
+
+    wrapped.__qualname__ = f"_ImportProbeBatch.{op.__name__}"
+    return wrapped
+
+
+def _batch_dir_cf(batch, pkey, root):
+    entry = batch._dir_cache.get(pkey)
+    if entry is None:
+        if len(batch._dir_cache) >= 2048:
+            return None, None
+        cur = root if pkey == batch._root_str else Path(pkey)
+        entry = batch._dir_cache[pkey] = (cur, _scan_dir_names(cur, root))
+    if entry[1] is None:
+        return None, None
+    cf = batch._dir_cf.get(pkey)
+    if cf is None:
+        cf = batch._dir_cf[pkey] = frozenset(n.casefold() for n in entry[1])
+    return entry[1], cf
+
+
+def _batch_ancestor_miss(batch, path: Path, root: Path) -> bool:
+    """Short-circuit non-existent parent chains while recording dir misses for current()."""
+    if (
+        getattr(batch.helper, "__code__", None) is not _STOCK_LIVE_IMPORT_CODE
+        or root != batch.resolved
+        or len(batch.probes) + len(batch._fast_misses) >= 16384
+        or path == root
+        or ".." in path.parts
+    ):
+        return False
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return False
+    pkey, sep = batch._root_str, os.sep
+    for part in parts:
+        names, cf = _batch_dir_cf(batch, pkey, root)
+        if cf is None:
+            return False
+        folded = part.casefold()
+        if folded not in cf:
+            batch._cf_misses.setdefault(pkey, set()).add(folded)
+            batch._fast_misses.add(str(path))
+            return True
+        if _probe_name(part) not in names:
+            return False
+        pkey = (pkey + part) if pkey.endswith(sep) else (pkey + sep + part)
+    return False
 
 
 class _ImportProbeBatch(dict):
@@ -2141,13 +2112,33 @@ class _ImportProbeBatch(dict):
 
     def __init__(self, root, eligible):
         super().__init__(eligible)
-        self.root = root
-        self.resolved = root.resolve()
-        self.probes = {}
+        self.root, self.resolved = root, root.resolve()
+        self._root_str, self.probes = str(self.resolved), {}
+        self._dir_cache, self._dir_misses = {}, {}
+        self._dir_cf, self._cf_misses = {}, {}
+        self._fast_misses, self._resolve_cache = set(), {}
         self.helper = live_import_path
         self.code = getattr(self.helper, "__code__", None)
 
+    __setitem__ = _clear_resolve_op(dict.__setitem__)
+    __delitem__ = _clear_resolve_op(dict.__delitem__)
+    clear = _clear_resolve_op(dict.clear)
+    pop = _clear_resolve_op(dict.pop)
+    popitem = _clear_resolve_op(dict.popitem)
+    setdefault = _clear_resolve_op(dict.setdefault)
+    update = _clear_resolve_op(dict.update)
+    __ior__ = _clear_resolve_op(dict.__ior__)
+
     def probe(self, path, root):
+        key = str(path)
+        if key in self.probes:
+            return self.probes[key][1]
+        if (
+            getattr(self.helper, "__code__", None) is _STOCK_LIVE_IMPORT_CODE
+            and root == self.resolved
+            and (key in self._fast_misses or _batch_ancestor_miss(self, path, root))
+        ):
+            return None
         return batch_probe_import_path(self, path, root, _STOCK_LIVE_IMPORT_CODE)
 
     def _stable(self):
@@ -2158,7 +2149,48 @@ class _ImportProbeBatch(dict):
         )
 
     def current(self):
+        if self._fast_misses and (
+            getattr(self.helper, "__code__", None) is not _STOCK_LIVE_IMPORT_CODE
+            or any(
+                (live := _scan_dir_names(self._dir_cache[pk][0], self.resolved)) is None
+                or any(n.casefold() in miss for n in live)
+                for pk, miss in self._cf_misses.items()
+            )
+        ):
+            return False
         return batch_probes_current(self, _STOCK_LIVE_IMPORT_CODE)
+
+
+def _batch_resolve_stock(eligible, root):
+    return (
+        type(eligible) is _ImportProbeBatch
+        and root == eligible.root
+        and live_import_path is eligible.helper
+        and getattr(eligible.helper, "__code__", None) is _STOCK_LIVE_IMPORT_CODE
+        and (
+            import_source_choices,
+            import_source_bases,
+            import_child_source_choices,
+            _matching_import_sources,
+            _select_resolved_import,
+            captured_import_path,
+            unique_import_source,
+        )
+        == _STOCK_IMPORT_FNS
+    )
+
+
+def _import_resolution_key(path, node, module, imported):
+    is_from = isinstance(node, ast.ImportFrom)
+    return path.parent, is_from, (node.level or 0) if is_from else 0, module, imported
+
+
+def _cache_resolution(eligible, key, result):
+    if (
+        len(eligible._resolve_cache) < 8192
+        and len(eligible.probes) + len(eligible._fast_misses) < 16384
+    ):
+        eligible._resolve_cache[key] = result
 
 
 def resolve_import_source(
@@ -2174,11 +2206,16 @@ def resolve_import_source(
     package_binding_exclude=None,
 ):
     """Honor captured sibling-package priority and preserve cross-root ambiguity."""
+    rkey = None
     if captured:
         if not captured_import_inventory_matches(root, path, node, module, eligible):
             return None
         root_abs, sources = root, eligible.paths
     else:
+        if _batch_resolve_stock(eligible, root):
+            rkey = _import_resolution_key(path, node, module, imported)
+            if rkey in eligible._resolve_cache:
+                return eligible._resolve_cache[rkey]
         sources = eligible
         root_abs = (
             eligible.resolved if type(eligible) is _ImportProbeBatch else root.resolve()
@@ -2194,9 +2231,12 @@ def resolve_import_source(
         captured_inventory=eligible if captured else None,
     )
     matches = _matching_import_sources(choices, root_abs, sources, captured=captured)
-    return _select_resolved_import(
+    result = _select_resolved_import(
         matches, captured, imported, source_index, eligible, package_binding_exclude
     )
+    if rkey is not None:
+        _cache_resolution(eligible, rkey, result)
+    return result
 
 
 _NATIVE_RESOLVE, _RESOLVE_CODE = resolve_import_source, resolve_import_source.__code__
@@ -2615,159 +2655,96 @@ def unique_import_source(matches, *, strict):
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+_STOCK_IMPORT_FNS = (
+    import_source_choices,
+    import_source_bases,
+    import_child_source_choices,
+    _matching_import_sources,
+    _select_resolved_import,
+    captured_import_path,
+    unique_import_source,
+)
+
+
 def import_resolution_helpers():
     """Expose current resolver bindings/code to the existing native cache epoch."""
     from .captured_security_audit import captured_django_startup_body
     from .pytest_collection_audit import captured_pytest_helpers
-    from .credential_role_constructor_provider import (
-        SourceSnapshotIndex,
-        _binds,
-        binding_occurrences,
-        binding_statements,
-        security_snapshot_model,
-        verified_security_tree,
+    from . import (
+        credential_role_constructor_provider as cp,
+        credential_role_identity_effects as ie,
+        finite_capture as fc,
+        review_audits as ra,
     )
-    from .credential_role_identity_effects import (
-        _definition_effects_unknown,
-        _immutable_default,
-        source_symbol_index,
-    )
-    from .finite_capture import (
-        _provider_alias_bindings,
-        _provider_call_argument,
-        _record_provider_capture,
-        _provider_mutation_facts,
-        _provider_mutation_for_node,
-        _provider_paths,
-        _record_provider_paths,
-        _reflective_provider_write,
-        _foreign_provider_mutation_facts,
-        _foreign_provider_inputs,
-        _project_provider_inventory,
-        _foreign_provider_source_bytes,
-        _foreign_provider_source_mutations,
-        finite_provider_mutation_index,
-    )
-    from .review_audits import _resolved_ast_name, _security_aliases
 
+    mod = sys.modules[__name__]
     return (
         *(
-            helper
-            for helper in _fingerprint_epoch_helpers()
-            if callable(helper) and hasattr(helper, "__name__")
+            h
+            for h in _fingerprint_epoch_helpers()
+            if callable(h) and hasattr(h, "__name__")
         ),
         *captured_pytest_helpers(),
-        prepared_security_snapshot_batch,
+        *_attrs(
+            mod,
+            "prepared_security_snapshot_batch _prepare_security_snapshot_owner _authenticated_snapshot_inventory "
+            "application_configuration_names application_profile_configuration captured_import_module "
+            "_captured_import_statement captured_import_inventory captured_script_module "
+            "captured_django_management_contract captured_django_startup_statements _script_statements "
+            "_script_import_layout _script_main_guard_matches _script_entry_setting _script_body_matches "
+            "_management_script_contract _script_import_resolution_closed _captured_script_imports_safe "
+            "_script_initializers _captured_initializer_is_safe _captured_script_target "
+            "_full_repository_workspace_cached_source_entry _full_repository_workspace_cache_load_source "
+            "_workspace_security_configuration _full_repository_workspace_security_context _shell_import_aliases "
+            "CapturedImportInventory captured_import_path _captured_import_base _captured_path_set "
+            "_captured_regular_package_root import_source_choices import_source_bases import_child_source_choices "
+            "import_source_symbol _captured_child_module_matches _captured_package_binding "
+            "_captured_package_namespace_dynamic _captured_package_statement_safe _captured_package_literal "
+            "_captured_package_hashable _captured_package_unary_literal _captured_child_module_identity_stable "
+            "_foreign_source_silent _provider_path_conflicts resolve_import_source _clear_resolve_op "
+            "_batch_dir_cf _batch_ancestor_miss _batch_resolve_stock _import_resolution_key _cache_resolution _probe_name _scan_dir_names "
+            "batch_probe_import_path batch_probes_current _matching_import_sources _select_resolved_import "
+            "_captured_import_choice captured_import_inventory_matches captured_symbol_imports "
+            "captured_import_parent_modules live_import_path captured_relative_import unique_import_source "
+            "finite_key_reflection_reads _finite_loop_reflection_reads _finite_dictionary_key_domain "
+            "_finite_dictionary_key_use_closed _finite_key_reflection_call _finite_table_peers_closed "
+            "close_selected_import_sources eager_import_closure _eager_import_model_roots _eager_import_edges "
+            "_eager_import_target import_resolution_helpers",
+        ),
         getattr(
             prepared_security_snapshot_batch,
             "__wrapped__",
             prepared_security_snapshot_batch,
         ),
-        _prepare_security_snapshot_owner,
-        _authenticated_snapshot_inventory,
-        security_snapshot_model,
-        verified_security_tree,
-        application_configuration_names,
-        application_profile_configuration,
-        captured_import_module,
-        _captured_import_statement,
-        captured_import_inventory,
-        captured_script_module,
-        captured_django_management_contract,
-        captured_django_startup_statements,
         captured_django_startup_body,
-        _script_statements,
-        _script_import_layout,
-        _script_main_guard_matches,
-        _script_entry_setting,
-        _script_body_matches,
-        _management_script_contract,
-        _script_import_resolution_closed,
-        _captured_script_imports_safe,
-        _script_initializers,
-        _captured_initializer_is_safe,
-        _captured_script_target,
-        _full_repository_workspace_cached_source_entry,
-        _full_repository_workspace_cache_load_source,
-        _workspace_security_configuration,
-        _full_repository_workspace_security_context,
-        _shell_import_aliases,
-        CapturedImportInventory,
-        CapturedImportInventory.__init__,
-        CapturedImportInventory.__post_init__,
-        CapturedImportInventory.__deepcopy__,
-        captured_import_path,
-        _captured_import_base,
-        _captured_path_set,
-        _captured_regular_package_root,
-        import_source_choices,
-        import_source_bases,
-        import_child_source_choices,
-        import_source_symbol,
-        binding_occurrences,
-        binding_statements,
-        _binds,
-        source_symbol_index,
-        _definition_effects_unknown,
-        _immutable_default,
-        _captured_child_module_matches,
-        _captured_package_binding,
-        _captured_package_namespace_dynamic,
-        _captured_package_statement_safe,
-        _captured_package_literal,
-        _captured_package_hashable,
-        _captured_package_unary_literal,
-        _captured_child_module_identity_stable,
-        finite_provider_mutation_index,
-        _provider_alias_bindings,
-        _provider_call_argument,
-        _record_provider_capture,
-        _provider_mutation_facts,
-        _provider_mutation_for_node,
-        _provider_paths,
-        _record_provider_paths,
-        _reflective_provider_write,
-        _foreign_provider_mutation_facts,
-        _foreign_provider_inputs,
-        _project_provider_inventory,
-        _foreign_provider_source_bytes,
-        _foreign_source_silent,
-        _foreign_provider_source_mutations,
-        _resolved_ast_name,
-        _security_aliases,
-        _provider_path_conflicts,
+        *_attrs(
+            cp,
+            "security_snapshot_model verified_security_tree binding_occurrences binding_statements _binds",
+        ),
+        *_attrs(
+            ie, "source_symbol_index _definition_effects_unknown _immutable_default"
+        ),
+        *_attrs(
+            fc,
+            "finite_provider_mutation_index _provider_alias_bindings _provider_call_argument "
+            "_record_provider_capture _provider_mutation_facts _provider_mutation_for_node _provider_paths "
+            "_record_provider_paths _reflective_provider_write _foreign_provider_mutation_facts "
+            "_foreign_provider_inputs _project_provider_inventory _foreign_provider_source_bytes "
+            "_foreign_provider_source_mutations",
+        ),
+        *_attrs(CapturedImportInventory, "__init__ __post_init__ __deepcopy__"),
+        *_attrs(
+            _ImportProbeBatch,
+            "__init__ __setitem__ __delitem__ clear pop popitem setdefault update __ior__ probe _stable current",
+        ),
+        ra._resolved_ast_name,
+        ra._security_aliases,
         ast.walk,
         ast.iter_child_nodes,
-        resolve_import_source,
-        _ImportProbeBatch.__init__,
-        _ImportProbeBatch.probe,
-        _ImportProbeBatch._stable,
-        _ImportProbeBatch.current,
-        _matching_import_sources,
-        _select_resolved_import,
-        _captured_import_choice,
-        captured_import_inventory_matches,
-        captured_symbol_imports,
-        captured_import_parent_modules,
-        live_import_path,
-        captured_relative_import,
-        unique_import_source,
-        finite_key_reflection_reads,
-        _finite_loop_reflection_reads,
-        _finite_dictionary_key_domain,
-        _finite_dictionary_key_use_closed,
-        _finite_key_reflection_call,
-        _finite_table_peers_closed,
-        close_selected_import_sources,
-        eager_import_closure,
-        _eager_import_model_roots,
-        _eager_import_edges,
-        _eager_import_target,
-        import_resolution_helpers,
         *(
-            getattr(value, "__func__", value)
-            for value in vars(SourceSnapshotIndex).values()
-            if callable(value)
+            getattr(v, "__func__", v)
+            for v in vars(cp.SourceSnapshotIndex).values()
+            if callable(v)
         ),
     )
 
@@ -3469,25 +3446,28 @@ def bind_security_call_scopes(tree: ast.AST, nodes=None) -> None:
 
 
 def _bind_security_scope_node(node, scope, shadowed, tree, flow_statement=None):
-    kind = type(node)
-    if kind is ast.FunctionDef or kind is ast.AsyncFunctionDef or kind is ast.Lambda:
-        _bind_security_function(node, scope, shadowed, tree, flow_statement)
-        return
-    if kind is ast.ClassDef:
-        _bind_security_class(node, scope, shadowed, tree, flow_statement)
-        return
-    if kind is ast.Call:
-        _record_security_scope_call(node, scope, shadowed, flow_statement)
-    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.expr)):
-        node._security_lexical_scope = scope
-    if kind is ast.Attribute:
-        node._security_lexical_scope = scope
-        node._security_flow_statement = flow_statement
-    is_scope = node is scope
-    for child in _direct_ast_children(node):
-        _bind_security_scope_node(
-            child, scope, shadowed, tree, child if is_scope else flow_statement
-        )
+    scope_expr = (ast.Assign, ast.AnnAssign, ast.expr)
+    func_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    stack = [(node, flow_statement)]
+    while stack:
+        cur, fstmt = stack.pop()
+        kind = type(cur)
+        if kind in func_types:
+            _bind_security_function(cur, scope, shadowed, tree, fstmt)
+        elif kind is ast.ClassDef:
+            _bind_security_class(cur, scope, shadowed, tree, fstmt)
+        else:
+            if kind is ast.Call:
+                _record_security_scope_call(cur, scope, shadowed, fstmt)
+            if isinstance(cur, scope_expr):
+                cur._security_lexical_scope = scope
+            if kind is ast.Attribute:
+                cur._security_lexical_scope, cur._security_flow_statement = scope, fstmt
+            is_scope, ndict = cur is scope, cur.__dict__
+            for val in (ndict.get(f) for f in reversed(cur._fields)):
+                for c in reversed(val) if type(val) is list else (val,):
+                    if isinstance(c, ast.AST):
+                        stack.append((c, c if is_scope else fstmt))
 
 
 def _bind_security_function(node, scope, shadowed, tree, flow_statement):
@@ -3615,32 +3595,55 @@ def _collect_comp_targets(node: ast.AST, targets: set[int]) -> None:
 
 
 def _bound_names_uncached(statement: ast.AST) -> set[str]:
-    if isinstance(statement, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
+    skip = (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)
+    st = type(statement)
+    if st in (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal):
+        return set()
+    if isinstance(statement, skip):
         return {statement.name} if hasattr(statement, "name") else set()
+    if st in (ast.Import, ast.ImportFrom) and "_fields" not in statement.__dict__:
+        names: set[str] = set()
+        _collect_import_bound_names(statement, names)
+        return names
     sidecars = _FINGERPRINT_EPOCH.get() is None
-    if (
-        sidecars
-        and (cached := getattr(statement, "_scan_bound_names", None)) is not None
-    ):
-        return set(cached)
-    comprehension_targets: set[int] = set()
-    names: set[str] = set()
-    pending = [statement]
-    comp_types = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-    while pending:
-        child = pending.pop()
-        if isinstance(child, (*_FUNCTION_NODES, ast.ClassDef, ast.Lambda)):
-            continue
-        if isinstance(child, comp_types):
-            _collect_comp_targets(child, comprehension_targets)
-        pending.extend(_direct_ast_children(child))
-        if isinstance(child, (ast.Import, ast.ImportFrom)):
-            _collect_import_bound_names(child, names)
-            continue
-        if id(child) not in comprehension_targets and (name := _binding_name(child)):
-            names.add(name)
+    if sidecars and (c := getattr(statement, "_scan_bound_names", None)) is not None:
+        return set(c)
+    names = _walk_bound_names(statement, skip)
     if sidecars and hasattr(statement, "_scan_bound_names"):
         statement._scan_bound_names = frozenset(names)
+    return names
+
+
+def _walk_bound_names(statement, skip):
+    comp_targets, names, pending = set(), set(), [statement]
+    comp = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    inert, store_del = (ast.Load, ast.Store, ast.Del), (ast.Store, ast.Del)
+    name_t, imp_t, stock = ast.Name, (ast.Import, ast.ImportFrom), _stock_ast_fields()
+    while pending:
+        child = pending.pop()
+        if stock and "_fields" not in child.__dict__:
+            ct = type(child)
+            if ct in inert or _is_plain_const(child):
+                continue
+            if ct is name_t:
+                if (
+                    child.id
+                    and isinstance(child.ctx, store_del)
+                    and (not comp_targets or id(child) not in comp_targets)
+                ):
+                    names.add(child.id)
+                continue
+        if isinstance(child, skip):
+            continue
+        if isinstance(child, comp):
+            _collect_comp_targets(child, comp_targets)
+        _push_ast_children(child, pending, stock)
+        if isinstance(child, imp_t):
+            _collect_import_bound_names(child, names)
+        elif (not comp_targets or id(child) not in comp_targets) and (
+            n := _binding_name(child)
+        ):
+            names.add(n)
     return names
 
 
@@ -3987,38 +3990,40 @@ def _security_observable_scopes(nodes, aliases):
 def _security_call_observable(call, aliases, forwards):
     """Whether any flow state could make this call report or carry evidence."""
     flow = sys.modules["factoryline.review_integrity"]
-    # Read the method itself: `connect().cursor().execute` has no dotted name.
-    leaves = {
-        getattr(call.func, "attr", None) or getattr(call.func, "id", ""),
-        flow.security_call_name(call, aliases).rpartition(".")[2],
-    }
-    if not leaves.isdisjoint(_SECURITY_OBSERVED_LEAVES):
-        return True
-    if _security_primitive_call(call, aliases):
-        return True
-    function = flow._security_local_helper_definition(call)
-    if function is None:
-        return False
-    if id(function) not in forwards:
-        # A tainted argument is walked into the callee to bind its primitive calls.
-        forwards[id(function)] = any(
-            isinstance(node, ast.Call)
-            and (
-                _security_primitive_call(node, aliases)
-                or getattr(node.func, "attr", None) == "execute"
-            )
-            for node in ast.walk(function)
-        )
-    return forwards[id(function)]
-
-
-def _security_primitive_call(call, aliases):
-    flow = sys.modules["factoryline.review_integrity"]
     name = flow.security_call_name(call, aliases)
+    leaf = getattr(call.func, "attr", None) or getattr(call.func, "id", "")
+    if (
+        leaf in _SECURITY_OBSERVED_LEAVES
+        or name.rpartition(".")[2] in _SECURITY_OBSERVED_LEAVES
+        or _security_primitive_call(call, aliases, name)
+    ):
+        return True
+    fn = flow._security_local_helper_definition(call)
+    if fn is None:
+        return False
+    if id(fn) not in forwards:
+        forwards[id(fn)] = any(
+            isinstance(n, ast.Call)
+            and (
+                _security_primitive_call(n, aliases)
+                or getattr(n.func, "attr", None) == "execute"
+            )
+            for n in _iter_ast_nodes(fn)
+        )
+    return forwards[id(fn)]
+
+
+def _security_primitive_call(call, aliases, name=None):
+    flow = sys.modules["factoryline.review_integrity"]
+    name = flow.security_call_name(call, aliases) if name is None else name
     return (
         name.startswith("requests.")
-        or name in flow._mod("finite_capture").shell_execution_calls()
-        or flow._mod("review_audits")._security_call_finding(name, "", call) is not None
+        or name in _effects.SHELL_EXECUTION_CALLS
+        or (
+            name in _effects.SECURITY_CALL_NAMES
+            and flow._mod("review_audits")._security_call_finding(name, "", call)
+            is not None
+        )
     )
 
 
@@ -4111,32 +4116,30 @@ def _db_python_symbols(tree):
     if scope is not None and tree in scope.symbols:
         symbols, shadowed = scope.symbols[tree]
         return dict(symbols), set(shadowed)
-    if not any(_db_import_bindings(stmt) for stmt in tree.body):
+    if not any(
+        isinstance(s, (ast.Import, ast.ImportFrom)) and _db_import_bindings(s)
+        for s in tree.body
+    ):
+        if scope is not None and isinstance(tree, ast.Module) and scope.remaining > 0:
+            scope.symbols[tree] = ({}, frozenset())
         return {}, set()
     nodes = _db_module_nodes(tree)
     symbols, seen, import_counts = _db_python_initial_symbols(tree, nodes)
     bound, mutated_modules = _db_python_collect_bounds(nodes, symbols)
-    bound.update(
-        name for name, qualified in symbols.items() if qualified in mutated_modules
-    )
-    bound.update(
-        name
-        for name, qualified in symbols.items()
-        if qualified
-        in {
-            module + "." + member
-            for module, member in (
-                ("sqlite3", "connect"),
-                ("contextlib", "contextmanager"),
-                ("contextlib", "closing"),
-            )
-            if module in mutated_modules
-        }
-    )
+    derived = {
+        m + "." + k
+        for m, k in (
+            ("sqlite3", "connect"),
+            ("contextlib", "contextmanager"),
+            ("contextlib", "closing"),
+        )
+        if m in mutated_modules
+    }
+    bound.update(n for n, q in symbols.items() if q in mutated_modules or q in derived)
     mutated = (
         bound
-        | {name for name, count in seen.items() if count > 1}
-        | {name for name, count in import_counts.items() if count > 1}
+        | {n for n, c in seen.items() if c > 1}
+        | {n for n, c in import_counts.items() if c > 1}
     ) & symbols.keys()
     if scope is not None and tree in scope.nodes:
         scope.symbols[tree] = dict(symbols), frozenset(mutated)
@@ -4146,12 +4149,11 @@ def _db_python_symbols(tree):
 def _db_python_initial_symbols(tree, nodes):
     symbols, seen, import_counts = {}, {}, {}
     for node in tree.body:
-        for local, qualified in _db_import_bindings(node):
-            seen[local] = seen.get(local, 0) + 1
-            symbols[local] = qualified
-    for node in nodes:
-        if not isinstance(node, (ast.Import, ast.ImportFrom)):
-            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for local, qualified in _db_import_bindings(node):
+                seen[local] = seen.get(local, 0) + 1
+                symbols[local] = qualified
+    for node in _db_tree_meta(tree, nodes=nodes)[2]:
         for local in _db_python_import_names(node):
             import_counts[local] = import_counts.get(local, 0) + 1
     return symbols, seen, import_counts
@@ -4285,43 +4287,49 @@ def _db_import_bindings(node):
 def _db_context_traversal_refactor_helpers():
     """Bind all context traversal extraction helpers into database cache identity."""
     return (
-        _db_context_traversal_refactor_helpers,
-        _db_python_context_name_stable,
-        _db_python_contextmanager_descriptor,
-        _db_python_contextmanager_argument,
-        _db_python_context_body,
-        _db_python_guard_stable,
-        _db_python_guard_passthrough,
-        _db_python_guard_descriptor,
-        _db_python_guard_mode,
-        _db_python_scope_assignment,
-        _db_python_nested_scope,
-        _db_python_nested_class_scope,
-        _db_python_sqlite_module_safety,
-        _db_python_sqlite_attr_mutation,
-        _db_python_local_sqlite_bindings,
-        _db_python_apply_local_import,
-        _db_python_is_sqlite_connection_class,
-        _db_python_execute_receiver_name,
-        _db_node_has_db_activity,
-        _db_python_comprehension_scope,
-        _db_python_call_effects,
-        _db_python_call_target,
-        _db_python_apply_evaluated_call,
-        _db_python_evaluated_argument_escapes,
+        *_attrs(
+            sys.modules[__name__],
+            "_db_context_traversal_refactor_helpers _attrs _ast_parent_map "
+            "_is_plain_const _push_ast_children _stock_ast_fields "
+            "_db_python_context_name_stable _db_python_scope_assignment "
+            "_db_python_nested_scope _db_python_nested_class_scope "
+            "_db_python_sqlite_module_safety _db_python_sqlite_attr_mutation "
+            "_db_python_local_sqlite_bindings _db_python_apply_local_import "
+            "_db_python_is_sqlite_connection_class _db_python_execute_receiver_name "
+            "_db_node_has_db_activity _db_python_comprehension_scope "
+            "_db_python_call_effects _db_python_call_target "
+            "_db_python_apply_evaluated_call _db_python_evaluated_argument_escapes",
+        ),
+        *_attrs(
+            _dca,
+            "_db_python_contextmanager_descriptor _db_python_contextmanager_argument "
+            "_db_python_context_body _db_python_guard_stable "
+            "_db_python_guard_passthrough _db_python_guard_descriptor "
+            "_db_python_guard_mode",
+        ),
     )
 
 
 def _db_python_context_exports(unique, import_module):
     """Bind direct context imports only to unique, unmodified captured sources."""
+    scope = _DB_PROJECTION.get()
+    cm_cache = getattr(scope, "cm_cache", None)
     candidates = []
-    for module, (_, tree, shadowed, exports) in unique.items():
+    for module, (path, tree, shadowed, exports) in unique.items():
+        if scope is not None and hasattr(scope, "unique_paths"):
+            scope.unique_paths.add(path)
         symbols, local_shadowed = _db_python_symbols(tree)
-        summaries = _db_python_contextmanagers(tree, symbols, local_shadowed)
-        symbols.update(summaries)
-        summaries.update(
-            _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
-        )
+        if any(
+            v in {"contextlib", "contextlib.contextmanager"} for v in symbols.values()
+        ):
+            cm = _db_python_contextmanagers(tree, symbols, local_shadowed)
+            symbols.update(cm)
+            gcm = _db_python_guarded_contextmanagers(tree, symbols, local_shadowed)
+        else:
+            cm, gcm = {}, {}
+        if cm_cache is not None:
+            cm_cache[tree] = (cm, gcm)
+        summaries = {**cm, **gcm}
         for name, marker in summaries.items():
             if name not in shadowed:
                 candidates.append((module, name, marker, exports))
@@ -4333,12 +4341,14 @@ def _db_python_context_exports(unique, import_module):
         fields[1] = "0"  # A verified imported binding is available at module entry.
         exports[name] = ("symbol", ":".join(fields))
     _db_python_witnessed_field_contexts(unique, import_module)
-    _db_python_server_field_contexts(unique, import_module)
+    _dca._db_python_server_field_contexts(unique, import_module)
     _db_python_call_contexts(unique, import_module)
+    if scope is not None and hasattr(scope, "exports_scanned"):
+        scope.exports_scanned = True
 
 
 def _db_python_witnessed_field_contexts(unique, import_module):
-    return _db_python_witnessed_field_contexts_impl(
+    return _dca._db_python_witnessed_field_contexts_impl(
         unique,
         import_module,
         _db_python_plain_path_fields,
@@ -4351,59 +4361,42 @@ def _db_python_witnessed_field_contexts(unique, import_module):
 
 def _db_python_call_contexts(unique, import_module):
     """Bind direct, unshadowed calls to captured resource-bearing functions."""
-    functions = {}
+
     rows = [(module, *row[:2]) for module, row in unique.items()]
-    project_trees = [(module, tree) for module, _, tree in rows]
-    for module, path, tree in rows:
-        nodes = _db_module_nodes(tree)
-        for node in nodes:
-            if isinstance(node, ast.Call):
-                node.__dict__.pop("_db_callee_context", None)
-        digest = getattr(tree, "_db_source_sha256", None)
-        if not isinstance(digest, str):
-            continue
-        symbols, shadowed = _db_python_symbols(tree)
-        has_execute = any(
-            isinstance(n, ast.Attribute) and n.attr == "execute" for n in nodes
-        )
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef) or node.decorator_list:
-                continue
-            connect = _db_python_returned_sqlite_connect(node, symbols, shadowed, nodes)
-            if connect is None and (
-                not has_execute or not _db_python_resource_function(node, tree)
-            ):
-                continue
-            functions[module, node.name] = (node, path, digest, tree, module, connect)
+    functions = _dca._db_collect_call_functions(
+        rows,
+        _db_python_symbols,
+        _db_python_returned_sqlite_connect,
+        _db_python_resource_function,
+    )
+    if not functions:
+        return
+    trees = [(module, tree) for module, _, tree in rows]
+    owners = {m for m, _ in functions}
     for module, path, tree in rows:
         digest = getattr(tree, "_db_source_sha256", None)
-        if not functions or not isinstance(digest, str):
-            continue
-        _db_python_bind_tree_calls(
-            module, path, tree, digest, functions, project_trees, import_module
-        )
+        if isinstance(digest, str):
+            _db_python_bind_tree_calls(
+                module, path, tree, digest, functions, trees, import_module, owners
+            )
 
 
 def _db_python_bind_tree_calls(
-    module, path, tree, digest, functions, project_trees, import_module
+    module, path, tree, digest, functions, trees, import_module, owners=None
 ):
-    nodes = _db_module_nodes(tree)
+    import_froms = _db_tree_meta(tree)[1]
     # Resolve only matching imports, preserving duplicates and lexical order.
     imports = defaultdict(list)
-    for node in nodes:
-        if isinstance(node, ast.ImportFrom):
-            provider = import_module(module, node)
-            for local in {
-                a.asname or a.name
-                for a in node.names
-                if (provider, a.name) in functions
-            }:
-                imports[local].append(node)
-    parents = {}
-    if imports:
-        parents = {
-            child: parent for parent in nodes for child in ast.iter_child_nodes(parent)
-        }
+    for node in import_froms:
+        provider = import_module(module, node)
+        for local in {
+            a.asname or a.name for a in node.names if (provider, a.name) in functions
+        }:
+            imports[local].append(node)
+    if not imports and (owners is not None and module not in owners):
+        return
+    nodes = _db_module_nodes(tree)
+    parents = None
     stability = {}
     for call in nodes:
         if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
@@ -4411,6 +4404,8 @@ def _db_python_bind_tree_calls(
         local = call.func.id
         if local not in imports and (module, local) not in functions:
             continue
+        if parents is None:
+            parents = _ast_parent_map(nodes, by_id=False) if imports else {}
         options = _db_python_call_options(
             module,
             local,
@@ -4431,7 +4426,7 @@ def _db_python_bind_tree_calls(
             local,
             function,
             provider_module,
-            project_trees,
+            trees,
             import_module,
             stability,
         ):
@@ -4448,6 +4443,7 @@ def _db_python_bind_tree_calls(
             "shadowed": provider_shadowed,
             "returned_sqlite_connect": connect,
         }
+        _dca._db_mark_callee_context(path, tree)
 
 
 def _db_python_call_stable(
@@ -4963,42 +4959,38 @@ def _db_python_sqlite_attr_mutation(node, sqlite_names):
 
 def _db_python_sqlite_module_safety(tree):
     """Compute (connect_mutated, connection_mutated, super_shadowed) module-wide."""
-    nodes = _db_module_nodes(tree)
+    _ex, import_froms, all_imports, _mg, _rf, _attrs = _db_tree_meta(tree)
     sqlite_imports = [
         (loc, q)
-        for n in nodes
+        for n in all_imports
         for loc, q in _db_import_bindings(n)
         if q in {"sqlite3", "sqlite3.connect", "sqlite3.Connection"}
     ]
-    if not sqlite_imports:
+    if not sqlite_imports or any(a.name == "*" for n in import_froms for a in n.names):
         return (True, True, True)
     sqlite_names = {loc for loc, q in sqlite_imports if q == "sqlite3"}
     sym_map, mutated_modules = {n: "sqlite3" for n in sqlite_names}, set()
-    c_mut = cls_mut = sup_shad = False
-    for node in nodes:
-        if isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names):
-            return (True, True, True)
-        if (
+    sup_shad = any("super" in _db_python_import_names(n) for n in all_imports)
+    c_mut = cls_mut = False
+    effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
+    store_del = (ast.Store, ast.Del)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in _db_module_nodes(tree):
+        if isinstance(node, effects):
+            _db_python_reflective_module_effect(node, sym_map, mutated_modules)
+            cm, clm, uns = _db_python_sqlite_attr_mutation(node, sqlite_names)
+            c_mut |= cm or uns
+            cls_mut |= clm or uns
+        elif (
             (
                 isinstance(node, ast.Name)
                 and node.id == "super"
-                and isinstance(node.ctx, (ast.Store, ast.Del))
+                and isinstance(node.ctx, store_del)
             )
             or (isinstance(node, ast.arg) and node.arg == "super")
-            or (
-                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-                and node.name == "super"
-            )
-            or (
-                isinstance(node, (ast.Import, ast.ImportFrom))
-                and "super" in _db_python_import_names(node)
-            )
+            or (isinstance(node, defs) and node.name == "super")
         ):
             sup_shad = True
-        _db_python_reflective_module_effect(node, sym_map, mutated_modules)
-        cm, clm, uns = _db_python_sqlite_attr_mutation(node, sqlite_names)
-        c_mut |= cm or uns
-        cls_mut |= clm or uns
     return (
         (True, True, True)
         if "sqlite3" in mutated_modules
@@ -5103,20 +5095,27 @@ _DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
 
 def _db_node_has_db_activity(node, symbols):
     """Return True if a top-level def/class can possibly emit DB queries or gaps."""
-    for n in _iter_ast_nodes(node):
+    pending, stock = [node], _stock_ast_fields()
+    leaf = (ast.Name, ast.Load, ast.Store, ast.Del)
+    while pending:
+        n = pending.pop()
         if (
-            isinstance(n, ast.Attribute)
-            and n.attr in _DB_EXEC_ATTRS
-            or isinstance(n, ast.Name)
-            and n.id in symbols
-            or isinstance(n, ast.Call)
-            and getattr(n, "_db_callee_context", None)
-            or isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and getattr(n, "_db_field_contexts", None)
-            or isinstance(n, (ast.Import, ast.ImportFrom))
-            and _db_import_bindings(n)
+            (isinstance(n, ast.Attribute) and n.attr in _DB_EXEC_ATTRS)
+            or (symbols and isinstance(n, ast.Name) and n.id in symbols)
+            or (isinstance(n, ast.Call) and getattr(n, "_db_callee_context", None))
+            or (
+                isinstance(n, _FUNCTION_NODES)
+                and getattr(n, "_db_field_contexts", None)
+            )
+            or (isinstance(n, (ast.Import, ast.ImportFrom)) and _db_import_bindings(n))
         ):
             return True
+        if not (
+            stock
+            and "_fields" not in n.__dict__
+            and (type(n) in leaf or _is_plain_const(n))
+        ):
+            _push_ast_children(n, pending, stock)
     return False
 
 
@@ -5277,19 +5276,17 @@ def _db_python_mark_plain_fields(contextual, fields, chains, before):
 
 def _db_python_local_refactor_identity_functions():
     return (
-        *_db_witness_identity_functions(),
-        *_db_server_graph_identity_functions(),
-        _db_python_class_witness_accepted,
-        _db_python_local_refactor_identity_functions,
-        _db_python_bind_tree_calls,
-        _db_python_call_stable,
-        _db_python_resource_function,
-        _db_python_returned_sqlite_connect,
-        _db_python_return_receiver_use,
-        _db_python_return_driver,
-        _db_python_call_options,
-        _db_python_query_class,
-        _db_python_mark_plain_fields,
+        *_dca._db_witness_identity_functions(),
+        *_dca._db_server_graph_identity_functions(),
+        _dca._db_python_class_witness_accepted,
+        *_attrs(
+            sys.modules[__name__],
+            "_db_python_local_refactor_identity_functions _db_python_bind_tree_calls "
+            "_db_python_call_stable _db_python_resource_function "
+            "_db_python_returned_sqlite_connect _db_python_return_receiver_use "
+            "_db_python_return_driver _db_python_call_options "
+            "_db_python_query_class _db_python_mark_plain_fields",
+        ),
     )
 
 

@@ -3545,7 +3545,13 @@ def map_scan_jobs_spawned(
     precomputed = _spawn_precomputed_fingerprints(source)
     settings = patterns, security_only, configs, paths
     chunks = _spawn_scan_chunks(
-        jobs, workers, workspace, retained, *settings, precomputed=precomputed
+        jobs,
+        workers,
+        workspace,
+        retained,
+        *settings,
+        precomputed=precomputed,
+        parent=scan is not None,
     )
     if chunks is None:
         return note_scan_dispatch(fallback="context not transferable")

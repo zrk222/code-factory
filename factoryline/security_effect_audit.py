@@ -1,12 +1,30 @@
 """Security effect contracts, AST traversal and lexical scope helpers."""
 
 import ast
+from functools import lru_cache
 import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
+)
+TLS_VERIFY_PROVIDERS = frozenset(
+    ("httpx.Client", "httpx.AsyncClient", "httpx.stream")
+    + tuple(f"{m}.{k}" for m in ("requests", "httpx") for k in HTTP_CLIENT_METHODS)
+)
+TLS_CALL_PROVIDERS = TLS_VERIFY_PROVIDERS | frozenset(
+    ("ssl._create_unverified_context", "ssl.wrap_socket")
+)
+SHELL_EXECUTION_CALLS = frozenset(
+    "os.system subprocess.run subprocess.Popen subprocess.call subprocess.check_call subprocess.check_output".split()
+)
+SECURITY_CALL_NAMES = (
+    TLS_CALL_PROVIDERS
+    | SHELL_EXECUTION_CALLS
+    | frozenset(
+        "eval exec builtins.eval builtins.exec pickle.load pickle.loads _pickle.load _pickle.loads dill.load dill.loads yaml.load yaml.unsafe_load yaml.full_load ruamel.yaml.YAML.load ruamel.yaml.YAML.load_all hashlib.md5 hashlib.new".split()
+    )
 )
 
 SECURITY_EFFECT_WITNESS_SCHEMA = "factory.security.effect-witness.v1"
@@ -464,20 +482,127 @@ def _writes_module_opaquely(node):
     )
 
 
+_STOCK_RE_SEARCH = re.search
+_STOCK_AST_PARSE = ast.parse
+
+
+@lru_cache(maxsize=64)
+def _builtin_replace_regex(name):
+    word = re.escape(name.encode())
+    return re.compile(rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word))
+
+
+def _verified_snapshot_ast(owner, data, digest, cache=None, verified_tree_fn=None):
+    """Reuse a snapshot AST only via a verified-fingerprint callback when ast.parse is stock."""
+    if ast.parse is not _STOCK_AST_PARSE or not callable(verified_tree_fn):
+        return None
+    return verified_tree_fn(owner, data, digest, cache)
+
+
+def _nodes_replace_builtin(nodes, name):
+    return any(_replaces_builtin(node, name) for node in nodes) or (
+        _writes_builtins_opaquely(nodes)
+    )
+
+
 def source_replaces_builtin(data, name):
     """Parse only sources whose text can name the builtin or its module."""
-    word = re.escape(name.encode())
-    pattern = rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word)
-    if not re.search(pattern, data):
+    if re.search is _STOCK_RE_SEARCH:
+        matched = _builtin_replace_regex(name).search(data)
+    else:
+        word = re.escape(name.encode())
+        matched = re.search(
+            rb"builtins|\.\s*%b\b|\b%b\s*=|\b%b['\"]" % (word, word, word), data
+        )
+    if not matched:
         return False
     try:
         tree = ast.parse(data)
     except (SyntaxError, ValueError, RecursionError):
         return True
-    nodes = list(ast.walk(tree))
-    return any(_replaces_builtin(node, name) for node in nodes) or (
-        _writes_builtins_opaquely(nodes)
+    return _nodes_replace_builtin(list(ast.walk(tree)), name)
+
+
+_STOCK_SOURCE_REPLACES_BUILTIN = source_replaces_builtin
+
+
+def _scan_source_replaces_builtin(
+    owner, data, name, digest, cache=None, verified_tree_fn=None
+):
+    if re.search is _STOCK_RE_SEARCH and ast.parse is _STOCK_AST_PARSE:
+        if not _builtin_replace_regex(name).search(data):
+            return False
+        tree = _verified_snapshot_ast(owner, data, digest, cache, verified_tree_fn)
+        if tree is not None:
+            return _nodes_replace_builtin(list(ast.walk(tree)), name)
+    return source_replaces_builtin(data, name)
+
+
+def scan_replaces_builtin(
+    owner, name, sha256_fn, replaces_fn, *, verified_tree_fn=None
+):
+    """Check every captured source, reusing verified ASTs when unpatched."""
+    context = getattr(owner, "_security_source_context", None)
+    sources = context[1] if isinstance(context, tuple) and len(context) == 2 else None
+    if not isinstance(sources, dict):
+        return False
+    shared = getattr(owner, "_security_oracle_context", None)
+    cache = shared.get("_security_provider_mutation_cache") if shared else None
+    return _captured_builtin_replaced(
+        owner, sources, name, sha256_fn, replaces_fn, cache, verified_tree_fn
     )
+
+
+def _captured_builtin_replaced(
+    owner, sources, name, sha256_fn, replaces_fn, cache, verified_tree_fn=None
+):
+    for path, source in sources.items():
+        if not str(path).lower().endswith(".py"):
+            continue
+        data = source.encode() if isinstance(source, str) else source
+        if not isinstance(data, bytes):
+            return True
+        digest = sha256_fn(data).hexdigest()
+        key = ("replaces_builtin", name, digest)
+        replaced = cache.get(key) if isinstance(cache, dict) else None
+        if replaced is None:
+            replaced = (
+                _scan_source_replaces_builtin(
+                    owner, data, name, digest, cache, verified_tree_fn
+                )
+                if replaces_fn is _STOCK_SOURCE_REPLACES_BUILTIN
+                else replaces_fn(data, name)
+            )
+            if isinstance(cache, dict) and len(cache) < 4096:
+                cache[key] = replaced
+        if replaced:
+            return True
+    return False
+
+
+def has_mutable_env(environment, value_cls):
+    """Report whether structural flow must track containers or indexed bindings."""
+    return any(
+        isinstance(v, value_cls)
+        and (v.container_id or v.items or (type(k) is tuple and len(k) == 2))
+        for k, v in environment.items()
+    )
+
+
+def walk_load_attributes(expression):
+    """Yield attribute reads beneath an expression without recursive traversal."""
+    ast_cls, list_cls, pending = ast.AST, list, [expression]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            yield node
+        ndict = node.__dict__
+        for fname in node._fields:
+            val = ndict.get(fname)
+            if isinstance(val, list_cls):
+                pending.extend(i for i in val if isinstance(i, ast_cls))
+            elif isinstance(val, ast_cls):
+                pending.append(val)
 
 
 def _module_may_shadow_builtin(module, name):
@@ -681,7 +806,7 @@ def _set_direct_security_parents(parent, _AST, _list) -> list:
         return children
     for field in parent._fields:
         val = ndict.get(field)
-        if type(val) is _list:
+        if isinstance(val, _list):
             for child in val:
                 if isinstance(child, _AST):
                     child.__dict__["_security_parent"] = parent
@@ -753,20 +878,23 @@ def _security_scope_nonlocal_names(scope):
 
 def _security_scope_declared_names(scope, declaration):
     body = getattr(scope, "body", [])
-    statements = body if isinstance(body, list) else [body]
+    pending = list(body) if isinstance(body, list) else [body]
     names = set()
-    pending = list(statements)
+    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
     while pending:
         node = pending.pop()
         if not isinstance(node, ast.AST) or isinstance(node, ast.expr):
             continue
-        if node is not scope and isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-        ):
+        if node is not scope and isinstance(node, skip):
             continue
         if isinstance(node, declaration):
             names.update(node.names)
-        pending.extend(ast.iter_child_nodes(node))
+            continue
+        ndict = node.__dict__
+        # ExceptHandler and match_case expose their suites through body too.
+        for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+            if type(items := ndict.get(field)) is list:
+                pending.extend(items)
     return names
 
 

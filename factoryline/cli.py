@@ -606,6 +606,9 @@ def _build_parser(
     from .cli_review_surfaces import add_parser as add_review_surface_parsers
 
     add_review_surface_parsers(sub)
+    from .precision_memory import add_parser as add_precision_parser
+
+    add_precision_parser(sub)
 
     from .cli_runtime_proof import add_parser as add_runtime_proof_parsers
 
@@ -2246,6 +2249,7 @@ _DIRECT_ROUTES = {
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),
         ("cli_app", "app"),
+        ("precision_memory", "precision"),
     )
     for command in commands.split()
 }
@@ -3040,7 +3044,11 @@ def _dispatch_route_group_15(a, capture_command, p):
 def _dispatch_route_group_16(a, capture_command, p):
     if a.cmd == "assemble":
         report = _lazy_import("assembly", "assemble_cli")(
-            a.root, a.feature, a.dry_run, a.release_contract
+            a.root,
+            a.feature,
+            a.dry_run,
+            a.release_contract,
+            restart_failed=a.restart_failed,
         )
         if report.get("schema") == "factory.release-contract.error.v1":
             print(json.dumps(report, indent=2), file=sys.stderr)
@@ -3934,10 +3942,10 @@ def _graph_lineage_error(schema: str, exc: Exception, code: str | None = None) -
 
 def _graph_lineage_continuity(a) -> int:
     try:
-        payload = _lazy_import("candidate_lineage", "verify_candidate_lineage")(
+        payload = _lazy_import("assembly", "verify_candidate_lineage")(
             Path(a.root), Path(a.manifest)
         )
-    except _lazy_import("candidate_lineage", "CandidateLineageError") as exc:
+    except _lazy_import("assembly", "CandidateLineageError") as exc:
         return _graph_lineage_error("factory.candidate-lineage-error.v1", exc)
     print(
         json.dumps(payload, indent=2, sort_keys=True)

@@ -11824,6 +11824,36 @@ def test_live_check_with_nothing_selected_is_not_run(tmp_path):
     assert not view["issue_history"] and view["failed_commands"] == 0
 
 
+def test_live_check_since_does_not_block_on_its_own_history(tmp_path):
+    import subprocess
+
+    from factoryline import live_activity as live
+
+    _two_commit_repo(
+        tmp_path, {"app.py": "def add(a, b):\n    return b + a\n"}, ignore_factory=False
+    )
+    history = tmp_path / ".factory" / ("live-" + "a" * 24) / "checks"
+    history.mkdir(parents=True)
+    old = history / (
+        "operation-" + "1" * 20 + "-" + "b" * 16 + "-" + "c" * 32 + ".json"
+    )
+    old.write_text("{}")
+    since = ("--since", "HEAD~1")
+    report, _ = _checked(tmp_path, *since)
+    assert report["verdict"] == "WARN" and report["lanes"][0]["state"] == "PASS"
+    old.unlink()
+    assert list((live.live_directory(tmp_path) / "checks").glob("operation-*.json"))
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=tmp_path)
+    extra = history / "operation-important.json"
+    extra.write_text("{}")
+    assert _checked(tmp_path, *since)[0]["verdict"] == "BLOCK"
+    extra.unlink()
+    assert _checked(tmp_path, *since)[0]["verdict"] == "WARN"
+    old.write_text("{}")
+    subprocess.run(["git", "add", "-f", str(old)], cwd=tmp_path, check=True)
+    assert _checked(tmp_path, *since)[0]["verdict"] == "BLOCK"
+
+
 def test_live_check_unresolved_since_never_creates_or_clears_a_failure(tmp_path):
     _two_commit_repo(tmp_path, {"app.py": "value = 1\n"})
     report, view = _checked(tmp_path, "--since", "missing-branch")
@@ -12109,7 +12139,7 @@ def _checked(root, *flags, during=None, monkeypatch=None):
     return report, live.live_view_snapshot(root)
 
 
-def _two_commit_repo(root, changed):
+def _two_commit_repo(root, changed, *, ignore_factory=True):
     import subprocess
 
     def git(*args):
@@ -12121,7 +12151,8 @@ def _two_commit_repo(root, changed):
         )
 
     first = {
-        ".gitignore": ".factory/\n__pycache__/\n.pytest_cache/\n",
+        ".gitignore": (".factory/\n" if ignore_factory else "")
+        + "__pycache__/\n.pytest_cache/\n",
         "app.py": "def add(a, b):\n    return a + b\n",
         "tests/test_app.py": "from app import add\n\n\n"
         "def test_add():\n    assert add(1, 2) == 3\n",

@@ -55,6 +55,8 @@ def test_project_context_cache_roundtrip_and_tamper_rejection(
 def test_project_context_cache_respects_disable_env_and_clear(
     tmp_path: Path, monkeypatch
 ):
+    # Restore the process-wide switch even if an assertion fails mid-test.
+    monkeypatch.setattr("factoryline.context_protocol_audit._PCC_DISK_DISABLED", False)
     from factoryline.context_protocol_audit import (
         project_context_cache_clear,
         read_disk_cache,

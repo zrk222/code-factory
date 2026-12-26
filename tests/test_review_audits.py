@@ -6016,9 +6016,9 @@ def test_oracle_layout_reuses_structure_but_restores_annotations(monkeypatch):
     original = module._oracle_ancestor_map
     calls = []
 
-    def parents(*args):
+    def parents(*args, **kwargs):
         calls.append(None)
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(module, "_oracle_ancestor_map", parents)
     first = module._test_oracle_body_nodes(function, {"check": "pytest.fail"})

@@ -1056,7 +1056,7 @@ def _cache_native_path(value, cache):
 
 
 def _recall_file_hash(path):
-    from factoryline.candidate_lineage import _sha_file
+    from factoryline import file_sha256 as _sha_file
 
     return _sha_file(path)
 

@@ -19,5 +19,4 @@ invariants:
     scopes:
       - module: graph_ops
         symbol: _external_runtime_triage
-        max_lines: 40
         max_lines: 30

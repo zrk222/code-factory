@@ -65,8 +65,7 @@ Scenario: The CLI writes a bounded manifest
 ## Decision logic (factory candidates)
 | # | if | then |
 |---|----|------|
-| 1 | `policy_path_contained` is false or `policy_schema_valid` is false | reject before output |
-| 2 | `rule_types_valid` is false | include each invalid path in `review_required` |
-| 3 | `unsupported_rules_present` is true | return `REVIEW_REQUIRED` and preserve each path |
-| 4 | `all_rules_recognized` and `rule_types_valid` are true | return `COMPILED` with no authority |
-```
+| 1 | policy_path_contained == false or policy_schema_valid == false | DENIED: Reject before output |
+| 2 | rule_types_valid == false | REVIEW_REQUIRED: Include every invalid path |
+| 3 | unsupported_rules_present == true | REVIEW_REQUIRED: Preserve every unsupported path |
+| 4 | all_rules_recognized == true and rule_types_valid == true | COMPILED: No authority granted |

@@ -56,6 +56,11 @@ from .attribution import Attribution, rollup_attributions as rollup_attributions
 from .agent_contract import AgentContractError, validate_agent_contract
 from .live_activity import LiveActivity
 from .assembly_process import run_cli, run_cli_detailed
+from .deep_audit import _read_receipt
+from .graph_lineage import verify_graph_lineage
+from .oracle_firewall import verify_oracle_contract
+from . import file_sha256 as _sha_file
+from . import CodedError
 
 
 @dataclass
@@ -453,7 +458,12 @@ def _read_release_checkpoint_record(path: Path, feature: str) -> dict[str, Any]:
     checkpoint = receipt.inputs.get("checkpoint")
     if not _valid_release_checkpoint(receipt, checkpoint, feature):
         raise ValueError("continuation release checkpoint is invalid")
-    return checkpoint
+    return {
+        **checkpoint,
+        "_failed_stage": receipt.outputs.get("halted_at")
+        if not receipt.outputs.get("paused_at")
+        else None,
+    }
 
 
 def _valid_release_checkpoint(
@@ -469,6 +479,17 @@ def _valid_release_checkpoint(
         and type(checkpoint.get("revision")) is int
         and checkpoint["revision"] >= 1
         and checkpoint.get("state") in {"waiting_for_human", "terminal"}
+    )
+
+
+def _fresh_sequence(previous, current):
+    return (
+        previous.get("_failed_stage") in (previous.get("required_stages") or [])
+        and current.get("replaces_failed_run") == previous.get("run_id")
+        and bool(previous.get("run_id"))
+        and current.get("run_id") != previous["run_id"]
+        and current.get("policy_path") == previous.get("policy_path")
+        and current.get("required_stages") == previous.get("required_stages")
     )
 
 
@@ -491,6 +512,10 @@ def _validate_release_checkpoint_history(records: list[dict[str, Any]]) -> None:
     )
     ordered = sorted(records, key=lambda record: record["revision"])
     for previous, current in zip(ordered, ordered[1:]):
+        if "replaces_failed_run" in current:
+            if not _fresh_sequence(previous, current):
+                raise ValueError("invalid failed sequence replacement")
+            continue
         if previous.get("state") == "waiting_for_human" and tuple(
             previous.get(key) for key in fields
         ) != tuple(current.get(key) for key in fields):
@@ -621,6 +646,8 @@ def _write_release_checkpoint(
         "oracle_contract_sha256": snapshot["oracle_contract_sha256"],
         "required_stages": list(snapshot["required_stages"]),
     }
+    if "replaces_failed_run" in report:
+        checkpoint["replaces_failed_run"] = report["replaces_failed_run"]
     _validate_release_checkpoint_history([*records, checkpoint])
     Receipt(
         module="factoryline",
@@ -2349,6 +2376,7 @@ def _assemble_unlocked(
     release_contract_sha256: str | None = None,
     _checkpoint_parent_revision: int | None = None,
     _resumed_sequence: dict | None = None,
+    _replaces_failed_run: str | None = None,
 ) -> dict:
     """Run the assembly line for a feature. Returns a per-stage report.
     Missing modules are skipped with a clear note (Lego stud left open)."""
@@ -2375,6 +2403,8 @@ def _assemble_unlocked(
     }
     if _checkpoint_parent_revision is not None:
         report["checkpoint_parent_revision"] = _checkpoint_parent_revision
+    if _replaces_failed_run:
+        report["replaces_failed_run"] = _replaces_failed_run
     if _resumed_sequence:
         report["resumed_sequence"] = _resumed_sequence
     release_binding = _release_contract_binding(
@@ -2485,6 +2515,44 @@ def _mobile_ship_hint(workspace: Path) -> dict[str, str]:
     return {"before_ship": "factory appforge next --root ."}
 
 
+def _restart_policy(workspace, feature, requested, archive, records):
+    from .release_candidate import source_snapshot
+
+    old = max(records, key=lambda row: row["revision"], default={})
+    if old.get("state") != "waiting_for_human" or not requested:
+        raise ValueError(
+            "restart requires a halted checkpoint and explicit replacement"
+        )
+    try:
+        prior, raw = _bounded_json(workspace / archive)
+    except (OSError, ValueError) as exc:
+        raise ValueError("archived policy unavailable") from exc
+    if hashlib.sha256(raw).hexdigest() != old["policy_sha256"]:
+        raise ValueError("archived policy does not match the failed run")
+    path, policy, digest = _resolve_requested_release_contract(
+        workspace, feature, requested
+    )
+    source = source_snapshot(workspace)
+    if (
+        not source.get("ok")
+        or (policy.get("candidate") or {}).get("source_commit") != source["commit"]
+    ):
+        raise ValueError("restart requires the current source commit")
+    mutable = {"candidate", "oracle_contract_sha256", "policy_digest"}
+    if any(policy.get(k) != v for k, v in prior.items() if k not in mutable):
+        raise ValueError("restart cannot change release requirements")
+    replacement = {
+        **policy,
+        "policy_path": _release_contract_path_ref(workspace, path),
+        "replaces_failed_run": old["run_id"],
+    }
+    if not _fresh_sequence(old, replacement):
+        raise ValueError(
+            "restart requires a failed required stage, never a human pause"
+        )
+    return path, policy, digest, old["run_id"]
+
+
 def _assemble_locked_state(
     workspace: Path,
     feature: str,
@@ -2492,11 +2560,18 @@ def _assemble_locked_state(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     records = _release_checkpoint_records(workspace, feature)
-    resolved_path, snapshot, digest = resolve_continuation_release_contract(
-        workspace, feature, release_contract_path
-    )
+    replaced = None
+    if restart_failed is not None:
+        resolved_path, snapshot, digest, replaced = _restart_policy(
+            workspace, feature, release_contract_path, restart_failed, records
+        )
+    else:
+        resolved_path, snapshot, digest = resolve_continuation_release_contract(
+            workspace, feature, release_contract_path
+        )
     if release_contract_snapshot is not None and (
         snapshot != release_contract_snapshot or digest != release_contract_sha256
     ):
@@ -2513,6 +2588,8 @@ def _assemble_locked_state(
         )
     except AssemblyResumeBlocked as blocked:
         return _assembly_resume_blocked(workspace, feature, blocked)
+    if replaced and resume:
+        raise ValueError("cannot restart over a paused sequence")
     report = _assemble_unlocked(
         workspace,
         feature,
@@ -2522,6 +2599,7 @@ def _assemble_locked_state(
         release_contract_sha256=digest,
         _checkpoint_parent_revision=len(records),
         _resumed_sequence=resume,
+        _replaces_failed_run=replaced,
     )
     if release_contract_path is not None:
         report["release_contract_path"] = str(Path(release_contract_path))
@@ -2570,6 +2648,7 @@ def _assemble_with_lock(
     release_contract_path: Path | None,
     release_contract_snapshot: dict[str, Any] | None,
     release_contract_sha256: str | None,
+    restart_failed: Path | None = None,
 ) -> dict:
     lock_directory = workspace / ".factory"
     lock_directory.mkdir(parents=True, exist_ok=True)
@@ -2594,6 +2673,7 @@ def _assemble_with_lock(
             release_contract_path,
             release_contract_snapshot,
             release_contract_sha256,
+            restart_failed,
         )
     finally:
         _remove_assembly_lock(lock_path, descriptor)
@@ -2607,8 +2687,15 @@ def assemble(
     release_contract_path: Path | None = None,
     release_contract_snapshot: dict[str, Any] | None = None,
     release_contract_sha256: str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Serialize runs and resolve release policy state under the feature lock."""
+    if restart_failed is not None and (
+        dry_run or chain is not None or not release_contract_path
+    ):
+        raise ValueError(
+            "restart requires an explicit release contract and full live chain"
+        )
     workspace = Path(root).resolve()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", feature):
         if release_contract_path is not None or release_contract_snapshot is not None:
@@ -2623,6 +2710,7 @@ def assemble(
         release_contract_path,
         release_contract_snapshot,
         release_contract_sha256,
+        restart_failed,
     )
 
 
@@ -2631,6 +2719,7 @@ def assemble_cli(
     feature: str,
     dry_run: bool = False,
     release_contract_path: Path | str | None = None,
+    restart_failed: Path | None = None,
 ) -> dict:
     """Convert CLI arguments into a structured, path-free assembly error."""
     from .continuation import assembly_outcome
@@ -2640,6 +2729,7 @@ def assemble_cli(
             Path(root),
             feature,
             dry_run=dry_run,
+            restart_failed=restart_failed,
             release_contract_path=Path(release_contract_path)
             if release_contract_path
             else None,
@@ -2723,3 +2813,341 @@ def _cdte_gate(root: Path, feature: str) -> dict[str, Any] | None:
             "receipt": Path(scan["receipt"]).relative_to(root).as_posix(),
         },
     }
+
+
+# Consolidated from factoryline/candidate_lineage.py
+SCHEMA = "factory.candidate-lineage-input.v1"
+RESULT_SCHEMA = "factory.candidate-lineage-verification.v1"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_EVIDENCE = 8
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_KINDS = {"deep_audit", "graph_lineage"}
+_AUTHORITY = {
+    "execution": False,
+    "checkpoint_mutation": False,
+    "approval": False,
+    "publication": False,
+    "deployment": False,
+    "signing": False,
+    "messaging": False,
+    "credential": False,
+    "connector": False,
+}
+
+
+class CandidateLineageError(CodedError):
+    """Stable, fail-closed continuity error."""
+
+
+def _sha(value: object, field: str) -> str:
+    if not isinstance(value, str) or not _SHA.fullmatch(value):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", f"{field} must be a lowercase SHA-256 digest"
+        )
+    return value
+
+
+def _text(value: object, field: str, maximum: int = 160) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA",
+            f"{field} must be non-empty and at most {maximum} characters",
+        )
+    return value.strip()
+
+
+def _path_from_path_value(root: Path, value: Path, field: str) -> Path:
+    raw = value if value.is_absolute() else root / value
+    if raw.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    resolved = raw.resolve()
+    try:
+        resolved.relative_to(root)
+    except ValueError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path escapes the workspace"
+        ) from exc
+    return resolved
+
+
+def _path_from_text_value(root: Path, value: object, field: str) -> Path:
+    relative = _text(value, f"{field}.path", 512).replace("\\", "/")
+    candidate = Path(relative)
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH",
+            f"{field}.path must stay inside the workspace",
+        )
+    raw = root / candidate
+    if raw.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    return raw.resolve()
+
+
+def _validate_resolved_path(root: Path, resolved: Path, field: str) -> tuple[Path, str]:
+    try:
+        normalized = resolved.relative_to(root).as_posix()
+    except ValueError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path escapes the workspace"
+        ) from exc
+    if not resolved.is_file() or resolved.is_symlink():
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path must be a regular file"
+        )
+    try:
+        if resolved.stat().st_size > MAX_BYTES:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_BOUNDS", f"{field}.path exceeds the 2 MiB bound"
+            )
+    except OSError as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_PATH", f"{field}.path is unreadable"
+        ) from exc
+    return resolved, normalized
+
+
+def _path(root: Path, value: object, field: str) -> tuple[Path, str]:
+    resolved = (
+        _path_from_path_value(root, value, field)
+        if isinstance(value, Path)
+        else _path_from_text_value(root, value, field)
+    )
+    return _validate_resolved_path(root, resolved, field)
+
+
+def _load_manifest(root: Path, source: Path) -> tuple[dict[str, Any], str]:
+    path, relative = _path(root, source, "manifest")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", "manifest must be UTF-8 JSON"
+        ) from exc
+    if not isinstance(value, dict):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", "manifest must be one JSON object"
+        )
+    return value, relative
+
+
+def _oracle(root: Path, value: object) -> dict[str, str]:
+    if not isinstance(value, dict) or set(value) != {"path", "contract_sha256"}:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_ORACLE",
+            "oracle_contract must contain path and contract_sha256",
+        )
+    _, relative = _path(root, value["path"], "oracle_contract")
+    expected = _sha(value["contract_sha256"], "oracle_contract.contract_sha256")
+    checked = verify_oracle_contract(root, Path(relative))
+    if (
+        not checked.get("ok")
+        or checked.get("contract", {}).get("contract_sha256") != expected
+    ):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_ORACLE",
+            "oracle contract is invalid, stale, or not the declared digest",
+        )
+    return {"path": checked["path"], "contract_sha256": expected}
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must be readable UTF-8 JSON"
+        ) from exc
+    if not isinstance(value, dict):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must be a JSON object"
+        )
+    return value
+
+
+def _evidence_identity(raw: object, index: int) -> tuple[str, str, dict[str, Any]]:
+    if not isinstance(raw, dict) or set(raw) != {"id", "kind", "path", "sha256"}:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA",
+            f"evidence[{index}] has unsupported or missing fields",
+        )
+    identifier = _text(raw["id"], f"evidence[{index}].id")
+    kind = _text(raw["kind"], f"evidence[{index}].kind", 40)
+    if kind not in _KINDS:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_SCHEMA", f"evidence[{index}].kind is unsupported"
+        )
+    return identifier, kind, raw
+
+
+def _verified_evidence_file(
+    root: Path, raw: dict[str, Any], index: int
+) -> tuple[Path, str, str, dict[str, Any]]:
+    path, relative = _path(root, raw["path"], f"evidence[{index}]")
+    expected_file_sha = _sha(raw["sha256"], f"evidence[{index}].sha256")
+    if _sha_file(path) != expected_file_sha:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE",
+            f"evidence[{index}] file digest is stale",
+        )
+    value = _json(path)
+    return path, relative, expected_file_sha, value
+
+
+def _verify_evidence_kind(
+    root: Path,
+    path: Path,
+    kind: str,
+    candidate: str,
+    value: dict[str, Any],
+    index: int,
+) -> dict[str, Any]:
+    if kind == "deep_audit":
+        try:
+            receipt, receipt_sha, _ = _read_receipt(root, path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_EVIDENCE",
+                "deep-audit evidence is not self-hash valid",
+            ) from exc
+        if receipt.get(
+            "schema"
+        ) != "factory.deep-audit-receipt.v1" or receipt_sha != value.get(
+            "receipt_sha256"
+        ):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_EVIDENCE",
+                "deep-audit evidence has an invalid receipt seal",
+            )
+        return receipt
+    if kind == "graph_lineage":
+        checked = verify_graph_lineage(path, expected_candidate_sha256=candidate)
+        if not checked["valid"]:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_GRAPH", "; ".join(checked["errors"][:2])
+            )
+    return value
+
+
+def _candidate_binding(value: dict[str, Any], candidate: str, index: int) -> str:
+    declared = value.get("candidate_sha256")
+    if not isinstance(declared, str) or not _SHA.fullmatch(declared):
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_UNBOUND",
+            f"evidence[{index}] does not declare candidate_sha256",
+        )
+    if declared != candidate:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_MISMATCH",
+            f"evidence[{index}] targets a different candidate",
+        )
+    return declared
+
+
+def _evidence_row(
+    root: Path, raw: object, candidate: str, index: int
+) -> dict[str, str]:
+    identifier, kind, evidence = _evidence_identity(raw, index)
+    path, relative, expected_file_sha, value = _verified_evidence_file(
+        root, evidence, index
+    )
+    value = _verify_evidence_kind(root, path, kind, candidate, value, index)
+    declared = _candidate_binding(value, candidate, index)
+    return {
+        "id": identifier,
+        "kind": kind,
+        "path": relative,
+        "sha256": expected_file_sha,
+        "candidate_sha256": declared,
+    }
+
+
+def _evidence(root: Path, rows: object, candidate: str) -> list[dict[str, str]]:
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_EVIDENCE:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "evidence must contain 2 through 8 rows"
+        )
+    normalized: list[dict[str, str]] = []
+    ids: set[str] = set()
+    paths: set[str] = set()
+    kinds: set[str] = set()
+    for index, raw in enumerate(rows):
+        item = _evidence_row(root, raw, candidate, index)
+        if item["id"] in ids or item["path"] in paths:
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA",
+                "evidence identifiers and paths must be unique",
+            )
+        ids.add(item["id"])
+        paths.add(item["path"])
+        kinds.add(item["kind"])
+        normalized.append(item)
+    if kinds != _KINDS:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_INCOMPLETE",
+            "both deep_audit and graph_lineage evidence are required",
+        )
+    return sorted(normalized, key=lambda item: item["id"])
+
+
+def verify_candidate_lineage(
+    root: Path,
+    manifest_path: Path,
+    required_kinds: tuple[str, ...] = ("deep_audit", "graph_lineage"),
+) -> dict[str, Any]:
+    """Verify Oracle, deep-audit, and graph evidence share one candidate digest."""
+    workspace = Path(root).resolve()
+    try:
+        manifest, manifest_relative = _load_manifest(workspace, manifest_path)
+        if (
+            set(manifest)
+            != {
+                "schema",
+                "id",
+                "candidate_sha256",
+                "oracle_contract",
+                "evidence",
+                "authority",
+            }
+            or manifest.get("schema") != SCHEMA
+        ):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA", f"manifest must use exact {SCHEMA} fields"
+            )
+        identifier = _text(manifest["id"], "id")
+        candidate = _sha(manifest["candidate_sha256"], "candidate_sha256")
+        if tuple(required_kinds) != ("deep_audit", "graph_lineage"):
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_SCHEMA",
+                "required_kinds is fixed to deep_audit and graph_lineage",
+            )
+        oracle = _oracle(workspace, manifest["oracle_contract"])
+        evidence = _evidence(workspace, manifest["evidence"], candidate)
+        if manifest["authority"] != "none":
+            raise CandidateLineageError(
+                "E_CANDIDATE_LINEAGE_AUTHORITY", "authority must remain none"
+            )
+        return {
+            "schema": RESULT_SCHEMA,
+            "marker": "CANDIDATE_LINEAGE_VERIFIED",
+            "state": "VERIFIED",
+            "id": identifier,
+            "candidate_sha256": candidate,
+            "oracle_contract": oracle,
+            "evidence": evidence,
+            "evidence_kinds": sorted({item["kind"] for item in evidence}),
+            "manifest_path": manifest_relative,
+            "authority": dict(_AUTHORITY),
+            "release_approval": False,
+            "claim_boundary": "Local candidate continuity only; it does not execute, authenticate external producers, repair, approve, publish, deploy, sign, or prove semantic correctness.",
+        }
+    except CandidateLineageError:
+        raise
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise CandidateLineageError(
+            "E_CANDIDATE_LINEAGE_EVIDENCE", "candidate lineage could not be verified"
+        ) from exc

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from functools import partial
 from hashlib import sha256
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -53,6 +54,271 @@ def _action_pinned(ref):
             ref,
         )
     )
+
+
+_MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+_DOCUMENT_FOLDERS = frozenset({"doc", "docs"})
+_DOCUMENT_FILES = frozenset(
+    "authors changelog code_of_conduct contributing history license notice readme "
+    "roadmap security support".split()
+)
+_AGENT_WORDS = frozenset(
+    """
+    agent agents ai chatmode chatmodes claude codex command commands copilot cursor
+    gemini hook hooks instruction instructions llm memory mode modes prompt prompts
+    qwen rule rules skill skills steering style styles workflow workflows
+    """.split()
+)
+
+
+def _is_plain_document(path):
+    """Recognize documentation. Any other Markdown may be directing an agent."""
+    item = Path(path.lower())
+    folders = item.parts[:-1]
+    if "." in item.stem or any(part.startswith(".") for part in folders):
+        return False
+    if _AGENT_WORDS.intersection(re.split(r"[^a-z]+", "/".join([*folders, item.stem]))):
+        return False
+    return item.stem in _DOCUMENT_FILES or not _DOCUMENT_FOLDERS.isdisjoint(folders)
+
+
+def _document_fully_checked(row, total, kind="markdown"):
+    """Both text checks must have read every document and reported nothing."""
+    integrity = row.get("text_integrity") or {}
+    structure = row.get("file_policy") or {}
+    text = integrity.get("coverage", {}).get(kind, {})
+    counted = {text.get("checked"), structure.get("counts", {}).get(kind)}
+    problems = (
+        text.get("failed"),
+        integrity.get("omitted_count"),
+        structure.get("gaps"),
+        structure.get("leads"),
+        row["omitted"],
+    )
+    return counted == {total} and not any(problems)
+
+
+def _guide_path(name):
+    """Only allow topical AI guides in a documentation folder, never agent control files."""
+    item = Path(name.lower())
+    words = set(re.findall("[a-z]+", item.stem))
+    return _is_plain_document(name) or (
+        item.parent.as_posix() in _DOCUMENT_FOLDERS
+        and "." not in item.stem
+        and words.intersection(_AGENT_WORDS) == {"ai"}
+        and len(words) > 1
+    )
+
+
+def _packet_format_only(previous, current):
+    """Allow a lossless dash encoding repair and closing a dangling acceptance fence."""
+    if not previous.startswith(b"# TASK PACKET ") or b"\x97" not in previous:
+        return False
+    original = previous.decode("utf8", "surrogateescape")
+    if "\udc97" not in original:
+        return False
+    repaired = original.replace("\udc97", "—")
+    marker = "\n\n## CONSTITUTION DIGEST:"
+    if repaired.count("\n```") == 1 and "\n```gherkin\n" in repaired:
+        repaired = repaired.replace(marker, "\n```" + marker, 1)
+    return repaired == current
+
+
+def _packet_repairs(names, blobs, scope, compiler, capture):
+    packets = [p for p in names if not _guide_path(p)]
+    if not packets:
+        return {}
+    if not all(re.fullmatch(r"packets/[\w-]+-T\d+\.md", p) for p in packets):
+        return None
+    prior = capture(*compiler, packets, scope, None, "packet", prior=set(packets))
+    if any(
+        not _packet_format_only(prior.get(p, b""), blobs[p].decode("utf8"))
+        for p in packets
+    ):
+        return None
+    return {p: sha256(prior[p]).hexdigest() for p in packets}
+
+
+def _verify_guides(names, row, scope, compiler, capture):
+    from .security_sensors import scan_prompt_injection_and_bidi
+
+    if not scope or not 0 < len(names) <= 32:
+        return False
+    policy = row["file_policy"]
+    evidence = {
+        f["path"]: f.get("sha256")
+        for f in policy.get("files", [])
+        if f.get("handling") == "markdown"
+    }
+    if policy.get("state") != "OBSERVED" or set(evidence) != set(names):
+        return False
+    blobs = capture(*compiler, names, scope, None, "markdown")
+    if set(blobs) != set(names):
+        return False
+    previous = _packet_repairs(names, blobs, scope, compiler, capture)
+    if previous is None:
+        return False
+    for name, raw in blobs.items():
+        if sha256(raw).hexdigest() != evidence[name]:
+            return False
+        text = raw.decode("utf-8-sig")
+        if not _is_plain_document(name) and not text.strip().startswith("# "):
+            return False
+        if scan_prompt_injection_and_bidi(text, name):
+            return False
+    row["document_checks"] = {
+        "files": evidence,
+        "checks": ["text_integrity", "markdown", "prompt_injection", "bidi"]
+        + (["packet_format_only"] if previous else []),
+        "prior_packets": previous,
+        "executed": False,
+    }
+    return True
+
+
+def _distinct_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate acceptance field")
+    return fields
+
+
+def _checked_acceptance(name, row, scope, compiler, capture, validate):
+    """Validate one staged SpecLine record against its current local evidence."""
+    match = re.fullmatch(r"envelopes/([a-zA-Z0-9][\w-]*)\.json", name)
+    policy = row.get("file_policy") or {}
+    if not match or not scope or policy.get("state") != "OBSERVED":
+        return False
+    files = policy.get("files", [])
+    if len(files) != 1 or not _document_fully_checked(row, 1, "json"):
+        return False
+    item = files[0]
+    if item.get("handling") != "json" or item.get("path") != name:
+        return False
+    raw = capture(*compiler, [name], scope, None, "acceptance")[name]
+    digest = sha256(raw).hexdigest()
+    if digest != item.get("sha256"):
+        return False
+    try:
+        record = json.loads(raw.decode("utf8"), object_pairs_hook=_distinct_fields)
+    except (ValueError, RecursionError):
+        return False
+    seal = record.get("sealed_hash") if isinstance(record, dict) else None
+    if not isinstance(seal, str) or not re.fullmatch("[0-9a-f]{64}", seal):
+        return False
+    if not validate(compiler[0], match[1], record, seal):
+        return False
+    row["document_checks"] = {
+        "files": {name: digest},
+        "checks": ["text_integrity", "json", "acceptance_envelope"],
+        "sealed_hash": seal,
+        "executed": False,
+    }
+    return True
+
+
+_LAYOUT_RULE = re.compile(
+    r"""[\w #.:"'=\[\]()-]{1,256}\{(?:\s*(?:display|justify-content|min-width)\s*:\s*"""
+    r"(?:none|block|flex|center|[0-9]{1,4}px);?){1,8}\s*\}"
+)
+
+
+class _Presentation(HTMLParser):
+    """Retain original bytes outside narrow layout changes, including every script."""
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=False)
+        self.lines = [0, *(m.end() for m in re.finditer("\n", text))]
+        self.changes = []
+        self.feed(text)
+        self.close()
+        for start, length, value in reversed(self.changes):
+            text = text[:start] + value + text[start + length :]
+        self.content = text
+
+    def _record(self, raw, replacement):
+        line, col = self.getpos()
+        self.changes.append((self.lines[line - 1] + col, len(raw), replacement))
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "button":
+            raw = self.get_starttag_text()
+            stable = [(k, v) for k, v in attrs if k not in {"class", "aria-label"}]
+            self._record(raw, repr(("button", stable)))
+
+    def handle_data(self, data):
+        if self.cdata_elem == "style":
+            lines = (
+                line for line in data.split("\n") if not _LAYOUT_RULE.fullmatch(line)
+            )
+            self._record(data, "\n".join(lines))
+
+
+def _checked_html(names, row, scope, compiler, capture):
+    """Bind layout-only review to the previous regular blob and the staged page."""
+    policy = row.get("file_policy") or {}
+    if not scope or policy.get("state") != "OBSERVED" or len(names) != 1:
+        return False
+    name = names[0]
+    if not _document_fully_checked(row, 1, "html"):
+        return False
+    raw = capture(*compiler, names, scope, None, "HTML")[name]
+    prior = capture(*compiler, names, scope, None, "HTML", prior={name}).get(name)
+    digest = sha256(raw).hexdigest()
+    if not prior or not any(
+        f.get("path") == name
+        and f.get("handling") == "html"
+        and f.get("sha256") == digest
+        for f in policy.get("files", ())
+    ):
+        return False
+    try:
+        if _Presentation(raw.decode()).content != _Presentation(prior.decode()).content:
+            return False
+    except (AssertionError, ValueError):
+        return False
+    row["document_checks"] = {
+        "files": {name: digest},
+        "prior_html": {name: sha256(prior).hexdigest()},
+        "checks": ["text_integrity", "html", "layout_only"],
+        "executed": False,
+    }
+    return True
+
+
+def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
+    """Credit only verified documents in the current staged scope."""
+    row.pop("document_checks", None)
+    if compiler and policy in ("warn", "observe"):
+        scope = (scan or {}).get("staged_scope")
+        if _verified_page_or_packet(
+            other, paths, row, scope, compiler, capture, validate
+        ):
+            return []
+    return _remaining_markdown(other, paths, row, policy, scan, compiler, capture)
+
+
+def _verified_page_or_packet(other, paths, row, scope, compiler, capture, validate):
+    if other in ([".html"], [".htm"]):
+        pages = [p for p in paths if Path(p).suffix.lower() in other]
+        return _checked_html(pages, row, scope, compiler, capture)
+    if other == [".json"] and len(paths) == 1 and validate:
+        return _checked_acceptance(paths[0], row, scope, compiler, capture, validate)
+    return False
+
+
+def _remaining_markdown(other, paths, row, policy, scan, compiler, capture):
+    names = [p for p in paths if Path(p).suffix.lower() in _MARKDOWN_SUFFIXES]
+    if not names or policy == "block" or not _document_fully_checked(row, len(names)):
+        return other
+    if compiler and policy in ("warn", "observe"):
+        if not _verify_guides(
+            names, row, (scan or {}).get("staged_scope"), compiler, capture
+        ):
+            return other
+    elif not all(map(_is_plain_document, names)):
+        return other
+    return [suffix for suffix in other if suffix not in _MARKDOWN_SUFFIXES]
 
 
 def staged_workflow_valid(payload):

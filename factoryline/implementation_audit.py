@@ -1,6 +1,12 @@
 """AST-only implementation contracts and hash-bound project contract helpers."""
 
 import ast
+from . import fast_ast_nodes
+from .atomic_review_audit import (
+    fast_stable_import_index,
+    select_contract_candidates,
+    _push_ast_children as _push_ast_children,
+)
 
 from .ops_telemetry import _measure_phase, _measured_phase
 
@@ -356,7 +362,7 @@ def _method_contract(node, parents):
         isinstance(item, ast.Call)
         and isinstance(item.func, ast.Name)
         and item.func.id == owner.name
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     ):
         return False
     if "subclasses must override" in documentation or (
@@ -382,7 +388,7 @@ def _shadowed_error(scope):
             and (item.asname or item.name.split(".")[0]) == "NotImplementedError"
         )
         or (isinstance(item, ast.arg) and item.arg == "NotImplementedError")
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 
@@ -514,14 +520,30 @@ def _group_decorator(decorator, definitions, aliases, visiting):
 
 def _bind_resolved_contracts(root, snapshots, contexts, edges, resolved):
     """Apply the caller's import inventory without resolving or reading project files."""
+
     with _measure_phase("source_index", enabled=bool(snapshots)):
-        candidates = [path for path in snapshots if resolved[path]]
-    indexes = {path: _stable_import_index(snapshots[path]) for path in candidates}
-    blocked = _unsafe_project_bases(snapshots, resolved, indexes)
-    for path, index in indexes.items():
-        tree, imports = snapshots[path], resolved[path]
+        sub_paths, pairs, srcs, needed = select_contract_candidates(snapshots, resolved)
+    if not pairs:
+        return
+    indexes = {path: _stable_import_index(snapshots[path]) for path in needed}
+    blocked = _unsafe_project_bases(
+        {p: snapshots[p] for p in needed},
+        resolved,
+        indexes,
+        target_pairs=pairs,
+        target_sources=srcs,
+    )
+    for path in sub_paths:
         _bind_file_contracts(
-            root, path, tree, imports, snapshots, contexts, edges, blocked, index
+            root,
+            path,
+            snapshots[path],
+            resolved[path],
+            snapshots,
+            contexts,
+            edges,
+            blocked,
+            indexes[path],
         )
 
 
@@ -568,7 +590,7 @@ def _bind_imported_base(root, path, child, source, symbol, tree, contexts, edges
         or isinstance(n, ast.Name)
         and isinstance(n.ctx, (ast.Store, ast.Del))
         and n.id == symbol
-        for n in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     ):
         return
     methods = {
@@ -622,36 +644,9 @@ def _stock_ast_fields():
     return ast.iter_fields is fields and ast.iter_child_nodes is children
 
 
-def _push_ast_children(node, pending, stock):
-    if not stock or "_fields" in node.__dict__ or type(node).__module__ != "ast":
-        pending.extend(ast.iter_child_nodes(node))
-        return
-    for field in node._fields:
-        value = node.__dict__.get(field)
-        if isinstance(value, list):
-            pending.extend(item for item in value if isinstance(item, ast.AST))
-        elif isinstance(value, ast.AST):
-            pending.append(value)
-
-
 @_measured_phase("source_index")
 def _stable_import_index(tree):
-    imports, unstable, module_calls, pending = {}, set(), {}, [tree]
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-            _track_import_binding(stmt, unstable, module_calls, imports)
-    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    relevant = (ast.Call, ast.Attribute, *definitions)
-    store_del, stock = (ast.Store, ast.Del), _stock_ast_fields()
-    while pending:
-        node = pending.pop()
-        if isinstance(node, relevant):
-            _track_import_binding(node, unstable, module_calls)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
-            unstable.add(node.id)
-        if type(node) is not ast.Name:
-            _push_ast_children(node, pending, stock)
-    return imports, unstable, module_calls
+    return fast_stable_import_index(tree, _track_import_binding, _stock_ast_fields())
 
 
 def _stable_import_contract(tree, local, before, index=None):
@@ -671,7 +666,7 @@ def _stable_base_contract(tree, owner):
             isinstance(n, ast.alias)
             and (n.asname or n.name.split(".")[0]) == owner.name
         )
-        for n in ast.walk(tree)
+        for n in fast_ast_nodes(tree)
     )
 
 
@@ -778,21 +773,27 @@ def _stable_api_origin(node, parents, aliases, targets):
         and isinstance(item.ctx, (ast.Store, ast.Del))
         and ast.unparse(item).split(".")[0] in roots
         for scope in scopes
-        for item in ast.walk(scope)
+        for item in fast_ast_nodes(scope)
     )
 
 
-def _unsafe_project_bases(snapshots, resolved, indexes=None):
+def _unsafe_project_bases(
+    snapshots, resolved, indexes=None, *, target_pairs=None, target_sources=None
+):
     if indexes is None:
         indexes = {path: _stable_import_index(tree) for path, tree in snapshots.items()}
     blocked = set()
     for path, tree in snapshots.items():
         for local, (source, symbol) in resolved[path].items():
             if symbol is not None:
+                if target_pairs is not None and (source, symbol) not in target_pairs:
+                    continue
                 if not _stable_import_contract(
                     tree, local, float("inf"), indexes[path]
                 ):
                     blocked.add((source, symbol))
+                continue
+            if target_sources is not None and source not in target_sources:
                 continue
             blocked.update((source, attr) for attr in indexes[path][2].get(local, ()))
     return blocked

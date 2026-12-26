@@ -8759,6 +8759,25 @@ def test_reads_from_oversized_values_still_report(tmp_path, lines):
     assert "SECURITY_PATH_TRAVERSAL" in json.dumps(report["findings"])
 
 
+def test_security_walkers_follow_list_subclasses():
+    import ast
+
+    from factoryline import security_effect_audit as effects
+
+    class Children(list):
+        pass
+
+    for precomputed in (False, True):
+        tree = ast.parse("send(client.token)")
+        call = tree.body[0].value
+        call.args = Children(call.args)
+        effects._bind_security_parents(
+            tree, tuple(ast.walk(tree)) if precomputed else None
+        )
+        assert getattr(call.args[0], "_security_parent", None) is call
+        assert list(effects.walk_load_attributes(call)) == [call.args[0]]
+
+
 def test_structural_ast_fingerprint_fast_path_parity_sidecars_and_mutation(monkeypatch):
     import ast
     import hashlib
@@ -9001,7 +9020,8 @@ def test_egm_optimization_gaps_closed():
     import ast
     import gc
     import hashlib
-    import threading
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
     from factoryline import audit_action_refs as aar
     from factoryline import credential_role_constructor_provider as crcp
@@ -9096,28 +9116,29 @@ def test_egm_optimization_gaps_closed():
 
     # GAP-7: Concurrent _scan_gc_budget restores threshold only after the last worker exits.
     original = gc.get_threshold()
-    in_first, out_second = threading.Event(), threading.Event()
-    observed = []
 
-    def first():
+    def nested_threshold():
         with ra._scan_gc_budget(10):
-            in_first.set()
-            out_second.wait(2)
-            observed.append(gc.get_threshold())
+            return gc.get_threshold()
 
-    def second():
-        in_first.wait(2)
-        with ra._scan_gc_budget(10):
-            observed.append(gc.get_threshold())
-        out_second.set()
-
-    t1, t2 = threading.Thread(target=first), threading.Thread(target=second)
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-    assert gc.get_threshold() == original
-    assert all(th == (20000, 50, 50) for th in observed)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for baseline in ((700, 10, 10), (2000, 10, 10)):
+                gc.set_threshold(*baseline)
+                configured = gc.get_threshold()
+                expected = configured
+                if (
+                    configured == (700, 10, 10)
+                    and sys.implementation.name == "cpython"
+                    and sys.version_info < (3, 14)
+                ):
+                    expected = (20000, 50, 50)
+                with ra._scan_gc_budget(10):
+                    assert pool.submit(nested_threshold).result(timeout=5) == expected
+                    assert gc.get_threshold() == expected
+                assert gc.get_threshold() == configured
+    finally:
+        gc.set_threshold(*original)
 
 
 def test_phase4_scan_bottleneck_optimizations_parity_and_invalidation(
@@ -9319,3 +9340,130 @@ def test_foreign_provider_lazy_batch_excludes_self_and_invalidates_changed_sourc
     assert collect() == set()
     sources["helper.py"] = b"changed"
     assert collect() == {("package", "changed")}
+
+
+def test_verified_snapshot_ast_rejects_mutated_tree_and_replaced_ast_parse(monkeypatch):
+    from factoryline import (
+        finite_capture as fc,
+        import_context as ic,
+        security_effect_audit as sea,
+        semantic_credential_sensor as scs,
+    )
+
+    raw = b"import builtins\nbuiltins.getattr = lambda *args: None\n"
+    digest = hashlib.sha256(raw).hexdigest()
+    path = Path("evil.py")
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = digest
+    fp = ic.structural_ast_fingerprint(tree)
+    verify = fc._verified_foreign_snapshot_tree
+
+    class Model:
+        bounded = True
+        inventory = {path: digest}
+        snapshots = {path: tree}
+        source_bytes = {path: raw}
+        producer_fingerprints = {path: fp}
+
+    class Owner:
+        _security_source_model = Model()
+        _security_source_context = (None, {path: raw})
+        _security_oracle_context = {}
+
+    owner = Owner()
+
+    # 0. Without a verified-fingerprint callback, _verified_snapshot_ast fails closed.
+    assert sea._verified_snapshot_ast(owner, raw, digest) is None
+
+    # 1. Valid unmutated snapshot tree with matching fingerprint is accepted.
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is tree
+    )
+    assert (
+        sea._scan_source_replaces_builtin(
+            owner, raw, "getattr", digest, verified_tree_fn=verify
+        )
+        is True
+    )
+    assert scs._scan_replaces_builtin(owner, "getattr") is True
+
+    # 2. Mutated parsed tree must be rejected and fall back to fresh parse.
+    original_body = list(tree.body)
+    tree.body[:] = ast.parse("x = 1\n").body
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is None
+    )
+    assert (
+        sea._scan_source_replaces_builtin(
+            owner, raw, "getattr", digest, verified_tree_fn=verify
+        )
+        is True
+    )
+    assert scs._scan_replaces_builtin(owner, "getattr") is True
+
+    # Restore exact valid tree before testing ast.parse replacement.
+    tree.body[:] = original_body
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is tree
+    )
+
+    # 3. Replaced ast.parse must disable snapshot AST reuse and invoke custom parser.
+    parse_calls = []
+
+    def fake_parse(source, *args, **kwargs):
+        parse_calls.append(source)
+        return ast.Module(body=[], type_ignores=[])
+
+    monkeypatch.setattr(ast, "parse", fake_parse)
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is None
+    )
+    assert (
+        sea._scan_source_replaces_builtin(
+            owner, raw, "getattr", digest, verified_tree_fn=verify
+        )
+        is False
+    )
+    assert parse_calls == [raw]
+    monkeypatch.undo()
+
+    # 4. Missing producer_fingerprints is rejected.
+    owner._security_source_model.producer_fingerprints = {}
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is None
+    )
+    owner._security_source_model.producer_fingerprints = {path: fp}
+    assert (
+        sea._verified_snapshot_ast(owner, raw, digest, verified_tree_fn=verify) is tree
+    )
+
+    # 5. Replaced re.search is honored instead of bypassed via cached regex/tree.
+    search_calls = []
+
+    def fake_search(pattern, data, *args, **kwargs):
+        search_calls.append(pattern)
+        return None
+
+    monkeypatch.setattr(sea.re, "search", fake_search)
+    assert (
+        sea._scan_source_replaces_builtin(
+            owner, raw, "getattr", digest, verified_tree_fn=verify
+        )
+        is False
+    )
+    assert len(search_calls) == 1
+    monkeypatch.undo()
+
+    # 6. Custom replaces_fn passed to scan_replaces_builtin is honored.
+    custom_calls = []
+    assert (
+        sea.scan_replaces_builtin(
+            owner,
+            "getattr",
+            hashlib.sha256,
+            lambda d, n: (custom_calls.append((d, n)), False)[1],
+            verified_tree_fn=verify,
+        )
+        is False
+    )
+    assert custom_calls == [(raw, "getattr")]

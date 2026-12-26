@@ -32,7 +32,7 @@ from factoryline.blueprint import (
 )
 from factoryline.signal_loop import capture_signal
 import hashlib
-from factoryline.candidate_lineage import (
+from factoryline.assembly import (
     CandidateLineageError,
     verify_candidate_lineage,
 )

@@ -94,7 +94,7 @@ the JUnit report is local and has no current-candidate binding.
 This labeled explainer is based on the capture below. Use the original when
 exact UI pixels are required.
 
-![Actual FactoryLine 0.44 Graph Ops dashboard showing a waiting-for-human assembly, live telemetry, and evidence-backed next actions](assets/marketplace/factoryline-0.44-live-dashboard.png)
+![Actual FactoryLine 0.44 Graph Ops dashboard showing a waiting-for-human assembly, live telemetry, and evidence-backed next actions](assets/marketplace/factoryline-0.44-live-dashboard.jpg)
 
 Use for the dated operations example: follow a local Assembly, see its exact
 waiting boundary, and turn changed work into evidence-backed next actions.

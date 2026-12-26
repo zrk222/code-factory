@@ -3655,6 +3655,7 @@ def test_stop_gate_install_without_path_repairs_duplicates_and_switches_launcher
         assert not rerun["installed"] and not rerun["updated"]
         assert settings.read_bytes() == initial
     gate = json.loads(initial)["hooks"]["Stop"][0]
+    assert gate["hooks"][0]["command"].startswith('python -P -c "')
     custom = {"type": "command", "command": "echo agent stop-gate"}
     mixed = {"hooks": [custom, {**gate["hooks"][0], "timeout": 60}]}
     settings.write_text(json.dumps({"hooks": {"Stop": [mixed, gate, gate]}}))
@@ -3663,6 +3664,7 @@ def test_stop_gate_install_without_path_repairs_duplicates_and_switches_launcher
     )
     fixed = _install_stop_gate(tmp_path)
     assert fixed["updated"] and not fixed["installed"]
+    assert fixed["command"] == "factory agent stop-gate"
     hooks = json.loads(settings.read_bytes())["hooks"]["Stop"]
     assert hooks == [
         {
@@ -4347,11 +4349,11 @@ def test_verification_name_sees_through_timeout_and_factory_live() -> None:
     assert _verification_name("git status") is None
 
 
-def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass() -> None:
+def test_claude_post_tool_stamps_only_a_clean_foreground_cf_pass(tmp_path) -> None:
     event = {
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
-        "cwd": str(Path("work") / "demo"),
+        "cwd": str(tmp_path / "demo"),
         "tool_input": {"command": "factory scan --json"},
         "tool_response": {"stdout": '{"verdict": "PASS"}', "stderr": ""},
     }
@@ -4782,7 +4784,8 @@ def test_claude_prompt_starts_the_live_pane_and_reports_only_url_changes(
         assert f"is running at {started['url']}" in first
         assert launches[0][0] == ide_playbook.sys.executable
         home = Path(ide_playbook.__file__).resolve().parent.parent
-        assert launches[0][3] == str(home)  # the viewer runs this same code
+        assert launches[0][1:3] == ["-I", "-c"]
+        assert launches[0][4] == str(home)  # the viewer runs this same code
         assert launches[0][-5:] == ["--root", str(repo), "--host", "claude", "--attach"]
         assert prompt() == ""  # same URL: silent, and the running viewer is reused
         assert len(launches) == 1
@@ -4872,7 +4875,7 @@ def _claude_prompt_context(capsys, monkeypatch, event: dict) -> str:
     return reply["hookSpecificOutput"]["additionalContext"]
 
 
-def test_verified_detail_names_scope_lanes_and_time() -> None:
+def test_verified_detail_names_scope_lanes_and_time(tmp_path) -> None:
     report = {
         "verdict": "PASS",
         "scope": "pr",
@@ -4887,7 +4890,7 @@ def test_verified_detail_names_scope_lanes_and_time() -> None:
     event = {
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
-        "cwd": str(Path("work") / "demo"),
+        "cwd": str(tmp_path / "demo"),
         "tool_input": {"command": "factory check --json"},
         "tool_response": {"stdout": json.dumps(report), "stderr": ""},
     }
@@ -6799,6 +6802,100 @@ def test_host_hook_failed_check_docs_and_outside_edits_do_not_verify(
     assert _host("copilot", "stop", {**common, "sessionId": "g"}) == {}
 
 
+def test_host_hook_install_junie_requires_user(tmp_path):
+    from factoryline import cli_agent
+
+    args = SimpleNamespace(
+        agent_cmd="host-hook",
+        install=True,
+        host="junie",
+        root=str(tmp_path),
+        user=False,
+    )
+    with pytest.raises(SystemExit, match="use --user"):
+        cli_agent._run_stop_gate(args)
+    assert not (tmp_path / ".junie").exists()
+
+
+@pytest.mark.parametrize("host", ["codex", "cursor", "copilot"])
+def test_host_start_attaches_before_edit_and_respects_opt_out(
+    host, host_repo, monkeypatch
+):
+    from factoryline import ide_playbook
+
+    root, doctors = host_repo
+    calls = []
+    url = "http://127.0.0.1:9182/activity"
+    monkeypatch.setattr(
+        ide_playbook,
+        "_attach_live",
+        lambda folder, client: calls.append((folder, client)) or url,
+    )
+    monkeypatch.setattr(ide_playbook, "_page_lost", lambda *_: False)
+    monkeypatch.setattr(
+        "factoryline._local_display",
+        lambda env: not env.get("SSH_CLIENT"),
+    )
+    payload = {"cwd": str(root), "session_id": "abc"}
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "off")
+    assert not _host(host, "start", payload)
+    monkeypatch.setenv("FACTORY_LIVE_AUTO", "auto")
+    monkeypatch.setenv("SSH_CLIENT", "remote")
+    assert not _host(host, "start", payload)
+    monkeypatch.delenv("SSH_CLIENT")
+    reply = _host(host, "start", payload)
+    assert calls == [(root, host)] and not doctors
+    assert url in json.dumps(reply)
+    if host == "codex":
+        assert reply["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+        assert "open_in_codex" in reply["hookSpecificOutput"]["additionalContext"]
+    assert not _host(host, "start", payload)
+    url = "http://127.0.0.1:9183/activity"
+    assert url in json.dumps(_host(host, "start", payload))
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://example.com/activity",
+        "http://127.0.0.1:65536/activity",
+        "http://127.0.0.1:9/activity?next=bad",
+    ],
+)
+def test_host_live_rejects_unexpected_attach_output(monkeypatch, tmp_path, address):
+    from factoryline import ide_playbook
+
+    def launch(argv, **kwargs):
+        assert argv[-3:] == ["--host", "codex", "--attach"]
+        return SimpleNamespace(stdout=address.encode(), returncode=0)
+
+    monkeypatch.setattr(ide_playbook.subprocess, "run", launch)
+    assert ide_playbook._attach_live(tmp_path, "codex") is None
+
+
+def test_host_workspace_selects_only_explicit_direct_child_for_live(
+    host_repo, monkeypatch
+):
+    from factoryline import cli_agent
+
+    repo, doctors = host_repo
+    folder = repo.parent
+    home = folder / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(cli_agent, "_host_live_start", lambda root, *_: {"root": root})
+    payload = {"cwd": str(folder)}
+    assert not _host("codex", "start", payload)
+    config = home / ".factory" / "live-roots.json"
+    config.parent.mkdir(parents=True)
+    for name in ("../repo", "repo/../repo", str(repo), "missing"):
+        config.write_text(json.dumps({str(folder): name}), encoding="utf8")
+        assert not _host("codex", "start", payload)
+    config.write_text(json.dumps({str(folder): repo.name}), encoding="utf8")
+    assert _host("codex", "start", payload) == {"root": repo}
+    assert not _host("codex", "post-tool", payload)
+    assert not doctors
+
+
 def test_host_hook_install_merges_once_and_keeps_other_hooks(
     tmp_path, monkeypatch
 ) -> None:
@@ -6813,7 +6910,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
         "hooks": [
             {
                 "type": "command",
-                "command": "factory agent host-hook --host codex --event stop",
+                "command": "/old/bin/factory agent host-hook --host codex --event stop",
             }
         ]
     }
@@ -6824,10 +6921,17 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
         return cli_agent._install_settings(cli_agent._host_hooks_plan(args))
 
     first = install("codex")
-    assert first["updated"] is True and first["events"] == ["PostToolUse", "Stop"]
+    assert first["updated"] is True and first["events"] == [
+        "SessionStart",
+        "PostToolUse",
+        "Stop",
+    ]
     hooks = json.loads(target.read_text("utf-8"))["hooks"]
+    assert hooks["SessionStart"][0]["hooks"][0]["command"].endswith(
+        "--host codex --event start"
+    )
     assert hooks["Stop"][0] == foreign and len(hooks["Stop"]) == 2
-    assert hooks["Stop"][1]["hooks"][0]["command"].endswith(
+    assert hooks["Stop"][1]["hooks"][0]["command"] == (
         "factory agent host-hook --host codex --event stop"
     )
     assert hooks["PostToolUse"][0]["matcher"] == "apply_patch|Edit|Write|MultiEdit|Bash"
@@ -6837,13 +6941,28 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert "factory intake plan" in skill.read_text(encoding="utf-8")
     assert install("codex")["plan_skill"]["updated"] is False
 
+    cursor = json.loads(Path(install("cursor")["path"]).read_text("utf-8"))
+    assert cursor["hooks"]["sessionStart"][0]["command"].endswith(
+        "--host cursor --event start"
+    )
+    assert cursor["hooks"]["postToolUse"][0]["command"] == (
+        "factory agent host-hook --host cursor --event post-tool"
+    )
     install("copilot")
     copilot = json.loads(
         (project / ".github" / "hooks" / "code-factory.json").read_text("utf-8")
     )
     assert copilot["version"] == 1
+    assert copilot["hooks"]["sessionStart"][0]["command"].endswith(
+        "--host copilot --event start"
+    )
     entry = copilot["hooks"]["agentStop"][0]
-    assert entry["powershell"].endswith("--host copilot --event stop")
+    assert (
+        entry["command"]
+        == entry["powershell"]
+        == entry["bash"]
+        == ("factory agent host-hook --host copilot --event stop")
+    )
     assert entry["timeoutSec"] == 30
 
     with pytest.raises(ValueError, match="use --user"):
@@ -6857,6 +6976,7 @@ def test_host_hook_install_merges_once_and_keeps_other_hooks(
     assert Path(user["path"]) == tmp_path / "home" / ".junie" / "config.json"
     junie = json.loads(Path(user["path"]).read_text("utf-8"))["hooks"]
     assert set(junie) == {"PostToolUse", "Stop"}
+    assert "/opt/cf/bin/factory" in junie["Stop"][0]["hooks"][0]["command"]
 
 
 def test_codex_plan_installs_for_a_user_without_overwriting_a_custom_skill(
@@ -7149,6 +7269,15 @@ def test_open_failure_leaves_the_fix_possible_and_names_it(
 
 def test_a_passing_rerun_lifts_the_block(captured, capsys, monkeypatch) -> None:
     captured.record()
+    event = dict(
+        hook_event_name="PostToolUse",
+        tool_name="Bash",
+        session_id="s1",
+        cwd=str(captured.repo),
+        tool_input={"command": "factory check"},
+        tool_response={"exit_code": 2},
+    )
+    assert "[P0]" in _claude_post_tool(event)["systemMessage"]
     captured.record(exit_code=0, measured=False)
     assert _end_turn(captured, capsys, monkeypatch)["decision"] == "block"
     captured.record(exit_code=0)
@@ -7264,6 +7393,25 @@ def test_other_hosts_cannot_end_a_turn_on_an_open_failure(
     )
     reply = _host(host, "stop", {"cwd": str(repo), "session_id": "s1"})
     assert "ended BLOCK" in (reply.get("followup_message") or reply["reason"])
+
+
+@pytest.mark.parametrize("host", ["claude", "codex", "cursor", "copilot", "junie"])
+def test_open_red_preempts_post_tool_pass(host, host_repo, monkeypatch):
+    from factoryline import ide_playbook
+
+    repo, _ = host_repo
+    _, check, _ = _host_calls("codex" if host == "claude" else host, repo)
+    monkeypatch.setattr(
+        ide_playbook, "_open_failure", lambda *_: ("id", "unsafe log text")
+    )
+    if host == "claude":
+        reply = _claude_post_tool(dict(check, hook_event_name="PostToolUse"))
+    else:
+        reply = _host(host, "post-tool", check)
+    text = json.dumps(reply)
+    assert "[P0]" in text and "fix the cause" in text
+    assert "unsafe log text" not in text and "CF VERIFIED" not in text
+    assert "decision" not in reply and "followup_message" not in reply
 
 
 # --- A check that already has its answer is not run again ------------------

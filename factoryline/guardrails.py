@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import uuid
+import os
+import shutil
 
 from .contract import Receipt
 
@@ -602,6 +604,69 @@ def _host_inputs(raw: dict[str, Any]) -> dict[str, Any]:
     return inputs if isinstance(inputs, dict) else {}
 
 
+def _live_child(folder: Path) -> Path | None:
+    """User-level Live routing only. A repository cannot redirect another workspace."""
+    try:
+        with (Path.home() / ".factory" / "live-roots.json").open(
+            encoding="utf-8-sig"
+        ) as stream:
+            settings = json.loads(stream.read(65537))
+        name = settings.get(str(folder)) if isinstance(settings, dict) else None
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            return None
+        child = (folder / name).resolve(strict=True)
+        if child.parent == folder and child.name == name and (child / ".git").exists():
+            return child
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        return None
+    return None
+
+
+# host: (user file, project file, post-tool event, stop event)
+_HOST_FILES = {
+    "codex": (".codex/hooks.json", ".codex/hooks.json", "PostToolUse", "Stop"),
+    "cursor": (".cursor/hooks.json", ".cursor/hooks.json", "postToolUse", "stop"),
+    "copilot": (
+        ".copilot/hooks/code-factory.json",
+        ".github/hooks/code-factory.json",
+        "postToolUse",
+        "agentStop",
+    ),
+    "junie": (".junie/config.json", None, "PostToolUse", "Stop"),
+}
+
+
+def _host_entry(host: str, event: str, user: bool) -> dict[str, Any]:
+    found = shutil.which("factory")
+    if not found:
+        raise ValueError("install the factory command on PATH before adding hooks")
+    exe = Path(found).resolve().as_posix() if user else "factory"
+    if not re.fullmatch(r"[\w./:+-]+", exe):
+        exe = f'"{exe}"'
+    command = f"{exe} agent host-hook --host {host} --event {event}"
+    powershell = f"& {command}" if exe.startswith('"') else command
+    timeout = 60 if event == "post-tool" else 30
+    if host == "cursor":
+        invocation = powershell if os.name == "nt" else command
+        return {"command": invocation, "timeout": timeout}
+    if host == "copilot":
+        return {
+            "type": "command",
+            "command": command,
+            "bash": command,
+            "powershell": powershell,
+            "timeoutSec": timeout,
+        }
+    hook = {
+        "type": "command",
+        "command": command,
+        "timeout": timeout,
+    }
+    if event == "post-tool":
+        return {"matcher": "apply_patch|Edit|Write|MultiEdit|Bash", "hooks": [hook]}
+    return {"hooks": [hook]}
+
+
 def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
     """Shape one hook answer the way each host reads it."""
     if block:
@@ -622,3 +687,55 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
             "additionalContext": context,
         }
     return reply
+
+
+def _local_display(env):
+    """Detect whether the current environment has a local desktop display."""
+    import sys
+
+    if any(
+        env.get(k)
+        for k in (
+            "CI",
+            "SSH_CONNECTION",
+            "SSH_CLIENT",
+            "VSCODE_REMOTE_NAME",
+            "GITHUB_ACTIONS",
+            "SSH_TTY",
+            "CODESPACES",
+            "PYTEST_CURRENT_TEST",
+            "T3CODE_THREAD_ID",
+            "VSCODE_AGENT_FOLDER",
+            "FACTORY_LIVE_OPERATION",
+        )
+    ):
+        return False
+    if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
+        return False
+    return sys.platform in ("win32", "darwin") or bool(
+        env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
+    )
+
+
+def _shell_host(env, editor_host):
+    if env.get("CLAUDECODE") == "1" or env.get("CLAUDE_CODE_SESSION_ID"):
+        return "claude"
+    if env.get("OPENCODE") or env.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    if env.get("DEEPSEEK_SESSION_ID"):
+        return "deepseek"
+    return editor_host(env)
+
+
+def _editor_host(env):
+    if env.get("TERMINAL_EMULATOR", "").startswith("JetBrains"):
+        return "jetbrains"
+    if (
+        env.get("CURSOR_TRACE_ID")
+        or env.get("TERM_PROGRAM") == "cursor"
+        or "cursor" in env.get("VSCODE_GIT_ASKPASS_NODE", "").lower()
+    ):
+        return "cursor"
+    if env.get("TERM_PROGRAM") == "vscode":
+        return "vscode"
+    return None

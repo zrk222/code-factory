@@ -1121,3 +1121,12 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T3 verify_pass=true receipt_seal=d8abdfce7a6bc769461877ce15709435e721b83fb303dd3cc157027f0d0c4621
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T4 verify_pass=true receipt_seal=930cb1e2e468508521cf45f2202e6e52144eaa72df89339cf910663ee1958971
 - [2026-12-20 13:05] DONE meta-connector-rest-v1 T5 verify_pass=true receipt_seal=6fbca4c24e2c6f55b7e62afd63ba1d0e3402bb84a5fd984d643d77b074384096
+- [2026-12-25 05:31] GATE spec policy-check-compiler-v1 approver=zrk222 strict=True sha=ffca58720f58ce2e
+- [2026-12-25 05:31] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=ffca58720f58ce2e
+- [2026-12-25 05:39] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=ffca58720f58ce2e
+- [2026-12-25 05:54] GATE spec policy-check-compiler-v1 approver=zrk222 strict=True sha=7f1e4c04e00bb1b2
+- [2026-12-25 05:54] GATE plan policy-check-compiler-v1 approver=zrk222 tasks=4 sha=7f1e4c04e00bb1b2
+- [2026-12-25 06:08] DONE policy-check-compiler-v1 T1 verify_pass=true receipt_seal=db38ba0b5662f241959915c5fb44112e82af80e116b08e2a134591c975c6c7b7
+- [2026-12-25 06:13] DONE policy-check-compiler-v1 T2 verify_pass=true receipt_seal=f0b4134a5fff834c257f5c20284d041b087959b497b716596b8354b9d9db4fda
+- [2026-12-25 06:13] DONE policy-check-compiler-v1 T3 verify_pass=true receipt_seal=ae0002abd54833c922463935e04812f8dc2bca62d2ade35ed29462ee1a06555d
+- [2026-12-25 06:14] DONE policy-check-compiler-v1 T4 verify_pass=true receipt_seal=320899df08884a583c5c90cec90076c5b0cc29fb1ea41b2c322288f995c6bc5f

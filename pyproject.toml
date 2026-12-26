@@ -72,6 +72,12 @@ Issues = "https://github.com/zrk222/code-factory/issues"
 Changelog = "https://github.com/zrk222/code-factory/releases"
 
 [project.optional-dependencies]
+precision = [
+  "numpy>=1.26,<3",
+  "z3-solver>=4.13,<5",
+  # Both 4.15.8.0 and 4.16.0.0 ship ARM-only dylibs in Intel macOS wheels.
+  "z3-solver==4.15.4.0; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 auto-audit = ["watchfiles>=1.1,<2"]
 factory = [
   "code-factory-1-spec==0.6.1",
@@ -88,6 +94,9 @@ assembly = [
 issues = ["keyring>=25,<26", "truststore>=0.10,<1"]
 blade = ["tree-sitter==0.27.0; python_version >= '3.11'"]
 dev = [
+  "numpy>=1.26,<3",
+  "z3-solver>=4.13,<5",
+  "z3-solver==4.15.4.0; sys_platform == 'darwin' and platform_machine == 'x86_64'",
   "code-factory-1-spec==0.6.1",
   "psycopg[binary]>=3.2,<4",
   "reportlab>=4,<5",

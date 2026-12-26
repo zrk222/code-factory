@@ -5723,7 +5723,7 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
 
 
 def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     import hashlib
     import shutil
@@ -5788,9 +5788,21 @@ def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
     assert row["javascript"]["state"] == "PASS"
     assert row["javascript"]["checked"] == 2
     assert row["javascript"]["profile"] == "isolated-syntax-check"
+    result = _daily_verdict(tmp_path, capsys, "--strict")
+    assert result["verdict"] == "PASS", result["actions"]
+    assert result["lanes"][0]["static_state"] == "NO_SOURCES"
+    assert result["lanes"][0]["javascript"]["inputs"] == row["javascript"]["inputs"]
     assert row["javascript"]["worker_credit"] is False
     assert row["worker_coverage"][0]["covered"] == 0
     assert ".go" in actions(("mod.mjs", "mod.cjs", "extra.go"))[0]
+    row.update(static_state="NO_SOURCES", complete=False, audited=0)
+    assert "No Python sources" in actions(("mod.mjs", "mod.cjs", "extra.py"))[0]
+    row["leads"] = 1
+    assert "advisory leads" in actions()[0]
+    row["leads"] = 0
+    monkeypatch.delenv("FACTORY_STAGED_NODE")
+    assert "No Python sources" in actions()[0]
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node_path))
 
     # Syntax errors, bad pins, inside-repo binaries, and tampered blobs fail closed.
     with pytest.raises(ValueError, match="syntax check failed"):
@@ -5915,6 +5927,161 @@ def test_markdown_policy_reports_credentials(template, reported):
 
     text = template.format(key="AKIA" + "ABCD1234" + "EFGH5678")
     assert ([kind for kind, _ in _markdown_policy(text)] == ["credential"]) is reported
+
+
+@pytest.mark.parametrize("change", [False, True])
+def test_staged_packet_encoding_repair_preserves_task_and_rejects_changed_command(
+    tmp_path, monkeypatch, capsys, change
+):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    packet = tmp_path / "packets" / "example-T3.md"
+    packet.parent.mkdir()
+    old = (
+        b"# TASK PACKET T3 \x97 example\n## Your single task\nVerify.\n"
+        b"```gherkin\nScenario: verify\n\n## CONSTITUTION DIGEST: stay local\n"
+        b"## Definition of done\nRun: pytest\n"
+    )
+    packet.write_bytes(old)
+    git("add", "packets")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=t@example.org",
+        "commit",
+        "-qm",
+        "base",
+    )
+    repaired = old.replace(b"\x97", "—".encode()).replace(b"\n\n##", b"\n```\n\n##")
+    packet.write_bytes(repaired.replace(b"pytest", b"other") if change else repaired)
+    git("add", "packets")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == ("WARN" if change else "PASS"), result["actions"]
+    if not change:
+        assert "packet_format_only" in result["lanes"][0]["document_checks"]["checks"]
+
+
+@pytest.mark.parametrize(
+    "name,body,expected",
+    [
+        ("AI_CLIENTS.md", "# AI client connections\nUse the local pane.\n", "PASS"),
+        ("AI_tools.md", "# Local tools\n\u202eHidden text\n", "WARN"),
+        ("AI_instructions.md", "# Agent rules\n", "WARN"),
+        ("AGENTS.md", "# Instructions\n", "WARN"),
+    ],
+)
+def test_staged_guide_checks_bind_index_and_preserve_instruction_review(
+    tmp_path, monkeypatch, capsys, name, body, expected
+):
+    from factoryline import cli_first_lap as daily
+    from hashlib import sha256
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    git("rm", "--cached", "value.py")
+    guide = tmp_path / "docs" / name
+    guide.parent.mkdir(exist_ok=True)
+    guide.write_bytes(body.encode())
+    git("add", "docs")
+    guide.write_text("# Different worktree bytes\n", encoding="utf8")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == expected, result["actions"]
+    proof = result["lanes"][0].get("document_checks")
+    if expected == "PASS":
+        assert proof["files"] == {"docs/" + name: sha256(body.encode()).hexdigest()}
+        assert proof["executed"] is False
+    else:
+        assert proof is None
+
+
+@pytest.mark.parametrize(
+    "change", ["presentation", "script", "handler", "external", "duplicate"]
+)
+def test_staged_html_presentation_needs_unchanged_executable_content(
+    tmp_path, monkeypatch, capsys, change
+):
+    from factoryline import cli_first_lap as daily
+    from hashlib import sha256
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    page = tmp_path / "index.html"
+    source = '<style>button{display:block}</style><button id="go">Go</button><script>go()</script>'
+    page.write_bytes(source.encode())
+    git("add", "index.html")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "base",
+    )
+    staged = source.replace("block", "flex").replace(
+        "<button ", '<button aria-label="Go" '
+    )
+    altered = {
+        "presentation": staged,
+        "script": staged.replace("go()", "other()"),
+        "handler": staged.replace("<button ", '<button onclick="other()" '),
+        "external": staged.replace("display:flex", "background:url(remote)"),
+        "duplicate": staged.replace("<button ", '<button id="other" '),
+    }[change]
+    page.write_bytes(altered.encode())
+    git("add", "index.html")
+    page.write_bytes(source.encode())
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    if change == "presentation":
+        assert result["verdict"] == "PASS", result["actions"]
+        proof = result["lanes"][0]["document_checks"]
+        assert proof["files"] == {"index.html": sha256(altered.encode()).hexdigest()}
+        assert proof["executed"] is False
+    else:
+        assert result["verdict"] in {"WARN", "BLOCK"}
+
+
+@pytest.mark.parametrize(
+    "name,body,expected",
+    [
+        ("demo", '{"sealed_hash":"' + "a" * 64 + '"}', "PASS"),
+        ("demo", '{"sealed_hash":"' + "b" * 64 + '"}', "WARN"),
+        ("other", '{"sealed_hash":"' + "a" * 64 + '"}', "WARN"),
+        ("demo", '{"sealed_hash":"x","sealed_hash":"' + "a" * 64 + '"}', "WARN"),
+        ("demo", '{"sealed_hash":', "BLOCK"),
+    ],
+)
+def test_staged_acceptance_checks_require_current_seal(
+    tmp_path, monkeypatch, capsys, name, body, expected
+):
+    from factoryline import cli_first_lap as daily, contract
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    monkeypatch.setattr(
+        contract,
+        "_validated_forge_acceptance",
+        lambda root, feature, data, pin: root == tmp_path
+        and feature == "demo"
+        and data == {"sealed_hash": "a" * 64}
+        and pin == "a" * 64,
+    )
+    git("rm", "--cached", "value.py")
+    target = tmp_path / "envelopes" / f"{name}.json"
+    target.parent.mkdir()
+    target.write_bytes(body.encode())
+    git("add", "envelopes")
+    target.write_text('{"sealed_hash":"' + "a" * 64 + '"}', encoding="utf8")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    assert result["verdict"] == expected, result["actions"]
+    assert bool(result["lanes"][0].get("document_checks")) == (expected == "PASS")
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(

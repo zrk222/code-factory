@@ -6,7 +6,7 @@ import sys
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
-from . import _fresh_tree_index, import_context
+from . import _fresh_tree_index, fast_ast_nodes, import_context, tree_index
 from .import_context import _SecurityFlowState as _SecurityFlowState
 from .import_context import _security_structural_bounded
 import copy
@@ -273,9 +273,12 @@ def _security_helper_binding(call, function):
     module = flow._security_module_scope(function)
     if module is None or getattr(module, "_security_helper_flow_depth", 0) >= 8:
         return None
-    if next(islice(ast.walk(function), 512, None), None) is not None:
-        return None
-    if not _security_helper_definition_supported(function):
+    cache = module.__dict__.setdefault("_security_sanitizer_provider_cache", {})
+    key = ("native-helper-supported", id(function))
+    if key not in cache:
+        under = next(islice(ast.walk(function), 512, None), None) is None
+        cache[key] = under and _security_helper_definition_supported(function)
+    if not cache[key]:
         return None
     try:
         actuals = flow.bind_source_call(call, function, apply_defaults=True)
@@ -344,50 +347,50 @@ def _security_store_structural_targets(statement, environment, value):
 
 
 def _effects_mod():
-    eff = sys.modules.get("factoryline.credential_role_identity_effects")
-    if eff is None:
-        from . import credential_role_identity_effects as eff
-    return eff
+    mod = sys.modules.get("factoryline.credential_role_identity_effects")
+    return (
+        __import__("factoryline.credential_role_identity_effects", fromlist=("_Value",))
+        if mod is None
+        else mod
+    )
 
 
 def _normalize_structural_env(environment, value_cls):
+    if not environment:
+        return {}
+    if all(type(v) is value_cls and type(k) is str for k, v in environment.items()):
+        return environment
     return {
-        name: value
-        if type(value) is value_cls
-        else _structural_compat_value(value, name)
-        for name, value in environment.items()
-        if isinstance(name, str)
+        n: v if type(v) is value_cls else _structural_compat_value(v, n)
+        for n, v in environment.items()
+        if isinstance(n, str)
     }
 
 
 def security_structural_value(
     expression, environment, aliases=None, *, request_aliases=None
 ):
-    """Project an expression into the shared source-origin value domain.
-
-    Environment entries may already be `_Value`s. Legacy scalar tags are
-    accepted as compatibility inputs but are marked UNKNOWN because their
-    source identity was not retained.
-    """
+    """Project an expression into the shared source-origin value domain."""
     eff = _effects_mod()
     _Value, identity_value = eff._Value, eff.identity_value
-
     if not isinstance(expression, ast.expr) or not isinstance(environment, dict):
         return _Value(unknown=True)
     if isinstance(expression, ast.Constant):
-        value = identity_value(expression, {}, strict_calls=True, material_values=True)
-        return _security_structural_receiver_value(expression, {}, value)
-    request_aliases = dict(
-        request_aliases if request_aliases is not None else aliases or {}
-    )
+        return identity_value(expression, {}, strict_calls=True, material_values=True)
+    request_aliases = (aliases or {}) if request_aliases is None else request_aliases
     aliases = _normalize_structural_env(environment, _Value)
-    builtin = _security_structural_builtin_value(expression, aliases, request_aliases)
-    if builtin is not None:
-        return builtin
-    if isinstance(expression, ast.Call):
-        result = _security_structural_helper_call(expression, aliases, request_aliases)
-        if result is not None:
-            return result
+    if (
+        b := _security_structural_builtin_value(expression, aliases, request_aliases)
+    ) is not None:
+        return b
+    if (
+        isinstance(expression, ast.Call)
+        and (
+            r := _security_structural_helper_call(expression, aliases, request_aliases)
+        )
+        is not None
+    ):
+        return r
     leaf_known, leaf = _security_flow_request_leaf(
         expression, environment, request_aliases
     )
@@ -397,42 +400,37 @@ def security_structural_value(
     return _security_structural_receiver_value(expression, aliases, value)
 
 
-def _getter_mod():
-    mod = sys.modules.get("factoryline.credential_role_method_use_getter_audit")
-    if mod is None:
-        from . import credential_role_method_use_getter_audit as mod
-    return mod
-
-
 def _security_structural_receiver_value(expression, aliases, value):
     """Preserve proven values; bind receiver fields only for uncertain expressions."""
     scope = getattr(expression, "_security_lexical_scope", None)
     if (
-        not (value.unknown or value.content_unknown)
+        isinstance(expression, (ast.Name, ast.Constant))
+        or not (value.unknown or value.content_unknown)
         or getattr(scope, "_security_class_scope", None) is None
     ):
         return value
-    identity_value = _effects_mod().identity_value
-    selected_receiver_field_value = _getter_mod().selected_receiver_field_value
-    ast_cls, list_cls = ast.AST, list
-    pending = [expression]
-    while pending:
-        field = pending.pop()
-        if isinstance(field, ast.Attribute) and isinstance(field.ctx, ast.Load):
-            _module, index, path = _security_helper_source_context(field, None)
-            projected = selected_receiver_field_value(field, index, path)
-            if projected is not None:
-                aliases[("expression", id(field))] = projected
-        ndict = field.__dict__
-        for fname in field._fields:
-            val = ndict.get(fname)
-            if type(val) is list_cls:
-                for item in val:
-                    if isinstance(item, ast_cls):
-                        pending.append(item)
-            elif isinstance(val, ast_cls):
-                pending.append(val)
-    return identity_value(expression, aliases, strict_calls=True, material_values=True)
+    getter = (
+        sys.modules.get("factoryline.credential_role_method_use_getter_audit")
+        or __import__(
+            "factoryline.credential_role_method_use_getter_audit", fromlist=("x",)
+        )
+    ).selected_receiver_field_value
+    walk = (
+        sys.modules.get("factoryline.security_effect_audit")
+        or __import__("factoryline.security_effect_audit", fromlist=("x",))
+    ).walk_load_attributes
+    updated = None
+    for field in walk(expression):
+        _module, index, path = _security_helper_source_context(field, None)
+        projected = getter(field, index, path)
+        if projected is not None:
+            updated = dict(aliases) if updated is None else updated
+            updated[("expression", id(field))] = projected
+    if updated is None:
+        return value
+    return _effects_mod().identity_value(
+        expression, updated, strict_calls=True, material_values=True
+    )
 
 
 def _builtin_child_exprs(expression):
@@ -506,49 +504,37 @@ def _security_structural_builtin_value(expression, environment, request_aliases)
 
 
 def _security_structural_helper_call(expression, aliases, request_aliases):
-    from .credential_role_identity_effects import _Value, resolve_source_identity_call
-    from . import review_integrity as flow
-
-    function = flow._security_local_helper_definition(expression)
-    module, source_index, source_path = _security_helper_source_context(
-        expression, function
+    eff = _effects_mod()
+    _Value, resolve = eff._Value, eff.resolve_source_identity_call
+    flow = sys.modules.get("factoryline.review_integrity") or __import__(
+        "factoryline.review_integrity", fromlist=("x",)
     )
-    if function is not None and source_index is not None and source_path is not None:
-        summary = security_structural_helper_summary(
-            expression,
-            function,
-            aliases,
-            path=source_path,
-            index=source_index,
-            request_aliases=request_aliases,
+    fn = flow._security_local_helper_definition(expression)
+    _, idx, sp = _security_helper_source_context(expression, fn)
+    if idx is None or sp is None:
+        return None
+    if fn is not None:
+        s = security_structural_helper_summary(
+            expression, fn, aliases, path=sp, index=idx, request_aliases=request_aliases
         )
-        return _security_summary_value(summary, _Value)
-    if source_index is None or source_path is None:
+        return _security_summary_value(s, _Value)
+    res = resolve(expression, sp, idx, defer_negative_binding=True)
+    if res is None:
         return None
-    resolved = resolve_source_identity_call(
-        expression, source_path, source_index, defer_negative_binding=True
-    )
-    if resolved is None:
-        return None
-    summary = security_structural_helper_summary(
+    s = security_structural_helper_summary(
         expression,
-        resolved.function,
+        res.function,
         aliases,
-        path=source_path,
-        index=source_index,
-        callee_path=resolved.path,
+        path=sp,
+        index=idx,
+        callee_path=res.path,
         source_resolved=True,
-        negative_binding_closed=resolved.negative_binding_closed,
-        negative_binding_check=resolved.negative_binding_check,
+        negative_binding_closed=res.negative_binding_closed,
+        negative_binding_check=res.negative_binding_check,
         request_aliases=request_aliases,
-        resolve_call=lambda candidate, candidate_path: resolve_source_identity_call(
-            candidate,
-            candidate_path,
-            source_index,
-            defer_negative_binding=True,
-        ),
+        resolve_call=lambda c, p: resolve(c, p, idx, defer_negative_binding=True),
     )
-    return _security_summary_value(summary, _Value)
+    return _security_summary_value(s, _Value)
 
 
 def _security_summary_value(summary, value_type):
@@ -4292,8 +4278,11 @@ def _provider_mutation_for_node(
     elif isinstance(node, (ast.Name, ast.Attribute)) and _provider_call_argument(
         node, parents
     ):
-        if argument_predicate is None or argument_predicate(node, aliases, parents):
-            _record_provider_paths(node, "*", aliases, audit, bindings, facts)
+        paths, _ = _provider_paths(node, aliases, audit, bindings)
+        if paths and (
+            argument_predicate is None or argument_predicate(node, aliases, parents)
+        ):
+            facts.update((path, "*") for path in paths)
     elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)):
         _record_provider_paths(node.value, "*", aliases, audit, bindings, facts)
 
@@ -4654,7 +4643,9 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
     tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
     if tree is None:
         tree = ast.parse(data.decode("utf-8"))
-    nodes, parents = _fresh_tree_index(tree)
+        nodes, parents = _fresh_tree_index(tree)
+    else:
+        nodes, parents = tree_index(tree)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
     result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
@@ -4972,52 +4963,45 @@ def _fixed_eval_provider_capability(
     )
 
 
-def _fixed_eval_provider_alias_escape(
-    tree, builtins_aliases, importer_aliases, sys_aliases, nodes=None
-):
-    for node in nodes if nodes is not None else ast.walk(tree):
+def _fixed_eval_provider_alias_escape(tree, b_al, im_al, s_al, nodes=None):
+    has_al = bool(b_al or im_al or s_al)
+    mods = {"builtins", "sys", "importlib", "importlib.util"}
+    attrs = {"__dict__", "__getattribute__", "__setattr__", "__getattr__"}
+    for node in nodes if nodes is not None else fast_ast_nodes(tree):
+        if isinstance(node, ast.ImportFrom):
+            if (node.module in mods and any(a.name in attrs for a in node.names)) or (
+                node.module == "sys" and any(a.name == "modules" for a in node.names)
+            ):
+                return True
+            continue
+        if not has_al:
+            continue
         if isinstance(node, ast.Call) and any(
-            _fixed_eval_provider_capability(
-                child, builtins_aliases, importer_aliases, sys_aliases
-            )
-            for arg in [*node.args, *(keyword.value for keyword in node.keywords)]
-            for child in ast.walk(arg)
+            _fixed_eval_provider_capability(c, b_al, im_al, s_al)
+            for arg in (*node.args, *(kw.value for kw in node.keywords))
+            for c in fast_ast_nodes(arg)
         ):
             return True
-        if isinstance(node, ast.ImportFrom):
-            if node.module in {
-                "builtins",
-                "sys",
-                "importlib",
-                "importlib.util",
-            } and any(
-                alias.name
-                in {"__dict__", "__getattribute__", "__setattr__", "__getattr__"}
-                for alias in node.names
-            ):
-                return True
-            if node.module == "sys" and any(
-                alias.name == "modules" for alias in node.names
-            ):
-                return True
-        value = None
-        targets = []
-        if isinstance(node, ast.Assign):
-            value, targets = node.value, node.targets
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
-            value, targets = node.value, [node.target]
-        if value is None:
-            continue
-        binds_name = any(
-            isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
-            for target in targets
-            for child in ast.walk(target)
+        val = getattr(node, "value", None)
+        tgts = (
+            node.targets
+            if isinstance(node, ast.Assign)
+            else (node.target,)
+            if isinstance(node, (ast.AnnAssign, ast.NamedExpr))
+            else ()
         )
-        if binds_name and any(
-            _fixed_eval_provider_capability(
-                child, builtins_aliases, importer_aliases, sys_aliases
+        if (
+            val is not None
+            and tgts
+            and any(
+                isinstance(c, ast.Name) and isinstance(c.ctx, ast.Store)
+                for t in tgts
+                for c in fast_ast_nodes(t)
             )
-            for child in ast.walk(value)
+            and any(
+                _fixed_eval_provider_capability(c, b_al, im_al, s_al)
+                for c in fast_ast_nodes(val)
+            )
         ):
             return True
     return False
@@ -5141,20 +5125,36 @@ def _fixed_eval_module_alias_escape(tree, aliases):
     return False
 
 
+_EVAL_DEFERRED_BODY = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _fixed_eval_module_init_nodes(tree):
+    out, pending = [], [tree]
+    while pending:
+        node = pending.pop()
+        out.append(node)
+        skip = "body" if isinstance(node, _EVAL_DEFERRED_BODY) else None
+        for f, v in ast.iter_fields(node):
+            if f != skip:
+                if isinstance(v, ast.AST):
+                    pending.append(v)
+                elif isinstance(v, list):
+                    pending.extend(x for x in v if isinstance(x, ast.AST))
+    return out
+
+
 def _fixed_eval_module_scope(tree, target, parents=None):
-    if parents is None:
-        parents = {}
+    parents = {} if parents is None else parents
     if not parents:
         parents.update(_fresh_tree_index(tree)[1])
-    current = target
-    while id(current) in parents:
-        parent = parents[id(current)]
-        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if current in parent.body:
-                return False
-        elif isinstance(parent, ast.Lambda) and current is parent.body:
+    cur = target
+    while id(cur) in parents:
+        p = parents[id(cur)]
+        if (
+            isinstance(p, (ast.FunctionDef, ast.AsyncFunctionDef)) and cur in p.body
+        ) or (isinstance(p, ast.Lambda) and cur is p.body):
             return False
-        current = parent
+        cur = p
     return True
 
 
@@ -5162,14 +5162,14 @@ def _fixed_eval_interpreter_aliases(tree, nodes=None):
     aliases = {"eval", "exec"}
     aliases.update(
         alias.asname or alias.name
-        for item in (nodes if nodes is not None else ast.walk(tree))
+        for item in (nodes if nodes is not None else fast_ast_nodes(tree))
         if isinstance(item, ast.ImportFrom) and item.module == "builtins"
         for alias in item.names
         if alias.name in {"eval", "exec"}
     )
     assignments = [
         item
-        for item in (nodes if nodes is not None else ast.walk(tree))
+        for item in (nodes if nodes is not None else fast_ast_nodes(tree))
         if isinstance(item, ast.Assign)
     ]
     for _ in range(len(assignments) + 1):
@@ -5194,98 +5194,88 @@ def _fixed_eval_interpreter_call(node, aliases):
     return name if name in aliases else None
 
 
+def _fixed_eval_callable_summary(node, aliases):
+    direct, called = False, set()
+    for item in fast_ast_nodes(node):
+        if isinstance(item, ast.Call):
+            if _fixed_eval_interpreter_call(item, aliases) is not None:
+                direct = True
+            elif isinstance(item.func, ast.Name):
+                called.add(item.func.id)
+    return direct, called
+
+
 def _fixed_eval_callable_reaches_risk(node, aliases, risky, unresolved_classes):
-    for item in ast.walk(node):
-        if _fixed_eval_interpreter_call(item, aliases) is not None:
-            return True
-        if (
-            isinstance(item, ast.Call)
-            and isinstance(item.func, ast.Name)
-            and item.func.id in risky | unresolved_classes
-        ):
-            return True
-    return False
+    d, c = _fixed_eval_callable_summary(node, aliases)
+    return d or bool(c & (risky | unresolved_classes))
 
 
 def _fixed_eval_class_init_hooks(node):
     hooks = [
-        item
-        for item in node.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and item.name in {"__new__", "__init__"}
+        n
+        for n in node.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and n.name in {"__new__", "__init__"}
     ]
-    unresolved = bool(node.bases or node.keywords or node.decorator_list)
-    return hooks, unresolved
+    return hooks, bool(node.bases or node.keywords or node.decorator_list)
 
 
 def _fixed_eval_local_class_aliases(tree, class_names):
     aliases = set()
     for _ in range(len(tree.body) + 1):
-        added = False
+        before = len(aliases)
+        known = class_names | aliases
         for node in tree.body:
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                target, value = node.targets[0], node.value
-            elif isinstance(node, ast.AnnAssign):
-                target, value = node.target, node.value
-            else:
-                continue
-            if (
-                isinstance(target, ast.Name)
-                and isinstance(value, ast.Name)
-                and value.id in class_names | aliases
-                and target.id not in class_names | aliases
-            ):
-                aliases.add(target.id)
-                added = True
-        if not added:
+            t, v = (
+                (node.targets[0], node.value)
+                if isinstance(node, ast.Assign) and len(node.targets) == 1
+                else (node.target, node.value)
+                if isinstance(node, ast.AnnAssign)
+                else (None, None)
+            )
+            if isinstance(t, ast.Name) and isinstance(v, ast.Name) and v.id in known:
+                aliases.add(t.id)
+        if len(aliases) == before:
             break
-    return aliases
+    return aliases - class_names
 
 
 def _fixed_eval_local_function_risks(functions, aliases, risky, constructors):
-    added = False
-    for name, function in functions.items():
-        if name not in risky and _fixed_eval_callable_reaches_risk(
-            function, aliases, risky, constructors
-        ):
-            risky.add(name)
-            added = True
-    return added
+    added = {
+        n
+        for n, fn in functions.items()
+        if n not in risky
+        and _fixed_eval_callable_reaches_risk(fn, aliases, risky, constructors)
+    }
+    risky.update(added)
+    return bool(added)
 
 
 def _fixed_eval_local_class_risks(classes, aliases, risky, constructors):
-    added = False
-    for name, (hooks, _) in classes.items():
-        if name in risky:
-            continue
-        if any(
-            _fixed_eval_callable_reaches_risk(hook, aliases, risky, constructors)
-            for hook in hooks
-        ):
-            risky.add(name)
-            added = True
-    return added
+    added = {
+        n
+        for n, (hs, _) in classes.items()
+        if n not in risky
+        and any(
+            _fixed_eval_callable_reaches_risk(h, aliases, risky, constructors)
+            for h in hs
+        )
+    }
+    risky.update(added)
+    return bool(added)
 
 
-def _fixed_eval_module_init_constructor_call(
-    tree, constructor_names, parents, nodes=None
-):
-    return any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in constructor_names
-        and _fixed_eval_module_scope(tree, node, parents)
-        for node in (nodes if nodes is not None else ast.walk(tree))
+def _fixed_eval_module_init_constructor_call(tree, names, parents, nodes=None):
+    return bool(names) and any(
+        isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in names
+        for n in _fixed_eval_module_init_nodes(tree)
     )
 
 
 def _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes=None):
-    return any(
-        isinstance(node, ast.Name)
-        and node.id in risky
-        and isinstance(node.ctx, ast.Load)
-        and _fixed_eval_module_scope(tree, node, parents)
-        for node in (nodes if nodes is not None else ast.walk(tree))
+    return bool(risky) and any(
+        isinstance(n, ast.Name) and n.id in risky and isinstance(n.ctx, ast.Load)
+        for n in _fixed_eval_module_init_nodes(tree)
     )
 
 
@@ -5298,17 +5288,21 @@ def _fixed_eval_interpreter_payload(node, name):
     try:
         if len(code.encode("utf-8")) > 16 * 1024:
             return None
-    except UnicodeEncodeError:
-        return None
-    try:
         return ast.parse(code, mode="eval" if name == "eval" else "exec")
-    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+    except (
+        UnicodeEncodeError,
+        SyntaxError,
+        ValueError,
+        TypeError,
+        MemoryError,
+        RecursionError,
+    ):
         return None
 
 
 def _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes=None):
     aliases = _fixed_eval_interpreter_aliases(tree, nodes)
-    for node in nodes if nodes is not None else ast.walk(tree):
+    for node in nodes if nodes is not None else fast_ast_nodes(tree):
         name = _fixed_eval_interpreter_call(node, aliases)
         if name is None:
             continue
@@ -5318,81 +5312,76 @@ def _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes=None):
                 return True
             continue
         if isinstance(nested, ast.Expression):
-            expression = ast.copy_location(ast.Expr(value=nested.body), nested.body)
-            nested = ast.Module(body=[expression], type_ignores=[])
+            nested = ast.Module(
+                body=[ast.copy_location(ast.Expr(value=nested.body), nested.body)],
+                type_ignores=[],
+            )
         if _fixed_eval_builtin_provider_risk(nested, depth + 1):
             return True
     return False
 
 
 def _fixed_eval_local_init_call_risk(tree, parents, nodes=None):
-    functions = {
-        node.name: node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    funcs = {
+        n.name: n
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    classes = {
-        node.name: _fixed_eval_class_init_hooks(node)
-        for node in tree.body
-        if isinstance(node, ast.ClassDef)
+    clss = {
+        n.name: _fixed_eval_class_init_hooks(n)
+        for n in tree.body
+        if isinstance(n, ast.ClassDef)
     }
-    if not functions and not classes:
+    if not funcs and not clss:
         return False
     aliases = _fixed_eval_interpreter_aliases(tree, nodes)
-    unresolved_classes = {
-        name for name, (_, unresolved) in classes.items() if unresolved
-    }
-    class_aliases = _fixed_eval_local_class_aliases(tree, unresolved_classes)
-    constructor_names = unresolved_classes | class_aliases
+    unresolved = {n for n, (_, u) in clss.items() if u}
+    ctors = unresolved | _fixed_eval_local_class_aliases(tree, unresolved)
+    sums = {n: [_fixed_eval_callable_summary(fn, aliases)] for n, fn in funcs.items()}
+    for n, (hs, _) in clss.items():
+        sums.setdefault(n, []).extend(
+            _fixed_eval_callable_summary(h, aliases) for h in hs
+        )
     risky = set()
-    for _ in range(len(functions) + len(classes) + 1):
-        added = _fixed_eval_local_function_risks(
-            functions, aliases, risky, constructor_names
-        )
-        added |= _fixed_eval_local_class_risks(
-            classes, aliases, risky, constructor_names
-        )
+    for _ in range(len(sums) + 1):
+        targets = risky | ctors
+        added = {
+            n
+            for n, items in sums.items()
+            if n not in risky and any(d or c & targets for d, c in items)
+        }
         if not added:
             break
-    return _fixed_eval_module_init_constructor_call(
-        tree, constructor_names, parents, nodes
-    ) or _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes)
+        risky |= added
+    return _fixed_eval_module_init_constructor_call(tree, ctors, parents, nodes) or (
+        _fixed_eval_module_init_risky_reference(tree, risky, parents, nodes)
+    )
 
 
 def _fixed_eval_builtin_provider_risk(tree, depth=0):
-    """Reject source-visible provider writes and opaque module-init eval/exec effects.
-
-    Dynamic sinks inside function bodies remain separate alerts; this source
-    profile does not establish runtime isolation or order across invocations.
-    """
+    """Reject source-visible provider writes and opaque module-init eval/exec effects."""
     if depth > 4:
         return True
-    # Snapshot only this invocation. Never reuse a walk across tree edits or nested payloads.
-    nodes = tuple(ast.walk(tree))
-    builtins_aliases, importlib_aliases, sys_aliases, importer_aliases = (
-        _fixed_eval_builtin_aliases(tree, nodes)
-    )
-    if _fixed_eval_module_alias_escape(
-        tree, builtins_aliases | importlib_aliases | sys_aliases
-    ) or _fixed_eval_provider_alias_escape(
-        tree, builtins_aliases, importer_aliases, sys_aliases, nodes
-    ):
+    nodes = fast_ast_nodes(tree)
+    b_al, imp_al, s_al, im_al = _fixed_eval_builtin_aliases(tree, nodes)
+    if (
+        (b_al or imp_al or s_al)
+        and _fixed_eval_module_alias_escape(tree, b_al | imp_al | s_al)
+    ) or _fixed_eval_provider_alias_escape(tree, b_al, im_al, s_al, nodes):
         return True
-    for node in nodes:
-        if _fixed_eval_builtin_write(
-            node, builtins_aliases, importer_aliases, sys_aliases
+    for n in nodes:
+        if not isinstance(n, (ast.Name, ast.Attribute, ast.Subscript, ast.Call)):
+            continue
+        if (
+            _fixed_eval_builtin_write(n, b_al, im_al, s_al)
+            or _fixed_eval_builtin_reflection(n, b_al, imp_al, im_al, s_al)
+            or _fixed_eval_dynamic_import_risk(n, imp_al, im_al)
         ):
-            return True
-        if _fixed_eval_builtin_reflection(
-            node, builtins_aliases, importlib_aliases, importer_aliases, sys_aliases
-        ):
-            return True
-        if _fixed_eval_dynamic_import_risk(node, importlib_aliases, importer_aliases):
             return True
     parents = {}
-    if _fixed_eval_local_init_call_risk(tree, parents, nodes):
-        return True
-    return _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
+    return _fixed_eval_local_init_call_risk(
+        tree, parents, nodes
+    ) or _fixed_eval_nested_interpreter_risk(tree, depth, parents, nodes)
 
 
 def _fixed_eval_workspace_python_rows(source_rows):
