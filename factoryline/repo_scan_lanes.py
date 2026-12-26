@@ -305,7 +305,7 @@ class _KeptScanRows:
         self.stats, self.reused, self.clean = stats, reused, clean
         self.unchanged = unchanged
         self.rows, self.second, self.bound = {}, {}, set()
-        self.written, self.cost = -math.inf, 0
+        self.written, self.cost, self.reserve = -math.inf, 0, 0.5
 
     def _stamp(self):
         """See an edit even when a stopped scan never reaches its final check."""
@@ -389,12 +389,14 @@ class _KeptScanRows:
     def _save(self, now=False):
         """Aim to spend about a twentieth of the scan on saving it."""
         start = time.monotonic()
-        if now or start - self.written >= min(
-            _KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost)
-        ):
+        gap = min(_KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost))
+        urgent = self.stats.get("_scan_deadline", math.inf) - start <= 15
+        if now or start - self.written >= gap or (urgent and self.cost < self.reserve):
             self._write()
             self.written = time.monotonic()
             self.cost = self.written - start
+            if urgent:
+                self.reserve -= self.cost
 
     def _write(self):
         kept = {"first": self.first, "rows": self.rows, "second": self.second}

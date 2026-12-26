@@ -47,6 +47,7 @@ from collections import OrderedDict, defaultdict
 
 from . import database_context_audit as _dca
 from .database_context_audit import (
+    _DB_EXEC_ATTRS,
     _db_tree_meta,
     _DB_PROJECTION,
     _db_module_nodes,
@@ -817,6 +818,8 @@ def _fp_is_plain_leaf(
     """Return exact subtree size (1 or 2) for stdlib leaf AST nodes, else 0."""
     t = type(node)
     if t in leaf_types:
+        if t is ast.Constant and not _is_plain_const(node):
+            return 0
         return 0 if "_fields" in node.__dict__ else 1
     if t is name_t:
         ndict = node.__dict__
@@ -4100,7 +4103,11 @@ def _db_python_collect_bounds(nodes, symbols):
     effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
     store_del = (ast.Store, ast.Del)
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    skip = (ast.Load, *store_del, ast.Constant)
     for node in nodes:
+        nt = type(node)
+        if nt in skip or (nt is ast.Attribute and type(node.ctx) is ast.Load):
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
             bound.add(node.id)
         elif isinstance(node, ast.arg):
@@ -5097,31 +5104,20 @@ def _db_python_execute_receiver_name(receiver, connections):
     return None
 
 
-_DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
-
-
 def _db_node_has_db_activity(node, symbols):
     """Return True if a top-level def/class can possibly emit DB queries or gaps."""
     pending, stock = [node], _stock_ast_fields()
-    leaf = (ast.Name, ast.Load, ast.Store, ast.Del)
     while pending:
         n = pending.pop()
         if (
             (isinstance(n, ast.Attribute) and n.attr in _DB_EXEC_ATTRS)
             or (symbols and isinstance(n, ast.Name) and n.id in symbols)
             or (isinstance(n, ast.Call) and getattr(n, "_db_callee_context", None))
-            or (
-                isinstance(n, _FUNCTION_NODES)
-                and getattr(n, "_db_field_contexts", None)
-            )
+            or (isinstance(n, _FUNCTION_NODES) and getattr(n, "_db_field_contexts", 0))
             or (isinstance(n, (ast.Import, ast.ImportFrom)) and _db_import_bindings(n))
         ):
             return True
-        if not (
-            stock
-            and "_fields" not in n.__dict__
-            and (type(n) in leaf or _is_plain_const(n))
-        ):
+        if not stock or not _fp_is_plain_leaf(n):
             _push_ast_children(n, pending, stock)
     return False
 

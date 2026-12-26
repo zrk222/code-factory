@@ -9590,3 +9590,118 @@ def test_verified_snapshot_ast_rejects_mutated_tree_and_replaced_ast_parse(monke
         is False
     )
     assert custom_calls == [(raw, "getattr")]
+
+
+def test_fast_subtree_ast_sizes_reads_live_fields_and_rejects_self_override(
+    monkeypatch,
+):
+    import factoryline.import_context as ic
+
+    assert not hasattr(ic, "_FP_FIELDS_CACHE")
+    warm = ast.parse("x = 1")
+    warm_sizes = ic._fast_subtree_ast_sizes(warm)
+    warm_fp = ic._uncached_structural_ast_fingerprint(warm)
+
+    # Warmed ast.Module with instance _fields self-reference must detect the cycle.
+    cyclic = ast.parse("x = 1")
+    cyclic._fields = ("body", "self_ref")
+    cyclic.self_ref = cyclic
+    assert ic._fast_subtree_ast_sizes(cyclic) == {}
+    with pytest.raises(ValueError, match="cyclic AST structural fields"):
+        ic._uncached_structural_ast_fingerprint(cyclic)
+
+    # Warmed ast.Module with instance _fields extra child must reflect new structure.
+    extended = ast.parse("x = 1")
+    extended._fields = ("body", "extra")
+    extended.extra = ast.parse("y = 2").body[0]
+    assert ic._fast_subtree_ast_sizes(extended)[id(extended)] > warm_sizes[id(warm)]
+    assert ic._uncached_structural_ast_fingerprint(extended) != warm_fp
+
+    # Distinct custom AST layouts must not leak across classes or class mutations.
+    class CustomA(ast.AST):
+        _fields = ("a",)
+
+    class CustomB(CustomA):
+        _fields = ("a", "b")
+
+    ca = CustomA(a=ast.Constant(1))
+    cb = CustomB(a=ast.Constant(1), b=ast.Constant(2))
+    assert ic._fast_subtree_ast_sizes(ca)[id(ca)] == 2
+    assert ic._fast_subtree_ast_sizes(cb)[id(cb)] == 3
+    CustomA._fields = ("a", "c")
+    ca.c = ast.Constant(3)
+    assert ic._fast_subtree_ast_sizes(ca)[id(ca)] == 3
+
+    exec_stmt = ast.parse("conn.execute('SELECT 1')").body[0]
+
+    # Overridden _fields on Constant/Name/Load leaves must still be traversed.
+    for leaf in (ast.Constant(value=1), ast.Name(id="x", ctx=ast.Load()), ast.Load()):
+        leaf._fields = (*leaf._fields, "hidden")
+        leaf.hidden = exec_stmt
+        assert ic._db_node_has_db_activity(leaf, {}) is True
+    assert ic._db_node_has_db_activity(ast.Constant(value=1), {}) is False
+    assert (
+        ic._db_node_has_db_activity(ast.Constant(value=1), {"sqlite3": "sqlite3"})
+        is False
+    )
+
+    # Non-plain Constant holding AST or list[AST] must still be traversed.
+    assert ic._db_node_has_db_activity(ast.Constant(value=exec_stmt), {}) is True
+    assert ic._db_node_has_db_activity(ast.Constant(value=[exec_stmt]), {}) is True
+
+    # Slotted AST subclass without __dict__ must not crash.
+    class SlottedAttr(ast.Attribute):
+        __slots__ = ()
+
+        def __init__(self):
+            pass
+
+        attr = "execute"
+
+    assert ic._db_node_has_db_activity(SlottedAttr(), {}) is True
+
+    # Monkeypatched ast.iter_child_nodes must be honored even on plain leaf nodes.
+    orig_iter = ast.iter_child_nodes
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            ast,
+            "iter_child_nodes",
+            lambda node: (exec_stmt,) if type(node) is ast.Load else orig_iter(node),
+        )
+        got = ic._db_node_has_db_activity(ast.Load(), {})
+    assert got is True
+
+    # _db_python_collect_bounds must match store/del/load & subclass semantics.
+    class StoreSub(ast.Store):
+        pass
+
+    class AttrSub(ast.Attribute):
+        pass
+
+    load_attr = ast.Attribute(
+        value=ast.Name("s", ast.Load()), attr="connect", ctx=ast.Load()
+    )
+    store_attr = ast.Attribute(
+        value=ast.Name("s", ast.Load()), attr="connect", ctx=StoreSub()
+    )
+    sub_attr = AttrSub(value=ast.Name("s", ast.Load()), attr="connect", ctx=ast.Store())
+    nodes = [ast.Constant(1), ast.Load(), ast.Name("x", StoreSub()), load_attr]
+    assert ic._db_python_collect_bounds(nodes, {"s": "sqlite3"}) == ({"x"}, set())
+    for target in (store_attr, sub_attr):
+        bound, mutated = ic._db_python_collect_bounds([target], {"s": "sqlite3"})
+        assert bound == {"s"}
+        assert mutated == {"sqlite3"}
+
+
+def test_ast_shortcuts_preserve_nonstandard_fields_and_sqlite_operations():
+    from factoryline import import_context as ic
+
+    cyclic = ast.Constant(value=None)
+    cyclic.value = cyclic
+    assert ic._fast_subtree_ast_sizes(cyclic) == {}
+    ctx = ast.Load()
+    ctx._fields = ("hidden",)
+    ctx.hidden = ast.parse("conn.execute('SELECT 1')").body[0]
+    assert ic._db_node_has_db_activity(ast.Name("x", ctx), {})
+    for method in ("execute", "executemany", "executescript"):
+        assert ic._db_tree_meta(ast.parse(f"conn.{method}()"))[0]

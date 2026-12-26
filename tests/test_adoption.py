@@ -8772,6 +8772,60 @@ def test_kept_scan_rows_stop_when_a_source_changes_during_the_scan(
     unit.write_text(original)
 
 
+def test_kept_rows_survive_a_stall_after_a_fast_burst_near_deadline(
+    tmp_path, monkeypatch
+):
+    from hashlib import sha256
+
+    from factoryline import repo_scan_lanes as lanes
+
+    clock = [80.0]
+    monkeypatch.setattr(lanes.time, "monotonic", lambda: clock[0])
+    paths = [tmp_path / f"m{i}.py" for i in range(7)]
+    captured = {p: f"x = {i}\n".encode() for i, p in enumerate(paths)}
+    sources = []
+    for path, raw in captured.items():
+        path.write_bytes(raw)
+        sources.append({"path": path.name, "sha256": sha256(raw).hexdigest()})
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", sources))
+
+    def start():
+        stats = {"_scan_deadline": 90.0}
+        kept = lanes._KeptScanRows(memo, stats, [], None, lambda: True)
+        kept.start(tmp_path, captured, {})
+        return kept
+
+    current = start()
+    for path in paths[:-1]:
+        current.keep(path, (None, [], "audited"))
+        clock[0] += 0.075
+    # Last file stalls. No final callback runs before the supervisor stops it.
+    retry = start()
+    assert set(retry.rows) == {p.name for p in paths[:-1]}
+    assert retry.lookup(paths[-1].name, None, None, None) is None
+
+
+def test_deadline_checkpoint_throttles_expensive_disk_writes(tmp_path, monkeypatch):
+    from factoryline import repo_scan_lanes as lanes
+
+    clock, writes = [80.0], []
+
+    def slow_write(self):
+        writes.append(clock[0])
+        clock[0] += 0.3
+
+    monkeypatch.setattr(lanes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(lanes._KeptScanRows, "_write", slow_write)
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+    kept = lanes._KeptScanRows(memo, {"_scan_deadline": 90.0}, [], None, lambda: True)
+    for _ in range(50):
+        kept._save()
+    assert writes == [80.0]
+    clock[0] = 87.0
+    kept._save()
+    assert writes == [80.0, 87.0]
+
+
 def test_kept_rows_are_saved_on_a_schedule_that_grows_with_their_cost(
     tmp_path, monkeypatch
 ):
