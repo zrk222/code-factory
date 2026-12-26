@@ -81,6 +81,9 @@ def live_deadline(row, coverage=None):
         "Python fixture context",
         "Python project contracts",
         "Python file analysis",
+        "Python spawn analysis",
+        "Python fork analysis",
+        "Python serial analysis",
         "fast checks",
     )
     if (

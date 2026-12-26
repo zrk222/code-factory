@@ -8026,7 +8026,7 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     retained = {path: b"value = 1\n"}
     trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
     source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
-    known = scan_snapshot_provider._spawn_precomputed_fingerprints(source)
+    known = scan_pool._spawn_precomputed_fingerprints(source)
     assert known == {(path, source.inventory[path]): fingerprints[path]}
     calls = []
     original = audit._oracle_tree_fingerprint
@@ -9894,6 +9894,54 @@ def test_spawn_worker_model_cache_reuses_subchunks_and_rejects_drift(
     assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not cached_entry[1]
 
 
+def test_compressed_whole_project_builds_each_worker_snapshot_once(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    from factoryline import worker_budget
+
+    retained = {tmp_path / f"{i}.py": b"#" * (200 + i) for i in range(96)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    source = SimpleNamespace(snapshots=retained)
+    submitted, progress, sizes, phases = [], [], [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            assert chunk[5] == tuple(retained)
+            assert scan_snapshot_provider._restore_scan_sources(chunk[1]) == retained
+            submitted.append(chunk)
+            future = Future()
+            future.set_result(([(job[0], "worker") for job in chunk[6]], None))
+            return future
+
+    def pool(size):
+        sizes.append(size)
+        return Pool()
+
+    # Two child snapshots fit. A compressed model cannot be reused across chunks.
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 12_000)
+    monkeypatch.setattr(
+        worker_budget, "scan_progress", lambda **e: phases.append(e["phase"])
+    )
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(
+        scan_pool, "scan_file_progress", lambda p, r: progress.append((p, r))
+    )
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {"source": source}, lambda *_: "parent"
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert len(submitted) == 2 and sizes == [2]
+    assert phases == ["Python spawn analysis"]
+    assert sorted(progress) == sorted(rows)
+    lengths = [len(retained[p]) for p, role in progress if role == "parent"]
+    assert lengths and lengths == sorted(lengths) and progress[0][1] == "parent"
+
+
 def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed(
     tmp_path, monkeypatch
 ):
@@ -10038,7 +10086,9 @@ def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
         "pkg/mod.py", ast.parse(ordered), ordered
     )
     assert [f["line"] for f in hits if f["code"] == "QUALITY_PRODUCTION_MOCK"] == [
-        4, 10, 11
+        4,
+        10,
+        11,
     ]
 
     # 2. _security_scope_request_aliases preserves local import & global shadowing inside functions.

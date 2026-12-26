@@ -9852,7 +9852,14 @@ def test_static_clean_requires_launch_check_coverage():
 
 @pytest.mark.parametrize(
     "phase",
-    ["Python import context", "Python fixture context", "Python project contracts"],
+    [
+        "Python import context",
+        "Python fixture context",
+        "Python project contracts",
+        "Python spawn analysis",
+        "Python fork analysis",
+        "Python serial analysis",
+    ],
 )
 def test_live_deadline_shows_true_coverage_without_raw_output(
     tmp_path, monkeypatch, phase

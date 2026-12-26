@@ -3329,6 +3329,8 @@ def last_scan_dispatch():
 
 def note_scan_dispatch(**fields):
     """Record how per-file scans ran. Reports carry it outside audit_sha256."""
+    if fields.get("mode") in ("serial", "fork"):
+        worker_budget.scan_progress(phase=f"Python {fields['mode']} analysis")
     record = _SCAN_DISPATCH.get()
     if record is not None:
         record.update(fields)
@@ -3461,12 +3463,12 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
-def _dispatch_spawn_chunks(chunks, jobs, retained, workers, replicas, scan):
+def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
     local = (jobs, scan, retained)
-    pool_size = replicas if _use_windowed_dispatch(chunks, local, replicas) else workers
+    worker_budget.scan_progress(phase="Python spawn analysis")
     pool = None
     try:
-        pool = worker_budget.persistent_spawn_pool(pool_size)
+        pool = worker_budget.persistent_spawn_pool(replicas)
         return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
     except _LocalScanError as exc:
         raise exc.cause from None
@@ -3486,13 +3488,23 @@ def _finish_spawn_batch(parts, jobs, replicas, model):
     return _merge_spawned_chunks(model, parts, order=order)
 
 
+def _spawn_precomputed_fingerprints(source):
+    """Extract (path, sha256) -> structural_ast_fingerprint pairs from a verified model."""
+    fps = getattr(source, "producer_fingerprints", None)
+    if not fps:
+        return None
+    inv = getattr(source, "inventory", {})
+    return {
+        (p, inv[p]): fp for p, fp in fps.items() if p in inv and isinstance(fp, str)
+    }
+
+
 def map_scan_jobs_spawned(
     jobs, workspace, retained, patterns, security_only, model, scan=None
 ):
     """Run fresh per-file scans on a persistent spawn pool; None means scan serially."""
     from .credential_role_constructor_provider import (
         _SPAWN_WIRE_BYTES,
-        _spawn_precomputed_fingerprints,
         _spawn_scan_chunks,
     )
 
@@ -3522,7 +3534,7 @@ def map_scan_jobs_spawned(
         if chunks is None:
             return note_scan_dispatch(fallback="context not transferable")
         replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
-        parts = _dispatch_spawn_chunks(chunks, jobs, retained, workers, replicas, scan)
+        parts = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
         return _finish_spawn_batch(parts, jobs, replicas, model)
     finally:
         _SPAWN_JOB_LOCK.release()
