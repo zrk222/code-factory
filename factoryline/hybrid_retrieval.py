@@ -31,9 +31,10 @@ import sqlite3
 import subprocess
 import threading
 import time
-from typing import Iterable, Iterator
+from typing import TYPE_CHECKING, Iterable, Iterator
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from . import CodedRuntimeError
 
@@ -197,8 +198,20 @@ def _path_tokens(rel_path: str) -> str:
     return " ".join(identifier_tokens(re.sub(r"[/\\.\-]", " ", rel_path)))
 
 
+def _numpy():
+    try:
+        import numpy
+    except ImportError as exc:
+        raise HybridIndexError(
+            "E_VECTOR_DEPENDENCY",
+            'Install vector support with pip install "factoryline-code-factory[precision]"',
+        ) from exc
+    return numpy
+
+
 def embed_text(text: str, dim: int = VECTOR_DIM) -> np.ndarray:
     """Deterministic signed feature-hashing embedding (identifiers + trigrams)."""
+    np = _numpy()
     vector = np.zeros(dim, dtype=np.float32)
     for token in identifier_tokens(text):
         _hash_into(vector, token, 1.0)
@@ -749,6 +762,7 @@ def _semantic_ranking(db, text):
         raise HybridIndexError(
             "E_VECTOR_CORRUPT", "stored vector has unexpected byte size"
         )
+    np = _numpy()
     matrix = np.frombuffer(b"".join(row[1] for row in rows), dtype=np.float32)
     scores = matrix.reshape(len(rows), VECTOR_DIM) @ embed_text(text)
     order = np.argsort(-scores, kind="stable")[:CANDIDATE_DEPTH]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 
 import numpy as np
@@ -691,6 +692,24 @@ def test_corrupt_vector_and_large_nul_query(tmp_path):
     with pytest.raises(hr.HybridIndexError) as exc:
         index.query("alpha")
     assert exc.value.code == "E_VECTOR_CORRUPT"
+
+
+def test_core_cli_works_without_precision_extras():
+    program = """
+import sys
+sys.modules["numpy"] = None
+from factoryline.cli import _build_parser
+from factoryline.precision_memory import run
+parser = _build_parser()
+assert parser.parse_args(["doctor"]).cmd == "doctor"
+args = parser.parse_args(["precision", "index-sync", "--tenant", "test", "--scope", "repo"])
+assert run(args) == 2
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", program], capture_output=True, text=True, timeout=30
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "factoryline-code-factory[precision]" in proc.stderr
 
 
 def test_cli_precision_end_to_end(tmp_path, capsys):

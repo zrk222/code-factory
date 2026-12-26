@@ -31,7 +31,6 @@ import sys
 import tempfile
 from typing import Any, Callable, Iterable, Sequence
 
-import numpy as np
 
 from . import CodedRuntimeError
 from .continuity import (
@@ -45,6 +44,7 @@ from .continuity import (
 from .hybrid_retrieval import (
     VECTOR_DIM,
     HybridIndexError,
+    _numpy,
     embed_text,
     split_source_lines,
 )
@@ -1007,6 +1007,7 @@ def _run_apply(args):
 def _run_index(args):
     from .hybrid_retrieval import HybridIndex
 
+    _numpy()
     index = HybridIndex(args.root, args.tenant, args.scope)
     if args.precision_cmd == "index-sync":
         return index.sync()
@@ -1064,7 +1065,8 @@ def index_continuity_vector(
         raise PrecisionMemoryError("E_VECTOR_INPUT", "record_id and text are required")
     path = _continuity_vec_path(root, tenant_id, scope_ref)
     path.parent.mkdir(parents=True, exist_ok=True)
-    vectors: dict[str, np.ndarray] = {}
+    np = _numpy()
+    vectors = {}
     if path.is_file():
         with np.load(path, allow_pickle=False) as loaded:
             vectors = {k: loaded[k] for k in loaded.files}
@@ -1099,6 +1101,7 @@ def search_continuity_vectors(
         return []
     qvec = embed_text(query_text, dim=VECTOR_DIM)
     hits: list[dict[str, Any]] = []
+    np = _numpy()
     with np.load(vec_path, allow_pickle=False) as loaded:
         for rid, rec in allowed.items():
             if rid not in loaded.files:
@@ -1131,6 +1134,7 @@ def two_stage_rerank(
     if not candidates:
         return []
     qvec = embed_text(query_text, dim=VECTOR_DIM)
+    np = _numpy()
     rescored = []
     for item in candidates[:60]:
         text = str(item.get("symbol", "")) + " " + str(item.get("rel_path", ""))
