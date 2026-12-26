@@ -1185,6 +1185,7 @@
     .foundry-floor {margin:0 0 14px;padding:10px 12px;border-radius:12px;border:1px solid var(--border);background:var(--panel);display:grid;gap:6px}
     .foundry-top {justify-content:space-between;font-size:.9rem}
     .foundry-title-wrap {flex:1 1 160px}
+    .check-signal {display:none}
     .foundry-status-pill {color:var(--muted)}
     .foundry-floor[data-cooking="true"] .foundry-status-pill {color:var(--warm)}
     .foundry-floor[data-alert="true"] .foundry-status-pill {color:var(--danger)}
@@ -1903,11 +1904,20 @@
     [data-cf-mode="factory"] .foundry-top {
       grid-row:1;z-index:1;min-height:23px;margin:5px 8px 0;padding:0 3px 0 7px;border:1px solid var(--border-strong);
       border-left:3px solid var(--muted);border-radius:6px;background:var(--plate);
-      font-size:.8rem;line-height:1.3;gap:2px 6px;align-self:start;
+      font-size:.8rem;line-height:1.5;gap:2px 6px;align-self:start;
     }
     [data-cf-mode="factory"] .foundry-title-wrap {gap:1px 7px;padding-block:1px}
+    [data-cf-mode="factory"] .check-label {display:inline-flex;align-items:center;gap:5px}
+    [data-cf-mode="factory"] .check-signal {display:block;color:var(--muted)}
+    .check-signal path {display:none}
+    #foundry-floor:not([data-paused=true],[data-alert=true],[data-cooking=true],[data-waiting=true],[data-sealed=true]) [data-signal=idle],
+    #foundry-floor[data-paused=true] [data-signal=paused] {display:inline}
+    #foundry-floor:not([data-paused=true])[data-alert=true] [data-signal=alert] {display:inline;color:var(--danger)}
+    #foundry-floor:not([data-paused=true],[data-alert=true])[data-cooking=true] [data-signal=cooking],
+    #foundry-floor:not([data-paused=true],[data-alert=true],[data-cooking=true])[data-waiting=true] [data-signal=waiting] {display:inline;color:var(--warm)}
+    #foundry-floor:not([data-paused=true],[data-alert=true],[data-cooking=true],[data-waiting=true])[data-sealed=true] [data-signal=sealed] {display:inline;color:var(--accent)}
     [data-cf-mode="factory"] #foundry-floor #foundry-jump {
-      position:relative;min-height:24px;padding:1px 7px;font-size:inherit;line-height:1.25;
+      position:relative;min-height:24px;padding:1px 7px;font-size:inherit;line-height:1.5;
     }
     [data-cf-mode="factory"] #foundry-jump::after {content:"";position:absolute;inset:-5px -2px}
     [data-cf-mode="factory"] [data-cooking="true"] .foundry-top {border-left-color:var(--warm)}
@@ -1961,8 +1971,8 @@
       font-size:.86rem;
     }
     [data-cf-mode="factory"] .foundry-stage-pills button {
-      position:relative;min-height:39px;padding:1px 2px;border-radius:0;background:var(--panel);
-      color:var(--text);line-height:1.25;box-shadow:inset 0 3px 0 transparent;
+      position:relative;min-height:39px;padding:0 2px;border-radius:0;background:var(--panel);
+      color:var(--text);font-size:max(12px,.8rem);line-height:1.5;box-shadow:inset 0 3px 0 transparent;
     }
     [data-cf-mode="factory"] .foundry-stage-pills button::after {content:"";position:absolute;inset:-5px 0 0}
     [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
@@ -2185,7 +2195,7 @@
       .foundry-stage-pills {gap:2px;background:var(--fx-edge);border-top:2px solid var(--fx-edge)}
       .foundry-stage-pills button {background:var(--fx-key),var(--panel-2);font-family:var(--fx-label);letter-spacing:.03em}
       .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:var(--fx-key),color-mix(in srgb,var(--accent) 14%,var(--panel-2))}
-      .stage-level {width:fit-content;margin:1px auto 0;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0;line-height:1.2}
+      .stage-level {width:fit-content;margin:0 auto;padding:0 5px;gap:1px 5px;font-family:system-ui,sans-serif;letter-spacing:0;line-height:1.5}
       .stage-pips i[data-lit="true"] {background:var(--fx-ok);border-color:var(--fx-ok)}
       #focus-step {
         padding:0 12px 0 20px;border:1px solid var(--fx-edge);border-radius:6px;color:var(--text);
@@ -2278,9 +2288,10 @@
         #foundry-floor :is(#stage-tip,#focus-step,#summary) {margin-top:6px}
         #foundry-floor #summary {gap:5px}
         #foundry-floor #summary .stat-card:not(.stat-tokens) {display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;align-content:center;gap:0;height:auto;min-height:37px;padding:0 2px;overflow:visible}
-        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;margin:0;font-size:1.05rem;line-height:1.18}
-        #foundry-floor #summary .stat-label {gap:0;line-height:1.2;order:2}
-        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:1.2;white-space:nowrap}
+        #foundry-floor #summary #attention-card:has(#prior-checks:not([hidden])) {min-height:52px}
+        #foundry-floor #summary .stat-card:not(.stat-tokens) .stat-value {min-width:2.4em;margin:0;font-size:1rem;line-height:normal}
+        #foundry-floor #summary .stat-label {gap:0;line-height:normal;order:2}
+        #foundry-floor #summary .stat-label .stat-jump {min-height:0;padding:0;font-stretch:75%;letter-spacing:0;line-height:normal;white-space:nowrap}
         #foundry-floor #summary .stat-label .stat-jump::after {inset:-5px 0}
         #foundry-floor #summary .stat-label .stat-jump::before {display:none}
         /* Earlier unverified runs get their own row, and a tap area that starts below the tile's own button. */
@@ -2325,18 +2336,26 @@
       &[data-panel="true"] .brick[data-brick="redteam"] {grid-template-columns:40px minmax(0,1fr) auto}
       &[data-panel="true"] .brick-slot {--belt-reach:-6px}
       &[data-panel="true"] .brick-slot:is(:nth-child(3n+1),:last-child) {--belt-reach:0px}
-      @media(min-width:881px) {.bar .controls :is(button,#appforge-gallery) {padding-inline:6px}}
+      header.bar {padding-block:5px}
+      header.bar #connection,header.bar .controls :is(button,#appforge-gallery) {
+        position:relative;min-height:29px;height:auto;padding-block:2px;line-height:1.5;
+      }
+      @media(min-width:881px) {.bar .controls :is(button,#appforge-gallery) {padding-inline:5px}}
       @media(max-width:880px),(pointer:coarse) {
-        /* Header and HUD keys are drawn at 36 px and answer a 44 px tap, so the next action stays high on the page. */
-        header.bar {row-gap:8px}
-        .bar button,#appforge-gallery,.game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
+        /* Preserve the tap area outside the drawn key. Reserve the space between rows. */
+        header.bar,header.bar .controls {row-gap:15px}
+        header.bar button::before,#appforge-gallery::after {content:"";position:absolute;inset:-9px 0}
+        header.bar #cf-home::after {inset:-14px -8px}
+        #foundry-floor #foundry-jump {min-height:35px;padding:1px 8px}
+        #foundry-floor #foundry-jump::after {inset:-6px -2px}
+        .game-hud button,.pipe-key-btn {position:relative;height:auto;min-height:36px}
         .live-flow-tag {row-gap:8px}
         #foundry-mode-switch {overflow:visible}
-        :is(.bar button,.game-hud button,.pipe-key-btn)::before,#appforge-gallery::after {content:"";position:absolute;inset:-5px 0}
+        :is(footer.bar button,.game-hud button,.pipe-key-btn)::before {content:"";position:absolute;inset:-5px 0}
         #prior-checks::after {inset:0 0 -24px}
         #meter-open {position:relative}
         #meter-open::after {content:"";position:absolute;inset:-13px -4px -11px}
-        :is(#foundry-jump,.pilot button,.filters .chip,.brief :is(a,button),.history-toggle,.panel-head button,
+        :is(.pilot button,.filters .chip,.brief :is(a,button),.history-toggle,.panel-head button,
           .actions button,#auto-audit button,#ops-strip button,main summary,.timeline button,.trail-body button:not(.award),#studio-proof,.cf-support a,#panel-nav button,.search:not(textarea)) {min-height:44px}
       }
       @media(min-width:521px) and (max-width:900px) {
@@ -2345,12 +2364,23 @@
         .brick .glyph {height:38px;margin:0}
       }
       @media(max-width:520px) {
-        header.bar {padding:4px 5px 5px;gap:8px 3px}
+        header.bar {padding:8px 5px 3px;column-gap:3px}
+        header.bar .brand {flex:1 0 auto;max-width:100%}
+        header.bar .brand h1 {white-space:normal}
         .brand h1 {font-size:.95rem}
         :is(.cf-mode-pill,#foundry-mode-switch) {padding:0;gap:1px}
         .bar :is(button,.pill) {font-stretch:75%;letter-spacing:0}
-        .bar .controls button:is([data-cf-set-mode],#foundry-style-solo,#foundry-style-enterprise,#factory-tools,#pause,#check-settings) {padding-inline:4px}
-        .bar .controls :is(#appforge-gallery,#theme-toggle,#check-settings) {width:34px;min-width:34px;padding:3px}
+        .bar .controls button:is([data-cf-set-mode],#foundry-style-solo,#foundry-style-enterprise,#factory-tools,#pause,#check-settings) {padding-inline:3px}
+        .bar .controls :is(#appforge-gallery,#theme-toggle,#check-settings,#share-report-btn) {width:28px;min-width:28px;padding:2px}
+        @media(max-width:440px) {
+          header.bar,header.bar .controls {row-gap:17px}
+          header.bar .controls :is(#turbo-settings-bar,#foundry-mode-switch) button {padding-inline:2px}
+          header.bar .controls #pause {order:0}
+          #share-report-btn {order:-1}
+          #pause span {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+          #game-hud {margin-top:10px}
+        }
+        @media(max-width:349px) {header.bar .brand {flex-basis:100%}}
         &:not([data-panel="true"]) .brick-slot {padding:0 0 0 17px}
         &:not([data-panel="true"]) .lane:not([data-route]) {row-gap:6px}
         &:not([data-panel="true"]) .lane {padding-bottom:2px}
@@ -2535,7 +2565,7 @@
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
           <span class="mode-text">Dark mode</span><span class="report-track" aria-hidden="true"></span>
         </button>
-        <button id="pause" type="button">Pause updates</button>
+        <button id="pause" type="button">Pause<span> updates</span></button>
       </div>
     </header>
 
@@ -2920,7 +2950,17 @@
       <section id="foundry-floor" class="foundry-floor" data-cooking="false" data-alert="false" data-tone-mode="solo" aria-label="Live verification line">
         <div class="foundry-top">
           <div class="foundry-title-wrap">
-            <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
+            <span class="check-label">
+              <svg class="check-signal" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path data-signal="idle" d="M4 2h8l4 4v12H4z M12 2v5h4 M7 10h6 M7 14h4"/>
+                <path data-signal="paused" d="M10 2a8 8 0 1 0 .01 0 M8 7v6 M12 7v6"/>
+                <path data-signal="cooking" d="M2 7V3h4 M14 3h4v4 M18 13v4h-4 M6 17H2v-4 M2 10h16"/>
+                <path data-signal="waiting" d="M5 2h10v3l-4 5 4 5v3H5v-3l4-5-4-5z M6 5h8"/>
+                <path data-signal="sealed" d="M10 2a8 8 0 1 0 .01 0 M6 10l3 3 5-6"/>
+                <path data-signal="alert" d="M10 2 19 18H1z M10 8v4 M10 15v.1"/>
+              </svg>
+              <strong id="foundry-status-pill" class="foundry-status-pill">Ready</strong>
+            </span>
             <span id="foundry-now-cooking">Waiting for local activity</span>
             <strong id="foundry-handoff-chip" hidden></strong>
           </div>
@@ -3752,7 +3792,7 @@
       document.querySelector("main").dataset.paused = String(paused);
       paintFoundryFloor();
       if (latestLive) paintFocus(latestLive);
-      pause.textContent = compactPanel ? (paused ? "Resume" : "Pause") : (paused ? "Resume updates" : "Pause updates");
+      pause.firstChild.nodeValue = paused ? "Resume" : "Pause";
       if (paused) {
         clearTimeout(timer);
         stopStream();

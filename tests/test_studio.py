@@ -14455,6 +14455,43 @@ def test_live_reconnect_replaces_pending_request_and_recovers(tmp_path):
         assert page.evaluate("latestLive.restored && !failures && !inFlight && !!timer")
 
 
+def test_live_compact_factory_header_and_visible_next_step(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        expect(page.locator("#foundry-jump")).to_be_visible()
+        sizes = page.evaluate("""() => {
+          const header=document.querySelector("header.bar");
+          const keys=[...header.querySelectorAll("button,#appforge-gallery")].filter(b=>b.offsetWidth);
+          return [header.offsetHeight,Math.max(...keys.map(b=>b.offsetHeight)),
+            document.querySelector(".foundry-top").offsetHeight];
+        }""")
+        assert sizes[0] <= 115 and sizes[1] <= 30 and 34 <= sizes[2] <= 38, sizes
+        for state in ("idle", "cooking", "waiting", "sealed", "alert", "paused"):
+            visible = page.evaluate(
+                """state => {
+              const floor=document.querySelector("#foundry-floor");
+              for(const name of ["cooking","waiting","sealed","alert","paused"])
+                floor.dataset[name]=String(state===name);
+              return [...floor.querySelectorAll(".check-signal path")]
+                .filter(p=>getComputedStyle(p).display!=="none").map(p=>p.dataset.signal);
+            }""",
+                state,
+            )
+            assert visible == [state]
+        for width in (320, 360, 390, 456, 515, 768):
+            page.set_viewport_size({"width": width, "height": 686})
+            assert page.evaluate("""() => {
+              const bar=document.querySelector(".foundry-top");
+              const header=document.querySelector("header.bar");
+              const lamp=document.querySelector("#connection").getBoundingClientRect();
+              const adjacent=[...header.querySelectorAll("button,a")].filter(e=>e.offsetWidth);
+              return adjacent.every(e=>{
+                const r=e.getBoundingClientRect();
+                return r.bottom<=lamp.top || r.top>=lamp.bottom || r.right<=lamp.left || r.left>=lamp.right;
+              }) && [bar,header].every(e=>e.scrollWidth<=e.clientWidth)
+                && document.documentElement.scrollWidth<=innerWidth;
+            }"""), width
+
+
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
     from factoryline.telemetry import live_deadline
@@ -14507,6 +14544,8 @@ def test_live_factory_file_rack_and_cpu_samples(tmp_path):
             assert page.evaluate("""() => {
               const meter=document.querySelector("#output-rate");
               const card=document.querySelector("#token-savings");
+              // Each viewport gets its own series even if resizing crosses a second.
+              paintOutputRate(null);
               const height=card.offsetHeight;
               const sample={age:"current",source:"codex",rate_at:Math.floor(Date.now()/1000)-2,output_rate:16};
               paintOutputRate(sample);
