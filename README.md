@@ -252,12 +252,11 @@ lanes, denominators and limits.
 
 ## Launch Readiness Report
 
-[Preview the report checkout](https://code-factory-entitlements.vercel.app/report.html) for **US$29 total, once**. The intended report uses an existing scan to create a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. A live purchase and successful report retrieval remain unverified. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
+The report costs **US$29 total, once**. The intended report uses an existing scan to create a prioritized repair plan with coverage gaps, printable output and a signed receipt for the file hashes. Your scan stays on your device. A live purchase and successful report retrieval remain unverified. [Seven-day access and refund terms](docs/commercial-model.md#launch-readiness-report).
 
 ## Full Suite seats
 
-The published plan and checkout links are available. A live purchase, seat
-activation and refund have not yet been verified end to end.
+Test-mode checkout through seat activation and quota enforcement is awaiting provider verification. A live purchase and refund also remain unverified.
 
 **Basic stays free for everyone.** Since 0.54.2, local CLI audits are unlimited, including full workspace scans. No subscription or Assembly setup is required. In 0.54.1, full workspace scans still count from February 2, 2027 UTC. Staged checks, Auto-audit and First Proof stay free.
 
@@ -271,7 +270,7 @@ The allowances below cover Proof Agent workflows and explicitly metered integrat
 
 Prices are in US dollars. Stripe may show a local currency total. The Canadian dollar quote included a 4% currency conversion fee. Check the currency, conversion fee and total before confirming.
 
-[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01) · [Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)
+After receiving a seat token, run `factory commercial activate <token>`. Use `factory commercial scan --root . --json` for an explicitly metered scan. Use `factory status --json` to see the local seat, counters and next UTC reset.
 
 The documented key-claim process uses your checkout email within 30 minutes of payment. Live licence redemption has not yet been verified. If delivery fails, [contact support](mailto:rick@sudhi.app) with your receipt before paying again.
 
@@ -612,6 +611,6 @@ Historical [repository self-audit receipt](evidence/self-audit/quality-reassessm
 [Commercial availability](docs/COMMERCIAL_PACKAGING.md) ·
 [Documentation index](docs/DOCUMENTATION_INDEX.json)
 
-Like Code Factory? [Star on GitHub](https://github.com/zrk222/code-factory) or [leave a one-time tip on Stripe](https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00).
+Like Code Factory? [Star on GitHub](https://github.com/zrk222/code-factory).
 
 <!-- mcp-name: io.github.zrk222/code-factory -->

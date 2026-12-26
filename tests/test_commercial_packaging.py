@@ -2204,12 +2204,19 @@ def test_license_key_save_failure_rolls_back_memory(tmp_path, monkeypatch):
     )
 
 
-def test_license_key_activation_round_trip(monkeypatch, tmp_path):
+def test_license_key_activation_round_trip(monkeypatch, tmp_path, capsys):
     config, _material = _service_config(tmp_path)
     state = ServiceState(config.state_path)
     state.load()
     handle_stripe_event(_checkout_event(), config=config, state=state)
-    handle_stripe_event(_subscription_event(), config=config, state=state)
+    event = _subscription_event()
+    moment = LAUNCH_T0
+    item = event["data"]["object"]["items"]["data"][0]
+    item.update(
+        current_period_start=int(moment.timestamp()) - 30,
+        current_period_end=int((moment + timedelta(days=30)).timestamp()),
+    )
+    handle_stripe_event(event, config=config, state=state)
     license_key = state.mint_license_key(
         customer_id="cus_1", subject="rick@example.com"
     )
@@ -2238,7 +2245,7 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     _pin_test_issuer(monkeypatch, config.effective_trust_root())
     # the same key activates through the CLI and imports the entitlement
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
-    from factoryline.cli_enterprise import run_commercial
+    from factoryline.cli import main
 
     config.port = 0
     server = EntitlementHTTPServer(config)
@@ -2246,12 +2253,20 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     thread.start()
     try:
         port = server.server_address[1]
-        args = argparse.Namespace(
-            commercial_cmd="activate",
-            license_key=license_key,
-            service_url=f"http://127.0.0.1:{port}",
+        monkeypatch.chdir(tmp_path)
+        assert (
+            main(
+                [
+                    "commercial",
+                    "activate",
+                    license_key,
+                    "--service-url",
+                    f"http://127.0.0.1:{port}",
+                ]
+            )
+            == 0
         )
-        assert run_commercial(args) == 0
+        assert license_key not in capsys.readouterr().out
     finally:
         server.shutdown()
         server.server_close()
@@ -2261,6 +2276,54 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     assert len(loaded) == 1
     assert loaded[0].subject == "rick@example.com"
     assert not (tmp_path / "license-key").exists()
+
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", loaded[0].subject)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_OFFLINE", "1")
+    monkeypatch.delenv("FACTORY_COMMERCIAL_POLICY", raising=False)
+    monkeypatch.setattr("factoryline.utc_now", lambda: moment)
+    scan_args = dict(
+        subject=loaded[0].subject,
+        root=tmp_path,
+        staged=False,
+        deep=True,
+        version="0.56.1",
+        now=moment,
+    )
+    limit = cp.default_policy().paid_monthly_scans
+    _freeze_scan_clock(monkeypatch)
+    workspace = tmp_path / "scan-workspace"
+    workspace.mkdir()
+    (workspace / "example.py").write_text("def size(text):\n    return len(text)\n")
+    command = ["commercial", "scan", "--root", str(workspace), "--json"]
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["schema"] == "factory.repo-scan.v1"
+    with monkeypatch.context() as failure:
+        failure.setattr(
+            "factoryline.cli_first_lap._execute_scan_request",
+            lambda *_: ({"state": "INVALID"}, 2, False),
+        )
+        assert main(command) == 2
+        assert json.loads(capsys.readouterr().out)["state"] == "INVALID"
+    for _ in range(limit - 1):
+        settle_scan(admit_scan(**scan_args), outcome="completed")
+    assert main(command) == 2
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["decision"]["used"] == limit
+    assert refusal["decision"]["remaining"] == 0
+    assert "resets " in refusal["message"]
+    with pytest.raises(CommercialAdmissionError) as exc:
+        admit_scan(**scan_args)
+    assert f"{limit}/{limit}" in exc.value.message
+    assert cp.allowance_reset(cp.period_for(moment)) in exc.value.message
+    assert main(["status", "--root", str(tmp_path), "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)["commercial"]
+    assert status["seat"] == "full_suite"
+    assert status["usage"]["scans"]["used"] == limit
+    assert status["usage"]["scans"]["remaining"] == 0
+    assert status["usage"]["workflows"]["used"] == 0
+    assert loaded[0].subject not in json.dumps(status)
 
 
 def test_subscription_requires_a_configured_code_factory_price(tmp_path):

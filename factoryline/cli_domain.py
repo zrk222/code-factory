@@ -140,6 +140,19 @@ def _run_status(args: Any) -> int:
         return 2
     view = workspace_status(root.resolve())
     if args.json:
+        billing = import_module(".enterprise_enforcement", __package__)
+        package = import_module(__package__)
+        try:
+            view["commercial"] = billing.commercial_status(
+                now=package.utc_now(), version=package.__version__
+            )
+        except (
+            OSError,
+            ValueError,
+            billing.CommercialUsageError,
+            billing.CommercialEntitlementError,
+        ) as exc:
+            view["commercial"] = {"state": "UNAVAILABLE", "error": type(exc).__name__}
         print(json.dumps(view, indent=2, sort_keys=True))
         return 0
     assembly, action = view["assembly"], view["daily_action"]

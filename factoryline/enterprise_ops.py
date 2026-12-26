@@ -1892,7 +1892,9 @@ class UsageLedger:
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, sort_keys=True) + "\n")
 
-    def _expire_stale_reservations(self, state: LedgerState, now: datetime) -> None:
+    def _expire_stale_reservations(
+        self, state: LedgerState, now: datetime, *, persist: bool
+    ) -> None:
         effective = state.effective_now(now)
         if effective > _utc(now):
             state.clock_rollback_seen = True
@@ -1904,14 +1906,15 @@ class UsageLedger:
             and _parse_ts(reservation.created_at) < cutoff
         ]
         for reservation_id, expiration_timestamp in expire_pending:
-            self._append(
-                {
-                    "event": EXPIRE,
-                    "reservation_id": reservation_id,
-                    "ts": expiration_timestamp,
-                    "outcome": "ttl",
-                }
-            )
+            if persist:
+                self._append(
+                    {
+                        "event": EXPIRE,
+                        "reservation_id": reservation_id,
+                        "ts": expiration_timestamp,
+                        "outcome": "ttl",
+                    }
+                )
             reservation = state.reservations[reservation_id]
             reservation.status = "expired"
             reservation.outcome = "ttl"
@@ -1927,7 +1930,7 @@ class UsageLedger:
                 "subject, workflow_id and idempotency_key required",
             )
 
-    def _load_unlocked(self, now: datetime) -> LedgerState:
+    def _load_unlocked(self, now: datetime, *, persist: bool = True) -> LedgerState:
         state = LedgerState()
         if not self.path.exists():
             return state
@@ -1943,13 +1946,20 @@ class UsageLedger:
                         "E_LEDGER_CORRUPT", f"unparseable ledger line: {exc}"
                     ) from exc
                 _apply_ledger_event(state, event)
-        self._expire_stale_reservations(state, now)
+        self._expire_stale_reservations(state, now, persist=persist)
         return state
 
     def load(self, now: datetime) -> LedgerState:
         """Load and expire ledger reservations under native process locking."""
         with self._locked():
             return self._load_unlocked(now)
+
+    def snapshot(self, now: datetime) -> LedgerState:
+        """Read committed usage without creating a ledger or persisting TTL events."""
+        if not self.path.exists():
+            return LedgerState()
+        with self._locked():
+            return self._load_unlocked(now, persist=False)
 
     def try_reserve(
         self,

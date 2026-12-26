@@ -85,8 +85,9 @@ integrations. They never cap local auditing in the new build.
   [Manage your subscription](https://billing.stripe.com/p/login/4gM00d8LP0Bn2F20O95Ne00).
 - A workflow is one Proof Agent run (`execute_proof_agent`) that reaches
   a terminal result. The scan ledger remains available to integrations
-  that explicitly call `admit_scan` and `settle_scan`. The local CLI calls
-  neither, including when commercial enforcement is on.
+  that explicitly call `admit_scan` and `settle_scan`. To run one through the
+  CLI, use `factory commercial scan --root . --json`. Ordinary `factory scan`
+  and staged checks remain unlimited.
 - Each workflow includes its checks and **2 repair reruns for the same change
   within 7 days**. Each explicitly metered scan counts once.
 - One seat covers that person's **agents and devices**. The seat subject is the
@@ -298,9 +299,9 @@ A different root requires a matching client update before activation.
    the exact Code Factory recurring prices), `FACTORY_ENTITLEMENT_STRIPE_PAYMENT_LINK`
    (the exact subscription link ID), `STRIPE_WEBHOOK_SECRET`, and the
    state path. The service rejects subscriptions whose items do not match this
-   allowlist. Buyers should activate against the deployed HTTPS service URL,
-   not the local-only default: pass `--service-url <production HTTPS URL>` or
-   set `FACTORY_ENTITLEMENT_SERVICE_URL`.
+   allowlist. Positional checkout tokens default to the hosted HTTPS service. For a
+   self-hosted deployment, pass `--service-url <HTTPS URL>` or set
+   `FACTORY_ENTITLEMENT_SERVICE_URL`. The legacy `--license-key` form retains its local default.
    Keep the signing private key off every client machine.
 5. **Add the Stripe webhook endpoint** `POST <service>/stripe-webhook`,
    subscribed to `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
