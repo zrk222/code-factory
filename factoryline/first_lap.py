@@ -1515,10 +1515,10 @@ def _baseline_candidates(rows, entries, renames):
         yield row, entries.get(candidate) if fid and ids[fid] == 1 else None
 
 
-def _match_baseline(result: dict[str, Any], entries: dict, day: str, renames: dict):
+def _match_baseline(rows, entries: dict, day: str, renames: dict):
     """Split findings into accepted entries and new counts by severity."""
     accepted, matched, expired, fresh = [], set(), 0, Counter()
-    for row, entry in _baseline_candidates(_static_findings(result), entries, renames):
+    for row, entry in _baseline_candidates(rows, entries, renames):
         severity = str(row.get("severity") or "UNKNOWN").upper()
         if (
             entry

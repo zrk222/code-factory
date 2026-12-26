@@ -9072,8 +9072,12 @@ def test_python_fixture_key_does_not_exempt_real_credentials(
     src.parent.mkdir()
     src.write_text(f"SECRET_KEY = {value!r}\n")
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    assert code == (0 if expected == "INFO" else 2)
-    assert gate["new_counts"] == {expected: 1}
+    harness = relative.startswith("tests/")
+    assert code == (0 if harness else 2)
+    assert gate["new_counts"] == ({} if harness else {expected: 1})
+    if harness:
+        assert gate["block"] == []
+        assert gate["advisory"][0]["severity"] == "MEDIUM"
     assert result["static_security"]["findings"][0]["severity"] == expected
     assert value not in json.dumps(result)
 
@@ -9088,12 +9092,33 @@ def test_python_fixture_key_requires_scoped_fixture(tmp_path, capsys, exported):
         + "    SECRET_KEY = 'test key'\n    return {'key': SECRET_KEY}\n"
     )
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    assert code == (2 if exported else 0)
-    assert gate["new_counts"].get("CRITICAL", 0) == int(exported)
+    assert code == 0 and gate["block"] == []
+    assert gate["advisory"][0]["severity"] == ("MEDIUM" if exported else "INFO")
     assert any(
         row["severity"] == ("CRITICAL" if exported else "INFO")
         for row in result["static_security"]["findings"]
     )
+
+
+def test_harness_findings_are_visible_and_never_gate(tmp_path, capsys):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    secret = "SECRET_KEY = 'synthetic-fixture-sample-424242'\n"
+    (tests / "conftest.py").write_text(secret + "def test_empty():\n    assert True\n")
+    code, gate, result, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
+    assert code == 0 and gate["block"] == []
+    assert {row["code"] for row in gate["advisory"]} == {
+        "SECURITY_HARDCODED_SECRET",
+        "QUALITY_HOLLOW_TEST",
+    }
+    assert all(row["severity"] == "MEDIUM" for row in gate["advisory"])
+    assert len(result["static_security"]["findings"]) == 2
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "settings.py").write_text(secret)
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--strict")
+    assert code == 2 and len(gate["advisory"]) == 2
+    assert [row["path"] for row in gate["block"]] == ["app/settings.py"]
 
 
 def test_python_fixture_key_imported_into_production_is_blocking(tmp_path, capsys):

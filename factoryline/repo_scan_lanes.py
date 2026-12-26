@@ -1593,8 +1593,24 @@ def scan_gate(
     day = (today or _utc_today()).isoformat()
     threshold = (fail_on or "high").upper()
     entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
+    from .security_configuration import file_role
+
+    eligible, advisory = [], []
+    for row in _static_findings(result):
+        role = file_role(row.get("path") or "")
+        if (
+            role in {"test", "fixture"}
+            and not row.get("product_consumer")
+            and _finding_rule(row) not in _UNACCEPTABLE_FINDINGS
+        ):
+            severity = row.get("severity")
+            if _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]:
+                severity = "MEDIUM"
+            advisory.append({**row, "role": role, "severity": severity})
+        else:
+            eligible.append(row)
     accepted, matched, expired, fresh = _match_baseline(
-        result, entries, day, (baseline or {}).get("rename_sha256", {})
+        eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )
     failing = sum(
         count
@@ -1602,6 +1618,7 @@ def scan_gate(
         if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
     )
     reasons = _scan_block_reasons(result)
+    accepted_ids = {entry["finding_id"] for entry in accepted}
     return {
         "schema": "factory.scan-gate.v1",
         "fail_on": fail_on.upper() if fail_on else None,
@@ -1610,6 +1627,13 @@ def scan_gate(
         "reasons": reasons,
         "new_counts": dict(sorted(fresh.items())),
         "failing": failing,
+        "advisory": advisory,
+        "block": [
+            row
+            for row in eligible
+            if _severity_rank(row.get("severity")) >= _SEVERITY_RANK[threshold]
+            and row.get("finding_id") not in accepted_ids
+        ],
         "accepted": len(accepted),
         "accepted_findings": [
             {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}

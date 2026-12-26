@@ -1369,13 +1369,17 @@ def _literal_credential_candidate(node, target):
 def _literal_assignment_diagnostic(
     relative: str, node: ast.Assign | ast.AnnAssign, target: ast.expr, aliases=None
 ) -> dict[str, Any] | None:
-    from .captured_security_audit import captured_noncredential_assignment
+    from .captured_security_audit import (
+        captured_noncredential_assignment,
+    )
 
     if not _literal_credential_candidate(node, target):
         return None
     if captured_noncredential_assignment(node, target, aliases or {}):
         return None
-    if _fixture_secret_key(relative, node, target):
+    from .source_provenance import fixture_secret_key
+
+    if fixture_secret_key(sys.modules[__name__], relative, node, target):
         return _security_finding(
             "SECURITY_TEST_KEY_PLACEHOLDER",
             relative,
@@ -1394,38 +1398,6 @@ def _literal_assignment_diagnostic(
         name=target.id,
         **_credential_role_witness(node, target, aliases or {}),
     )
-
-
-def _fixture_secret_key(relative, node, target):
-    path = Path(relative)
-    return (
-        "tests" in path.parts[:-1]
-        and (path.name == "conftest.py" or path.name.startswith("test_"))
-        and isinstance(target, ast.Name)
-        and target.id == "SECRET_KEY"
-        and isinstance(node.value, ast.Constant)
-        and node.value.value in {"test key", "test-key", "test_key"}
-        and _local_pytest_key(node)
-    )
-
-
-def _local_pytest_key(node):
-    from . import mock_fixture_provenance as provenance
-
-    func = _security_parent(node)
-    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    tree = _security_parent(func)
-    if not isinstance(tree, ast.Module) or len(func.decorator_list) != 1:
-        return False
-    if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(func)):
-        return False
-    audit = sys.modules[__name__]
-    aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-    fixtures = provenance._source_fixture_declarations(tree, aliases, audit)
-    return fixtures.get(func.name) == [
-        (func, True)
-    ] and provenance._pytest_fixture_provider_safe(tree, audit)
 
 
 def _security_parent(node: ast.AST) -> ast.AST | None:
@@ -4420,7 +4392,10 @@ def _build_oracle_context(
         }
         for caller, target, kind, symbol, strength in sorted(edges)
     ]
+    from .source_provenance import bind_product_imports
+
     validate_initializers()
+    bind_product_imports(root, contexts)
     return contexts, edges
 
 
@@ -5135,6 +5110,17 @@ def _test_oracle_findings(
             for parent, _child in parents.get(id(node), ())
         ):
             continue
+        # A test-shaped function in conftest is advisory, not proof of collection.
+        if Path(relative).name == "conftest.py" and not node.decorator_list:
+            hollow = _hollow_test_finding(
+                relative,
+                node,
+                _scope_security_aliases(aliases, node),
+                test_function_patterns=collection_settings["python_functions"],
+            )
+            if hollow is not None:
+                findings.append(hollow)
+            continue
         if not _collected_test_function(
             relative,
             node,
@@ -5500,6 +5486,9 @@ def _security_scan_tree(
     from .security_sensors import enterprise_security_findings
 
     findings.extend(enterprise_security_findings(path, relative, tree, source_text))
+    if consumer := context.get("product_consumer"):
+        for finding in findings:
+            finding["product_consumer"] = consumer
     retain_native_observations(tree, path, findings)
     return findings
 

@@ -615,6 +615,15 @@ def _check_scan(scan, staged):
         "static_findings": len(security.get("findings", [])),
         "receipt_sha256": scan["run_receipt_sha256"],
     }
+    if staged and row["static_findings"] and row["complete"]:
+        from .adoption import scan_gate
+
+        gate = scan_gate(scan)
+        if (
+            gate["decision"] == "PASS"
+            and len(gate["advisory"]) == row["static_findings"]
+        ):
+            row["harness_advisories"] = gate["advisory"]
     if observer := fast.get("patterns", {}).get("observer"):
         row["pattern_review"] = {
             "authority": "review_only",
@@ -628,7 +637,9 @@ def _check_scan(scan, staged):
 def _check_static_actions(row, scan, paths=()):
     actions = []
     state = row["static_state"]
-    if state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED":
+    if not row.get("harness_advisories") and (
+        state in {"FINDINGS", "BLOCKED"} or row["full_scan_state"] == "BLOCKED"
+    ):
         locations = [
             f"{ascii(str(f.get('path', '?')))}:{f.get('line', '?')} {f.get('code', '')}"
             for f in _scan_findings(scan)[:5]
@@ -1791,7 +1802,10 @@ def _daily_coverage(args, root, deadline, report, snapshot):
     scan_actions = _check_scan_actions(
         row, scan, paths, report["policy"], compiler=compiler
     )
-    blocked = "BLOCKED" in (row["full_scan_state"], row["static_state"])
+    blocked = not row.get("harness_advisories") and "BLOCKED" in (
+        row["full_scan_state"],
+        row["static_state"],
+    )
     if getattr(args, "require_complete", False) and row["full_scan_state"] != "PASS":
         blocked = True
         scan_actions.append(
