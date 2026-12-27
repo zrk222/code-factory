@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -908,6 +909,34 @@ def _make_scan_shard(shard: Path) -> None:
                 for item in old.glob("observations*"):
                     item.unlink()
                 old.rmdir()
+
+
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
+    try:
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None
 
 
 def _static_scan_cache_dir() -> Path | None:

@@ -22,8 +22,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from . import canonical_ascii_json_compat_bytes, fast_ast_nodes
-from .repo_coordination import _static_scan_cache_dir
-from .runtime_audit_process import _scan_auth_key
+from .repo_coordination import _scan_auth_key, _static_scan_cache_dir
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()

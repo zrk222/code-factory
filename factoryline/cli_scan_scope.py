@@ -10,7 +10,6 @@ import time
 from collections import namedtuple
 from contextlib import closing
 from . import runtime_audit_stateful as prep
-from .runtime_audit_process import _scan_auth_key
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -23,7 +22,11 @@ from .runtime_audit_common import (
 from .worker_budget import scan_progress
 import subprocess
 from .deep_audit_io import LANGUAGES, LIMIT, _source_bytes, local_file, strict_json
-from .repo_coordination import git_environment_without_overrides, run_workspace_git
+from .repo_coordination import (
+    _scan_auth_key,
+    git_environment_without_overrides,
+    run_workspace_git,
+)
 
 
 def _scan_merge_base(git):
