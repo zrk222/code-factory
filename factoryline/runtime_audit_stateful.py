@@ -394,7 +394,9 @@ def _warm_paths(paths, stop, deadline):
         raise CancelledError
 
 
-def _warm_worker_model(workspace, raw_retained, model_paths, wire_bytes, stop=None, deadline=None):
+def _warm_worker_model(
+    workspace, raw_retained, model_paths, wire_bytes, stop=None, deadline=None
+):
     """Apply the same bounded GC policy as a normal scan on worker startup."""
     if not isinstance(model_paths, tuple):
         return False
@@ -448,7 +450,9 @@ def _finish_model_warmup(sender, future, stats):
     sender.close()
     if not future.done() and not future.cancel():
         # A shared executor can be serving unrelated scans. Only wait for our task.
-        wait([future], timeout=min(1.0, max(0.0, stats["_scan_deadline"] - monotonic())))
+        wait(
+            [future], timeout=min(1.0, max(0.0, stats["_scan_deadline"] - monotonic()))
+        )
 
 
 def _submit_warmup(pool, stats, *args):
@@ -457,7 +461,9 @@ def _submit_warmup(pool, stats, *args):
         return pool.submit(_warm_worker_model, *args)
     receiver, sender = Pipe(duplex=False)
     try:
-        future = pool.submit(_warm_worker_model, *args, receiver, stats["_scan_deadline"])
+        future = pool.submit(
+            _warm_worker_model, *args, receiver, stats["_scan_deadline"]
+        )
     except BaseException:
         receiver.close()
         sender.close()
