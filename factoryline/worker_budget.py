@@ -145,18 +145,12 @@ def _provisional_polyglot(event, validate_rows):
         return None
     if type(leads) is not int or not 0 <= leads <= 256:
         return None
+    fields = ("language", "sources", "local_checked")
     return {
         "state": "INCOMPLETE",
         "policy_sha256": digest,
         "local_leads": leads,
-        "languages": [
-            {
-                k: v
-                for k, v in row.items()
-                if k in ("language", "sources", "local_checked")
-            }
-            for row in rows
-        ],
+        "languages": [{k: v for k, v in row.items() if k in fields} for row in rows],
     }
 
 
@@ -448,7 +442,6 @@ def _cgroup_cpu_limit() -> int | None:
 def _effective_cpu_count() -> tuple[int, int, bool]:
     logical = max(1, os.cpu_count() or 1)
     effective = logical
-    affinity_constrained = False
     if os.name == "nt":
         import ctypes as c
 
@@ -460,17 +453,11 @@ def _effective_cpu_count() -> tuple[int, int, bool]:
         return logical, effective, effective < logical
     if hasattr(os, "sched_getaffinity"):
         try:
-            affinity = max(1, len(os.sched_getaffinity(0)))
-            if affinity < effective:
-                effective = affinity
-                affinity_constrained = True
+            effective = min(logical, max(1, len(os.sched_getaffinity(0))))
         except OSError:
             pass
-    cgroup = _cgroup_cpu_limit()
-    if cgroup is not None and cgroup < effective:
-        effective = cgroup
-        affinity_constrained = True
-    return logical, max(1, effective), affinity_constrained
+    effective = min(effective, _cgroup_cpu_limit() or effective)
+    return logical, effective, effective < logical
 
 
 _sample_lock = Lock()
@@ -537,7 +524,7 @@ def _memory_headroom_mib() -> int | None:
         )
     except (OSError, ValueError):
         pass
-    return min(limits) if limits else None
+    return min(limits, default=None)
 
 
 def _cpu_times() -> tuple[int, int]:
@@ -669,21 +656,18 @@ def shared_resource_budget(
     def share(total: int | None) -> int | None:
         if total is None:
             return None
-        base, extra = divmod(total, divisor)
+        base, extra = divmod(max(0, total), divisor)
         return base + int(brick_index is not None and brick_index < extra)
 
+    memory = None
+    if profile["available_mib"] is not None:
+        memory = profile["worker_budget_mib"] - profile["reserved_mib"]
     return {
         "active_bricks": bricks,
         "cpu_workers_per_brick": share(profile["cpu_bound"]),
         "subprocess_workers_per_brick": share(profile["subprocess"]),
-        "memory_mib_per_brick": share(
-            max(0, profile["worker_budget_mib"] - profile["reserved_mib"])
-            if profile["available_mib"] is not None
-            else None
-        ),
-        "model_tokens_per_brick": share(
-            None if model_tokens is None else max(0, model_tokens)
-        ),
+        "memory_mib_per_brick": share(memory),
+        "model_tokens_per_brick": share(model_tokens),
     }
 
 
@@ -941,11 +925,7 @@ def _batch_value(value, stats):
             raise ValueError("Invalid native line count")
     else:
         digest = value
-    if (
-        not isinstance(digest, str)
-        or len(digest) != 64
-        or bytes.fromhex(digest).hex() != digest
-    ):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid native file digest")
     return value
 

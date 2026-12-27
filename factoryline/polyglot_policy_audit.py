@@ -277,96 +277,38 @@ def _strip_shell_heredocs(lines: list[str]) -> list[str]:
     return out
 
 
-def _strip_shell_comment(line: str) -> str:
-    in_sq = in_dq = escaped = False
-    for idx, ch in enumerate(line):
+def _shell_boundaries(line, delimiters):
+    """Yield unquoted, unescaped separators without changing shell spelling."""
+    quote, escaped = None, False
+    for i, ch in enumerate(line):
         if escaped:
             escaped = False
-            continue
-        if ch == "\\" and not in_sq:
+        elif ch == "\\" and quote != "'":
             escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif ch == "#" and not in_sq and not in_dq:
-            if idx == 0 or line[idx - 1] in " \t;|&()":
-                return line[:idx]
+        elif ch == quote:
+            quote = None
+        elif quote is None:
+            if ch in "'\"":
+                quote = ch
+            elif ch in delimiters:
+                yield i
+
+
+def _strip_shell_comment(line: str) -> str:
+    for i in _shell_boundaries(line, "#"):
+        if not i or line[i - 1] in " \t;|&()":
+            return line[:i]
     return line
 
 
-def _split_shell_segments(line: str) -> list[str]:
-    segments: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    i, n = 0, len(line)
-    while i < n:
-        ch = line[i]
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            i += 1
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            i += 1
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            i += 1
-            continue
-        if not in_sq and not in_dq:
-            if ch in ";|&":
-                if buf:
-                    segments.append("".join(buf).strip())
-                    buf.clear()
-                i += 2 if i + 1 < n and line[i + 1] == ch and ch in "|&" else 1
-                continue
-        buf.append(ch)
-        i += 1
-    if buf:
-        segments.append("".join(buf).strip())
-    return [seg for seg in segments if seg]
-
-
-def _shell_words(segment: str) -> list[str]:
-    words: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    for ch in segment:
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            continue
-        if ch in " \t" and not in_sq and not in_dq:
-            if buf:
-                words.append("".join(buf))
-                buf.clear()
-            continue
-        buf.append(ch)
-    if buf:
-        words.append("".join(buf))
-    return words
+def _shell_parts(line, delimiters):
+    start = 0
+    for end in _shell_boundaries(line, delimiters):
+        if start < end:
+            yield line[start:end]
+        start = end + 1
+    if start < len(line):
+        yield line[start:]
 
 
 def _unquote_shell_value(raw: str) -> str:
@@ -379,23 +321,11 @@ def _shell_segments(text):
     raw_lines = text.splitlines()
     cleaned_lines = _strip_shell_heredocs(raw_lines) if "<<" in text else raw_lines
     for line_no, raw_line in enumerate(cleaned_lines, 1):
-        if (
-            "=" not in raw_line
-            and "{" not in raw_line
-            and "}" not in raw_line
-            and "source" not in raw_line
-            and ". " not in raw_line
-            and ".\t" not in raw_line
-        ):
+        if not any(mark in raw_line for mark in ("=", "{", "}", "source", ". ", ".\t")):
             continue
-        line = (
-            _strip_shell_comment(raw_line).strip()
-            if "#" in raw_line
-            else raw_line.strip()
-        )
-        if not line:
-            continue
-        for seg in _split_shell_segments(line):
+        line = _strip_shell_comment(raw_line) if "#" in raw_line else raw_line
+        for part in _shell_parts(line.strip(), ";|&"):
+            seg = part.strip()
             for lead in (
                 "if ",
                 "elif ",
@@ -451,7 +381,7 @@ def _shell_assignments(seg, scopes, sources):
             if len(sources) < 64:
                 sources.append(target)
         return
-    words = _shell_words(seg)
+    words = list(_shell_parts(seg, " \t"))
     idx, readonly = _shell_prefix(words)
     for tok in words[idx:]:
         if _shell_scope(tok, scopes):

@@ -25,6 +25,7 @@ from typing import Any, Iterable
 from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
 from . import file_sha256 as _file_sha
+from .assembly_process import _pinned_staged_node, _run_staged_node
 from . import CodedMessageError
 from .proof_delta_telemetry import (
     _declaration_rename as _declaration_rename,
@@ -1667,23 +1668,6 @@ def _isolated_js_source(name, data):
     )
 
 
-def _pinned_staged_node(root, *extra_paths):
-    """Verify pinned Node binary (and optional toolchain paths) live outside the project."""
-    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
-    if any(
-        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
-        for p in (*extra_paths, node)
-    ):
-        raise ValueError(
-            "Set trusted absolute compiler and Node paths outside the project."
-        )
-    node = node.resolve(strict=True)
-    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
-    if not node.is_file() or not pin or _file_sha(node) != pin:
-        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
-    return node, pin
-
-
 def _copy_ts_lib(lib, target):
     """Execute only an authenticated copy in the private session directory."""
 
@@ -1705,34 +1689,6 @@ def _copy_ts_lib(lib, target):
         (target / path.name).write_bytes(data)
     if sha256("".join(manifest).encode()).hexdigest() != _TS_LIB_DIGEST:
         raise ValueError("TypeScript library digest mismatch. Restore 5.9.3.")
-
-
-def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
-    from .assembly_process import run_cli_detailed
-    from .repo_coordination import _remaining
-
-    flags = [
-        "--permission",
-        f"--allow-fs-read={target}",
-        "--no-global-search-paths",
-        "--no-addons",
-        "--max-old-space-size=256",
-    ]
-    child = run_cli_detailed(
-        str(node),
-        flags + args,
-        target,
-        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
-        timeout=min(10, _remaining(deadline)),
-        max_stream_bytes=4096,
-    )
-    if (
-        not child["ok"]
-        or not child["cleanup_confirmed"]
-        or (expected is not None and child["stdout"] != expected)
-        or _file_sha(node) != pin
-    ):
-        raise ValueError(error)
 
 
 def _staged_node_result(blobs, pin, profile, **metadata):

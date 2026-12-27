@@ -191,7 +191,6 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     unsupported = set()
     omitted = []
     scheduled: list[tuple[str, str]] = []
-    checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
         kind = _text_kind(name)
@@ -201,16 +200,20 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         row = coverage[kind]
         row["matched"] += 1
-        if reason := _staged_limit(kind, checked, limit, toml):
+        if reason := _staged_limit(kind, len(scheduled), limit, toml):
             omitted.append(
                 {"path": name, "reason_code": reason, "reason": _POLICY_REASONS[reason]}
             )
             continue
-        checked += 1
         row["checked"] += 1
         scheduled.append((name, kind))
 
-    for name, kind, problem in _inspect_staged_text(root, scheduled, toml):
+    def inspect_one(item):
+        name, kind = item
+        return _staged_text_problem((root / name).read_bytes(), kind, toml, name)
+
+    problems = _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
+    for (name, kind), problem in zip(scheduled, problems, strict=True):
         if problem:
             line, guidance = problem
             coverage[kind]["failed"] += 1
@@ -232,15 +235,6 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         "omitted_count": len(omitted),
         "toml_parser_available": toml is not None,
     }
-
-
-def _inspect_staged_text(root, scheduled, toml):
-    def inspect_one(item):
-        name, kind = item
-        problem = _staged_text_problem((root / name).read_bytes(), kind, toml, name)
-        return name, kind, problem
-
-    return _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
 
 
 def _sensor_cache_path(root: Path) -> Path | None:

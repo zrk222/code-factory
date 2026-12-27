@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from . import read_yaml
+from .assembly_process import _pinned_staged_node, _run_staged_node
 from . import repo_coordination as git
 from .revenueforge import AUTHORITY as _CR_RECEIPT_AUTHORITY, RevenueForgeError
 
@@ -659,7 +660,6 @@ def _verify_inline_script(raw, prior, compiler):
     old, new = _inline_body(prior), _inline_body(raw)
     if not old or not new or old[0] != new[0]:
         return None
-    from .first_lap import _pinned_staged_node, _run_staged_node
     from .security_sensors.fast_checks import captured_patterns
 
     root, deadline = compiler

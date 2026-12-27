@@ -1651,7 +1651,9 @@ def cached_yaml_argument_escapes(module, helpers, *, root=None):
         ctx.get("_security_provider_batch_index") if type(ctx) is dict else None
     )
     sources = _yaml_source_map(src_ctx)
-    if isinstance(batch_index, dict) and isinstance(sources, dict):
+    shared = isinstance(batch_index, dict) and isinstance(sources, dict)
+    owner = module
+    if shared:
         key = (
             "yaml_arg_escapes",
             root,
@@ -1666,13 +1668,12 @@ def cached_yaml_argument_escapes(module, helpers, *, root=None):
             src_ctx, ctx, getattr(module, "_security_source_model", None)
         )
 
-        def argument_escapes(node, local_aliases, parents):
-            consumer = consumer_fn(node, local_aliases, parents)
-            return consumer is None and not readonly_fn(
-                node, local_aliases, parents, owner
-            )
+    def argument_escapes(node, local_aliases, parents):
+        consumer = consumer_fn(node, local_aliases, parents)
+        return consumer is None and not readonly_fn(node, local_aliases, parents, owner)
 
-        argument_escapes._only_provider_root = root
+    argument_escapes._only_provider_root = root
+    if shared:
         argument_escapes._pure_provider_predicate = (
             "yaml_arg_escapes_v2",
             id(sources),
@@ -1680,16 +1681,7 @@ def cached_yaml_argument_escapes(module, helpers, *, root=None):
         )
         if len(batch_index) < 512:
             batch_index[key] = (snap, argument_escapes)
-        return argument_escapes
-
-    def fallback_escapes(node, local_aliases, parents):
-        consumer = consumer_fn(node, local_aliases, parents)
-        return consumer is None and not readonly_fn(
-            node, local_aliases, parents, module
-        )
-
-    fallback_escapes._only_provider_root = root
-    return fallback_escapes
+    return argument_escapes
 
 
 _IS_NT = os.name == "nt"

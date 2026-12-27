@@ -6,9 +6,8 @@ Unrecognized SARIF indirection is rejected rather than silently dropping evidenc
 
 from __future__ import annotations
 
-from . import deep_audit_io as _deep_audit_io
-from pathlib import Path
-from pathlib import PureWindowsPath, PurePosixPath
+from . import deep_audit_io as audit_io
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, unquote, urlsplit
 from collections.abc import Iterable, Iterator
 from copy import deepcopy
@@ -1227,7 +1226,7 @@ def _required_sources(inventory, lane):
     return {
         item["path"]: item["sha256"]
         for item in inventory["files"]
-        if _deep_audit_io._lane_source_applies(item, lane)
+        if audit_io._lane_source_applies(item, lane)
     }
 
 
@@ -1434,7 +1433,7 @@ def _native_ledger_valid(ledger, coverage, lane):
         isinstance(ledger, dict)
         and set(ledger) == keys
         and _native_ledger_identity(ledger, coverage, lane)
-        and _deep_audit_io._gitleaks_ledger_status(ledger)
+        and audit_io._gitleaks_ledger_status(ledger)
         and isinstance(ledger["rows"], list)
         and len(ledger["rows"]) <= 200_000
     )
@@ -3066,7 +3065,7 @@ def _completed(run: dict, analyzer: dict) -> None:
         )
     # CodeQL includes file-level extraction diagnostics alongside run diagnostics.
     notification_limit = (
-        _deep_audit_io.INVENTORY_LIMIT if analyzer["driver"] == "CodeQL" else 128
+        audit_io.INVENTORY_LIMIT if analyzer["driver"] == "CodeQL" else 128
     )
     for invocation in _list(run.get("invocations"), 1, 16):
         invocation = _object(invocation)
@@ -3159,16 +3158,14 @@ def _native_sarif_metadata(report: dict, profile: dict, invocations: list) -> di
     report = copy.deepcopy(report)
     runs = report.get("runs")
     if not isinstance(runs, list) or not 1 <= len(runs) <= 16:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_REPORT_JSON", "native SARIF runs missing"
-        )
+        raise RuntimeAuditError("E_REPORT_JSON", "native SARIF runs missing")
     for run in runs:
         driver = run["tool"]["driver"]
         if any(
             driver.get(key, profile["tool_version"]) != profile["tool_version"]
             for key in ("version", "semanticVersion")
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TOOLCHAIN_DRIFT", "native report version differs"
             )
         driver.setdefault("version", profile["tool_version"])
@@ -3178,7 +3175,7 @@ def _native_sarif_metadata(report: dict, profile: dict, invocations: list) -> di
                 {
                     "executionSuccessful": True,
                     "properties": {
-                        "factory_execution_sha256": _deep_audit_io.digest(invocations)
+                        "factory_execution_sha256": audit_io.digest(invocations)
                     },
                 }
             ],
@@ -3187,47 +3184,39 @@ def _native_sarif_metadata(report: dict, profile: dict, invocations: list) -> di
 
 
 def _native_junit(
-    output: _deep_audit_io.Path, sources: dict, junit_name: str = "runtime.xml"
+    output: Path, sources: dict, junit_name: str = "runtime.xml"
 ) -> tuple:
-    return _deep_audit_io._parse_runtime_junit(
-        _deep_audit_io._junit_bytes(output, junit_name), sources
+    return audit_io._parse_runtime_junit(
+        audit_io._junit_bytes(output, junit_name), sources
     )
 
 
 def _parse_runtime_junit(junit: bytes, sources: dict) -> tuple:
     if (
-        len(junit) > _deep_audit_io.LIMIT
+        len(junit) > audit_io.LIMIT
         or b"<!DOCTYPE" in junit.upper()
         or b"<!ENTITY" in junit.upper()
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "unsafe or oversized JUnit"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "unsafe or oversized JUnit")
     try:
         tree = ET.fromstring(junit)
     except ET.ParseError as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "invalid native JUnit"
-        ) from exc
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "invalid native JUnit") from exc
     cases = list(tree.iter("testcase"))
-    _deep_audit_io._junit_suite_counts(tree, cases)
-    return _deep_audit_io._junit_observations(
-        cases, sources, _deep_audit_io.sha256_bytes(junit)
-    )
+    audit_io._junit_suite_counts(tree, cases)
+    return audit_io._junit_observations(cases, sources, sha256_bytes(junit))
 
 
 def _junit_suite_counts(tree, cases):
     suites = [tree] if tree.tag == "testsuite" else list(tree.iter("testsuite"))
     if not suites or not cases:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "no executed source-bound tests"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "no executed source-bound tests")
     try:
         declared = sum(int(suite.attrib["tests"]) for suite in suites)
         declared_failures = sum(int(suite.get("failures", "0")) for suite in suites)
         declared_errors = sum(int(suite.get("errors", "0")) for suite in suites)
     except (KeyError, ValueError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_REPORT", "JUnit suite counts malformed"
         ) from exc
     actual_failures = sum(case.find("failure") is not None for case in cases)
@@ -3237,30 +3226,24 @@ def _junit_suite_counts(tree, cases):
         or declared_failures != actual_failures
         or declared_errors != actual_errors
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "JUnit suite counts differ"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "JUnit suite counts differ")
 
 
 def _junit_observations(cases, sources, junit_hash):
     findings, identities, executed = [], set(), []
     for case in cases:
-        result = _deep_audit_io._junit_case(case, sources)
+        result = audit_io._junit_case(case, sources)
         path, finding, skipped = result
         identity = (path, case.get("classname", ""), case.get("name", ""))
         if identity in identities:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_RUNTIME_REPORT", "duplicate JUnit testcase"
-            )
+            raise RuntimeAuditError("E_RUNTIME_REPORT", "duplicate JUnit testcase")
         identities.add(identity)
         if not skipped:
             executed.append(path)
         if finding is not None:
             findings.append(finding)
     if not executed:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "no executed source-bound tests"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "no executed source-bound tests")
     harness_path = min(executed)
     findings.sort(key=lambda item: (item["path"], item["line"], item["rule_id"]))
     return (
@@ -3275,16 +3258,14 @@ def _junit_observations(cases, sources, junit_hash):
 
 
 def _junit_bytes(output, junit_name="runtime.xml"):
-    with _deep_audit_io.local_file(output, junit_name).open("rb") as stream:
-        junit = stream.read(_deep_audit_io.LIMIT + 1)
+    with audit_io.local_file(output, junit_name).open("rb") as stream:
+        junit = stream.read(audit_io.LIMIT + 1)
     if (
-        len(junit) > _deep_audit_io.LIMIT
+        len(junit) > audit_io.LIMIT
         or b"<!DOCTYPE" in junit.upper()
         or b"<!ENTITY" in junit.upper()
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "unsafe or oversized JUnit"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "unsafe or oversized JUnit")
     return junit
 
 
@@ -3292,11 +3273,9 @@ def _junit_case(case, sources):
     raw_path = case.get("file", "")
     if raw_path.startswith("/src/"):
         raw_path = raw_path.removeprefix("/src/")
-    path = _deep_audit_io.relative_path(raw_path)
+    path = relative_path(raw_path)
     if path not in sources:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_HARNESS_BINDING", "JUnit test source is unbound"
-        )
+        raise RuntimeAuditError("E_HARNESS_BINDING", "JUnit test source is unbound")
     if case.find("skipped") is not None:
         return path, None, True
     finding = None
@@ -3304,7 +3283,7 @@ def _junit_case(case, sources):
         try:
             line = int(case.get("line", "0")) + 1
         except ValueError as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_RUNTIME_REPORT", "invalid JUnit failure line"
             ) from exc
         finding = {
@@ -3320,18 +3299,18 @@ def _native_coverage_report(
     raw: dict,
     lane: dict,
     inventory: dict,
-    output: _deep_audit_io.Path,
+    output: Path,
     junit_name="runtime.xml",
 ) -> dict:
     if raw.get("meta", {}).get("branch_coverage") is not True:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "native branch measurement required"
         )
     sources = {item["path"]: item["sha256"] for item in inventory["files"]}
-    tests, findings, harness, junit_hash = _deep_audit_io._native_junit(
+    tests, findings, harness, junit_hash = audit_io._native_junit(
         output, sources, junit_name
     )
-    coverage = _deep_audit_io._native_source_counts(raw, sources)
+    coverage = audit_io._native_source_counts(raw, sources)
     return {
         "schema": "factory.deep-runtime-observations.v1",
         "engine": "runtime",
@@ -3342,7 +3321,7 @@ def _native_coverage_report(
         "metrics": {"tests": tests},
         "findings": findings,
         "source_coverage": coverage,
-        "coverage_native_sha256": _deep_audit_io.digest(raw),
+        "coverage_native_sha256": audit_io.digest(raw),
         "junit_sha256": junit_hash,
     }
 
@@ -3351,20 +3330,18 @@ def _native_source_counts(raw: dict, sources: dict) -> dict:
     coverage = {}
     files = raw.get("files")
     if not isinstance(files, dict) or not all(isinstance(name, str) for name in files):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "native coverage files object required"
         )
     for name, measured in files.items():
-        path = _deep_audit_io.relative_path(name.removeprefix("/src/"))
+        path = relative_path(name.removeprefix("/src/"))
         if path not in sources:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_RUNTIME_COVERAGE", "coverage source is unbound"
-            )
+            raise RuntimeAuditError("E_RUNTIME_COVERAGE", "coverage source is unbound")
         if path in coverage:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_RUNTIME_COVERAGE", "duplicate native coverage source"
             )
-        counts = _deep_audit_io._native_coverage_counts(measured)
+        counts = audit_io._native_coverage_counts(measured)
         coverage[path] = {
             "sha256": sources[path],
             "lines_total": counts["num_statements"],
@@ -3378,7 +3355,7 @@ def _native_source_counts(raw: dict, sources: dict) -> dict:
 def _native_coverage_counts(measured: dict) -> dict:
     """Validate measured totals before exposing them as runtime facts."""
     if not isinstance(measured, dict) or not isinstance(measured.get("summary"), dict):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "native coverage summary required"
         )
     counts = measured["summary"]
@@ -3388,14 +3365,12 @@ def _native_coverage_counts(measured: dict) -> dict:
         "num_branches",
         "covered_branches",
     ):
-        _deep_audit_io.require_int(
-            counts.get(field), field, minimum=0, maximum=10_000_000
-        )
+        require_int(counts.get(field), field, minimum=0, maximum=10_000_000)
     if (
         counts["covered_lines"] > counts["num_statements"]
         or counts["covered_branches"] > counts["num_branches"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "covered counts exceed measured totals"
         )
     return counts
@@ -3405,121 +3380,107 @@ def _native_report(
     raw: dict,
     profile: dict,
     contract: dict,
-    output: _deep_audit_io.Path,
+    output: Path,
     invocations: list,
 ) -> dict:
     sources = {item["path"]: item["sha256"] for item in contract["inventory"]["files"]}
     if profile["report_format"] == "sarif":
-        report = _deep_audit_io._native_sarif_metadata(raw, profile, invocations)
-        return _deep_audit_io._native_sarif_paths(report, sources)
+        report = audit_io._native_sarif_metadata(raw, profile, invocations)
+        return audit_io._native_sarif_paths(report, sources)
     if profile["report_format"] == "runtime-junit":
-        report = _deep_audit_io._runtime_report_file(
+        report = audit_io._runtime_report_file(
             raw, contract["lane"], contract["inventory"], output
         )
-        _deep_audit_io._runtime_exit_consistency(report, invocations)
+        audit_io._runtime_exit_consistency(report, invocations)
         return report
     if profile["report_format"] == "coverage-json":
-        return _deep_audit_io._native_coverage_report(
+        return audit_io._native_coverage_report(
             raw,
             contract["lane"],
             contract["inventory"],
             output,
         )
     if profile["engine"] == "atheris":
-        report = _deep_audit_io._finalize_fuzz_report(raw, invocations)
-        corpus_path = output / _deep_audit_io.Path(
-            contract["lane"]["report"]
-        ).with_suffix(".corpus.json")
-        with _deep_audit_io.local_file(
+        report = audit_io._finalize_fuzz_report(raw, invocations)
+        corpus_path = output / Path(contract["lane"]["report"]).with_suffix(
+            ".corpus.json"
+        )
+        with audit_io.local_file(
             output, corpus_path.relative_to(output).as_posix()
         ).open("rb") as stream:
             corpus_raw = stream.read(4_194_305)
         if len(corpus_raw) > 4_194_304:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_FUZZ_CORPUS", "corpus artifact budget exceeded"
-            )
-        _deep_audit_io._validate_fuzz_corpus(corpus_raw, report, sources)
-        report["fuzz_corpus"] = _deep_audit_io._codeql_native_blob(
+            raise RuntimeAuditError("E_FUZZ_CORPUS", "corpus artifact budget exceeded")
+        audit_io._validate_fuzz_corpus(corpus_raw, report, sources)
+        report["fuzz_corpus"] = audit_io._codeql_native_blob(
             corpus_raw, maximum=4_194_304
         )
         return report
     report = copy.deepcopy(raw)
-    _deep_audit_io._native_dependency_paths(report, profile["report_format"], sources)
+    audit_io._native_dependency_paths(report, profile["report_format"], sources)
     return report
 
 
 def _native_source_path(uri: str, sources: dict, *, scan_root: bool = False) -> str:
-    _deep_audit_io.require_str(uri, "native source URI", maximum=2048)
+    require_str(uri, "native source URI", maximum=2048)
     path = uri.removeprefix("file:///src/").removeprefix("/src/")
     if scan_root and path.startswith("/"):
         path = path[1:]  # Native Syft directory locations start at the scan root.
-    path = _deep_audit_io.relative_path(path)
+    path = relative_path(path)
     if path not in sources:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRACE_UNBOUND", "native source is outside candidate"
-        )
+        raise RuntimeAuditError("E_TRACE_UNBOUND", "native source is outside candidate")
     return path
 
 
 def _native_artifact_path(artifact: dict, run: dict, sources: dict) -> str:
-    uri, indexed_uri = _deep_audit_io._native_artifact_uri(artifact, run)
+    uri, indexed_uri = audit_io._native_artifact_uri(artifact, run)
     path = _native_sarif_source_path(uri, sources)
     if (
         indexed_uri is not None
         and _native_sarif_source_path(indexed_uri, sources) != path
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SARIF_INDIRECTION", "native artifact reference differs"
         )
     return path
 
 
 def _native_sarif_source_path(uri, sources):
-    _deep_audit_io.require_str(uri, "native source URI", maximum=2048)
+    require_str(uri, "native source URI", maximum=2048)
     decoded = unquote(uri)
     # Accept canonical URI escaping without allowing encoded separators or traversal.
     if decoded != uri and quote(decoded, safe="/:!$&'()*+,;=@") != uri:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_PATH_ESCAPE", "noncanonical SARIF URI"
-        )
-    return _deep_audit_io._native_source_path(decoded, sources)
+        raise RuntimeAuditError("E_PATH_ESCAPE", "noncanonical SARIF URI")
+    return audit_io._native_source_path(decoded, sources)
 
 
 def _native_artifact_uri(artifact, run):
     indexed_uri = None
     if "index" in artifact:
-        indexed_uri = _deep_audit_io._indexed_artifact_uri(artifact, run)
+        indexed_uri = audit_io._indexed_artifact_uri(artifact, run)
         if not isinstance(indexed_uri, dict):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SARIF_INDIRECTION", "indexed artifact is invalid"
             )
     value = artifact if "uri" in artifact else indexed_uri
     if not isinstance(value, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SARIF_INDIRECTION", "native source URI missing"
-        )
-    uri = _deep_audit_io.require_str(
-        value.get("uri"), "native source URI", maximum=2048
-    )
+        raise RuntimeAuditError("E_SARIF_INDIRECTION", "native source URI missing")
+    uri = require_str(value.get("uri"), "native source URI", maximum=2048)
     absolute_source = uri.startswith(("/src/", "file:///src/"))
     if "uriBaseId" in value and not absolute_source:
         base = run.get("originalUriBaseIds", {}).get(value["uriBaseId"], {})
         if base.get("uri") not in {"file:///src/", "file:///src", "/src/"}:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SARIF_INDIRECTION", "untrusted native source base"
             )
     return uri, indexed_uri.get("uri") if indexed_uri is not None else None
 
 
 def _indexed_artifact_uri(artifact, run):
-    index = _deep_audit_io.require_int(
-        artifact["index"], "artifact index", minimum=0, maximum=49999
-    )
+    index = require_int(artifact["index"], "artifact index", minimum=0, maximum=49999)
     items = run.get("artifacts", [])
     if index >= len(items):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SARIF_INDIRECTION", "artifact index is absent"
-        )
+        raise RuntimeAuditError("E_SARIF_INDIRECTION", "artifact index is absent")
     return items[index]["location"]
 
 
@@ -3531,7 +3492,7 @@ def _native_sarif_paths(report: dict, sources: dict) -> dict:
             item = stack.pop()
             count += 1
             if count > 200000:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_REPORT_SIZE", "native SARIF tree exceeds budget"
                 )
             if isinstance(item, list):
@@ -3539,7 +3500,7 @@ def _native_sarif_paths(report: dict, sources: dict) -> dict:
             elif isinstance(item, dict):
                 if "artifactLocation" in item:
                     artifact = item["artifactLocation"]
-                    path = _deep_audit_io._native_artifact_path(artifact, run, sources)
+                    path = audit_io._native_artifact_path(artifact, run, sources)
                     artifact.update(uri=path)
                     artifact.pop("uriBaseId", None)
                     artifact.pop("index", None)
@@ -3556,16 +3517,16 @@ def _native_sarif_paths(report: dict, sources: dict) -> dict:
 def _native_dependency_paths(report: dict, kind: str, sources: dict) -> None:
     if kind == "osv-json":
         for result in report.get("results", []):
-            result["source"]["path"] = _deep_audit_io._native_source_path(
+            result["source"]["path"] = audit_io._native_source_path(
                 result["source"]["path"], sources
             )
-        _deep_audit_io._osv_lookup_paths(
-            report, lambda path: _deep_audit_io._native_source_path(path, sources)
+        audit_io._osv_lookup_paths(
+            report, lambda path: audit_io._native_source_path(path, sources)
         )
     elif kind == "syft-json":
         for artifact in report.get("artifacts", []):
             for location in artifact.get("locations", []):
-                location["path"] = _deep_audit_io._native_source_path(
+                location["path"] = audit_io._native_source_path(
                     location["path"], sources, scan_root=True
                 )
 
@@ -3575,22 +3536,14 @@ def _osv_lookup_paths(report, normalize):
         return
     ledger = report["factory_lookup_execution"]
     if not isinstance(ledger, dict) or not isinstance(ledger.get("queries"), list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_LOOKUPS", "native lookup object required"
-        )
+        raise RuntimeAuditError("E_OSV_LOOKUPS", "native lookup object required")
     if len(ledger["queries"]) > 20_000:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_LOOKUPS", "native query budget exceeded"
-        )
+        raise RuntimeAuditError("E_OSV_LOOKUPS", "native query budget exceeded")
     for row in ledger["queries"]:
         if not isinstance(row, dict) or not isinstance(row.get("locations"), list):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_LOOKUPS", "native query locations required"
-            )
+            raise RuntimeAuditError("E_OSV_LOOKUPS", "native query locations required")
         if not 0 < len(row["locations"]) <= 20_000:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_OSV_LOOKUPS", "native location budget exceeded"
-            )
+            raise RuntimeAuditError("E_OSV_LOOKUPS", "native location budget exceeded")
         row["locations"] = sorted(normalize(path) for path in row["locations"])
 
 
@@ -3600,19 +3553,14 @@ def _osv_suppression_bytes(aliases):
         or not 1 <= len(aliases) <= 64
         or any(
             not isinstance(item, str)
-            or _deep_audit_io.re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", item)
-            is None
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", item) is None
             for item in aliases
         )
         or aliases != sorted(set(aliases))
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_POLICY", "canonical advisory aliases required"
-        )
+        raise RuntimeAuditError("E_OSV_POLICY", "canonical advisory aliases required")
     return "".join(
-        "[[IgnoredVulns]]\nid = "
-        + _deep_audit_io.json.dumps(item, ensure_ascii=True)
-        + "\n\n"
+        "[[IgnoredVulns]]\nid = " + json.dumps(item, ensure_ascii=True) + "\n\n"
         for item in aliases
     ).encode("ascii")
 
@@ -3620,16 +3568,12 @@ def _osv_suppression_bytes(aliases):
 def _osv_challenge_source_paths(report, source_root, manifest):
     results = report.get("results")
     if not isinstance(results, list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_REPORT", "native source results required"
-        )
+        raise RuntimeAuditError("E_OSV_REPORT", "native source results required")
     prefix = source_root.resolve().as_posix().rstrip("/") + "/"
     for result in results:
         try:
             source = result["source"]
-            raw_path = _deep_audit_io.require_str(
-                source.get("path"), "OSV source path", maximum=2048
-            )
+            raw_path = require_str(source.get("path"), "OSV source path", maximum=2048)
             if raw_path.startswith("file://"):
                 raw_path = raw_path.removeprefix("file://")
             if raw_path.startswith(prefix):
@@ -3637,77 +3581,61 @@ def _osv_challenge_source_paths(report, source_root, manifest):
             elif raw_path in manifest:
                 path = raw_path
             else:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_OSV_REPORT", "source path outside fixture"
-                )
-            path = _deep_audit_io.relative_path(path)
+                raise RuntimeAuditError("E_OSV_REPORT", "source path outside fixture")
+            path = relative_path(path)
             if path not in manifest:
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_OSV_REPORT", "source path is unbound"
-                )
+                raise RuntimeAuditError("E_OSV_REPORT", "source path is unbound")
             source["path"] = path
         except (KeyError, TypeError, AttributeError) as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_OSV_REPORT", "native source path malformed"
             ) from exc
-    _deep_audit_io._osv_lookup_paths(
+    audit_io._osv_lookup_paths(
         report,
-        lambda path: _deep_audit_io._osv_normalize_lookup_path(path, prefix, manifest),
+        lambda path: audit_io._osv_normalize_lookup_path(path, prefix, manifest),
     )
 
 
 def _osv_normalize_lookup_path(path, prefix, manifest):
-    path = _deep_audit_io.require_str(path, "lookup source path", maximum=2048)
+    path = require_str(path, "lookup source path", maximum=2048)
     path = path.removeprefix("file://")
     if path.startswith(prefix):
         path = path[len(prefix) :]
-    path = _deep_audit_io.relative_path(path)
+    path = relative_path(path)
     if path not in manifest:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_LOOKUPS", "lookup source path is unbound"
-        )
+        raise RuntimeAuditError("E_OSV_LOOKUPS", "lookup source path is unbound")
     return path
 
 
 def _osv_normalize_result_source(item, root, manifest):
     try:
         source = item["source"]
-        raw = _deep_audit_io.require_str(
-            source.get("path"), "source path", maximum=2048
-        )
+        raw = require_str(source.get("path"), "source path", maximum=2048)
         if raw.startswith("file://"):
             raw = raw[7:]
         path = raw[len(root) :] if raw.startswith(root) else raw
-        path = _deep_audit_io.relative_path(path)
+        path = relative_path(path)
         if path not in manifest:
             raise ValueError("unbound source path")
         source["path"] = path
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_OSV_ARTIFACT", "unbound OSV source path"
-        ) from exc
+        raise RuntimeAuditError("E_OSV_ARTIFACT", "unbound OSV source path") from exc
 
 
 def _native_profile_report(profile, output, paths):
     if profile["report_format"] == "runtime-junit":
-        junit_path = _deep_audit_io.local_file(output, paths[0])
-        _deep_audit_io._junit_bytes(output, paths[0])
-        with _deep_audit_io.local_file(output, paths[1]).open("rb") as stream:
-            raw_report = _deep_audit_io.strict_json(
-                stream.read(_deep_audit_io.LIMIT + 1)
-            )
+        junit_path = audit_io.local_file(output, paths[0])
+        audit_io._junit_bytes(output, paths[0])
+        with audit_io.local_file(output, paths[1]).open("rb") as stream:
+            raw_report = audit_io.strict_json(stream.read(audit_io.LIMIT + 1))
         if not junit_path.is_file():
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_RUNTIME_REPORT", "native JUnit missing"
-            )
+            raise RuntimeAuditError("E_RUNTIME_REPORT", "native JUnit missing")
     else:
-        with _deep_audit_io.local_file(output, paths[0]).open("rb") as stream:
-            raw_report_bytes = stream.read(_deep_audit_io.LIMIT + 1)
-        if len(raw_report_bytes) > _deep_audit_io.LIMIT:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_REPORT_SIZE", "native report exceeds budget"
-            )
-        raw_report = _deep_audit_io.strict_json(raw_report_bytes)
+        with audit_io.local_file(output, paths[0]).open("rb") as stream:
+            raw_report_bytes = stream.read(audit_io.LIMIT + 1)
+        if len(raw_report_bytes) > audit_io.LIMIT:
+            raise RuntimeAuditError("E_REPORT_SIZE", "native report exceeds budget")
+        raw_report = audit_io.strict_json(raw_report_bytes)
     return raw_report, (
         raw_report_bytes if profile["report_format"] != "runtime-junit" else None
     )
@@ -3730,59 +3658,47 @@ def _trivy_full_source_execution(
 ):
     from .runtime_audit_process import run_bounded_command
 
-    remaining = int(timeout - (_deep_audit_io.time.monotonic() - started))
+    remaining = int(timeout - (audit_io.time.monotonic() - started))
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_TIMEOUT", "Trivy inventory budget exhausted"
-        )
-    raw_sarif = _deep_audit_io._trivy_read_raw(
-        _deep_audit_io.local_file(output, paths[0])
-    )
+        raise RuntimeAuditError("E_ADAPTER_TIMEOUT", "Trivy inventory budget exhausted")
+    raw_sarif = audit_io._trivy_read_raw(audit_io.local_file(output, paths[0]))
     json_path = scratch / "trivy-full.json"
     json_run = scratch / "trivy-full-run"
     json_run.mkdir()
-    argv = _deep_audit_io._trivy_json_argv(sarif_argv, json_path)
-    deadline = _deep_audit_io.time.monotonic() + remaining
+    argv = audit_io._trivy_json_argv(sarif_argv, json_path)
+    deadline = audit_io.time.monotonic() + remaining
     facts = run_bounded_command(argv, source, remaining, json_run)
-    if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "Trivy JSON inventory failed"
-        )
-    raw_json = _deep_audit_io._trivy_read_raw(
-        _deep_audit_io.local_file(scratch, "trivy-full.json")
-    )
-    sources = _deep_audit_io._trivy_source_map(inventory, lane)
-    native_report = _deep_audit_io.strict_json(raw_json)
-    source_bytes = _deep_audit_io._trivy_source_bytes(source, sources)
-    bindings = _deep_audit_io._trivy_target_bindings(
-        native_report, sources, source_bytes
-    )
-    _deep_audit_io._trivy_native_checks(native_report, sources, bindings)
+    if audit_io._adapter_command_failed(facts, [0], deadline):
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "Trivy JSON inventory failed")
+    raw_json = audit_io._trivy_read_raw(audit_io.local_file(scratch, "trivy-full.json"))
+    sources = audit_io._trivy_source_map(inventory, lane)
+    native_report = audit_io.strict_json(raw_json)
+    source_bytes = audit_io._trivy_source_bytes(source, sources)
+    bindings = audit_io._trivy_target_bindings(native_report, sources, source_bytes)
+    audit_io._trivy_native_checks(native_report, sources, bindings)
     return {
         "schema": "factory.trivy-rule-execution.v1",
         "config_base64": base64.b64encode(config).decode("ascii"),
         "ignore_base64": base64.b64encode(ignore).decode("ascii"),
-        "sources": _deep_audit_io._trivy_source_map(inventory, lane),
+        "sources": audit_io._trivy_source_map(inventory, lane),
         "target_bindings": bindings,
         "source_bytes_base64": {
             path: base64.b64encode(raw).decode("ascii")
             for path, raw in sorted(source_bytes.items())
         },
         "observations": [
-            _deep_audit_io._trivy_observation(
+            audit_io._trivy_observation(
                 "sarif", sarif_argv, invocation["execution"], raw_sarif
             ),
-            _deep_audit_io._trivy_observation("json", argv, facts, raw_json),
+            audit_io._trivy_observation("json", argv, facts, raw_json),
         ],
     }
 
 
 def _trivy_read_raw(path):
     raw = path.read_bytes()
-    if len(raw) > _deep_audit_io.LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_REPORT", "Trivy report exceeds byte budget"
-        )
+    if len(raw) > audit_io.LIMIT:
+        raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy report exceeds byte budget")
     return raw
 
 
@@ -3792,7 +3708,7 @@ def _trivy_observation(report_format, argv, facts, raw):
         "argv": argv,
         "execution": facts,
         "raw_report_base64": base64.b64encode(raw).decode("ascii"),
-        "raw_report_sha256": _deep_audit_io.sha256_bytes(raw),
+        "raw_report_sha256": sha256_bytes(raw),
     }
 
 
@@ -3810,12 +3726,8 @@ def _trivy_source_bytes(root, sources):
     for path, expected in sorted(sources.items()):
         raw = (root / path).read_bytes()
         total += len(raw)
-        if (
-            len(raw) > 1_000_000
-            or total > 8_000_000
-            or _deep_audit_io.sha256_bytes(raw) != expected
-        ):
-            raise _deep_audit_io.RuntimeAuditError(
+        if len(raw) > 1_000_000 or total > 8_000_000 or sha256_bytes(raw) != expected:
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform source snapshot differs"
             )
         result[path] = raw
@@ -3828,30 +3740,28 @@ def _trivy_module_sources(raw, path):
         try:
             document = json.loads(text)
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform JSON source is malformed"
             ) from exc
         modules = document.get("module", {}) if isinstance(document, dict) else None
         if modules is None:
             return []
         if not isinstance(modules, dict):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform JSON modules are malformed"
             )
         sources = []
         for module in modules.values():
             source = module.get("source") if isinstance(module, dict) else None
             if not isinstance(source, str) or "$" in source:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_TRIVY_APPLICABILITY",
                     "Terraform JSON module source is dynamic or missing",
                 )
             sources.append((path, source))
         return sources
-    text = _deep_audit_io._trivy_clean_hcl_comments(text)
-    return [
-        (path, source) for source in _deep_audit_io._trivy_parse_module_blocks(text, re)
-    ]
+    text = audit_io._trivy_clean_hcl_comments(text)
+    return [(path, source) for source in audit_io._trivy_parse_module_blocks(text, re)]
 
 
 def _trivy_clean_hcl_comments(text):
@@ -3865,7 +3775,7 @@ def _trivy_clean_hcl_comments(text):
             char = line[index]
             pair = line[index : index + 2]
             if not quoted and pair in {"/*", "*/", "<<"}:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_TRIVY_APPLICABILITY",
                     "Terraform block comments and heredocs are unsupported",
                 )
@@ -3897,10 +3807,10 @@ def _trivy_parse_module_blocks(text, regex):
         if not regex.match(r'^\s*module\s+"[^"\n]+"\s*\{', lines[index]):
             index += 1
             continue
-        block, index = _deep_audit_io._trivy_hcl_block(lines, index)
+        block, index = audit_io._trivy_hcl_block(lines, index)
         match = regex.search(r'^\s*source\s*=\s*"([^"$]+)"\s*$', block, regex.MULTILINE)
         if match is None:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform module source is dynamic or missing"
             )
         modules.append(match.group(1))
@@ -3916,13 +3826,13 @@ def _trivy_hcl_block(lines, start):
     while cursor < len(lines):
         line = lines[cursor]
         block.append(line)
-        depth, in_string, escaped = _deep_audit_io._trivy_hcl_line_depth(
+        depth, in_string, escaped = audit_io._trivy_hcl_line_depth(
             line, depth, in_string, escaped
         )
         if depth == 0:
             return "\n".join(block), cursor + 1
         cursor += 1
-    raise _deep_audit_io.RuntimeAuditError(
+    raise RuntimeAuditError(
         "E_TRIVY_APPLICABILITY", "Terraform module block is unclosed"
     )
 
@@ -3932,7 +3842,7 @@ def _trivy_hcl_line_depth(line, depth, in_string, escaped):
     for char in line:
         if comment:
             break
-        depth, in_string, escaped, comment = _deep_audit_io._trivy_hcl_char(
+        depth, in_string, escaped, comment = audit_io._trivy_hcl_char(
             char, depth, in_string, escaped
         )
     return depth, in_string, escaped
@@ -3940,7 +3850,7 @@ def _trivy_hcl_line_depth(line, depth, in_string, escaped):
 
 def _trivy_hcl_char(char, depth, in_string, escaped):
     if in_string:
-        return _deep_audit_io._trivy_hcl_string_char(char, depth, escaped)
+        return audit_io._trivy_hcl_string_char(char, depth, escaped)
     if char == '"':
         return depth, True, False, False
     if char == "#":
@@ -3960,17 +3870,15 @@ def _trivy_target_bindings(report, sources, source_bytes=None):
     """Bind native Terraform Targets to exact candidate members and hashes."""
     results = report.get("Results") if isinstance(report, dict) else None
     if not isinstance(results, list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_REPORT", "Trivy target inventory malformed"
-        )
+        raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy target inventory malformed")
     paths = set(sources)
-    root_members, root_edges, root_prefixes = _deep_audit_io._trivy_root_module_graphs(
+    root_members, root_edges, root_prefixes = audit_io._trivy_root_module_graphs(
         results, paths, source_bytes
     )
-    bindings = _deep_audit_io._trivy_bind_report_targets(
+    bindings = audit_io._trivy_bind_report_targets(
         results, paths, sources, root_members, root_edges, source_bytes, root_prefixes
     )
-    _deep_audit_io._trivy_validate_target_coverage(bindings, paths)
+    audit_io._trivy_validate_target_coverage(bindings, paths)
     return bindings
 
 
@@ -3981,15 +3889,15 @@ def _trivy_root_module_graphs(results, paths, source_bytes):
     for result in results:
         if not isinstance(result, dict) or result.get("Type") != "terraform":
             continue
-        target = _deep_audit_io._trivy_target_name(result.get("Target"))
-        prefix = _deep_audit_io._trivy_root_target_prefix(target, paths)
+        target = audit_io._trivy_target_name(result.get("Target"))
+        prefix = audit_io._trivy_root_target_prefix(target, paths)
         if prefix is None:
             continue
-        members, edges = _deep_audit_io._trivy_root_module_graph(
+        members, edges = audit_io._trivy_root_module_graph(
             paths, source_bytes, True, prefix
         )
         if not members:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform root target has no source members"
             )
         members_by_target[target] = members
@@ -4008,7 +3916,7 @@ def _trivy_root_target_prefix(target, paths):
     direct_members = [
         path
         for path in paths
-        if _deep_audit_io.Path(path).parent.as_posix() == target
+        if Path(path).parent.as_posix() == target
         and path.lower().endswith((".tf", ".tf.json"))
     ]
     return target if direct_members else None
@@ -4023,7 +3931,7 @@ def _trivy_root_module_graph(paths, source_bytes, root_scan, root_prefix=""):
     pending = [
         path
         for path in paths
-        if _deep_audit_io.Path(path).parent.as_posix() == root_directory
+        if Path(path).parent.as_posix() == root_directory
         and path.lower().endswith((".tf", ".tf.json"))
     ]
     while pending:
@@ -4031,10 +3939,10 @@ def _trivy_root_module_graph(paths, source_bytes, root_scan, root_prefix=""):
         if parent in root_members:
             continue
         root_members.add(parent)
-        for owner, source in _deep_audit_io._trivy_module_sources(
+        for owner, source in audit_io._trivy_module_sources(
             source_bytes[parent], parent
         ):
-            members = _deep_audit_io._trivy_local_module_members(owner, source, paths)
+            members = audit_io._trivy_local_module_members(owner, source, paths)
             edges.append({"from": owner, "source": source, "members": members})
             pending.extend(members)
     return root_members, edges
@@ -4042,24 +3950,24 @@ def _trivy_root_module_graph(paths, source_bytes, root_scan, root_prefix=""):
 
 def _trivy_local_module_members(owner, source, paths):
     if not source.startswith("./"):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "non-local Terraform module source is unsupported"
         )
-    resolved = _deep_audit_io.Path(
-        _deep_audit_io.os.path.normpath(str(_deep_audit_io.Path(owner).parent / source))
+    resolved = Path(
+        audit_io.os.path.normpath(str(Path(owner).parent / source))
     ).as_posix()
     if resolved == ".." or resolved.startswith("../") or resolved.startswith("/"):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Terraform module source escapes candidate root"
         )
     members = sorted(
         path
         for path in paths
-        if _deep_audit_io.Path(path).parent.as_posix() == resolved
+        if Path(path).parent.as_posix() == resolved
         and path.lower().endswith((".tf", ".tf.json"))
     )
     if not members:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Terraform local module has no inventoried sources"
         )
     return members
@@ -4077,20 +3985,16 @@ def _trivy_bind_report_targets(
     bindings = {}
     for result in results:
         if not isinstance(result, dict):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_REPORT", "Trivy target malformed"
-            )
-        target = _deep_audit_io._trivy_target_name(result.get("Target"))
+            raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy target malformed")
+        target = audit_io._trivy_target_name(result.get("Target"))
         kind = result.get("Type")
         if target in bindings:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_REPORT", "duplicate Trivy target"
-            )
-        members, scope = _deep_audit_io._trivy_target_members(
+            raise RuntimeAuditError("E_TRIVY_REPORT", "duplicate Trivy target")
+        members, scope = audit_io._trivy_target_members(
             target, kind, paths, root_members, source_bytes, root_prefixes
         )
         if not members:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Trivy target has no bound members"
             )
         bindings[target] = {
@@ -4123,7 +4027,7 @@ def _trivy_target_members(
         )
         return members, "terraform_root"
     if target.lower().endswith((".tf", ".tf.json")):
-        return _deep_audit_io._trivy_terraform_file_target_members(
+        return audit_io._trivy_terraform_file_target_members(
             target, paths, root_members, root_prefixes
         )
     return ([target] if target in paths else []), "file"
@@ -4139,7 +4043,7 @@ def _trivy_terraform_file_target_members(target, paths, root_members, root_prefi
     candidates.update(f"{prefix}/{target}" for prefix in prefixes if prefix)
     found = sorted(candidates & paths)
     if len(found) > 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Terraform file target mapping is ambiguous"
         )
     return found, "terraform_file"
@@ -4148,7 +4052,7 @@ def _trivy_terraform_file_target_members(target, paths, root_members, root_prefi
 def _trivy_validate_target_coverage(bindings, paths):
     covered = {row["path"] for item in bindings.values() for row in item["members"]}
     if covered != paths:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Trivy target membership is incomplete"
         )
     for path in paths:
@@ -4164,48 +4068,40 @@ def _trivy_validate_target_coverage(bindings, paths):
                 item["scope"] in {"terraform_root", "terraform_file"} for item in owners
             )
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Trivy target membership overlaps"
             )
 
 
 def _trivy_native_checks(report, sources, target_bindings=None):
     if not isinstance(report, dict) or report.get("SchemaVersion") != 2:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_REPORT", "Trivy JSON schema version differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy JSON schema version differs")
     results = report.get("Results")
     if not isinstance(results, list) or not results:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Trivy reported no applicable sources"
         )
-    target_bindings = target_bindings or _deep_audit_io._trivy_target_bindings(
+    target_bindings = target_bindings or audit_io._trivy_target_bindings(
         report, sources
     )
     matrix = {}
     for result in results:
         if not isinstance(result, dict) or result.get("Class") != "config":
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_REPORT", "Trivy config result malformed"
-            )
-        target = _deep_audit_io._trivy_target_name(result.get("Target"))
+            raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy config result malformed")
+        target = audit_io._trivy_target_name(result.get("Target"))
         if target not in target_bindings:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_APPLICABILITY", "Trivy source is unbound"
-            )
+            raise RuntimeAuditError("E_TRIVY_APPLICABILITY", "Trivy source is unbound")
         rows = result.get("Misconfigurations")
         if not isinstance(rows, list) or not rows:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Trivy check inventory missing"
             )
-        statuses = _deep_audit_io._trivy_check_statuses(result, rows)
+        statuses = audit_io._trivy_check_statuses(result, rows)
         if target in matrix:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_REPORT", "duplicate Trivy source result"
-            )
+            raise RuntimeAuditError("E_TRIVY_REPORT", "duplicate Trivy source result")
         matrix[target] = statuses
     if set(matrix) != set(target_bindings):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Trivy omitted a required target"
         )
     return matrix
@@ -4215,19 +4111,15 @@ def _trivy_check_statuses(result, rows):
     statuses = {}
     for row in rows:
         if not isinstance(row, dict):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_TRIVY_REPORT", "Trivy check row malformed"
-            )
-        rule_id = _deep_audit_io.require_str(
-            row.get("ID"), "Trivy check ID", maximum=256
-        )
+            raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy check row malformed")
+        rule_id = require_str(row.get("ID"), "Trivy check ID", maximum=256)
         status = row.get("Status")
         if (
             not isinstance(status, str)
             or status not in {"PASS", "FAIL"}
             or rule_id in statuses
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_REPORT", "Trivy check status is unsupported"
             )
         statuses[rule_id] = status
@@ -4241,20 +4133,18 @@ def _trivy_check_statuses(result, rows):
         or summary.get("Failures")
         != sum(status == "FAIL" for status in statuses.values())
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_REPORT", "Trivy status summary differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy status summary differs")
     return statuses
 
 
 def _trivy_target_name(value):
-    return "." if value == "." else _deep_audit_io.relative_path(value)
+    return "." if value == "." else relative_path(value)
 
 
 def _trivy_decode_source_bytes(evidence, sources):
     encoded = evidence.get("source_bytes_base64")
     if not isinstance(encoded, dict) or set(encoded) != set(sources):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "Terraform source snapshot set differs"
         )
     decoded = {}
@@ -4263,16 +4153,16 @@ def _trivy_decode_source_bytes(evidence, sources):
         try:
             raw = base64.b64decode(value, validate=True)
         except (ValueError, TypeError) as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform source snapshot malformed"
             ) from exc
         total += len(raw)
         if (
             len(raw) > 1_000_000
             or total > 8_000_000
-            or _deep_audit_io.sha256_bytes(raw) != sources[path]
+            or sha256_bytes(raw) != sources[path]
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_APPLICABILITY", "Terraform source snapshot hash differs"
             )
         decoded[path] = raw
@@ -4280,30 +4170,30 @@ def _trivy_decode_source_bytes(evidence, sources):
 
 
 def _trivy_expected_failures(native, bindings, sarif, sources, source_root=None):
-    report = _deep_audit_io._trivy_normalized_sarif(sarif, sources, source_root)
-    rows = _deep_audit_io._trivy_native_failure_rows(native, bindings)
-    expected = _deep_audit_io._trivy_match_failure_rows(rows, report)
-    actual = _deep_audit_io._trivy_sarif_failures(sarif, sources, source_root)
+    report = audit_io._trivy_normalized_sarif(sarif, sources, source_root)
+    rows = audit_io._trivy_native_failure_rows(native, bindings)
+    expected = audit_io._trivy_match_failure_rows(rows, report)
+    actual = audit_io._trivy_sarif_failures(sarif, sources, source_root)
     if actual != expected:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "native JSON and SARIF findings differ"
         )
     return expected
 
 
 def _trivy_normalized_sarif(sarif, sources, source_root):
-    _deep_audit_io._trivy_sarif_failures(sarif, sources, source_root)
-    report = _deep_audit_io.strict_json(_deep_audit_io.canonical_bytes(sarif))
+    audit_io._trivy_sarif_failures(sarif, sources, source_root)
+    report = audit_io.strict_json(canonical_bytes(sarif))
     if source_root is not None:
         for run in report["runs"]:
-            _deep_audit_io._normalize_challenge_run(run, source_root.rstrip("/"))
-    return _deep_audit_io._native_sarif_paths(report, sources)
+            audit_io._normalize_challenge_run(run, source_root.rstrip("/"))
+    return audit_io._native_sarif_paths(report, sources)
 
 
 def _trivy_native_failure_rows(native, bindings):
     rows = []
     for result in native["Results"]:
-        binding = bindings[_deep_audit_io._trivy_target_name(result["Target"])]
+        binding = bindings[audit_io._trivy_target_name(result["Target"])]
         rows.extend(
             (binding, row)
             for row in result["Misconfigurations"]
@@ -4325,13 +4215,13 @@ def _trivy_match_failure_rows(rows, report):
                 location = result["locations"][0]["physicalLocation"][
                     "artifactLocation"
                 ]
-                path = _deep_audit_io.relative_path(location.get("uri"))
+                path = relative_path(location.get("uri"))
                 if path in {item["path"] for item in binding["members"]}:
                     key = (run_index, result_index)
                     if key not in used:
                         candidates.append((key, path, result["ruleId"]))
         if len(candidates) != 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_EXECUTION", "failed Trivy target has ambiguous SARIF ownership"
             )
         key, path, rule = candidates[0]
@@ -4343,31 +4233,24 @@ def _trivy_match_failure_rows(rows, report):
 def _trivy_observation_bytes(item):
     fields = {"format", "argv", "execution", "raw_report_base64", "raw_report_sha256"}
     if not isinstance(item, dict) or set(item) != fields:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "Trivy observation shape differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "Trivy observation shape differs")
     try:
         raw = base64.b64decode(item["raw_report_base64"], validate=True)
     except (ValueError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy report bytes are malformed"
         ) from exc
-    if (
-        len(raw) > _deep_audit_io.LIMIT
-        or _deep_audit_io.sha256_bytes(raw) != item["raw_report_sha256"]
-    ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "Trivy report bytes differ"
-        )
+    if len(raw) > audit_io.LIMIT or sha256_bytes(raw) != item["raw_report_sha256"]:
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "Trivy report bytes differ")
     return raw
 
 
 def _trivy_pair_identity(sarif_argv, json_argv):
     if not isinstance(sarif_argv, list) or not isinstance(json_argv, list):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy command vectors are missing"
         )
-    _deep_audit_io._trivy_closed_argv(sarif_argv)
+    audit_io._trivy_closed_argv(sarif_argv)
     expected = list(sarif_argv)
     try:
         expected[expected.index("--format") + 1] = "json"
@@ -4376,7 +4259,7 @@ def _trivy_pair_identity(sarif_argv, json_argv):
         ]
         expected.insert(expected.index("config") + 1, "--include-non-failures")
     except (ValueError, IndexError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy command pair is malformed"
         ) from exc
     try:
@@ -4395,7 +4278,7 @@ def _trivy_pair_identity(sarif_argv, json_argv):
             == json_argv[json_argv.index("--ignorefile") + 1]
         )
     except (ValueError, IndexError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy command pair is incomplete"
         ) from exc
     if (
@@ -4405,16 +4288,12 @@ def _trivy_pair_identity(sarif_argv, json_argv):
         or not input_match
         or not fixed
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "Trivy command pair differs"
-        )
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "Trivy command pair differs")
 
 
 def _trivy_closed_argv(argv):
     if len(argv) != 14:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_EXECUTION", "Trivy command is not closed"
-        )
+        raise RuntimeAuditError("E_TRIVY_EXECUTION", "Trivy command is not closed")
     expected = [
         "/usr/local/bin/trivy",
         "config",
@@ -4434,38 +4313,34 @@ def _trivy_closed_argv(argv):
     if argv != expected or any(
         not value.startswith("/") for value in (argv[8], argv[12], argv[13])
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_EXECUTION", "Trivy command permits unbound options"
         )
 
 
 def _trivy_sarif_failures(report, sources, source_root=None):
     if not isinstance(report, dict) or not isinstance(report.get("runs"), list):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_REPORT", "Trivy SARIF is malformed"
-        )
+        raise RuntimeAuditError("E_TRIVY_REPORT", "Trivy SARIF is malformed")
     normalized = copy.deepcopy(report)
     if source_root is not None:
         for run in normalized["runs"]:
-            _deep_audit_io._normalize_challenge_run(run, source_root.rstrip("/"))
-    normalized = _deep_audit_io._native_sarif_paths(normalized, sources)
+            audit_io._normalize_challenge_run(run, source_root.rstrip("/"))
+    normalized = audit_io._native_sarif_paths(normalized, sources)
     failures = set()
     for run in normalized["runs"]:
         for result in run.get("results", []):
-            rule = _deep_audit_io.require_str(
-                result.get("ruleId"), "Trivy SARIF rule ID", maximum=256
-            )
+            rule = require_str(result.get("ruleId"), "Trivy SARIF rule ID", maximum=256)
             locations = result.get("locations", [])
             if len(locations) != 1:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_TRIVY_REPORT", "Trivy finding location is ambiguous"
                 )
             location = (
                 locations[0].get("physicalLocation", {}).get("artifactLocation", {})
             )
-            path = _deep_audit_io.relative_path(location.get("uri"))
+            path = relative_path(location.get("uri"))
             if path not in sources or (path, rule) in failures:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_TRIVY_REPORT", "Trivy SARIF finding is unbound"
                 )
             failures.add((path, rule))
@@ -4473,7 +4348,7 @@ def _trivy_sarif_failures(report, sources, source_root=None):
 
 
 def _semgrep_finding_span(start_line, start_column, end_line, end_column):
-    values = _deep_audit_io.require_int
+    values = require_int
     line = values(start_line, "finding line", minimum=1, maximum=10**9)
     last_line = (
         line
@@ -4495,19 +4370,19 @@ def _semgrep_finding_span(start_line, start_column, end_line, end_column):
 def _semgrep_json_findings(native, rule_id, sources):
     results = native.get("results")
     if not isinstance(results, list) or len(results) > 20_000:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "bounded native results required"
         )
     findings = []
     for result in results:
         if not isinstance(result, dict) or result.get("check_id") != rule_id:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "unselected detector finding"
             )
-        path = _deep_audit_io._native_source_path(result.get("path"), sources)
+        path = audit_io._native_source_path(result.get("path"), sources)
         start, end = result.get("start", {}), result.get("end", {})
         if not isinstance(start, dict) or not isinstance(end, dict):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "invalid native finding position"
             )
         span = _semgrep_finding_span(
@@ -4515,9 +4390,7 @@ def _semgrep_json_findings(native, rule_id, sources):
         )
         findings.append((rule_id, path, *span))
     if len(set(findings)) != len(findings):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "duplicate native findings"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "duplicate native findings")
     return findings
 
 
@@ -4531,11 +4404,11 @@ def _semgrep_sarif_findings(report, rule_ids, sources):
                 if item["ruleId"] == rule or item["ruleId"].endswith("." + rule)
             ]
             if len(matches) != 1 or len(item["locations"]) != 1:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_SEMGREP_EXECUTION", "baseline detector identity differs"
                 )
             place = item["locations"][0]["physicalLocation"]
-            path = _deep_audit_io._native_source_path(
+            path = audit_io._native_source_path(
                 place["artifactLocation"]["uri"], sources
             )
             region = place["region"]
@@ -4547,44 +4420,36 @@ def _semgrep_sarif_findings(report, rule_ids, sources):
             )
             findings.append((matches[0], path, *span))
     if len(set(findings)) != len(findings):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_EXECUTION", "duplicate baseline findings"
-        )
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "duplicate baseline findings")
     return findings
 
 
 def _runtime_exit_consistency(report, invocations):
     if len(invocations) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "one runtime invocation required"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "one runtime invocation required")
     code = invocations[0].get("execution", {}).get("exit_code")
     expected = 1 if report["findings"] else 0
     if type(code) is not int or code != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_REPORT", "JUnit and process exit differ"
-        )
+        raise RuntimeAuditError("E_RUNTIME_REPORT", "JUnit and process exit differ")
 
 
 def _runtime_report_file(raw, lane, inventory, output):
     if raw.get("meta", {}).get("branch_coverage") is not True:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_COVERAGE", "native branch measurement required"
         )
     report_name = lane["report"]
-    return _deep_audit_io._native_coverage_report(
-        raw, lane, inventory, output, report_name
-    )
+    return audit_io._native_coverage_report(raw, lane, inventory, output, report_name)
 
 
 def _codeql_result_path(query_path):
     try:
-        parts = _deep_audit_io.relative_path(query_path).split("/")
-    except (_deep_audit_io.RuntimeAuditError, TypeError, ValueError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        parts = relative_path(query_path).split("/")
+    except (RuntimeAuditError, TypeError, ValueError) as error:
+        raise RuntimeAuditError(
             "E_CODEQL_EXECUTION", "relative query path required"
         ) from error
-    if query_path not in _deep_audit_io._FACTORY_CODEQL_QUERIES and (
+    if query_path not in audit_io._FACTORY_CODEQL_QUERIES and (
         len(parts) < 4
         or parts[0] != "codeql"
         or parts[1]
@@ -4598,28 +4463,24 @@ def _codeql_result_path(query_path):
             "go-queries",
             "rust-queries",
         }
-        or _deep_audit_io.re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", parts[2]) is None
+        or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", parts[2]) is None
         or not parts[-1].endswith(".ql")
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_EXECUTION", "pinned query path required"
-        )
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "pinned query path required")
     return "results/" + "/".join(parts[:2] + parts[3:])[:-3] + ".bqrs"
 
 
 def _codeql_result_sets(raw):
     if not isinstance(raw, bytes) or len(raw) > 65_536:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_EXECUTION", "bounded result info required"
-        )
+        raise RuntimeAuditError("E_CODEQL_EXECUTION", "bounded result info required")
     try:
-        sets = _deep_audit_io.json.loads(raw)["result-sets"]
+        sets = json.loads(raw)["result-sets"]
         if not isinstance(sets, list) or not 1 <= len(sets) <= 64:
             raise ValueError("result sets required")
         result, names = [], set()
         for item in sets:
-            name = _deep_audit_io.require_str(item["name"], "result name", maximum=256)
-            rows = _deep_audit_io.require_int(
+            name = require_str(item["name"], "result name", maximum=256)
+            rows = require_int(
                 item["rows"], "result rows", minimum=0, maximum=2**63 - 1
             )
             columns = item["columns"]
@@ -4628,19 +4489,19 @@ def _codeql_result_sets(raw):
             names.add(name)
             result.append({"name": name, "rows": rows, "columns": len(columns)})
         return result
-    except (ValueError, KeyError, TypeError, _deep_audit_io.RuntimeAuditError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+    except (ValueError, KeyError, TypeError, RuntimeAuditError) as error:
+        raise RuntimeAuditError(
             "E_CODEQL_EXECUTION", "invalid native result info"
         ) from error
 
 
 def _codeql_parse_rows(raw):
-    if not isinstance(raw, bytes) or len(raw) > _deep_audit_io.NATIVE_COVERAGE_LIMIT:
-        raise _deep_audit_io.RuntimeAuditError(
+    if not isinstance(raw, bytes) or len(raw) > audit_io.NATIVE_COVERAGE_LIMIT:
+        raise RuntimeAuditError(
             "E_CODEQL_SOURCE", "bounded source query output required"
         )
     try:
-        result = _deep_audit_io.json.loads(raw)["#select"]
+        result = json.loads(raw)["#select"]
         if (
             not isinstance(result["columns"], list)
             or result["columns"]
@@ -4653,20 +4514,20 @@ def _codeql_parse_rows(raw):
         rows = {}
         for row in result["tuples"]:
             path, nodes, errors = row
-            path = _deep_audit_io.relative_path(path)
+            path = relative_path(path)
             if path in rows:
                 raise ValueError("duplicate source row")
             rows[path] = {
-                "syntax_nodes": _deep_audit_io.require_int(
+                "syntax_nodes": require_int(
                     nodes, "syntax nodes", minimum=0, maximum=2**31 - 1
                 ),
-                "parse_errors": _deep_audit_io.require_int(
+                "parse_errors": require_int(
                     errors, "parse errors", minimum=0, maximum=2**31 - 1
                 ),
             }
         return rows
-    except (_deep_audit_io.RuntimeAuditError, ValueError, TypeError, KeyError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+    except (RuntimeAuditError, ValueError, TypeError, KeyError) as error:
+        raise RuntimeAuditError(
             "E_CODEQL_SOURCE", "invalid native source query output"
         ) from error
 
@@ -4719,9 +4580,7 @@ def _codeql_source_query(profile):
         if arg.startswith("--language=")
     }
     if len(languages) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "one supported extractor required"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "one supported extractor required")
     language = languages.pop()
     if language in _COMPILED_CODEQL_SOURCE_QUERIES:
         extension, imports, nodes, errors = _COMPILED_CODEQL_SOURCE_QUERIES[language]
@@ -4756,9 +4615,7 @@ def _codeql_source_query(profile):
         ),
     }
     if language not in definitions:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_SOURCE", "one supported extractor required"
-        )
+        raise RuntimeAuditError("E_CODEQL_SOURCE", "one supported extractor required")
     library, node, error, location, imports = definitions[language]
     query = (
         f"import {library}\n{imports}from File f select f.getRelativePath(), "
@@ -4768,24 +4625,24 @@ def _codeql_source_query(profile):
 
 
 def _trivy_paired_runner(runner, argv, cwd, budget, scratch, policy_path, paired):
-    started = _deep_audit_io.time.monotonic()
+    started = audit_io.time.monotonic()
     deadline = started + budget
     sarif_facts = runner(argv, cwd, budget, scratch)
     json_facts = None
-    if not _deep_audit_io._adapter_command_failed(sarif_facts, [0], deadline):
-        remaining = int(deadline - _deep_audit_io.time.monotonic())
+    if not audit_io._adapter_command_failed(sarif_facts, [0], deadline):
+        remaining = int(deadline - audit_io.time.monotonic())
         if remaining > 0:
             json_scratch = scratch / "json-run"
             json_scratch.mkdir()
-            json_argv = _deep_audit_io._trivy_json_argv(argv, policy_path)
+            json_argv = audit_io._trivy_json_argv(argv, policy_path)
             json_facts = runner(json_argv, cwd, remaining, json_scratch)
             paired.update(json_argv=json_argv, json_facts=json_facts)
-            if not _deep_audit_io._adapter_command_failed(json_facts, [0], deadline):
-                paired["json_raw"] = _deep_audit_io.local_file(
+            if not audit_io._adapter_command_failed(json_facts, [0], deadline):
+                paired["json_raw"] = audit_io.local_file(
                     scratch, "policy.json"
                 ).read_bytes()
     paired.update(sarif_argv=argv, sarif_facts=sarif_facts)
-    return _deep_audit_io._trivy_pair_facts(sarif_facts, json_facts, budget)
+    return audit_io._trivy_pair_facts(sarif_facts, json_facts, budget)
 
 
 def _trivy_pair_facts(sarif, native, budget):
@@ -4808,10 +4665,10 @@ def _trivy_pair_facts(sarif, native, budget):
         or other.get("output_limit_exceeded", False),
         cleanup_confirmed=sarif.get("cleanup_confirmed", False)
         and (native is None or other.get("cleanup_confirmed", False)),
-        stdout_sha256=_deep_audit_io.digest(
+        stdout_sha256=audit_io.digest(
             [sarif.get("stdout_sha256"), other.get("stdout_sha256")]
         ),
-        stderr_sha256=_deep_audit_io.digest(
+        stderr_sha256=audit_io.digest(
             [sarif.get("stderr_sha256"), other.get("stderr_sha256")]
         ),
         stdout_bytes=sarif.get("stdout_bytes", 0) + other.get("stdout_bytes", 0),
@@ -4823,23 +4680,23 @@ def _trivy_pair_facts(sarif, native, budget):
 def _normalize_challenge_sarif_paths(report, source_root):
     root = source_root.resolve().as_posix().rstrip("/")
     for run in report.get("runs", []):
-        _deep_audit_io._normalize_challenge_run(run, root)
+        audit_io._normalize_challenge_run(run, root)
 
 
 def _normalize_challenge_run(run, root):
-    _deep_audit_io._normalize_challenge_bases(run, root)
+    audit_io._normalize_challenge_bases(run, root)
     run.pop("workingDirectory", None)
     for invocation in run.get("invocations", []):
-        _deep_audit_io._normalize_challenge_invocation(invocation)
-    _deep_audit_io._normalize_challenge_artifact_paths(run, root)
-    _deep_audit_io._normalize_challenge_message_paths(run, root)
+        audit_io._normalize_challenge_invocation(invocation)
+    audit_io._normalize_challenge_artifact_paths(run, root)
+    audit_io._normalize_challenge_message_paths(run, root)
 
 
 def _normalize_challenge_bases(run, root):
     bases = run.get("originalUriBaseIds", {})
     for base in bases.values():
         uri = base.get("uri") if isinstance(base, dict) else None
-        if isinstance(uri, str) and _deep_audit_io._under_challenge_root(uri, root):
+        if isinstance(uri, str) and audit_io._under_challenge_root(uri, root):
             base["uri"] = "file:///src/"
 
 
@@ -4858,7 +4715,7 @@ def _normalize_challenge_artifact_paths(run, root):
             artifact = item.get("artifactLocation")
             uri = artifact.get("uri") if isinstance(artifact, dict) else None
             if isinstance(uri, str):
-                artifact["uri"] = _deep_audit_io._challenge_source_uri(uri, root)
+                artifact["uri"] = audit_io._challenge_source_uri(uri, root)
             stack.extend(item.values())
         elif isinstance(item, list):
             stack.extend(item)
@@ -4901,12 +4758,12 @@ def _local_semgrep_challenge_projection(report, context):
 
 
 def _under_challenge_root(uri, root):
-    clean = _deep_audit_io.unquote(uri).removeprefix("file://")
+    clean = audit_io.unquote(uri).removeprefix("file://")
     return clean == root or clean.startswith(root + "/")
 
 
 def _challenge_source_uri(uri, root):
-    clean = _deep_audit_io.unquote(uri).removeprefix("file://")
+    clean = audit_io.unquote(uri).removeprefix("file://")
     if clean == root:
         return "/src"
     if clean.startswith(root + "/"):
@@ -4928,42 +4785,36 @@ def zap_source_trace_bootstrap(request: dict, inventory: dict) -> str:
         "target",
         "route_id",
     }
-    _deep_audit_io.exact_keys(request, fields, {"disabled_rule_id"})
+    audit_io.exact_keys(request, fields, {"disabled_rule_id"})
     if not fields <= set(request) or set(request) - fields - {"disabled_rule_id"}:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "native request fields differ"
-        )
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "native request fields differ")
     target = request["target"]
     _validate_zap_target(target, inventory)
     config = target.get("source_trace")
     if not isinstance(config, dict):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "signed trace config required"
-        )
-    sources = _deep_audit_io._zap_trace_sources(inventory)
-    routes = _deep_audit_io._zap_trace_routes(target, sources)
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "signed trace config required")
+    sources = audit_io._zap_trace_sources(inventory)
+    routes = audit_io._zap_trace_routes(target, sources)
     argv = target["argv"]
     script = argv[1]
-    script_path = _deep_audit_io.relative_path(script.removeprefix("/src/"))
+    script_path = relative_path(script.removeprefix("/src/"))
     if script != "/src/" + script_path or script_path not in sources:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ZAP_SOURCE_TRACE", "bound Python entrypoint required"
         )
     body = {
         "run_id": request["run_id"],
         "candidate_sha256": request["candidate_sha256"],
         "profile_sha256": request["profile_sha256"],
-        "target_sha256": _deep_audit_io.digest(target),
+        "target_sha256": audit_io.digest(target),
         "provider": config["provider"],
         "max_events": config["max_events"],
         "routes": routes,
         "script": script,
         "argv": argv[2:],
     }
-    embedded = repr(
-        _deep_audit_io.json.dumps(body, sort_keys=True, separators=(",", ":"))
-    )
-    return _deep_audit_io._ZAP_TRACE_BOOTSTRAP.replace("__TRACE_CONFIG__", embedded)
+    embedded = repr(json.dumps(body, sort_keys=True, separators=(",", ":")))
+    return audit_io._ZAP_TRACE_BOOTSTRAP.replace("__TRACE_CONFIG__", embedded)
 
 
 def _zap_trace_sources(inventory: dict) -> dict[str, str]:
@@ -4978,16 +4829,14 @@ def _zap_trace_routes(target: dict, sources: dict[str, str]) -> list[dict]:
     for route in target["routes"]:
         identity = (route["method"], route["path"])
         if identity in seen:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SOURCE_TRACE", "duplicate method and path"
-            )
+            raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "duplicate method and path")
         seen.add(identity)
         bindings = route["source_bindings"]
         if any(
             path not in sources or sources[path] != sha
             for path, sha in bindings.items()
         ):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_SOURCE_TRACE", "route source binding differs"
             )
         routes.append(
@@ -5002,19 +4851,15 @@ def _zap_trace_routes(target: dict, sources: dict[str, str]) -> list[dict]:
 
 
 def zap_validate_source_trace(
-    raw: bytes, request: dict, inventory: dict, snapshot: _deep_audit_io.Path
+    raw: bytes, request: dict, inventory: dict, snapshot: Path
 ) -> dict:
     """Validate bounded request-associated trace lines against retained candidate bytes."""
-    target, config, routes, parsed = _deep_audit_io._zap_trace_document(
+    target, config, routes, parsed = audit_io._zap_trace_document(
         raw, request, inventory
     )
-    observations = _deep_audit_io._zap_trace_observations(
-        parsed, routes, inventory, snapshot
-    )
+    observations = audit_io._zap_trace_observations(parsed, routes, inventory, snapshot)
     if not observations:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "nonempty trace required"
-        )
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "nonempty trace required")
     normalized = [
         {
             "route_id": route,
@@ -5029,9 +4874,9 @@ def zap_validate_source_trace(
         "run_id": request["run_id"],
         "candidate_sha256": request["candidate_sha256"],
         "profile_sha256": request["profile_sha256"],
-        "target_sha256": _deep_audit_io.digest(target),
+        "target_sha256": audit_io.digest(target),
         "provider": config["provider"],
-        "raw_sha256": _deep_audit_io.sha256_bytes(raw),
+        "raw_sha256": sha256_bytes(raw),
         "observations": normalized,
         "claim_boundary": "in-process observed request-associated lines, not authenticity/full branches",
     }
@@ -5041,30 +4886,24 @@ def _zap_trace_document(raw: bytes, request: dict, inventory: dict):
     from .deep_audit_contract import _validate_zap_target
 
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= 4 * 1024 * 1024:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "trace byte budget exceeded"
-        )
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "trace byte budget exceeded")
     if not raw.endswith(b"\n") or not isinstance(request, dict):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ZAP_SOURCE_TRACE", "complete trace and request required"
         )
     target = cast(dict, request.get("target"))
     _validate_zap_target(target, inventory)
     config = target.get("source_trace", {})
-    sources = _deep_audit_io._zap_trace_sources(inventory)
-    routes = _deep_audit_io._zap_trace_routes(target, sources)
+    sources = audit_io._zap_trace_sources(inventory)
+    routes = audit_io._zap_trace_routes(target, sources)
     lines = raw.splitlines()
     if not lines or len(lines) > config["max_events"] + 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "trace row budget exceeded"
-        )
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "trace row budget exceeded")
     parsed = []
     for line in lines:
-        row = _deep_audit_io.strict_json(line)
-        if _deep_audit_io.canonical_bytes(row) != line:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SOURCE_TRACE", "noncanonical trace row"
-            )
+        row = audit_io.strict_json(line)
+        if canonical_bytes(row) != line:
+            raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "noncanonical trace row")
         parsed.append(row)
     expected = {
         "kind": "header",
@@ -5072,35 +4911,31 @@ def _zap_trace_document(raw: bytes, request: dict, inventory: dict):
         "run_id": request["run_id"],
         "candidate_sha256": request["candidate_sha256"],
         "profile_sha256": request["profile_sha256"],
-        "target_sha256": _deep_audit_io.digest(target),
+        "target_sha256": audit_io.digest(target),
         "provider": config["provider"],
         "route_ids": sorted(r["id"] for r in routes),
         "max_events": config["max_events"],
     }
     if parsed[0] != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ZAP_SOURCE_TRACE", "trace header binding differs"
-        )
+        raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "trace header binding differs")
     return target, config, routes, parsed[1:]
 
 
 def _zap_trace_observations(rows, routes, inventory, snapshot):
-    sources = _deep_audit_io._zap_trace_sources(inventory)
+    sources = audit_io._zap_trace_sources(inventory)
     route_map = {route["id"]: route for route in routes}
     source_lines = {}
     seen = set()
     observations = {}
     for row in rows:
         if row.get("overflow") is True:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ZAP_SOURCE_TRACE", "trace overflow marker present"
             )
-        _deep_audit_io.exact_keys(row, {"route_id", "path", "source_sha256", "line"})
-        route_id = _deep_audit_io.require_str(row["route_id"], "route_id", maximum=64)
-        path = _deep_audit_io.relative_path(row["path"])
-        source_hash = _deep_audit_io.require_digest(
-            row["source_sha256"], "source_sha256"
-        )
+        audit_io.exact_keys(row, {"route_id", "path", "source_sha256", "line"})
+        route_id = require_str(row["route_id"], "route_id", maximum=64)
+        path = relative_path(row["path"])
+        source_hash = audit_io.require_digest(row["source_sha256"], "source_sha256")
         line_no = row["line"]
         route = route_map.get(route_id)
         if (
@@ -5110,33 +4945,27 @@ def _zap_trace_observations(rows, routes, inventory, snapshot):
             or type(line_no) is not int
             or line_no < 1
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SOURCE_TRACE", "trace event binding differs"
-            )
+            raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "trace event binding differs")
         key = (route_id, path, source_hash, line_no)
         if key in seen:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SOURCE_TRACE", "duplicate trace event"
-            )
+            raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "duplicate trace event")
         seen.add(key)
         binding = (path, source_hash)
         if binding not in source_lines:
-            source = _deep_audit_io.bound_bytes(
+            source = audit_io.bound_bytes(
                 snapshot, {"path": path, "sha256": source_hash}
             )
             try:
-                encoding, _ = _deep_audit_io.tokenize.detect_encoding(
+                encoding, _ = audit_io.tokenize.detect_encoding(
                     iter(source.splitlines(keepends=True)).__next__
                 )
                 source_lines[binding] = len(source.decode(encoding).splitlines())
             except (SyntaxError, UnicodeError, StopIteration) as exc:
-                raise _deep_audit_io.RuntimeAuditError(
+                raise RuntimeAuditError(
                     "E_ZAP_SOURCE_TRACE", "invalid bound Python source"
                 ) from exc
         if line_no > source_lines[binding]:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ZAP_SOURCE_TRACE", "trace line exceeds source"
-            )
+            raise RuntimeAuditError("E_ZAP_SOURCE_TRACE", "trace line exceeds source")
         observations.setdefault((route_id, path, source_hash), set()).add(line_no)
     return observations
 
@@ -5289,24 +5118,24 @@ def _semgrep_challenges(
     from .deep_audit_sarif import _local_execution_context
 
     execution_context = _local_execution_context(execution_context, lane)
-    command = _deep_audit_io._semgrep_challenge_command(
+    command = audit_io._semgrep_challenge_command(
         profile, execution_context=execution_context
     )
-    baseline_path = _deep_audit_io.Path(
+    baseline_path = Path(
         execution_context["rules_path"]
         if execution_context
         else _semgrep_rules_path(lane["mode"])
     )
     baseline = baseline_path.read_bytes()
-    _deep_audit_io._semgrep_rule_inventory(baseline, lane)
+    audit_io._semgrep_rule_inventory(baseline, lane)
     source_bindings = {
         item["path"]: item["sha256"] for item in contract["inventory"]["files"]
     }
-    obligations = _deep_audit_io._semgrep_obligations(contract, lane)
+    obligations = audit_io._semgrep_obligations(contract, lane)
     observations, gaps = [], []
     if len(obligations) > 64:
         gaps = [
-            _deep_audit_io._challenge_gap_record(
+            audit_io._challenge_gap_record(
                 obligation, challenge, "E_SEMGREP_CHALLENGE_BUDGET"
             )
             for obligation in obligations
@@ -5318,14 +5147,14 @@ def _semgrep_challenges(
             "gaps": gaps,
         }, [item["id"] for item in obligations]
     deadline = started + lane["timeout_seconds"]
-    with _deep_audit_io.tempfile.TemporaryDirectory(
+    with audit_io.tempfile.TemporaryDirectory(
         prefix="factory-semgrep-challenges-",
         **({"dir": execution_context["scratch_root"]} if execution_context else {}),
     ) as root:
         for index, obligation in enumerate(obligations):
             for challenge in obligation["challenges"]:
-                _deep_audit_io._semgrep_challenge_result(
-                    execute_native_challenge=_deep_audit_io._native_challenge_executor(),
+                audit_io._semgrep_challenge_result(
+                    execute_native_challenge=audit_io._native_challenge_executor(),
                     runner=run_bounded_command,
                     profile=profile,
                     contract=contract,
@@ -5338,8 +5167,7 @@ def _semgrep_challenges(
                     source_bindings=source_bindings,
                     obligation=obligation,
                     challenge=challenge,
-                    case=_deep_audit_io.Path(root)
-                    / f"control-{index}-{challenge['kind']}",
+                    case=Path(root) / f"control-{index}-{challenge['kind']}",
                     deadline=deadline,
                     observations=observations,
                     gaps=gaps,
@@ -5383,26 +5211,22 @@ def _semgrep_challenge_result(
     execution_context=None,
     cancelled=None,
 ):
-    remaining = int(deadline - _deep_audit_io.time.monotonic())
+    remaining = int(deadline - audit_io.time.monotonic())
     if remaining < 1:
         gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, "E_ADAPTER_TIMEOUT"
-            )
+            audit_io._challenge_gap_record(obligation, challenge, "E_ADAPTER_TIMEOUT")
         )
         return
-    if not _deep_audit_io._gitleaks_challenge_allowed(
+    if not audit_io._gitleaks_challenge_allowed(
         challenge, obligation, source_bindings, command, lane
     ):
         gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, "E_CHALLENGE_BINDING"
-            )
+            audit_io._challenge_gap_record(obligation, challenge, "E_CHALLENGE_BINDING")
         )
         return
     try:
         observations.append(
-            _deep_audit_io._run_semgrep_challenge(
+            audit_io._run_semgrep_challenge(
                 execute_native_challenge,
                 runner,
                 profile,
@@ -5429,8 +5253,8 @@ def _semgrep_challenge_result(
         KeyError,
     ) as exc:
         gaps.append(
-            _deep_audit_io._challenge_gap_record(
-                obligation, challenge, _deep_audit_io._challenge_error_code(exc)
+            audit_io._challenge_gap_record(
+                obligation, challenge, audit_io._challenge_error_code(exc)
             )
         )
 
@@ -5517,7 +5341,7 @@ def _run_semgrep_challenge(
     execution_context=None,
     cancelled=None,
 ):
-    fixture_path = _deep_audit_io.relative_path(challenge["fixture_path"])
+    fixture_path = relative_path(challenge["fixture_path"])
     fixture_manifest = dict(
         sorted(
             challenge.get(
@@ -5525,7 +5349,7 @@ def _run_semgrep_challenge(
             ).items()
         )
     )
-    _deep_audit_io._semgrep_fixture_binding(
+    audit_io._semgrep_fixture_binding(
         fixture_manifest, obligation, source, fixture_path
     )
     case.mkdir()
@@ -5534,26 +5358,24 @@ def _run_semgrep_challenge(
         target = challenge_root.joinpath(*path.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(
-            _deep_audit_io.bound_bytes(source, {"path": path, "sha256": source_sha})
+            audit_io.bound_bytes(source, {"path": path, "sha256": source_sha})
         )
-    challenge_sha = _deep_audit_io.digest(fixture_manifest)
+    challenge_sha = audit_io.digest(fixture_manifest)
     config_path = baseline_path
     if challenge["kind"] == "mutation":
-        config_path = _deep_audit_io._semgrep_mutation_file(
-            case, baseline, lane, obligation
-        )
+        config_path = audit_io._semgrep_mutation_file(case, baseline, lane, obligation)
     scratch = case / "run"
     report_path = scratch / "report.sarif"
     inventory_path = scratch / "rule-inventory.json"
     ledger_path = scratch / "unused-ledger.json"
-    bindings = _deep_audit_io._native_challenge_bindings(
+    bindings = audit_io._native_challenge_bindings(
         challenge_root, scratch, report_path, ledger_path, config_path, challenge_sha
     )
     effective = config_path.read_bytes()
-    effective_ids = _deep_audit_io._semgrep_rule_ids(effective, mode=lane.get("mode"))
-    inventory_bytes = _deep_audit_io.canonical_bytes(
+    effective_ids = audit_io._semgrep_rule_ids(effective, mode=lane.get("mode"))
+    inventory_bytes = canonical_bytes(
         {
-            "ruleset_sha256": _deep_audit_io.sha256_bytes(effective),
+            "ruleset_sha256": sha256_bytes(effective),
             "rule_ids": effective_ids,
         }
     )
@@ -5572,7 +5394,7 @@ def _run_semgrep_challenge(
         return runner(argv, cwd, budget, run_scratch, **options)
 
     def report_parser(raw):
-        return _deep_audit_io._semgrep_challenge_report(
+        return audit_io._semgrep_challenge_report(
             raw,
             profile,
             challenge_root,
@@ -5583,9 +5405,9 @@ def _run_semgrep_challenge(
     execution_bindings = {
         "candidate_sha256": contract["inventory"]["candidate_sha256"],
         "challenge_source_sha256": challenge_sha,
-        "profile_sha256": _deep_audit_io.digest(profile),
+        "profile_sha256": audit_io.digest(profile),
         "tool_version": profile["tool_version"],
-        "version_probe_sha256": _deep_audit_io.digest(execution["version_probe"]),
+        "version_probe_sha256": audit_io.digest(execution["version_probe"]),
         "version_probe_facts": execution["version_probe"],
     }
     if execution_context:
@@ -5617,11 +5439,9 @@ def _run_semgrep_challenge(
         execution_bindings=execution_bindings,
         runner=challenge_runner,
         report_parser=report_parser,
-        config_rule_ids=partial(
-            _deep_audit_io._semgrep_rule_ids, mode=lane.get("mode")
-        ),
+        config_rule_ids=partial(audit_io._semgrep_rule_ids, mode=lane.get("mode")),
         verify_mutation=partial(
-            _deep_audit_io._semgrep_mutation_valid, mode=lane.get("mode")
+            audit_io._semgrep_mutation_valid, mode=lane.get("mode")
         ),
         native_artifact_roles=lane["native_artifact_roles"],
         native_artifacts={
@@ -5636,10 +5456,10 @@ def _run_semgrep_challenge(
 def _semgrep_challenge_report(
     raw, profile, source_root, sources, *, execution_context=None
 ):
-    report = _deep_audit_io.strict_json(raw)
+    report = audit_io.strict_json(raw)
     if not isinstance(report, dict):
         raise RuntimeAuditError("E_CHALLENGE_REPORT", "native SARIF object required")
-    report = _deep_audit_io._native_sarif_metadata(report, profile, [])
+    report = audit_io._native_sarif_metadata(report, profile, [])
     if execution_context:
         from .deep_audit_sarif import (
             _local_semgrep_report,
@@ -5650,5 +5470,5 @@ def _semgrep_challenge_report(
         report = _local_semgrep_report(report, sources, context)
         report = _local_semgrep_challenge_projection(report, context)
     else:
-        _deep_audit_io._normalize_challenge_sarif_paths(report, source_root)
-    return _deep_audit_io._native_sarif_paths(report, sources)
+        audit_io._normalize_challenge_sarif_paths(report, source_root)
+    return audit_io._native_sarif_paths(report, sources)

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
-from . import sha256_hex
+from . import file_sha256 as _file_sha, sha256_hex
 from importlib.machinery import ExtensionFileLoader
 from itertools import islice
 import io
@@ -1353,3 +1353,47 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+
+
+def _pinned_staged_node(root, *extra_paths):
+    """Verify pinned Node binary (and optional toolchain paths) live outside the project."""
+    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
+    if any(
+        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
+        for p in (*extra_paths, node)
+    ):
+        raise ValueError(
+            "Set trusted absolute compiler and Node paths outside the project."
+        )
+    node = node.resolve(strict=True)
+    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
+    if not node.is_file() or not pin or _file_sha(node) != pin:
+        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+    return node, pin
+
+
+def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
+    from .repo_coordination import _remaining
+
+    flags = [
+        "--permission",
+        f"--allow-fs-read={target}",
+        "--no-global-search-paths",
+        "--no-addons",
+        "--max-old-space-size=256",
+    ]
+    child = run_cli_detailed(
+        str(node),
+        flags + args,
+        target,
+        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+        timeout=min(10, _remaining(deadline)),
+        max_stream_bytes=4096,
+    )
+    if (
+        not child["ok"]
+        or not child["cleanup_confirmed"]
+        or (expected is not None and child["stdout"] != expected)
+        or _file_sha(node) != pin
+    ):
+        raise ValueError(error)

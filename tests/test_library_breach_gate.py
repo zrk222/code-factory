@@ -176,7 +176,11 @@ def test_scan_inventories_nested_dependency_inputs_without_worker_credit(tmp_pat
 
 @pytest.mark.parametrize("case", ["complete", "partial", "drift", "missing_path"])
 def test_signed_dependency_worker_projection(tmp_path, case):
-    from factoryline.repo_scan_lanes import _deep_audit_report, _lane, _supply_chain_lane
+    from factoryline.repo_scan_lanes import (
+        _deep_audit_report,
+        _lane,
+        _supply_chain_lane,
+    )
 
     (tmp_path / "requirements.lock").write_text("helper==1\n")
     supply = _supply_chain_lane(tmp_path)
@@ -208,7 +212,10 @@ def test_signed_dependency_worker_projection(tmp_path, case):
         "lanes": workers,
     }
     lanes = [supply]
-    for name, result in (("native_worker_execution", execution), ("runtime_coverage", {})):
+    for name, result in (
+        ("native_worker_execution", execution),
+        ("runtime_coverage", {}),
+    ):
         lanes.append(
             _lane(
                 name,
