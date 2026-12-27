@@ -940,8 +940,80 @@ def _all_in_data(matches, offset, spans):
     return True
 
 
-def contextual_pattern_hits(lines, hits, lang):
+_PHP_VAR = r"\$[a-zA-Z_][a-zA-Z_0-9]*"
+_PHP_COPY = re.compile(
+    rf"({_PHP_VAR})\s*=\s*({_PHP_VAR})(?:\s*\[\s*(?:\x00|\d+|{_PHP_VAR})\s*\])*"
+)
+_PHP_LITERAL = re.compile(rf"({_PHP_VAR})\s*=\s*(?:\x00|\d+|true|false|null)", re.I)
+_PHP_EVAL = re.compile(rf"(?i:(?:return\s+)?(eval))\s*\(\s*({_PHP_VAR})\s*\)")
+_PHP_INPUTS = frozenset({"$_GET", "$_POST", "$_REQUEST", "$_COOKIE"})
+
+
+def _php_statements(text):
+    """Preserve line numbers but keep quotes, comments and uncertain syntax out of code."""
+    text = re.sub(r"\A(\s*)<\?php\b", r"\1", text, flags=re.I)
+    pieces, start = [], 0
+    for token in _PHP_TEXT.finditer(text):
+        pieces.append(text[start : token.start()])
+        value = token[0]
+        if value == "?>" or (value.startswith(("//", "#")) and "?>" in value):
+            pieces.append(";")
+            break
+        if value in {"'", '"', "\x60", "/*", "<<<"}:
+            break
+        pieces.append(
+            (" " if value.startswith(("/", "#")) else "\0") + "\n" * value.count("\n")
+        )
+        start = token.end()
+    else:
+        pieces.append(text[start:])
+    line = start = 0
+    masked = "".join(pieces)
+    for part in re.finditer(r"[;{}]", masked):
+        code = masked[start : part.start()]
+        start = part.end()
+        prefix = code[: len(code) - len(code.lstrip())]
+        if part[0] != ";":
+            yield line, None
+        elif code.strip():
+            yield line + prefix.count("\n"), code.strip()
+        line += code.count("\n")
+
+
+def _php_eval_aliases(lines):
+    """Follow exact local assignments in straight-line code, stopping at unknown effects."""
+    text = "\n".join(lines)
+    if "eval" not in text.lower() or "$_" not in text:
+        return set()
+    aliases, sinks = set(_PHP_INPUTS), set()
+    for line, statement in _php_statements(text):
+        if statement is None:
+            aliases = set(_PHP_INPUTS)
+        elif copy := _PHP_COPY.fullmatch(statement):
+            dest, source = copy.groups()
+            if source in aliases:
+                aliases.add(dest)
+            else:
+                aliases.discard(dest)
+        elif literal := _PHP_LITERAL.fullmatch(statement):
+            aliases.discard(literal[1])
+        else:
+            call = _PHP_EVAL.fullmatch(statement)
+            if call and call[2] in aliases and call[2] not in _PHP_INPUTS:
+                sinks.add(line + statement[: call.start(1)].count("\n"))
+            aliases.intersection_update(_PHP_INPUTS)
+    return sinks
+
+
+def contextual_pattern_hits(lines, hits, lang, rules=()):
     """Retain quoted examples for review without mistaking them for live calls."""
+    if lang == "php" and rules:
+        indirect = _php_eval_aliases(lines)
+        if indirect:
+            rule = next(r for r in rules if r["rule_id"] == "PHP-EVAL-001")
+            # Native line filtering has no information about preceding assignments.
+            hits = [(i, r) for i, r in hits if i not in indirect or r is not rule]
+            yield from ((i, rule) for i in sorted(indirect))
     spans = None
     row = offset = 0
     for index, rule in hits:

@@ -1642,7 +1642,7 @@ class _ScanBuiltinOwner:
         return self._fallback_model
 
 
-def cached_yaml_argument_escapes(module, helpers):
+def cached_yaml_argument_escapes(module, helpers, *, root=None):
     """Share the YAML argument-escape predicate across files sharing one scan source map."""
     consumer_fn, readonly_fn = helpers[0], helpers[1]
     ctx = getattr(module, "_security_oracle_context", None)
@@ -1654,6 +1654,7 @@ def cached_yaml_argument_escapes(module, helpers):
     if isinstance(batch_index, dict) and isinstance(sources, dict):
         key = (
             "yaml_arg_escapes",
+            root,
             id(sources),
             tuple((fn, getattr(fn, "__code__", None)) for fn in helpers),
         )
@@ -1671,7 +1672,12 @@ def cached_yaml_argument_escapes(module, helpers):
                 node, local_aliases, parents, owner
             )
 
-        argument_escapes._pure_provider_predicate = ("yaml_arg_escapes_v1", id(sources))
+        argument_escapes._only_provider_root = root
+        argument_escapes._pure_provider_predicate = (
+            "yaml_arg_escapes_v2",
+            id(sources),
+            root,
+        )
         if len(batch_index) < 512:
             batch_index[key] = (snap, argument_escapes)
         return argument_escapes
@@ -1682,6 +1688,7 @@ def cached_yaml_argument_escapes(module, helpers):
             node, local_aliases, parents, module
         )
 
+    fallback_escapes._only_provider_root = root
     return fallback_escapes
 
 

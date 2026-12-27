@@ -14,6 +14,7 @@ from factoryline.security_effect_audit import source_replaces_builtin
 from factoryline import review_audits as audit
 from factoryline.security_sensors.core import (
     RULES,
+    _scan_text,
     compile_patterns,
     iter_source_files,
     scan_file,
@@ -112,11 +113,40 @@ def test_rule_cases(tmp_path, name, src, expected):
     )
 
 
-def test_known_limitation_no_data_flow(tmp_path):
-    """Documented: input copied into a variable first is not detected."""
+def test_php_eval_reports_alias_at_sink(tmp_path):
     f = tmp_path / "t.php"
     f.write_text("$s = $_GET['x'];\neval($s);\n", encoding="utf-8")
-    assert scan_file(f, "php", root=tmp_path) == []
+    assert [(x.rule_id, x.line) for x in scan_file(f, "php", root=tmp_path)] == [
+        ("PHP-EVAL-001", 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("$s = $_GET['x']; eval($s) ?>", [1]),
+        ("\n#\n$s = $_GET['x'];\neval($s);", [4]),
+        ("$s = $_GET['x']; // ?>\neval($s);", []),
+        ("$_GET = 'return 1;'; $s = $_GET; eval($s);", []),
+        (
+            "function resetInput() { $_GET = 'local'; }\nfunction h() { $s = $_GET['x']; eval($s); }",
+            [2],
+        ),
+        ("function first() { $s = $_GET['x']; }\nfunction other() { eval($s); }", []),
+        ("$_GET = 'local'; ; $s = $_GET; eval($s);", []),
+        ("$s = $_POST['x'];\nreturn\n eval(\n$s\n);", [3]),
+        ("if ($flag) { $s = $_REQUEST['x']; } else { $s = 'ok'; eval($s); }", []),
+        ("$s = $_COOKIE['x']; eval($s); eval($_POST['y']);", [1]),
+        ("$s = $_GET['x'];\n// eval($s);\n$copy = 'eval($s);';", []),
+        ("$s = $_GET['x'];\neval($s); ?>\neval($s);", [2]),
+    ],
+)
+def test_php_eval_flow_boundaries(source, expected):
+    assert [
+        x.line
+        for x in _scan_text("<?php " + source, "php", "request.php")
+        if x.rule_id == "PHP-EVAL-001"
+    ] == expected
 
 
 @pytest.mark.parametrize(

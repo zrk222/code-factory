@@ -94,6 +94,55 @@ def test_plugin_release_notes_must_be_unique_direct_and_nonempty(template):
 def test_triptych_selftest_green():
     results = run_selftest()
     assert results["pass"] is True, json.dumps(results, indent=1)
+    assert results["taint.php"] == {"expect": 1, "got": 1, "ok": True}
+    assert results["known-misses"]["undetected"] == []
+
+
+def test_php_eval_assignment_requires_live_flow_and_keeps_exact_line(tmp_path):
+    from factoryline.security_sensors.core import scan_tree
+
+    source = tmp_path / "flow.php"
+    source.write_text(
+        "<?php\n$first = $_POST['payload']; // external value\n"
+        "$copy = $first; $first = 'local';\n"
+        "/* ignored */ EVAL( $copy );\n"
+        "eval($first);\n"
+        "$copy = 'reset'; eval($copy);\n"
+        "/* $comment = $_REQUEST['x']; eval($comment); */\n"
+        "$str = '$data = $_GET[0]; eval($data);';\n"
+        "function a() { $v = $_GET['v']; }\n"
+        "function b() { eval($v); }\n"
+        "$param = $_COOKIE['key']; $param = intval($param); eval($param);\n"
+        "$another = $_REQUEST[0]; eval($another);\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache.json"
+    for _ in range(2):
+        report = scan_tree(tmp_path, cache_path=cache)
+        assert [(r["rule_id"], r["line"], r["level"]) for r in report["findings"]] == [
+            ("PHP-EVAL-001", 4, "error"),
+            ("PHP-EVAL-001", 12, "error"),
+        ]
+    source.write_text("<?php\n$first = 'safe'; eval($first);\n", encoding="utf-8")
+    assert scan_tree(tmp_path, cache_path=cache)["findings"] == []
+
+
+def test_php_eval_selftest_rejects_a_lost_alias(monkeypatch):
+    from factoryline.security_sensors import selftest
+
+    original = selftest.scan_tree
+
+    def lose_alias(*args, **kwargs):
+        report = original(*args, **kwargs)
+        report["findings"] = [
+            row for row in report["findings"] if row["uri"] != "taint.php"
+        ]
+        return report
+
+    monkeypatch.setattr(selftest, "scan_tree", lose_alias)
+    report = selftest.run_selftest()
+    assert report["pass"] is False
+    assert report["known-misses"]["undetected"] == ["taint.php"]
 
 
 def test_observer_review_refuses_unregistered_or_unbound_sources(tmp_path, capsys):

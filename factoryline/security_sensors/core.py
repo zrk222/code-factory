@@ -592,7 +592,7 @@ def _scan_text(
             if lang in {"php", "ts_js"}:
                 from ..polyglot_policy_audit import contextual_pattern_hits
 
-                hits = contextual_pattern_hits(lines, hits, lang)
+                hits = contextual_pattern_hits(lines, hits, lang, rules)
         for index, rule in hits:
             f = Finding(
                 rule_id=rule["rule_id"],
