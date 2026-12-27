@@ -6,6 +6,11 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, cast
 import json
+import os
+import re
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
 
 from .app_builder import (
     _app_input,
@@ -1590,7 +1595,6 @@ _BLOOD_VERSION = "0.0.25"
 
 def _blood_project(root, dest=None):
     """Snapshot a standalone package. No inherited workspace or build products."""
-    import os
     from .repo_coordination import is_workspace_link
 
     def failed(error):
@@ -1636,8 +1640,6 @@ def _blood_source_limit(count, size, total):
 
 
 def _blood_check_tool(compiler, pin):
-    import re
-
     if not compiler.is_absolute() or not compiler.is_file() or compiler.is_symlink():
         raise TargetCompileError(
             "BLOOD_TOOL", "Use an absolute path to a trusted Blood compiler."
@@ -1648,13 +1650,11 @@ def _blood_check_tool(compiler, pin):
         )
 
 
-def _blood_invoke(tool, args, work, deadline):
-    import os
-    import time
+def _blood_invoke(tool, args, work, deadline_ns):
     from .assembly_process import run_cli_detailed
 
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
+    remaining_ns = deadline_ns - monotonic_ns()
+    if remaining_ns <= 0:
         raise TargetCompileError("BLOOD_TIMEOUT", "Compilation deadline reached.")
     allowed = {
         "PATH",
@@ -1681,7 +1681,7 @@ def _blood_invoke(tool, args, work, deadline):
         args,
         work,
         env={**env, "BLOOD_TOOLCHAIN": "local"},
-        timeout=remaining,
+        timeout=remaining_ns / 1_000_000_000,
         max_stream_bytes=1_048_576,
     )
     if not (
@@ -1697,12 +1697,14 @@ def _blood_invoke(tool, args, work, deadline):
     return result["stdout"]
 
 
-def _blood_preflight(tool, work, deadline):
-    version = _blood_invoke(tool, ["--version"], work, deadline).decode().strip()
+def _blood_preflight(tool, work, deadline_ns):
+    version = _blood_invoke(tool, ["--version"], work, deadline_ns).decode().strip()
     if version.split()[:2] != ["blood", _BLOOD_VERSION]:
         raise TargetCompileError("BLOOD_VERSION", "Use Blood " + _BLOOD_VERSION + ".")
     try:
-        checked = json.loads(_blood_invoke(tool, ["--json", "check"], work, deadline))
+        checked = json.loads(
+            _blood_invoke(tool, ["--json", "check"], work, deadline_ns)
+        )
     except (ValueError, UnicodeError) as exc:
         raise TargetCompileError(
             "BLOOD_DIAGNOSTICS", "Cannot verify compiler response."
@@ -1717,9 +1719,7 @@ def _blood_preflight(tool, work, deadline):
         )
 
 
-def _blood_build(kind, tool, entry, work, stage, deadline):
-    import sys
-
+def _blood_build(kind, tool, entry, work, stage, deadline_ns):
     native = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
     output = stage / ("module.wasm" if kind == "wasm" else "module" + native)
     flags = (
@@ -1728,7 +1728,7 @@ def _blood_build(kind, tool, entry, work, stage, deadline):
         else ["--opt", "2"]
     )
     args = ["build", entry, "--emit", "cdylib", "--release", *flags]
-    _blood_invoke(tool, [*args, "-o", str(output)], work, deadline)
+    _blood_invoke(tool, [*args, "-o", str(output)], work, deadline_ns)
     if (
         output.is_symlink()
         or not output.is_file()
@@ -1754,17 +1754,17 @@ def _blood_build(kind, tool, entry, work, stage, deadline):
     }
 
 
-def _blood_outputs(target, tool, entry, work, stage, deadline):
+def _blood_outputs(target, tool, entry, work, stage, deadline_ns):
     from concurrent.futures import ThreadPoolExecutor
 
     kinds = ("native", "wasm") if target == "both" else (target,)
     if any(kind not in _BLOOD_OUTPUT for kind in kinds):
         raise TargetCompileError("BLOOD_TARGET", "Use native, wasm or both.")
     if len(kinds) == 1:
-        return {target: _blood_build(target, tool, entry, work, stage, deadline)}
+        return {target: _blood_build(target, tool, entry, work, stage, deadline_ns)}
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = {
-            k: pool.submit(_blood_build, k, tool, entry, work, stage, deadline)
+            k: pool.submit(_blood_build, k, tool, entry, work, stage, deadline_ns)
             for k in kinds
         }
         return {k: job.result() for k, job in jobs.items()}
@@ -1781,9 +1781,6 @@ def compile_blood_target(
     trust_project=False,
 ):
     """Explicitly compile a trusted standalone Blood package. Never load its output."""
-    import re
-    from tempfile import TemporaryDirectory
-    from time import monotonic
 
     if trust_project is not True:
         raise TargetCompileError(
@@ -1796,15 +1793,15 @@ def compile_blood_target(
     tool = Path(compiler)
     _blood_check_tool(tool, compiler_sha256)
     root = Path(project).resolve(strict=True)
-    deadline = monotonic() + 90
+    deadline_ns = monotonic_ns() + 90_000_000_000
     with (
         _staged_scaffold(Path(out_dir), "blood") as stage,
         TemporaryDirectory(prefix="cf-blood-") as tmp,
     ):
         work = Path(tmp).resolve()
         sources = _blood_project(root, work)
-        _blood_preflight(tool, work, deadline)
-        artifacts = _blood_outputs(target, tool, entry, work, stage, deadline)
+        _blood_preflight(tool, work, deadline_ns)
+        artifacts = _blood_outputs(target, tool, entry, work, stage, deadline_ns)
         _blood_check_tool(tool, compiler_sha256)
         if sources != _blood_project(root) or sources != _blood_project(work):
             raise TargetCompileError(

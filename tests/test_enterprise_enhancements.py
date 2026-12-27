@@ -1012,6 +1012,7 @@ def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypa
     )
     monkeypatch.setenv("PRIVATE_TOKEN", "PRIVATE VALUE")
     calls = []
+    budgets = []
     mode = "ok"
     wasm = b"\x00asm\x01\x00\x00\x00"
 
@@ -1020,6 +1021,7 @@ def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypa
         assert timeout <= 90 and cwd != source and max_stream_bytes <= 1_048_576
         assert Path(exe) == compiler
         calls.append(args)
+        budgets.append(timeout)
         output = b"blood 0.0.25 (fixture)"
         if "check" in args:
             output = (
@@ -1050,7 +1052,13 @@ def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypa
         assert not out.exists()
     mode = "ok"
     calls.clear()
-    result = tc.compile_blood_target(out, **options)
+    budgets.clear()
+    # At this clock tick a float deadline would allow 90.00000000000006 s.
+    clock = iter((422_000_600_000, 422_000_600_000, 423_000_600_000, 424_000_600_000))
+    with monkeypatch.context() as tick:
+        tick.setattr(tc, "monotonic_ns", lambda: next(clock))
+        result = tc.compile_blood_target(out, **options)
+    assert budgets == [90, 89, 88]
     assert result == json.loads((out / "receipt.json").read_bytes())
     assert result["artifacts"]["wasm"]["sha256"] == sha256(wasm).hexdigest()
     assert result["sources"]["main.blood"] == sha256(main.read_bytes()).hexdigest()

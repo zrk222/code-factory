@@ -202,6 +202,19 @@ def test_local_failure_verification_reason_is_closed(message, reason):
     assert _local_failure_diagnostic(RuntimeAuditError("OTHER", message)) == {}
 
 
+def test_semgrep_verification_diagnostic_rejects_untrusted_values():
+    from factoryline.runtime_audit_recovery import semgrep_verification_diagnostic
+
+    assert semgrep_verification_diagnostic("raw report binding differs") == {
+        "command_diagnostic": {
+            "stage": "semgrep_verification",
+            "reason": "raw_report_binding",
+        }
+    }
+    for value in (None, {"message": "private"}, "raw report binding differs: private"):
+        assert semgrep_verification_diagnostic(value) == {}
+
+
 def _workspace_policy319_request_pickle_fixture(root):
     (root / "app.py").write_text(
         "import pickle\nfrom flask import request\n"
@@ -12345,16 +12358,18 @@ def test_polyglot_semgrep_rejects_unsupported_native_grammar(languages):
 
 def _local_activation_inputs(tmp_path):
     import platform
+    import sysconfig
     from test_deep_audit_contract import _local_tool_bundle
     from factoryline.deep_audit_io import canonical_bytes, sha256_bytes
 
     lane, operator = _local_tool_bundle(tmp_path)
     binding = lane["runner_binding"]
+    machine = platform.machine().lower()
+    if not machine and sys.platform == "win32":
+        machine = sysconfig.get_platform().lower().removeprefix("win-")
     binding["platform"] = {
         "os": platform.system().lower(),
-        "architecture": {"amd64": "x86_64", "arm64": "aarch64"}.get(
-            platform.machine().lower(), platform.machine().lower()
-        ),
+        "architecture": {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine),
     }
     rules = b'{"rules":[{"id":"test-rule","languages":["typescript"],"pattern":"eval($X)","message":"test","severity":"ERROR"}]}'
     (operator / "rules").write_bytes(rules)

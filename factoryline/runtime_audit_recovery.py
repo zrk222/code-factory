@@ -34,7 +34,7 @@ def local_failure_diagnostic(error):
         "semgrep_rule_command",
         "semgrep_baseline_command",
     ):
-        return _local_semgrep_verification_diagnostic(error)
+        return {}
     metadata = {"stage": value["stage"]}
     index, rule, argv = (
         value.get(key) for key in ("rule_index", "rule_id", "argv_sha256")
@@ -51,7 +51,8 @@ def local_failure_diagnostic(error):
     return {"command_diagnostic": metadata}
 
 
-def _local_semgrep_verification_diagnostic(error):
+def semgrep_verification_diagnostic(message):
+    """Map a native verifier message to bounded metadata without exposing text."""
     reasons = {
         "rule exceeds signed budget": "rule_budget",
         "native rule did not complete": "rule_incomplete",
@@ -71,9 +72,6 @@ def _local_semgrep_verification_diagnostic(error):
         "local execution role binding differs": "local_role_binding",
         "native source accounting incomplete": "source_accounting",
     }
-    if getattr(error, "code", None) != "E_SEMGREP_EXECUTION":
-        return {}
-    message = getattr(error, "message", None)
     reason = reasons.get(message) if isinstance(message, str) else None
     if reason is None:
         return {}

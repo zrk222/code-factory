@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
 from typing import Any
 
+from . import file_sha256
 from .failure_guidance import explain_failure
 
 
@@ -463,11 +467,8 @@ def run_targets(a) -> int:
 
 def _blood_janitor_parity(output, compiled):
     """Compare the bundled browser preview to the actual HSF rotation engine."""
-    import shutil
-    from time import monotonic
     from .cli_ops import _janitor_rotation_policy
     from .target_compiler import _blood_invoke, TargetCompileError
-    from . import file_sha256
 
     node = shutil.which("node")
     if not node:
@@ -504,7 +505,8 @@ console.log(JSON.stringify(JSON.parse(process.argv[1]).map(n => values[rotate(+(
         compiled["artifacts"]["wasm"]["sha256"],
     ]
     try:
-        observed = json.loads(_blood_invoke(node, args, output, monotonic() + 10))
+        deadline_ns = monotonic_ns() + 10_000_000_000
+        observed = json.loads(_blood_invoke(node, args, output, deadline_ns))
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise TargetCompileError(
             "BLOOD_RUNTIME", "Node returned no valid preview results."
@@ -524,7 +526,6 @@ console.log(JSON.stringify(JSON.parse(process.argv[1]).map(n => values[rotate(+(
 
 
 def _blood_janitor(a):
-    from tempfile import TemporaryDirectory
     from .target_compiler import (
         TargetCompileError,
         _write,

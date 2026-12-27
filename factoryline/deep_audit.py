@@ -80,8 +80,6 @@ def _write_event(
     *,
     checkpoint=True,
 ) -> None:
-    from .deep_audit_io import write_run_json
-
     sequence = state.get("sequence", 0) + 1
     event = {
         "sequence": sequence,
@@ -91,10 +89,10 @@ def _write_event(
         "previous_sha256": state.get("event_sha256"),
         "details": details,
     }
-    write_run_json(directory, f"event-{sequence:05d}.json", event)
+    _deep_audit_io.write_run_json(directory, f"event-{sequence:05d}.json", event)
     state.update(sequence=sequence, event_sha256=digest(event), updated_at=event["at"])
     if checkpoint or emit is not None:
-        write_run_json(directory, "state.json", state)
+        _deep_audit_io.write_run_json(directory, "state.json", state)
     if emit is not None:
         emit(event)
 
@@ -459,7 +457,6 @@ def _execute_lane(
             directory, state, snapshot, lane, inventory, plan, emit
         )
     from .deep_audit_sarif import normalize_execution_bundle
-    from .deep_audit_io import write_run_json
     from .runtime_audit_process import run_bounded_command
 
     deadline = time.monotonic() + lane["timeout_seconds"]
@@ -603,7 +600,7 @@ def _execute_lane(
         plan["obligations"],
     )
     # Retain normalized native evidence for independent review, never emit raw logs/secrets.
-    write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
+    _deep_audit_io.write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
     result.update(bundle_sha256=digest(bundle), execution=facts)
     return result
 
@@ -682,7 +679,6 @@ def _local_profile_context(root, snapshot, scratch, lane):
 
 def _local_failure_transport(directory, output, lane, inventory, context, error):
     """Preserve bounded partial native output before owned scratch cleanup."""
-    from .deep_audit_io import write_run_json
 
     retained, remaining = [], LIMIT
     for key in ("report", "coverage", "challenge_report"):
@@ -707,7 +703,7 @@ def _local_failure_transport(directory, output, lane, inventory, context, error)
             }
         )
         remaining -= len(raw)
-    write_run_json(
+    _deep_audit_io.write_run_json(
         directory,
         f"failure-{lane['id']}.json",
         {
@@ -725,15 +721,20 @@ def _local_failure_transport(directory, output, lane, inventory, context, error)
 
 def _local_failure_diagnostic(error):
     # Windows host diagnostics stay outside the container adapter import closure.
-    from .runtime_audit_recovery import local_failure_diagnostic
+    from .runtime_audit_recovery import (
+        local_failure_diagnostic,
+        semgrep_verification_diagnostic,
+    )
 
-    return local_failure_diagnostic(error)
+    details = local_failure_diagnostic(error)
+    if details or getattr(error, "code", None) != "E_SEMGREP_EXECUTION":
+        return details
+    return semgrep_verification_diagnostic(getattr(error, "message", None))
 
 
 def _execute_local_lane(root, directory, state, snapshot, lane, inventory, plan, emit):
     """Use the shared native executor; host process bounds do not imply isolation."""
     from .deep_audit_attestation import verify_local_tool_manifest
-    from .deep_audit_io import write_run_json
     from .deep_audit_sarif import normalize_execution_bundle
 
     cancelled, stop = threading.Event(), threading.Event()
@@ -772,7 +773,9 @@ def _execute_local_lane(root, directory, state, snapshot, lane, inventory, plan,
                 )
                 raise
             # Retain raw transports even when a subsequent admission check fails.
-            write_run_json(directory, f"bundle-{lane['id']}.json", bundle)
+            _deep_audit_io.write_run_json(
+                directory, f"bundle-{lane['id']}.json", bundle
+            )
             verify_local_tool_manifest(lane["runner_binding"], candidate_root=root)
             _deep_audit_io._adapter_sources(snapshot, inventory)
             if cancelled.is_set():
@@ -896,7 +899,7 @@ def _zap_capture_trace(base, app, directory, prepared, inventory, snapshot, dead
     """Capture bounded instrumentation before container removal and retain bytes."""
     if prepared is None:
         return None
-    from .deep_audit_io import zap_validate_source_trace, write_run_json
+    from .deep_audit_io import zap_validate_source_trace
 
     _, request = prepared
     destination = directory / ("zap-source-raw-" + uuid.uuid4().hex + ".jsonl")
@@ -922,7 +925,7 @@ def _zap_capture_trace(base, app, directory, prepared, inventory, snapshot, dead
     raw = _zap_read_trace(destination)
     trace = zap_validate_source_trace(raw, request, inventory, snapshot)
     trace["artifact"] = destination.name
-    write_run_json(directory, "zap-source-trace.json", trace)
+    _deep_audit_io.write_run_json(directory, "zap-source-trace.json", trace)
     return trace
 
 
@@ -954,10 +957,10 @@ def _zap_capture_trace_or_gap(*args):
     try:
         return _zap_capture_trace(*args), None
     except (OSError, ValueError) as error:
-        from .deep_audit_io import write_run_json
-
         code = getattr(error, "code", "E_ZAP_SOURCE_TRACE")
-        write_run_json(args[2], "zap-source-trace-failure.json", {"code": code})
+        _deep_audit_io.write_run_json(
+            args[2], "zap-source-trace-failure.json", {"code": code}
+        )
         return None, code
 
 
@@ -1044,7 +1047,6 @@ def _zap_target_route(
 ):
     """Retain bounded native observations from an independently isolated worker."""
     from .runtime_audit_process import run_bounded_command
-    from .deep_audit_io import write_run_json
 
     name = "factory-zap-worker-" + uuid.uuid4().hex
     try:
@@ -1092,7 +1094,7 @@ def _zap_target_route(
                 stderr_path=errors,
                 cancelled=cancelled,
             )
-            write_run_json(
+            _deep_audit_io.write_run_json(
                 directory,
                 f"zap-process-{lane['id']}-{route['id']}.json",
                 {
@@ -1116,7 +1118,9 @@ def _zap_target_route(
                 "observation": observation,
                 "process": facts,
             }
-            write_run_json(directory, f"zap-{lane['id']}-{route['id']}.json", retained)
+            _deep_audit_io.write_run_json(
+                directory, f"zap-{lane['id']}-{route['id']}.json", retained
+            )
             return {
                 "route_id": route["id"],
                 "observation_sha256": digest(observation),
@@ -1248,9 +1252,7 @@ def _zap_control_tree(source, destination, manifest):
 
 
 def _zap_control_observation(directory, lane, challenge):
-    from .deep_audit_io import read_run_json
-
-    retained = read_run_json(
+    retained = _deep_audit_io.read_run_json(
         directory, f"zap-{lane['id']}-{challenge['zap_route_id']}.json"
     )
     _zap_host_observation(retained["observation"], retained["request"])
@@ -1338,8 +1340,6 @@ def _zap_execute_controls(directory, state, snapshot, lane, controls, deadline, 
 def _execute_zap_controlled_lane(
     directory, state, snapshot, lane, inventory, plan, emit
 ):
-    from .deep_audit_io import write_run_json
-
     deadline = time.monotonic() + lane["timeout_seconds"]
     result = _execute_zap_target(
         directory, state, snapshot, lane, inventory, plan, emit, deadline=deadline
@@ -1362,7 +1362,7 @@ def _execute_zap_controlled_lane(
         )
     except (OSError, ValueError, KeyError, TypeError) as error:
         result["gaps"] = [getattr(error, "code", "E_ZAP_CONTROL_EVIDENCE")]
-        write_run_json(
+        _deep_audit_io.write_run_json(
             directory,
             f"zap-control-failure-{lane['id']}.json",
             {
@@ -1386,8 +1386,6 @@ def _zap_finish_controls(
     result,
     primary_report,
 ):
-    from .deep_audit_io import write_run_json
-
     controls = _zap_control_obligations(lane, plan["obligations"], snapshot)
     receipts = _zap_execute_controls(
         directory, state, snapshot, lane, controls, deadline, emit
@@ -1407,7 +1405,9 @@ def _zap_finish_controls(
     replay_report = _zap_candidate_report(replay_directory, lane)
     if primary_report != replay_report:
         raise RuntimeAuditError("E_ZAP_REPLAY", "candidate route reports disagree")
-    write_run_json(directory, f"zap-controls-{lane['id']}.json", {"controls": receipts})
+    _deep_audit_io.write_run_json(
+        directory, f"zap-controls-{lane['id']}.json", {"controls": receipts}
+    )
     result["native_execution"]["controls"] = receipts
     result["native_execution"]["candidate_replay"] = replay["native_execution"]
     result["obligations"] = [item["id"] for item in controls]
@@ -1448,11 +1448,11 @@ def _zap_source_trace_gaps(result, replay, lane):
 
 
 def _zap_candidate_report(directory, lane):
-    from .deep_audit_io import read_run_json
-
     reports = []
     for route in lane["native_target"]["routes"]:
-        retained = read_run_json(directory, f"zap-{lane['id']}-{route['id']}.json")
+        retained = _deep_audit_io.read_run_json(
+            directory, f"zap-{lane['id']}-{route['id']}.json"
+        )
         _zap_host_observation(retained["observation"], retained["request"])
         reports.append(
             {
