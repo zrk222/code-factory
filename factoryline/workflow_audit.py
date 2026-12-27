@@ -20,6 +20,7 @@ from .release_route_integrity import (
     _checked_review_policy,
     _distinct_fields,
     _document_fully_checked,
+    _verify_inline_script,
 )
 from .security_sensors import scan_prompt_injection_and_bidi
 from .security_sensors.fast_checks import _policy_xml
@@ -267,6 +268,7 @@ class _Presentation(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.lines = [0, *(m.end() for m in re.finditer("\n", text))]
         self.changes = []
+        self.scripts = []
         self.feed(text)
         self.close()
         for start, length, value in reversed(self.changes):
@@ -284,6 +286,8 @@ class _Presentation(HTMLParser):
             self._record(raw, repr(("button", stable)))
 
     def handle_data(self, data):
+        if self.cdata_elem == "script":
+            self.scripts.append(data)
         if self.cdata_elem == "style":
             lines = (
                 line for line in data.split("\n") if not _LAYOUT_RULE.fullmatch(line)
@@ -292,7 +296,7 @@ class _Presentation(HTMLParser):
 
 
 def _checked_html(names, row, scope, compiler, capture):
-    """Bind layout-only review to the previous regular blob and the staged page."""
+    """Bind either layout-only review or an isolated script check to the index."""
     policy = row.get("file_policy") or {}
     if not scope or policy.get("state") != "OBSERVED" or len(names) != 1:
         return False
@@ -310,14 +314,25 @@ def _checked_html(names, row, scope, compiler, capture):
     ):
         return False
     try:
-        if _Presentation(raw.decode()).content != _Presentation(prior.decode()).content:
-            return False
+        current, old = _Presentation(raw.decode()), _Presentation(prior.decode())
     except (AssertionError, ValueError):
         return False
+    extra, checks = {}, ["layout_only"]
+    if current.content != old.content:
+        if len(current.scripts) != 1 or len(old.scripts) != 1:
+            return False
+        extra = _verify_inline_script(raw, prior, compiler)
+        if (
+            not extra
+            or sha256(current.scripts[0].encode()).hexdigest() != extra["script_sha256"]
+        ):
+            return False
+        checks = ["unchanged_markup", "javascript_patterns", "javascript_syntax"]
     row["document_checks"] = {
         "files": {name: digest},
         "prior_html": {name: sha256(prior).hexdigest()},
-        "checks": ["text_integrity", "html", "layout_only"],
+        "checks": ["text_integrity", "html", *checks],
+        **extra,
         "executed": False,
     }
     return True

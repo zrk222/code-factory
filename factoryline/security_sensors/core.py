@@ -1,10 +1,4 @@
-"""Polyglot security sensors — lean core.
-
-One regex engine and one shared, data-driven rule registry,
-findings shaped for deep_audit_sarif normalization. No new frameworks: reuses
-factoryline evidence conventions (path + line + snippet + ruleId + CWE).
-Deterministic: sorted walk, no network, no subprocess.
-"""
+"""Deterministic offline Polyglot rules and source-bound SARIF observations."""
 
 from __future__ import annotations
 
@@ -70,10 +64,10 @@ def _disk_cache_file_lock(cache_path: Path):
 
 _error = partial(dict, severity="error")
 _warning = partial(dict, severity="warning")
+_JS_TRIVIA = r"(?:\s|/\*(?:[^*\n]|\*(?!/))*\*/)*"
+_JS_JOIN = _JS_TRIVIA + r"\+" + _JS_TRIVIA
 
-# Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
-# regex that suppresses the finding when it matches the same line (e.g. an
-# integer cast on the input). Configuration rules use lexical context below.
+# Optional unless patterns suppress matches on the same line.
 RULES: dict[str, list[dict]] = {
     "php": [
         _error(
@@ -137,10 +131,15 @@ RULES: dict[str, list[dict]] = {
             rule_id="TSJS-SQLI-007",
             cwe="89",
             message="SQL built with a dynamic value. Bind parameters separately.",
+            prefilter=r"(?i)\b(?:select|insert|update|delete|with)\b",
             pattern=(
-                r"(?i)(?:[=(:,]|return\s+)\s*[\"\x27`]"
+                r"(?i)(?:[=(:,]|return\s+)\s*(?P<q>[\x22\x27\x60])"
                 r"\s*(?:select|insert|update|delete|with)\b"
-                r"[^\n]{0,512}?(?:[\"\x27`]\s*\+\s*[\w$({]|\$\{)"
+                # A later, unrelated string on the same line cannot supply the plus.
+                r"(?:(?!(?P=q))[^\\\n]|\\.){0,512}?"
+                rf"(?:\$\{{|(?P=q){_JS_JOIN}"
+                rf"""(?:(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\x60(?:[^\x60\\]|\\.)*\x60){_JS_JOIN}){{0,170}}"""
+                r"(?:[\w$({]|\x60(?:[^\x60\\]|\\.){0,512}?\$\{))"
             ),
             unless=r"^\s*(?://|/\*|\*)",
         ),

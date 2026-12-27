@@ -79,6 +79,10 @@ def live_deadline(row, coverage=None):
         "Python spawn analysis",
         "Python fork analysis",
         "Python serial analysis",
+        "Polyglot local policy",
+        "Polyglot local policy complete",
+        "Native worker verification",
+        "Native worker execution",
         "fast checks",
     )
     if (
@@ -105,11 +109,50 @@ def _deadline_counts(data, coverage):
     return {}
 
 
-def _language_summary(view, rows):
+def _language_summary(view, rows, progress=None):
     from .protocol import worker_coverage_rows
 
     if coverage := worker_coverage_rows(rows):
         view["worker_coverage"] = coverage
+    elif view.get("verdict") == "INCOMPLETE" and isinstance(progress, dict):
+        if local := _local_progress(progress, worker_coverage_rows):
+            view["polyglot_progress"] = local
+
+
+def _local_progress(progress, validate):
+    """Revalidate at both Live boundaries. Never relay worker claims from a preview."""
+    from .protocol import POLYGLOT_SUFFIXES
+    from .worker_budget import _provisional_polyglot
+
+    rows = progress.get("languages")
+    if progress.get("state") != "INCOMPLETE" or not isinstance(rows, list):
+        return None
+    if not 0 < len(rows) <= len(POLYGLOT_SUFFIXES):
+        return None
+    bounded = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        count, total = row.get("local_checked"), row.get("sources")
+        if type(count) is not int or type(total) is not int or not 0 <= count <= total:
+            return None
+        bounded.append(
+            dict(
+                language=row.get("language"),
+                sources=total,
+                local_checked=count,
+                state="INCOMPLETE",
+                covered=0,
+            )
+        )
+    return _provisional_polyglot(
+        dict(
+            polyglot=bounded,
+            policy_digest=progress.get("policy_sha256"),
+            policy_leads=progress.get("local_leads"),
+        ),
+        validate,
+    )
 
 
 def _daily_policy_counts(lanes):

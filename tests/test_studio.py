@@ -5670,6 +5670,17 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(
                 panel.get_by_role("progressbar", name="Kotlin local policy checks")
             ).to_have_attribute("value", "21")
+            page.evaluate("""() => paintPolyglot({operations:[{
+                brick:"factory",action:"scan",status:"failed",verdict:"INCOMPLETE",
+                receipt_sha256:"d".repeat(64),polyglot_progress:{local_leads:2,
+                languages:[{language:"shell",local_checked:3,sources:4}]}
+            }]})""")
+            expect(panel).to_contain_text("Local policy 3/4")
+            expect(panel).to_contain_text("2 local leads")
+            expect(panel).to_contain_text("Worker evidence unverified")
+            expect(panel).not_to_contain_text("Native workers 0/")
+            expect(panel).not_to_contain_text("Kotlin")
+            expect(panel.get_by_role("progressbar")).to_have_count(1)
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()
             caption = page.locator("#file-limits summary")
@@ -9457,6 +9468,54 @@ def test_run_live_explain_help_signal_skips_binding(tmp_path, monkeypatch, capsy
     operation.record.assert_called_once_with(status="finished", exit_code=-9)
     bind.assert_not_called()
     assert capsys.readouterr() == ("partial", "killed")
+
+
+@pytest.mark.parametrize("interruption", ["deadline", "worker_failure"])
+def test_live_interrupted_polyglot_keeps_only_local_progress(
+    tmp_path, monkeypatch, interruption
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "scan", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    local = dict(language="shell", sources=4, local_checked=3)
+    progress = dict(
+        state="INCOMPLETE", policy_sha256="b" * 64, local_leads=2, languages=[local]
+    )
+    live.record_scan_result(
+        dict(
+            state="INVALID" if interruption == "worker_failure" else "INCOMPLETE",
+            verdict="INCOMPLETE",
+            run_receipt_sha256="a" * 64,
+            polyglot_progress=dict(
+                progress,
+                languages=[dict(local, path="PRIVATE_PATH", covered=4, state="PASS")],
+            ),
+            **{interruption: dict(phase="Native worker execution", seconds=90)},
+        )
+    )
+    op.record(status="finished", exit_code=5 if interruption == "deadline" else 2)
+    operation = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert operation["verdict"] == "INCOMPLETE"
+    assert operation["polyglot_progress"] == progress
+    assert "worker_coverage" not in operation and "PRIVATE" not in json.dumps(operation)
+    if interruption == "deadline":
+        assert operation["deadline"]["phase"] == "Native worker execution"
+    for invalid in (
+        dict(languages=[local, local]),
+        dict(languages=[dict(local, language="PRIVATE")]),
+        dict(languages=[dict(local, local_checked=True)]),
+        dict(languages=[dict(local, local_checked=5)]),
+        dict(policy_sha256="PRIVATE"),
+        dict(local_leads=-1),
+    ):
+        row = dict(operation, polyglot_progress=dict(progress, **invalid))
+        assert "polyglot_progress" not in live._scan_summary(row)
+    assert "polyglot_progress" not in live._scan_summary(
+        dict(operation, verdict="PASS")
+    )
 
 
 def test_live_scan_requires_matching_scope_and_receipt_before_recovery(

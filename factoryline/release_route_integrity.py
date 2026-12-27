@@ -635,6 +635,69 @@ def _document_fully_checked(row, total, kind="markdown"):
     return counted == {total} and not any(problems)
 
 
+def _inline_body(page):
+    """Recognize one complete classic script. Ambiguous HTML stays unverified."""
+    data = page.lower()
+    if data.count(b"<script") != 1 or data.count(b"</script") != 1:
+        return None
+    before, _, tail = page.partition(b"<script")
+    attrs, _, tail = tail.partition(b">")
+    body, close, after = tail.partition(b"</script>")
+    if attrs not in (b"", b' type="application/x-factory-live"') or not close:
+        return None
+    if not body.strip() or len(page) > 1_048_576 or b"\x00" in body:
+        return None
+    return (before, attrs, after), body
+
+
+def _verify_inline_script(raw, prior, compiler):
+    """Bind a script-only edit to local patterns and isolated browser-script syntax."""
+    if not os.environ.get("FACTORY_STAGED_NODE_SHA256") or not os.environ.get(
+        "FACTORY_STAGED_NODE"
+    ):
+        return None
+    old, new = _inline_body(prior), _inline_body(raw)
+    if not old or not new or old[0] != new[0]:
+        return None
+    from .first_lap import _pinned_staged_node, _run_staged_node
+    from .security_sensors.fast_checks import captured_patterns
+
+    root, deadline = compiler
+    body = new[1]
+    digest = sha256(body).hexdigest()
+    node, pin = _pinned_staged_node(root)
+    with tempfile.TemporaryDirectory(prefix="cf-script-") as folder:
+        target = Path(folder).resolve()
+        (target / "inline.js").write_bytes(body)
+        report = captured_patterns(target, {"inline.js": digest}, [])
+        if (
+            report.get("state") != "OK"
+            or report.get("files_scanned") != 1
+            or report.get("omitted_count") != 0
+            or report.get("lead_count") != 0
+        ):
+            return None
+        # Only this fixed verifier runs. vm.Script compiles in Script grammar
+        # without invoking the staged program or enabling CommonJS top-level return.
+        verifier = (
+            "const b=require('node:fs').readFileSync('inline.js');"
+            "new (require('node:vm').Script)(b.toString('utf8'));"
+            "process.stdout.write(require('node:crypto').createHash('sha256').update(b).digest('hex'))"
+        )
+        _run_staged_node(
+            node,
+            pin,
+            target,
+            deadline,
+            ["-e", verifier],
+            "Inline JavaScript syntax or identity check failed.",
+            digest.encode("ascii"),
+        )
+    return dict(
+        script_sha256=digest, node_sha256=pin, patterns=report, worker_credit=False
+    )
+
+
 def _distinct_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):

@@ -168,6 +168,32 @@ def test_scoreboard_paths_route_to_the_same_sensor_inventory(tmp_path):
     assert _by_language([{"uri": path.name} for path in paths])["ts_js"] == 2
 
 
+def test_sql_sensor_keeps_concatenation_inside_the_same_expression(tmp_path):
+    from factoryline.security_sensors.core import scan_tree
+
+    page = tmp_path / "status.js"
+    page.write_text(
+        'label = (ready ? "done" : "with preview") + " / " + count;\n'
+        'status = "update now"; caption = "jobs " + jobs;\n'
+        'db.query("SELECT name FROM items WHERE id = ?", [id]);\n'
+        'db.query("SELECT name FROM items WHERE id = " + id);\n'
+        'let first = "with preview"; db.query("DELETE FROM t WHERE n = " + n);\n'
+        'db.query("SELECT " + "name FROM t WHERE n = " + n);\n'
+        "db.query(`WITH t AS (SELECT ${id}) SELECT * FROM t`);\n"
+        'db.query("SELECT \\"id\\" FROM t WHERE id = " + id);\n'
+        'db.query("SELECT " + /* field */ "id FROM t WHERE n = " + n);\n'
+        'db.query("SELECT " + "id FROM t WHERE n = " /* field */ + n);\n'
+        'db.query("SELECT " + `id FROM t WHERE n = ${n}`);\n'
+        'db.query("SELECT " + ' + '" " + ' * 9 + '"name FROM t WHERE id = " + id);\n',
+        encoding="utf8",
+    )
+    report = scan_tree(tmp_path)
+    assert report["files_scanned"] == 1 and not report["omitted"]
+    assert [
+        r["line"] for r in report["findings"] if r["rule_id"] == "TSJS-SQLI-007"
+    ] == list(range(4, 13))
+
+
 def test_security_sensors_pack_verifies_the_release_signature():
     receipt = validate_pack(PACK_ROOT)
     assert receipt["valid"], receipt["errors"]

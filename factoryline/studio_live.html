@@ -3839,14 +3839,15 @@
       const panel=document.getElementById("polyglot");
       const last=data.operations?.find(r=>r.brick==="factory" && ["scan","check"].includes(r.action));
       const scan=last?.action==="scan", report=scan?last:data.daily_check;
-      const rows=report?.worker_coverage || [];
+      const preview=scan && report.verdict==="INCOMPLETE" && !report.worker_coverage && report.polyglot_progress;
+      const rows=report?.worker_coverage || preview?.languages || [];
       panel.hidden=!rows.length || last?.status==="running" || !report?.receipt_sha256 ||
         (!scan && last && last.receipt_sha256!==report.receipt_sha256);
       if(panel.hidden){panel.dataset.pin="";return;}
       if(panel.dataset.pin===report.receipt_sha256)return;
       panel.dataset.pin=report.receipt_sha256;
       const states={NOT_RUN:"Worker not run",INCOMPLETE:"Coverage incomplete",REVIEW_REQUIRED:"Review required",BLOCKED:"Worker blocked"};
-      const missing=rows.reduce((n,r)=>n+r.sources-r.covered,0);
+      const missing=preview?0:rows.reduce((n,r)=>n+r.sources-r.covered,0);
       const total=rows.reduce((n,r)=>n+r.sources,0);
       const unverified=rows.filter(r=>r.state!=="REVIEW_REQUIRED");
       const coverage=missing ? missing+" unverified" : unverified.length ? "Evidence incomplete" : "All files observed · review required";
@@ -3854,26 +3855,32 @@
       const local=rows.every(hasLocal)?rows.reduce((n,r)=>n+r.local_checked,0):null;
       const localSummary=local===null?"":"Local policy "+local+"/"+total+" · ";
       const offline=rows.every(r=>r.state==="NOT_RUN"&&r.worker_reason==="STATIC_ONLY");
-      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · "+localSummary+"Native workers "+(total-missing)+"/"+total+" polyglot files · "+coverage+" · "+report.receipt_sha256.slice(0,10);
+      const status=preview ? preview.local_leads+" local "+(preview.local_leads===1?"lead":"leads")+" · Worker evidence unverified"
+        : "Native workers "+(total-missing)+"/"+total+" polyglot files · "+coverage;
+      document.getElementById("polyglot-meta").textContent=(preview?"Interrupted scan":scan?"Last scan":"Last check")+" · "+localSummary+status+" · "+report.receipt_sha256.slice(0,10);
       document.getElementById("polyglot-list").replaceChildren(...rows.map(r=>{
         const item=document.createElement("li"), name=document.createElement("strong"), count=document.createElement("span");
         const bar=document.createElement("progress"), label=document.createElement("small");
-        name.textContent=languageNames[r.language];item.dataset.state=r.state;
+        name.textContent=languageNames[r.language];item.dataset.state=preview?"INCOMPLETE":r.state;
         count.textContent=hasLocal(r)?"":r.covered+"/"+r.sources;
-        label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
-        bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
         item.append(name,count);
         if(hasLocal(r)){
           const summary=document.createElement("span"), localBar=document.createElement("progress");
           summary.className="local-policy";summary.textContent="Local policy "+r.local_checked+"/"+r.sources;
           localBar.max=r.sources;localBar.value=r.local_checked;localBar.setAttribute("aria-label",name.textContent+" local policy checks");
           summary.append(localBar);item.append(summary);
+          if(preview){label.textContent="Local only";item.append(label);return item;}
           label.textContent="Native "+r.covered+"/"+r.sources+" · "+states[r.state];
-        }
+        }else label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
+        bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
         if(!hasLocal(r)||r.state!=="NOT_RUN")item.append(bar);
         item.append(label);return item;
       }));
       const next=document.getElementById("polyglot-action");
+      if(preview){
+        next.textContent="Only local checks were recorded. Repair the interruption and rerun the same scan to verify worker coverage.";
+        return;
+      }
       next.textContent="Observed files still need independent review.";
       if(unverified.length){
         const plan=document.createElement("code"), run=document.createElement("code");
