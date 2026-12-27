@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from . import CodedError, __version__
+from . import CodedError, __version__, is_sha256_hex
 from .worker_budget import (
     _which_candidates as _which_candidates,
     _which_names as _which_names,
@@ -598,26 +598,41 @@ def bind_local_policy(rows, policy, inputs, *, static_only, indexes=None):
     for row in rows:
         entries = expected.get(row["language"], [])
         items = checked.get(row["language"], [])
-        if _same_inventory(entries, items, row["sources"]):
-            row["local_checked"] = sum(map(_local_source_checked, items))
+        row.pop("local_checked", None)
+        row.pop("worker_reason", None)
+        if (sources := _same_inventory(entries, items, row["sources"])) is not None:
+            row["local_checked"] = sum(
+                item.get("handling") == "literal_policy"
+                and source_matches(item, sources[item["path"]])
+                for item in items
+            )
         if static_only and row["state"] == "NOT_RUN":
             row["worker_reason"] = "STATIC_ONLY"
 
 
 def _same_inventory(entries, items, count):
-    def paths(files):
-        return {item["path"]: item.get("bytes") for item in files}
+    sources = {r["path"]: r for r in entries}
+    sizes = {r["path"]: r.get("bytes") for r in items}
+    if len(sources) == len(entries) == len(items) == len(sizes) == count and all(
+        p in sizes and r.get("bytes") == sizes[p] for p, r in sources.items()
+    ):
+        return sources
+    return None
 
-    names = paths(entries)
-    return len(names) == len(entries) == len(items) == count and names == paths(items)
 
-
-def _local_source_checked(item):
+def source_matches(item, captured):
+    """Keep coverage only for the exact readable source and its optional input pin."""
+    size, digest = item.get("bytes"), item.get("sha256")
     return (
-        item.get("handling") == "literal_policy"
-        and "reason_code" not in item
-        and not item.get("truncated")
-        and bool(re.fullmatch("[0-9a-f]{64}", str(item.get("sha256", ""))))
+        type(size) is int
+        and size >= 0
+        and type(captured.get("bytes")) is int
+        and captured["bytes"] == size
+        and is_sha256_hex(digest)
+        and captured.get("sha256", digest) == digest
+        and all(
+            "reason_code" not in r and not r.get("truncated") for r in (item, captured)
+        )
     )
 
 

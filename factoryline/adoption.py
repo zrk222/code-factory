@@ -110,7 +110,7 @@ from .repo_scan_lanes import (
     project_readiness as project_readiness,
     scan_gate as scan_gate,
 )
-from . import sha256_hex
+from . import is_sha256_hex, sha256_hex
 from .contract import write_atomic_json
 
 
@@ -1146,6 +1146,7 @@ def _input_summary(paths, checked, total):
         discovered=total,
         checked=len(bindings),
         checked_paths=[path for path, _ in bindings],
+        missing_paths=sorted(paths - checked.keys()),
         missing=total - len(bindings),
         manifest_sha256=_digest(bindings),
         scope="local_file_policy",
@@ -1202,9 +1203,9 @@ def _local_input_evidence(scan):
             docs.add(path)
             if _excluded_cache_document(row, policy):
                 excluded.add(path)
-        if row.get("reason_code") or row.get("truncated"):
+        if "reason_code" in row or row.get("truncated"):
             continue
-        if re.fullmatch("[0-9a-f]{64}", str(row.get("sha256", ""))):
+        if is_sha256_hex(row.get("sha256")):
             checked[path] = row["sha256"]
     return dict(
         documentation=_document_summary(docs, checked, count, excluded),

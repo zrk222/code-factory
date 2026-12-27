@@ -771,6 +771,49 @@ def test_local_coverage_rejects_unverified_and_duplicate_rows(tmp_path, capsys):
         ) == [row]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sha256": "b" * 64},
+        {"sha256": int("1" * 64)},
+        {"bytes": True},
+        {"reason_code": "missing"},
+        {"truncated": True},
+    ],
+)
+def test_local_policy_rechecks_source_bindings_without_losing_valid_peers(change):
+    from factoryline.protocol import bind_local_policy
+
+    good = dict(path="a.js", bytes=1, sha256="a" * 64)
+    peer = dict(good, path="b.js")
+    policy = {"files": [dict(r, handling="literal_policy") for r in (peer, good)]}
+    row = dict(language="javascript", sources=2, state="NOT_RUN", covered=0)
+    bind_local_policy([row], policy, [good, peer], static_only=False)
+    assert row["local_checked"] == 2
+    bind_local_policy([row], policy, [{**good, **change}, peer], static_only=False)
+    assert row["local_checked"] == 1
+    assert row["covered"] == 0
+    bind_local_policy([row], policy, [peer, peer], static_only=False)
+    assert "local_checked" not in row
+
+
+def test_native_static_requires_string_digests_for_every_obligation():
+    from factoryline.repo_scan_lanes import _native_static_paths
+
+    row = dict(
+        state="OBSERVED",
+        gaps=[],
+        obligations=["source"],
+        covered_paths=["a.go"],
+        report_sha256="a" * 64,
+        coverage_sha256="b" * 64,
+        challenge_sha256="c" * 64,
+    )
+    assert _native_static_paths(row, {"a.go"}) == {"a.go"}
+    for key in ("report_sha256", "coverage_sha256", "challenge_sha256"):
+        assert not _native_static_paths({**row, key: int("1" * 64)}, {"a.go"})
+
+
 def test_shell_launchers_join_bounded_policy_and_native_coverage(tmp_path):
     import subprocess
     from factoryline.adoption import _non_python_security_lane, _polyglot_coverage
@@ -2144,6 +2187,28 @@ def test_scan_binds_current_docs_and_manifests_without_granting_worker_credit(tm
     doc["sha256"] = old
     files.append(doc)
     assert _local_input_evidence(result)["documentation"]["checked"] == 0
+
+
+def test_local_input_evidence_reports_specific_missing_documents_and_manifests(
+    tmp_path,
+):
+    from factoryline import compat_sha
+    from factoryline.adoption import _local_input_evidence
+
+    for name in ("first.md", "second.rst", "package.json"):
+        (tmp_path / name).write_bytes(b"{}")
+    scan = run_repo_scan(tmp_path, deep=True)
+    policy = scan["file_policy"]
+    rows = {r["path"]: r for r in policy["files"]}
+    rows["second.rst"].update(reason_code="budget")
+    rows["package.json"]["sha256"] = int("1" * 64)
+    policy["digest"] = compat_sha({k: v for k, v in policy.items() if k != "digest"})
+    out = _local_input_evidence(scan)
+    assert out["documentation"]["missing_paths"] == ["second.rst"]
+    assert out["documentation"]["checked_paths"] == ["first.md"]
+    assert out["dependencies"]["missing_paths"] == ["package.json"]
+    assert out["dependencies"]["checked"] == 0
+    assert out["dependencies"]["authority"] == "none"
 
 
 def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(

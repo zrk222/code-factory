@@ -39,8 +39,7 @@ from .first_lap import (
     _waivable_signing_role,
     _utc_today,
 )
-from .run_metrics import _SHA256
-from . import review_policy_path
+from . import is_sha256_hex, review_policy_path
 from .deep_audit_io import local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .cli_scan_scope import (
@@ -52,7 +51,12 @@ from .cli_scan_scope import (
     _worker_inputs,
     inspect_worker_config,
 )
-from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
+from .protocol import (
+    POLYGLOT_SUFFIXES,
+    _local_sources,
+    bind_local_policy,
+    source_matches,
+)
 from .workspace_advisor import (
     _enclosing_python_symbol,
     _workspace_inventory,
@@ -804,7 +808,7 @@ def _native_static_paths(row, source_paths):
         and paths
         and paths <= source_paths
         and all(
-            _SHA256.fullmatch(str(row.get(key, "")))
+            is_sha256_hex(row.get(key))
             for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
         )
     ):
@@ -1948,21 +1952,14 @@ def _language_coverage(name, count, status, group, captured, policy):
 
 def _same_worker_source(policy, captured, native):
     """The inventory binds size. Policy and native reads must both bind the same bytes."""
-    size, digest = policy.get("bytes"), policy.get("sha256")
-    if type(size) is not int or size < 0 or not isinstance(digest, str):
-        return False
+    size = policy.get("bytes")
     return (
-        bool(_SHA256.fullmatch(digest))
-        and captured.get("bytes") == size
-        and native.get("sha256") == digest
-        and all(
-            "reason_code" not in row
-            and not row.get("truncated")
-            and type(row.get("bytes", size)) is int
-            and row.get("bytes", size) == size
-            and row.get("sha256", digest) == digest
-            for row in (policy, captured, native)
-        )
+        source_matches(policy, captured)
+        and native.get("sha256") == policy["sha256"]
+        and type(native.get("bytes", size)) is int
+        and native.get("bytes", size) == size
+        and "reason_code" not in native
+        and not native.get("truncated")
     )
 
 
