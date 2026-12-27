@@ -20,7 +20,6 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from xml.parsers import expat
-import ast
 import codecs
 import csv
 import hashlib
@@ -38,6 +37,7 @@ from ..protocol import POLYGLOT_SUFFIXES, _scan_auth_key, polyglot_language
 from ..runtime_audit_process import (
     git_inventory_names,
     source_language,
+    structured_text_shape,
 )
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
@@ -75,9 +75,7 @@ from ..polyglot_policy_audit import (
     _requirements_policy,
     _policy_option,
 )
-from .. import canonical_sha
-from .. import compat_sha
-from .. import sha256_hex
+from .. import canonical_sha, compat_sha, sha256_hex
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -1598,69 +1596,19 @@ def _named_policy(name, text, language, ext, row):
         return lb._cargo_lock_policy(text, row, _toml_parser, _policy_mapping)
     if name == "composer.lock":
         return lb._composer_lock_policy(text, row, _parse_policy_json, _policy_mapping)
-    if matched := _text_format_policy(
-        name,
-        text,
-        ext,
-        row,
-        (
-            _policy_yaml,
-            _markdown_policy,
-            _html_policy,
-            _policy_xml,
-            _DOCUMENT_CREDENTIAL,
-        ),
-    ):
+    helpers = (
+        _policy_yaml,
+        _markdown_policy,
+        _html_policy,
+        _policy_xml,
+        _DOCUMENT_CREDENTIAL,
+    )
+    if matched := _text_format_policy(name, text, ext, row, helpers):
         return matched
-    if ext == ".txt" and len(text) <= 65536:
-        if matched := _structured_text_policy(text, row):
-            return matched
+    if ext == ".txt" and (shape := structured_text_shape(text)):
+        kind, row["rules_checked"] = shape
+        return kind, _markdown_policy(text)
     return _policy_checks(text, language, ext, row)
-
-
-def _structured_text_policy(text, row):
-    """Recognize Python modules and titled prose only after named formats decline."""
-    if re.search(r"^(?:from |import )", text, re.M) and re.search(
-        r"^(?:async )?def ", text, re.M
-    ):
-        return _python_text_policy(text, row)
-
-    lines = text.splitlines()
-    if (
-        len(lines) < 3
-        or lines[1].strip()
-        or not re.fullmatch(r"[^\W\d_][\w -]{0,79}", lines[0])
-    ):
-        return None
-    body = [line.strip() for line in lines[2:] if line.strip()]
-    if not body or not body[-1].endswith((".", "!", "?")):
-        return None
-    if not all(
-        line[0].isalpha() and re.fullmatch(r"[\w ,.!?;:'’() -]+", line) for line in body
-    ):
-        return None
-    row["rules_checked"] = len(body) + 1
-    return "titled_prose", _markdown_policy(text)
-
-
-def _python_text_policy(text, row):
-    try:
-        module = ast.parse(text)
-        # The parser accepts some invalid scopes, including a module-level return.
-        compile(module, "<policy text>", "exec", dont_inherit=True)
-    except SyntaxError as exc:
-        error = ValueError("invalid Python source")
-        error.lineno = exc.lineno
-        raise error from None
-    if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in module.body):
-        return None
-    if not any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for node in module.body
-    ):
-        return None
-    row["rules_checked"] = len(module.body)
-    return "python_source_text", _markdown_policy(text)
 
 
 def _policy_parse_reason(exc):
