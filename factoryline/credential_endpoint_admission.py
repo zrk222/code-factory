@@ -5874,7 +5874,8 @@ def _flask_credential_authority_witness(
 
 
 _PROTOCOL_CATALOG_LOCK = threading.Lock()
-_PROTOCOL_CATALOG_CACHE: dict = {}
+# Like _WORKSPACES, the cache binding is stable while its contents warm.
+_PROTOCOL_CATALOG_CACHE = OrderedDict()
 
 
 def _cached_protocol_catalog(raw, expected_sha, reader):

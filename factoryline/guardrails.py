@@ -922,6 +922,10 @@ def _p0_reply(host, message):
     return _deny(message)
 
 
+def _repair_ref(found, host, session):
+    return _sha([host, session, found[0]])[:24]
+
+
 def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
     session = str(
         raw.get("session_id")
@@ -942,7 +946,7 @@ def _p0_scope(raw, inputs, folder, host, find, repo_root, paths):
                 roots[other] = None
     for root in roots:
         if found := find(root, session, host):
-            ref = _sha([host, session, found[0]])[:24]
+            ref = _repair_ref(found, host, session)
             same = found[0].startswith(f"{target}:") and not found[0].endswith(
                 ":unreadable"
             )

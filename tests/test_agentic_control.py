@@ -7322,6 +7322,14 @@ def test_p0_before_tool_prevents_unrelated_work_until_exact_recovery(
     )
     ref = body.split("agent repair ")[1].split()[0]
     assert "[P0]" in body and len(ref) == 24
+    from factoryline import ide_playbook
+
+    alert = ide_playbook._open_failure_stop(
+        {"cwd": str(captured.repo), "session_id": "s1"}, host, post=True
+    )
+    assert f"factory agent repair {ref} <files>" in str(alert)
+    assert str(captured.repo) not in str(alert)
+    assert denied(before("Edit", change))
     for cmd in (
         "git push",
         "git commit -am work",

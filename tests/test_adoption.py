@@ -8575,7 +8575,7 @@ def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     monkeypatch.setattr(
         cli_ops.repo_coordination, "_static_scan_cache_dir", lambda: tmp_path
     )
-    monkeypatch.setattr(lanes, "_workspace_inventory", lambda root: {})
+    monkeypatch.setattr(lanes.advisor, "_workspace_inventory", lambda root: {})
     monkeypatch.setattr(
         lanes,
         "_scan_static_security",

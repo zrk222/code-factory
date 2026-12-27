@@ -3565,8 +3565,9 @@ def map_scan_jobs_spawned(
     if not _SPAWN_JOB_LOCK.acquire(blocking=False):
         return note_scan_dispatch(fallback="spawn pool busy")
     try:
-        source = (model or {}).get("source")
-        configs = (model or {}).get("configuration_bytes", {})
+        context = model or {}
+        source = context.get("source")
+        configs = context.get("configuration_bytes", {})
         paths = None if source is None else tuple(source.snapshots)
         replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
         if not (replicas := _dispatch_capacity(replicas)):

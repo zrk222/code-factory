@@ -33,6 +33,7 @@ from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _REDIRECT,
     _shell_text,
     _guard_operation,
+    _repair_ref,
     RepairInputError,
     record_repair,
     _without_heredocs,
@@ -908,7 +909,12 @@ def _open_failure_stop(
     if not (found := _open_failure(_live_child(folder) or folder, session, host)):
         return {}
     if post:
-        return _host_reply(host, "post-tool", _failure_text(found, redact=True))
+        ref = _repair_ref(found, host, session)
+        message = _failure_text(found, redact=True)
+        command = f"factory agent repair {ref} <files>"
+        return _host_reply(
+            host, "post-tool", f"{message} In the failed worktree run {command}."
+        )
     flag = event.get("stop_hook_active")
     again = flag if isinstance(flag, bool) else None
     return _host_reply(host, "stop", *_failure_stop(found, session, host, again))

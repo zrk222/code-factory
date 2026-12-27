@@ -100,10 +100,22 @@ test('readiness rejects changed bytes, extra fields, invented authority and cont
     release_approval:false, coverage_verified:false, independent_review_required:true, next_action:'CHECK_CHANGES'};
   function encode(change = {}) {
     const value = {...data,...change};
-    const receipt_sha256 = createHash('sha256').update(JSON.stringify(value,Object.keys(value).sort())).digest('hex');
+    const receipt_sha256 = createHash('sha256').update(JSON.stringify(value,[...Object.keys(value).sort(),...Object.keys(value.static_languages ?? {}).sort()])).digest('hex');
     return JSON.stringify({...value,receipt_sha256});
   }
   const valid = encode();
+  assert.equal(readinessReport(0, encode({static_languages:{}})).worker_state, 'MISSING');
+  const signed = {worker_state:'SIGNATURE_VERIFIED',worker_scope:'local-static'};
+  const withPlan = encode({...signed,static_languages:{typescript:'limited',python:'full'}});
+  const report = readinessReport(0, withPlan);
+  assert.deepEqual(report.static_languages, {typescript:'limited',python:'full'});
+  assert.equal(report.coverage_verified,false);
+  assert.equal(report.release_approval,false);
+  for (const text of [withPlan.replace('limited','full'), encode({static_languages:{python:'full'}}),
+    encode({...signed,static_languages:{unlisted:'limited'}}), encode({...signed,static_languages:{python:'executed'}}),
+    encode({...signed,static_languages:[]}), encode({...signed,static_languages:null}), encode(signed)]) {
+    assert.equal(readinessReport(0,text).status,'INCOMPLETE');
+  }
   assert.equal(readinessReport(0,valid).next_action,'CHECK_CHANGES');
   assert.deepEqual(readinessReport(0, valid).proofSummary.attempted, 0);
   assert.equal(readinessReport(0, valid).proofSummary.unresolved, 0);
