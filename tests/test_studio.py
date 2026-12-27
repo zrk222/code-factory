@@ -4911,6 +4911,11 @@ def _assert_live_pending_checks(page, expect):
     expect(card).to_have_attribute("data-open-error", "false")
     expect(card).to_contain_text("Architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
+    expect(page.locator("#focus-step")).to_contain_text("1 failed attempt still open")
+    expect(page.locator("#focus-step")).to_have_attribute("data-outstanding", "true")
+    expect(page.locator('#attention-card [data-show="open"]')).to_have_text(
+        "Current issues"
+    )
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
     expect(page.locator("#pilot-next")).not_to_contain_text("open issue")
@@ -14225,6 +14230,7 @@ _FACTORY_SCENE_PROBE = """(() => {
   gl.getSyncParameter=function(...a){ return probe.hold ? gl.UNSIGNALED : sync.apply(this,a); };
   const near=(p,x,y,z)=>[x,y,z].every((v,i)=>v===null || Math.abs(p.m[12+i]-v)<.02);
   const at={gears:[-5.18,1.95,1],scanner:[-1.6,1.42,0],press:[1.6,null,0],needle:[2.22,2.5,1.085]};
+  Object.assign(at,{train:[4.58,1.52,.702],pinion:[5.13,1.52,.702],balance:[4.99,1.11,.772]});
   probe.read=()=>{
     const out={};
     for (const [name,spot] of Object.entries(at)) out[name]=probe.parts.filter(p=>near(p,...spot) && (name!=="press" || p.m[13]>.5)).map(p=>p.m);
@@ -14348,8 +14354,27 @@ def _sample_scene(page):
 
 
 def _assert_every_machine_moves(frames):
-    for name in ("gears", "scanner", "press", "needle", "wheel", "boxes"):
+    import math
+
+    for name in (
+        "gears",
+        "scanner",
+        "press",
+        "needle",
+        "wheel",
+        "boxes",
+        "train",
+        "pinion",
+        "balance",
+    ):
         assert len({json.dumps(f[name]) for f in frames}) > 3, name
+    # The 14 and 8 tooth wheels stay meshed through a full turn at any frame rate.
+    for frame in frames:
+        train, pinion = frame["train"][0], frame["pinion"][0]
+        angle = 14 * math.atan2(train[1], train[0]) + 8 * math.atan2(
+            pinion[1], pinion[0]
+        )
+        assert math.cos(angle) == pytest.approx(-1, abs=1e-5)
 
 
 def _assert_whole_line_in_view(page):
@@ -14414,10 +14439,17 @@ _CANVAS_CHANGES = """async () => {
     });
     const now=pen.getImageData(0,0,copy.width,copy.height).data;
     if (last) {
-      const columns=[0,0,0,0];
-      for (let i=0;i<now.length;i+=4)
-        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])>40)
-          columns[Math.floor((i/4%copy.width)*4/copy.width)]++;
+      // The rack occupies the right edge. Measure only projected machine pixels.
+      const rect=canvas.getBoundingClientRect(), bounds=probe.bounds(), columns=[0,0,0,0];
+      const centers=bounds.map(([left,,right])=>(left+right)/2);
+      for (let i=0;i<now.length;i+=4) {
+        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])<=40) continue;
+        const x=rect.left+(i/4%copy.width+.5)*rect.width/copy.width;
+        const y=rect.top+(Math.floor(i/4/copy.width)+.5)*rect.height/copy.height;
+        const station=centers.findIndex((c,j)=>j===3 || x<(c+centers[j+1])/2);
+        const [left,top,right,bottom]=bounds[station];
+        if (x>=left && x<=right && y>=top && y<=bottom) columns[station]++;
+      }
       changes.push(columns);
     }
     last=now;
@@ -14633,6 +14665,39 @@ def test_live_compact_factory_header_and_visible_next_step(tmp_path):
             }"""), width
 
 
+def test_live_factory_meter_restarts_reject_stale_samples(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        page.locator("#pause").click()
+        expect(page.locator("#foundry-now-cooking")).to_have_text(
+            "Snapshot only · meters off"
+        )
+        resume = page.locator("#foundry-jump")
+        expect(resume).to_have_text("Resume")
+        resume.click()
+        expect(page.locator("#pause")).to_contain_text("Pause")
+        page.evaluate("""async () => {
+          const original=window.fetch;
+          const samples=[];
+          window.fetch=(url,opts)=>url==="/api/live/cpu"
+            ? new Promise(resolve=>samples.push({resolve,signal:opts.signal}))
+            : original(url,opts);
+          restartLoad();
+          restartLoad();
+          window.staleCancelled=samples[0].signal.aborted;
+          samples[1].resolve(Response.json({cpu_percent:43,ram_percent:76}));
+          window.lateLoad=()=>samples[0].resolve(Response.json({cpu_percent:1,ram_percent:2}));
+        }""")
+        expect(page.locator("#cpu-value")).to_have_text("43%")
+        assert page.evaluate("staleCancelled")
+        page.evaluate("lateLoad()")
+        expect(page.locator("#ram-value")).to_have_text("76%")
+        assert page.evaluate("""() => {
+          paintOutputRate(null);
+          paintOutputRate({age:"current",source:"codex",rate_at:Date.now()/1000,output_rate:11});
+          return document.getElementById("rate-trace").points.length===2;
+        }""")
+
+
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
     from factoryline.telemetry import live_deadline
@@ -14802,7 +14867,7 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
         expect(page.locator("#foundry-jump")).to_have_text("Review issues")
         page.wait_for_timeout(1500)
         changes = page.evaluate(_CANVAS_CHANGES)
-        # Each quarter of the picture holds one machine, the vault last.
+        # All four machines must visibly move, excluding the rack and HUD.
         for machine in zip(*changes):
             assert sorted(machine)[2] > 150, changes
         page.evaluate("paint(base)")
@@ -15046,6 +15111,12 @@ def test_live_factory_precision_scan_tracks_active_stage(tmp_path):
 
         assert scans() == []
         page.evaluate("report(command('check','running'))")
+        assert scans() == ["security"]
+        page.evaluate("""() => {
+          const old={...command('scan','finished'),exit_code:2,verdict:'BLOCK'};
+          report(command('scan','running'),{issue_history:[old],latest_by_brick:{factory:old}});
+        }""")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-alert", "true")
         assert scans() == ["security"]
         page.locator("#foundry-style-enterprise").click()
         assert scans() == []
