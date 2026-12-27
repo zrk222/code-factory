@@ -2949,6 +2949,111 @@ def test_local_native_absolute_uri_base_requires_independent_snapshot_containmen
             _local_semgrep_report(raw, sources, context)
 
 
+def test_native_rule_batches_overlap_keep_order_and_honor_stop():
+    import threading
+    from factoryline.deep_audit_attestation import _ordered_rule_runs
+
+    first = threading.Barrier(3, timeout=5)
+    cancel = threading.Event()
+
+    def finish(index, barrier):
+        if index < 3:
+            first.wait()
+        barrier.wait(timeout=5)
+        return index
+
+    assert _ordered_rule_runs(list(range(5)), finish, True, cancel) == list(range(5))
+    seen = []
+
+    def stop(index, barrier):
+        seen.append(index)
+        if index == 0:
+            cancel.set()
+
+    with pytest.raises(RuntimeAuditError, match="E_LOCAL_CANCELLED"):
+        _ordered_rule_runs(list(range(6)), stop, True, cancel)
+    assert sorted(seen) == [0, 1, 2]
+    cancel.clear()
+    seen.clear()
+
+    def fail(index, barrier):
+        seen.append(index)
+        if index == 1:
+            raise ValueError("failed rule")
+
+    with pytest.raises(ValueError, match="failed rule"):
+        _ordered_rule_runs(list(range(6)), fail, True, cancel)
+    assert 1 in seen and set(seen) <= {0, 1, 2}
+
+
+def test_native_rule_quota_waits_for_peer_cleanup_and_fails_closed(tmp_path):
+    import threading
+    import time
+    from factoryline.deep_audit_attestation import _ordered_rule_runs
+    from factoryline.runtime_audit_process import _await_native_quiescence
+
+    ready = threading.Event()
+    temporary = tmp_path / "temporary"
+    temporary.write_bytes(b"sibling")
+    deadline = time.monotonic() + 5
+
+    def inspect(index, barrier):
+        if index == 0:
+            ready.set()
+        else:
+            assert ready.wait(3)
+            temporary.unlink()
+        _await_native_quiescence({"barrier": barrier}, deadline)
+        return temporary.exists()
+
+    assert _ordered_rule_runs([0, 1], inspect, True, None) == [False, False]
+    with pytest.raises(RuntimeAuditError, match="E_NATIVE_BUDGET"):
+        _await_native_quiescence({"barrier": threading.Barrier(2)}, time.monotonic())
+
+
+def test_windows_native_schedule_requires_the_exact_signed_profile(tmp_path):
+    from factoryline.deep_audit_attestation import _windows_rule_options
+    from factoryline.deep_audit_sarif import _semgrep_challenge_command
+
+    _, _, _, _, context = _local_semgrep_admission_fixture()
+    context["tool_context"]["bundle_root"] = str(tmp_path)
+    command = [
+        context["executable"],
+        "scan",
+        "--disable-version-check",
+        "--no-git-ignore",
+        "--disable-nosem",
+        "--dataflow-traces",
+        "--jobs",
+        "2",
+        "--timeout",
+        "30",
+        "--config",
+        context["rules_path"],
+        "--sarif-output",
+        "{report}",
+        "{source}",
+    ]
+    profile = dict(
+        tool_version="1.15.0",
+        mode="pattern-limited",
+        engine="semgrep",
+        commands=[dict(argv=command, accepted_exit_codes=[0, 1])],
+    )
+    raw = json.dumps(profile).encode()
+    file = tmp_path / "profile.json"
+    file.write_bytes(raw)
+    context["profile_sha256"] = hashlib.sha256(raw).hexdigest()
+    assert _windows_rule_options(context) == ("--jobs", "2", "--timeout", "30")
+    assert not _windows_rule_options(dict(context, path_flavor="posix"))
+    file.write_bytes(raw + b" ")
+    with pytest.raises(RuntimeAuditError, match="E_REPORT_DRIFT"):
+        _windows_rule_options(context)
+    command[9] = "0"
+    with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
+        _semgrep_challenge_command(profile, execution_context=context)
+
+
 def test_local_rule_runner_threads_scoped_cwd_and_cancellation(tmp_path, monkeypatch):
     import base64
     import os

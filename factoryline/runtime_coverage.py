@@ -532,7 +532,8 @@ def _validate_source_hashes(
     if not isinstance(receipt.get("dirty_tree"), bool):
         raise ValueError("coverage run receipt lacks worktree state.")
     if (
-        receipt.get("exit_code") != 0
+        type(receipt.get("exit_code")) is not int
+        or receipt["exit_code"] != 0
         or receipt.get("source_code_sha256_before") != code_hash
         or receipt.get("source_code_sha256_after") != code_hash
     ):
@@ -608,6 +609,19 @@ def _validate_receipt_artifacts(
             )
     if artifacts["coverage_json"]["sha256"] != report_hash:
         raise ValueError("coverage run receipt digest does not match the JSON report.")
+    junit = read_junit_report(root)
+    counts = junit["counts"]
+    if (
+        junit["state"] != "OBSERVED"
+        or junit["source_sha256"] != artifacts["junit_xml"]["sha256"]
+        or not counts["passed"]
+        or counts["failed"]
+        or counts["error"]
+    ):
+        raise ValueError(
+            "Coverage receipt requires a matching JUnit report with passing cases "
+            "and no failures or errors."
+        )
 
 
 def _read_payload(path: Path) -> object:

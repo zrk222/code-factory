@@ -174,6 +174,66 @@ def test_scan_inventories_nested_dependency_inputs_without_worker_credit(tmp_pat
     assert result["local_inputs"]["dependencies"]["authority"] == "none"
 
 
+@pytest.mark.parametrize("case", ["complete", "partial", "drift", "missing_path"])
+def test_signed_dependency_worker_projection(tmp_path, case):
+    from factoryline.repo_scan_lanes import _deep_audit_report, _lane, _supply_chain_lane
+
+    (tmp_path / "requirements.lock").write_text("helper==1\n")
+    supply = _supply_chain_lane(tmp_path)
+    paths = ["other.lock" if case == "missing_path" else "requirements.lock"]
+    worker = {
+        "family": "dependencies",
+        "state": "OBSERVED",
+        "gaps": [],
+        "report_sha256": "a" * 64,
+        "coverage_sha256": "b" * 64,
+        "challenge_sha256": "c" * 64,
+        "covered_paths": paths,
+        "source_accounting": {
+            "state": "COMPLETE",
+            "required_paths": paths,
+            "measured_paths": paths,
+            "missing_paths": [],
+            "report_sha256": "a" * 64,
+            "errors": [],
+        },
+    }
+    workers = [dict(worker, engine="syft")]
+    if case != "partial":
+        workers.append(dict(worker, engine="osv", obligations=["advisory"]))
+    execution = {
+        "candidate_sha256": "d" * 64,
+        "manifest_sha256": "e" * 64,
+        "gaps": [{"code": "CANDIDATE_DRIFT"}] if case == "drift" else [],
+        "lanes": workers,
+    }
+    lanes = [supply]
+    for name, result in (("native_worker_execution", execution), ("runtime_coverage", {})):
+        lanes.append(
+            _lane(
+                name,
+                state="NOT_APPLICABLE",
+                applicable=False,
+                result=result,
+                basis="",
+                next_action="",
+            )
+        )
+    report = _deep_audit_report(lanes, 0, [])
+    assert report["state"] == "INCOMPLETE"
+    assert report["coverage"]["measured"] == 0
+    if case in {"drift", "missing_path"}:
+        assert supply["state"] == "NOT_MEASURED"
+        assert report["coverage"]["unmeasured"] == 1
+    else:
+        assert supply["state"] == "REVIEW_REQUIRED"
+        assert report["coverage"]["review_required"] == 1
+        assert supply["result"]["missing_evidence"] == (
+            ["osv", "build_provenance"] if case == "partial" else ["build_provenance"]
+        )
+    assert supply["next_action"] in report["next_actions"]
+
+
 def test_missing_or_non_version_lock_entries_are_never_sent(tmp_path):
     npm = tmp_path / "package-lock.json"
     npm.write_text(

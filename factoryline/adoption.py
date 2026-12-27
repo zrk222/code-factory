@@ -1039,7 +1039,7 @@ def run_deep_repository_audit(
         ),
         (
             "documentation",
-            lambda: _documentation_integrity_lane(int(file_types.get("docs", 0))),
+            lambda: _documentation_integrity_lane(workspace, int(file_types.get("docs", 0))),
         ),
         ("workflows", lambda: _workflow_integrity_lane(workspace)),
         ("runtime", lambda: _requirement_runtime_lanes(workspace, code_count)),

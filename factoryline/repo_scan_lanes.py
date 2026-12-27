@@ -15,13 +15,14 @@ import math
 import json
 from .worker_budget import _SCAN_STATS, scan_progress
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable
 from . import first_lap, protocol, workspace_advisor as advisor
 from .first_lap import SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA
-from . import is_sha256_hex, review_policy_path
+from . import is_sha256_hex, read_bounded, review_policy_path
 from .deep_audit_io import _source_bytes, digest as source_digest, local_file
-from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES, _linked_entry
 from .cli_scan_scope import (
     ChangedScope as ChangedScope,
     LaneScanOutcome as LaneScanOutcome,
@@ -894,21 +895,164 @@ def _non_python_security_lane(
     )
 
 
-def _documentation_integrity_lane(documentation_count: int) -> dict[str, Any]:
+def _documentation_integrity_lane(
+    workspace: Path, documentation_count: int
+) -> dict[str, Any]:
+    """Verify indexed docs and contained local links; keep semantic checks open."""
     applicable = bool(documentation_count)
+    if not applicable:
+        return _lane(
+            "documentation_integrity",
+            state="NOT_APPLICABLE",
+            applicable=False,
+            result={"files_discovered": 0},
+            basis="No supported documentation files were discovered.",
+            next_action="No documentation integrity checks apply.",
+            denominator_state="MEASURED",
+        )
+    index_path = workspace / "docs" / "DOCUMENTATION_INDEX.json"
+    if not index_path.exists() and not index_path.is_symlink():
+        return _lane(
+            "documentation_integrity",
+            state="NOT_MEASURED",
+            applicable=True,
+            result={
+                "files_discovered": documentation_count,
+                "canonical_index": "MISSING",
+            },
+            basis="Documentation is inventoried, but no safe canonical index is available to bound review.",
+            next_action="Add or repair docs/DOCUMENTATION_INDEX.json; examples, claims and external links remain unverified.",
+            denominator_state="UNMEASURED",
+        )
+    index_sha256, source_hashes = None, []
+    try:
+        paths, canonical_result, index_sha256 = _canonical_document_scope(workspace)
+        link_errors, checked_links, source_hashes = _canonical_local_links(
+            workspace, paths
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        canonical_result = {"status": "invalid", "canonical_count": 0, "unmatched": []}
+        link_errors, checked_links = [], 0
+        diagnostic = type(exc).__name__
+    else:
+        diagnostic = None
+    canonical_ok = canonical_result.get("status") == "valid"
+    local_ok = not link_errors
+    state = "REVIEW_REQUIRED" if canonical_ok and local_ok else "BLOCKED"
+    result = {
+        "files_discovered": documentation_count,
+        "canonical_index": canonical_result,
+        "index_sha256": index_sha256,
+        "canonical_scope": "indexed entries and their declared evidence references; unindexed documentation inventory is not revalidated here",
+        "local_links": {"checked": checked_links, "errors": link_errors},
+        "source_hashes": source_hashes,
+        "unverified": ["examples", "product_claim_boundaries", "external_links"],
+    }
+    if diagnostic:
+        result["diagnostic"] = diagnostic
     return _lane(
         "documentation_integrity",
-        state="NOT_MEASURED" if applicable else "NOT_APPLICABLE",
-        applicable=applicable,
-        result={"files_discovered": documentation_count},
-        basis="Documentation was inventoried separately from executable source; links, examples and product claims need explicit documentation checks.",
-        next_action=(
-            "Run canonical-document, link, example and claim-boundary checks for the documentation set."
-            if applicable
-            else "No supported documentation files were discovered."
-        ),
-        denominator_state="UNMEASURED" if applicable else "MEASURED",
+        state=state,
+        applicable=True,
+        result=result,
+        basis="Canonical documentation coverage and contained local Markdown links were checked; examples, claim truth and external destinations are not validated.",
+        next_action="Review examples, product claims and external links; repair canonical-index or local-link errors if reported.",
+        denominator_state="SCOPED" if canonical_ok and local_ok else "MEASURED",
     )
+
+
+def _canonical_document_scope(workspace):
+    from . import architecture_health as policy
+
+    with local_file(workspace, "docs/DOCUMENTATION_INDEX.json").open("rb") as stream:
+        raw = read_bounded(stream, 1_048_576)
+    if len(raw) > 1_048_576:
+        raise ValueError("documentation index exceeds 1 MiB")
+    index_sha256 = sha256(raw).hexdigest()
+    index = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(index, dict)
+        or index.get("schema") != "factory.documentation-index.v1"
+    ):
+        raise ValueError("invalid documentation index")
+    canonical, coverage = index.get("canonical"), index.get("coverage")
+    if (
+        not isinstance(canonical, list)
+        or not canonical
+        or not isinstance(coverage, list)
+    ):
+        raise ValueError("invalid documentation scope")
+    if not policy._valid_documentation_rules(index.get("rules")):
+        raise ValueError("invalid documentation rules")
+    references = _verified_document_references(workspace, canonical)
+    paths = policy._canonical_documentation_paths(canonical, references)
+    patterns = policy._documentation_coverage_patterns(coverage)
+    if not paths or not patterns:
+        raise ValueError("invalid documentation entry")
+    result = policy._document_index_coverage_result(sorted(paths), paths, patterns)
+    return sorted(paths), result, index_sha256
+
+
+def _verified_document_references(workspace, canonical):
+    refs = set()
+    for row in canonical:
+        if not isinstance(row, dict):
+            raise ValueError("invalid documentation entry")
+        for key in ("path", "executable", "decision"):
+            value = row.get(key)
+            if value:
+                local_file(workspace, value)
+                refs.add(value)
+    return sorted(refs)
+
+
+def _canonical_local_links(workspace, paths):
+    errors, hashes, checked, total = [], [], 0, 0
+    for rel in paths:
+        target = workspace / rel
+        with local_file(workspace, rel).open("rb") as stream:
+            limit = min(1_048_576, 33_554_432 - total)
+            raw = read_bounded(stream, limit)
+        if len(raw) > limit:
+            raise ValueError("documentation byte limit exceeded")
+        total += len(raw)
+        hashes.append({"path": rel, "sha256": sha256(raw).hexdigest()})
+        content = raw.decode("utf-8")
+        links = re.finditer(r"\]\(([^)\n]{1,2048})\)", content)
+        for match in links:
+            if checked >= 10_000:
+                raise ValueError("documentation link limit exceeded")
+            error = _local_document_link_error(workspace, target, match.group(1))
+            checked += error != "DOC_LINK_IGNORED"
+            if error and error != "DOC_LINK_IGNORED":
+                errors.append({"path": rel, "code": error})
+    return errors, checked, hashes
+
+
+def _local_document_link_error(workspace, source, raw_href):
+    value = raw_href.strip()
+    if not value:
+        return "DOC_LINK_IGNORED"
+    href = value.split(maxsplit=1)[0].strip("<>")
+    if not href or href.startswith(("http:", "https:", "mailto:", "#")):
+        return "DOC_LINK_IGNORED"
+    rel_target = Path(href.split("#", 1)[0].split("?", 1)[0])
+    if rel_target.anchor or ":" in href:
+        return "DOC_LINK_ESCAPE"
+    target = source.parent
+    try:
+        for part in rel_target.parts:
+            if part == "..":
+                if target == workspace:
+                    return "DOC_LINK_ESCAPE"
+                target = target.parent
+            else:
+                target = target / part
+                if _linked_entry(target.lstat()):
+                    return "DOC_LINK_ESCAPE"
+    except OSError:
+        return "DOC_LINK_MISSING"
+    return None
 
 
 def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
@@ -966,24 +1110,25 @@ def _requirement_runtime_lanes(
     )
 
     runtime = read_runtime_coverage_report(workspace, include_files=True)
-    runtime_state = (
-        "PASS"
-        if runtime.get("state") == "OBSERVED"
-        and runtime.get("receipt_status") == "VERIFIED"
-        else "NOT_MEASURED"
-        if runtime.get("state") == "NOT_RUN"
-        else "INCOMPLETE"
+    observed = (
+        runtime["state"] == "OBSERVED"
+        and runtime["receipt_status"] == "MATCHED_UNAUTHENTICATED"
     )
+    runtime_state = "REVIEW_REQUIRED" if observed else "INCOMPLETE"
+    if runtime["state"] == "NOT_RUN":
+        runtime_state = "NOT_MEASURED"
     runtime_lane = _lane(
         "runtime_coverage",
         state=runtime_state,
         applicable=bool(code_count),
         result=runtime,
         basis="Hash-bound Coverage.py statement and branch evidence; runtime counts do not prove correctness.",
-        next_action="Run the project tests with the documented coverage profile and bind a clean receipt.",
-        denominator_state=(
-            "MEASURED" if runtime.get("state") == "OBSERVED" else "UNMEASURED"
+        next_action=(
+            "Review the unsigned coverage observation. Authenticated test evidence is required for PASS."
+            if observed
+            else "Run the documented full test profile and bind the reports to the current checkout."
         ),
+        denominator_state="MEASURED" if observed else "UNMEASURED",
     )
     return [requirement_lane, runtime_lane]
 
@@ -1009,13 +1154,66 @@ def _supply_chain_lane(workspace: Path) -> dict[str, Any]:
             "worker_receipts": receipts,
             "verification": "UNVERIFIED",
         },
-        basis="Dependency manifests were inventoried; advisory, SBOM and provenance workers require explicit receipts.",
+        basis="Receipt filenames alone do not establish inventory, advisory or provenance coverage.",
         next_action=(
-            "Generate a pinned SBOM and run OSV/advisory/provenance workers."
+            "Run signed Syft and OSV workers against all dependency inputs and supply build provenance."
             if has_manifests
             else "No supported dependency manifest was discovered."
         ),
         denominator_state="UNMEASURED" if has_manifests else "MEASURED",
+    )
+
+
+def _reconcile_supply_chain(lane: dict[str, Any], execution: dict[str, Any]) -> None:
+    """Use only current, validated worker output from this scan."""
+    result = lane["result"]
+    manifests = set(result.get("manifests", ()))
+    domain = result["native_observations"]
+    if not manifests or domain["state"] != "REVIEW_REQUIRED":
+        return
+    if not all(
+        is_sha256_hex(execution.get(key))
+        for key in ("manifest_sha256", "candidate_sha256")
+    ):
+        return
+    verified = set()
+    for worker in domain["result"]["workers"]:
+        engine = worker["engine"]
+        accounting = worker.get("source_accounting") or {}
+        if engine not in {"syft", "osv"} or accounting.get("state") != "COMPLETE":
+            continue
+        paths = worker.get("covered_paths", [])
+        if (
+            accounting.get("missing_paths") != []
+            or accounting.get("required_paths") != paths
+            or accounting.get("measured_paths") != paths
+            or not manifests <= set(paths)
+        ):
+            continue
+        if not all(
+            is_sha256_hex(worker.get(key))
+            for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
+        ):
+            continue
+        if engine == "osv" and (
+            not worker.get("obligations")
+            or accounting.get("report_sha256") != worker["report_sha256"]
+            or accounting.get("errors") != []
+        ):
+            continue
+        verified.add(engine)
+    if not verified:
+        return
+    result["verified_workers"] = sorted(verified)
+    result["verification"] = "PARTIAL"
+    missing = sorted({"syft", "osv"} - verified)
+    result["missing_evidence"] = [*missing, "build_provenance"]
+    lane.update(
+        state="REVIEW_REQUIRED",
+        measurement_state="REVIEW_REQUIRED",
+        denominator_state="SCOPED",
+        next_action="Review native findings and supply missing evidence for "
+        + ", ".join(result["missing_evidence"]) + ".",
     )
 
 
@@ -1094,6 +1292,8 @@ def _native_domain_projection(lanes: list[dict[str, Any]]) -> dict[str, Any]:
             row for row in domains if row["measurement_id"] == "native_" + family
         )
         lane["result"]["native_observations"] = domain
+        if family == "dependencies":
+            _reconcile_supply_chain(lane, execution)
     return {"domains": domains, "findings": findings, "authority": "none"}
 
 
@@ -1103,6 +1303,7 @@ def _deep_audit_report(
     languages: list[str],
     max_files: int | None = None,
 ) -> dict[str, Any]:
+    native_domains = _native_domain_projection(lanes)
     applicable = [lane for lane in lanes if lane["applicability_state"] == "APPLICABLE"]
     blocked = [lane for lane in applicable if lane["measurement_state"] == "BLOCKED"]
     unmeasured = [
@@ -1129,7 +1330,7 @@ def _deep_audit_report(
             "languages": languages,
         },
         "lanes": lanes,
-        "native_domains": _native_domain_projection(lanes),
+        "native_domains": native_domains,
         "coverage": {
             "applicable": len(applicable),
             "measured": len(measured),

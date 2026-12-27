@@ -2305,6 +2305,56 @@ def _semgrep_rule_groups(rules, lane, sources=None):
     return list(groups.items())
 
 
+_WINDOWS_RULE_OPTIONS = ("--jobs", "2", "--timeout", "30")
+
+
+def _windows_rule_options(context):
+    """Read scheduling options only from the profile bound to this executor."""
+    if not context or context["path_flavor"] != "windows":
+        return ()
+    root = Path(context["tool_context"]["bundle_root"])
+    if not (root / "profile.json").is_file():
+        return ()
+    profile = strict_json(
+        _deep_audit_io.bound_bytes(
+            root, {"path": "profile.json", "sha256": context["profile_sha256"]}
+        )
+    )
+    argv = profile["commands"][0]["argv"]
+    if profile["tool_version"] != "1.15.0" or "--jobs" not in argv:
+        return ()
+    from .deep_audit_sarif import _semgrep_challenge_command
+
+    _semgrep_challenge_command(profile, execution_context=context)
+    return _WINDOWS_RULE_OPTIONS
+
+
+def _ordered_rule_runs(groups, execute, parallel, cancelled):
+    """Bound in-flight native calls and keep signed order even on fast completions."""
+    if not parallel or len(groups) < 2:
+        return [execute(item, None) for item in groups]
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    def guarded(item):
+        try:
+            return execute(item, barrier)
+        except BaseException:
+            barrier.abort()
+            raise
+
+    # Batches cap resource usage and prevent new work after a failed batch.
+    results = []
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="cf-rule") as pool:
+        for offset in range(0, len(groups), 3):
+            if cancelled is not None and cancelled.is_set():
+                raise RuntimeAuditError("E_LOCAL_CANCELLED", "local lane cancelled")
+            batch = groups[offset : offset + 3]
+            barrier = Barrier(len(batch))
+            results.extend(pool.map(guarded, batch))
+    return results
+
+
 def _semgrep_rule_runs(
     profile,
     lane,
@@ -2332,10 +2382,12 @@ def _semgrep_rule_runs(
             raise RuntimeAuditError(
                 "E_LOCAL_CONTEXT", "actual source or scratch role differs"
             )
-    observations = []
     deadline = started + lane["timeout_seconds"]
     groups = _semgrep_rule_groups(rules, lane, sources)
-    for index, group in groups:
+    scheduling = _windows_rule_options(execution_context)
+
+    def execute(item, barrier):
+        index, group = item
         rule = group[0]
         remaining = int(deadline - _deep_audit_io.time.monotonic())
         if remaining < 1:
@@ -2347,9 +2399,11 @@ def _semgrep_rule_runs(
         config = _deep_audit_io.canonical_bytes({"rules": group})
         config_path, report_path = directory / "rule.json", directory / "report.json"
         config_path.write_bytes(config)
-        argv = _semgrep_rule_prefix(
+        prefix = _semgrep_rule_prefix(
             profile.get("tool_version"), mode=lane.get("mode")
-        ) + [
+        )
+        prefix[-1:-1] = scheduling
+        argv = prefix + [
             str(config_path),
             "--json-output",
             str(report_path),
@@ -2368,6 +2422,8 @@ def _semgrep_rule_runs(
         )
         if cancelled is not None:
             options["cancelled"] = cancelled
+        if barrier is not None:
+            options["native_barrier"] = barrier
         facts = run_bounded_command(argv, cwd, remaining, directory, **options)
         if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
             error = RuntimeAuditError(
@@ -2385,20 +2441,20 @@ def _semgrep_rule_runs(
         with _deep_audit_io.local_file(directory, "report.json").open("rb") as stream:
             raw = stream.read(_deep_audit_io.LIMIT + 1)
         report = _semgrep_rule_json(raw, profile["tool_version"])
-        observations.append(
-            {
-                "rule_id": rule["id"],
-                "rule_config_sha256": _deep_audit_io.sha256_bytes(config),
-                "rule_config_base64": base64.b64encode(config).decode("ascii"),
-                "argv_sha256": _deep_audit_io.digest(argv),
-                "argv": argv,
-                "execution": facts,
-                "native_report": report,
-                "native_report_sha256": _deep_audit_io.digest(report),
-                "raw_report_sha256": _deep_audit_io.sha256_bytes(raw),
-                "raw_report_base64": base64.b64encode(raw).decode("ascii"),
-            }
-        )
+        return {
+            "rule_id": rule["id"],
+            "rule_config_sha256": _deep_audit_io.sha256_bytes(config),
+            "rule_config_base64": base64.b64encode(config).decode("ascii"),
+            "argv_sha256": _deep_audit_io.digest(argv),
+            "argv": argv,
+            "execution": facts,
+            "native_report": report,
+            "native_report_sha256": _deep_audit_io.digest(report),
+            "raw_report_sha256": _deep_audit_io.sha256_bytes(raw),
+            "raw_report_base64": base64.b64encode(raw).decode("ascii"),
+        }
+
+    observations = _ordered_rule_runs(groups, execute, bool(scheduling), cancelled)
     version = 2 if len(groups) < len(rules) else 1
     return {
         "schema": f"factory.semgrep-rule-execution.v{version}",
@@ -2636,6 +2692,7 @@ def _semgrep_raw_bindings(
 def _local_semgrep_raw_argv(observation, index, context, prefix):
     prefix = list(prefix)
     prefix[0] = context["executable"]
+    prefix[-1:-1] = _windows_rule_options(context)
     argv = observation["argv"]
     size = len(prefix)
     if not isinstance(argv, list) or len(argv) != size + 4 or argv[:size] != prefix:

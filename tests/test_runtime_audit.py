@@ -1996,8 +1996,13 @@ def test_matching_local_receipt_reports_source_hash_match_but_not_authenticity(
     for name, relative in artifacts.items():
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        if name != "coverage_json":
-            target.write_text("<testsuites/>\n", encoding="utf-8")
+        if name == "junit_xml":
+            target.write_text(
+                '<testsuite tests="1"><testcase name="test_demo"/></testsuite>\n',
+                encoding="utf-8",
+            )
+        elif name == "coverage_xml":
+            target.write_text("<coverage/>\n", encoding="utf-8")
         hashed_artifacts[name] = {
             "path": relative,
             "sha256": sha256(target.read_bytes()).hexdigest(),
@@ -2035,6 +2040,24 @@ def test_matching_local_receipt_reports_source_hash_match_but_not_authenticity(
     assert observed["candidate_binding"] == "LOCAL_SOURCE_HASH_MATCH"
     assert observed["receipt_status"] == "MATCHED_UNAUTHENTICATED"
     assert "unsigned" in observed["receipt_reason"]
+    from factoryline.repo_scan_lanes import _requirement_runtime_lanes
+
+    lane = _requirement_runtime_lanes(tmp_path, 1)[1]
+    assert lane["result"]["state"] == "OBSERVED"
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["measurement_state"] == "REVIEW_REQUIRED"
+    assert lane["denominator_state"] == "MEASURED"
+    junit = tmp_path / artifacts["junit_xml"]
+    junit.write_text(
+        '<testsuite tests="1"><testcase name="test_demo"><failure/></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    receipt["artifacts"]["junit_xml"]["sha256"] = sha256(junit.read_bytes()).hexdigest()
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    failed = _requirement_runtime_lanes(tmp_path, 1)[1]
+    assert failed["state"] == "INCOMPLETE"
+    assert failed["result"]["receipt_status"] == "MISMATCHED"
+    assert "JUnit" in failed["result"]["receipt_reason"]
     receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
     receipt_data["finished_at"] = (
         datetime.now(timezone.utc) - timedelta(hours=25)

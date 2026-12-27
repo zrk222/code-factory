@@ -2227,6 +2227,121 @@ def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
     assert result["deep_audit"]["coverage"]["audit_rate"] < 1
 
 
+def test_documentation_lane_checks_canonical_index_and_local_links(tmp_path):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "README.md").write_text("# Guide\n\n[Next](next.md)\n", encoding="utf-8")
+    (docs / "next.md").write_text("# Next\n", encoding="utf-8")
+    (docs / "DOCUMENTATION_INDEX.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/README.md", "executable": "docs/next.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["result"]["canonical_index"]["status"] == "valid"
+    assert lane["result"]["local_links"] == {"checked": 1, "errors": []}
+    assert lane["result"]["source_hashes"][0]["path"] == "docs/README.md"
+    assert len(lane["result"]["source_hashes"][0]["sha256"]) == 64
+    assert lane["result"]["unverified"] == [
+        "examples",
+        "product_claim_boundaries",
+        "external_links",
+    ]
+
+
+def test_documentation_lane_accepts_contained_parents_and_requires_real_evidence(
+    tmp_path,
+):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    index = docs / "DOCUMENTATION_INDEX.json"
+    (docs / "guide.md").write_text("[Root](../README.md#hello)\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Hello\n", encoding="utf-8")
+    index.write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/guide.md", "decision": "README.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["result"]["local_links"] == {"checked": 1, "errors": []}
+    (docs / "guide.md").write_text("[Outside](../../README.md)", encoding="utf-8")
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["local_links"]["errors"][0]["code"] == "DOC_LINK_ESCAPE"
+    (tmp_path / "README.md").unlink()
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["canonical_index"]["status"] == "invalid"
+
+
+@pytest.mark.parametrize(
+    "raw", ["[", "null", "[]", pytest.param(" " * 1_048_577, id="oversize")]
+)
+def test_documentation_lane_blocks_invalid_index_without_crashing(tmp_path, raw):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/DOCUMENTATION_INDEX.json").write_text(raw, encoding="utf-8")
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["source_hashes"] == []
+    assert lane["result"]["index_sha256"] is None
+
+
+def test_documentation_lane_reports_broken_local_link_without_pass(tmp_path):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "README.md").write_text("[Missing](absent.md)\n", encoding="utf-8")
+    (docs / "DOCUMENTATION_INDEX.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/README.md", "decision": "docs/README.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["local_links"]["errors"] == [
+        {"path": "docs/README.md", "code": "DOC_LINK_MISSING"}
+    ]
+
+
 def test_repo_scan_deep_blocks_when_python_limit_is_exceeded(tmp_path: Path) -> None:
     for index in range(461):
         (tmp_path / f"module_{index:03d}.py").write_text(

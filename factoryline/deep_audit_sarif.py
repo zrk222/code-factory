@@ -5438,6 +5438,7 @@ def _semgrep_challenge_result(
 def _semgrep_challenge_command(profile, *, execution_context=None):
     from .deep_audit_attestation import (
         _OPENGREP_VERSIONS,
+        _WINDOWS_RULE_OPTIONS,
         _php_interfile_flags,
         _semgrep_rules_path,
     )
@@ -5473,6 +5474,9 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
     if execution_context:
         expected[0] = execution_context["executable"]
         expected[expected.index("--config") + 1] = execution_context["rules_path"]
+        if _windows_scheduling_profile(execution_context, profile, argv):
+            pos = expected.index("--config")
+            expected[pos:pos] = _WINDOWS_RULE_OPTIONS
     if argv != expected:
         raise RuntimeAuditError("E_SEMGREP_PROFILE", "pinned command differs")
     result = list(argv)
@@ -5482,6 +5486,16 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
         "argv": result,
         "accepted_exit_codes": profile["commands"][0]["accepted_exit_codes"],
     }
+
+
+def _windows_scheduling_profile(context, profile, argv):
+    return (
+        context.get("path_flavor") == "windows"
+        and profile.get("tool_version") == "1.15.0"
+        and profile.get("mode") == "pattern-limited"
+        and isinstance(argv, list)
+        and "--jobs" in argv
+    )
 
 
 def _run_semgrep_challenge(
