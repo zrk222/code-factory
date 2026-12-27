@@ -41,6 +41,21 @@ try:
 except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
+
+# Both analyzers depend on collection. Resolve their modules only on first use
+# and read the live functions for each proof and its cache key.
+def _provider():
+    from . import credential_role_constructor_provider
+
+    return credential_role_constructor_provider
+
+
+def _mocks():
+    from . import mock_fixture_provenance
+
+    return mock_fixture_provenance
+
+
 _ADVISORY_COLLECTION = ContextVar("advisory_pytest_collection", default=False)
 _UNAVAILABLE_COLLECTION_INPUTS = frozenset({"invalid", "oversized", "unreadable"})
 _UNRESOLVED_CONFIG_REASONS = {
@@ -300,7 +315,11 @@ def _pytest_collection_source_identity(
                 raise OSError("oversized hook source")
             tree = ast.parse(data, filename=relative)
             if not is_conftest:
-                record_prefetched_tree(path, data, sha256(data).hexdigest(), tree)
+                from .import_context import remember_import_roots
+
+                digest = sha256(data).hexdigest()
+                remember_import_roots(tree, data, digest)
+                record_prefetched_tree(path, data, digest, tree)
         except (
             SyntaxError,
             OSError,
@@ -772,8 +791,6 @@ def captured_pytest_function_selected(
 
 
 def _captured_pytest_setup_closed(source, path, index):
-    from .mock_fixture_provenance import _app_expression_name
-
     for p, tree in source.snapshots.items():
         if (
             not source.validate(p)
@@ -797,7 +814,8 @@ def _captured_pytest_setup_closed(source, path, index):
         for decorator in stmt.decorator_list:
             if (
                 not isinstance(decorator, ast.Call)
-                or _app_expression_name(index, path, decorator.func) != "pytest.fixture"
+                or _mocks()._app_expression_name(index, path, decorator.func)
+                != "pytest.fixture"
             ):
                 return False
             if decorator.args or any(
@@ -1795,7 +1813,6 @@ def _fixture_configuration_call(scope, origin):
 def _fixture_config_origin(scope):
     """Bind one fixture-configured Flask signing field with no observed mixed role."""
     from .captured_security_audit import _captured_text_may_be_secret
-    from .credential_role_constructor_provider import binding_occurrences
 
     if (
         scope.fact is None
@@ -1816,13 +1833,13 @@ def _fixture_config_origin(scope):
         or owner.decorator_list
     ):
         return None
-    if binding_occurrences(owner.body, scope.secret) != [
+    if _provider().binding_occurrences(owner.body, scope.secret) != [
         scope.assignment.targets[0]
         if isinstance(scope.assignment, ast.Assign)
         else scope.assignment.target
     ]:
         return None
-    flags = binding_occurrences(owner.body, "TESTING")
+    flags = _provider().binding_occurrences(owner.body, "TESTING")
     if (
         len(flags) != 1
         or not isinstance(
@@ -1897,7 +1914,6 @@ def _fixture_factory_references(scope, selected):
 
 def _fixture_configuration_definition(scope, path, fixture, nested, assignment, derive):
     """Bind the closure so the derived class can reach only one exact factory call."""
-    from .credential_role_constructor_provider import binding_occurrences
 
     if (
         path.name != "conftest.py"
@@ -1907,7 +1923,7 @@ def _fixture_configuration_definition(scope, path, fixture, nested, assignment, 
         or not isinstance(nested, ast.FunctionDef)
         or nested.decorator_list
         or len(nested.body) != 3
-        or binding_occurrences(fixture.body, nested.name) != [nested]
+        or _provider().binding_occurrences(fixture.body, nested.name) != [nested]
     ):
         return False
     match fixture.body:
@@ -1946,7 +1962,7 @@ def _fixture_configuration_definition(scope, path, fixture, nested, assignment, 
             return (
                 scope.fixture._django_builtins_unshadowed(scope.index, path, {"type"})
                 and not any(
-                    binding_occurrences(nested.body, name)
+                    _provider().binding_occurrences(nested.body, name)
                     for name in ("type", overrides)
                 )
                 and all(
@@ -2008,7 +2024,6 @@ def _fixture_flask_load(scope, path, function):
         _rejection_call_statement,
         _settings_names,
     )
-    from .credential_role_constructor_provider import binding_occurrences
 
     allocate, inject = function.body[:2]
     receiver = _CapturedConfigRejection(scope.source, path).allocated_receiver(
@@ -2024,7 +2039,7 @@ def _fixture_flask_load(scope, path, function):
         or ast.unparse(load.func) != receiver + ".config.from_object"
         or len(load.args) != 1
         or tuple(_settings_names(function, formal)) != tuple(load.args)
-        or binding_occurrences(function.body, formal)
+        or _provider().binding_occurrences(function.body, formal)
         or not isinstance(function.body[-1], ast.Return)
         or not isinstance(function.body[-1].value, ast.Name)
         or function.body[-1].value.id != receiver
@@ -2071,8 +2086,6 @@ def _fixture_material_calls(scope, fixture_path, fixture, selected):
 
 
 def _fixture_material_owners(scope, fixture_path, fixture, settings):
-    from .credential_role_constructor_provider import binding_occurrences
-
     name, functions = fixture.name, {}
     for path, tree in scope.index["modules"].items():
         if any(_pytest_plugin_declaration_active(n) for n in tree.body) or any(
@@ -2090,7 +2103,7 @@ def _fixture_material_owners(scope, fixture_path, fixture, settings):
             for n in ast.walk(tree)
         ):
             return None
-        if binding_occurrences(tree.body, name) != (
+        if _provider().binding_occurrences(tree.body, name) != (
             [fixture] if path == fixture_path else []
         ):
             return None
@@ -2102,7 +2115,6 @@ def _fixture_material_owners(scope, fixture_path, fixture, settings):
 
 
 def _fixture_module_owners(scope, path, tree, fixture_path, name, settings):
-    from .credential_role_constructor_provider import binding_occurrences
     from .credential_role_identity_effects import _argument_names
     from .mock_fixture_provenance import _app_test_function_external_uses_clear
 
@@ -2126,7 +2138,7 @@ def _fixture_module_owners(scope, path, tree, fixture_path, name, settings):
         positions = [i for i, arg in enumerate(function.args.args) if arg.arg == name]
         if not path.is_relative_to(fixture_path.parent) or len(positions) != 1:
             return None
-        if binding_occurrences(
+        if _provider().binding_occurrences(
             function.body, name
         ) or not _fixture_test_invocation_closed(scope, path, function, name):
             return None
@@ -3778,8 +3790,6 @@ def _pytest_django_fixture_namespace_closed(index, path, scope_dynamic):
 
 
 def _pytest_django_fixture_scope_closed(source, modules, selected, path):
-    from .credential_role_constructor_provider import binding_occurrences
-
     tree = modules[selected]
     protected = {
         "django_user_model",
@@ -3790,7 +3800,8 @@ def _pytest_django_fixture_scope_closed(source, modules, selected, path):
         "django_db_blocker",
     }
     if any(
-        binding_occurrences(tree.body, name) for name in protected | {"pytest_plugins"}
+        _provider().binding_occurrences(tree.body, name)
+        for name in protected | {"pytest_plugins"}
     ):
         return False
     aliases = {}
@@ -4733,11 +4744,8 @@ def _marker_selected_test(index, path, tree, owner):
 
 
 def _marker_request_context(context, path, owner, node):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     marker = node.targets[0].id
-    if binding_occurrences(owner.body, marker) != [node.targets[0]]:
+    if _provider().binding_occurrences(owner.body, marker) != [node.targets[0]]:
         return None
     position = owner.body.index(node)
     following = owner.body[position + 1 : position + 5]
@@ -4754,7 +4762,7 @@ def _marker_request_context(context, path, owner, node):
                 args=[ast.Constant(value=str() as endpoint)],
                 keywords=[ast.keyword(arg="json", value=ast.Dict() as payload)],
             ) as call,
-        ) if endpoint.startswith("/") and _app_expression_name(
+        ) if endpoint.startswith("/") and _mocks()._app_expression_name(
             context, path, client, owner
         ) in {"fastapi.testclient.TestClient", "starlette.testclient.TestClient"}:
             pass
@@ -4792,9 +4800,6 @@ def _marker_loads(node, name):
 
 
 def _marker_inert_route(context, path, owner, app, endpoint, marker_position):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     if marker_position < 3:
         return None
     allocation, placement, route = owner.body[marker_position - 3 : marker_position]
@@ -4830,8 +4835,9 @@ def _marker_inert_route(context, path, owner, app, endpoint, marker_position):
         case _:
             return None
     if (
-        _app_expression_name(context, path, factory, owner) != "fastapi.FastAPI"
-        or binding_occurrences(owner.body, app) != allocation.targets
+        _mocks()._app_expression_name(context, path, factory, owner)
+        != "fastapi.FastAPI"
+        or _provider().binding_occurrences(owner.body, app) != allocation.targets
     ):
         return None
     fields = _marker_model_fields(context, path, owner, model, marker_position)
@@ -4839,17 +4845,15 @@ def _marker_inert_route(context, path, owner, app, endpoint, marker_position):
 
 
 def _marker_model_fields(context, path, owner, model, marker_position):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
-    if binding_occurrences(owner.body, "str") or binding_occurrences(
-        context["modules"][path].body, "str"
-    ):
+    if _provider().binding_occurrences(
+        owner.body, "str"
+    ) or _provider().binding_occurrences(context["modules"][path].body, "str"):
         return None
-    match binding_occurrences(owner.body, model):
+    match _provider().binding_occurrences(owner.body, model):
         case [ast.ClassDef(bases=[base], keywords=[], decorator_list=[]) as cls] if (
             cls in owner.body[: marker_position - 3]
-            and _app_expression_name(context, path, base, owner) == "pydantic.BaseModel"
+            and _mocks()._app_expression_name(context, path, base, owner)
+            == "pydantic.BaseModel"
             and not getattr(cls, "type_params", ())
         ):
             pass
@@ -4929,8 +4933,6 @@ def _marker_negative_assertions(statements, marker, response):
 
 
 def _marker_source_export(context, name):
-    from .credential_role_constructor_provider import binding_occurrences
-
     if not isinstance(name, str) or "." not in name:
         return None
     module, member = name.rsplit(".", 1)
@@ -4946,17 +4948,15 @@ def _marker_source_export(context, name):
     if not source.validate(path):
         return None
     tree = source.snapshots[path]
-    match binding_occurrences(tree.body, member):
+    match _provider().binding_occurrences(tree.body, member):
         case [ast.AsyncFunctionDef() as fn] if fn in tree.body:
             return path, fn
     return _reference_local_export(source, path, member)
 
 
 def _marker_unresolved_dispatch(context, path, owner, install):
-    from .mock_fixture_provenance import _app_expression_name
-
     selected = _marker_source_export(
-        context, _app_expression_name(context, path, install.func, owner)
+        context, _mocks()._app_expression_name(context, path, install.func, owner)
     )
     if selected is None or not isinstance(selected[1], ast.FunctionDef):
         return None
@@ -4981,13 +4981,10 @@ def _marker_unresolved_dispatch(context, path, owner, install):
 
 
 def _marker_selected_handler(context, path, installer):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     if not installer.args.args or installer.decorator_list:
         return None
     receiver = installer.args.args[0].arg
-    if binding_occurrences(installer.body, receiver):
+    if _provider().binding_occurrences(installer.body, receiver):
         return None
     handlers = []
     for row in installer.body:
@@ -5002,31 +4999,30 @@ def _marker_selected_handler(context, path, installer):
                 )
             ) if app == receiver:
                 if (
-                    _app_expression_name(context, path, error, installer)
+                    _mocks()._app_expression_name(context, path, error, installer)
                     == "fastapi.exceptions.RequestValidationError"
                 ):
                     handlers.append(
                         _marker_source_export(
                             context,
-                            _app_expression_name(context, path, function, installer),
+                            _mocks()._app_expression_name(
+                                context, path, function, installer
+                            ),
                         )
                     )
     return handlers[0] if len(handlers) == 1 else None
 
 
 def _marker_exception_forwarding(context, path, callback):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     if not isinstance(callback, ast.AsyncFunctionDef) or callback.decorator_list:
         return None
     kinds = [
         arg.arg
         for arg in callback.args.args
-        if _app_expression_name(context, path, arg.annotation, callback)
+        if _mocks()._app_expression_name(context, path, arg.annotation, callback)
         == "fastapi.exceptions.RequestValidationError"
     ]
-    if len(kinds) != 1 or binding_occurrences(callback.body, kinds[0]):
+    if len(kinds) != 1 or _provider().binding_occurrences(callback.body, kinds[0]):
         return None
     match callback.body[-1]:
         case ast.Return(
@@ -5043,15 +5039,12 @@ def _marker_exception_forwarding(context, path, callback):
             "formatter",
         }:
             return _marker_source_export(
-                context, _app_expression_name(context, path, forward, callback)
+                context, _mocks()._app_expression_name(context, path, forward, callback)
             )
     return None
 
 
 def _marker_registry_dispatch(context, path, pipeline):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     if not isinstance(pipeline, ast.FunctionDef) or not pipeline.args.args:
         return None
     original = pipeline.args.args[0].arg
@@ -5069,10 +5062,10 @@ def _marker_registry_dispatch(context, path, pipeline):
         return None
     name = dispatches[0].func.value.id
     candidates = [arg.annotation for arg in pipeline.args.kwonlyargs if arg.arg == name]
-    if len(candidates) != 1 or binding_occurrences(pipeline.body, name):
+    if len(candidates) != 1 or _provider().binding_occurrences(pipeline.body, name):
         return None
     selected = _marker_source_export(
-        context, _app_expression_name(context, path, candidates[0], pipeline)
+        context, _mocks()._app_expression_name(context, path, candidates[0], pipeline)
     )
     return (
         _marker_selected_registry(context, selected) if selected is not None else None
@@ -5080,13 +5073,10 @@ def _marker_registry_dispatch(context, path, pipeline):
 
 
 def _marker_selected_registry(context, selected):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     path, engine = selected
     if not isinstance(engine, ast.ClassDef):
         return None
-    match binding_occurrences(engine.body, "classify"):
+    match _provider().binding_occurrences(engine.body, "classify"):
         case [ast.FunctionDef() as classify]:
             pass
         case _:
@@ -5096,7 +5086,7 @@ def _marker_selected_registry(context, selected):
             pass
         case _:
             return None
-    match binding_occurrences(engine.body, method):
+    match _provider().binding_occurrences(engine.body, method):
         case [ast.FunctionDef() as active]:
             pass
         case _:
@@ -5112,7 +5102,7 @@ def _marker_selected_registry(context, selected):
     if len(reads) != 1:
         return None
     registry = _marker_source_export(
-        context, _app_expression_name(context, path, reads[0].func, active)
+        context, _mocks()._app_expression_name(context, path, reads[0].func, active)
     )
     if registry is None or not isinstance(registry[1], ast.FunctionDef):
         return None
@@ -5166,17 +5156,15 @@ def _marker_evidence(index, path, item):
 
 def validation_marker_proof_helpers():
     """Bind callable lookup slots for the retained validation-context witness."""
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
 
     return (
         captured_validation_marker_context,
         *(globals()[name] for name in _MARKER_CONTEXT_HELPERS),
-        binding_occurrences,
+        _provider().binding_occurrences,
         captured_pytest_documents,
         captured_pytest_function_selected,
         _reference_local_export,
-        _app_expression_name,
+        _mocks()._app_expression_name,
     )
 
 
@@ -5271,11 +5259,8 @@ def _http_fixture_collection_closed(index, path):
 
 
 def _http_fixture_test_selected(context, path, owner):
-    from .credential_role_constructor_provider import binding_occurrences
-    from .mock_fixture_provenance import _app_expression_name
-
     tree = context["modules"][path]
-    if binding_occurrences(tree.body, owner.name) != [owner]:
+    if _provider().binding_occurrences(tree.body, owner.name) != [owner]:
         return None
     selector = context["selector"]
     relative = context["source"].relative(path)
@@ -5283,7 +5268,7 @@ def _http_fixture_test_selected(context, path, owner):
         return None
     if not _pytest_name_matches(owner.name, selector["python_functions"]):
         return None
-    marks = binding_occurrences(tree.body, "pytestmark")
+    marks = _provider().binding_occurrences(tree.body, "pytestmark")
     match marks:
         case [ast.Name() as target]:
             mark = context["source"].parents[path].get(id(target))
@@ -5295,7 +5280,8 @@ def _http_fixture_test_selected(context, path, owner):
         and len(mark.targets) == 1
         and _http_fixture_global_names_stable(tree, {"pytestmark", owner.name})
         and _http_fixture_expression_root_stable(tree, mark.value)
-        and _app_expression_name(context, path, mark.value) == "pytest.mark.asyncio"
+        and _mocks()._app_expression_name(context, path, mark.value)
+        == "pytest.mark.asyncio"
         and all(_http_fixture_test_module_statement(item, mark) for item in tree.body)
     ):
         return mark
@@ -5352,8 +5338,6 @@ def _http_fixture_pair(context, path, node):
 
 
 def _http_fixture_test(context, path, owner, method):
-    from .mock_fixture_provenance import _app_expression_name
-
     match owner:
         case ast.AsyncFunctionDef(body=[ast.With(items=[item], body=body)]) if (
             not owner.decorator_list and not list(ast.iter_child_nodes(owner.args))
@@ -5366,7 +5350,7 @@ def _http_fixture_test(context, path, owner, method):
             context_expr=ast.Call(func=factory, args=[], keywords=[]),
             optional_vars=ast.Name(id=mock),
         ) if (
-            _app_expression_name(context, path, factory, owner)
+            _mocks()._app_expression_name(context, path, factory, owner)
             == "aioresponses.aioresponses"
         ):
             pass
@@ -5484,10 +5468,8 @@ def _http_fixture_json_field(fixture, key):
 
 
 def _http_fixture_bind_request(context, path, request, method):
-    from .mock_fixture_provenance import _app_expression_name
-
     owner, call = request["owner"], request["call"]
-    canonical = _app_expression_name(context, path, call.func, owner)
+    canonical = _mocks()._app_expression_name(context, path, call.func, owner)
     resolved = _http_fixture_direct_symbol(context, path, owner, call.func)
     if canonical is None or resolved is None:
         return None
@@ -5584,7 +5566,7 @@ def _http_fixture_test_argument(request, method):
 
 
 def _http_fixture_transport(context, path, callback, method, key):
-    from .mock_fixture_provenance import _app_expression_name, _app_has_dynamic_scope
+    from .mock_fixture_provenance import _app_has_dynamic_scope
 
     parameter = _rejection_single_argument(callback)
     if parameter is None or callback.decorator_list:
@@ -5623,7 +5605,7 @@ def _http_fixture_transport(context, path, callback, method, key):
                 ],
                 body=[read, *within],
             ),
-        ) if (receiver, verb) == (session, method) and _app_expression_name(
+        ) if (receiver, verb) == (session, method) and _mocks()._app_expression_name(
             context, path, factory, callback
         ) == "aiohttp.ClientSession":
             pass
@@ -5752,8 +5734,6 @@ def _http_fixture_test_url(context, path, request, method, argument):
 def _http_fixture_transport_url(
     context, path, callback, setup, outgoing, argument, method
 ):
-    from .credential_role_constructor_provider import binding_occurrences
-
     endpoint = outgoing.args[0]
     if method == "get":
         return _http_fixture_fixed_url(context, path, callback, endpoint)
@@ -5764,7 +5744,7 @@ def _http_fixture_transport_url(
             parameter = callback.args.args[0].arg
             if (
                 name != parameter
-                and binding_occurrences(callback.body, name) == [binding]
+                and _provider().binding_occurrences(callback.body, name) == [binding]
                 and _marker_loads(callback, name) == {endpoint}
             ):
                 return _http_fixture_url_parts(
@@ -5790,8 +5770,6 @@ def _http_fixture_fixed_url(context, path, owner, endpoint):
 
 
 def _http_fixture_url_parts(context, path, owner, node, values):
-    from .mock_fixture_provenance import _app_expression_name
-
     match node:
         case ast.Name(id=name) if name in values:
             return "literal", values[name]
@@ -5806,7 +5784,7 @@ def _http_fixture_url_parts(context, path, owner, node, values):
         case ast.Attribute() if _http_fixture_expression_root_stable(
             context["modules"][path], node
         ):
-            provider = _app_expression_name(context, path, node, owner)
+            provider = _mocks()._app_expression_name(context, path, node, owner)
             return ("configuration", provider) if provider else None
         case ast.Constant(value=str() as value):
             return "literal", value

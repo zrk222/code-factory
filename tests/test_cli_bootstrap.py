@@ -3495,7 +3495,11 @@ def test_daily_check_index_conflicts_and_language_policy():
             "observe",
         )
     assert "launch_gap" not in row
-    assert daily._check_scan_actions(row, {}, ["value.py"], "warn")
+    patterns = {"fast_checks": {"findings": [{"source": "pattern"}]}}
+    assert not daily._check_scan_actions(row, patterns, ["value.py"], "warn")
+    scan = {"fast_checks": {"findings": [{"source": "dependency"}]}}
+    assert not daily._check_scan_actions(row, scan, ["value.py"], "observe")
+    assert daily._check_scan_actions(row, scan, ["value.py"], "warn")
     for ext in ("js", "ts", "go", "java", "php", "kt", "swift", "rs"):
         gaps = daily._check_scan_actions(row, {}, ["component." + ext], "observe")
         assert "." + ext in gaps[0]
@@ -5690,7 +5694,9 @@ def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkey
     assert "pattern" in actions()[0]
     row["pattern_matches"] = 1
     row["leads"] = 1
-    assert actions()
+    scan["fast_checks"] = {"findings": [{"source": "dependency"}]}
+    assert "advisory leads" in actions()[0]
+    del scan["fast_checks"]
     row["leads"] = 0
     scope["captured"][0]["sha256"] = "c" * 64
     with pytest.raises(ValueError, match="changed"):
@@ -5719,7 +5725,42 @@ def test_daily_check_typescript_refuses_untrusted_compiler_and_unsupported_input
         "a.ts", b"// @ts-ignore\nconst a: number = false"
     )
     assert not proc._isolated_ts_source("a.d.ts", b"declare const n: number;")
+    assert proc._isolated_ts_source("a.d.ts", b"export declare const n: number;")
+    assert not proc._isolated_ts_source(
+        "a.d.ts", b"// @ts-nocheck\nexport const n: number;"
+    )
     assert proc._isolated_ts_source("a.ts", src["main.ts"])
+
+
+def test_staged_declaration_checks_type_errors_and_refuses_imports(tmp_path):
+    import os
+    import time
+    from factoryline import first_lap
+
+    if not all(
+        os.getenv(name)
+        for name in (
+            "FACTORY_STAGED_NODE",
+            "FACTORY_STAGED_NODE_SHA256",
+            "FACTORY_STAGED_TS_LIB",
+        )
+    ):
+        pytest.skip("Pinned staged TypeScript toolchain is unavailable")
+
+    def check(raw):
+        return first_lap._compile_staged_typescript(
+            {"unit.d.ts": raw}, tmp_path, time.monotonic() + 10
+        )
+
+    proof = check(b"export interface Options { signal?: AbortSignal; }")
+    assert proof["state"] == "PASS" and proof["worker_credit"] is False
+    for raw in (
+        b"export interface Options { signal?: UnknownName; }",
+        b"export {}; declare global { interface Extra {} }",
+        b"import type { X } from 'other'; export type Y = X;",
+    ):
+        with pytest.raises(ValueError, match="verification failed"):
+            check(raw)
 
 
 def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
@@ -5798,7 +5839,9 @@ def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
     row.update(static_state="NO_SOURCES", complete=False, audited=0)
     assert "No Python sources" in actions(("mod.mjs", "mod.cjs", "extra.py"))[0]
     row["leads"] = 1
+    scan["fast_checks"] = {"findings": [{"source": "dependency"}]}
     assert "advisory leads" in actions()[0]
+    del scan["fast_checks"]
     row["leads"] = 0
     monkeypatch.delenv("FACTORY_STAGED_NODE")
     assert "No Python sources" in actions()[0]
@@ -6082,6 +6125,215 @@ def test_staged_acceptance_checks_require_current_seal(
     result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
     assert result["verdict"] == expected, result["actions"]
     assert bool(result["lanes"][0].get("document_checks")) == (expected == "PASS")
+
+
+@pytest.mark.parametrize("change", ["copy", "markup", "binding", "duplicate", "new"])
+def test_staged_metadata_needs_text_only_edits(tmp_path, monkeypatch, capsys, change):
+    from factoryline import cli_first_lap as daily
+
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    xml = tmp_path / "META-INF/plugin.xml"
+    xml.parent.mkdir()
+    meta = tmp_path / ".zenodo.json"
+    original = "<idea-plugin><id>one</id><change-notes><![CDATA[<p>OLD</p>]]></change-notes></idea-plugin>"
+    xml.write_text(original)
+    if change != "new":
+        meta.write_text('{"description":"Before","title":"Title"}')
+    _commit(tmp_path, "base")
+    text = "<script>changed()</script>" if change == "markup" else "Updated"
+    ident = "two" if change == "binding" else "one"
+    xml.write_text(original.replace("OLD", text).replace("one", ident))
+    duplicate = '"title":"Other",' if change == "duplicate" else ""
+    meta.write_text('{"description":"After",' + duplicate + '"title":"Title"}')
+    git("add", ".zenodo.json", "META-INF/plugin.xml")
+    xml.write_text("unstaged")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    if change == "copy":
+        assert result["verdict"] == "PASS", result["actions"]
+        checks = result["lanes"][0]["document_checks"]
+        assert len(checks["files"]) == len(checks["prior_metadata"]) == 2
+    else:
+        assert result["verdict"] in {"WARN", "BLOCK"}
+
+
+def test_staged_panel_binds_css_to_the_index_and_all_build_inputs(tmp_path):
+    import time
+
+    from factoryline import cli_first_lap, sha256_hex
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    base = "editors/antigravity/"
+    source, output = base + "src/panel.html", "factoryline/antigravity_live.html"
+    manifest = base + "panel.sha256.json"
+    assets = {
+        base + n: n.encode() for n in ("src/panel.js", "package-lock.json", "build.mjs")
+    }
+    css = b"button:hover:not(:disabled) { color: red; }"
+    page = (
+        b"<html><head><style>"
+        + css
+        + b"</style></head><body><script>bundle</script></body></html>"
+    )
+
+    def stage(markup, bundle, *, duplicate=False):
+        inputs = {"src/panel.html": sha256_hex(markup)}
+        inputs.update({k[len(base) :]: sha256_hex(v) for k, v in assets.items()})
+        receipt = (
+            json.dumps(
+                {"inputs": inputs, "output": sha256_hex(bundle)}, indent=2
+            ).encode()
+            + b"\n"
+        )
+        if duplicate:
+            receipt = b'{"output":"duplicate",' + receipt[1:]
+        staged = {source: markup, output: bundle, manifest: receipt}
+        for name, data in {**assets, **staged}.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        _git(tmp_path, "add", ".")
+        return staged
+
+    initial = page.replace(b"bundle", b"/*__BUNDLE__*/")
+    stage(initial, page)
+    _git(
+        tmp_path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.com",
+        "commit",
+        "-qm",
+        "base",
+    )
+    updated = page.replace(b":disabled", b':disabled, [aria-pressed="true"]')
+    template = updated.replace(b"bundle", b"/*__BUNDLE__*/")
+
+    def verify(staged, extra=None, matched=2):
+        files = [
+            dict(path=k, sha256=sha256_hex(v), handling=Path(k).suffix[1:])
+            for k, v in staged.items()
+        ]
+        counts = {"html": 2, "json": 1}
+        row = dict(
+            omitted=0,
+            file_policy=dict(
+                state="OBSERVED", files=files, counts=counts, gaps=0, leads=[]
+            ),
+            text_integrity=dict(
+                omitted_count=0,
+                coverage={
+                    k: dict(matched=v, checked=v, failed=0) for k, v in counts.items()
+                },
+            ),
+        )
+        compiler = (tmp_path, time.monotonic() + 15)
+        scope = dict(
+            captured=files,
+            change_sha256=sha256_hex(_check_git(*compiler, *_INDEX_DIFF)),
+        )
+        row.update(
+            static_state="NO_SOURCES",
+            full_scan_state="INCOMPLETE",
+            pattern_files=0,
+            pattern_matches=0,
+            pattern_state="OK",
+        )
+        row["text_integrity"]["coverage"]["html"]["matched"] = matched
+        gaps = cli_first_lap._check_scan_actions(
+            row,
+            {"staged_scope": scope},
+            [*staged, *(extra or [])],
+            "warn",
+            compiler=compiler,
+        )
+        return gaps, row
+
+    valid = stage(template, updated)
+    (tmp_path / source).write_bytes(b"unstaged edit")
+    gaps, row = verify(valid)
+    assert gaps == []
+    assert row["document_checks"]["executed"] is False
+    assert set(row["document_checks"]["files"]) == set(valid)
+    assert len(row["document_checks"]["build_inputs"]) == 4
+    assert verify(valid, ["unrelated.json"])[0]
+    assert verify(valid, matched=3)[0]
+    assert verify(stage(template, updated.replace(b"red", b"blue")))[0]
+    assert verify(stage(template, updated, duplicate=True))[0]
+    assert verify(stage(template, updated.replace(b"bundle", b"unexpected")))[0]
+    assert verify(stage(template, updated.replace(b"button", b"span")))[0]
+    for selector in (b"body", b"button:not("):
+        broadened = page.replace(b"button:hover:not(:disabled)", selector)
+        assert verify(
+            stage(broadened.replace(b"bundle", b"/*__BUNDLE__*/"), broadened)
+        )[0]
+    valid = stage(template, updated)
+    (tmp_path / base / "src/panel.js").write_bytes(b"changed input")
+    _git(tmp_path, "add", base + "src/panel.js")
+    assert verify(valid)[0]
+
+
+def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
+    from factoryline import first_lap, sha256_hex
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+    import time
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    name = "plugins/code-factory-live/hooks/hooks.json"
+    original = (Path(__file__).resolve().parents[1] / name).read_bytes()
+    target = tmp_path / name
+    target.parent.mkdir(parents=True)
+
+    def verify(raw):
+        target.write_bytes(raw)
+        _git(tmp_path, "add", name)
+        digest = sha256_hex(raw)
+        files = [dict(path=name, sha256=digest, handling="json")]
+        scope = dict(
+            captured=files,
+            change_sha256=sha256_hex(
+                _check_git(tmp_path, time.monotonic() + 10, *_INDEX_DIFF)
+            ),
+        )
+        row = dict(
+            omitted=0,
+            file_policy=dict(
+                state="OBSERVED", files=files, counts={"json": 1}, gaps=0, leads=[]
+            ),
+            text_integrity=dict(
+                omitted_count=0, coverage={"json": {"checked": 1, "failed": 0}}
+            ),
+        )
+        target.write_bytes(b"{}")
+        gaps = first_lap.document_and_language_gaps(
+            [".json", ".go"],
+            [name, "other.go"],
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, time.monotonic() + 10),
+            None,
+        )
+        return gaps, row
+
+    gaps, row = verify(original)
+    assert ".go" in gaps[0] and ".json" not in gaps[0]
+    assert row["document_checks"]["files"] == {name: sha256_hex(original)}
+    assert row["document_checks"]["executed"] is False
+    for old, new in (
+        (b"claude-prompt", b"unexpected"),
+        (b"Bash|PowerShell", b"*"),
+        (b'"timeout": 25', b'"timeout": 25.0'),
+        (b'"timeout": 25', b'"timeout": 25, "timeout": 25'),
+        (b"PreToolUse", b"Other"),
+    ):
+        gaps, row = verify(original.replace(old, new))
+        assert ".json" in gaps[0] and "document_checks" not in row
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(
@@ -7021,6 +7273,25 @@ def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
     assert len(result["attestation_digest"]) == 64
 
 
+def test_setup_ignores_foreign_git_overrides_and_respects_active_lock(
+    tmp_path, monkeypatch
+):
+    from factoryline.cli_setup_plan import apply_setup, git_output
+
+    root = tmp_path.resolve()
+    _git_setup(root, "init")
+    monkeypatch.setenv("GIT_DIR", str(root / "other"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(root / "elsewhere"))
+    assert Path(git_output(root, "rev-parse", "--show-toplevel")).resolve() == root
+    lock = root / ".git" / "code-factory-setup.lock"
+    lock.write_bytes(b"other writer")
+    with pytest.raises(ValueError, match="Setup lock exists"):
+        apply_setup(root, {}, remove=True, dry_run=False)
+    assert lock.read_bytes() == b"other writer"
+    assert apply_setup(root, {}, remove=True, dry_run=True)["artifacts"] == []
+    assert lock.read_bytes() == b"other writer"
+
+
 def _git_setup(root, *args):
     import subprocess
 
@@ -7806,3 +8077,50 @@ def test_staged_workflow_rejects_invalid_jobs(job):
     from factoryline.workflow_audit import staged_workflow_valid
 
     assert not staged_workflow_valid(f"on: push\njobs:\n  build: {job}\n".encode())
+
+
+def test_add_contract_parsers_requires_repair_paths_and_types_routing_budgets():
+    from factoryline.cli_wrap import add_contract_parsers
+
+    parser = argparse.ArgumentParser()
+    add_contract_parsers(parser.add_subparsers(dest="command"), ("codex",))
+    failure = "a" * 24
+    repair = parser.parse_args(["repair", failure, "src/a.py", "tests/a.py", "--json"])
+    assert (repair.command, repair.failure, repair.paths, repair.json) == (
+        "repair",
+        failure,
+        ["src/a.py", "tests/a.py"],
+        True,
+    )
+    route = parser.parse_args(["route", "critical", "--token-budget", "480"])
+    assert (route.risk, route.token_budget) == ("medium", 480)
+    with pytest.raises(SystemExit) as missing:
+        parser.parse_args(["repair", failure])
+    assert missing.value.code == 2
+    with pytest.raises(SystemExit) as invalid:
+        parser.parse_args(["route", "critical", "--risk", "unknown"])
+    assert invalid.value.code == 2
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "WARN"])
+def test_unchanged_check_accepts_only_canonical_prior_receipt_pointers(verdict):
+    from factoryline.cli_wrap import unchanged_check
+    from factoryline.failure_guidance import _unchanged_message
+
+    prior = (verdict, "a" * 64)
+    for as_json in (False, True):
+        assert unchanged_check(_unchanged_message(as_json), _unchanged_message)
+        assert unchanged_check(_unchanged_message(as_json, prior), _unchanged_message)
+    report = json.loads(_unchanged_message(True, prior))
+    for change in (
+        {"release_approval": True},
+        {"prior_receipt_sha256": "not-a-digest"},
+        {"prior_verdict": "BLOCK"},
+    ):
+        assert not unchanged_check(json.dumps({**report, **change}), _unchanged_message)
+    assert not unchanged_check(
+        "spoof " + _unchanged_message(False, prior), _unchanged_message
+    )
+    assert not unchanged_check(
+        '{"schema":"factory.check-unchanged.v1"', _unchanged_message
+    )

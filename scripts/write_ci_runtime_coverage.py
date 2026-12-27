@@ -12,9 +12,12 @@ import sys
 from xml.etree import ElementTree
 
 from factoryline import file_sha256
+from factoryline.contract import write_atomic_bytes
 from factoryline.runtime_coverage import (
     CI_COVERAGE_COMMAND,
     CI_SHARDED_COVERAGE_COMMAND,
+    MAX_REPORT_BYTES,
+    _unique_json_object,
     _validate_junit_content,
     digest_test_sources,
     source_code_digest,
@@ -228,6 +231,18 @@ def _read_shard(directory: Path, shard: int, binding: dict) -> tuple[dict, list]
     return manifest["start"], suites
 
 
+def _prepare_coverage_json(path: Path) -> None:
+    """Compact freshly generated data and resolve runner-local time before hashing."""
+    report = json.loads(path.read_bytes(), object_pairs_hook=_unique_json_object)
+    meta = report["meta"]
+    timestamp = datetime.fromisoformat(meta["timestamp"])
+    meta["timestamp"] = timestamp.astimezone(timezone.utc).isoformat()
+    data = json.dumps(report, separators=(",", ":"), allow_nan=False).encode()
+    if len(data) > MAX_REPORT_BYTES:
+        raise ValueError("coverage report exceeds the reader limit after compaction")
+    write_atomic_bytes(path, data, force=True, on_exists=FileExistsError)
+
+
 def _combine(root: Path = ROOT) -> int:
     """Combine branch counts and JUnit reports for all four passing partitions."""
     reports = root / REPORTS
@@ -257,6 +272,7 @@ def _combine(root: Path = ROOT) -> int:
         subprocess.run(
             [sys.executable, "-m", "coverage", *args], cwd=root, env=env, check=True
         )
+    _prepare_coverage_json(reports / "coverage.json")
     return _finish(root, CI_SHARDED_COVERAGE_COMMAND)
 
 

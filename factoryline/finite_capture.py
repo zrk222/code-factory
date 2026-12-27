@@ -6,7 +6,7 @@ import sys
 from .import_context import (
     security_literal_branch_blocks as security_literal_branch_blocks,
 )
-from . import _fresh_tree_index, fast_ast_nodes, import_context, tree_index
+from . import _fresh_tree_index, fast_ast_nodes, import_context
 from .import_context import _SecurityFlowState as _SecurityFlowState
 from .import_context import _security_structural_bounded
 import copy
@@ -319,16 +319,20 @@ def _security_merge_structural_states(target, branches):
     target.bound = set.intersection(
         *(getattr(branch, "bound", set()) for branch in branches)
     )
-    names = set().union(*(getattr(branch, "values", {}) for branch in branches))
-    target.values = {
-        name: security_structural_join(
-            [
-                getattr(branch, "values", {}).get(name, _Value(unknown=True))
-                for branch in branches
-            ]
-        )
-        for name in names
-    }
+    maps = [getattr(branch, "values", {}) for branch in branches]
+    missing = _Value(unknown=True)
+
+    def join(name):
+        values = [m.get(name, missing) for m in maps]
+        first = values[0]
+        # Reuse frozen facts only when trace and scalar repair are unnecessary.
+        if len(values) <= 2 and type(first) is type(values[-1]) is _Value:
+            if not first._exact_scalar and len(first.trace) <= 64:
+                if first is values[-1] or first == values[-1]:
+                    return first
+        return security_structural_join(values)
+
+    target.values = {name: join(name) for name in set().union(*maps)}
 
 
 def _security_structural_expression(node, requests, aliases):
@@ -4641,14 +4645,18 @@ def _foreign_provider_inputs(module, data, source_hash, aliases):
     if isinstance(cache, dict) and key in cache:
         return cache[key]
     tree = _verified_foreign_snapshot_tree(module, data, source_hash, cache)
-    if tree is None:
-        tree = ast.parse(data.decode("utf-8"))
-        nodes, parents = _fresh_tree_index(tree)
+    epoch = import_context._FINGERPRINT_EPOCH.get()
+    nodes = epoch.provider_walks.get(tree) if epoch and epoch.active else None
+    if nodes is not None and tree in epoch.fingerprints:
+        parents, bindings = import_context.provider_inputs(nodes)
     else:
-        nodes, parents = tree_index(tree)
+        if tree is None:
+            tree = ast.parse(data.decode("utf-8"))
+        nodes, parents = _fresh_tree_index(tree)
+        bindings = _provider_alias_bindings(nodes)
     # Keep source order and reevaluate every predicate; only inert nodes are omitted.
     events = _provider_events(nodes, parents)
-    result = (events, aliases(nodes), parents, _provider_alias_bindings(nodes))
+    result = (events, aliases(nodes), parents, bindings)
     if isinstance(cache, dict) and len(cache) < 4096:
         cache[key] = result
     return result

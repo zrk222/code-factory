@@ -78,6 +78,42 @@ def test_janitor_guard_returns_leads_not_findings(tmp_path):
         assert "severity" not in lead and "verdict" not in lead
 
 
+def test_janitor_guard_batches_git_and_keeps_untracked_leads(tmp_path, monkeypatch):
+    _janitor_make_repo(tmp_path)
+    specimen = "ghp_" + "37gZ" * 9
+    for name in ("a.py", "untracked.py"):
+        (tmp_path / name).write_text(specimen, encoding="utf-8")
+    calls = []
+    run = _janitor.subprocess.run
+
+    def count(argv, **kwargs):
+        calls.append(argv)
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(_janitor.subprocess, "run", count)
+    leads = _janitor.guard(tmp_path)
+    assert [(row["path"], row["tracked_in_git"]) for row in leads] == [
+        ("a.py", True),
+        ("untracked.py", False),
+    ]
+    assert len(calls) == 1 and "ls-files" in calls[0] and "-z" in calls[0]
+    assert specimen not in json.dumps(leads)
+
+
+def test_janitor_guard_refuses_incomplete_file_reads(tmp_path, monkeypatch):
+    _janitor_make_repo(tmp_path)
+    read = Path.read_text
+
+    def unavailable(path, *args, **kwargs):
+        if path.name == "a.py":
+            raise PermissionError("unavailable")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", unavailable)
+    with pytest.raises(PermissionError):
+        _janitor.guard(tmp_path)
+
+
 def test_janitor_sweep_no_delete_without_flag(tmp_path):
     victim = tmp_path / "stale.pid"
     victim.write_text("123", encoding="utf-8")
@@ -781,6 +817,88 @@ def _janitor_fixture_ledger(home, cli_ops, signer):
     )
 
 
+def test_janitor_git_timeout_preserves_process_contract(tmp_path, monkeypatch):
+    from subprocess import TimeoutExpired
+
+    from factoryline import cli_ops, repo_coordination
+
+    def timeout(argv, **options):
+        raise TimeoutExpired(
+            argv, options["timeout"], output=b"partial", stderr=b"error"
+        )
+
+    monkeypatch.setattr(repo_coordination.subprocess, "run", timeout)
+    with pytest.raises(TimeoutExpired) as failure:
+        cli_ops._janitor_git(tmp_path, "status")
+    assert isinstance(failure.value, repo_coordination.WORKSPACE_GIT_ERRORS)
+    assert failure.value.timeout == 30
+    assert failure.value.stdout == b"partial" and failure.value.stderr == b"error"
+
+
+def test_janitor_core_guard_isolates_git_environment(tmp_path, monkeypatch):
+    from factoryline import cli_ops
+
+    _janitor_make_repo(tmp_path)
+    expected = _janitor.guard(tmp_path)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated"))
+    assert cli_ops._janitor_core_guard(tmp_path) == expected
+
+
+def test_janitor_hsf_command_preserves_argv_and_directory(tmp_path):
+    import sys
+
+    from factoryline import cli_ops
+
+    code = "import json,os,sys;print(json.dumps([os.getcwd(),sys.argv[1:]]))"
+    result = cli_ops._janitor_hsf_command(sys.executable, tmp_path, ["-c", code, "a b"])
+    assert result == [str(tmp_path), ["a b"]]
+
+
+@pytest.mark.parametrize(
+    "reason", ["stage timed out", "launch failed", "cleanup unconfirmed"]
+)
+def test_janitor_rejects_unconfirmed_child_results(tmp_path, monkeypatch, reason):
+    from factoryline import assembly_process, cli_ops
+
+    def failed(*args, **kwargs):
+        assert kwargs["timeout"] == 90
+        return {"ok": False, "reason": reason, "stdout": b"[]", "exit_code": 0}
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", failed)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "unrelated"))
+    with pytest.raises(ValueError, match="isolated Git snapshot"):
+        cli_ops._janitor_core_guard(tmp_path)
+    with pytest.raises(ValueError, match="HSF policy failed"):
+        cli_ops._janitor_hsf_command("hsf", tmp_path, [])
+
+
+def test_janitor_hsf_rotation_keeps_bounds_separate_from_unknown_age(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_ops
+
+    def respond(_tool, _directory, args):
+        data = json.loads(args[-1])
+        reason = (
+            "Suspicious age_days" if data["known_age"] else "Creation date unavailable"
+        )
+        return {"status": "HUMAN_REVIEW", "reason": reason}
+
+    monkeypatch.setattr(cli_ops, "_janitor_hsf_command", respond)
+    result = cli_ops._janitor_policy_run(
+        "hsf",
+        tmp_path,
+        {"artifact": "policy", "artifact_sha256": "0" * 64},
+        tmp_path / "public",
+        {None, -4000000, 4000000},
+    )
+    assert result == {
+        None: "UNKNOWN_AGE",
+        -4000000: "REVIEW_BOUNDS",
+        4000000: "REVIEW_BOUNDS",
+    }
+
+
 def test_janitor_hsf_rotation_uses_signed_ledger(tmp_path, janitor_signers):
     import shutil
 
@@ -1104,6 +1222,16 @@ def test_required_janitor_release_evidence_binds_scope_and_signer(
 
     digests, issue = check(body)
     assert issue is None and digests.keys() == declared
+    for wrong in ("NO_LEADS", "CLASSIFIED"):
+        assert check({**body, "classification": wrong})[1]["marker"] == (
+            "JANITOR_RELEASE_EVIDENCE_INCOMPLETE"
+        )
+    forged = {**body["leads"][0], "path": "outside.py"}
+    assert check({**body, "leads": [forged]})[1]["marker"] == (
+        "JANITOR_RELEASE_EVIDENCE_INCOMPLETE"
+    )
+    digests, issue = check(body)
+    assert issue is None
     digest = digests["janitor:guard"]
     assert cli_ops.verify_janitor_release_guard(
         root, receipt, body["head"], digest

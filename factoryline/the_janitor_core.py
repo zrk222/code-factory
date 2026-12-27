@@ -1,4 +1,4 @@
-"""The Janitor — defensive workspace-hygiene core (unwired module).
+"""The Janitor — defensive workspace-hygiene core.
 
 Pure, deterministic functions for credential provenance, leak leads,
 cleanup manifests, rotation policy, incident-response phase planning,
@@ -6,7 +6,7 @@ and signable receipt payloads. No CLI, no gate wiring, no side effects
 unless a function's contract explicitly returns a plan requiring the
 explicit ``execute=True`` confirmation flag. Defensive only.
 
-Codex integration surface (after merge): blame -> provenance receipt,
+Code Factory integration: blame -> provenance receipt,
 guard -> pre-commit/CI gate (leads != findings), sweep -> bounded
 readiness pre-gate, rotation_check -> policy + signed ledger,
 ir_phases -> resumable mission with human checkpoint on revoke.
@@ -162,14 +162,25 @@ def _run_git(repo: Path, *args: str) -> str:
         return ""
 
 
-def _is_git_tracked(repo: Path, path: Path) -> bool:
+def _tracked_paths(repo: Path) -> set[str]:
+    """Read the Git index once. A failed snapshot must not look untracked."""
+    from .repo_coordination import run_workspace_git
+
     try:
-        rel = path.relative_to(repo).as_posix()
+        raw = run_workspace_git(repo, "ls-files", "--cached", "-z", "--", ".")
     except ValueError:
-        return False
-    return bool(
-        _run_git(repo, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
-    )
+        if any((parent / ".git").exists() for parent in (repo, *repo.parents)):
+            raise
+        return set()
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("Incomplete Janitor Git inventory")
+    return set(raw.decode("utf-8", "surrogateescape").split("\0")[:-1])
+
+
+def _is_git_tracked(repo: Path, path: Path) -> bool:
+    return path.is_relative_to(repo) and path.relative_to(
+        repo
+    ).as_posix() in _tracked_paths(repo)
 
 
 def _snippet_hash(snippet: str) -> str:
@@ -179,9 +190,9 @@ def _snippet_hash(snippet: str) -> str:
 def _iter_code_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.stat().st_size > 2_000_000:
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > 2_000_000:
             continue
-        if any(part in _SKIP_PARTS for part in p.parts[:-1]):
+        if _SKIP_PARTS.intersection(p.relative_to(root).parts[:-1]):
             continue
         files.append(p)
     return files
@@ -259,10 +270,11 @@ def blame(path: str | Path) -> dict[str, Any]:
 
 def _lead_paths(repo: Path) -> list[str]:
     """Tracked files that raised leads, by scanning their current content."""
+    tracked = _tracked_paths(repo)
     return sorted(
         path.relative_to(repo).as_posix()
         for path in _iter_code_files(repo)
-        if _blame_lead_candidate(path) and _is_git_tracked(repo, path)
+        if path.relative_to(repo).as_posix() in tracked and _blame_lead_candidate(path)
     )
 
 
@@ -304,30 +316,27 @@ def guard(directory: str | Path) -> list[dict[str, Any]]:
     human or agent triages rather than trusts.
     """
     root = Path(directory).resolve()
+    tracked = _tracked_paths(root)
     leads: list[dict[str, Any]] = []
     for p in _iter_code_files(root):
-        leads.extend(_leads_for_file(p, root))
+        rel = p.relative_to(root).as_posix()
+        leads.extend(_leads_for_file(p, rel, rel in tracked))
     return leads
 
 
-def _leads_for_file(p: Path, root: Path) -> list[dict[str, Any]]:
-    rel = p.relative_to(root).as_posix()
-    try:
-        text = p.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
+def _leads_for_file(p: Path, rel: str, tracked: bool) -> list[dict[str, Any]]:
+    text = p.read_text(encoding="utf-8", errors="replace")
     if p.name in _KEYFILE_NAMES:
-        return _keyfile_lead(p, root, rel, text)
+        return _keyfile_lead(p, tracked, rel, text)
     if _RULESET_NAMES.search(p.name):
         return []
-    tracked = _is_git_tracked(root, p)
     return _scan_lines_for_leads(text, rel, tracked)
 
 
-def _keyfile_lead(p: Path, root: Path, rel: str, text: str) -> list[dict[str, Any]]:
+def _keyfile_lead(p: Path, tracked: bool, rel: str, text: str) -> list[dict[str, Any]]:
     if p.suffix == ".json" and _DESIGN_TOKEN_HEAD.match(text[:220]):
         return []
-    if not _is_git_tracked(root, p):
+    if not tracked:
         return []
     lead = Lead(
         path=rel,
@@ -617,11 +626,27 @@ def _janitor_release_findings(body: dict) -> bool:
     return bool(findings)
 
 
+def _janitor_leads_match(body: dict, selection: list) -> bool:
+    leads = body.get("leads")
+    if not isinstance(leads, list):
+        return False
+    eligible = {name for name, _ in selection}.difference(body["policy_excluded_paths"])
+    if any(
+        lead.get("tracked_in_git") is not True or lead.get("path") not in eligible
+        for lead in leads
+    ):
+        return False
+    expected = "ADVISORY" if leads else "NO_LEADS"
+    if any(lead["path"].endswith(".py") for lead in leads):
+        expected = "CLASSIFIED"
+    return body.get("classification") == expected
+
+
 def _janitor_complete_guard(body: dict, selection: list) -> bool:
     return (
         body.get("state") == "OBSERVED"
         and body.get("excluded_paths") == []
-        and body.get("classification") in {"CLASSIFIED", "NO_LEADS", "ADVISORY"}
+        and _janitor_leads_match(body, selection)
         and [item["path"] for item in body["inputs"]] == [name for name, _ in selection]
         and all(
             re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) for item in body["inputs"]

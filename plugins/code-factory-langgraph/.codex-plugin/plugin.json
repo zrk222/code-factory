@@ -1,6 +1,6 @@
 {
   "name": "code-factory-langgraph",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "LangGraph proof and native audit with source-bound resume-parity evidence before review.",
   "author": {
     "name": "Richard Katz",
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "Code Factory for LangGraph",
     "shortDescription": "Verify LangGraph resumes",
-    "longDescription": "Compare a resumed LangGraph run with its original checkpoint. Inspect the receipts for missing steps and changed inputs, then decide what to rerun. Requires Code Factory core 0.56.1 and local access to the project. This plugin reads evidence and cannot approve a release.",
+    "longDescription": "Compare a resumed LangGraph run with its original checkpoint. Inspect the receipts for missing steps and changed inputs, then decide what to rerun. Requires Code Factory core 0.56.2 and local access to the project. This plugin reads evidence and cannot approve a release.",
     "developerName": "Code Factory",
     "category": "Productivity",
     "capabilities": [],

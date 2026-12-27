@@ -51,10 +51,14 @@ def test_source_role_verifier_sources_rejects_workspace_drift(tmp_path):
 
 
 def test_native_workspace_retains_complete_endpoint_role_across_resume(tmp_path):
+    from factoryline import credential_endpoint_admission as admission
     from factoryline.deep_audit_io import full_repository_scan
 
     _write(tmp_path)
+    # An earlier test can mask a change in scanner identity on first use.
+    admission._PROTOCOL_CATALOG_CACHE.clear()
     first = full_repository_scan(tmp_path, context_profile="workspace-v2")
+    assert admission._PROTOCOL_CATALOG_CACHE
     resumed = full_repository_scan(
         tmp_path, context_profile="workspace-v2", resume=True
     )

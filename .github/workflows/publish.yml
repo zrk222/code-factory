@@ -294,6 +294,7 @@ jobs:
               "v0.55.0": "core-only",
               "v0.56.0": "core-only",
               "v0.56.1": "core-only",
+              "v0.56.2": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -789,6 +790,7 @@ jobs:
               "0.55.0": "WHEN DONE ALL REMAINING TASKS, MERGE ALL AND PUBLISH 0.55.0 RELEASE WITH MY EXCEPTION APPROAL FOR GH/PYPI/META MUSE/HF AND REST ON FRIDAY TO ALL OTHER PLATFORMS",
               "0.56.0": "EXCEPTION IS APPROVED FOR 0.56.0 WHEN ALL PRS ARE MERGED",
               "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
+              "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

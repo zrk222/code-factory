@@ -81,6 +81,20 @@ def test_public_audit_condition_count_is_recomputed_from_source():
         "runtime_audit_performance.py"
     )
     assert result["lane_specific_rejection_conditions"] == 88
+    from factoryline.audit_rule_search import _inventory
+
+    advisory_metadata = {
+        "O_BINARY",
+        "CLEAN",
+        "NO_SOURCES",
+        "QUALITY_PRODUCTION_MOCK",
+        "MEDIUM",
+        "UNKNOWN_REVIEW_REQUIRED",
+    }
+    stateful = set(result["lane_condition_codes"]["stateful workflows"])
+    search_codes = {rule["rejectionCondition"] for rule in _inventory()}
+    assert advisory_metadata.isdisjoint(stateful | search_codes)
+    assert "STATEFUL_INVARIANT_VIOLATION" in stateful & search_codes
     assert result["crosscutting_rejection_conditions"] == len(
         set().union(
             *(
@@ -1285,7 +1299,7 @@ def test_hosted_release_and_editor_versions_are_declared():
         ]
     assert project["version"] == __version__
     assert f"factoryline-code-factory=={project['version']}" in release_channels
-    assert vscode["version"] == "2.0.0"
+    assert vscode["version"] == "2.1.0"
     assert "hosted" in project["optional-dependencies"]
     assert re.fullmatch(r"\d+\.\d+\.\d+", vscode["version"])
     assert vscode_lock["version"] == vscode["version"]
@@ -1821,11 +1835,11 @@ def test_muse_prestige_input_matches_the_public_page():
     snapshot = ROOT / "smoke/meta-connector-rest-v1.ui"
     plugin = ROOT / "plugins/muse-code-factory-audit/.muse-plugin/plugin.json"
     version = json.loads(plugin.read_bytes())["version"]
-    # Core-only releases do not republish the independently versioned Muse ZIP.
-    asset = f"https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-{version}.zip"
-    assert (ROOT / "docs/RELEASE_CHANNELS.md").read_text(encoding="utf-8").count(
-        asset
-    ) == 1
+    channels = (ROOT / "docs/RELEASE_CHANNELS.md").read_text(encoding="utf-8")
+    assert f"| Muse | {version} candidate." in channels
+    # Keep the published download pinned until the candidate is accepted.
+    asset = "https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip"
+    assert channels.count(asset) == 1
     assert page.read_text(encoding="utf-8").count(asset) == 2
     assert snapshot.read_bytes() == page.read_bytes(), (
         "Refresh the Prestige snapshot from public/meta-connector/index.html"
@@ -2495,9 +2509,7 @@ def test_sponsorship_uses_only_the_one_time_tip():
     )
     assert funding == {"custom": [tip]}
     assert extension["sponsor"] == {"url": tip}
-    assert f"[leave a one-time tip on Stripe]({tip})" in (ROOT / "README.md").read_text(
-        encoding="utf-8"
-    )
+    assert tip not in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_optional_bridge_previews_are_scoped_to_the_separate_service():
@@ -2578,11 +2590,11 @@ def test_optional_bridge_previews_are_scoped_to_the_separate_service():
 def test_full_suite_checkout_terms_are_distinct_from_tips_and_pro():
     for page in ("README.md", "docs/commercial-model.md"):
         text = (ROOT / page).read_text(encoding="utf-8")
-        assert (
+        assert (page != "README.md") == (
             "[Subscribe monthly · US$12.95](https://buy.stripe.com/6oUaERfadgAldjG54p5Ne01)"
             in text
         )
-        assert (
+        assert (page != "README.md") == (
             "[Subscribe annually · US$139.95](https://buy.stripe.com/5kQ5kxgeh3Nzbby0O95Ne02)"
             in text
         )

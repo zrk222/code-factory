@@ -1375,6 +1375,7 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     from factoryline.runtime_coverage import (
         CI_SHARDED_COVERAGE_COMMAND,
         _validate_runner_command,
+        read_runtime_coverage_report,
     )
 
     commit = _git_fixture(tmp_path)
@@ -1417,6 +1418,38 @@ def test_ci_coverage_combines_all_sealed_shards(tmp_path: Path, monkeypatch) -> 
     summary = json.loads((reports / "coverage.json").read_text(encoding="utf-8"))
     assert summary["meta"]["branch_coverage"] is True
     assert summary["totals"]["covered_lines"] == 1
+    assert datetime.fromisoformat(summary["meta"]["timestamp"]).tzinfo is not None
+    check = read_runtime_coverage_report(tmp_path)
+    assert check["state"] == "OBSERVED"
+    assert check["candidate_binding"] == "CI_SOURCE_HASH_MATCH"
+    assert check["receipt_status"] == "MATCHED_UNAUTHENTICATED"
+    with (reports / "coverage.json").open("ab") as stream:
+        stream.write(b"\n")
+    assert read_runtime_coverage_report(tmp_path)["receipt_status"] == "MISMATCHED"
+
+
+def test_ci_coverage_compacts_before_sealing_without_losing_data(tmp_path, monkeypatch):
+    writer = runpy.run_path(str(_WRITER_PATH))
+    prepare = writer["_prepare_coverage_json"]
+    report = tmp_path / "coverage.json"
+    data = {
+        "meta": {"timestamp": "2026-12-27T07:00:00-05:00"},
+        "files": {"with spaces.py": {"executed_branches": [[1, 3], [1, -1]]}},
+    }
+    report.write_text(json.dumps(data, indent=4), encoding="utf-8")
+    data["meta"]["timestamp"] = "2026-12-27T12:00:00+00:00"
+    compact = json.dumps(data, separators=(",", ":")).encode()
+    assert report.stat().st_size > len(compact)
+    monkeypatch.setitem(prepare.__globals__, "MAX_REPORT_BYTES", len(compact))
+    prepare(report)
+    assert report.read_bytes() == compact
+    monkeypatch.setitem(prepare.__globals__, "MAX_REPORT_BYTES", len(compact) - 1)
+    with pytest.raises(ValueError, match="coverage report exceeds"):
+        prepare(report)
+    assert report.read_bytes() == compact
+    report.write_bytes(b'{"meta": {}, "meta": {}}')
+    with pytest.raises(ValueError, match="duplicate JSON object key"):
+        prepare(report)
 
 
 def test_ci_receipt_binds_clean_commit_exact_command_and_required_artifacts(

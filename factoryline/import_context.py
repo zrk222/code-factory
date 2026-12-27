@@ -16,38 +16,39 @@ from .atomic_review_audit import (
     cached_utf8_ascii_flags,
     foreign_root_absent_ascii,
 )
-from . import security_effect_audit as _effects
-from .security_effect_audit import (
-    _provider_path_conflicts,
-    _bind_security_parents as _bind_security_parents,
-    _binding_name as _binding_name,
+from . import _replace_with_retry, security_effect_audit as _effects
+from .test_callback_closure import (
     _collect_import_bound_names as _collect_import_bound_names,
-    _declaration_bindings as _declaration_bindings,
-    _direct_ast_children as _direct_ast_children,
-    _exact_source_call as _exact_source_call,
     _function_annotations as _function_annotations,
-    _iter_ast_nodes as _iter_ast_nodes,
-    _node_subtree_total as _node_subtree_total,
-    _queue_unmeasured_children as _queue_unmeasured_children,
     _record_security_scope_call as _record_security_scope_call,
     _security_ast_span_contains as _security_ast_span_contains,
     _security_call_leaf as _security_call_leaf,
     _security_module_scope as _security_module_scope,
     _security_scope_declared_names as _security_scope_declared_names,
     _security_scope_nonlocal_names as _security_scope_nonlocal_names,
+)
+from .security_effect_audit import (
+    _provider_path_conflicts,
+    _bind_security_parents as _bind_security_parents,
+    _binding_name as _binding_name,
+    _declaration_bindings as _declaration_bindings,
+    _direct_ast_children as _direct_ast_children,
+    _exact_source_call as _exact_source_call,
+    _iter_ast_nodes as _iter_ast_nodes,
+    _node_subtree_total as _node_subtree_total,
+    _queue_unmeasured_children as _queue_unmeasured_children,
     _subtree_ast_sizes as _subtree_ast_sizes,
 )
 import hashlib
 import io
-from functools import partial
 import re
 import tokenize
 import unicodedata
 from copy import deepcopy
 from collections import OrderedDict, defaultdict
-
 from . import database_context_audit as _dca
 from .database_context_audit import (
+    _DB_EXEC_ATTRS,
     _db_tree_meta,
     _DB_PROJECTION,
     _db_module_nodes,
@@ -99,12 +100,12 @@ from .database_context_audit import (
     _db_python_write_names,
 )
 from itertools import islice
-import json
+from .runtime_audit_stateful import ast_disk_entries, write_ast_disk_entries
+from .runtime_audit_stateful import remember_import_roots as remember_import_roots
 import os
 import stat
 import sys
 import threading
-from . import _replace_with_retry
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
@@ -129,20 +130,6 @@ def _ast_fingerprint_cache_path() -> Path | None:
     return base / "ast-fingerprints-v3.json"
 
 
-def _ast_disk_entries(path):
-    if path.is_symlink() or not path.is_file():
-        return {}
-    with path.open("rb") as stream:
-        raw = stream.read(_AST_FP_MAX_DISK_BYTES + 1)
-    if len(raw) > _AST_FP_MAX_DISK_BYTES:
-        return {}
-    doc = json.loads(raw.decode("utf-8"))
-    if not isinstance(doc, dict) or doc.get("v") != 3:
-        return {}
-    entries = doc.get("entries")
-    return entries if isinstance(entries, dict) else {}
-
-
 def _ensure_ast_fingerprint_disk_loaded() -> None:
     global _AST_FP_DISK_PATH, _AST_FP_DISK_LOADED, _AST_FP_DISK_DIRTY
     path = _ast_fingerprint_cache_path()
@@ -154,7 +141,7 @@ def _ensure_ast_fingerprint_disk_loaded() -> None:
     if path is None:
         return
     try:
-        for key, value in _ast_disk_entries(path).items():
+        for key, value in ast_disk_entries(path, _AST_FP_MAX_DISK_BYTES).items():
             if (
                 isinstance(key, str)
                 and isinstance(value, str)
@@ -180,25 +167,7 @@ def flush_captured_ast_fingerprint_cache() -> None:
             return
         snapshot = dict(_AST_FP_CACHE)
         _AST_FP_DISK_DIRTY = False
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        raw = json.dumps({"v": 3, "entries": snapshot}, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        if len(raw) > _AST_FP_MAX_DISK_BYTES:
-            return
-        tmp = path.parent / f".astfp-{os.urandom(12).hex()}.tmp"
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-        fd = os.open(tmp, flags, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(raw)
-            _replace_with_retry(tmp, path)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    except OSError:
-        return
+    write_ast_disk_entries(path, snapshot, _AST_FP_MAX_DISK_BYTES, _replace_with_retry)
 
 
 def _stock_ast_capture(tree, raw, source_sha256):
@@ -249,7 +218,12 @@ def structural_ast_fingerprint(tree):
     if tree not in epoch.fingerprints:
         if not all(epoch.index.validate(path) for path in paths):
             return _uncached_structural_ast_fingerprint(tree)
-        epoch.fingerprints[tree] = _uncached_structural_ast_fingerprint(tree)
+        seed = epoch.verified_seeds.get(tree)
+        if type(seed) is not str or not all(
+            epoch.index.producer_fingerprints.get(path) == seed for path in paths
+        ):
+            seed = _uncached_structural_ast_fingerprint(tree)
+        epoch.fingerprints[tree] = seed
     return epoch.fingerprints[tree]
 
 
@@ -262,11 +236,15 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
     accepted = False
     try:
         source = (model_out or {}).get("source")
+        seeds = None
         if source is not None:
-            _prepare_security_snapshot_owner(
+            seeds = _prepare_security_snapshot_owner(
                 audit, workspace, model_out, source, inputs
             )
         with audit._security_snapshot_analysis_batch(model_out):
+            epoch = _FINGERPRINT_EPOCH.get()
+            if seeds and epoch is not None and epoch.active and epoch.index is source:
+                epoch.verified_seeds = seeds
             yield
         accepted = True
     finally:
@@ -276,6 +254,7 @@ def prepared_security_snapshot_batch(audit, workspace, model_out, inputs):
 
 def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs):
     from .credential_role_constructor_provider import (
+        _STOCK_ORACLE_TREE_FP_CODE,
         security_snapshot_model,
         verified_security_tree,
     )
@@ -333,6 +312,25 @@ def _prepare_security_snapshot_owner(audit, workspace, model_out, source, inputs
     ):
         raise audit.RuntimeAuditError("E_INPUT_CHANGED", "Snapshot repair rejected.")
     model_out["source"] = model
+    if not stale and _stock_fingerprint_helpers(audit, _STOCK_ORACLE_TREE_FP_CODE):
+        return {tree: original_fingerprints[p] for p, tree in original_trees.items()}
+    return None
+
+
+def _stock_fingerprint_helpers(audit, code):
+    return (
+        getattr(audit._oracle_tree_fingerprint, "__code__", None) is code
+        and getattr(audit, "structural_ast_fingerprint", None)
+        is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and structural_ast_fingerprint is _STOCK_STRUCTURAL_AST_FINGERPRINT
+        and _uncached_structural_ast_fingerprint is _STOCK_UNCACHED_FP
+        and _bounded_dump_digest is _STOCK_BOUNDED_DUMP_DIGEST
+        and _subtree_ast_sizes is _STOCK_SUBTREE_AST_SIZES
+        and _fast_subtree_ast_sizes is _STOCK_FAST_SIZES
+        and _measure_ast_branch is _STOCK_MEASURE_BRANCH
+        and _fp_is_plain_leaf is _STOCK_PLAIN_LEAF
+        and ast.dump is _effects._AST_DUMP
+    )
 
 
 def _authenticated_snapshot_inventory(
@@ -386,22 +384,23 @@ def fingerprint_epoch(memo, state):
     for path, tree in index.snapshots.items():
         if type(tree) is ast.Module:
             owned.setdefault(tree, []).append(path)
+    raws = (v for v in index.source_bytes.values() if type(v) is bytes)
+    digests = {raw: hashlib.sha256(raw).hexdigest() for raw in raws}
     epoch = SimpleNamespace(
         index=index,
         state=state,
         owned=owned,
         fingerprints={},
+        verified_seeds={},
         active=False,
         query_facts=None,
         provider_walks={},
+        provider_parents={},
         provider_imports={},
-        provider_digests=MappingProxyType(
-            {
-                raw: hashlib.sha256(raw).hexdigest()
-                for raw in index.source_bytes.values()
-                if type(raw) is bytes
-            }
-        ),
+        registry_syntax={},
+        terminal_events={},
+        registry_candidates={},
+        provider_digests=MappingProxyType(digests),
         provider_inputs={},
     )
 
@@ -427,8 +426,13 @@ def fingerprint_epoch(memo, state):
         yield epoch
     finally:
         epoch.active = False
+        epoch.verified_seeds = None
         epoch.provider_walks.clear()
+        epoch.provider_parents.clear()
         epoch.provider_imports.clear()
+        epoch.terminal_events.clear()
+        epoch.registry_syntax.clear()
+        epoch.registry_candidates.clear()
         epoch.provider_digests = None
         epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
@@ -469,8 +473,11 @@ def _fingerprint_epoch_helpers():
     from . import (
         credential_role_constructor_provider as provider,
         credential_role_identity_effects as effects,
+        credential_role_paths as paths,
         review_audits,
     )
+
+    from .audit_action_refs import _query_owner, _valid_owned_roots
 
     mod = sys.modules[__name__]
     ab = getattr(provider.ClassChainMemo, "analysis_batch", None)
@@ -482,6 +489,7 @@ def _fingerprint_epoch_helpers():
             "_uncached_structural_ast_fingerprint _structural_ast_leaf_digest "
             "_bounded_dump_digest _fp_loc_tail _fp_ctx_str _push_ast_children "
             "_stock_ast_fields _subtree_ast_sizes _node_subtree_total "
+            "_fast_subtree_ast_sizes _measure_ast_branch _fp_is_plain_leaf "
             "_queue_unmeasured_children _structural_ast_fields _iter_ast_nodes "
             "_direct_ast_children _collect_comp_targets _collect_import_bound_names "
             "_bound_names _bound_names_uncached _walk_bound_names _binding_name "
@@ -493,6 +501,14 @@ def _fingerprint_epoch_helpers():
             "_captured_import_statement _attrs",
         ),
         fingerprint_epoch.__wrapped__,
+        _query_owner,
+        _valid_owned_roots,
+        *_attrs(
+            paths,
+            "terminal_events registry_helpers_current registry_query_nodes "
+            "_registry_root _registry_candidate _registry_aliases",
+        ),
+        _stock_fingerprint_helpers,
         *_attrs(
             _effects,
             "bounded_ast_text _compact_ast_text _direct_ast_children "
@@ -518,7 +534,11 @@ def _fingerprint_epoch_helpers():
         getattr(ab, "__wrapped__", None),
         review_audits.provider_imports,
         MappingProxyType,
-        provider.finite_capture._provider_alias_bindings,
+        *_attrs(
+            provider.finite_capture,
+            "_provider_alias_bindings _provider_events "
+            "_provider_call_argument _PROVIDER_EVENT_TYPES _provider_mutation_for_node",
+        ),
     )
 
 
@@ -539,6 +559,9 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
     store = (
         context.get("_security_provider_batch_index") if type(context) is dict else None
     )
+    if type(store) is dict:
+        # Per-source entries must not evict the shared provider inventories.
+        store = store.setdefault("_source_encoding", {})
     cached_enc = cached_utf8_ascii_flags(
         data,
         source_hash,
@@ -551,12 +574,14 @@ def _foreign_source_silent(module, source_path, data, source_hash, root):
         return False  # Another codec can spell the name with different bytes.
     if cached_enc[1] and root.isascii():
         return foreign_root_absent_ascii(data, root.encode())
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    normal = partial(unicodedata.normalize, "NFKC")
-    return not text.startswith("\ufeff") and normal(root) not in normal(text)
+    from .source_provenance import normalized_provider_source
+
+    data_nfkc = normalized_provider_source(data, store, unicodedata.normalize)
+    return (
+        data_nfkc is not None
+        and unicodedata.normalize("NFKC", root).encode("utf-8", "surrogatepass")
+        not in data_nfkc
+    )
 
 
 def _provider_source_digest(module, data):
@@ -578,14 +603,8 @@ def _provider_source_digest(module, data):
 def provider_walk(index, tree, excluded, callback):
     """Share a module traversal only inside its validated, read-only batch."""
     epoch = _FINGERPRINT_EPOCH.get()
-    if (
-        epoch is None
-        or not epoch.active
-        or epoch.index is not index
-        or tree not in epoch.owned
-        or excluded
-        or callback is not None
-    ):
+    owned = epoch and epoch.active and epoch.index is index and tree in epoch.owned
+    if not owned or excluded or callback is not None:
         return [node for node in ast.walk(tree) if node not in excluded]
     if tree not in epoch.provider_walks:
         epoch.provider_walks[tree] = tuple(ast.walk(tree))
@@ -598,10 +617,7 @@ def provider_imports(nodes):
         return nodes
     epoch = _FINGERPRINT_EPOCH.get()
     tree = nodes[0]
-    if (
-        not getattr(epoch, "active", False)
-        or epoch.provider_walks.get(tree) is not nodes
-    ):
+    if not (epoch and epoch.active and epoch.provider_walks.get(tree) is nodes):
         return nodes
     if tree not in epoch.provider_imports:
         epoch.provider_imports[tree] = tuple(
@@ -638,24 +654,28 @@ def _ast_parent_map(nodes, *, by_id=True):
     return parents
 
 
+def _owned_walk_tree(epoch, nodes):
+    if epoch and epoch.active and type(nodes) is tuple and nodes:
+        if epoch.provider_walks.get(nodes[0]) is nodes:
+            return nodes[0]
+
+
 def provider_inputs(nodes):
     """Reuse syntax indexes for exact owned walks. Re-evaluate all policy decisions."""
     from .finite_capture import _provider_alias_bindings
 
     epoch = _FINGERPRINT_EPOCH.get()
-    tree = nodes[0] if type(nodes) is tuple and nodes else None
-    owned = (
-        epoch is not None and epoch.active and epoch.provider_walks.get(tree) is nodes
-    )
-    if owned and tree in epoch.provider_inputs:
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is not None and tree in epoch.provider_inputs:
         return epoch.provider_inputs[tree]
-    parents = _ast_parent_map(nodes, by_id=True)
+    parents = epoch.provider_parents.get(tree) if tree is not None else None
+    if parents is None:
+        parents = _ast_parent_map(nodes, by_id=True)
     bindings = _provider_alias_bindings(nodes)
-    if not owned:
+    if tree is None:
         return parents, bindings
-    frozen = MappingProxyType(
-        {name: tuple(values) for name, values in bindings.items()}
-    )
+    groups = {name: tuple(values) for name, values in bindings.items()}
+    frozen = MappingProxyType(groups)
     epoch.provider_inputs[tree] = MappingProxyType(parents), frozen
     return epoch.provider_inputs[tree]
 
@@ -668,26 +688,16 @@ def provider_registry_possible(nodes, aliases, audit, path_helpers):
     if "sys" not in values:
         return False
     epoch = _FINGERPRINT_EPOCH.get()
-    if not getattr(epoch, "active", False) or type(nodes) is not tuple or not nodes:
-        return True
-    if epoch.provider_walks.get(nodes[0]) is not nodes:
-        return True
-    from . import credential_role_constructor_provider as provider, finite_capture
+    from .credential_role_paths import registry_helpers_current
 
-    resolver = getattr(audit, "_resolved_ast_name", None)
-    helpers = (
-        getattr(resolver, "__globals__", {}).get("_name"),
-        resolver,
-        finite_capture._provider_paths,
-        finite_capture._provider_alias_bindings,
-    )
-    if not provider._same_helper_epoch(
-        path_helpers, tuple(map(provider._helper_identity, helpers))
-    ):
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is None or not registry_helpers_current(audit, path_helpers):
         return True
-    return any(
-        isinstance(node, ast.Attribute) and node.attr == "modules" for node in nodes
-    )
+    syntax = epoch.registry_syntax
+    if tree not in syntax:
+        attrs = (n.attr for n in nodes if isinstance(n, ast.Attribute))
+        syntax[tree] = "modules" in attrs
+    return syntax[tree]
 
 
 def _owned_ast_query_nodes(epoch, facts, module):
@@ -699,26 +709,25 @@ def _owned_ast_query_nodes(epoch, facts, module):
     stock = _stock_ast_fields()
     while pending:
         node = pending.pop()
-        row = nodes.get(id(node))
-        owners = row[1:] if row is not None else ()
-        if module in owners:
+        # AST contexts and operators are shared singletons. One strong reference
+        # proves identity without rebuilding an owner tuple on every visit.
+        if id(node) in nodes:
             continue
-        nodes[id(node)] = (node, *owners, module)
+        nodes[id(node)] = (node, module)
         _push_ast_children(node, pending, stock)
 
 
 def _owned_ast_query_covers(epoch, facts, roots):
-    """Enroll modules only until they cover the roots; a miss still tries them all."""
-    from .audit_action_refs import _valid_owned_roots
+    """An unknown owner skips this cache, never the underlying syntax query."""
+    from .audit_action_refs import _query_owner, _valid_owned_roots
 
+    if _valid_owned_roots(facts, roots):
+        return True
     for root in roots:
-        if isinstance(root, ast.Module) and root in facts.waiting:
-            _owned_ast_query_nodes(epoch, facts, root)
-    while not _valid_owned_roots(facts, roots):
-        if not roots or not facts.waiting:
-            return False
-        _owned_ast_query_nodes(epoch, facts, next(iter(facts.waiting)))
-    return True
+        owner = _query_owner(root, facts)
+        if owner in facts.waiting:
+            _owned_ast_query_nodes(epoch, facts, owner)
+    return _valid_owned_roots(facts, roots)
 
 
 def _owned_ast_query_facts(epoch, roots, *, source=None):
@@ -733,6 +742,7 @@ def _owned_ast_query_facts(epoch, roots, *, source=None):
     if epoch.query_facts is None:
         epoch.query_facts = SimpleNamespace(
             nodes={},
+            top_level={id(stmt): mod for mod in epoch.owned for stmt in mod.body},
             waiting=dict.fromkeys(epoch.owned),
             bindings={},
             imports={},
@@ -812,10 +822,12 @@ def _fp_is_plain_leaf(
     """Return exact subtree size (1 or 2) for stdlib leaf AST nodes, else 0."""
     t = type(node)
     if t in leaf_types:
+        if t is ast.Constant and not _is_plain_const(node):
+            return 0
         return 0 if "_fields" in node.__dict__ else 1
     if t is name_t:
         ndict = node.__dict__
-        if "_fields" in ndict:
+        if "_fields" in ndict or type(ndict.get("id")) is not str:
             return 0
         ctx = ndict.get("ctx")
         if type(ctx) in lsd and "_fields" not in ctx.__dict__:
@@ -823,68 +835,50 @@ def _fp_is_plain_leaf(
     return 0
 
 
-def _collect_subtree_children(node, sizes):
-    """Gather child AST work for postorder sizing without generator overhead."""
-    ast_cls, list_cls = ast.AST, list
-    leaf_types, name_t, lsd = _FP_LEAF_TYPES, _FP_NAME_TYPE, _FP_LOAD_STORE_DEL
-    ndict, total, cids, to_push = node.__dict__, 1, None, None
+def _measure_ast_branch(node, sizes, depth):
+    """Visit each branch once. Zero marks an ancestor still being measured."""
+    key = id(node)
+    previous = sizes.get(key)
+    if previous is not None:
+        if not previous:
+            raise RecursionError("cyclic AST")
+        return previous
+    if depth >= 128:
+        raise RecursionError("deep AST")
+    sizes[key] = 0
+    total = 1
     for field in node._fields:
-        val = ndict.get(field)
-        for item in val if isinstance(val, list_cls) else (val,):
-            leaf_sz = _fp_is_plain_leaf(item, leaf_types, name_t, lsd)
-            if leaf_sz:
-                total += leaf_sz
-            elif isinstance(item, ast_cls):
-                iid = id(item)
-                if iid in sizes:
-                    total += sizes[iid]
-                else:
-                    cids = [iid] if cids is None else (cids.append(iid) or cids)
-                    to_push = (
-                        [(item, None, 0)]
-                        if to_push is None
-                        else (to_push.append((item, None, 0)) or to_push)
+        child = getattr(node, field, None)
+        if isinstance(child, ast.AST):
+            total += _fp_is_plain_leaf(child) or _measure_ast_branch(
+                child, sizes, depth + 1
+            )
+        elif isinstance(child, list):
+            for item in child:
+                if isinstance(item, ast.AST):
+                    total += _fp_is_plain_leaf(item) or _measure_ast_branch(
+                        item, sizes, depth + 1
                     )
-    return total, cids, to_push
+    # Visit later siblings even at saturation so cycles cannot hide behind a wide prefix.
+    sizes[key] = total if total < 129 else 129
+    return sizes[key]
 
 
 def _fast_subtree_ast_sizes(root) -> dict[int, int]:
-    """Iterative postorder subtree sizes up to 129, rejecting cycles."""
+    """Size common shallow trees without allocating child lists and stack frames."""
     if not isinstance(root, ast.AST):
         return {}
-    sizes, active = {}, set()
-    stack = [(root, None, 0)]
-    pop, append, extend = stack.pop, stack.append, stack.extend
-    while stack:
-        node, children, base_total = pop()
-        nid = id(node)
-        if children is not None:
-            active.remove(nid)
-            total = base_total
-            for cid in children:
-                total += sizes[cid]
-                if total >= 129:
-                    total = 129
-                    break
-            sizes[nid] = total
-            continue
-        if nid in sizes:
-            continue
-        leaf_sz = _fp_is_plain_leaf(node)
-        if leaf_sz:
-            sizes[nid] = leaf_sz
-            continue
-        if nid in active:
-            return {}
-        active.add(nid)
-        total, cids, to_push = _collect_subtree_children(node, sizes)
-        if to_push is None:
-            active.remove(nid)
-            sizes[nid] = 129 if total >= 129 else total
-        else:
-            append((node, cids, total))
-            extend(to_push)
+    sizes = {}
+    try:
+        sizes[id(root)] = _fp_is_plain_leaf(root) or _measure_ast_branch(root, sizes, 0)
+    except RecursionError:
+        return _subtree_ast_sizes(root)
     return sizes
+
+
+_STOCK_FAST_SIZES = _fast_subtree_ast_sizes
+_STOCK_MEASURE_BRANCH = _measure_ast_branch
+_STOCK_PLAIN_LEAF = _fp_is_plain_leaf
 
 
 def _fp_class_meta(t):
@@ -904,19 +898,12 @@ def _fp_class_meta(t):
     return meta
 
 
-def _fp_loc_coords(ndict):
+def _fp_loc_tail(ndict):
     eln = ndict.get("end_lineno")
     eco = ndict.get("end_col_offset")
     if eln is None or eco is None or "lineno" not in ndict or "col_offset" not in ndict:
         return None
-    return ndict["lineno"], ndict["col_offset"], eln, eco
-
-
-def _fp_loc_tail(ndict):
-    coords = _fp_loc_coords(ndict)
-    if coords is None:
-        return None
-    ln, co, eln, eco = coords
+    ln, co = ndict["lineno"], ndict["col_offset"]
     return f", lineno={ln!r}, col_offset={co!r}, end_lineno={eln!r}, end_col_offset={eco!r})"
 
 
@@ -932,19 +919,19 @@ def _fp_ctx_str(ndict):
 
 def _fp_emit_name(ndict, emit) -> bool:
     tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
-    if tail is None or ctx_s is None or "id" not in ndict:
+    if tail is None or ctx_s is None or type(ndict.get("id")) is not str:
         return False
     emit(f"Name(id={ndict['id']!r}, ctx={ctx_s}{tail}")
     return True
 
 
 def _fp_emit_constant(ndict, emit) -> bool:
-    tail = _fp_loc_tail(ndict)
-    if tail is None or "value" not in ndict:
+    tail, val = _fp_loc_tail(ndict), ndict.get("value", _FP_MISSING)
+    if tail is None or val is _FP_MISSING or isinstance(val, (ast.AST, list)):
         return False
     kind = ndict.get("kind")
     extra = "" if kind is None and not _effects._SHOW_NONE else f", kind={kind!r}"
-    emit(f"Constant(value={ndict['value']!r}{extra}{tail}")
+    emit(f"Constant(value={val!r}{extra}{tail}")
     return True
 
 
@@ -960,7 +947,9 @@ def _fp_emit_attribute(ndict, emit) -> bool:
 
 def _fp_emit_call(ndict, emit) -> bool:
     tail = _fp_loc_tail(ndict)
-    if tail is None or not {"func", "args", "keywords"} <= ndict.keys():
+    if tail is None or not (
+        "func" in ndict and "args" in ndict and "keywords" in ndict
+    ):
         return False
     emit("Call(func=")
     _fp_emit_compact_node(ndict["func"], emit)
@@ -1036,7 +1025,10 @@ def _fp_emit_standard_node(node, ndict, meta, emit) -> None:
 
 def _fp_emit_compact_node(node, emit) -> None:
     t = type(node)
-    if isinstance(node, list):
+    if t is str or t is int or node is None or t is bool:
+        emit(repr(node))
+        return
+    if t is list or isinstance(node, list):
         emit("[")
         for i, item in enumerate(node):
             if i:
@@ -1147,6 +1139,10 @@ def _uncached_structural_ast_fingerprint(tree):
                 + encoded
             )
     return result.hex()
+
+
+_STOCK_UNCACHED_FP = _uncached_structural_ast_fingerprint
+_STOCK_BOUNDED_DUMP_DIGEST = _bounded_dump_digest
 
 
 def _structural_ast_leaf_digest(value):
@@ -4093,7 +4089,11 @@ def _db_python_collect_bounds(nodes, symbols):
     effects = (ast.Attribute, ast.Call, ast.Subscript, ast.Assign, ast.AnnAssign)
     store_del = (ast.Store, ast.Del)
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    skip = (ast.Load, *store_del, ast.Constant)
     for node in nodes:
+        nt = type(node)
+        if nt in skip or (nt is ast.Attribute and type(node.ctx) is ast.Load):
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, store_del):
             bound.add(node.id)
         elif isinstance(node, ast.arg):
@@ -4290,7 +4290,7 @@ def _db_context_traversal_refactor_helpers():
         *_attrs(
             sys.modules[__name__],
             "_db_context_traversal_refactor_helpers _attrs _ast_parent_map "
-            "_is_plain_const _push_ast_children _stock_ast_fields "
+            "_is_plain_const _fp_is_plain_leaf _push_ast_children _stock_ast_fields "
             "_db_python_context_name_stable _db_python_scope_assignment "
             "_db_python_nested_scope _db_python_nested_class_scope "
             "_db_python_sqlite_module_safety _db_python_sqlite_attr_mutation "
@@ -5090,31 +5090,20 @@ def _db_python_execute_receiver_name(receiver, connections):
     return None
 
 
-_DB_EXEC_ATTRS = frozenset({"execute", "executemany", "executescript"})
-
-
 def _db_node_has_db_activity(node, symbols):
     """Return True if a top-level def/class can possibly emit DB queries or gaps."""
     pending, stock = [node], _stock_ast_fields()
-    leaf = (ast.Name, ast.Load, ast.Store, ast.Del)
     while pending:
         n = pending.pop()
         if (
             (isinstance(n, ast.Attribute) and n.attr in _DB_EXEC_ATTRS)
             or (symbols and isinstance(n, ast.Name) and n.id in symbols)
             or (isinstance(n, ast.Call) and getattr(n, "_db_callee_context", None))
-            or (
-                isinstance(n, _FUNCTION_NODES)
-                and getattr(n, "_db_field_contexts", None)
-            )
+            or (isinstance(n, _FUNCTION_NODES) and getattr(n, "_db_field_contexts", 0))
             or (isinstance(n, (ast.Import, ast.ImportFrom)) and _db_import_bindings(n))
         ):
             return True
-        if not (
-            stock
-            and "_fields" not in n.__dict__
-            and (type(n) in leaf or _is_plain_const(n))
-        ):
+        if not stock or not _fp_is_plain_leaf(n):
             _push_ast_children(n, pending, stock)
     return False
 
@@ -5479,27 +5468,72 @@ def _db_python_evaluated_argument_escapes(
         gaps.append("python_connection_escape_schema_unknown:" + path)
 
 
+def _db_sqlite_control(query_text):
+    return re.fullmatch(
+        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
+        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
+        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
+        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
+        r"BEGIN(?:\s+IMMEDIATE)?)\s*;?\s*",
+        query_text,
+        re.IGNORECASE,
+    )
+
+
+def _db_plain_sqlite_table(stmt, exp):
+    return (
+        isinstance(stmt, exp.Create)
+        and stmt.kind == "TABLE"
+        and not any(
+            value for key, value in stmt.args.items() if key not in {"kind", "this"}
+        )
+        and isinstance(stmt.this, exp.Schema)
+        and isinstance(stmt.this.this, exp.Table)
+        and isinstance(stmt.this.this.this, exp.Identifier)
+        and len(stmt.this.this.parts) == 1
+        and bool(stmt.this.expressions)
+        and all(
+            isinstance(column, exp.ColumnDef) and not column.constraints
+            for column in stmt.this.expressions
+        )
+    )
+
+
+def _db_statement_batch(text, dialect, driver, script, sqlglot, exp, parse_sql):
+    try:
+        statements = parse_sql(sqlglot, text, dialect)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return (), "python_sql_parse_error"
+    if script and not all(_db_plain_sqlite_table(stmt, exp) for stmt in statements):
+        return (), "python_connection_method_unsupported"
+    if not script and driver in _SQLITE_DRIVERS and len(statements) != 1:
+        return (), "python_sqlite_multiple_statements_unsupported"
+    return statements, None
+
+
+def _db_literal_sqlite_script(call, connections):
+    return (
+        isinstance(call.func, ast.Attribute)
+        and call.func.attr == "executescript"
+        and isinstance(call.func.value, ast.Name)
+        and connections.get(call.func.value.id) in _SQLITE_DRIVERS
+        and len(call.args) == 1
+        and not call.keywords
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, str)
+    )
+
+
 def _db_python_apply_evaluated_call(call, target, *rest):
     """Apply a call once, after its callee and argument expressions were visited."""
-    (
-        path,
-        digest,
-        symbols,
-        shadowed,
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    ) = rest
+    path, connections, sql_bindings, queries, gaps, execute = (rest[0], *rest[8:])
     target, before = target
     _db_python_evaluated_argument_escapes(
         call, before, connections, sql_bindings, gaps, path
     )
+    if _db_literal_sqlite_script(call, connections):
+        execute(call, *rest[:7], connections, sql_bindings, queries, gaps)
+        return
     _db_python_call_effects(call, path, *rest[4:])
     if not isinstance(call.func, ast.Attribute) or call.func.attr != "execute":
         return
@@ -5524,17 +5558,7 @@ def _db_python_apply_evaluated_call(call, target, *rest):
 
 
 def _db_python_call_effects(current, path, *rest):
-    (
-        dialect,
-        sqlglot,
-        exp,
-        engines,
-        connections,
-        sql_bindings,
-        queries,
-        gaps,
-        execute,
-    ) = rest
+    engines, connections, sql_bindings, _, gaps, _ = rest[3:]
     if not connections:
         return
     arguments = list(current.args) + [keyword.value for keyword in current.keywords]
@@ -5921,26 +5945,17 @@ def _db_python_execute_native(
             _db_python_forget_escaped_schema((name,), literal_texts)
         gaps.append("python_dynamic_or_unwrapped_sql:" + path)
         return
-    if driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"} and re.fullmatch(
-        r"\s*(?:PRAGMA\s+(?:foreign_keys\s*=\s*ON|journal_mode(?:\s*=\s*WAL)?|"
-        r"user_version(?:\s*=\s*[0-9]{1,10})?|synchronous\s*=\s*(?:NORMAL|FULL)|"
-        r"trusted_schema\s*=\s*OFF|query_only\s*=\s*ON|"
-        r"busy_timeout\s*=\s*[0-9]{1,10}|table_info\s*\(\s*[A-Za-z_][A-Za-z_0-9]*\s*\))|"
-        r"BEGIN\s+IMMEDIATE)\s*;?\s*",
-        query_text,
-        re.IGNORECASE,
-    ):
+    script = call.func.attr == "executescript"
+    dialect = "sqlite" if script else dialect
+    if driver in _SQLITE_DRIVERS and not script and _db_sqlite_control(query_text):
         return
-    try:
-        statements = parse_sql(sqlglot, query_text, dialect)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
-        gaps.append("python_sql_parse_error:" + path)
-        return
-    if (
-        driver in {"sqlite", "sqlite_memory", "sqlite_uncertain"}
-        and len(statements) != 1
-    ):
-        gaps.append("python_sqlite_multiple_statements_unsupported:" + path)
+    statements, error = _db_statement_batch(
+        query_text, dialect, driver, script, sqlglot, exp, parse_sql
+    )
+    if error:
+        if script:
+            _db_python_forget_escaped_schema((name,), literal_texts)
+        gaps.append(error + ":" + path)
         return
     for index, statement in enumerate(statements, 1):
         location = {
@@ -5970,11 +5985,7 @@ MAX_VERIFIER_BYTES = 32 * 1024 * 1024
 
 
 def with_discarded_sources(workspace, bindings, source_bytes, read_source):
-    """Read back scanned sources that the retention budget discarded.
-
-    The capture keeps only bytes whose hash still matches the scanned file, so a
-    file that cannot be reread stays missing and the verifier refuses the scan.
-    """
+    """Restore discarded sources only when their captured digest still matches."""
     if sum(row.get("bytes", 0) for row in bindings) > MAX_VERIFIER_BYTES:
         return source_bytes
     restored = dict(source_bytes)

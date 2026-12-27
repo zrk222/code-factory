@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "factoryline-code-factory"
-version = "0.56.1"
+version = "0.56.2"
 description = "Audit code locally, challenge tests and assemble features with security checks, SARIF review and evidence tied to each change."
 authors = [
   { name = "Richard Katz" },

@@ -3469,6 +3469,76 @@ def test_shared_nested_value_join_retains_origin_as_unknown():
     assert "request-body" in selected.roots
 
 
+def test_unchanged_branch_values_avoid_rebuilding_unknowns(monkeypatch):
+    from factoryline import credential_role_identity_effects as identity
+
+    value = identity._Value(roots=frozenset({"input"}), unknown=True)
+    left = finite._SecurityFlowState(values={f"v{i}": value for i in range(100)})
+    right, target = left.copy(), left.copy()
+    calls = []
+    join = finite.security_structural_join
+
+    def observe(values):
+        calls.append(values)
+        return join(values)
+
+    monkeypatch.setattr(finite, "security_structural_join", observe)
+    equal = finite._SecurityFlowState(
+        values={
+            k: identity._Value(roots=v.roots, unknown=True)
+            for k, v in right.values.items()
+        }
+    )
+    for branches in ([left], [left, right], [left, equal]):
+        finite._security_merge_structural_states(target, branches)
+        assert target.values == left.values and target.values is not left.values
+        assert not calls
+
+
+def test_fast_branch_merge_keeps_budget_uncertainty_and_origin_semantics():
+    from factoryline import credential_role_identity_effects as identity
+
+    value = identity._Value
+    left = finite._SecurityFlowState(
+        values={
+            "missing": value(roots=frozenset({"request"})),
+            "changed": value(roots=frozenset({"body"})),
+            "stale": value(unknown=True, _exact_scalar=(False,)),
+            "partial": value(content_unknown=True, _exact_scalar=(7,)),
+            "oversize": value(trace=(("call", (), ""),) * 65),
+            "nested": value(items=(("k", value(roots=frozenset({"query"}))),)),
+            "exact": value(_exact_scalar=(0,)),
+        }
+    )
+    right = left.copy()
+    del right.values["missing"]
+    right.values["changed"] = value(roots=frozenset({"header"}))
+    right.values["new"] = value(roots=frozenset({"file"}))
+    for branches in (
+        [left],
+        [left, right],
+        [right, left],
+        [left, right, left],
+        [left] * 513,
+    ):
+        expected = {
+            name: identity.join_identity_values(
+                [b.values.get(name, value(unknown=True)) for b in branches]
+            )
+            for name in set().union(*(b.values for b in branches))
+        }
+        merged = finite._SecurityFlowState()
+        finite._security_merge_structural_states(merged, branches)
+        assert merged.values == expected
+        assert merged.values["missing"].roots == {"request"}
+        assert not merged.values["stale"]._exact_scalar
+        assert not merged.values["partial"]._exact_scalar
+        assert merged.values["oversize"].unknown
+        if len(branches) == 2:
+            assert merged.values["changed"].roots == {"body", "header"}
+            assert merged.values["exact"]._exact_scalar == (0,)
+
+
 def test_shared_join_budget_exhaustion_keeps_may_origins():
     from factoryline import credential_role_identity_effects as identity
 

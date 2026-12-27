@@ -34,9 +34,15 @@ jobs:
       - run: npm ci --no-audit
       - run: npm test
       # npm test already built and checked dist. Package those exact bytes.
-      - run: npm pack --ignore-scripts
+      - id: pack
+        run: |
+          archive="$(npm pack --silent --ignore-scripts)"
+          version="$(node -p "require('./package.json').version")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$archive" = "code-factory-opencode-$version.tgz"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: code-factory-opencode-2.0.0
-          path: plugins/code-factory-opencode/code-factory-opencode-2.0.0.tgz
+          name: ${{ steps.pack.outputs.archive }}
+          path: plugins/code-factory-opencode/${{ steps.pack.outputs.archive }}
           if-no-files-found: error

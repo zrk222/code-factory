@@ -1849,7 +1849,8 @@ def test_local_scan_runs_when_explicit_scan_gate_is_exhausted(
 
     calls = {"scans": 0}
 
-    def _fake_scan(args):
+    def _fake_scan(args, *, scan_scope=None):
+        assert scan_scope == (None if args.staged else {"scope": "full"})
         calls["scans"] += 1
         return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
 
@@ -1887,12 +1888,44 @@ def test_local_scan_runs_when_explicit_scan_gate_is_exhausted(
     assert calls["scans"] == 2
 
 
+def test_metered_scan_settles_once_and_status_never_spends(monkeypatch, tmp_path):
+    from factoryline import cli_first_lap, enterprise_enforcement as billing
+    from factoryline.cli_enterprise import run_metered_scan
+
+    _scan_env(monkeypatch, tmp_path, free_monthly_scans=2)
+    _freeze_scan_clock(monkeypatch)
+    options = argparse.Namespace(root=str(tmp_path), deep=True, json=True)
+
+    def status():
+        return billing.commercial_status(now=LAUNCH_T0, version=__version__)["usage"]
+
+    def completed(args, staged):
+        assert args.deep and not staged
+        return {"verdict": "BLOCKED"}, 2, True
+
+    def failed(args, staged):
+        raise OSError("read interrupted")
+
+    assert status()["scans"]["used"] == 0
+    monkeypatch.setattr(cli_first_lap, "_execute_scan_request", failed)
+    with pytest.raises(OSError, match="read interrupted"):
+        run_metered_scan(options, billing)
+    assert status()["scans"]["used"] == 0
+    monkeypatch.setattr(cli_first_lap, "_execute_scan_request", completed)
+    assert run_metered_scan(options, billing) == 2
+    after = status()
+    assert after["scans"]["used"] == after["scans"]["remaining"] == 1
+    assert after["workflows"]["used"] == 0
+    assert status() == after
+
+
 def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_path):
     _scan_env(monkeypatch, tmp_path)
     _freeze_scan_clock(monkeypatch)
     from factoryline import cli_first_lap
 
-    def _fake_scan(args):
+    def _fake_scan(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
         return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
 
     monkeypatch.setattr(cli_first_lap, "_workspace_scan", _fake_scan)
@@ -1915,7 +1948,8 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
 
-    def _boom(args):
+    def _boom(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
         raise ValueError("boom")
 
     monkeypatch.setattr(cli_first_lap, "_workspace_scan", _boom)
@@ -1924,16 +1958,17 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     assert (
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
-    monkeypatch.setattr(
-        cli_first_lap,
-        "_workspace_scan",
-        lambda _: {
+
+    def _blocked(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
+        return {
             "schema": "factory.repo-scan.v1",
             "state": "BLOCKED",
             "verdict": "BLOCKED",
             "static_security": {"state": "INVALID"},
-        },
-    )
+        }
+
+    monkeypatch.setattr(cli_first_lap, "_workspace_scan", _blocked)
     assert cli_first_lap._run_scan(args) == 2
     assert (
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
@@ -2204,12 +2239,19 @@ def test_license_key_save_failure_rolls_back_memory(tmp_path, monkeypatch):
     )
 
 
-def test_license_key_activation_round_trip(monkeypatch, tmp_path):
+def test_license_key_activation_round_trip(monkeypatch, tmp_path, capsys):
     config, _material = _service_config(tmp_path)
     state = ServiceState(config.state_path)
     state.load()
     handle_stripe_event(_checkout_event(), config=config, state=state)
-    handle_stripe_event(_subscription_event(), config=config, state=state)
+    event = _subscription_event()
+    moment = LAUNCH_T0
+    item = event["data"]["object"]["items"]["data"][0]
+    item.update(
+        current_period_start=int(moment.timestamp()) - 30,
+        current_period_end=int((moment + timedelta(days=30)).timestamp()),
+    )
+    handle_stripe_event(event, config=config, state=state)
     license_key = state.mint_license_key(
         customer_id="cus_1", subject="rick@example.com"
     )
@@ -2238,7 +2280,7 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     _pin_test_issuer(monkeypatch, config.effective_trust_root())
     # the same key activates through the CLI and imports the entitlement
     monkeypatch.setenv("FACTORY_COMMERCIAL_HOME", str(tmp_path))
-    from factoryline.cli_enterprise import run_commercial
+    from factoryline.cli import main
 
     config.port = 0
     server = EntitlementHTTPServer(config)
@@ -2246,12 +2288,21 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     thread.start()
     try:
         port = server.server_address[1]
-        args = argparse.Namespace(
-            commercial_cmd="activate",
-            license_key=license_key,
-            service_url=f"http://127.0.0.1:{port}",
+        monkeypatch.chdir(tmp_path)
+        assert (
+            main(
+                [
+                    "commercial",
+                    "activate",
+                    "--service-url",
+                    f"http://127.0.0.1:{port}",
+                    "--",  # URL-safe keys can start with a dash.
+                    license_key,
+                ]
+            )
+            == 0
         )
-        assert run_commercial(args) == 0
+        assert license_key not in capsys.readouterr().out
     finally:
         server.shutdown()
         server.server_close()
@@ -2261,6 +2312,54 @@ def test_license_key_activation_round_trip(monkeypatch, tmp_path):
     assert len(loaded) == 1
     assert loaded[0].subject == "rick@example.com"
     assert not (tmp_path / "license-key").exists()
+
+    monkeypatch.setenv("FACTORY_COMMERCIAL_SUBJECT", loaded[0].subject)
+    monkeypatch.setenv("FACTORY_COMMERCIAL_MODE", "enforce")
+    monkeypatch.setenv("FACTORY_COMMERCIAL_OFFLINE", "1")
+    monkeypatch.delenv("FACTORY_COMMERCIAL_POLICY", raising=False)
+    monkeypatch.setattr("factoryline.utc_now", lambda: moment)
+    scan_args = dict(
+        subject=loaded[0].subject,
+        root=tmp_path,
+        staged=False,
+        deep=True,
+        version="0.56.1",
+        now=moment,
+    )
+    limit = cp.default_policy().paid_monthly_scans
+    _freeze_scan_clock(monkeypatch)
+    workspace = tmp_path / "scan-workspace"
+    workspace.mkdir()
+    (workspace / "example.py").write_text("def size(text):\n    return len(text)\n")
+    command = ["commercial", "scan", "--root", str(workspace), "--json"]
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["schema"] == "factory.repo-scan.v1"
+    with monkeypatch.context() as failure:
+        failure.setattr(
+            "factoryline.cli_first_lap._execute_scan_request",
+            lambda *_: ({"state": "INVALID"}, 2, False),
+        )
+        assert main(command) == 2
+        assert json.loads(capsys.readouterr().out)["state"] == "INVALID"
+    for _ in range(limit - 1):
+        settle_scan(admit_scan(**scan_args), outcome="completed")
+    assert main(command) == 2
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["decision"]["used"] == limit
+    assert refusal["decision"]["remaining"] == 0
+    assert "resets " in refusal["message"]
+    with pytest.raises(CommercialAdmissionError) as exc:
+        admit_scan(**scan_args)
+    assert f"{limit}/{limit}" in exc.value.message
+    assert cp.allowance_reset(cp.period_for(moment)) in exc.value.message
+    assert main(["status", "--root", str(tmp_path), "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)["commercial"]
+    assert status["seat"] == "full_suite"
+    assert status["usage"]["scans"]["used"] == limit
+    assert status["usage"]["scans"]["remaining"] == 0
+    assert status["usage"]["workflows"]["used"] == 0
+    assert loaded[0].subject not in json.dumps(status)
 
 
 def test_subscription_requires_a_configured_code_factory_price(tmp_path):
@@ -2365,7 +2464,7 @@ def test_local_cli_audit_does_not_touch_commercial_services(
 
     monkeypatch.setattr(assembly_process, "run_cli_detailed", offline_scan)
     assert cli_bootstrap.main(["scan", str(tmp_path), "--json", *flags]) == 0
-    assert calls == [90]
+    assert calls == [150 if "--deep" in flags else 90]
     assert json.loads(capsys.readouterr().out)["verdict"] == "PASS"
     assert not (tmp_path / "billing").exists()
 

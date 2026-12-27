@@ -5234,13 +5234,71 @@ def _string_literals(nodes):
     ]
 
 
+def fixture_secret_key(audit, relative, node, target):
+    """Recognize known test-only key assignments in isolated fixture code."""
+    from .security_configuration import file_role
+
+    path = Path(relative)
+    return (
+        (
+            file_role(relative) == "fixture"
+            or (
+                "tests" in path.parts[:-1]
+                and (path.name == "conftest.py" or path.name.startswith("test_"))
+            )
+        )
+        and isinstance(target, ast.Name)
+        and target.id == "SECRET_KEY"
+        and isinstance(node.value, ast.Constant)
+        and node.value.value in {"test key", "test-key", "test_key"}
+        and _local_pytest_key(audit, node)
+    )
+
+
+def _local_pytest_key(audit, node):
+    from . import mock_fixture_provenance as provenance
+
+    func = audit._security_parent(node)
+    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    tree = audit._security_parent(func)
+    if not isinstance(tree, ast.Module) or len(func.decorator_list) != 1:
+        return False
+    if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(func)):
+        return False
+    aliases = audit._scope_security_aliases(audit._module_security_aliases(tree), tree)
+    fixtures = provenance._source_fixture_declarations(tree, aliases, audit)
+    return fixtures.get(func.name) == [
+        (func, True)
+    ] and provenance._pytest_fixture_provider_safe(tree, audit)
+
+
+def bind_product_imports(root, contexts):
+    """Retain product authority for harness modules reachable from runtime imports."""
+    from .security_configuration import file_role
+
+    sources = {
+        path.relative_to(root).as_posix(): facts for path, facts in contexts.items()
+    }
+    pending = [name for name in sources if file_role(name) == "product"]
+    while pending:
+        caller = pending.pop()
+        for target, _ in sources[caller].get("captured_imports", {}).values():
+            if target in sources and file_role(target) in {"test", "fixture"}:
+                if not sources[target].get("product_consumer"):
+                    sources[target]["product_consumer"] = caller
+                    pending.append(target)
+
+
 def _positional_signing_source_role(relative, slot, value, evidence):
     """Keep unverified local signing values visible with their static source role."""
     if evidence != "configuration_slot" or slot not in {"SECRET_KEY", "secret_key"}:
         return None
     # A short literal in a test may still be a deployed signing key. Require
     # an explicit fixture marker, even when the path looks like test code.
-    if _is_test_module(relative) and re.fullmatch(
+    from .security_configuration import file_role
+
+    if (_is_test_module(relative) or file_role(relative) == "fixture") and re.fullmatch(
         r"config|secret_key|(?:test|sample|dummy|fixture|example)(?:[ _.-](?:key|secret|only))?",
         value,
         re.IGNORECASE | re.ASCII,
@@ -5676,6 +5734,31 @@ def _build_capture_manifest(fc, module, sources, digest_fn):
             break
         rows.append((source_path, data, digest_fn(module, data)))
     return tuple(rows), wildcard_for_all
+
+
+def normalized_provider_source(data, store, normalize):
+    """Share normalized UTF-8 across root probes within one captured batch."""
+    import sys
+
+    cache = None
+    if type(store) is dict and type(data) is bytes:
+        cache = store.setdefault("_normalized_sources", {})
+        key = (data, normalize, getattr(normalize, "__code__", None))
+        if key in cache:
+            return cache[key]
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text.startswith("\ufeff"):
+        return None
+    normalized = normalize("NFKC", text).encode("utf-8")
+    if cache is not None and len(cache) < 2048:
+        size = cache.get("bytes", 0) + sys.getsizeof(normalized)
+        if size <= 16 * 1024 * 1024:
+            cache[key] = normalized
+            cache["bytes"] = size
+    return normalized
 
 
 def _capture_batch_state(fc, module, sources, batch_index, agg_key, digest_fn):

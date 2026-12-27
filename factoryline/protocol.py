@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from . import CodedError, __version__
+from . import CodedError, __version__, is_sha256_hex
 from .worker_budget import (
+    _scan_auth_key as _scan_auth_key,
     _which_candidates as _which_candidates,
     _which_names as _which_names,
     _which_signature,
@@ -124,10 +125,8 @@ def receipt_stage(module: str, args: list[str] | tuple[str, ...]) -> str:
     as ``gate`` let a later plan gate replace the spec gate during rollup.
     """
     stage = args[0].replace("_", "-")
-    if module == "specline" and stage == "gate" and len(args) > 1:
-        return f"gate-{args[1].replace('_', '-')}"
-    if module == "hsf" and stage == "harness" and len(args) > 1:
-        return f"harness-{args[1].replace('_', '-')}"
+    if (module, stage) in {("specline", "gate"), ("hsf", "harness")} and len(args) > 1:
+        return f"{stage}-{args[1].replace('_', '-')}"
     return stage
 
 
@@ -580,41 +579,59 @@ def polyglot_language(path):
     return _POLYGLOT_FILES.get(dot + ext.lower())
 
 
-def _local_sources(inputs):
+def _local_sources(inputs, launchers=()):
     indexed = {}
     for source in inputs:
-        lang = polyglot_language(source["path"])
+        path = source["path"]
+        lang = "shell" if path in launchers else polyglot_language(path)
         if lang and not source.get("directory"):
             indexed.setdefault(lang, []).append(source)
     return indexed
 
 
-def bind_local_policy(rows, policy, inputs, *, static_only):
+def bind_local_policy(rows, policy, inputs, *, static_only, indexes=None):
     """Attach local evidence only for a one-to-one inventory. Never grant worker credit."""
-    expected, checked = _local_sources(inputs), _local_sources(policy["files"])
+    if indexes is None:
+        indexes = _local_sources(inputs), _local_sources(policy["files"])
+    expected, checked = indexes
     for row in rows:
         entries = expected.get(row["language"], [])
         items = checked.get(row["language"], [])
-        if _same_inventory(entries, items, row["sources"]):
-            row["local_checked"] = sum(map(_local_source_checked, items))
+        row.pop("local_checked", None)
+        row.pop("worker_reason", None)
+        if (sources := _same_inventory(entries, items, row["sources"])) is not None:
+            row["local_checked"] = sum(
+                item.get("handling") == "literal_policy"
+                and source_matches(item, sources[item["path"]])
+                for item in items
+            )
         if static_only and row["state"] == "NOT_RUN":
             row["worker_reason"] = "STATIC_ONLY"
 
 
 def _same_inventory(entries, items, count):
-    def paths(files):
-        return {item["path"]: item.get("bytes") for item in files}
+    sources = {r["path"]: r for r in entries}
+    sizes = {r["path"]: r.get("bytes") for r in items}
+    if len(sources) == len(entries) == len(items) == len(sizes) == count and all(
+        p in sizes and r.get("bytes") == sizes[p] for p, r in sources.items()
+    ):
+        return sources
+    return None
 
-    names = paths(entries)
-    return len(names) == len(entries) == len(items) == count and names == paths(items)
 
-
-def _local_source_checked(item):
+def source_matches(item, captured):
+    """Keep coverage only for the exact readable source and its optional input pin."""
+    size, digest = item.get("bytes"), item.get("sha256")
     return (
-        item.get("handling") == "literal_policy"
-        and "reason_code" not in item
-        and not item.get("truncated")
-        and bool(re.fullmatch("[0-9a-f]{64}", str(item.get("sha256", ""))))
+        type(size) is int
+        and size >= 0
+        and type(captured.get("bytes")) is int
+        and captured["bytes"] == size
+        and is_sha256_hex(digest)
+        and captured.get("sha256", digest) == digest
+        and all(
+            "reason_code" not in r and not r.get("truncated") for r in (item, captured)
+        )
     )
 
 
@@ -807,7 +824,10 @@ _RULE_FIXES = {
 
 
 def _scan_findings(result: dict) -> list:
-    findings = list(result.get("static_security", {}).get("findings", []))
+    leads = (result.get("gate") or {}).get("advisory", [])
+    advisory = {r["finding_id"]: r for r in leads if r.get("finding_id")}
+    static = result.get("static_security", {}).get("findings", [])
+    findings = [advisory.get(row.get("finding_id"), row) for row in static]
     findings.extend(result.get("text_integrity", {}).get("findings", []))
     deep = result.get("deep_audit") or {}
     findings.extend(deep.get("native_domains", {}).get("findings", []))
@@ -870,15 +890,8 @@ def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
     if partition := result.get("source_partition"):
         properties["sourcePartition"] = partition
     if integrity := result.get("text_integrity"):
-        properties["stagedTextIntegrity"] = {
-            key: integrity[key]
-            for key in (
-                "coverage",
-                "omitted",
-                "omitted_count",
-                "unsupported_extensions",
-            )
-        }
+        fields = ("coverage", "omitted", "omitted_count", "unsupported_extensions")
+        properties["stagedTextIntegrity"] = {key: integrity[key] for key in fields}
     if "file_policy" in result:
         properties["filePolicy"] = result["file_policy"]
     properties.update(_sarif_native_context(result))
@@ -951,28 +964,20 @@ def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
                     "justification": _waiver_justification(entry),
                 }
             ]
-    notifications = []
+    warnings = []
     if result.get("state") != "PASS" or result.get("verdict") != "PASS":
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
-                },
-            }
+        warnings.append(
+            "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
         )
     if any("locations" not in row for row in rows):
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Some findings lack a safe known source location; no location or column was inferred."
-                },
-            }
+        warnings.append(
+            "Some findings lack a safe known source location; no location or column was inferred."
         )
     invocation = {"executionSuccessful": _scan_execution_successful(result)}
-    if notifications:
-        invocation["toolExecutionNotifications"] = notifications
+    if warnings:
+        invocation["toolExecutionNotifications"] = [
+            {"level": "warning", "message": {"text": text}} for text in warnings
+        ]
     return {
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

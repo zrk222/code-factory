@@ -2,7 +2,7 @@
   "name": "factoryline-vscode",
   "displayName": "FactoryLine",
   "description": "Review AI-assisted changes with source-bound findings and evidence from Code Factory.",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "zrk222",
   "sponsor": {
     "url": "https://buy.stripe.com/4gM00d8LP0Bn2F20O95Ne00"

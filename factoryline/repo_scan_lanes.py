@@ -12,46 +12,27 @@ from contextlib import suppress
 from hashlib import sha256
 import hmac
 import math
-import tempfile
 import json
 from .worker_budget import _SCAN_STATS, scan_progress
 import os
 from pathlib import Path
 from typing import Any, Callable
-from .first_lap import (
-    SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA,
-    _SEVERITY_RANK,
-    _UNACCEPTABLE_FINDINGS,
-    _accepted_entry,
-    _DISPUTE,
-    _LEGACY_UNWAIVABLE_SUNSET,
-    _baseline_entry,
-    _baseline_summary,
-    _declaration_rename,
-    _finding_coordinate,
-    _finding_rule,
-    _finding_scan_order,
-    _legacy_static_finding_id,
-    _match_baseline,
-    _require_judged_scan,
-    _severity_rank,
-    _static_findings,
-    _unwaivable,
-    _waivable_signing_role,
-    _utc_today,
-)
-from .run_metrics import _SHA256
+from . import first_lap, protocol, workspace_advisor as advisor
+from .first_lap import SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA
+from . import is_sha256_hex, review_policy_path
+from .deep_audit_io import _source_bytes, digest as source_digest, local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
-from .protocol import POLYGLOT_SUFFIXES, _local_sources, bind_local_policy
-from .workspace_advisor import (
-    _enclosing_python_symbol,
-    _local_python_reuse,
-    _manifest_paths,
-    _normalized_code_span,
+from .cli_scan_scope import (
+    ChangedScope as ChangedScope,
+    LaneScanOutcome as LaneScanOutcome,
+    collect_changed_scan_paths as collect_changed_scan_paths,
+    run_diff_first_scan as run_diff_first_scan,
+    _bind_file_policy as _bind_file_policy,
+    _worker_inputs,
+    inspect_worker_config,
 )
 from . import compat_sha as _sha
-from .runtime_audit_common import RuntimeAuditError
-from .runtime_audit_common import require_digest
+from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
 import time
 
 
@@ -137,8 +118,6 @@ def _lane(
         "CLEAN": "MEASURED",
         "OBSERVED": "MEASURED",
         "NOT_APPLICABLE": "NOT_APPLICABLE",
-        "NOT_RUN": "NOT_MEASURED",
-        "INCOMPLETE": "NOT_MEASURED",
         "BLOCKED": "BLOCKED",
         "INVALID": "BLOCKED",
         "REVIEW_REQUIRED": "REVIEW_REQUIRED",
@@ -185,7 +164,6 @@ def _receipt_inventory(
     if not evidence_root.is_dir():
         return []
     rows: list[dict[str, Any]] = []
-    from .deep_audit_io import local_file
 
     for path in evidence_root.rglob("*"):
         if not any(path.match(pattern) for pattern in patterns) or not path.is_file():
@@ -274,14 +252,19 @@ def _seal_python_scan(path, key, scope, text):
     body = text.encode()
     if len(body) + 32 > _SCAN_CACHE_BYTES:
         return
-    fd, tmp = tempfile.mkstemp(".tmp", "observations-", path.parent)
+    # Windows mkstemp retries a denied directory. Never stall worker dispatch
+    # on a checkpoint, or clean up a name we did not create.
+    tmp = path.with_name(f"observations-{os.urandom(16).hex()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(hmac.digest(key, scope[0] + body, "sha256") + body)
         os.replace(tmp, path)
         return True
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _exact_json(value):
@@ -305,7 +288,8 @@ class _KeptScanRows:
         self.stats, self.reused, self.clean = stats, reused, clean
         self.unchanged = unchanged
         self.rows, self.second, self.bound = {}, {}, set()
-        self.written, self.cost = -math.inf, 0
+        self.written, self.cost, self.reserve = -math.inf, 0, 0.5
+        self.spawn_pending, self.child_path = False, None
 
     def _stamp(self):
         """See an edit even when a stopped scan never reaches its final check."""
@@ -343,9 +327,8 @@ class _KeptScanRows:
         self.before = self.first + len(self.second)
         scan_progress(python_files_reused=self.first)
         # A worker pool can hit the limit before any chunk returns a row.
-        self.stats["serial_rows"] = saved.get("first") == self.first
+        self.stats["serial_rows"] = saved.get("spawn_pending") is True
         self.stats["keep_row"], self.stats["second_pass"] = self.keep, self
-        self._write()
 
     def lookup(self, relative, data, tree, patterns):
         if relative in self.rows:
@@ -361,6 +344,8 @@ class _KeptScanRows:
         self.seen.add(relative)
         if row[2] == "audited" and _exact_json([*row]):
             self.rows[relative] = json.loads(json.dumps(row))
+            if path == self.child_path:
+                self.spawn_pending = False
         self._save(len(self.seen) == len(self.sources))
 
     def checked(self, captured):
@@ -380,6 +365,7 @@ class _KeptScanRows:
 
     def forget(self, resumed=True):
         """Drop a rejected batch, and earlier attempts too unless told otherwise."""
+        self.spawn_pending = False
         self.rows = {} if resumed else dict(self.resumed)
         self.second, self.seen = {} if resumed else self.second, set(self.rows)
         self.path.unlink(missing_ok=True)
@@ -389,15 +375,21 @@ class _KeptScanRows:
     def _save(self, now=False):
         """Aim to spend about a twentieth of the scan on saving it."""
         start = time.monotonic()
-        if now or start - self.written >= min(
-            _KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost)
-        ):
+        gap = min(_KEEP_MOST, _KEEP_SECONDS * max(1, 20 * self.cost))
+        urgent = self.stats.get("_scan_deadline", math.inf) - start <= 15
+        if now or start - self.written >= gap or (urgent and self.cost < self.reserve):
             self._write()
             self.written = time.monotonic()
             self.cost = self.written - start
+            if urgent:
+                self.reserve -= self.cost
 
-    def _write(self):
-        kept = {"first": self.first, "rows": self.rows, "second": self.second}
+    def _write(self, *, spawn_pending=None):
+        if spawn_pending is not None:
+            self.spawn_pending = spawn_pending
+        kept = dict(
+            rows=self.rows, second=self.second, spawn_pending=self.spawn_pending
+        )
         text = json.dumps(kept)
         with suppress(OSError):
             stored = self._stamp() == self.stamp and _seal_python_scan(
@@ -405,7 +397,10 @@ class _KeptScanRows:
             )
             # Promise a useful retry only after this attempt added something.
             if stored and len(self.rows) + len(self.second) > self.before:
-                scan_progress(kept=len(self.rows))
+                scan_progress(
+                    kept=len(self.rows),
+                    checkpoint_gain=len(self.rows) + len(self.second) - self.before,
+                )
 
 
 def _cached_python_lane(scan, root, **options):
@@ -438,7 +433,7 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     if saved and saved["sources"] == memo[2][1]:
         return saved
     inputs = stats.get("_prescan")
-    clean = saved and _local_python_reuse(saved, reused, matches_test, inputs)
+    clean = saved and advisor._local_python_reuse(saved, reused, matches_test, inputs)
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 
@@ -613,91 +608,6 @@ def _python_audit_lanes(
 _WORKER_CONFIG = ".factory/native-worker-config.json"
 
 
-def _worker_inputs(workspace, config):
-    """Resolve the same bounded files for read-only inspection and execution."""
-    from .deep_audit_io import LIMIT, local_file, strict_json
-
-    with local_file(workspace, config).open("rb") as stream:
-        settings = strict_json(stream.read(LIMIT + 1))
-    scope = settings.pop("scope", "full")
-    required = {
-        "manifest",
-        "manifest_sha256",
-        "authorization",
-        "trust_root",
-        "trust_root_sha256",
-    }
-    if set(settings) != required or scope not in ("full", "local-static"):
-        raise ValueError(
-            "Worker configuration fields or scope do not match the execution contract"
-        )
-    return dict(
-        manifest=local_file(workspace, settings["manifest"]),
-        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
-        authorization=local_file(workspace, settings["authorization"]),
-        trust_root=local_file(workspace, settings["trust_root"]),
-        trust_root_sha256=require_digest(
-            settings["trust_root_sha256"], "trust_root_sha256"
-        ),
-        **({"local_static": True} if scope == "local-static" else {}),
-    )
-
-
-def inspect_worker_config(
-    workspace: Path, config: str, *, workspace_only=False
-) -> dict:
-    """Check the signed plan offline. Do not launch tools or grant coverage."""
-    from .deep_audit_contract import load_execution_manifest
-    from .deep_audit_attestation import verify_execution_authorization
-
-    report = dict(
-        executed=False, coverage_verified=False, independent_review_required=True
-    )
-    stage = "configuration"
-    try:
-        inputs = _worker_inputs(workspace, config)
-        stage = "manifest"
-        local = inputs.pop("local_static", False)
-        plan = load_execution_manifest(
-            inputs.pop("manifest"),
-            inputs["manifest_sha256"],
-            candidate_root=workspace,
-            local_static=local,
-            workspace_only=workspace_only,
-        )
-        stage = "authorization"
-        verify_execution_authorization(plan, **inputs)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
-        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
-        return dict(report, state="BLOCKED", stage=stage, code=code)
-    return dict(
-        report,
-        state="SIGNATURE_VERIFIED",
-        scope="local-static" if local else "full",
-        manifest_sha256=inputs["manifest_sha256"],
-        trust_root_sha256=inputs["trust_root_sha256"],
-        candidate_sha256=plan["candidate_sha256"],
-        lanes=len(plan["lanes"]),
-        static_languages=_static_plan_modes(plan),
-    )
-
-
-def _static_plan_modes(plan):
-    """Report static declarations only after the signed plan has been verified."""
-    from .deep_audit_io import LANGUAGES
-
-    modes = {}
-    for lane in plan["lanes"]:
-        if lane["family"] != "static":
-            continue
-        for language in lane["languages"]:
-            if language in LANGUAGES:
-                modes.setdefault(language, "limited")
-                if lane["mode"] == "interprocedural-full":
-                    modes[language] = "full"
-    return dict(sorted(modes.items()))
-
-
 def project_readiness(workspace: Path) -> dict:
     """One bounded project snapshot for read-only clients. No host tools or raw paths."""
     from .live_activity import recent_project_proofs, workspace_focus
@@ -789,6 +699,19 @@ def _candidate_inventory_lane(
     )
 
 
+def _finding_lane(name, result, error, *, basis, next_action, clean="PASS"):
+    if error:
+        result["next_action"] = error
+    return _lane(
+        name,
+        state=_state_for_findings(result, clean=clean),
+        applicable=True,
+        result=result,
+        basis=basis,
+        next_action=result.get("next_action", next_action),
+    )
+
+
 def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
     policy_path = workspace / "architecture-policy.json"
     if not policy_path.is_file():
@@ -806,46 +729,38 @@ def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
         lambda: evaluate_architecture_health(workspace, policy_path, strict=True),
         error_action="Repair the architecture policy or runner error, then rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "architecture_health",
-        state=_state_for_findings(result, clean=result.get("decision", "INVALID")),
-        applicable=True,
-        result=result,
+        result,
+        error,
+        clean=result.get("decision", "INVALID"),
         basis="Strict architecture budgets, file-size guards, boundaries, changelog and cadence policy.",
-        next_action=result.get("next_action", "Resolve architecture findings."),
+        next_action="Resolve architecture findings.",
     )
 
 
 def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, Any]:
-    review_policy = workspace / ".factory" / "review-audits.json"
-    if not review_policy.is_file():
+    if review_policy_path(workspace) is None:
         return _lane(
             "pattern_and_guard_path_audit",
             state="NOT_MEASURED",
             applicable=bool(source_count),
-            basis="No .factory/review-audits.json manifest was supplied.",
-            next_action="Create a project review-audits manifest before treating pattern coverage as measured.",
+            basis="No project or local review-audits.json manifest was supplied.",
+            next_action="Add review-audits.json at the project root with the peer calls and guard paths to check.",
             denominator_state="UNDECLARED",
         )
     from .review_audits import audit_code
 
     result, error = _safe(
-        lambda: audit_code(workspace, ".factory/review-audits.json", tool="all"),
+        lambda: audit_code(workspace, tool="all"),
         error_action="Repair or bind the project review-audits manifest, then rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "pattern_and_guard_path_audit",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
+        result,
+        error,
         basis="Manifest-bound patterns and guard paths; unlisted paths are not silently counted as clean.",
-        next_action=result.get(
-            "next_action", "Resolve each pattern or guard-path finding."
-        ),
+        next_action="Resolve each pattern or guard-path finding.",
     )
 
 
@@ -867,7 +782,7 @@ def _native_static_paths(row, source_paths):
         and paths
         and paths <= source_paths
         and all(
-            _SHA256.fullmatch(str(row.get(key, "")))
+            is_sha256_hex(row.get(key))
             for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
         )
     ):
@@ -916,6 +831,11 @@ def _non_python_security_lane(
             if paths := _native_static_paths(row, source_paths):
                 observed.append(row)
                 covered.update(paths)
+        # A mixed project can have launchers without any .sh or .ps1 files.
+        if "shell" not in non_python and {"shell", "powershell"}.intersection(
+            inventory["languages"]
+        ):
+            non_python.append("shell")
         language_results = []
         for language in non_python:
             group = {
@@ -974,9 +894,7 @@ def _non_python_security_lane(
     )
 
 
-def _documentation_integrity_lane(
-    documentation_count: int,
-) -> dict[str, Any]:
+def _documentation_integrity_lane(documentation_count: int) -> dict[str, Any]:
     applicable = bool(documentation_count)
     return _lane(
         "documentation_integrity",
@@ -1010,17 +928,12 @@ def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
         lambda: audit_action_pins(workspace),
         error_action="Repair workflow evidence and rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "workflow_integrity",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
+        result,
+        error,
         basis="GitHub workflow syntax and immutable action/container reference pinning.",
-        next_action=result.get(
-            "next_action", "Pin every workflow action to an immutable revision."
-        ),
+        next_action="Pin every workflow action to an immutable revision.",
     )
 
 
@@ -1076,7 +989,7 @@ def _requirement_runtime_lanes(
 
 
 def _supply_chain_lane(workspace: Path) -> dict[str, Any]:
-    manifests = _manifest_paths(workspace)
+    manifests = advisor._manifest_paths(workspace)
     receipts = _receipt_inventory(
         workspace,
         patterns=(
@@ -1301,15 +1214,13 @@ def _native_static_projection(payload):
 
 
 def _mixed_security_sources(workspace, python, native):
-    from .deep_audit_io import _source_bytes, digest
-
     native_sources = native.get("sources", [])
     findings = native.get("findings", [])
     if len({row["path"] for row in native_sources}) != len(native_sources):
         raise ValueError("duplicate native source binding")
     if (native_sources or findings) and (
         native.get("source_current") is not True
-        or digest(native_sources) != native.get("candidate_sha256")
+        or source_digest(native_sources) != native.get("candidate_sha256")
     ):
         raise ValueError("native source inventory is not current and bound")
     sources = {}
@@ -1421,20 +1332,21 @@ def _mixed_security_report(workspace, python, native, projection_error=None):
     return {**result, "audit_sha256": _digest(result)}, error
 
 
-def _prewarm_observations(workspace):
+def _prewarm_observations(workspace, deadline=None):
     """Use precisely the normal, offline, unpartitioned Python input contract."""
     from .pytest_collection_audit import advisory_collection_context
     from .review_audits import _validate_source_file_limit
-    from .workspace_advisor import _workspace_inventory
 
     root = Path(workspace).resolve(strict=True)
     stats = dict(prewarm=True, reuse=True, python_files_reused=0)
+    if os.name == "nt" and deadline is not None:
+        stats["_scan_deadline"] = deadline
     token = _SCAN_STATS.set(stats)
     try:
         with advisory_collection_context(True):
             _scan_static_security(
                 root,
-                _workspace_inventory(root),
+                advisor._workspace_inventory(root),
                 max_files=_validate_source_file_limit(None),
             )
         return stats.get("cache", "unavailable")
@@ -1489,8 +1401,6 @@ def _repo_scan_state(
     deep: bool,
     inventory: dict[str, Any],
 ) -> tuple[str, str]:
-    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
-
     python_security = static_security.get("python_ast_security", static_security)
     collection = python_security.get("oracle_context", {}).get(
         "static_pytest_collection", {}
@@ -1513,12 +1423,9 @@ def _repo_scan_state(
     if deep_audit is not None:
         state = deep_audit["state"]
         return state, state
-    findings = static_security.get("findings", [])
-    if static_security.get("state") in {"BLOCKED", "INVALID"}:
-        return "BLOCKED", "BLOCKED"
-    if findings:
-        return "INCOMPLETE", "INCOMPLETE"
-    if static_security.get("regressions"):
+    if static_security.get("state") in {"BLOCKED", "INVALID"} or (
+        not static_security.get("findings") and static_security.get("regressions")
+    ):
         return "BLOCKED", "BLOCKED"
     return "INCOMPLETE", "INCOMPLETE"
 
@@ -1527,13 +1434,13 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
     """Name each block that no baseline or severity threshold may clear."""
     if "deadline" in result:
         return ["DEADLINE"]
+    if result.get("unavailable_paths") or result.get("divergent_index_paths"):
+        return ["CHANGED_BYTES_UNMEASURED"]
     if result.get("state") not in {"BLOCKED", "INVALID"}:
         return []
-    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
-
     static = result.get("static_security") or {}
     python = static.get("python_ast_security", static)
-    findings = _static_findings(result)
+    findings = first_lap._static_findings(result)
     deep = result.get("deep_audit") or {}
     lanes = [
         lane
@@ -1549,7 +1456,10 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
         ("test_collection", collection.get("state") in _UNAVAILABLE_COLLECTION_INPUTS),
         (
             "audit_incomplete",
-            any(_finding_rule(row) in _UNACCEPTABLE_FINDINGS for row in findings),
+            any(
+                first_lap._finding_rule(row) in first_lap._UNACCEPTABLE_FINDINGS
+                for row in findings
+            ),
         ),
         (
             "audit_invalid",
@@ -1569,11 +1479,57 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
         }
     )
     if not reasons and not any(
-        _severity_rank(row.get("severity")) >= _SEVERITY_RANK["HIGH"]
+        first_lap._severity_rank(row.get("severity"))
+        >= first_lap._SEVERITY_RANK["HIGH"]
         for row in findings
     ):
         reasons.append("unexplained")
     return reasons
+
+
+def _pattern_gate_rows(result):
+    """Project built-in rule hits separately from dependency and launch advice."""
+    fast = result.get("fast_checks") or {}
+    observer = fast.get("patterns", {}).get("observer", {})
+    sources = {
+        row["path_sha256"]: row["source_sha256"] for row in observer.get("files", [])
+    }
+    for row in fast.get("findings", []):
+        if row.get("source") != "pattern":
+            continue
+        digest = sources.get(sha256(row["path"].encode()).hexdigest())
+        yield {
+            **row,
+            "severity": {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}.get(
+                row["severity"], row["severity"]
+            ),
+            "finding_id": _sha([row["path"], row["line"], row["rule_id"], digest]),
+        }
+
+
+def _classify_gate_findings(result):
+    """Separate advisory fixture observations before applying baseline policy."""
+    from .security_configuration import file_role
+
+    eligible, advisory, patterns = [], [], []
+    for row in [*first_lap._static_findings(result), *_pattern_gate_rows(result)]:
+        role = file_role(row.get("path") or "")
+        rule, severity = first_lap._finding_rule(row), row.get("severity")
+        high = first_lap._severity_rank(severity) > first_lap._SEVERITY_RANK["MEDIUM"]
+        if (
+            role in {"test", "fixture"}
+            and not row.get("product_consumer")
+            and rule not in first_lap._UNACCEPTABLE_FINDINGS
+            and not first_lap._unwaivable(rule, str(severity).upper())
+            and (not high or row.get("source") == "pattern")
+        ):
+            severity = "MEDIUM" if high else severity
+            advisory.append({**row, "role": role, "severity": severity})
+        elif row.get("source") == "pattern":
+            patterns.append(row)
+        else:
+            eligible.append(row)
+    return eligible, advisory, patterns
 
 
 def scan_gate(
@@ -1588,18 +1544,22 @@ def scan_gate(
     The receipt's own state and verdict are never changed. A block that a
     finding acceptance cannot explain stays BLOCKED.
     """
-    day = (today or _utc_today()).isoformat()
+    day = (today or first_lap._utc_today()).isoformat()
     threshold = (fail_on or "high").upper()
     entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
-    accepted, matched, expired, fresh = _match_baseline(
-        result, entries, day, (baseline or {}).get("rename_sha256", {})
+    eligible, advisory, patterns = _classify_gate_findings(result)
+    accepted, matched, expired, fresh = first_lap._match_baseline(
+        eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )
+    # Pattern observations have no baseline authority.
+    fresh.update(row["severity"] for row in patterns)
     failing = sum(
         count
         for severity, count in fresh.items()
-        if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
+        if first_lap._severity_rank(severity) >= first_lap._SEVERITY_RANK[threshold]
     )
     reasons = _scan_block_reasons(result)
+    accepted_ids = {entry["finding_id"] for entry in accepted}
     return {
         "schema": "factory.scan-gate.v1",
         "fail_on": fail_on.upper() if fail_on else None,
@@ -1608,6 +1568,14 @@ def scan_gate(
         "reasons": reasons,
         "new_counts": dict(sorted(fresh.items())),
         "failing": failing,
+        "advisory": advisory,
+        "block": [
+            row
+            for row in [*eligible, *patterns]
+            if first_lap._severity_rank(row.get("severity"))
+            >= first_lap._SEVERITY_RANK[threshold]
+            and row.get("finding_id") not in accepted_ids
+        ],
         "accepted": len(accepted),
         "accepted_findings": [
             {key: entry[key] for key in _GATE_ACCEPTANCE_KEYS if key in entry}
@@ -1615,7 +1583,7 @@ def scan_gate(
         ],
         "expired": expired,
         "stale_entries": len(set(entries) - matched),
-        "baseline": _baseline_summary(baseline, len(entries)),
+        "baseline": first_lap._baseline_summary(baseline, len(entries)),
         **_disposition_counts(accepted),
     }
 
@@ -1625,12 +1593,16 @@ def _disposition_counts(accepted: list[dict[str, Any]]) -> dict[str, Any]:
     disputed = sum("disposition" in entry for entry in accepted)
     legacy = sum(
         "disposition" not in entry
-        and _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
+        and first_lap._unwaivable(
+            entry["rule"], entry["severity"], entry.get("source_role")
+        )
         for entry in accepted
     )
     counts = {"disputed": disputed} if disputed else {}
     if legacy:
-        counts.update(legacy_unwaivable=legacy, legacy_sunset=_LEGACY_UNWAIVABLE_SUNSET)
+        counts.update(
+            legacy_unwaivable=legacy, legacy_sunset=first_lap._LEGACY_UNWAIVABLE_SUNSET
+        )
     return counts
 
 
@@ -1650,12 +1622,12 @@ def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...], fields: di
     """Use one review per finding. Missing prior fields must stay absent."""
     fid = row.get("finding_id")
     if fid in disputes:
-        return {**fields, "disposition": _DISPUTE}
+        return {**fields, "disposition": first_lap._DISPUTE}
     if fid in active:
         return active[fid]
     severity = str(row.get("severity") or "").upper()
-    if disputes or _unwaivable(
-        _finding_rule(row), severity, _waivable_signing_role(row)
+    if disputes or first_lap._unwaivable(
+        first_lap._finding_rule(row), severity, first_lap._waivable_signing_role(row)
     ):
         return None
     return fields
@@ -1666,7 +1638,7 @@ def _check_dispute_request(result, disputes, policy) -> None:
         return
     if policy and not policy.get("allow_disputes", True):
         raise ValueError(f"waiver policy {policy['path']} forbids disputes")
-    known = {row.get("finding_id") for row in _static_findings(result)}
+    known = {row.get("finding_id") for row in first_lap._static_findings(result)}
     if missing := sorted(set(disputes) - known):
         raise ValueError(f"finding {missing[0]} is not in this scan")
 
@@ -1698,23 +1670,23 @@ def accept_scan_findings(
         "ticket": ticket,
         "approver": approver,
     }
-    day = today or _utc_today()
+    day = today or first_lap._utc_today()
     gate = scan_gate(result, baseline=baseline, today=day)
-    _require_judged_scan(result, gate["reasons"])
+    first_lap._require_judged_scan(result, gate["reasons"])
     disputes = tuple(disputes)
     _check_dispute_request(result, disputes, policy)
     active = {row["finding_id"]: row for row in gate["accepted_findings"]}
     fields = {key: value for key, value in acceptance.items() if value}
     kept, renames = {}, {}
     added = 0
-    for row in _static_findings(result):
+    for row in first_lap._static_findings(result):
         if (review := _accepted_row(row, active, disputes, fields)) is None:
             continue
-        entry = _accepted_entry(row, **review)
+        entry = first_lap._accepted_entry(row, **review)
         fid = entry["finding_id"]
         if fid in kept:
             raise ValueError("finding_id values must be unique")
-        kept[fid] = _baseline_entry(entry, day)
+        kept[fid] = first_lap._baseline_entry(entry, day)
         added += int(fid not in active)
         if digest := row.get("rename_sha256"):
             renames[fid] = digest
@@ -1806,7 +1778,7 @@ def _bind_declaration_rename(row, tree):
         return
     from .review_audits import _SECRET_ASSIGNMENT
 
-    if digest := _declaration_rename(row, tree, _SECRET_ASSIGNMENT):
+    if digest := first_lap._declaration_rename(row, tree, _SECRET_ASSIGNMENT):
         row["rename_sha256"] = digest
 
 
@@ -1820,25 +1792,25 @@ def attach_stable_finding_ids(
     sources = dict(file_contents or {})
     tree_cache: dict[str, ast.AST | None] = {}
     ordinals: Counter[tuple[str, str, str, str]] = Counter()
-    for row in sorted(findings, key=_finding_scan_order):
+    for row in sorted(findings, key=first_lap._finding_scan_order):
         if row.get("lane_id") and row.get("finding_id"):
             continue
         rel_path = str(row.get("path") or "")
         rule = str(row.get("code") or row.get("rule_id") or "FINDING")
-        line = _finding_coordinate(row, "line")
-        end_line = _finding_coordinate(row, "end_line", line)
+        line = first_lap._finding_coordinate(row, "line")
+        end_line = first_lap._finding_coordinate(row, "end_line", line)
         source = _load_scan_source(rel_path, workspace, sources)
         is_py = rel_path.endswith(".py")
         symbol = (
-            _enclosing_python_symbol(source, line, tree_cache, rel_path)
+            advisor._enclosing_python_symbol(source, line, tree_cache, rel_path)
             if is_py
             else ""
         )
-        snippet = _normalized_code_span(source, line, end_line, is_python=is_py)
+        snippet = advisor._normalized_code_span(source, line, end_line, is_python=is_py)
         key = (rule, rel_path, symbol, snippet)
         ordinal = ordinals[key]
         ordinals[key] += 1
-        row.setdefault("legacy_finding_id", _legacy_static_finding_id(row))
+        row.setdefault("legacy_finding_id", first_lap._legacy_static_finding_id(row))
         row["enclosing_symbol"] = symbol
         _bind_declaration_rename(row, tree_cache.get(rel_path))
         row["finding_id"] = _sha(
@@ -1866,22 +1838,23 @@ def _validate_scan_profile(
         )
 
 
-def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
-    if source_partition:
-        return
-    from .deep_audit_contract import _gitleaks_disable_rule as disable
-    from .security_sensors.fast_checks import check_file_policy
+def _shell_launchers(inputs, files):
+    """Use only extensionless interpreters found in both bounded snapshots."""
+    launchers = {
+        row["path"]
+        for row in files
+        if row.get("language") in ("shell", "powershell")
+        and not Path(row["path"]).suffix
+        and not row.get("directory")
+    }
+    if launchers:
+        launchers.intersection_update(
+            r["path"] for r in inputs if not r.get("directory")
+        )
+    return launchers
 
-    if result["assessment"]["files_truncated"]:
-        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
-    options = dict(static=result["static_security"], disable_rule=disable)
-    report = check_file_policy(workspace, file_inputs, max_files, **options)
-    result["file_policy"] = report
-    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
-        result.update(state="INCOMPLETE", verdict="INCOMPLETE")
 
-
-def _polyglot_coverage(scan, error, file_inputs=()):
+def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
     plan = (scan.get("deep_audit") or {}).get("lanes", [])
@@ -1891,14 +1864,26 @@ def _polyglot_coverage(scan, error, file_inputs=()):
     groups = {row["language"]: row for row in languages} if not error else {}
     if inventory["files_truncated"] or len(groups) != len(languages):
         groups.clear()
-    captured = _local_sources(file_inputs) if groups else {}
     files = scan.get("file_policy", {}).get("files", [])
-    policy = _local_sources(files) if groups else {}
-    return [
+    launchers = _shell_launchers(file_inputs, files)
+    captured = protocol._local_sources(file_inputs, launchers)
+    policy = protocol._local_sources(files, launchers)
+    counts = inventory["file_types"].copy()
+    counts["shell"] = counts.get("shell", 0) + len(launchers)
+    rows = [
         _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
-        for name, count in sorted(inventory["file_types"].items())
-        if count and name in POLYGLOT_SUFFIXES
+        for name, count in sorted(counts.items())
+        if count and name in protocol.POLYGLOT_SUFFIXES
     ]
+    if bind_local and not inventory["files_truncated"]:
+        protocol.bind_local_policy(
+            rows,
+            scan["file_policy"],
+            file_inputs,
+            indexes=(captured, policy),
+            static_only=scan.get("deep_audit") is None and not error,
+        )
+    return rows
 
 
 def _language_coverage(name, count, status, group, captured, policy):
@@ -1907,7 +1892,7 @@ def _language_coverage(name, count, status, group, captured, policy):
     sources, measured = group.get("sources"), group.get("covered")
     group_state = group.get("state")
     if (
-        state != "INCOMPLETE"
+        status not in ("INCOMPLETE", "REVIEW_REQUIRED")
         or group_state not in ("INCOMPLETE", "REVIEW_REQUIRED")
         or not isinstance(sources, list)
         or not all(isinstance(row, dict) for row in sources)
@@ -1935,24 +1920,30 @@ def _language_coverage(name, count, status, group, captured, policy):
     return dict(language=name, sources=count, covered=covered, state=state)
 
 
+def _same_worker_source(policy, captured, native):
+    """The inventory binds size. Policy and native reads must both bind the same bytes."""
+    size = policy.get("bytes")
+    return (
+        protocol.source_matches(policy, captured)
+        and native.get("sha256") == policy["sha256"]
+        and type(native.get("bytes", size)) is int
+        and native.get("bytes", size) == size
+        and "reason_code" not in native
+        and not native.get("truncated")
+    )
+
+
 def _current_worker_paths(inputs, policy, sources):
-    if _unique_coverage_paths([r["path"] for r in policy]) != {
-        r["path"] for r in inputs
-    }:
+    captured = {r["path"]: r for r in inputs}
+    if _unique_coverage_paths([r["path"] for r in policy]) != captured.keys():
         return set()
-    digests = {
-        r["path"]: r.get("sha256")
-        for r in policy
-        if "reason_code" not in r and not r.get("truncated")
-    }
-    readable = {r["path"] for r in inputs if "reason_code" not in r}
+    by_path = {r["path"]: r for r in policy}
     return {
-        r["path"]
+        path
         for r in sources
-        if isinstance(r.get("path"), str)
-        and r["path"] in readable
-        and _SHA256.fullmatch(str(r.get("sha256")))
-        and digests.get(r["path"]) == r["sha256"]
+        if isinstance(path := r.get("path"), str)
+        and path in captured
+        and _same_worker_source(by_path[path], captured[path], r)
     }
 
 
@@ -1963,15 +1954,19 @@ def _seal_repo_scan_result(
     if security_error:
         result["static_security_error"] = security_error
     if not source_partition and (
-        rows := _polyglot_coverage(result, security_error, file_inputs)
+        rows := _polyglot_coverage(result, security_error, file_inputs, bind_local=True)
     ):
-        if not result["assessment"]["files_truncated"]:
-            bind_local_policy(
-                rows,
-                result["file_policy"],
-                file_inputs,
-                static_only=result.get("deep_audit") is None and not security_error,
+        from .security_sensors.core import EXT_LANG, RULES
+
+        result["coverage_gaps"] = [
+            row["language"]
+            for row in rows
+            if row["covered"] < row["sources"]
+            and any(
+                not RULES.get(EXT_LANG.get(ext))
+                for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
             )
+        ]
         result["worker_coverage"] = rows
         result["worker_missing"] = {
             r["language"]: r["sources"] - r["covered"] for r in rows

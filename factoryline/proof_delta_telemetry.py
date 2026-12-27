@@ -21,16 +21,10 @@ from . import sha256_hex
 import json
 
 
-_AUTHORITY = {
-    "execution": False,
-    "approval": False,
-    "publication": False,
-    "deployment": False,
-    "signing": False,
-    "messaging": False,
-    "credential": False,
-    "connector": False,
-}
+_AUTHORITY = dict.fromkeys(
+    "execution approval publication deployment signing messaging credential connector".split(),
+    False,
+)
 
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
 _OPERATORS = ("comparison", "boolean", "return_value", "other")
@@ -178,19 +172,10 @@ def build_learning_summary(
         bucket = outcome.lower()
         counts[bucket] += 1
         by_operator[operators.get(trial, "other")][bucket] += 1
-    priority = next(
-        (
-            key
-            for key in sorted(
-                _OPERATORS,
-                key=lambda name: (
-                    -by_operator[name]["survived"],
-                    _OPERATORS.index(name),
-                ),
-            )
-            if by_operator[key]["survived"]
-        ),
-        None,
+    # max keeps operator order for ties.
+    survivors = (key for key in _OPERATORS if by_operator[key]["survived"])
+    priority = max(
+        survivors, key=lambda key: by_operator[key]["survived"], default=None
     )
     return {
         "schema": "factory.local-aggregate-learning.v1",
@@ -344,6 +329,63 @@ def _clean_review(report):
     )
 
 
+def protected_repair_pin(root, ref, path):
+    """Only an inherently invalid single-file declaration can be corrected."""
+    if re.fullmatch("[0-9a-f]{24}", ref) and re.fullmatch(
+        r"\.(?:factory|git|hsf-harness)/[\w.-]+(?:/[\w.-]+)*", path
+    ):
+        return _sha((root, ("agent", "repair", ref, path)))
+    return None
+
+
+def _repair_alias(target):
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    root, args = target
+    if not isinstance(args, tuple) or args[:2] != ("agent", "repair"):
+        return None
+    options = args[: args.index("--")] if "--" in args else args
+    flag = "--correct-protected"
+    if options.count(flag) != 1:
+        return None
+    i = options.index(flag)
+    if i + 2 < len(options):
+        return protected_repair_pin(root, options[i + 1], options[i + 2])
+    return None
+
+
+def _retry_applicable(old, new):
+    if new.get("brick") == "factory" and new.get("action") == "command":
+        return (
+            old.get("host") == new.get("host")
+            and old.get("status") == "finished"
+            and old.get("exit_code") == 1
+            and old.get("verdict") is None
+            and old.get("receipt_sha256") is None
+            and old.get("target_sha256") == new.get("rejected_repair_sha256")
+        )
+    if new.get("assembly_scope_sha256"):
+        return old.get("target_sha256") == new.get("target_sha256")
+    if new.get("brick") == "prestige":
+        return old.get("exit_code") == 2
+    return (
+        old.get("host") == new.get("host")
+        and old.get("exit_code") == 0
+        and old.get("verdict") == "BLOCK"
+        and bool(old.get("observations"))
+        and isinstance(old.get("receipt_sha256"), str)
+        and _DIGEST.fullmatch(old["receipt_sha256"]) is not None
+    )
+
+
+def _display_alias_key(identity, row):
+    return (
+        (*identity, row.get("host"))
+        if identity[:2] == ("factory", "command")
+        else identity
+    )
+
+
 def _challenge_alias(brick, action, target):
     """Correlate a successful JSON-emitting challenge with its old --json usage error."""
     if brick == "prestige" and action == "challenge" and isinstance(target, tuple):
@@ -480,56 +522,26 @@ def _failure_fields(row):
     return fields
 
 
+_RECHECK_FIELDS = (
+    "brick action target_sha256 host started_at heartbeat_at verdict exit_code receipt_sha256"
+).split()
+
+
 def _recheck_key(row):
-    fields = (
-        "brick",
-        "action",
-        "target_sha256",
-        "host",
-        "started_at",
-        "heartbeat_at",
-        "verdict",
-        "exit_code",
-        "receipt_sha256",
-    )
-    return _sha({k: row.get(k) for k in fields})
+    return _sha({key: row.get(key) for key in _RECHECK_FIELDS})
 
 
 _EXPLAIN_SCOPE = "help-explain"
 _EXPLAIN_ARGS = ("scan", "--explain")
 _EXPLAIN_OP_FILE = re.compile(r"^operation-[A-Za-z0-9._-]+\.json$")
-_EXPLAIN_ALLOWED_KEYS = frozenset(
-    {
-        "schema",
-        "brick",
-        "action",
-        "host",
-        "status",
-        "started_at",
-        "heartbeat_at",
-        "elapsed_ms",
-        "exit_code",
-        "verdict",
-        "target_sha256",
-        "receipt_sha256",
-        "app",
-        "session_id",
-    }
+_EXPLAIN_ALLOWED_KEYS = frozenset(_RECHECK_FIELDS).union(
+    {"schema", "status", "elapsed_ms", "app", "session_id"}
 )
 _EXPLAIN_RECHECK_KEYS = frozenset(
-    {
-        "schema",
-        "original",
-        "scope",
-        "target_sha256",
-        "workspace_sha256",
-        "command",
-        "help_sha256",
-        "rerun_file",
-        "rerun_started_at",
-        "rerun_heartbeat_at",
-        "release_approval",
-    }
+    (
+        "schema original scope target_sha256 workspace_sha256 command help_sha256 "
+        "rerun_file rerun_started_at rerun_heartbeat_at release_approval"
+    ).split()
 )
 
 
@@ -769,38 +781,26 @@ def _daily_milestone(report):
     if report["verdict"] != "PASS":
         return "review"
     proof = report.get("regression") or {}
+    pins = ("patch_sha256", "proof_sha256", "rehearsal_sha256", "contract_sha256")
     if proof.get("state") == "VERIFIED" and all(
-        re.fullmatch("[0-9a-f]{64}", str(proof.get(key)))
-        for key in (
-            "patch_sha256",
-            "proof_sha256",
-            "rehearsal_sha256",
-            "contract_sha256",
-        )
+        _DIGEST.fullmatch(str(proof.get(key))) for key in pins
     ):
         return "repair"
     return "passed"
 
 
+_GATE_ACTIONS = frozenset(
+    "architecture audit check scan verify-workers qa strict challenge verify gate".split()
+)
+
+
 def _last_gates(operations):
     """Do not let an older failure take over after the recent list rolls over."""
     gates = {}
-    actions = {
-        "architecture",
-        "audit",
-        "check",
-        "scan",
-        "verify-workers",
-        "qa",
-        "strict",
-        "challenge",
-        "verify",
-        "gate",
-    }
     for row in operations:
         if row.get("verdict") == "NO_CHANGES" or row.get("not_run") == "usage":
             continue
-        if row["action"] in actions and row["status"] == "finished":
+        if row["action"] in _GATE_ACTIONS and row["status"] == "finished":
             prior = gates.get(row["brick"])
             if not prior or row["heartbeat_at"] > prior["heartbeat_at"]:
                 gates[row["brick"]] = row

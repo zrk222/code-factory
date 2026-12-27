@@ -6842,6 +6842,43 @@ def test_application_fixture_demand_builds_fallback_only_once(
     assert len(contexts[path]["application_fixture_evidence"]) == (2 if resolved else 0)
 
 
+def test_local_presentation_only_indexes_reachable_mock_providers(
+    tmp_path, monkeypatch
+):
+    import hashlib
+
+    from factoryline import credential_role_constructor_provider as roles
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "example.py"
+    visits = []
+    original = roles._presentation_provider_facts
+
+    def counted(tree, *args):
+        visits.append(tree)
+        return original(tree, *args)
+
+    monkeypatch.setattr(roles, "_presentation_provider_facts", counted)
+    for provider, expected in (
+        ("", 0),
+        ("import responses as r", 1),
+        ("from responses import add as register", 1),
+    ):
+        raw = f"{provider}\ndef example():\n    name = 'sample'\n    return name\n".encode()
+        tree = ast.parse(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        tree._oracle_source_sha256 = digest
+        source = roles.SourceSnapshotIndex(
+            tmp_path, {path: tree}, {path: raw}, {path: digest}
+        )
+        view = roles.PresentationRoleIndex(source, {}, audit)
+        assert view.complete and not visits
+        for _ in range(2):
+            assert view.evidence(path, tree.body[-1].body[0])["eligible"] is False
+        assert visits == [tree] * expected
+        visits.clear()
+
+
 def test_application_fixture_literal_demand_keeps_config_and_source_validation(
     tmp_path, monkeypatch
 ):
@@ -6966,6 +7003,441 @@ def test_shared_source_model_outlives_consumed_snapshot_map(tmp_path):
     assert models == [model_out["source"]]
     assert model_out["source"].snapshots[path] is tree
     assert model_out["source"].validate(path)
+
+
+@pytest.mark.parametrize("redirect", [False, True, "missing", "dispatch_error"])
+def test_snapshot_callback_paths_reused_and_rechecked_before_acceptance(
+    tmp_path, monkeypatch, redirect
+):
+    from hashlib import sha256
+    from factoryline import (
+        context_efficiency as ce,
+        review_audits as audit,
+        repo_scan_lanes as lanes,
+    )
+
+    root = tmp_path.resolve()
+    source = root / "engine.py"
+    raw = b"class App:\n    async def __call__(self, send):\n        await send(1)\n"
+    source.write_bytes(raw)
+    tree = ast.parse(raw)
+    fp = audit._oracle_tree_fingerprint(tree)
+    imports = {f"alias{i}": ("engine.py", "App") for i in range(60)}
+    sources = [{"path": source.name, "sha256": sha256(raw).hexdigest()}]
+    stats = {}
+    memo = (root / "observations.bin", b"test", (b"scope", sources))
+    kept = lanes._KeptScanRows(memo, stats, [], None, lambda: True)
+    stats["reuse_rows"] = kept.start
+    original = Path.resolve
+    calls, scanned = [], []
+
+    def resolve(path, *args, **kwargs):
+        if path == source:
+            calls.append(path)
+            if scanned and redirect:
+                assert kept.path.exists()
+                if redirect == "missing":
+                    raise FileNotFoundError(path)
+                return root.parent / "redirect.py"
+        return original(path, *args, **kwargs)
+
+    def scan(*args):
+        context = args[4]
+        assert context["callback_invokers"].keys() == imports.keys()
+        assert context["_callback_source_trees"] == {source.as_posix(): (tree, fp)}
+        scanned.append(source)
+        return None, [], "audited"
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    if redirect == "dispatch_error":
+        dispatch = ce._dispatch_security_scan_jobs
+
+        def interrupted(*args):
+            dispatch(*args)
+            assert kept.path.exists()
+            raise RuntimeError("dispatch interrupted")
+
+        monkeypatch.setattr(ce, "_dispatch_security_scan_jobs", interrupted)
+    args = (
+        root,
+        [source],
+        {source: tree},
+        {source: fp},
+        {source: {"captured_imports": imports}},
+        {source: raw},
+        {},
+        (),
+        {},
+        set(),
+        scan,
+    )
+    token = ce._SCAN_STATS.set(stats)
+    try:
+        if redirect:
+            with pytest.raises(
+                audit.ReviewAuditError, match="Callback path changed"
+            ) as caught:
+                ce._consume_security_snapshots(*args)
+            if redirect == "dispatch_error":
+                assert str(caught.value.__context__) == "dispatch interrupted"
+                assert not caught.value.__suppress_context__
+            assert not kept.path.exists()
+            assert kept.rows == kept.second == {}
+        else:
+            assert ce._consume_security_snapshots(*args)[source][2] == "audited"
+            assert 1 < len(calls) <= 4
+            assert kept.path.exists()
+    finally:
+        ce._SCAN_STATS.reset(token)
+    assert scanned == [source]
+    assert args[2] == {}
+
+
+@pytest.mark.parametrize("attribute", ["modules", "path"])
+def test_registry_syntax_reuse_only_for_owned_current_walk(
+    tmp_path, monkeypatch, attribute
+):
+    import hashlib
+    from factoryline import import_context as ic, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+
+    raw = f"import sys\nx = sys.{attribute}\n".encode()
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    path = tmp_path / "mod.py"
+    index = provider.security_snapshot_model(
+        tmp_path,
+        {path: tree},
+        {path: raw},
+        {path: audit._oracle_tree_fingerprint(tree)},
+    )
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    checks = []
+
+    def observed(value, kind):
+        if kind is ast.Attribute:
+            checks.append(value)
+        return isinstance(value, kind)
+
+    helpers = provider._REGISTRY_PATH_HELPERS
+    aliases = {"sys": "sys"}
+    probe = ic.provider_registry_possible
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = ic.provider_walk(index, tree, (), None)
+        with monkeypatch.context() as guard:
+            guard.setattr(ic, "isinstance", observed, raising=False)
+            assert probe(nodes, aliases, audit, helpers) is (attribute == "modules")
+            first = len(checks)
+            assert first
+            assert probe(nodes, aliases, audit, helpers) is (attribute == "modules")
+            assert len(checks) == first
+            assert probe(nodes, {"m": "sys.modules"}, audit, helpers)
+            assert probe(nodes, aliases, audit, ())
+            assert probe(tuple(list(nodes)), aliases, audit, helpers)
+            assert not probe(nodes, {}, audit, helpers)
+    assert batch.accepted
+    assert probe(nodes, aliases, audit, helpers)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "c['library'] = replacement",
+        "c.update({'library.client': replacement})",
+        "del c['library']",
+        "c |= other",
+        "sink(c)",
+        "c['unrelated'] = replacement",
+        "c.update({'unrelated': replacement})",
+        "x = c.get('library')",
+        "c = other\nother = c\nsink(other)",
+        "sink(c['library'].entry)",
+    ],
+)
+def test_registry_candidate_parity_across_bindings(tmp_path, statement):
+    import hashlib
+    from factoryline import import_context as ic, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline.credential_role_paths import registry_query_nodes
+
+    raw = (
+        "import sys as runtime\na = runtime.modules\nb: dict = a\nc = b\n"
+        "x = unrelated()\n" + statement + "\n"
+    ).encode()
+    path = tmp_path / "source.py"
+    tree = ast.parse(raw)
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    aliases = {"runtime": "sys"}
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = ic.provider_walk(index, tree, (), None)
+        _, bindings = ic.provider_inputs(nodes)
+        selected = registry_query_nodes(nodes, aliases, audit, bindings)
+        assert len(selected) < len(nodes)
+        assert registry_query_nodes(nodes, aliases, audit, bindings) is selected
+        foreign = tuple(ast.walk(tree))
+        assert registry_query_nodes(foreign, aliases, audit, bindings) is foreign
+        for name in ("library.client.Base", "unrelated.Other"):
+            for current in (aliases, {**aliases, "unrelated": "sys.modules"}):
+                check = provider._terminal_registry_mutation
+                assert check(nodes, current, audit, name) == check(
+                    foreign, current, audit, name
+                )
+    assert batch.accepted
+    assert registry_query_nodes(nodes, aliases, audit, bindings) is nodes
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "pkg.Client.run = other",
+        "del pkg.Client.run",
+        "setattr(pkg.Client, 'run', other)",
+        "alias = pkg.Client\nalias.run = other",
+        "invoke(pkg.Client.run)",
+        "invoke(pkg, option=other)",
+        "pkg.state[0] = other",
+        "def f():\n    yield from pkg.iterator",
+        "def f():\n    return pkg.Client",
+        "other = [1, 2, 3]",
+    ],
+)
+def test_terminal_events_preserve_escapes_and_writes(tmp_path, statement):
+    import hashlib
+    from factoryline import import_context as ic, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline.credential_role_paths import terminal_events
+
+    raw = ("import pkg\n" + statement + "\n").encode()
+    path = tmp_path / "helper.py"
+    tree = ast.parse(raw)
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        nodes = ic.provider_walk(index, tree, (), None)
+        parents, _ = ic.provider_inputs(nodes)
+        short = terminal_events(nodes, parents)
+        assert len(short) < len(nodes)
+        assert terminal_events(nodes, parents) is short
+        assert terminal_events(nodes, dict(parents)) is nodes
+        foreign = tuple(ast.walk(tree))
+        assert terminal_events(foreign, parents) is foreign
+        for canonical in ("pkg.Client", "pkg.iterator", "pkg"):
+            check = provider._terminal_provider_mutated
+            args = audit, canonical, path, None, "", None
+            assert check(nodes, *args) == check(foreign, *args)
+    assert batch.accepted
+    assert terminal_events(nodes, parents) is nodes
+
+
+@pytest.mark.parametrize(
+    "sibling,stable",
+    [
+        ("import os\nos.name = 'abc'", True),
+        ("import logging as log\nlog.warning = replace", False),
+        ("import ｌｏｇｇｉｎｇ as log\nlog.warning = replace", False),
+        ("import logging\nsend(logging.WARNING)", True),
+        ("import logging\nsend(logging.warning)", False),
+        ("invalid(", False),
+    ],
+)
+def test_log_provider_skips_only_verified_silent_siblings(
+    tmp_path, monkeypatch, sibling, stable
+):
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit, runtime_audit_stateful as worker
+    from factoryline import semantic_credential_sensor as sensor, source_provenance
+
+    main = tmp_path / "app.py"
+    silent = b"def unrelated(): return 1"
+    raw = {
+        main: b"import logging\nlogging.warning('test')",
+        tmp_path / "other.py": sibling.encode(),
+        tmp_path / "clean.py": silent,
+    }
+    calls = []
+    original = source_provenance._foreign_batch_file_facts
+
+    def observe(*args):
+        calls.append(args[2])
+        return original(*args)
+
+    def query(filtered):
+        trees, fps = worker._spawn_snapshots(audit, raw, tuple(raw))
+        parsed = {path: raw[path] for path in trees}
+        model = provider._own_security_snapshot(tmp_path, trees, parsed, fps)
+        tree = trees[main]
+        tree._security_oracle_context = {
+            "_security_source_model": model,
+            "_security_provider_mutation_cache": {},
+            "_security_provider_batch_index": {},
+        }
+        tree._security_source_context = tmp_path, raw
+        nodes = list(ast.walk(tree))
+        aliases = audit._security_aliases(nodes)
+        if filtered:
+            result = sensor.log_security_provider_stable(tree, aliases, nodes)
+            if result:
+                for changed in (b"import logging; logging.info = replace", b"broken("):
+                    raw[tmp_path / "clean.py"] = changed
+                    assert not sensor.log_security_provider_stable(tree, aliases, nodes)
+            return result
+        return not sensor._provider_identity_uncertain(
+            tree,
+            aliases,
+            roots=("logging",),
+            nodes=nodes,
+            argument_predicate=sensor._is_non_scalar_log_argument,
+        )
+
+    monkeypatch.setattr(source_provenance, "_foreign_batch_file_facts", observe)
+    assert query(False) is stable
+    assert silent in calls
+    calls.clear()
+    assert query(True) is stable
+    assert silent not in calls
+
+
+def test_provider_shadow_queries_whole_body_without_changing_bindings(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit
+
+    raw = b"""async def read(pos, /, *args, key=None, **opts):
+    import lib as client
+    local = pos
+    def nested():
+        hidden = 1
+    values = [(assigned := item) for item in args]
+    del removed
+    return target()
+"""
+    path = tmp_path / "service.py"
+    tree = ast.parse(raw)
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    fn = tree.body[0]
+    head = fn.body[-1].value.func
+    queries = []
+    original = provider.binding_occurrences
+
+    def query(statements, name, **kwargs):
+        queries.append((statements, name))
+        return original(statements, name, **kwargs)
+
+    monkeypatch.setattr(provider, "binding_occurrences", query)
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    names = "pos args key opts client local nested assigned removed".split()
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        for name in names + ["hidden", "item", "target"]:
+            expected = provider.function_bindings(fn, name, audit)
+            queries.clear()
+            result = provider._presentation_provider_shadow(
+                head, name, index, path, audit
+            )
+            assert result is (name in names)
+            assert result is (expected != [])
+            if expected is None:
+                assert not queries
+            else:
+                assert queries == [(fn.body, name)]
+        assert provider.function_bindings(fn, "assigned", audit) == [fn.body[3]]
+        fn.body[1].targets[0].id = "drift"
+    assert not batch.accepted
+
+
+@pytest.mark.parametrize("instrumented", [False, True])
+def test_provider_walk_shares_only_current_validation(
+    tmp_path, monkeypatch, instrumented
+):
+    import hashlib
+    from factoryline import import_context as ic, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+
+    raw = b"import sys\nx = sys.modules\n"
+    path = tmp_path / "mod.py"
+    tree = ast.parse(raw)
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    walk = ast.walk
+    expected = tuple(walk(tree))
+    tree._security_tree_index = ((), {})
+    if instrumented:
+        monkeypatch.setattr(ast, "walk", lambda root: walk(root))
+    with memo.analysis_batch() as batch:
+        epoch = ic._FINGERPRINT_EPOCH.get()
+        assert index.validate(path)
+        assert (tree in epoch.provider_walks) is (not instrumented)
+        assert ic.provider_walk(index, tree, (), None) == expected
+        assert ic.provider_walk(index, tree, [tree], None) == list(expected[1:])
+    assert batch.accepted and not epoch.provider_walks
+    with memo.analysis_batch() as changed:
+        assert ic.provider_walk(index, tree, (), None) == expected
+        tree.body.pop()
+    assert not changed.accepted
+
+
+def test_foreign_provider_reuses_only_validated_parent_map(tmp_path, monkeypatch):
+    import hashlib
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import (
+        finite_capture as fc,
+        import_context as ic,
+        review_audits as audit,
+    )
+
+    raw = b"import sys\nf = sys.modules\nf.clear()\n"
+    path = tmp_path / "provider.py"
+    tree = ast.parse(raw)
+    digest = tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    index = provider.SourceSnapshotIndex(
+        tmp_path, {path: tree}, {path: raw}, {path: digest}
+    )
+    index.producer_fingerprints = {path: ic.structural_ast_fingerprint(tree)}
+    memo = provider.ClassChainMemo(index, {}, {}, audit)
+    tree._security_source_model = index
+    expected = ic._ast_parent_map(tuple(ast.walk(tree)))
+    calls = []
+    original = ic._ast_parent_map
+
+    def counted(nodes, **kwargs):
+        calls.append(nodes)
+        return original(nodes, **kwargs)
+
+    monkeypatch.setattr(ic, "_ast_parent_map", counted)
+    with memo.analysis_batch() as batch:
+        assert index.validate(path)
+        # The public parent map is mutable and cannot supply the private walk.
+        index.parents[path].clear()
+        inputs = fc._foreign_provider_inputs(tree, raw, digest, audit._security_aliases)
+        assert inputs[2] == expected
+        assert not calls
+        owned = ic._FINGERPRINT_EPOCH.get().provider_walks[tree]
+        assert ic.provider_inputs(owned)[0] == expected
+        assert not calls
+        copied = tuple(list(owned))
+        assert ic.provider_inputs(copied)[0] == expected
+        assert len(calls) == 1
+    assert batch.accepted
+    assert ic.provider_inputs(owned)[0] == expected
+    assert len(calls) == 2
 
 
 def test_shared_source_model_rejects_changed_producer_structure(tmp_path):
@@ -7119,6 +7591,24 @@ def test_streaming_ast_fingerprint_bounds_wide_and_deep_trees():
     assert len(_audit_refactor._oracle_tree_fingerprint(deep)) == 64
 
 
+def test_fast_fingerprint_sizes_count_slotted_children_and_reject_cycles():
+    from factoryline import import_context as ic
+
+    class Wrapper(ast.AST):
+        __slots__ = ("items",)
+        _fields = ("items",)
+
+    child = ast.parse("value = 1")
+    root = Wrapper(items=[child, child])
+    reference = ic._subtree_ast_sizes(root)
+    measured = ic._fast_subtree_ast_sizes(root)
+    assert measured[id(root)] == reference[id(root)] == 1 + 2 * reference[id(child)]
+    root.items = [child] * 150
+    assert ic._fast_subtree_ast_sizes(root)[id(root)] == 129
+    root.items.append(root)
+    assert ic._fast_subtree_ast_sizes(root) == {}
+
+
 def test_streaming_ast_fingerprint_shared_subtrees_and_cycle_rejection():
     shared = ast.Constant(value="data")
     for _ in range(24):
@@ -7136,7 +7626,123 @@ def test_streaming_ast_fingerprint_shared_subtrees_and_cycle_rejection():
         _audit_refactor._oracle_tree_fingerprint(shared)
 
 
-def test_shared_source_model_reused_by_application_index(tmp_path):
+def test_shared_source_model_fixture_validation_stays_lazy(tmp_path):
+    import hashlib
+
+    p = tmp_path / "helper.py"
+    raw = b"answer = 42\n"
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    modules, data, inventory = {p: tree}, {p: raw}, {p: tree._oracle_source_sha256}
+    model = scan_snapshot_provider.security_snapshot_model(
+        tmp_path, modules, data, {p: _audit_refactor._oracle_tree_fingerprint(tree)}
+    )
+    lookup = scan_snapshot_provider.application_snapshot_index
+    with _audit_refactor._security_snapshot_analysis_batch({"source": model}):
+        assert lookup(tmp_path, modules, data, inventory, model) is model
+        assert not model.parents
+        assert model.validate(p)
+        assert p in model.parents
+        tree.body[0].value.value = 17
+        try:
+            assert lookup(tmp_path, modules, data, inventory, model) is None
+        finally:
+            tree.body[0].value.value = 42
+
+
+@pytest.mark.parametrize(
+    ("imports", "call"),
+    [
+        ("import responses", "responses.add"),
+        ("import responses as mock", "mock.add"),
+        ("from responses import add as register", "register"),
+    ],
+)
+def test_presentation_local_aliases_require_complete_inventory(tmp_path, imports, call):
+    import hashlib
+
+    source = (
+        f"{imports}\nfrom endpoints import URL\n"
+        "def test_request():\n"
+        "    digest = 'local-string'\n"
+        "    prefix = digest[:5]\n    url = URL.format(prefix)\n"
+        f"    {call}('GET', url=url, body='fixture')\n"
+    )
+    path = tmp_path / "sample.py"
+    sibling = tmp_path / "endpoints.py"
+    files = {
+        path: source.encode(),
+        sibling: b"URL = 'https://example.invalid/range/{}'\n",
+    }
+    for f, raw in files.items():
+        f.write_bytes(raw)
+    trees = {p: ast.parse(raw) for p, raw in files.items()}
+    hashes = {p: hashlib.sha256(raw).hexdigest() for p, raw in files.items()}
+    for p, tree in trees.items():
+        tree._oracle_source_sha256 = hashes[p]
+    aliases = {
+        p: _audit_refactor._oracle_imports(tmp_path, p, tree, {f: f for f in files})
+        for p, tree in trees.items()
+    }
+
+    def evidence():
+        snapshot = scan_snapshot_provider.SourceSnapshotIndex(
+            tmp_path, trees, files, hashes
+        )
+        view = scan_snapshot_provider.PresentationRoleIndex(
+            snapshot, aliases, _audit_refactor
+        )
+        return view.evidence(path, trees[path].body[-1].body[0])
+
+    verified = evidence()
+    assert verified["eligible"] and {row["role"] for row in verified["uses"]} == {
+        "MOCK_RESPONSE_URL"
+    }
+    files[sibling] += b"# drift\n"
+    assert not evidence()["eligible"]
+
+
+@pytest.mark.parametrize(
+    ("local", "imports", "valid", "allowed"),
+    [
+        (False, True, True, False),
+        (True, False, True, False),
+        (True, True, False, False),
+        (True, True, True, True),
+    ],
+)
+def test_local_source_scope_defers_but_requires_complete_view(
+    tmp_path, monkeypatch, local, imports, valid, allowed
+):
+    import hashlib
+    from factoryline.credential_role_method_use_getter_audit import _SourceTestScope
+    from factoryline.mock_fixture_provenance import application_test_index
+
+    path = tmp_path / "test_value.py"
+    sibling = tmp_path / "helpers.py"
+    raw = {path: b"def test_case():\n    data = 'demo'\n", sibling: b"value = 1\n"}
+    trees = {p: ast.parse(data) for p, data in raw.items()}
+    digests = {p: hashlib.sha256(data).hexdigest() for p, data in raw.items()}
+    for p, tree in trees.items():
+        tree._oracle_source_sha256 = digests[p]
+    if not valid:
+        raw[sibling] += b"# changed\n"
+    index = application_test_index(tmp_path, trees, raw, digests)
+    proof = _SourceTestScope(index, path, trees[path].body[0].body[0], "data")
+    requests = []
+
+    def resolve(index):
+        requests.append(index)
+        return {} if imports else None
+
+    monkeypatch.setattr(proof.audit, "_app_crypto_provider_imports", resolve)
+    monkeypatch.setattr(proof, "_exercise_local", lambda: local)
+    assert proof.exercise() is allowed
+    assert len(requests) == int(local)
+    assert (sibling in proof.source.validated) == (local and imports)
+
+
+def test_shared_source_model_reused_by_application_index(tmp_path, monkeypatch):
     import hashlib
     from factoryline.credential_role_constructor_provider import (
         security_snapshot_model as _security_snapshot_model,
@@ -7155,15 +7761,42 @@ def test_shared_source_model_reused_by_application_index(tmp_path):
         sources,
         {path: _audit_refactor._oracle_tree_fingerprint(tree)},
     )
+    calls = []
+    fingerprint = _audit_refactor._oracle_tree_fingerprint
+
+    def counted(node):
+        calls.append(node)
+        return fingerprint(node)
+
+    monkeypatch.setattr(_audit_refactor, "_oracle_tree_fingerprint", counted)
     first = application_test_index(
         tmp_path, modules, sources, inventory, source_index=model
     )
+    assert calls == [tree]
     second = application_test_index(
         tmp_path, modules, sources, inventory, source_index=model
     )
     assert first["source"] is second["source"] is model
     assert first["profiles"] is not second["profiles"]
     assert first["imports"] is not second["imports"]
+    assert (
+        application_test_index(
+            tmp_path, {path: ast.parse(raw)}, sources, inventory, source_index=model
+        )
+        is None
+    )
+    assert (
+        application_test_index(
+            tmp_path, modules, {path: b"VALUE = 2\n"}, inventory, source_index=model
+        )
+        is None
+    )
+    assert (
+        application_test_index(
+            tmp_path, modules, sources, {path: "0" * 64}, source_index=model
+        )
+        is None
+    )
     tree.body[0].value.value = 2
     assert (
         application_test_index(
@@ -7858,6 +8491,116 @@ def test_static_scan_cache_cross_process_invalidation_and_tamper_rejection(
     assert aar.static_scan_cache_stats()["disk_entries"] == 2
 
 
+@pytest.mark.parametrize("decoder", ["b64decode", "urlsafe_b64decode"])
+@pytest.mark.parametrize(
+    ("sibling", "uncertain", "must_read"),
+    [
+        (b"other = 42\n", False, False),
+        (b"base64_extra = 42\n", False, False),
+        (b"# coding: latin-1\nother = 42\n", False, True),
+        # A non-UTF-8 sibling without a verified provider tree yields a wildcard.
+        (b"# coding: latin-1\nother = 'caf\xe9'\n", True, True),
+        (b"import base64 as codec\ncodec.other = replacement\n", False, True),
+        (b"import base64 as codec\ncodec.DECODER = replacement\n", True, True),
+        (
+            b"import base64 as codec\nsetattr(codec, 'DECODER', replacement)\n",
+            True,
+            True,
+        ),
+        ("import \uff42ase64 as codec\ndel codec.DECODER\n".encode(), True, True),
+    ],
+)
+def test_request_decoder_checks_only_relevant_verified_siblings(
+    tmp_path, monkeypatch, decoder, sibling, uncertain, must_read
+):
+    from factoryline import review_audits as audit, finite_capture as fc
+    from factoryline import semantic_credential_sensor as sensor, import_context
+
+    source = f"import base64 as codec\ndef read(value, cursor):\n    decoded = codec.{decoder}(value)\n    return cursor.execute(decoded)\n"
+    sibling = sibling.replace(b"DECODER", decoder.encode())
+    (tmp_path / "app.py").write_text(source, encoding="utf-8")
+    (tmp_path / "other.py").write_bytes(sibling)
+    original = sensor._provider_identity_uncertain
+    read = fc._foreign_provider_inputs
+    decisions, inspected = [], []
+
+    def observe(module, data, *args):
+        inspected.append(data)
+        return read(module, data, *args)
+
+    def check(module, aliases, *args, **kwargs):
+        if kwargs.get("roots") != ("base64." + decoder,):
+            return original(module, aliases, *args, **kwargs)
+        with monkeypatch.context() as probe:
+            probe.setattr(fc, "_foreign_provider_inputs", observe)
+            result = original(module, aliases, *args, **kwargs)
+        decisions.append(result)
+        return result
+
+    monkeypatch.setattr(sensor, "_provider_identity_uncertain", check)
+    scoped = audit.security_scan(tmp_path, cache_enabled=False)
+    assert decisions and all(d is uncertain for d in decisions)
+    assert (sibling in inspected) is must_read
+    decisions.clear()
+    inspected.clear()
+    monkeypatch.setattr(import_context, "_foreign_source_silent", lambda *args: False)
+    full = audit.security_scan(tmp_path, cache_enabled=False)
+    assert decisions and all(d is uncertain for d in decisions)
+    assert sibling in inspected
+    assert scoped["audit_sha256"] == full["audit_sha256"]
+    assert scoped["findings"] == full["findings"]
+
+
+@pytest.mark.parametrize("first_root", ["os", None])
+def test_provider_batch_shares_only_matching_inputs(monkeypatch, first_root):
+    from factoryline import audit_action_refs as refs, finite_capture as fc
+    from factoryline import review_audits as audit, source_provenance as prov
+
+    tree = ast.parse("")
+    tree._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+    }
+    sources = {"a.py": b"import os\nos.environ = {}\n", "b.py": b"invalid("}
+    calls = []
+    original = prov._foreign_batch_file_facts
+
+    def count(*args):
+        calls.append(args[2])
+        return original(*args)
+
+    def collect(root, current="current"):
+        return refs.foreign_provider_batch_aggregate(
+            fc,
+            tree,
+            sources,
+            current,
+            audit,
+            {"os": "os"},
+            audit._security_aliases,
+            None,
+            None,
+            None,
+            (),
+            root,
+        )
+
+    monkeypatch.setattr(prov, "_foreign_batch_file_facts", count)
+    expected = {("os", "environ"), ("os", "*")}
+    assert collect(first_root) == expected
+    assert collect(None if first_root else "os") == expected
+    assert calls == list(sources.values())
+    import hashlib
+
+    assert collect("os", hashlib.sha256(sources["b.py"]).hexdigest()) == {
+        ("os", "environ")
+    }
+    sources["b.py"] = b"import os\nos.name = 'a'\n"
+    assert collect(None) == {("os", "environ"), ("os", "name")}
+    sources["b.txt"] = sources.pop("b.py")
+    assert collect("os") == {("os", "environ")}
+
+
 def test_provider_batch_rechecks_filename_for_unchanged_bytes():
     import ast
     from factoryline import (
@@ -8018,6 +8761,48 @@ def test_spawned_scan_chain_across_chunks_matches_serial(
     assert pooled["findings"] == serial["findings"]
 
 
+def test_spawn_worker_shares_fresh_fingerprints_and_provider_index(
+    tmp_path, monkeypatch
+):
+    from factoryline import finite_capture as fc, import_context as ic
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "source.py"
+    raw = b"import logging as log\nlog.warning = replacement\nsend(log.info)\n"
+    chunk = (tmp_path, {path: raw}, (), False, {}, (path,), [(path, (), {}, {})])
+    seen = []
+
+    def inspect(root, target, calls, bindings, context, patterns, data, tree, fp):
+        epoch = ic._FINGERPRINT_EPOCH.get()
+        seen.append(epoch.verified_seeds.get(tree))
+        tree._security_source_model = context["_security_source_model"]
+        assert epoch.index.validate(target)
+        arg = tree.body[2].value.args[0]
+        del epoch.index.parents[target][id(arg)]
+        tree._security_tree_index = ((), {})  # A stale sidecar cannot supply evidence.
+        events, names, parents, _ = fc._foreign_provider_inputs(
+            tree, data, tree._oracle_source_sha256, audit._security_aliases
+        )
+        assert names == {"log": "logging"}
+        assert tree.body[1] in events
+        assert parents[id(tree.body[1])] is tree
+        assert parents[id(arg)] is tree.body[2].value
+        assert arg in events
+        assert id(arg) not in epoch.index.parents[target]
+        return fp
+
+    monkeypatch.setattr(audit, "_security_scan_file_snapshot", inspect)
+    monkeypatch.setattr(scan_pool, "_WORKER_MODEL_CACHE", {})
+    from factoryline import runtime_audit_stateful as worker
+
+    monkeypatch.setattr(worker, "_WORKER_MODEL_CACHE", scan_pool._WORKER_MODEL_CACHE)
+    first = scan_pool._run_spawned_scan_chunk(chunk)
+    assert first is not None
+    assert seen == [first[0][0][1]]
+    assert scan_pool._run_spawned_scan_chunk(chunk) == first
+    assert seen[-1] is None  # Cached models get no fresh parse seed.
+
+
 def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     from factoryline import review_audits as audit
     from factoryline.credential_role_constructor_provider import security_snapshot_model
@@ -8026,7 +8811,7 @@ def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):
     retained = {path: b"value = 1\n"}
     trees, fingerprints = scan_pool._spawn_snapshots(audit, retained, (path,))
     source = security_snapshot_model(tmp_path, trees, retained, fingerprints)
-    known = scan_snapshot_provider._spawn_precomputed_fingerprints(source)
+    known = scan_pool._spawn_precomputed_fingerprints(source)
     assert known == {(path, source.inventory[path]): fingerprints[path]}
     calls = []
     original = audit._oracle_tree_fingerprint
@@ -8176,6 +8961,163 @@ def test_spawned_scan_chunk_models_every_retained_source(tmp_path, monkeypatch):
     assert seen == [set(retained)]
     assert settle is None or settle[0] is True
 
+    # One compressed replica fits. Only four jobs can keep both it and
+    # the parent busy with at least two jobs per bucket.
+    monkeypatch.setattr(provider, "_SPAWN_WIRE_BYTES", 256)
+    sources = {tmp_path / f"unit{i}.py": b"x" * 100 for i in range(4)}
+    batch = [(path, (), {}, {}, None) for path in sources]
+    split = provider._spawn_scan_chunks
+    assert split(batch[:3], 2, tmp_path, sources, parent=True) is None
+    assert split(batch, 2, tmp_path, sources, parent=False) is None
+    paired = split(batch, 2, tmp_path, sources, parent=True)
+    assert [len(chunk[-1]) for chunk in paired] == [2, 2]
+    assert {job[0] for chunk in paired for job in chunk[-1]} == set(sources)
+
+
+def _run_summary_dispatch(root, files, checkpoint, **kwargs):
+    from factoryline import runtime_audit_compatibility as ras
+
+    return ras.dispatch_zero_pickle_scan(
+        repo_root=root,
+        pending_paths=files,
+        prep_paths=files,
+        extract_fn=ras.extract_file_prep_summary,
+        engine_fingerprint="facts-1",
+        entry_spec="factoryline.runtime_audit_compatibility:run_single_job_from_prep",
+        checkpoint_fn=checkpoint,
+        **kwargs,
+    )
+
+
+def test_zero_pickle_threshold_and_warmup(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import runtime_audit_compatibility as ras
+
+    files = [f"item{i}.py" for i in range(4)]
+    for i, name in enumerate(files):
+        (tmp_path / name).write_bytes(b"x = 42\n" * (i + 1))
+    events, seen = [], []
+    sync = ras.sync_scan_prep
+
+    def trace(*args, **kwargs):
+        events.append("sync")
+        return sync(*args, **kwargs)
+
+    class Pool:
+        def __init__(self, max_workers):
+            assert 1 <= max_workers <= 4
+
+        def submit(self, fn, *args):
+            assert all(type(arg) is str for arg in args)
+            events.append("warm" if fn is ras._worker_warmup else args[0])
+            done = Future()
+            done.set_result(fn(*args))
+            return done
+
+        def shutdown(self, wait, cancel_futures):
+            assert wait and cancel_futures
+            events.append("shutdown")
+            ras._close_worker_reader()
+
+    monkeypatch.setattr(ras, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(ras, "sync_scan_prep", trace)
+    below = _run_summary_dispatch(tmp_path, files[:3], seen.append)
+    assert not below.used_pool and len(seen) == 3
+    assert events == ["sync"]
+    events.clear()
+    seen.clear()
+    result = _run_summary_dispatch(tmp_path, files, seen.append)
+    assert result.used_pool and result.cleanup_confirmed and not result.remaining
+    assert events[0] == "warm" and events[-1] == "shutdown"
+    assert events[events.index("sync") + 1] == "item3.py"
+    assert seen == result.completed and {row["file"] for row in seen} == set(files)
+
+
+def test_zero_pickle_real_spawn_and_budget(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_compatibility as ras
+
+    files = [f"m{i}.py" for i in range(5)]
+    for name in files:
+        (tmp_path / name).write_bytes(b"from .x import fn\n")
+    rows = []
+    run = _run_summary_dispatch(tmp_path, files, rows.append, max_workers=2)
+    assert run.used_pool and len(rows) == 5 and not run.timed_out
+    assert all(row["summary"]["imports"] == ["x"] for row in rows)
+    clock = [0]
+    monkeypatch.setattr(ras, "monotonic", lambda: clock[0])
+
+    def checkpoint(row):
+        clock[0] += 11
+
+    partial = _run_summary_dispatch(tmp_path, files, checkpoint, time_budget_s=10)
+    assert not partial.used_pool and partial.timed_out
+    assert partial.completed[0]["file"] == files[0] and partial.remaining == files[1:]
+    assert ras._WORKER_READER is None
+
+
+def _replica_capacity():
+    from factoryline import worker_budget
+
+    return worker_budget._SCAN_REPLICA_BYTES
+
+
+def test_bounded_spawn_keeps_one_replica_per_reserved_slot(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "_SPAWN_POOL", None)
+    stats = {"_scan_deadline": 90.0, "_prescan": (None, (), ({"m": b"sample"},))}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        pool = budget.persistent_spawn_pool(1)
+        assert pool._max_workers == 1
+        assert pool.submit(_replica_capacity).result(timeout=15) == 6
+        assert _replica_capacity() == 0
+    finally:
+        budget.retire_spawn_pool()
+        budget._SCAN_STATS.reset(token)
+
+
+def test_compressed_worker_model_parity_and_drift(tmp_path, monkeypatch):
+    import hashlib
+
+    files = {
+        tmp_path / f"m{i}.py": f"x = {i}\n".encode() + b" " * 384 for i in range(4)
+    }
+    for path, raw in files.items():
+        path.write_bytes(raw)
+    trees = {p: ast.parse(raw) for p, raw in files.items()}
+    fps = {p: _audit_refactor._oracle_tree_fingerprint(t) for p, t in trees.items()}
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 512)
+    slots, bundle = scan_snapshot_provider._spawn_sources(files, 4, True)
+    assert slots and bundle and len(bundle) == 2
+    items = [(p, (), {}, {}) for p in files]
+    precomputed = {
+        (p, hashlib.sha256(raw).hexdigest()): fps[p] for p, raw in files.items()
+    }
+    payload = (tmp_path, files, (), True, {}, tuple(files), items, precomputed)
+    packed = (tmp_path, bundle, *payload[2:])
+    try:
+        expected = scan_pool._run_spawned_scan_chunk(payload)
+        assert expected is not None
+        scan_pool._WORKER_MODEL_CACHE.clear()
+        assert scan_pool._run_spawned_scan_chunk(packed) == expected
+        assert not scan_pool._WORKER_MODEL_CACHE
+        from factoryline import worker_budget
+
+        size = sum(map(len, files.values()))
+        monkeypatch.setattr(worker_budget, "_SCAN_REPLICA_BYTES", size)
+        assert scan_pool._run_spawned_scan_chunk(packed) == expected
+        cached = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1]
+        assert scan_pool._run_spawned_scan_chunk(packed) == expected
+        assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is cached
+        bindings, sources = bundle
+        bindings[next(iter(files))] = (10, b"wrong")
+        assert scan_snapshot_provider._restore_scan_sources((bindings, sources)) is None
+        assert scan_pool._run_spawned_scan_chunk(packed) is None
+        assert not scan_pool._WORKER_MODEL_CACHE
+    finally:
+        scan_pool._WORKER_MODEL_CACHE.clear()
+
 
 @pytest.mark.parametrize("threshold", [(700, 10, 10), (1234, 15, 20)])
 def test_spawn_scan_budget_restores_gc_after_failure(monkeypatch, threshold):
@@ -8290,6 +9232,81 @@ def test_spawned_scan_cancels_unfinished_chunks_on_error(monkeypatch):
     assert waiting.cancelled()
 
 
+@pytest.mark.parametrize("window", [False, True])
+@pytest.mark.parametrize("error", [False, True])
+def test_spawn_replay_cannot_overlap_running_siblings(monkeypatch, window, error):
+    from factoryline import credential_role_constructor_provider as provider
+    from concurrent.futures import Future
+    from factoryline import worker_budget
+    from factoryline.runtime_audit_common import RuntimeAuditError
+
+    pending, rejected = Future(), Future()
+    assert pending.set_running_or_notify_cancel()
+    if error:
+        rejected.set_exception(OSError("bad chunk"))
+    else:
+        rejected.set_result(None)
+    advanced = []
+
+    def ready(futures):
+        yield rejected
+        advanced.append(True)
+
+    monkeypatch.setattr(provider, "as_completed", ready)
+    retired = []
+
+    class Pool:
+        def submit(self, fn, item):
+            return item
+
+    pool = Pool()
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda n: pool)
+    monkeypatch.setattr(
+        worker_budget,
+        "retire_spawn_pool",
+        lambda reason, *, expected: retired.append(expected),
+    )
+    discarded = []
+
+    class Checkpoint:
+        def _write(self, **kwargs):
+            assert kwargs == {"spawn_pending": True}
+
+        def forget(self, **kwargs):
+            discarded.append(kwargs)
+
+    scope = scan_pool._SCAN_STATS.set(
+        {"_scan_deadline": 0, "second_pass": Checkpoint()}
+    )
+    try:
+        chunks = [pending, rejected] + ([Future()] if window else [])
+        with pytest.raises(RuntimeAuditError, match="E_SCAN_DRAIN"):
+            scan_pool._dispatch_spawn_chunks(chunks, [], {}, 2, None)
+        assert retired == [pool]
+        assert discarded == [{"resumed": False}]
+        assert not advanced
+    finally:
+        pending.set_result(([], None))
+        scan_pool._SCAN_STATS.reset(scope)
+
+
+def test_spawn_drain_stops_only_its_own_executor():
+    import multiprocessing
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+
+    context = multiprocessing.get_context("spawn")
+    with ProcessPoolExecutor(1, mp_context=context) as pool:
+        assert pool.submit(abs, -2).result(timeout=10) == 2
+        stalled = pool.submit(time.sleep, 5)
+        with pytest.raises(TimeoutError):
+            stalled.result(timeout=0.1)
+        scan_pool._ScanDrainTimeout().stop_workers(pool)
+        with pytest.raises(BrokenProcessPool):
+            stalled.result(timeout=3)
+
+
 def test_spawned_scan_absorbs_chunk_settle_state(monkeypatch):
     from factoryline.runtime_audit_common import RuntimeAuditError
 
@@ -8329,6 +9346,443 @@ def test_spawned_scan_failure_is_recorded_and_not_retried(
     assert {first_dispatch["mode"], second_dispatch["mode"]} <= {"serial", "fork"}
     assert first["audit_sha256"] == second["audit_sha256"]
     assert "scan_dispatch" not in first
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_binding_captures_generation_only_for_deferred_checks(
+    tmp_path, deferred, monkeypatch
+):
+    from factoryline import credential_role_identity_effects as effects
+
+    path = tmp_path / "source.py"
+    tree = ast.parse("f()")
+    index = _Namespace_refactor(
+        root=tmp_path, snapshots={path: tree}, source_bytes={}, inventory={}
+    )
+    captured, checked = [], []
+    audit = _Namespace_refactor(
+        _oracle_tree_fingerprint=lambda node: captured.append(node)
+    )
+    monkeypatch.setattr(
+        effects, "_source_identity_generation_changed", lambda *args: True
+    )
+    monkeypatch.setattr(
+        scan_snapshot_provider,
+        "_captured_terminal_provider_mutation",
+        lambda *a, **kw: checked.append(1) or False,
+    )
+    check = effects._source_identity_binding_check(
+        index,
+        tree.body[0].value,
+        path,
+        path,
+        None,
+        [("source", path, "f")],
+        audit,
+        deferred,
+    )
+    assert check() is (not deferred)
+    assert captured == ([tree] if deferred else [])
+    assert checked == ([] if deferred else [1])
+
+
+@pytest.mark.parametrize(
+    "prefix", [b"\xef\xbb\xbf", b"# coding: latin-1\n", b"# coding: bad-codec\n"]
+)
+def test_database_prefetch_only_for_equivalent_decoding(tmp_path, monkeypatch, prefix):
+    from factoryline import review_integrity as w, context_protocol_audit as cache
+
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(cache, "_PCC_DISK_DISABLED", False)
+    monkeypatch.setattr(w, "_DB_PREFETCH_MIN_BYTES", 1)
+    p = tmp_path / "app.py"
+    raw = {p: prefix + b"import sqlite3\n"}
+    assert w._prefetch_database_inputs(tmp_path, [p], raw) is None
+
+
+@pytest.mark.parametrize("producer", ["parent", "worker", "prefetch"])
+def test_owned_provider_import_pruning(tmp_path, producer, monkeypatch):
+    from factoryline import review_audits as audit, review_integrity as w
+    from factoryline import intent_quality as iq, finite_capture as fc
+    import types
+
+    current, other = tmp_path / "a.py", tmp_path / "test_b.py"
+    source = b"def run(x): return x\n"
+    seen = []
+    real = fc._foreign_provider_batch_aggregate
+
+    def count(*args):
+        seen.append(args[-1])
+        return real(*args)
+
+    monkeypatch.setattr(fc, "_foreign_provider_batch_aggregate", count)
+
+    def inspect(raw, *, stale=False, custom=False):
+        seen.clear()
+        data = {current: source, other: raw}
+        if producer == "worker":
+            trees, fps = w._spawn_snapshots(audit, data, tuple(data))
+        else:
+            from factoryline import (
+                atomic_review_audit as ara,
+                pytest_collection_audit as collection,
+            )
+
+            with ara.scan_prefetched_trees():
+                if producer == "prefetch":
+                    other.write_bytes(raw)
+                    collection._pytest_collection_source_identity(tmp_path, {}, [other])
+                trees = audit._oracle_snapshots(tmp_path, list(data), data)
+            fps = {p: audit._oracle_tree_fingerprint(t) for p, t in trees.items()}
+        model = scan_snapshot_provider._own_security_snapshot(
+            tmp_path, trees, data, fps
+        )
+        module = trees[current]
+        module._security_source_model = model
+        module._security_oracle_context = {
+            "_security_provider_batch_index": {},
+            "_security_provider_mutation_cache": {},
+            "_security_source_model": model,
+        }
+        sources = {**data, other: b"import run\nrun.f = 0"} if stale else data
+        module._security_source_context = tmp_path, sources
+        ns = types.SimpleNamespace(_resolved_ast_name=audit._resolved_ast_name)
+        reader = (
+            (lambda nodes: audit._security_aliases(nodes))
+            if custom
+            else audit._security_aliases
+        )
+        with audit._security_snapshot_analysis_batch({"source": model}):
+            result = iq._sanitizer_foreign_mutated(
+                fc, module, (module,), {"run": "run"}, ns, lambda n: True, "run", reader
+            )
+            if not seen:
+                altered = {**sources, other: bytearray(raw)}
+                assert not w.foreign_import_absent(
+                    module, altered, "run", reader, ns._resolved_ast_name
+                )
+            return result
+
+    clean = b"from subprocess import run\nrun('true')\n"
+    assert not inspect(clean)
+    assert seen == []
+    assert inspect(clean, stale=True)
+    assert seen
+    assert not inspect(clean, custom=True)
+    assert seen
+    for body in [
+        "import run as r\nr.f = 1",
+        "def f():\n    from . import run as r\n    r.f = 1",
+        "try: pass\nexcept Exception:\n    import run as r\n    r.f = 1",
+        "match x:\n    case 1:\n        import run as r\n        r.f = 1",
+        "import ｒｕｎ as r\nr.f = 1",
+        "import run.sub as r\nr.f = 1",
+    ]:
+        assert inspect(body.encode()), body
+        assert seen
+    for raw in [b"\xef\xbb\xbf" + clean, b"# coding: latin1\n" + clean]:
+        inspect(raw)
+        assert seen
+
+
+def test_foreign_root_uses_verified_imports_per_file(tmp_path, monkeypatch):
+    from factoryline import audit_action_refs as refs, finite_capture as fc
+    from factoryline import review_audits as audit, runtime_audit_stateful as state
+    from factoryline import source_provenance
+
+    current, mention, writer = (
+        tmp_path / f"{x}.py" for x in ("main", "mention", "writer")
+    )
+    data = {
+        current: b"import builtins\n",
+        mention: b"from pkg import builtins\nbuiltins.open = other\n",
+        writer: b"if condition:\n    import builtins as b\n    b.open = other\n",
+    }
+    trees, fps = state._spawn_snapshots(audit, data, tuple(data))
+    model = scan_snapshot_provider._own_security_snapshot(tmp_path, trees, data, fps)
+    module = trees[current]
+    module._security_source_model = model
+    module._security_oracle_context = {
+        "_security_provider_batch_index": {},
+        "_security_provider_mutation_cache": {},
+        "_security_source_model": model,
+    }
+    seen = []
+    read = source_provenance._foreign_batch_file_facts
+
+    def observe(*args):
+        seen.append(args[2])
+        return read(*args)
+
+    def query(sources, reader):
+        return refs.foreign_provider_batch_aggregate(
+            fc,
+            module,
+            sources,
+            model.inventory[current],
+            audit,
+            {"builtins": "builtins"},
+            reader,
+            None,
+            None,
+            None,
+            (),
+            "builtins",
+        )
+
+    monkeypatch.setattr(source_provenance, "_foreign_batch_file_facts", observe)
+    with audit._security_snapshot_analysis_batch({"source": model}):
+        native = query(data, audit._security_aliases)
+        assert ("builtins", "open") in native
+        assert data[writer] in seen and data[mention] not in seen
+        unfiltered = query(data, lambda nodes: audit._security_aliases(nodes))
+        assert data[mention] in seen
+        assert native == {fact for fact in unfiltered if fact[0] == "builtins"}
+        changed = {**data, mention: b"import builtins\nbuiltins.input = other\n"}
+        assert ("builtins", "input") in query(changed, audit._security_aliases)
+
+
+def test_oracle_skips_only_uncollectable_sources(tmp_path, monkeypatch):
+    import ast
+    from factoryline import review_audits as audit
+
+    calls = []
+    inspect_oracle = audit._test_oracle_findings
+
+    def observe(relative, *args, **kwargs):
+        calls.append(relative)
+        return inspect_oracle(relative, *args, **kwargs)
+
+    monkeypatch.setattr(audit, "_test_oracle_findings", observe)
+
+    def scan(name, src):
+        return audit._security_scan_tree(tmp_path, tmp_path / name, ast.parse(src))
+
+    src = "def test_empty(): x = 1"
+    assert scan("production.py", src) == []
+    assert calls == []
+    for name in ("conftest.py", "test_example.py"):
+        assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in scan(name, src))
+    unit = "import unittest\nclass T(unittest.TestCase):\n    " + src.replace(
+        "()", "(self)"
+    )
+    assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in scan("helpers.py", unit))
+    assert calls == ["conftest.py", "test_example.py", "helpers.py"]
+
+
+def test_database_prefetch_drains_before_fallback(monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import review_integrity as w
+    from factoryline.runtime_audit_common import RuntimeAuditError
+
+    from factoryline import worker_budget as budget
+
+    events = []
+    pool = object()
+    monkeypatch.setattr(
+        w._ScanDrainTimeout,
+        "stop_workers",
+        lambda self, executor: events.append(("stop", executor)),
+    )
+    monkeypatch.setattr(
+        budget,
+        "retire_spawn_pool",
+        lambda reason, *, expected: events.append(("retire", expected)),
+    )
+    stats = {"_scan_deadline": w.monotonic() - 1}
+    queued = Future()
+    w.finish_database_prefetch((pool, queued), stats)
+    assert queued.cancelled()
+    failed = Future()
+    failed.set_exception(ValueError("unavailable"))
+    w.finish_database_prefetch((pool, failed), stats)
+    assert not events
+    running = Future()
+    assert running.set_running_or_notify_cancel()
+    with pytest.raises(RuntimeAuditError, match="E_SCAN_DRAIN"):
+        w.finish_database_prefetch((pool, running), stats)
+    assert events == [("stop", pool), ("retire", pool)]
+    running.set_result(None)
+    w.finish_database_prefetch((pool, running), stats)
+
+
+def test_single_replica_queues_model_after_database_only_once(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from factoryline import audit_action_refs as aar, review_integrity as ras
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import worker_budget as wb
+
+    class Pool:
+        _max_workers = 1
+
+        def submit(self, fn, *args):
+            sent.append((fn, args))
+            return Future()
+
+    sent, packed_inputs = [], []
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    raw = dict.fromkeys(files, b"import sqlite3\n")
+    stats = {"_scan_deadline": wb.monotonic() + 90}
+    pool = Pool()
+
+    def pack(rows, workers, parent=False):
+        assert rows is raw and workers == 4 and parent
+        packed_inputs.append(dict(rows))
+        return 1, packed_inputs[-1]
+
+    monkeypatch.setattr(wb, "spawn_pool_running", lambda: True)
+    monkeypatch.setattr(wb, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(wb, "persistent_spawn_pool", lambda *a, **kw: pool)
+    monkeypatch.setattr(wb, "optimal_worker_count", lambda *a, **kw: 4)
+    monkeypatch.setattr(aar, "scan_workers", lambda n: 1)
+    monkeypatch.setattr(aar, "spawn_scan_workers", lambda *a: 4)
+    monkeypatch.setattr(provider, "_spawn_sources", pack)
+    monkeypatch.setattr(ras, "_prefetch_database_inputs", lambda *a: "sqlite")
+    db = ras.prefetch_python_database(tmp_path, files, raw, stats)
+    model = ras.prefetch_worker_model(tmp_path, files, raw, stats, busy=db)
+    assert len(packed_inputs) == 1
+    assert [fn for fn, _ in sent] == [
+        ras._prepare_python_database,
+        ras._warm_worker_model,
+    ]
+    assert sent[1][1][1] is sent[0][1][1] is packed_inputs[0]
+    db[1].set_result(None)
+    ras.finish_database_prefetch(db, stats)
+    assert not model.done()
+    model.set_exception(OSError("worker unavailable"))
+    assert stats["worker_prefetch"] == "failed"
+    assert (
+        ras.prefetch_worker_model(
+            tmp_path, files, raw, {"_scan_deadline": wb.monotonic() + 5}, busy=db
+        )
+        is None
+    )
+    assert len(sent) == 2
+
+
+def test_parallel_database_prep_matches_cold_and_rejects_stale_inputs(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    from factoryline import context_efficiency as ce, intent_quality as iq
+    from factoryline import context_protocol_audit as cache, review_integrity as w
+    from factoryline import review_audits as audit, worker_budget as budget
+
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    paths = [root / f"query_{i}.py" for i in range(64)]
+    raw = dict.fromkeys(paths, b"# no database access\n")
+    raw[paths[0]] = b"import sqlite3\nsqlite3.connect(':memory:').execute('SELECT 1')\n"
+    for path, data in raw.items():
+        path.write_bytes(data)
+    sent = []
+
+    class Pool:
+        def submit(self, fn, *args):
+            sent.append(fn)
+            result = Future()
+            result.set_result(fn(*args))
+            return result
+
+    def prepare():
+        return w.prefetch_python_database(root, paths, raw, stats)
+
+    stats = {"_scan_deadline": budget.monotonic() + 75}
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: True)
+    monkeypatch.setattr(budget, "persistent_spawn_pool", lambda count: Pool())
+    monkeypatch.setattr(w, "_DB_PREFETCH_MIN_BYTES", 1)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *args, **kw: 2)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(cache, "_PCC_DISK_DISABLED", False)
+    monkeypatch.setattr(iq, "_DB_CACHE", {})
+    monkeypatch.setattr(iq, "_DB_CACHE_ORIGINAL", iq._DB_CACHE)
+    monkeypatch.setattr(iq, "_DB_CACHE_BYTES", 0)
+
+    def projection():
+        snapshots = audit._oracle_snapshots(root, paths, raw)
+        inventory = [{"path": p.name, "state": "read", "retained": True} for p in paths]
+        return ce._database_workspace_context(
+            root, raw, audit._security_source_bytes, inventory, snapshots
+        )
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(cache, "_PCC_DISK_DISABLED", True)
+        assert prepare() is None
+        cold = projection()
+    iq._DB_CACHE.clear()
+    assert prepare()[1].result() is None
+    assert len(sent) == 1
+    iq._DB_CACHE.clear()
+    before = cache._PCC_STATS["disk_hits"]
+    assert projection() == cold
+    assert cache._PCC_STATS["disk_hits"] > before
+    assert prepare() is None
+    raw[paths[0]] = raw[paths[0]].replace(b"SELECT 1", b"SELECT 2")
+    paths[0].write_bytes(raw[paths[0]])
+    assert prepare()[1].result() is None
+    assert projection()["graph_digest"] != cold["graph_digest"]
+    raw.pop(paths[-1])
+    assert prepare() is None
+    assert len(sent) == 2
+
+
+def test_scan_warmup_respects_remaining_time_and_memory(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    requests, sent = [], []
+
+    class Pool:
+        def submit(self, fn, *args):
+            sent.append((fn, args))
+
+    def pool(count):
+        requests.append(count)
+        return Pool()
+
+    monkeypatch.setattr(budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *args: 8)
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    memory = {"worker_budget_mib": 16384, "reserved_mib": 4096}
+    monkeypatch.setattr(budget, "cpu_kernel_profile", lambda: memory)
+    raw = bytes(512 * 1024)
+    retained = dict.fromkeys(range(58), raw)
+    stats = {"_scan_deadline": 29, "_prescan": (None, (), (retained,))}
+    scan_pool.warm_scan_pool(stats)
+    assert not requests
+    stats["_scan_deadline"] = 100
+    scan_pool.warm_scan_pool(stats)
+    assert requests == [2] and len(sent) == 2
+    assert all(fn is scan_pool._warm_scan_imports and not args for fn, args in sent)
+    retained.clear()
+    retained.update(dict.fromkeys(range(20), raw))
+    scan_pool.warm_scan_pool(stats)
+    assert requests == [2]
+    # A 29 MiB capture leaves room for one expanded child after parent preparation.
+    memory.update(worker_budget_mib=9491, reserved_mib=2372)
+    retained.update(dict.fromkeys(range(58), raw))
+    scan_pool.warm_scan_pool(stats)
+    assert requests == [2, 1]
+
+
+def test_supervised_scan_avoids_cold_spawn_near_deadline(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: False)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **k: 8)
+    monkeypatch.setattr(scan_pool, "os", _Namespace_refactor(name="nt"))
+    stats = {"_scan_deadline": 29.9}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 1
+        stats["_scan_deadline"] = 30
+        assert scan_pool.spawn_scan_workers(20, 28 << 20) == 1
+        assert scan_pool.spawn_scan_workers(416, 28 << 20) == 8
+    finally:
+        budget._SCAN_STATS.reset(token)
 
 
 def test_spawn_scan_pool_waits_for_measured_break_even(monkeypatch):
@@ -9813,3 +11267,1405 @@ def test_fixed_eval_local_init_call_risk_preserves_same_name_function_and_class(
         assert fc._fixed_eval_builtin_provider_risk(ast.parse(src)) is True
     safe = "def trigger():\n    return 1\nclass trigger:\n    pass\ntrigger()\n"
     assert fc._fixed_eval_builtin_provider_risk(ast.parse(safe)) is False
+
+
+def test_spawn_worker_model_cache_reuses_subchunks_and_rejects_drift(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+
+    files = {}
+    for i in range(64):
+        p = tmp_path / f"mod_{i:02d}.py"
+        data = f"def fn_{i}(x):\n    return x + {i}\n".encode("utf-8")
+        p.write_bytes(data)
+        files[p] = data
+
+    jobs = [(p, (), {}, {}, None) for p in files]
+    model_paths = tuple(files)
+    chunks = scan_snapshot_provider._spawn_scan_chunks(
+        jobs, 4, tmp_path, files, set(), True, {}, model_paths
+    )
+    assert chunks is not None and len(chunks) > 4
+    assert sum(len(ch[6]) for ch in chunks) == 64
+
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    r0 = scan_pool._run_spawned_scan_chunk(chunks[0])
+    assert r0 is not None and len(scan_pool._WORKER_MODEL_CACHE) == 1
+    first_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    r1 = scan_pool._run_spawned_scan_chunk(chunks[1])
+    assert r1 is not None
+    # Sub-chunk 2 reused the exact verified snapshot dict without reparsing.
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is first_entry[1]
+
+    # 1. Source byte drift between sub-chunks forces cache miss and fresh parse.
+    drifted_files = dict(files)
+    first_path = chunks[1][6][0][0]
+    drifted_files[first_path] = b"def drifted():\n    return eval('1')\n"
+    drifted_chunk = (chunks[1][0], drifted_files, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(drifted_chunk) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not first_entry[1]
+
+    # 2. Forged precomputed digest (including None vs "None") misses cache and fails closed.
+    sha0 = hashlib.sha256(files[first_path]).hexdigest()
+    assert (
+        scan_pool._run_spawned_scan_chunk((*chunks[0][:7], {(first_path, sha0): None}))
+        is not None
+    )
+    assert (
+        scan_pool._run_spawned_scan_chunk(
+            (*chunks[1][:7], {(first_path, sha0): "None"})
+        )
+        is None
+    )
+    bad_fp = {(first_path, sha0): "0" * 64}
+    assert scan_pool._run_spawned_scan_chunk((*chunks[0][:7], bad_fp)) is None
+
+    # 3. String-keyed sources do not collide with Path-keyed cached entries.
+    str_chunk = (chunks[1][0], {str(p): d for p, d in files.items()}, *chunks[1][2:])
+    assert scan_pool._run_spawned_scan_chunk(str_chunk) is None
+
+    # 4. In-place AST mutation of cached tree invalidates cache and reparses fresh.
+    scan_pool._WORKER_MODEL_CACHE.clear()
+    assert scan_pool._run_spawned_scan_chunk(chunks[0]) is not None
+    cached_entry = next(iter(scan_pool._WORKER_MODEL_CACHE.values()))
+    mutated_path = chunks[1][6][0][0]
+    cached_entry[1][mutated_path].body.append(ast.parse("x = 1").body[0])
+    assert scan_pool._run_spawned_scan_chunk(chunks[1]) is not None
+    assert next(iter(scan_pool._WORKER_MODEL_CACHE.values()))[1] is not cached_entry[1]
+
+
+@pytest.mark.parametrize("window", [False, True])
+@pytest.mark.parametrize("outcome", ["audited", "unreadable", "nonjson"])
+def test_parent_checkpoint_does_not_claim_child_progress(
+    tmp_path, monkeypatch, window, outcome
+):
+    from concurrent.futures import Future
+    from factoryline import repo_scan_lanes as lanes, worker_budget
+
+    raw = {tmp_path / name: b"pass" for name in ("parent.py", "child.py")}
+    sources = []
+    for path, data in raw.items():
+        path.write_bytes(data)
+        sources.append({"path": path.name, "sha256": lanes.sha256(data).hexdigest()})
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", sources))
+
+    def resume():
+        kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+        kept.start(tmp_path, raw, {})
+        return kept
+
+    monkeypatch.setattr(lanes, "_KEEP_SECONDS", 0)
+    kept = resume()
+    parent, child = raw
+    row = (None, [], "audited")
+    token = worker_budget._SCAN_STATS.set(kept.stats)
+    try:
+        kept._write(spawn_pending=True)
+        worker_budget.scan_file_progress(parent, row)
+        retry = resume()
+        assert list(retry.rows) == [parent.name]
+        assert retry.stats["serial_rows"] is True
+        result = Future()
+        child_row = (
+            (None, [object()], "audited")
+            if outcome == "nonjson"
+            else (None, [], outcome)
+        )
+        result.set_result(([(child, child_row)], None))
+        if window:
+            from factoryline.runtime_audit_stateful import _drain_ready_futures
+
+            assert not _drain_ready_futures(
+                {result: 0}, [result], [None], worker_budget.scan_file_progress
+            )
+        else:
+
+            class Pool:
+                def submit(self, fn, chunk):
+                    return result
+
+            scan_pool._collect_spawned_parts(Pool(), [1])
+        done = resume()
+        accepted = outcome == "audited"
+        assert set(done.rows) == (
+            {parent.name, child.name} if accepted else {parent.name}
+        )
+        assert done.stats["serial_rows"] is not accepted
+    finally:
+        worker_budget._SCAN_STATS.reset(token)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_serial_checkpoint_schedules_small_rows_but_restores_canonical_order(
+    tmp_path, monkeypatch, interrupted
+):
+    from factoryline import context_efficiency as ce, review_audits, worker_budget
+
+    paths = [tmp_path / f"p{i}.py" for i in range(4)]
+    retained = dict(zip(paths, (b"large", b"xx", b"x", b"yy"), strict=True))
+    jobs = [(path, (), {}, {}, None) for path in paths]
+    calls, saved = [], []
+
+    def scan(path, *_):
+        calls.append(path)
+        return None, [{"path": path.name}], "audited"
+
+    def dispatch():
+        return ce._dispatch_security_scan_jobs(
+            review_audits,
+            jobs,
+            scan,
+            review_audits._security_scan_file_snapshot,
+            tmp_path,
+            retained,
+            (),
+            False,
+            None,
+        )
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 1)
+    monkeypatch.setattr(scan_pool, "scan_workers", lambda _: 1)
+    stats = {
+        "_scan_deadline": worker_budget.monotonic() + 50,
+        "serial_rows": interrupted,
+        "keep_row": lambda path, row: saved.append(path),
+    }
+    import os
+
+    events = []
+    progress = worker_budget._SCAN_PROGRESS.set((os.getpid(), events.append))
+    token = worker_budget._SCAN_STATS.set(stats)
+    try:
+        expected = [(p, (None, [{"path": p.name}], "audited")) for p in paths]
+        assert dispatch() == expected
+        assert calls == saved == [paths[2], paths[1], paths[3], paths[0]]
+        sizes = [event for event in events if "slots" in event]
+        expected_event = {"jobs": 4, "slots": 1, "retained_bytes": 10}
+        assert sizes == ([] if interrupted else [expected_event])
+        calls.clear()
+        stats.pop("_scan_deadline")
+        assert dispatch() == expected
+        assert calls == paths
+    finally:
+        worker_budget._SCAN_STATS.reset(token)
+        worker_budget._SCAN_PROGRESS.reset(progress)
+
+
+def test_incomplete_scan_reports_dispatch_inputs_without_releasing_evidence():
+    from factoryline.worker_budget import _ScanProgress
+
+    progress = _ScanProgress({"phase": "Python file analysis"})
+    assert progress.observe(
+        b'CF_SCAN {"jobs":347,"slots":3,"retained_bytes":29791710,"secret":"hidden"}'
+    )
+    assert progress.observe(
+        b'CF_SCAN {"jobs":true,"slots":-1,"retained_bytes":"stale"}'
+    )
+    result = progress.partial(90, True)
+    assert result["state"] == "INCOMPLETE"
+    assert result["deadline"]["dispatch"] == {
+        "jobs": 347,
+        "slots": 3,
+        "retained_bytes": 29791710,
+    }
+    assert not result["static_security"]["audit_coverage"]["complete"]
+
+
+def test_late_single_replica_preserves_every_job_in_order(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from factoryline import worker_budget
+
+    retained = {
+        tmp_path / f"{i}.py": b"#" * size
+        for i, size in enumerate((8500000, 8100000, 7800000, 6200000))
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    source = SimpleNamespace(snapshots=retained)
+    calls = []
+
+    def scan(path, *args):
+        calls.append(path)
+        return None, [{"path": path.name}], "audited"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(worker_budget, "monotonic", lambda: 10)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+
+    def split(*args, **kw):
+        calls.append("split")
+        return None
+
+    monkeypatch.setattr(scan_snapshot_provider, "_spawn_scan_chunks", split)
+    stats = {
+        "_scan_deadline": 39.9,
+        "keep_row": lambda path, row: calls.append(("saved", path)),
+    }
+    token = worker_budget._SCAN_STATS.set(stats)
+    try:
+        args = jobs, tmp_path, retained, (), False, {"source": source}, scan
+        rows = scan_pool.map_scan_jobs_spawned(*args)
+        assert calls == [item for p in reversed(retained) for item in (p, ("saved", p))]
+        assert rows == [(p, (None, [{"path": p.name}], "audited")) for p in retained]
+        calls.clear()
+        stats["_scan_deadline"] = 40
+        scan_pool.map_scan_jobs_spawned(*args)
+        stats["_scan_deadline"] = 39
+        stats.pop("keep_row")
+        scan_pool.map_scan_jobs_spawned(*args)
+        assert calls == ["split", "split"]
+        calls.clear()
+        stats["keep_row"] = lambda *_: None
+        # A large queue still uses the warmed worker even with <30 seconds left.
+        many = [(tmp_path / f"m{i}.py", (), {}, {}, None) for i in range(64)]
+        scan_pool.map_scan_jobs_spawned(many, *args[1:])
+        assert calls == ["split"]
+    finally:
+        worker_budget._SCAN_STATS.reset(token)
+
+
+def test_compressed_whole_project_builds_each_worker_snapshot_once(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+
+    from factoryline import worker_budget
+
+    retained = {tmp_path / f"{i}.py": b"#" * (200 + i) for i in range(96)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    source = SimpleNamespace(snapshots=retained)
+    submitted, progress, sizes, phases = [], [], [], []
+
+    class Pool:
+        def submit(self, fn, chunk):
+            assert chunk[5] == tuple(retained)
+            assert scan_snapshot_provider._restore_scan_sources(chunk[1]) == retained
+            submitted.append(chunk)
+            future = Future()
+            future.set_result(([(job[0], "worker") for job in chunk[6]], None))
+            return future
+
+    def pool(size):
+        sizes.append(size)
+        return Pool()
+
+    # Two child snapshots fit. Their in-flight bound must not collapse the window.
+    monkeypatch.setattr(scan_snapshot_provider, "_SPAWN_WIRE_BYTES", 12_000)
+    monkeypatch.setattr(
+        worker_budget,
+        "scan_progress",
+        lambda **e: phases.extend([e["phase"]] if "phase" in e else []),
+    )
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(
+        scan_pool, "scan_file_progress", lambda p, r: progress.append((p, r))
+    )
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", pool)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {"source": source}, lambda *_: "parent"
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert sizes == [2] and len(submitted) > 2
+    assert all(len(chunk[6]) == 12 for chunk in submitted)
+    assert phases == ["Python spawn analysis"]
+    assert sorted(progress) == sorted(rows)
+    lengths = [len(retained[p]) for p, role in progress if role == "parent"]
+    assert len(progress) == len(jobs) and progress[0][1] == "parent"
+    assert lengths[:12] == sorted(lengths[:12]) and len(lengths) >= 12
+
+
+def test_spawn_windowed_compressed_subchunks_respect_replica_cap_and_fail_closed(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import Future
+
+    from factoryline import worker_budget
+
+    # 64 files * 200 KB = 12.8 MiB (> 8 MiB _SPAWN_WIRE_BYTES -> compressed, replicas=2 at workers=4).
+    retained = {
+        tmp_path / f"big_{i:02d}.py": (f"x = {i}\n" + "#" * 200_000).encode()
+        for i in range(64)
+    }
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    pool_sizes, in_flight_peak = [], [0]
+    active = set()
+
+    class TrackedFuture(Future):
+        def result(self, timeout=None):
+            active.remove(self)
+            return super().result(timeout)
+
+    class BoundedPool:
+        def __init__(self, fail_first=False):
+            self.fail_first = fail_first
+            self.calls = 0
+
+        def submit(self, fn, chunk):
+            self.calls += 1
+            fut = TrackedFuture()
+            active.add(fut)
+            in_flight_peak[0] = max(in_flight_peak[0], len(active))
+            if self.fail_first and self.calls == 1:
+                fut.set_result(None)
+            else:
+                fut.set_result(([(item[0], "worker") for item in chunk[6]], None))
+            return fut
+
+    def scan_local(path, *_):
+        return "parent"
+
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "scan_file_progress", lambda path, row: row)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+
+    def make_pool(size):
+        pool_sizes.append(size)
+        return BoundedPool(fail_first=False)
+
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", make_pool)
+    rows = scan_pool.map_scan_jobs_spawned(
+        jobs, tmp_path, retained, (), True, {}, scan_local
+    )
+    assert rows is not None and [p for p, _ in rows] == list(retained)
+    assert pool_sizes == [2]  # capped to replicas=2 (never expanded to 4!)
+    assert in_flight_peak[0] == 2 and not active
+    assert any(r == "parent" for _, r in rows) and any(r == "worker" for _, r in rows)
+
+    # If a worker sub-chunk returns None while parent succeeded on others, fail closed (return None)
+    # and abort early without submitting all remaining chunks.
+    fail_pool = BoundedPool(fail_first=True)
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", lambda _s: fail_pool)
+    assert (
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, scan_local
+        )
+        is None
+    )
+    assert fail_pool.calls < 4
+
+    # Concurrent spawn lock fails over cleanly to serial instead of sharing the pool.
+    with scan_pool._SPAWN_JOB_LOCK:
+        assert (
+            scan_pool.map_scan_jobs_spawned(
+                jobs, tmp_path, retained, (), True, {}, scan_local
+            )
+            is None
+        )
+
+    # Off-by-one: when scan=None and len(chunks) == replicas + 1, windowed dispatch still engages.
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, None, retained), 2) is True
+    )
+    assert (
+        scan_pool._use_windowed_dispatch([1, 2, 3], (jobs, scan_local, retained), 2)
+        is False
+    )
+
+    # Direct _collect_windowed_batches with max_in_flight=0 clamps to 1 without infinite loop.
+    tiny_pool = BoundedPool(fail_first=False)
+    tiny_chunk = (tmp_path, retained, (), True, {}, None, [jobs[0][:4]])
+    got = scan_pool._collect_windowed_batches(tiny_pool, [tiny_chunk], None, 0)
+    assert len(got) == 1 and got[0] is not None
+
+    # Legitimate parent scan_fn error propagates without retiring the healthy spawn pool.
+    retired = []
+    monkeypatch.setattr(
+        worker_budget, "retire_spawn_pool", lambda *a, **kw: retired.append(a)
+    )
+    monkeypatch.setattr(
+        worker_budget, "persistent_spawn_pool", lambda _s: BoundedPool(fail_first=False)
+    )
+
+    def failing_local(path, *_):
+        raise ValueError("local-boom")
+
+    with pytest.raises(ValueError, match="local-boom"):
+        scan_pool.map_scan_jobs_spawned(
+            jobs, tmp_path, retained, (), True, {}, failing_local
+        )
+    assert retired == []
+
+
+def test_per_file_analysis_fast_paths_preserve_exact_parity(tmp_path):
+    import ast
+    from factoryline import (
+        import_context as ic,
+        intent_quality as iq,
+        review_audits as audit,
+        review_integrity as ri,
+        semantic_credential_sensor as scs,
+    )
+
+    # 1. _fast_implementation_mock_findings preserves production mock detection & fixture/test exclusions.
+    src = (
+        "import pytest\n"
+        "from unittest.mock import MagicMock\n"
+        "def prod():\n"
+        "    return MagicMock()\n"
+        "@pytest.fixture\n"
+        "def fx():\n"
+        "    return MagicMock()\n"
+        "def test_ok():\n"
+        "    return MagicMock()\n"
+    )
+    findings = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(src), src
+    )
+    mock_hits = [f for f in findings if f["code"] == "QUALITY_PRODUCTION_MOCK"]
+    assert len(mock_hits) == 1 and mock_hits[0]["line"] == 4
+    ordered = src + "first = MagicMock()\nsecond = MagicMock()\n"
+    hits = ri.implementation_completeness_findings(
+        "pkg/mod.py", ast.parse(ordered), ordered
+    )
+    assert [f["line"] for f in hits if f["code"] == "QUALITY_PRODUCTION_MOCK"] == [
+        4,
+        10,
+        11,
+    ]
+
+    # 2. _security_scope_request_aliases preserves local import & global shadowing inside functions.
+    req_src = (
+        "import flask as f\n"
+        "def no_imp(x):\n"
+        "    y = x\n"
+        "    return y\n"
+        "def with_imp():\n"
+        "    a = 1\n"
+        "    import django as f\n"
+        "    b = f\n"
+    )
+    tree = ast.parse(req_src)
+    ic.bind_security_call_scopes(tree)
+    fn_no, fn_with = tree.body[1], tree.body[2]
+    token = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(tree)
+    )
+    try:
+        a1 = scs._security_scope_request_aliases(fn_no, {"f": "flask"}, fn_no.body[1])
+        a2 = scs._security_scope_request_aliases_uncached(
+            fn_no, {"f": "flask"}, fn_no.body[1]
+        )
+        assert a1 == a2 == {"f": "flask"}
+        b1 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b1_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[0]
+        )
+        b2 = scs._security_scope_request_aliases(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        b2_u = scs._security_scope_request_aliases_uncached(
+            fn_with, {"f": "flask"}, fn_with.body[2]
+        )
+        assert b1 == b1_u == {} and b2 == b2_u == {"f": "django"}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(token)
+
+    # 3. _prepare_test_oracle_scan skips non-test files but still catches unittest.TestCase in any file.
+    prod_tree = ast.parse("def helper():\n    assert 1 == 1\n")
+    ut_tree = ast.parse(
+        "import unittest\nclass T(unittest.TestCase):\n    def test_empty(self):\n        x = 1\n"
+    )
+    assert audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree) == []
+    ut_findings = audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", ut_tree)
+    assert any(f["code"] == "QUALITY_HOLLOW_TEST" for f in ut_findings)
+
+    # 4. EGM regression: stale oracle fixture sidecars are cleared on non-test skip.
+    prod_tree._oracle_async_runner_fixtures = {"stale": True}
+    prod_tree._oracle_mock_fixture_provenance = {"stale": True}
+    audit._security_scan_tree(tmp_path, tmp_path / "pkg/mod.py", prod_tree)
+    assert not hasattr(prod_tree, "_oracle_async_runner_fixtures")
+    assert not hasattr(prod_tree, "_oracle_mock_fixture_provenance")
+
+    # 5. EGM regression: _security_scope_request_aliases without bind_security_call_scopes
+    # still pops non-import assignment shadowing matching the uncached path.
+    unbound_tree = ast.parse(
+        "import flask as f\ndef shadow():\n    f = object()\n    return f\n"
+    )
+    unbound_fn = unbound_tree.body[1]
+    tok2 = iq._SECURITY_REQUEST_ALIAS_MEMO.set(
+        scs._new_security_request_alias_memo(unbound_tree)
+    )
+    try:
+        u1 = scs._security_scope_request_aliases(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        u2 = scs._security_scope_request_aliases_uncached(
+            unbound_fn, {"f": "flask"}, unbound_fn.body[1]
+        )
+        assert u1 == u2 == {}
+    finally:
+        iq._SECURITY_REQUEST_ALIAS_MEMO.reset(tok2)
+
+    # 6. EGM regression: _valid_owned_roots handles unhashable list roots without TypeError drain.
+    from types import SimpleNamespace
+
+    n = ast.Pass()
+    qf = SimpleNamespace(nodes={id(n): (n, n)})
+    assert scan_pool._valid_owned_roots(qf, [n]) is True
+    assert scan_pool._valid_owned_roots(qf, (n,)) is True
+    assert (n,) in qf.valid_roots
+
+    # 7. EGM regression: _helper_has_oracle keeps outer aliases for comprehension target shadowing.
+    h_tree = ast.parse(
+        "from mod import check\n"
+        "def wrapper():\n"
+        "    check = lambda x: x\n"
+        "    return [check(x) for check in [1, 2]]\n"
+    )
+    assert not audit._helper_has_oracle(
+        {},
+        h_tree.body[1],
+        {"check": "mod.check"},
+        {"check"},
+        unittest_context=False,
+        require_strong=True,
+    )
+
+
+def test_scan_prep_cache_stat_sha_prune_and_readonly_workers(tmp_path):
+    import os
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+
+    from factoryline.runtime_audit_compatibility import ScanPrepReader, sync_scan_prep
+
+    (tmp_path / "pkg").mkdir()
+    first = tmp_path / "pkg/a.py"
+    second = tmp_path / "pkg/b.py"
+    first.write_bytes(b"import os\n")
+    second.write_bytes("x = 'café'\n".encode())
+    paths = ["pkg/a.py", "pkg/b.py"]
+    calls = []
+
+    def extract(rel, raw):
+        calls.append(rel)
+        return {"bytes": len(raw), "lines": raw.count(b"\n")}
+
+    def sync(names, engine="v1", prune=False):
+        return sync_scan_prep(
+            tmp_path, names, extract, engine_fingerprint=engine, prune_missing=prune
+        )
+
+    cold = sync(paths)
+    assert (cold.rebuilt, cold.stat_hits, cold.sha_hits) == (2, 0, 0)
+    assert calls == paths
+    calls.clear()
+    warm = sync(paths)
+    assert (warm.rebuilt, warm.stat_hits, warm.sha_hits) == (0, 2, 0)
+    stat = first.stat()
+    os.utime(first, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000))
+    touched = sync(paths)
+    assert (touched.rebuilt, touched.stat_hits, touched.sha_hits) == (0, 1, 1)
+    assert not calls
+    first.write_bytes(b"import sys\nimport os\n")
+    staged = sync(paths[:1])
+    assert (staged.rebuilt, staged.pruned) == (1, 0)
+
+    def read(rel):
+        with ScanPrepReader(staged.db_path) as reader:
+            result = reader.get(rel)
+            return result.is_ascii, result.summary["lines"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(read, paths * 4)) == [(True, 2), (False, 1)] * 4
+    with ScanPrepReader(staged.db_path) as reader:
+        assert set(reader.get_many(paths + paths)) == set(paths)
+        assert reader.get("missing.py") is None
+        with pytest.raises(sqlite3.OperationalError):
+            reader._conn.execute("DELETE FROM file_prep")
+
+    second.unlink()
+    assert sync(paths, prune=True).pruned == 1
+    calls.clear()
+    assert sync(paths[:1], engine="v2").rebuilt == 1
+    assert calls == paths[:1]
+
+
+def test_load_all_summaries_captured_bytes_override_matching_metadata(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import os
+
+    from factoryline.runtime_audit_compatibility import ScanPrepReader, sync_scan_prep
+
+    path = tmp_path / "a.py"
+    path.write_bytes(b"x = 1\n")
+    stamp = path.stat()
+
+    def sync(raw):
+        return sync_scan_prep(
+            tmp_path,
+            ["a.py"],
+            lambda rel, data: {"value": data.decode()},
+            engine_fingerprint="v1",
+            captured={"a.py": raw},
+        )
+
+    sync(b"x = 1\n")
+    path.write_bytes(b"x = 2\n")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    def unexpected_read(*args):
+        pytest.fail("Captured input must not be read again")
+
+    monkeypatch.setattr(Path, "read_bytes", unexpected_read)
+    changed = sync(b"x = 2\n")
+    assert changed.rebuilt == 1
+    assert sync(b"x = 2\n").stat_hits == 1
+    with ScanPrepReader(changed.db_path) as reader:
+        row = reader.get("a.py")
+        assert row.sha256 == hashlib.sha256(b"x = 2\n").hexdigest()
+        assert row.summary == {"value": "x = 2\n"}
+        assert reader.load_all_summaries() == {"a.py": row.summary}
+
+
+def test_scan_prep_corruption_is_rejected_and_rebuilt(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from factoryline.runtime_audit_compatibility import ScanPrepReader, sync_scan_prep
+
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
+
+    def sync():
+        return sync_scan_prep(
+            tmp_path,
+            ["a.py"],
+            lambda rel, raw: {"bytes": len(raw)},
+            engine_fingerprint="v1",
+        )
+
+    db = sync().db_path
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute("UPDATE file_prep SET summary_json='{}'")
+    with ScanPrepReader(db) as reader, pytest.raises(ValueError, match="Corrupt"):
+        reader.get("a.py")
+    assert sync().rebuilt == 1
+    with ScanPrepReader(db) as reader:
+        assert reader.get("a.py").summary == {"bytes": 6}
+    with closing(sqlite3.connect(db)) as connection, connection:
+        connection.execute(
+            "UPDATE prep_meta SET value='obsolete' WHERE key='schema_version'"
+        )
+    assert sync().rebuilt == 1
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["../a.py", "a/../b.py", "/a.py", r"C:\a.py", r"\\host\share\a.py", "a.py:stream"],
+)
+def test_scan_prep_rejects_traversal(tmp_path, relative):
+    from factoryline.runtime_audit_compatibility import sync_scan_prep
+
+    with pytest.raises(ValueError):
+        sync_scan_prep(
+            tmp_path, [relative], lambda rel, raw: {}, engine_fingerprint="v1"
+        )
+    assert not (tmp_path / ".factory").exists()
+
+
+def test_scan_prep_worker_reader_uri_and_generation_conflicts(tmp_path):
+    from factoryline import runtime_audit_compatibility as prep
+
+    source = tmp_path / "a.py"
+    source.write_bytes(b"x = 1\n")
+    db = tmp_path / "cache #1% folder/records.sqlite3"
+
+    def sync(extract, engine):
+        return prep.sync_scan_prep(
+            tmp_path, ["a.py"], extract, db_path=db, engine_fingerprint=engine
+        )
+
+    sync(lambda rel, raw: {"n": 1}, "v1")
+    with prep._get_worker_reader(str(db)) as reader:
+        assert reader is prep._get_worker_reader(str(db))
+        assert reader.get("a.py").summary == {"n": 1}
+    source.write_bytes(b"x = 2\n")
+
+    def concurrent_extract(rel, raw):
+        sync(lambda name, value: {"n": 2}, "v2")
+        return {"n": 3}
+
+    with pytest.raises(ValueError, match="Concurrent"):
+        sync(concurrent_extract, "v1")
+    with prep._get_worker_reader(str(db)) as reader:
+        assert reader.get("a.py").summary == {"n": 2}
+
+
+def test_extract_file_prep_summary_single_parse_imports_exports_and_triggers(
+    monkeypatch,
+):
+    from factoryline import runtime_audit_compatibility as ras
+
+    calls = []
+    parse = ast.parse
+
+    def count(*args, **kwargs):
+        calls.append(args[0])
+        return parse(*args, **kwargs)
+
+    monkeypatch.setattr(ast, "parse", count)
+    raw = (
+        b"import os\nfrom ..utils import math as m\nfrom . import helper\n"
+        b"__all__ = ['PublicApi']\nclass PublicApi:\n    pass\n"
+        b"def _private_fn(cursor):\n    return cursor.execute('SELECT 1')\n"
+    )
+    path = "factoryline/commerce/refunds.py"
+    result = ras.extract_file_prep_summary(path, raw)
+    assert calls == [raw]
+    assert result["syntax_error"] is False
+    assert result["imports"] == ["factoryline.commerce", "factoryline.utils", "os"]
+    assert result["from_refs"] == [
+        "factoryline.commerce:helper",
+        "factoryline.utils:math",
+    ]
+    assert result["exports"] == ["PublicApi"]
+    assert result["defined_symbols"] == ["PublicApi", "_private_fn"]
+    assert result["has_explicit_all"] is True
+    assert result["triggers"]["sql_sink"] is True
+    assert result["triggers"]["builtins"] is False
+    assert result["triggers"]["subprocess"] is False
+    assert result["unicode"]["is_ascii"] is True
+    assert result["unicode"]["control_hits"] == []
+    assert ras.extract_file_prep_summary(path, raw, tree=parse(raw)) == result
+    assert calls == [raw]
+
+
+def test_extract_file_prep_summary_unicode_parity_bom_and_syntax_error(tmp_path):
+    from factoryline import runtime_audit_compatibility as ras
+
+    raw = b"\xef\xbb\xbf" + "label = 'café'\n# hidden \u202e override\n".encode()
+    result = ras.extract_file_prep_summary("pkg/uni.py", raw)
+    assert result["unicode"] == {
+        "is_ascii": False,
+        "has_utf8_bom": True,
+        "non_ascii_lines": 2,
+        "control_hits": [[2, 9, "U+202E", "Cf", "RLO"]],
+    }
+    broken = ras.extract_file_prep_summary(
+        "pkg/broken.py", b"def broken(:\n    eval(x)\n"
+    )
+    assert broken["syntax_error"] is True
+    assert broken["syntax_error_line"] == 1
+    assert broken["triggers"]["builtins"] is True
+    assert broken["exports"] == []
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/uni.py").write_bytes(raw)
+    stats = ras.sync_scan_prep(
+        tmp_path,
+        ["pkg/uni.py"],
+        ras.extract_file_prep_summary,
+        engine_fingerprint="prep-v1",
+    )
+    with ras.ScanPrepReader(stats.db_path) as reader:
+        item = reader.get("pkg/uni.py")
+        assert not item.is_ascii and item.summary == result
+
+
+def test_extract_file_prep_summary_encoding_dynamic_and_long_lines():
+    from factoryline import runtime_audit_compatibility as ras
+
+    raw = b"# coding: latin-1\nnom = 'caf\xe9'\nfrom .other import *\nimport_module('pkg')\n"
+    result = ras.extract_file_prep_summary("pkg/module.py", raw)
+    assert not result["syntax_error"]
+    assert result["exports"] == ["nom"]
+    assert result["star_imports"] == ["pkg.other"]
+    assert result["has_dynamic_import"] and result["triggers"]["dynamic_import"]
+    line = ("#" + "a" * 300 + "\u200b").encode()
+    prior = ras._prep_cached_line.cache_info()
+    long = ras.extract_file_prep_summary("a.py", line)
+    assert long["unicode"]["control_hits"] == [[1, 301, "U+200B", "Cf", "BN"]]
+    assert ras._prep_cached_line.cache_info() == prior
+
+
+def _diff_fixture_git(root, *args):
+    import subprocess
+
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def _diff_fixture_repo(root, count):
+    _diff_fixture_git(root, "init", "-b", "main")
+    _diff_fixture_git(root, "config", "user.email", "ci@example.com")
+    _diff_fixture_git(root, "config", "user.name", "CI")
+    (root / "pkg").mkdir()
+    paths = [f"pkg/mod_{index:03d}.py" for index in range(count)]
+    for index, name in enumerate(paths):
+        (root / name).write_bytes(f"VAL = {index}\n".encode())
+    _diff_fixture_git(root, "add", ".")
+    _diff_fixture_git(root, "commit", "-m", "initial")
+    _diff_fixture_git(root, "checkout", "-b", "feat/diff")
+    return paths
+
+
+def test_diff_first_scan_1_file_under_5s_preserves_prep_cache_and_reuses_verdict(
+    tmp_path, monkeypatch
+):
+    import hashlib
+    import os
+    import time
+
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import runtime_audit_compatibility as ras
+
+    paths = _diff_fixture_repo(tmp_path, 200)
+    seeded = ras.sync_scan_prep(
+        tmp_path,
+        paths,
+        ras.extract_file_prep_summary,
+        engine_fingerprint="eng-v1",
+        prune_missing=True,
+    )
+    edited = tmp_path / paths[42]
+    edited.write_bytes(b"VAL = 999\n")
+    calls = []
+
+    def audit(*, rel_posix, record, reader, repo_root, opts):
+        assert reader.get(paths[0]) is not None
+        calls.append(rel_posix)
+        return {"file": rel_posix, "sha256": record.sha256, "findings": []}
+
+    entry = "factoryline.test:stub"
+    monkeypatch.setitem(ras._WORKER_CALLABLES, entry, audit)
+
+    def scan(options=None):
+        return lanes.run_diff_first_scan(
+            repo_root=tmp_path,
+            all_tracked_paths=paths,
+            entry_spec=entry,
+            engine_fingerprint="eng-v1",
+            full=False,
+            scan_opts=options,
+        )
+
+    start = time.perf_counter()
+    first = scan()
+    assert time.perf_counter() - start < 5.0
+    assert first.mode == "diff" and first.target_paths == [paths[42]]
+    assert not first.used_pool and not first.timed_out and not first.remaining
+    assert first.reused_count == 0 and len(first.audited) == 1
+    with ras.ScanPrepReader(seeded.db_path) as reader:
+        assert set(reader.get_many([paths[0], paths[-1]])) == {paths[0], paths[-1]}
+    second = scan()
+    assert second.reused_count == 1 and second.audited == first.audited
+    assert calls == [paths[42]]
+
+    stamp = edited.stat()
+    edited.write_bytes(b"VAL = 888\n")
+    os.utime(edited, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    changed = scan()
+    assert changed.reused_count == 0
+    assert changed.audited[0]["sha256"] == hashlib.sha256(b"VAL = 888\n").hexdigest()
+    assert scan().reused_count == 1
+    options = {"profile": "strict"}
+    assert scan(options).reused_count == 0
+    assert scan(options).reused_count == 1
+    assert calls == [paths[42]] * 3
+
+
+def test_diff_first_scan_rejects_new_source_at_checkpoint(tmp_path, monkeypatch):
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline import runtime_audit_compatibility as ras
+
+    paths = _diff_fixture_repo(tmp_path, 2)
+    (tmp_path / paths[0]).write_bytes(b"VAL = 987\n")
+
+    def audit(*, rel_posix, record, **kwargs):
+        return {"file": rel_posix, "sha256": record.sha256, "findings": []}
+
+    entry = "factoryline.test:scope_change"
+    monkeypatch.setitem(ras._WORKER_CALLABLES, entry, audit)
+    with pytest.raises(ValueError, match="Workspace scope changed"):
+        lanes.run_diff_first_scan(
+            repo_root=tmp_path,
+            all_tracked_paths=paths,
+            entry_spec=entry,
+            engine_fingerprint="eng-v1",
+            checkpoint_hook=lambda _: (tmp_path / "new.py").write_text("x = 1"),
+        )
+
+
+def test_collect_changed_scan_paths_covers_branch_staged_unstaged_and_untracked(
+    tmp_path,
+):
+    from factoryline import repo_scan_lanes as lanes
+
+    paths = _diff_fixture_repo(tmp_path, 10)
+    for index in (1, 2, 3):
+        (tmp_path / paths[index]).write_bytes(f"VAL = {100 + index}\n".encode())
+        if index != 3:
+            _diff_fixture_git(tmp_path, "add", paths[index])
+        if index == 1:
+            _diff_fixture_git(tmp_path, "commit", "-m", "branch change")
+    (tmp_path / "pkg/brand_new.py").write_bytes(b"VAL = 104\n")
+    (tmp_path / "README.md").write_bytes(b"ignore me\n")
+    scope = lanes.collect_changed_scan_paths(tmp_path)
+    assert scope is not None
+    assert scope.paths == ["pkg/brand_new.py", *paths[1:4]]
+
+
+def test_worker_model_prefetch_guards_eviction_and_precomputed_verification(
+    tmp_path, monkeypatch
+):
+    import ast
+    import hashlib
+    from factoryline import audit_action_refs as aar
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import review_audits as audit
+    from factoryline import review_integrity as ras
+    from factoryline import worker_budget as wb
+
+    from factoryline import runtime_audit_stateful as models
+
+    monkeypatch.setattr(models, "_WORKER_MODEL_CACHE", {})
+    monkeypatch.setattr(models, "_WORKER_PARSE_CACHE", {})
+    monkeypatch.setattr(wb, "_SPAWN_POOL_FAILURE", None)
+    # Serial, fork and busy single-worker pools cannot host a spare model.
+    files = [tmp_path / f"m{i}.py" for i in range(64)]
+    retained = {p: f"x = {i}\n".encode() for i, p in enumerate(files)}
+    stats = {"_scan_deadline": wb.monotonic() + 90.0}
+    submitted = []
+
+    class _FakePool:
+        def submit(self, *args, **kwargs):
+            from concurrent.futures import Future
+
+            submitted.append(args)
+            return Future()
+
+    monkeypatch.setattr(wb, "persistent_spawn_pool", lambda *a, **kw: _FakePool())
+    monkeypatch.setattr(aar, "scan_workers", lambda _n: 4)
+    assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is None
+    assert not submitted
+
+    monkeypatch.setattr(aar, "scan_workers", lambda _n: 1)
+    monkeypatch.setattr(aar, "spawn_scan_workers", lambda *_: 1)
+    assert ras.prefetch_worker_model(tmp_path, files, retained, stats) is None
+    assert not submitted
+
+    monkeypatch.setattr(aar, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(
+        provider, "_spawn_sources", lambda r, w, parent=False: (1, dict(r))
+    )
+    assert (
+        ras.prefetch_worker_model(tmp_path, files, retained, stats, busy=True) is None
+    )
+    assert not submitted
+    future = ras.prefetch_worker_model(tmp_path, files, retained, stats)
+    assert len(submitted) == 1 and future is not None
+    future.set_exception(OSError("prefetch unavailable"))
+    assert stats["worker_prefetch"] == "failed"
+    assert "_worker_model_warm" not in stats
+
+    # 2. _warm_worker_model evicts resident _WORKER_MODEL_CACHE before expanding,
+    #    and _resolve_worker_model hits _WORKER_PARSE_CACHE for actual model_paths (even with SyntaxError sibling).
+    p_ok = tmp_path / "ok.py"
+    p_bad = tmp_path / "bad.py"
+    small = {p_ok: b"a = 1\n", p_bad: b"def (\n"}
+    models._WORKER_MODEL_CACHE[("stale",)] = ("old",)
+    assert (
+        ras._warm_worker_model(tmp_path, small, (p_ok, p_bad), 8 * 1024 * 1024) is True
+    )
+    assert ("stale",) not in models._WORKER_MODEL_CACHE
+
+    warmed_tree = next(iter(models._WORKER_PARSE_CACHE.values()))[1][p_ok]
+    t_ok = ast.parse(small[p_ok])
+    fp_ok = audit._oracle_tree_fingerprint(t_ok)
+    sha_ok = hashlib.sha256(small[p_ok]).hexdigest()
+    precomputed = {(p_ok, sha_ok): fp_ok}
+    items = [(p_ok, (), {}, {})]
+    resolved = models._resolve_worker_model(
+        audit,
+        tmp_path,
+        small,
+        (p_ok,),
+        precomputed,
+        items,
+        provider._own_security_snapshot,
+        provider._restore_scan_sources,
+        ras._spawn_snapshots,
+        True,
+    )
+    assert resolved is not None
+    _, snapshots, fingerprints, _, model, _, cache_hit = resolved
+    assert snapshots[p_ok] is warmed_tree
+    assert cache_hit is False and fingerprints == {p_ok: fp_ok}
+
+    # 3. Tampered precomputed fingerprint is rejected fail-closed by _worker_owner_skip.
+    tampered = {p_ok: "0" * 64}
+    skip, verified, rejected = models._worker_owner_skip(
+        audit,
+        tmp_path,
+        False,
+        True,
+        precomputed,
+        model,
+        snapshots,
+        tampered,
+        items,
+        provider._own_security_snapshot,
+    )
+    assert rejected is True and skip is False and verified is None
+
+    # 4. Valid precomputed fingerprint verifies check_paths and skips redundant 424-file owner pass.
+    skip, verified, rejected = models._worker_owner_skip(
+        audit,
+        tmp_path,
+        False,
+        True,
+        precomputed,
+        model,
+        snapshots,
+        fingerprints,
+        items,
+        provider._own_security_snapshot,
+    )
+    assert rejected is False and skip is True and verified == {p_ok}
+
+
+def test_worker_rejects_bad_unpinned_provider_fingerprint(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from factoryline import review_integrity as ras, review_audits as audit
+    from factoryline import credential_role_constructor_provider as provider
+
+    from factoryline import runtime_audit_stateful as models
+
+    monkeypatch.setattr(models, "_WORKER_MODEL_CACHE", {})
+    monkeypatch.setattr(models, "_WORKER_PARSE_CACHE", {})
+    src, dep = tmp_path / "m.py", tmp_path / "dep.py"
+    raw = {src: b"import dep\nresult = dep.value\n", dep: b"value = 1\n"}
+    items = [(src, (), {}, {})]
+    stale = {(dep, sha256(raw[dep]).hexdigest()): "0" * 64}
+    for warm in (False, True):
+        if warm:
+            assert ras._warm_worker_model(tmp_path, raw, tuple(raw), 1024)
+        result = models._resolve_worker_model(
+            audit,
+            tmp_path,
+            raw,
+            tuple(raw),
+            stale,
+            items,
+            provider._own_security_snapshot,
+            provider._restore_scan_sources,
+            ras._spawn_snapshots,
+            True,
+        )
+        if result is not None:
+            _, trees, fps, _, model, _, hit = result
+            _, _, rejected = models._worker_owner_skip(
+                audit,
+                tmp_path,
+                hit,
+                True,
+                stale,
+                model,
+                trees,
+                fps,
+                items,
+                provider._own_security_snapshot,
+            )
+            assert rejected
+
+
+def test_oracle_shared_load_keeps_original_ancestor():
+    from factoryline import review_audits as audit
+
+    fn = ast.parse("def test_f():\n    return x + x\n").body[0]
+    expr = fn.body[0].value
+    expr.right.ctx = expr.left.ctx
+    parents = audit._oracle_ancestor_map(fn.body, fn, skip_nested=True)
+    assert parents[id(expr.left.ctx)][-1][0] is expr.left
+
+
+def test_collect_oracle_refs_and_precomputed_alias_closure_parity(monkeypatch):
+    import ast
+    from factoryline import context_efficiency as ce
+    from factoryline import review_audits as audit
+    from factoryline import security_effect_audit as sea
+
+    # 1. _collect_oracle_refs handles aliases, nested Constant ASTs, ctx _fields overrides,
+    #    slotted subclasses, and monkeypatched ast.iter_child_nodes.
+    fn = ast.parse("def f():\n    import pkg.mod as m\n    return helper(x)\n").body[0]
+    aliases = {"helper": "real_helper"}
+    assert sea._collect_oracle_refs(fn, aliases) == {
+        "helper",
+        "real_helper",
+        "x",
+        "pkg",
+    }
+
+    secret_name = ast.Name(id="sneaky", ctx=ast.Load())
+    assert "sneaky" in sea._collect_oracle_refs(ast.Constant(value=secret_name), {})
+    assert "sneaky" in sea._collect_oracle_refs(ast.Constant(value=[secret_name]), {})
+
+    ctx_override = ast.Load()
+    ctx_override._fields = ("hidden",)
+    ctx_override.hidden = secret_name
+    assert "sneaky" in sea._collect_oracle_refs(ast.Name(id="x", ctx=ctx_override), {})
+
+    class SlottedName(ast.Name):
+        __slots__ = ()
+
+        def __init__(self):
+            pass
+
+        id = "slotted_id"
+        ctx = ast.Load()
+
+    assert "slotted_id" in sea._collect_oracle_refs(SlottedName(), {})
+
+    orig_iter = ast.iter_child_nodes
+    fired = []
+
+    def fake_iter(n):
+        if type(n) is ast.Load and not fired:
+            fired.append(True)
+            return (secret_name,)
+        return orig_iter(n)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ast, "iter_child_nodes", fake_iter)
+        got = sea._collect_oracle_refs(ast.Load(), {})
+    assert "sneaky" in got and fired == [True]
+
+    # 2. _module_import_aliases_are_closed with precomputed nodes/parents matches default.
+    mod = ast.parse("import pytest\ndef test_a():\n    pytest.raises(ValueError)\n")
+    nodes = ce._bounded_ast_nodes(mod)
+    parents = ce._ast_parent_map(nodes)
+    assert ce._module_import_aliases_are_closed(
+        mod, "pytest", audit, api="pytest.raises"
+    ) == ce._module_import_aliases_are_closed(
+        mod, "pytest", audit, api="pytest.raises", nodes=nodes, parents=parents
+    )
+    assert parents == {
+        id(child): parent for parent in nodes for child in ast.iter_child_nodes(parent)
+    }
+
+
+def test_review_policy_path_preserves_broken_local_policy(tmp_path):
+    from factoryline import review_policy_path
+
+    name = "review-audits.json"
+    assert review_policy_path(tmp_path) is None
+    (tmp_path / name).touch()
+    assert review_policy_path(tmp_path) == name
+    (tmp_path / ".factory" / name).mkdir(parents=True)
+    assert review_policy_path(tmp_path) == ".factory/" + name
+    assert review_policy_path(tmp_path, name) == name
+
+
+def test_registry_helpers_current_detects_replacement(monkeypatch):
+    from factoryline import (
+        credential_role_constructor_provider as provider,
+        finite_capture,
+    )
+    from factoryline.credential_role_paths import registry_helpers_current
+
+    audit = object()
+    helpers = (
+        None,
+        None,
+        finite_capture._provider_paths,
+        finite_capture._provider_alias_bindings,
+    )
+    epoch = tuple(map(provider._helper_identity, helpers))
+    assert registry_helpers_current(audit, epoch)
+    monkeypatch.setattr(provider, "_provider_paths", object())
+    assert not registry_helpers_current(audit, epoch)
+
+
+def test_contextual_pattern_hits_preserves_live_call():
+    import re
+    from factoryline.polyglot_policy_audit import contextual_pattern_hits
+
+    rule = dict(
+        rule_id="PHP-EVAL-001",
+        _re=re.compile(r"eval\("),
+        severity="error",
+        message="example",
+    )
+    lines = ["$label = 'eval(x)';", "$label = 'eval(x)'; eval(x)"]
+    quoted, mixed = contextual_pattern_hits(lines, [(0, rule), (1, rule)], "php")
+    assert quoted[1]["severity"] == "warning"
+    assert mixed[1]["severity"] == "error"
+
+
+def test_source_matches_requires_complete_capture():
+    from factoryline.protocol import source_matches
+
+    item = {"bytes": 1, "sha256": "a" * 64}
+    assert source_matches(item, {"bytes": 1})
+    for change in ({"bytes": True}, {"sha256": "b" * 64}, {"truncated": True}):
+        assert not source_matches(item, {**item, **change})
+
+
+def test_sensor_language_rejects_conflicting_interpreter():
+    from factoryline.security_sensors.core import sensor_language
+
+    assert sensor_language("run", b"#!/bin/sh\n", None) == "shell"
+    assert sensor_language("run.sh", b"#!/usr/bin/python3\n", "shell") is None
+
+
+def test_shell_launcher_checks_digest_after_shebang_removed(tmp_path):
+    from factoryline.security_sensors.core import shell_launcher
+
+    path = tmp_path / "run"
+    path.write_bytes(b"#!/bin/sh\n")
+    assert shell_launcher(tmp_path, path)
+    path.write_bytes(b"plain\n")
+    with pytest.raises(ValueError, match="captured snapshot"):
+        shell_launcher(tmp_path, path, "0" * 64)
+
+
+def test_model_warmup_scope_restores_outer_on_error():
+    from factoryline import review_integrity as state
+
+    original = state._MODEL_TASKS.get()
+    closed = []
+    with state.model_warmup_scope():
+        outer = state._MODEL_TASKS.get()
+        outer.callback(closed.append, "outer")
+        with pytest.raises(RuntimeError, match="abort"):
+            with state.model_warmup_scope():
+                state._MODEL_TASKS.get().callback(closed.append, "inner")
+                raise RuntimeError("abort")
+        assert closed == ["inner"]
+        assert state._MODEL_TASKS.get() is outer
+    assert closed == ["inner", "outer"]
+    assert state._MODEL_TASKS.get() is original
+
+
+def test_remember_import_roots_nested_suites_and_mutable_input():
+    import hashlib
+    from factoryline import runtime_audit_stateful as state
+
+    raw = (
+        b"try:\n    import pkg.sub as alias\n"
+        b"except ImportError:\n    from fallback.mod import x\n"
+        b"finally:\n    from . import local\n"
+    )
+    digest = hashlib.sha256(raw).hexdigest()
+    tree = ast.parse(raw)
+    state.remember_import_roots(tree, bytearray(raw), digest)
+    assert tree not in state._PROVIDER_ROOTS
+    state.remember_import_roots(tree, raw, digest)
+    assert state._PROVIDER_ROOTS[tree] == (
+        digest,
+        frozenset({"pkg", "fallback", "local"}),
+    )
+
+
+def test_run_prewarm_child_filters_progress_and_restores_on_failure(capsys):
+    from factoryline import worker_budget as budget
+
+    original = budget._SCAN_PROGRESS.get()
+
+    def attempt(gain):
+        budget.scan_progress(phase="private")
+        budget.scan_progress(checkpoint_gain=gain)
+        raise RuntimeError("abort")
+
+    with pytest.raises(RuntimeError, match="abort"):
+        budget.run_prewarm_child(attempt, 2)
+    assert budget._SCAN_PROGRESS.get() is original
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines() == ['CF_SCAN {"checkpoint_gain": 2}']
+
+
+def test_pack_scan_sources_preserves_order_and_binary_bindings():
+    import hashlib
+    import zlib
+    from factoryline.worker_budget import pack_scan_sources
+
+    retained = {f"{i}.py": bytes([255, 0]) * i for i in reversed(range(17))}
+    bindings, packed = pack_scan_sources(retained, 4)
+    assert list(bindings) == list(packed) == list(retained)
+    for path, raw in retained.items():
+        assert bindings[path] == (len(raw), hashlib.sha256(raw).digest())
+        assert zlib.decompress(packed[path]) == raw
+
+
+def test_warm_scan_workers_reuse_large_tail_until_deadline(monkeypatch):
+    from factoryline import worker_budget as budget
+
+    monkeypatch.setattr(budget, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(budget, "spawn_pool_running", lambda: True)
+    monkeypatch.setattr(budget, "optimal_worker_count", lambda *a, **k: 8)
+    monkeypatch.setattr(scan_pool, "os", _Namespace_refactor(name="nt"))
+    stats = {"_scan_deadline": 40}
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        assert scan_pool.spawn_scan_workers(10, 1 << 20) == 8
+        assert scan_pool.spawn_scan_workers(10, 63 * 1024) == 1
+        stats["_scan_deadline"] = 39.9
+        assert scan_pool.spawn_scan_workers(10, 1 << 20) == 1
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_spawn_scan_reuses_smaller_warm_pool_without_repacking(tmp_path, monkeypatch):
+    from factoryline import runtime_audit_stateful as state, worker_budget as budget
+
+    pool = _Namespace_refactor(_max_workers=1)
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 8)
+    retained = {tmp_path / f"f{i}.py": b"x = 1\n" for i in range(10)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    wire = "a" * 64
+    stats = {
+        "_scan_deadline": budget.monotonic() + 90,
+        "worker_prefetch": "ready",
+        "_resident_scan": (id(pool), state._sources_cache_digest(retained), wire),
+    }
+    dispatched = []
+
+    def capture(owner, chunks, local, *, max_in_flight):
+        dispatched.append((owner, [chunk[1] for chunk in chunks], max_in_flight))
+
+    monkeypatch.setattr(scan_pool, "_collect_spawned_parts", capture)
+    args = jobs, tmp_path, retained, (), True, None, lambda *_: None
+    token = budget._SCAN_STATS.set(stats)
+    try:
+        scan_pool.map_scan_jobs_spawned(*args)
+        assert dispatched == [(pool, [wire, wire], 1)]
+        retained[jobs[0][0]] = b"x = 2\n"
+        scan_pool.map_scan_jobs_spawned(*args)
+        assert dispatched[1] == (pool, [retained, retained], 1)
+    finally:
+        budget._SCAN_STATS.reset(token)
+
+
+def test_spawn_scan_oversized_pool_preserves_active_warmup(monkeypatch, tmp_path):
+    from factoryline import worker_budget as budget
+
+    closed = []
+    pool = _Namespace_refactor(_max_workers=2, shutdown=lambda **kw: closed.append(kw))
+    monkeypatch.setattr(budget, "_SPAWN_POOL", pool)
+    monkeypatch.setattr(budget, "_SPAWN_POOL_FAILURE", None)
+    monkeypatch.setattr(scan_pool, "spawn_scan_workers", lambda *_: 4)
+    monkeypatch.setattr(scan_pool, "_spawn_replica_limit", lambda *_: 1)
+    retained = {tmp_path / f"f{i}.py": b"x = 1\n" for i in range(10)}
+    jobs = [(p, (), {}, {}, None) for p in retained]
+    dispatch = []
+
+    def capture(chunks, jobs, retained, replicas, scan):
+        dispatch.append((budget._SPAWN_POOL, len(chunks), replicas))
+
+    monkeypatch.setattr(scan_pool, "_dispatch_spawn_chunks", capture)
+    token = budget._SCAN_STATS.set({"_scan_deadline": budget.monotonic() + 90})
+    try:
+        scan_pool.map_scan_jobs_spawned(jobs, tmp_path, retained, (), True, None, bool)
+        assert not dispatch and not closed
+        assert budget._SPAWN_POOL is pool
+        assert budget.spawn_pool_failure() is None
+    finally:
+        budget._SCAN_STATS.reset(token)

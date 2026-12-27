@@ -70,7 +70,9 @@ If `candidate` omits `require_auth` entirely, the pattern audit also shows which
 
 ## Set up a reviewed policy
 
-Save the Python example above as `app.py`, then save this policy as `.factory/review-audits.json`. For real use, choose sensitive operations, peer functions and required guards with a human reviewer. Start with one security-critical flow rather than a long generated checklist.
+Save the Python example above as `app.py` and the policy below as `review-audits.json` in the project root. Commit that file for shared reviews. Choose sensitive operations, peer functions and required guards with a human reviewer.
+
+An explicit `--policy` takes priority. Otherwise CF checks for the local `.factory/review-audits.json` first and uses the shared file only when the local file is absent. A broken local policy stops the audit. Repair declarations can name the shared file. The private `.factory` directory stays protected.
 
 ```json
 {

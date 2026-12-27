@@ -5663,6 +5663,113 @@ def workspace(root: Path, body: str = "require_auth()\nstore.delete()") -> Path:
     return path
 
 
+def test_project_review_policy_reaches_scan_without_private_state(tmp_path):
+    from factoryline.repo_scan_lanes import _pattern_guard_path_lane
+
+    local = workspace(tmp_path)
+    project = local.rename(tmp_path / "review-audits.json")
+    local.parent.rmdir()
+    result = audit_code(tmp_path)
+    assert result == audit_code(tmp_path, project.name)
+    assert result["state"] == "no_structural_findings"
+    assert review_change(tmp_path, changed=["app.py"])["code_audits"] == result
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "PASS"
+    assert not local.parent.exists()
+    with pytest.raises(ReviewAuditError):
+        audit_code(tmp_path, ".factory/review-audits.json")
+    workspace(tmp_path, "store.delete()")
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "BLOCKED"
+    assert audit_code(tmp_path)["state"] == "findings"
+
+
+def test_staged_review_policy_uses_only_the_pinned_index(tmp_path):
+    import subprocess
+    import time
+    from factoryline import first_lap, repo_coordination, review_audits
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "false")
+    name = "review-audits.json"
+    local = workspace(tmp_path)
+    local.rename(tmp_path / name)
+    git("add", "app.py", name)
+    deadline = time.monotonic() + 30
+    digest = hashlib.sha256(git("show", ":" + name)).hexdigest()
+    row = {
+        "omitted": 0,
+        "file_policy": {
+            "state": "OBSERVED",
+            "counts": {"json": 1},
+            "gaps": 0,
+            "leads": [],
+            "files": [{"path": name, "handling": "json", "sha256": digest}],
+        },
+        "text_integrity": {
+            "coverage": {"json": {"checked": 1, "matched": 1, "failed": 0}},
+            "omitted_count": 0,
+        },
+    }
+
+    def check():
+        raw = git(*repo_coordination._INDEX_DIFF)
+        scope = {
+            "captured": [{"path": name, "sha256": digest}],
+            "change_sha256": hashlib.sha256(raw).hexdigest(),
+        }
+        return first_lap.discharge_checked_markdown(
+            [".json"],
+            ["app.py", name],
+            row,
+            "warn",
+            {"staged_scope": scope},
+            (tmp_path, deadline),
+            review=review_audits,
+        )
+
+    workspace(tmp_path, "store.delete()")
+    assert check() == []
+    source = hashlib.sha256(git("show", ":app.py")).hexdigest()
+    assert row["review_policy_checks"]["sources"] == {"app.py": source}
+    git("add", "app.py")
+    workspace(tmp_path)
+    assert check() == [".json"]
+    assert "review_policy_checks" not in row
+    git("add", "app.py")
+    row["file_policy"]["files"][0]["sha256"] = "0" * 64
+    assert check() == [".json"]
+
+
+def test_default_policy_change_during_review_is_detected(tmp_path, monkeypatch):
+    from factoryline import review_audits
+
+    local = workspace(tmp_path)
+    shared = local.rename(tmp_path / "review-audits.json")
+    original = review_audits._run
+
+    def change_policy(*args):
+        local.write_bytes(shared.read_bytes())
+        return original(*args)
+
+    monkeypatch.setattr(review_audits, "_run", change_policy)
+    with pytest.raises(ReviewAuditError, match="selection changed"):
+        audit_code(tmp_path)
+    assert audit_code(tmp_path, shared.name)["state"] == "no_structural_findings"
+
+
+def test_broken_local_policy_cannot_fall_through_to_project(tmp_path):
+    from factoryline.repo_scan_lanes import _pattern_guard_path_lane
+
+    local = workspace(tmp_path)
+    local.rename(tmp_path / "review-audits.json")
+    local.write_text("{}", encoding="utf-8")
+    with pytest.raises(ReviewAuditError):
+        audit_code(tmp_path)
+    assert _pattern_guard_path_lane(tmp_path, 1)["state"] == "BLOCKED"
+
+
 def test_missing_peer_call_has_exact_peer_evidence(tmp_path):
     workspace(tmp_path, "store.delete()")
     result = audit_code(tmp_path, tool="patterns")

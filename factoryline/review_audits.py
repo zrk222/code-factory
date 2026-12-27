@@ -15,6 +15,7 @@ from .atomic_review_audit import (
     scan_retention_options,
     retain_native_observations,
 )
+from . import review_policy_path
 from .import_context import (
     _FUNCTION_NODES,
     _iter_ast_nodes as _iter_ast_nodes,
@@ -22,7 +23,7 @@ from .import_context import (
     _bound_names as _bound_names,
     provider_imports,
 )
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -75,7 +76,12 @@ from .audit_action_refs import (
     with_captured_declaration_proof as with_decl_proof,
 )
 from .finite_capture import closed_shell_finding, shell_execution_calls
-from .security_effect_audit import SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES
+from .security_effect_audit import (
+    SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES,
+    _SHARED_AST_LEAVES,
+    _collect_oracle_refs,
+)
+from .test_callback_closure import _oracle_body_layout
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
@@ -96,32 +102,27 @@ from . import fast_ast_nodes
 from .audit_action_refs import blocked_security_scan_report
 from .audit_action_refs import seal_security_scan
 from .audit_action_refs import static_scan_cache_clear
-from .import_context import import_source_symbol
-from .import_context import structural_ast_fingerprint
+from .import_context import import_source_symbol, structural_ast_fingerprint
 from .intent_quality import _mock_scope_binding
 from .review_integrity import _direct_vacuous_assertions
 from .review_integrity import _source_name_aliases
-from .review_integrity import assigned_sync_function_call
-from .review_integrity import callback_argument
+from .review_integrity import assigned_sync_function_call, callback_argument
 from .review_integrity import decode_structural_context
 from .review_integrity import encode_structural_context
-from .review_integrity import mock_patch_dict_slot
-from .review_integrity import redirect_source_findings
+from .review_integrity import mock_patch_dict_slot, redirect_source_findings
 from .review_integrity import remember_direct_constant_assignment
 from .review_integrity import shell_execution_enabled
 from .review_integrity import structural_oracle_finding
 from .review_integrity import test_execution_findings
 from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
-from .runtime_audit_integrity import tenant_scope_read
-from .runtime_audit_integrity import validate_tenant_scopes
+from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
 from .security_configuration import _keyword
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
 )
 from .semantic_credential_sensor import security_evals as evaluate
-from .source_provenance import credential_role_witness
-from .source_provenance import exception_capture_call
+from .source_provenance import credential_role_witness, exception_capture_call
 from .source_provenance import literal_credential_candidate
 import builtins
 
@@ -261,6 +262,7 @@ def _name(node: ast.AST) -> str:
 
 
 _BODY_SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _body_nodes(node: ast.AST):
@@ -312,7 +314,7 @@ def _symbol(tree: ast.Module, symbol: str):
     return selected
 
 
-def _target(root: Path, value: Any, cache: dict):
+def _target(read, value: Any, cache: dict):
     if not isinstance(value, dict) or set(value) != {"path", "symbol"}:
         raise ReviewAuditError("Target requires exactly path and symbol.")
     path, symbol = value["path"], value["symbol"]
@@ -330,7 +332,7 @@ def _target(root: Path, value: Any, cache: dict):
             raise ReviewAuditError(
                 "At most 64 source files may be inspected per policy."
             )
-        data, binding = _read(root, path)
+        data, binding = read(path)
         tree = ast.parse(data, filename=path)
         if sum(1 for _ in ast.walk(tree)) > 10000:
             raise ReviewAuditError(f"AST node limit exceeded: {path}")
@@ -585,13 +587,13 @@ def _policy_parts(policy: dict) -> tuple[list, list]:
 
 
 def _prepare_pattern(
-    root: Path, value: dict, cache: dict, seen: set[str]
+    read, value: dict, cache: dict, seen: set[str]
 ) -> tuple[dict, list, set[str]]:
     rule = _rule(value, seen, {"members", "required_calls"})
     calls = _call_names(rule["required_calls"])
     if not isinstance(rule["members"], list) or not 2 <= len(rule["members"]) <= 32:
         raise ReviewAuditError("Pattern groups require 2..32 peers.")
-    members = [_target(root, item, cache) for item in rule["members"]]
+    members = [_target(read, item, cache) for item in rule["members"]]
     if len({(target["path"], target["symbol"]) for target, _ in members}) != len(
         members
     ):
@@ -599,18 +601,18 @@ def _prepare_pattern(
     return rule, members, calls
 
 
-def _prepare_effect(root: Path, value: dict, cache: dict, seen: set[str]) -> tuple:
+def _prepare_effect(read, value: dict, cache: dict, seen: set[str]) -> tuple:
     rule = _rule(value, seen, {"target", "guard_call", "effect_call"})
     _call_names([rule["guard_call"], rule["effect_call"]])
-    target, node = _target(root, rule["target"], cache)
+    target, node = _target(read, rule["target"], cache)
     return rule, target, node
 
 
-def _prepare(root: Path, policy: dict, cache: dict) -> tuple[list, list]:
+def _prepare(read, policy: dict, cache: dict) -> tuple[list, list]:
     groups, effects = _policy_parts(policy)
     seen: set[str] = set()
-    patterns = [_prepare_pattern(root, value, cache, seen) for value in groups]
-    guards = [_prepare_effect(root, value, cache, seen) for value in effects]
+    patterns = [_prepare_pattern(read, value, cache, seen) for value in groups]
+    guards = [_prepare_effect(read, value, cache, seen) for value in effects]
     return patterns, guards
 
 
@@ -665,7 +667,7 @@ def _receipt(tool: str, bindings: list, results: list) -> dict:
 
 
 def audit_code(
-    root: Path, policy_path: str = ".factory/review-audits.json", *, tool: str = "all"
+    root: Path, policy_path: str | None = None, *, tool: str = "all"
 ) -> dict:
     """Inspect declared source without importing it, running commands or writing it."""
     if not isinstance(tool, str) or tool not in {"all", "patterns", "guard-paths"}:
@@ -673,12 +675,16 @@ def audit_code(
     workspace = Path(root).resolve()
     cache: dict = {}
     try:
-        data, policy_binding = _read(workspace, policy_path)
-        patterns, guards = _prepare(
-            workspace, json.loads(data, object_pairs_hook=_unique_fields), cache
-        )
+        selected = review_policy_path(workspace, policy_path)
+        if selected is None:
+            raise ReviewAuditError("Missing project review-audits.json policy.")
+        data, policy_binding = _read(workspace, selected)
+        policy = json.loads(data, object_pairs_hook=_unique_fields)
+        patterns, guards = _prepare(lambda p: _read(workspace, p), policy, cache)
         results = _run(patterns, guards, tool)
         bindings = [policy_binding] + [cache[path][1] for path in sorted(cache)]
+        if selected != review_policy_path(workspace, policy_path):
+            raise ReviewAuditError("Policy selection changed during analysis.")
         if any(_read(workspace, item["path"])[1] != item for item in bindings):
             raise ReviewAuditError("Evidence changed during analysis.")
     except (OSError, UnicodeError, SyntaxError, RecursionError, ValueError) as exc:
@@ -688,7 +694,7 @@ def audit_code(
 
 def audit_fingerprint(
     root: Path,
-    policy_path: str = ".factory/review-audits.json",
+    policy_path: str | None = None,
     *,
     baseline_path: Path | None = None,
     out_path: Path | None = None,
@@ -820,24 +826,22 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
     """Return test-body nodes without calls shadowed by comprehension targets."""
     layout = getattr(node, "_oracle_layout", None)
     if layout is None:
-        nodes = [child for statement in node.body for child in _body_nodes(statement)]
-        parents = _oracle_ancestor_map(node.body, node, skip_nested=True)
+        nodes = []
+        parents = _oracle_ancestor_map(node.body, node, skip_nested=True, out=nodes)
+        nodes = [child for child in nodes if not isinstance(child, _SHARED_AST_LEAVES)]
         if hasattr(node, "_oracle_layout"):
             node._oracle_layout = (nodes, parents)
     else:
         nodes, parents = layout
-    if layout is None or (
-        nodes and getattr(nodes[0], "_oracle_scope", None) is not node
-    ):
+    stale = nodes and getattr(nodes[0], "_oracle_scope", None) is not node
+    if layout is None or stale:
         for child in nodes:
             ancestors = parents.get(id(child), ())
             child._oracle_ancestors, child._oracle_scope = ancestors, node
             child._oracle_parent = ancestors[-1][0] if ancestors else None
     shadowed_calls: set[int] = set()
     for child in nodes:
-        if not isinstance(
-            child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        ):
+        if not isinstance(child, _COMPREHENSIONS):
             continue
         targets = {
             target.id
@@ -854,17 +858,23 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
             if isinstance(call, ast.Call)
             and _call_name(call).split(".", 1)[0] in targets
         )
-    return [
-        child
-        for child in nodes
-        if not isinstance(child, ast.Call) or id(child) not in shadowed_calls
-    ]
+    if not shadowed_calls:
+        return nodes.copy()
+    return [child for child in nodes if id(child) not in shadowed_calls]
 
 
-def _oracle_ancestor_map(
-    body: list[ast.stmt], scope: ast.AST | None = None, *, skip_nested: bool = False
-) -> dict[int, tuple]:
+def _oracle_ancestor_map(body, scope=None, *, skip_nested=False, out=None):
     """Map every descendant to its lineage, visiting children as iter_child_nodes."""
+    if out is not None:
+        layout = _oracle_body_layout(body, scope, _BODY_SKIP) if skip_nested else None
+        if layout is not None:
+            out.extend(layout[0])
+            return layout[1]
+        out.extend(child for stmt in body for child in _body_nodes(stmt))
+    return _oracle_parent_paths(body, scope, skip_nested)
+
+
+def _oracle_parent_paths(body, scope, skip_nested) -> dict[int, tuple]:
     parents = {}
     ast_cls, list_cls = ast.AST, list
     for statement in body:
@@ -896,6 +906,10 @@ def _resolved_ast_name(node: ast.AST | None, aliases: dict[str, str]) -> str:
     name = _name(node) if node is not None else ""
     head, *tail = name.split(".")
     return ".".join([aliases.get(head, head), *tail])
+
+
+_ALIAS_FUNCS = _security_aliases, _resolved_ast_name, _name, provider_imports, ast.parse
+_PROVIDER_READERS = tuple((fn, fn.__code__) for fn in _ALIAS_FUNCS)
 
 
 def _catches_assertion_error(
@@ -1369,13 +1383,17 @@ def _literal_credential_candidate(node, target):
 def _literal_assignment_diagnostic(
     relative: str, node: ast.Assign | ast.AnnAssign, target: ast.expr, aliases=None
 ) -> dict[str, Any] | None:
-    from .captured_security_audit import captured_noncredential_assignment
+    from .captured_security_audit import (
+        captured_noncredential_assignment,
+    )
 
     if not _literal_credential_candidate(node, target):
         return None
     if captured_noncredential_assignment(node, target, aliases or {}):
         return None
-    if _fixture_secret_key(relative, node, target):
+    from .source_provenance import fixture_secret_key
+
+    if fixture_secret_key(sys.modules[__name__], relative, node, target):
         return _security_finding(
             "SECURITY_TEST_KEY_PLACEHOLDER",
             relative,
@@ -1394,38 +1412,6 @@ def _literal_assignment_diagnostic(
         name=target.id,
         **_credential_role_witness(node, target, aliases or {}),
     )
-
-
-def _fixture_secret_key(relative, node, target):
-    path = Path(relative)
-    return (
-        "tests" in path.parts[:-1]
-        and (path.name == "conftest.py" or path.name.startswith("test_"))
-        and isinstance(target, ast.Name)
-        and target.id == "SECRET_KEY"
-        and isinstance(node.value, ast.Constant)
-        and node.value.value in {"test key", "test-key", "test_key"}
-        and _local_pytest_key(node)
-    )
-
-
-def _local_pytest_key(node):
-    from . import mock_fixture_provenance as provenance
-
-    func = _security_parent(node)
-    if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return False
-    tree = _security_parent(func)
-    if not isinstance(tree, ast.Module) or len(func.decorator_list) != 1:
-        return False
-    if any(isinstance(n, (ast.Global, ast.Nonlocal)) for n in ast.walk(func)):
-        return False
-    audit = sys.modules[__name__]
-    aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-    fixtures = provenance._source_fixture_declarations(tree, aliases, audit)
-    return fixtures.get(func.name) == [
-        (func, True)
-    ] and provenance._pytest_fixture_provider_safe(tree, audit)
 
 
 def _security_parent(node: ast.AST) -> ast.AST | None:
@@ -2619,12 +2605,17 @@ def _helper_has_oracle(
     facts = memo.get(id(node))
     if facts is None or facts[0] is not node or facts[1] is not aliases:
         scoped = _scope_security_aliases(aliases, node)
-        # Lexical bindings only overwrite or remove names. Replaying this scope
-        # cannot add information, including for shadowed or restored imports.
         vacuous = _direct_test_vacuous_assertions(node, dict(scoped))
-        facts = [node, aliases, scoped, None, frozenset(vacuous)]
+        facts = [
+            node,
+            aliases,
+            scoped,
+            None,
+            frozenset(vacuous),
+            tuple(_test_oracle_body_nodes(node, dict(aliases))),
+        ]
         memo[id(node)] = facts
-    nodes = _test_oracle_body_nodes(node, dict(facts[2]))
+    nodes = facts[5]
     if _has_local_assertion(
         node,
         dict(facts[2]),
@@ -3737,13 +3728,7 @@ def _reachable_oracle_functions(tree, aliases):
         selected.add(name)
         # Nested Click callbacks can use helpers too. Include aliased imports
         # as well as raw identifiers so lexical shadowing never drops a target.
-        refs = set()
-        for node in _iter_ast_nodes(functions[name]):
-            if isinstance(node, ast.Name):
-                refs.add(node.id)
-                refs.add(aliases.get(node.id))
-            elif isinstance(node, ast.alias):
-                refs.add(node.name.partition(".")[0])
+        refs = _collect_oracle_refs(functions[name], aliases)
         pending.update((refs & functions.keys()) - selected)
     if len(selected) == len(functions):
         return tree
@@ -3982,16 +3967,27 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
+    from . import review_integrity as _ras
 
-    scan_progress(phase="Python syntax and fingerprints")
-    snapshots, snapshot_fingerprints = security_source_snapshots(
-        sys.modules[__name__],
-        root,
-        files,
-        source_bytes,
-        source_bindings,
-        model_out=producer_source_model_out,
+    stats = _SCAN_STATS.get()
+    prefetch = (
+        _ras.prefetch_python_database(root, files, source_bytes, stats)
+        if database_context_out is not None and cache_enabled
+        else None
     )
+    _ras.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    try:
+        scan_progress(phase="Python syntax and fingerprints")
+        snapshots, snapshot_fingerprints = security_source_snapshots(
+            sys.modules[__name__],
+            root,
+            files,
+            source_bytes,
+            source_bindings,
+            model_out=producer_source_model_out,
+        )
+    finally:
+        _ras.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 
@@ -4415,7 +4411,10 @@ def _build_oracle_context(
         }
         for caller, target, kind, symbol, strength in sorted(edges)
     ]
+    from .source_provenance import bind_product_imports
+
     validate_initializers()
+    bind_product_imports(root, contexts)
     return contexts, edges
 
 
@@ -4771,10 +4770,7 @@ def _tenant_comprehension_targets(function: ast.AST) -> set[int]:
         id(target)
         for statement in function.body
         for expression in _body_nodes(statement)
-        if isinstance(
-            expression,
-            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
-        )
+        if isinstance(expression, _COMPREHENSIONS)
         for generator in expression.generators
         for target in _body_nodes(generator.target)
         if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)
@@ -5104,6 +5100,15 @@ def _tenant_read_findings(
     ]
 
 
+def _append_oracle_findings(findings, hollow, weak):
+    if hollow is not None and not (
+        weak is not None and hollow["code"] == "QUALITY_UNKNOWN_TEST_ORACLE"
+    ):
+        findings.append(hollow)
+    if weak is not None and not (hollow and hollow["code"] == "QUALITY_HOLLOW_TEST"):
+        findings.append(weak)
+
+
 def _test_oracle_findings(
     relative: str,
     nodes: list[ast.AST],
@@ -5129,6 +5134,17 @@ def _test_oracle_findings(
             isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
             for parent, _child in parents.get(id(node), ())
         ):
+            continue
+        # A test-shaped function in conftest is advisory, not proof of collection.
+        if Path(relative).name == "conftest.py" and not node.decorator_list:
+            hollow = _hollow_test_finding(
+                relative,
+                node,
+                _scope_security_aliases(aliases, node),
+                test_function_patterns=collection_settings["python_functions"],
+            )
+            if hollow is not None:
+                findings.append(hollow)
             continue
         if not _collected_test_function(
             relative,
@@ -5195,14 +5211,7 @@ def _test_oracle_findings(
             weak_helper_names=weak_helper_names,
             test_function_patterns=collection_settings["python_functions"],
         )
-        if hollow is not None and not (
-            weak is not None and hollow["code"] == "QUALITY_UNKNOWN_TEST_ORACLE"
-        ):
-            findings.append(hollow)
-        if weak is not None and not (
-            hollow and hollow["code"] == "QUALITY_HOLLOW_TEST"
-        ):
-            findings.append(weak)
+        _append_oracle_findings(findings, hollow, weak)
     return findings
 
 
@@ -5444,27 +5453,13 @@ def _security_scan_tree(
         relative, tree, nodes, aliases
     )
     context = oracle_context or {}
-    if security_only:
-        oracle_aliases, helper_names, weak_helper_names = {}, set(), set()
-        unittest_methods, class_helpers = set(), {}
-    else:
-        oracle_aliases = _scope_security_aliases(_module_security_aliases(tree), tree)
-        tree._oracle_async_runner_fixtures = context.get("async_runner_fixtures", {})
-        tree._oracle_mock_fixture_provenance = context.get(
-            "mock_fixture_provenance", {}
-        )
-        helper_memo: dict = {}
-        local_helpers = _local_assertion_helpers(tree, oracle_aliases, memo=helper_memo)
-        helper_names = local_helpers | set(context.get("helpers", ()))
-        weak_helper_names = _local_weak_assertion_helpers(
-            tree, oracle_aliases, strong_helpers=local_helpers, memo=helper_memo
-        ) | set(context.get("weak_helpers", ()))
-        unittest_methods = _unittest_test_methods(tree, oracle_aliases)
-        for cls in tree.body:
-            if isinstance(cls, ast.ClassDef) and cls.name in context.get("mixins", ()):
-                unittest_methods.update(id(method) for method in cls.body)
-        class_helpers = _class_oracle_helpers(tree, oracle_aliases, unittest_methods)
+    oracle = None
+    if not security_only:
+        from .review_integrity import _prepare_test_oracle_scan
 
+        oracle = _prepare_test_oracle_scan(
+            sys.modules[__name__], relative, tree, context, test_file_patterns
+        )
     findings = _tenant_read_findings(
         relative, nodes, tenant_read_calls, aliases, tenant_read_bindings or {}
     )
@@ -5480,22 +5475,20 @@ def _security_scan_tree(
         )
     )
     findings.extend(source_sink_findings)
-    if not security_only:
+    if oracle and (oracle[0] or Path(relative).name == "conftest.py"):
         findings.extend(
             _test_oracle_findings(
                 relative,
                 nodes,
-                oracle_aliases,
-                helper_names,
-                unittest_methods,
-                class_helpers,
-                weak_helper_names,
+                oracle[1],
+                oracle[2],
+                oracle[4],
+                oracle[5],
+                oracle[3],
                 context.get("click_runners", set()),
                 context.get("typecheck", False),
                 test_file_patterns,
-                _pytest_inherited_method_ids(
-                    tree, context.get("pytest_inherited", set())
-                ),
+                oracle[6],
                 context.get("flask_apps", set()),
                 context.get("callback_invokers", {}),
                 context,
@@ -5511,6 +5504,9 @@ def _security_scan_tree(
     from .security_sensors import enterprise_security_findings
 
     findings.extend(enterprise_security_findings(path, relative, tree, source_text))
+    if consumer := context.get("product_consumer"):
+        for finding in findings:
+            finding["product_consumer"] = consumer
     retain_native_observations(tree, path, findings)
     return findings
 
@@ -5675,7 +5671,9 @@ def _security_snapshot_analysis_batch(model_out):
 
 
 def _scan_security_sources(workspace, files, *args, **kwargs):
-    with _scan_gc_budget(len(files)), scan_prefetched_trees():
+    from .review_integrity import model_warmup_scope
+
+    with _scan_gc_budget(len(files)), scan_prefetched_trees(), model_warmup_scope():
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)
 
 
@@ -5719,6 +5717,11 @@ def _scan_security_sources_inner(
     snapshot_rows = {}
 
     scan_progress(phase="Python context", total=len(files))
+    stats = _SCAN_STATS.get()
+    if stats and stats.get("_scan_deadline") is not None:
+        from .audit_action_refs import warm_scan_pool
+
+        warm_scan_pool(stats)
 
     def consume_security_snapshots(snapshots, fingerprints, contexts, retained):
         """Publish staged rows only after the owned producer batch is accepted."""
@@ -5786,9 +5789,7 @@ def _scan_security_sources_inner(
     findings.sort(
         key=lambda item: (item["path"], item["line"], item["code"], item["column"])
     )
-    counts: dict[str, int] = {}
-    for finding in findings:
-        counts[finding["code"]] = counts.get(finding["code"], 0) + 1
+    counts = dict(Counter(finding["code"] for finding in findings))
     if primitive_source_bytes_out is not None:
         captured_application = _app_source_bytes(
             workspace,

@@ -1257,6 +1257,12 @@ def default_policy() -> Policy:
     return policy
 
 
+def allowance_reset(period: str) -> str:
+    """Return UTC midnight at the start of the next billing month."""
+    first = date.fromisoformat(period + "-01")
+    return ((first + timedelta(days=32)).replace(day=1)).isoformat() + "T00:00:00Z"
+
+
 def period_for(now: datetime) -> str:
     """Return the UTC calendar-month period key, e.g. '2026-11'."""
     if now.tzinfo is None:
@@ -1374,7 +1380,7 @@ def decide(
         used,
         0,
         reason_prefix
-        + f"monthly allowance of {limit} workflows used; no overage charges apply",
+        + f"monthly allowance of {limit} workflows used ({used}/{limit}); resets {allowance_reset(period)}; no overage charges apply",
         False,
     )
 
@@ -1753,7 +1759,12 @@ class CommercialGate:
             return False, f"{exc.code}: {exc.message}"
 
     def _resolve_imported_entitlement(
-        self, *, subject: str, version: str, effective_now: datetime
+        self,
+        *,
+        subject: str,
+        version: str,
+        effective_now: datetime,
+        refresh: bool = True,
     ) -> tuple[bool | Literal["solo"], str | None]:
         def resolve(entries):
             for product in (PRODUCT, SOLO_PRODUCT):
@@ -1781,7 +1792,7 @@ class CommercialGate:
             expired = None
         if expired is None:
             return False, None
-        if self._try_auto_refresh_entitlement():
+        if refresh and self._try_auto_refresh_entitlement():
             tier = resolve(load_entitlements(self.home))
             if tier:
                 return tier, None
@@ -1816,11 +1827,13 @@ class CommercialGate:
         *,
         subject: str,
         version: str,
-        limit: int | None,
+        limit: int,
+        used: int,
         effective_now: datetime,
     ) -> str:
         reason = (
-            f"monthly allowance of {limit} workflows used; no overage charges apply"
+            f"monthly allowance of {limit} workflows used ({used}/{limit}); "
+            f"resets {allowance_reset(period_for(effective_now))}; no overage charges apply"
         )
         mismatched = mismatched_entitlement_for(
             load_entitlements(self.home),
@@ -1938,13 +1951,14 @@ class CommercialGate:
                 subject=subject,
                 version=version,
                 limit=limit,
+                used=max(used, limit),
                 effective_now=state.effective_now(now),
             )
             refused = Decision(
                 UPGRADE_REQUIRED,
                 period,
                 limit,
-                limit,
+                max(used, limit),
                 0,
                 reason,
                 False,
@@ -2018,6 +2032,47 @@ def _scan_gate(*, mode: str) -> CommercialGate:
         home=default_home(),
         mode=mode,
     )
+
+
+def commercial_status(*, now: datetime, version: str) -> dict:
+    """Show only current-subject seat and counters; never refresh or reserve."""
+    policy = load_configured_policy()
+    subject = resolve_commercial_subject()
+    gate = CommercialGate(policy=policy)
+    mode = effective_commercial_mode(now=now, policy=policy)
+    view = {"mode": mode, "usage": {}}
+    for lane, ledger, limits in (
+        ("workflows", gate.ledger, policy),
+        ("scans", UsageLedger(scan_home()), scan_policy(policy)),
+    ):
+        state = ledger.snapshot(now)
+        moment = state.effective_now(now)
+        tier, invalid = gate._resolve_imported_entitlement(
+            subject=subject, version=version, effective_now=moment, refresh=False
+        )
+        period = period_for(moment)
+        used = state.used(subject, period)
+        decision = decide(
+            limits,
+            now=moment,
+            used=used,
+            entitlement_valid=tier,
+            entitlement_invalid_reason=invalid,
+        )
+        view["usage"][lane] = {
+            "used": used,
+            "limit": None if mode == "off" else decision.limit,
+            "remaining": None if mode == "off" else decision.remaining,
+            "reset_at": allowance_reset(period),
+            "outcome": DISABLED if mode == "off" else decision.outcome,
+        }
+        if lane == "workflows":
+            view["seat"] = (
+                "expired"
+                if invalid
+                else ("solo" if tier == "solo" else "full_suite" if tier else "basic")
+            )
+    return view
 
 
 def _scan_message(reason: str) -> str:

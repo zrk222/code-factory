@@ -500,6 +500,9 @@ def _check_digest(payload, field):
         )
 
 
+WORKSPACE_GIT_ERRORS = (OSError, ValueError, subprocess.TimeoutExpired)
+
+
 def run_workspace_git(root: Path, *arguments: str, **options: Any) -> bytes:
     """Run a bounded Git command without replacement objects."""
     result = subprocess.run(

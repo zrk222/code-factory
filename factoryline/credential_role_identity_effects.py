@@ -404,10 +404,10 @@ def _source_identity_binding_check(
         )
 
     captured_generation = generation() if deferred else None
-    captured_trees = {
-        p: audit._oracle_tree_fingerprint(index.snapshots[p])
-        for p in {path, callee_path}
-    }
+    captured_trees = {}
+    if deferred:
+        for p in {path, callee_path}:
+            captured_trees[p] = audit._oracle_tree_fingerprint(index.snapshots[p])
 
     def check_binding():
         if captured_generation is not None and _source_identity_generation_changed(

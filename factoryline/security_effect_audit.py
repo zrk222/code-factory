@@ -6,6 +6,17 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+_ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
+_ORIG_ITER_FIELDS = ast.iter_fields
+# CPython reuses these leaves across parses. They can never own a file's metadata.
+_SHARED_AST_LEAVES = (
+    ast.expr_context,
+    ast.operator,
+    ast.unaryop,
+    ast.boolop,
+    ast.cmpop,
+)
+
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 )
@@ -797,23 +808,10 @@ def _subtree_ast_sizes(root) -> dict[int, int]:
 
 
 def _set_direct_security_parents(parent, _AST, _list) -> list:
-    children = []
-    ndict = parent.__dict__
-    if "_fields" in ndict:
-        for child in _direct_ast_children(parent, _AST, _list):
+    children = list(_direct_ast_children(parent, _AST, _list))
+    for child in children:
+        if not isinstance(child, _SHARED_AST_LEAVES):
             child.__dict__["_security_parent"] = parent
-            children.append(child)
-        return children
-    for field in parent._fields:
-        val = ndict.get(field)
-        if isinstance(val, _list):
-            for child in val:
-                if isinstance(child, _AST):
-                    child.__dict__["_security_parent"] = parent
-                    children.append(child)
-        elif isinstance(val, _AST):
-            val.__dict__["_security_parent"] = parent
-            children.append(val)
     return children
 
 
@@ -840,79 +838,6 @@ def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):
             yield val
 
 
-def _security_ast_span_contains(node, container):
-    return (container.lineno, container.col_offset) <= (
-        node.lineno,
-        node.col_offset,
-    ) and (node.end_lineno, node.end_col_offset) <= (
-        container.end_lineno,
-        container.end_col_offset,
-    )
-
-
-def _record_security_scope_call(node, scope, shadowed, flow_statement) -> None:
-    node._security_shadowed_names = shadowed
-    node._security_lexical_scope = scope
-    node._security_flow_statement = flow_statement
-    calls = getattr(scope, "_security_calls_by_statement", None)
-    if calls is None:
-        calls = {}
-        scope._security_calls_by_statement = calls
-    calls.setdefault(id(flow_statement), []).append(node)
-
-
-def _function_annotations(node):
-    args = node.args
-    values = [
-        arg.annotation for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    ]
-    values.extend(arg.annotation for arg in (args.vararg, args.kwarg) if arg)
-    if getattr(node, "returns", None) is not None:
-        values.append(node.returns)
-    return [value for value in values if value is not None]
-
-
-def _security_scope_nonlocal_names(scope):
-    return _security_scope_declared_names(scope, ast.Nonlocal)
-
-
-def _security_scope_declared_names(scope, declaration):
-    body = getattr(scope, "body", [])
-    pending = list(body) if isinstance(body, list) else [body]
-    names = set()
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, ast.AST) or isinstance(node, ast.expr):
-            continue
-        if node is not scope and isinstance(node, skip):
-            continue
-        if isinstance(node, declaration):
-            names.update(node.names)
-            continue
-        ndict = node.__dict__
-        # ExceptHandler and match_case expose their suites through body too.
-        for field in ("body", "orelse", "finalbody", "handlers", "cases"):
-            if type(items := ndict.get(field)) is list:
-                pending.extend(items)
-    return names
-
-
-def _security_module_scope(scope):
-    pending = [scope]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, ast.Module):
-            return current
-        parent = getattr(current, "_security_parent_scope", None)
-        if parent is not None:
-            pending.append(parent)
-        class_scope = getattr(current, "_security_class_scope", None)
-        if class_scope is not None:
-            pending.append(class_scope)
-    return None
-
-
 def _iter_ast_nodes(node: ast.AST):
     """Walk one AST without allocating or repeating ``ast.walk`` inventories."""
     pending = [node]
@@ -920,6 +845,89 @@ def _iter_ast_nodes(node: ast.AST):
         child = pending.pop()
         yield child
         pending.extend(_direct_ast_children(child))
+
+
+_ORACLE_REF_SKIP = (ast.Load, ast.Store, ast.Del, ast.Constant)
+
+
+def _push_oracle_ref_children(node, nd, append, ast_cls, list_cls):
+    for field in node._fields:
+        val = nd.get(field)
+        if type(val) is list_cls or isinstance(val, list_cls):
+            for item in val:
+                if isinstance(item, ast_cls):
+                    append(item)
+        elif isinstance(val, ast_cls):
+            append(val)
+
+
+def _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t):
+    nid = nd.get("id")
+    refs.add(nid)
+    if (al := aliases.get(nid)) is not None:
+        refs.add(al)
+    ctx = nd.get("ctx")
+    if isinstance(ctx, ast_cls) and (
+        type(ctx) not in skip_t or "_fields" in getattr(ctx, "__dict__", ())
+    ):
+        append(ctx)
+
+
+def _collect_oracle_refs_stock(
+    root: ast.AST, aliases: dict[str, str]
+) -> set[str | None]:
+    refs: set[str | None] = set()
+    stack = [root]
+    pop, append = stack.pop, stack.append
+    name_t, alias_t, skip_t = ast.Name, ast.alias, _ORACLE_REF_SKIP
+    ast_cls, list_cls = ast.AST, list
+    while stack:
+        node = pop()
+        nt = type(node)
+        nd = node.__dict__ if hasattr(node, "__dict__") else None
+        plain = nd is not None and "_fields" not in nd
+        if (
+            plain
+            and nt in skip_t
+            and (
+                nt is not ast.Constant
+                or not isinstance(nd.get("value"), (ast_cls, list_cls))
+            )
+        ):
+            continue
+        if plain and nt is name_t:
+            _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t)
+            continue
+        if isinstance(node, name_t):
+            refs.add(node.id)
+            refs.add(aliases.get(node.id))
+        elif isinstance(node, alias_t):
+            refs.add(node.name.partition(".")[0])
+        if plain:
+            _push_oracle_ref_children(node, nd, append, ast_cls, list_cls)
+        else:
+            stack.extend(_direct_ast_children(node))
+    return refs
+
+
+def _collect_oracle_refs(root: ast.AST, aliases: dict[str, str]) -> set[str | None]:
+    """Collect identifier and alias roots referenced inside an oracle helper."""
+    if (
+        ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is _ORIG_ITER_FIELDS
+    ):
+        return _collect_oracle_refs_stock(root, aliases)
+    refs: set[str | None] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            refs.add(node.id)
+            refs.add(aliases.get(node.id))
+        elif isinstance(node, ast.alias):
+            refs.add(node.name.partition(".")[0])
+        pending.extend(ast.iter_child_nodes(node))
+    return refs
 
 
 def _binding_name(node: ast.AST) -> str | None:
@@ -934,21 +942,6 @@ def _binding_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.MatchMapping):
         return node.rest
     return None
-
-
-def _collect_import_bound_names(node: ast.AST, names: set[str]) -> None:
-    is_import = isinstance(node, ast.Import)
-    for item in node.names:
-        if item.name == "*":
-            names.add("*")
-        else:
-            names.add(
-                item.asname or (item.name.split(".")[0] if is_import else item.name)
-            )
-
-
-def _security_call_leaf(node):
-    return node.func.attr if isinstance(node.func, ast.Attribute) else ""
 
 
 def _declaration_bindings(nodes, names):

@@ -6783,6 +6783,34 @@ def test_database_python_sqlite_with(case_0):
     assert result["queries"][0]["tables"] == ["actual_users"]
 
 
+def test_prefetched_tree_clears_and_enrolls_nodes_in_one_pass(monkeypatch, tmp_path):
+    from factoryline import atomic_review_audit as prefetch, intent_quality as oracle
+    from factoryline import review_audits as audit
+
+    path = tmp_path / "test_demo.py"
+    raw = b"def test_demo():\n    total = 42\n    assert total\n"
+    tree = ast.parse(raw)
+    tree.body[0].body[0]._scan_bound_names = {"stale"}
+    tree.body[0].body[1]._security_helper_table = {"old": True}
+    walks = []
+    original = oracle.fast_ast_nodes
+
+    def counted(node):
+        walks.append(node)
+        return original(node)
+
+    monkeypatch.setattr(oracle, "fast_ast_nodes", counted)
+    with prefetch.scan_prefetched_trees():
+        prefetch.record_prefetched_tree(
+            path, raw, hashlib.sha256(raw).hexdigest(), tree
+        )
+        out = audit._oracle_snapshots(tmp_path, [path], {path: raw})[path]
+    assert out is tree
+    assert all(node._scan_bound_names is None for node in ast.walk(out))
+    assert not hasattr(out.body[0].body[1], "_security_helper_table")
+    assert not walks
+
+
 def test_oracle_snapshot_enables_fresh_bound_name_cache(monkeypatch, tmp_path):
     import ast
     import factoryline.review_audits as module
@@ -8662,6 +8690,62 @@ def test_foreign_source_is_silent_only_without_the_name(source, root, silent):
     assert not _foreign_source_silent(module, "other.py", data, "0" * 64, root)
 
 
+def test_normalized_provider_source_rejects_invalid_text_and_stale_normalizers():
+    import unicodedata
+
+    from factoryline.source_provenance import normalized_provider_source
+
+    store = {}
+    raw = "import \uff53hlex".encode()
+    for invalid in (b"\xff", b"\xef\xbb\xbfimport json"):
+        assert normalized_provider_source(invalid, store, unicodedata.normalize) is None
+    assert (
+        normalized_provider_source(raw, store, unicodedata.normalize) == b"import shlex"
+    )
+    assert normalized_provider_source(raw, store, lambda _form, s: s) == raw
+
+
+def test_foreign_normalization_is_batch_local_and_bound_to_source(monkeypatch):
+    import unicodedata
+    from types import SimpleNamespace
+
+    from factoryline.import_context import _foreign_source_silent
+
+    normalize, observed = unicodedata.normalize, []
+
+    def counted(form, text):
+        if text.startswith("import "):
+            observed.append(text)
+        return normalize(form, text)
+
+    monkeypatch.setattr(unicodedata, "normalize", counted)
+    tree = ast.parse("")
+    model = SimpleNamespace(snapshots={"a.py": tree})
+    batch = {}
+    tree._security_oracle_context = {
+        "_security_source_model": model,
+        "_security_provider_batch_index": batch,
+    }
+
+    def silent(source, root):
+        data = source.encode()
+        digest = tree._oracle_source_sha256 = hashlib.sha256(data).hexdigest()
+        return _foreign_source_silent(tree, "a.py", data, digest, root)
+
+    source = "import \uff53hlex"
+    assert silent(source, "json")
+    assert not silent(source, "shlex")
+    assert observed == [source]
+    changed = "import \uff4ason"
+    assert not silent(changed, "json")
+    batch.clear()
+    assert not silent(changed, "json")
+    assert observed == [source, changed, changed]
+    for i in range(512):
+        assert silent(f"import helper_{i}", "shlex")
+    assert len(batch) < 4  # Leave the provider index available for batch facts.
+
+
 def test_absent_ascii_provider_skips_the_boundary_regex(monkeypatch):
     from types import SimpleNamespace
 
@@ -9300,6 +9384,45 @@ def test_phase4_scan_bottleneck_optimizations_parity_and_invalidation(
     assert scs.cached_yaml_argument_escapes is ara.cached_yaml_argument_escapes
 
 
+def test_builtin_identity_skips_only_proven_unrelated_siblings(monkeypatch):
+    from types import SimpleNamespace
+
+    from factoryline import finite_capture as fc, semantic_credential_sensor as sensor
+
+    owner = ast.parse("open(path)")
+    owner._oracle_source_sha256 = hashlib.sha256(b"open(path)").hexdigest()
+    unrelated = b"import os\nos.getcwd()"
+    sources = {"helper.py": unrelated}
+    owner._security_source_context = ("owner.py", sources)
+    parsed = ast.parse(unrelated)
+    parsed._oracle_source_sha256 = hashlib.sha256(unrelated).hexdigest()
+    owner._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+        "_security_source_model": SimpleNamespace(snapshots={"helper.py": parsed}),
+    }
+    inspected = []
+    collect = fc._foreign_provider_inputs
+
+    def count(module, data, *args):
+        inspected.append(data)
+        return collect(module, data, *args)
+
+    monkeypatch.setattr(fc, "_foreign_provider_inputs", count)
+
+    def closed():
+        return sensor._security_builtin_identity_proof(owner, {}, {"open"}, None)
+
+    assert closed()
+    assert not inspected
+    sources["helper.py"] = b"import builtins as api\napi.open = substitute"
+    assert not closed()
+    assert inspected == [sources["helper.py"]]
+    sources["helper.py"] = b"other = 42"
+    assert closed()
+    assert inspected[-1] == sources["helper.py"]  # stale snapshot must be analyzed
+
+
 def test_foreign_provider_lazy_batch_excludes_self_and_invalidates_changed_source():
     from factoryline import finite_capture as fc, source_provenance as provenance
 
@@ -9467,3 +9590,118 @@ def test_verified_snapshot_ast_rejects_mutated_tree_and_replaced_ast_parse(monke
         is False
     )
     assert custom_calls == [(raw, "getattr")]
+
+
+def test_fast_subtree_ast_sizes_reads_live_fields_and_rejects_self_override(
+    monkeypatch,
+):
+    import factoryline.import_context as ic
+
+    assert not hasattr(ic, "_FP_FIELDS_CACHE")
+    warm = ast.parse("x = 1")
+    warm_sizes = ic._fast_subtree_ast_sizes(warm)
+    warm_fp = ic._uncached_structural_ast_fingerprint(warm)
+
+    # Warmed ast.Module with instance _fields self-reference must detect the cycle.
+    cyclic = ast.parse("x = 1")
+    cyclic._fields = ("body", "self_ref")
+    cyclic.self_ref = cyclic
+    assert ic._fast_subtree_ast_sizes(cyclic) == {}
+    with pytest.raises(ValueError, match="cyclic AST structural fields"):
+        ic._uncached_structural_ast_fingerprint(cyclic)
+
+    # Warmed ast.Module with instance _fields extra child must reflect new structure.
+    extended = ast.parse("x = 1")
+    extended._fields = ("body", "extra")
+    extended.extra = ast.parse("y = 2").body[0]
+    assert ic._fast_subtree_ast_sizes(extended)[id(extended)] > warm_sizes[id(warm)]
+    assert ic._uncached_structural_ast_fingerprint(extended) != warm_fp
+
+    # Distinct custom AST layouts must not leak across classes or class mutations.
+    class CustomA(ast.AST):
+        _fields = ("a",)
+
+    class CustomB(CustomA):
+        _fields = ("a", "b")
+
+    ca = CustomA(a=ast.Constant(1))
+    cb = CustomB(a=ast.Constant(1), b=ast.Constant(2))
+    assert ic._fast_subtree_ast_sizes(ca)[id(ca)] == 2
+    assert ic._fast_subtree_ast_sizes(cb)[id(cb)] == 3
+    CustomA._fields = ("a", "c")
+    ca.c = ast.Constant(3)
+    assert ic._fast_subtree_ast_sizes(ca)[id(ca)] == 3
+
+    exec_stmt = ast.parse("conn.execute('SELECT 1')").body[0]
+
+    # Overridden _fields on Constant/Name/Load leaves must still be traversed.
+    for leaf in (ast.Constant(value=1), ast.Name(id="x", ctx=ast.Load()), ast.Load()):
+        leaf._fields = (*leaf._fields, "hidden")
+        leaf.hidden = exec_stmt
+        assert ic._db_node_has_db_activity(leaf, {}) is True
+    assert ic._db_node_has_db_activity(ast.Constant(value=1), {}) is False
+    assert (
+        ic._db_node_has_db_activity(ast.Constant(value=1), {"sqlite3": "sqlite3"})
+        is False
+    )
+
+    # Non-plain Constant holding AST or list[AST] must still be traversed.
+    assert ic._db_node_has_db_activity(ast.Constant(value=exec_stmt), {}) is True
+    assert ic._db_node_has_db_activity(ast.Constant(value=[exec_stmt]), {}) is True
+
+    # Slotted AST subclass without __dict__ must not crash.
+    class SlottedAttr(ast.Attribute):
+        __slots__ = ()
+
+        def __init__(self):
+            pass
+
+        attr = "execute"
+
+    assert ic._db_node_has_db_activity(SlottedAttr(), {}) is True
+
+    # Monkeypatched ast.iter_child_nodes must be honored even on plain leaf nodes.
+    orig_iter = ast.iter_child_nodes
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            ast,
+            "iter_child_nodes",
+            lambda node: (exec_stmt,) if type(node) is ast.Load else orig_iter(node),
+        )
+        got = ic._db_node_has_db_activity(ast.Load(), {})
+    assert got is True
+
+    # _db_python_collect_bounds must match store/del/load & subclass semantics.
+    class StoreSub(ast.Store):
+        pass
+
+    class AttrSub(ast.Attribute):
+        pass
+
+    load_attr = ast.Attribute(
+        value=ast.Name("s", ast.Load()), attr="connect", ctx=ast.Load()
+    )
+    store_attr = ast.Attribute(
+        value=ast.Name("s", ast.Load()), attr="connect", ctx=StoreSub()
+    )
+    sub_attr = AttrSub(value=ast.Name("s", ast.Load()), attr="connect", ctx=ast.Store())
+    nodes = [ast.Constant(1), ast.Load(), ast.Name("x", StoreSub()), load_attr]
+    assert ic._db_python_collect_bounds(nodes, {"s": "sqlite3"}) == ({"x"}, set())
+    for target in (store_attr, sub_attr):
+        bound, mutated = ic._db_python_collect_bounds([target], {"s": "sqlite3"})
+        assert bound == {"s"}
+        assert mutated == {"sqlite3"}
+
+
+def test_ast_shortcuts_preserve_nonstandard_fields_and_sqlite_operations():
+    from factoryline import import_context as ic
+
+    cyclic = ast.Constant(value=None)
+    cyclic.value = cyclic
+    assert ic._fast_subtree_ast_sizes(cyclic) == {}
+    ctx = ast.Load()
+    ctx._fields = ("hidden",)
+    ctx.hidden = ast.parse("conn.execute('SELECT 1')").body[0]
+    assert ic._db_node_has_db_activity(ast.Name("x", ctx), {})
+    for method in ("execute", "executemany", "executescript"):
+        assert ic._db_tree_meta(ast.parse(f"conn.{method}()"))[0]

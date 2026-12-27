@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
 from typing import Any
 
+from . import file_sha256
 from .failure_guidance import explain_failure
 
 
@@ -368,6 +372,36 @@ def add_targets_parser(sub) -> None:
     targets.add_argument(
         "--json", action="store_true", help="emit the target inventory as JSON"
     )
+    blood = targets.add_subparsers(dest="target_command").add_parser(
+        "blood",
+        help="compile a trusted standalone Blood package to Wasm or a native library",
+    )
+    source = blood.add_mutually_exclusive_group(required=True)
+    source.add_argument("--project", help="standalone package.blood directory")
+    source.add_argument(
+        "--janitor",
+        action="store_true",
+        help="build the bundled Wasm preview and compare it with HSF",
+    )
+    blood.add_argument(
+        "--entry", default="", help="qualified exported function for --project"
+    )
+    blood.add_argument("--target", choices=("wasm", "native", "both"), default="wasm")
+    blood.add_argument("--out", required=True, help="new or empty artifact directory")
+    blood.add_argument(
+        "--compiler", required=True, help="absolute path to Blood 0.0.25"
+    )
+    blood.add_argument(
+        "--compiler-sha256", required=True, help="trusted executable digest"
+    )
+    blood.add_argument(
+        "--trust-project",
+        action="store_true",
+        help="allow local compilation of this reviewed package",
+    )
+    blood.add_argument(
+        "--json", action="store_true", help="emit the build receipt (default)"
+    )
     target = sub.add_parser(
         "create", help="compile one prompt or PRD into one governed starter target"
     )
@@ -409,6 +443,8 @@ def add_targets_parser(sub) -> None:
 
 def run_targets(a) -> int:
     """Dispatch target commands without executing deployment or publication."""
+    if getattr(a, "target_command", None) == "blood":
+        return _run_blood(a)
     if a.cmd == "targets":
         from .target_compiler import TARGETS
 
@@ -427,6 +463,172 @@ def run_targets(a) -> int:
     if a.cmd == "create":
         return _run_create(a)
     return _run_mvp(a)
+
+
+def _blood_janitor_parity(output, compiled):
+    """Compare the bundled browser preview to the actual HSF rotation engine."""
+    from .cli_ops import _janitor_rotation_policy
+    from .target_compiler import _blood_invoke, TargetCompileError
+
+    node = shutil.which("node")
+    if not node:
+        raise TargetCompileError(
+            "BLOOD_NODE", "Install Node to verify the browser preview."
+        )
+    module = output / "module.wasm"
+    if file_sha256(module) != compiled["artifacts"]["wasm"]["sha256"]:
+        raise TargetCompileError(
+            "BLOOD_DRIFT", "The preview changed before verification."
+        )
+    ages = [None, -4000000, -3999999, 0, 59, 60, 61, 89, 90, 91, 3999999, 4000000]
+    try:
+        proof, decisions = _janitor_rotation_policy(set(ages))
+    except KeyError as exc:
+        raise TargetCompileError(
+            "BLOOD_POLICY", "Unexpected HSF policy response."
+        ) from exc
+    script = """
+const bytes = require('node:fs').readFileSync('module.wasm');
+if (require('node:crypto').createHash('sha256').update(bytes).digest('hex') !== process.argv[2])
+    throw Error('changed module');
+const m = new WebAssembly.Module(bytes);
+if (WebAssembly.Module.imports(m).length) throw Error('unexpected imports');
+const rotate = new WebAssembly.Instance(m).exports.cf_rotation;
+const values = ['UNKNOWN_AGE','HOLD','WARN','ROTATE','REVIEW_BOUNDS'];
+console.log(JSON.stringify(JSON.parse(process.argv[1]).map(n => values[rotate(+(n!==null),n??0)])));
+"""
+    # Windows command shims can truncate a multiline -e argument at its first LF.
+    args = [
+        "-e",
+        " ".join(script.splitlines()),
+        json.dumps(ages),
+        compiled["artifacts"]["wasm"]["sha256"],
+    ]
+    try:
+        deadline_ns = monotonic_ns() + 10_000_000_000
+        observed = json.loads(_blood_invoke(node, args, output, deadline_ns))
+    except (json.JSONDecodeError, UnicodeError) as exc:
+        raise TargetCompileError(
+            "BLOOD_RUNTIME", "Node returned no valid preview results."
+        ) from exc
+    if observed != [decisions[x] for x in ages]:
+        raise TargetCompileError(
+            "BLOOD_PARITY", "Wasm disagreed with the HSF rotation policy."
+        )
+    return {
+        "scope": "bundled_rotation_preview",
+        "hsf": proof,
+        "ages": ages,
+        "results": observed,
+        "wasm_sha256": compiled["artifacts"]["wasm"]["sha256"],
+        "release_approval": False,
+    }
+
+
+def _blood_janitor(a):
+    from .target_compiler import (
+        TargetCompileError,
+        _write,
+        _write_json,
+        _staged_scaffold,
+        compile_blood_target,
+        _verification_digest,
+    )
+
+    if a.entry or a.target == "native":
+        raise TargetCompileError(
+            "BLOOD_PREVIEW", "Use --janitor without --entry and select wasm or both."
+        )
+    with (
+        TemporaryDirectory(prefix="cf-rotation-") as tmp,
+        _staged_scaffold(Path(a.out), "rotation") as stage,
+    ):
+        source = Path(tmp)
+        _write(
+            source / "package.blood",
+            """Package {
+    name: "cfrotation"
+    version: "0.1.0"
+    entry: "cfrotation.preview"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["cf_rotation"] }
+}""",
+        )
+        _write(
+            source / "main.blood",
+            """namespace cfrotation
+
+/// 0 unknown, 1 recent, 2 due soon, 3 rotation required, 4 outside policy.
+@export("cf_rotation")
+pub fn preview(known: i32, days: i32) -> i32 {
+    if days <= -4000000 || days >= 4000000 { return 4 }
+    if known != 1 { return 0 }
+    if days >= 90 { return 3 }
+    if days >= 60 { return 2 }
+    1
+}""",
+        )
+        output = stage / "build"
+        result = compile_blood_target(
+            output,
+            project=source,
+            entry="cfrotation.preview",
+            compiler=a.compiler,
+            compiler_sha256=a.compiler_sha256,
+            target=a.target,
+            trust_project=a.trust_project,
+        )
+        parity = _blood_janitor_parity(output, result)
+        parity["build_receipt_sha256"] = result["receipt_sha256"]
+        parity["receipt_sha256"] = _verification_digest(parity)
+        _write_json(stage / "parity.json", parity)
+    return parity
+
+
+def _run_blood(a):
+    from .target_compiler import (
+        TargetCompileError,
+        compile_blood_target,
+        ScaffoldOutputExists,
+    )
+
+    try:
+        result = (
+            _blood_janitor(a)
+            if a.janitor
+            else compile_blood_target(
+                a.out,
+                project=a.project,
+                entry=a.entry,
+                compiler=a.compiler,
+                compiler_sha256=a.compiler_sha256,
+                target=a.target,
+                trust_project=a.trust_project,
+            )
+        )
+    except (TargetCompileError, OSError, ValueError, ScaffoldOutputExists) as exc:
+        code = getattr(exc, "code", None) or "BLOOD_IO"
+        message = (
+            exc.message
+            if isinstance(exc, TargetCompileError)
+            else "Check source, tool and empty output paths."
+        )
+        print(
+            json.dumps(
+                {
+                    "schema": "factory.blood-build.v1",
+                    "code": code,
+                    "message": message,
+                    "status": "INCOMPLETE",
+                    "release_approval": False,
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0
 
 
 def _run_create(a) -> int:

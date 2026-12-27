@@ -5,11 +5,13 @@ from __future__ import annotations
 import gc
 import math
 import json
+import zlib
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 import re
 import os
 import sys
+import stat
 from collections import deque
 from pathlib import Path
 from threading import Condition, Lock, local
@@ -25,6 +27,7 @@ from contextvars import ContextVar
 # Embedded callers (including the daily check worker) own their outer deadlines.
 _CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
 _SCAN_SECONDS = 90
+_FULL_SCAN_SECONDS = 150
 
 
 def _freeze_full_collection_survivors(phase, info):
@@ -107,6 +110,21 @@ def scan_progress(**event):
         active[1](event)
 
 
+def run_prewarm_child(run, *args):
+    """Forward saved counts only. A background attempt never issues a verdict."""
+
+    def emit(event):
+        # Only _KeptScanRows._write emits a gain after an authenticated save.
+        if "checkpoint_gain" in event:
+            print("CF_SCAN", json.dumps(event), file=sys.stderr, flush=True)
+
+    token = _SCAN_PROGRESS.set((os.getpid(), emit))
+    try:
+        return run_scan_child(run, *args)
+    finally:
+        _SCAN_PROGRESS.reset(token)
+
+
 def scan_file_progress(path, row):
     """Keep and relay a completed file without changing its analysis result."""
     if keep := (_SCAN_STATS.get() or {}).get("keep_row"):
@@ -124,13 +142,17 @@ class _ScanProgress:
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
+        self.dispatch = {}
 
     def observe(self, line):
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
-        known = ("phase", "kept", "python_files_reused")
+        known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
+        for key in ("jobs", "slots", "retained_bytes"):
+            if type(event.get(key)) is int and event[key] >= 0:
+                self.dispatch[key] = event[key]
         if self.finished is not None:
             return True
         if "total" in event:
@@ -167,6 +189,7 @@ class _ScanProgress:
                 "seconds": budget,
                 "phase": self.stats["phase"],
                 "cleanup_confirmed": cleanup,
+                **({"dispatch": self.dispatch.copy()} if self.dispatch else {}),
             },
             "static_security": {
                 "state": "INCOMPLETE",
@@ -181,10 +204,22 @@ class _ScanProgress:
             },
         }
 
+    def worker_exit(self, budget, child):
+        """Keep partial evidence and identify the failed worker exit."""
+        cleaned = child["cleanup_confirmed"]
+        result = self.partial(budget, cleaned)
+        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
+        result["static_security"]["audit_coverage"]["reason"] = cause
+        result["state"] = "INVALID"
+        failure = result.pop("deadline")
+        failure.update(exit_code=child["exit_code"], reason=child["reason"] or cause)
+        result["worker_failure"] = failure
+        return result
+
 
 def _analysis_options(args):
     fields = (
-        "root max_files deep staged partition worktree worker_config oracle_evidence "
+        "root max_files deep full changed_default staged partition worktree worker_config oracle_evidence "
         "oracle_trust_root oracle_trust_sha256 oracle_environment_sha256 "
         "check_deps sarif no_fast_checks"
     ).split()
@@ -194,7 +229,10 @@ def _analysis_options(args):
 def _scan_limit(args):
     budget = getattr(args, "time_budget", None)
     if budget is None:
-        return _CONSOLE_BUDGET.get()
+        console = _CONSOLE_BUDGET.get()
+        if console is not None and getattr(args, "full", False):
+            return _FULL_SCAN_SECONDS
+        return console
     if not math.isfinite(budget) or budget <= 0:
         raise ValueError("--time-budget must be a positive finite number of seconds")
     return budget
@@ -208,17 +246,14 @@ def supervised_scan(args, stats, local, process):
     options = _analysis_options(args)
     progress = _ScanProgress(stats)
     package = Path(__file__).resolve().parents[1]
-    launch = (
-        process._SCAN_LAUNCH
-        + "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
-    )
+    worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
+    launch = process._SCAN_LAUNCH + worker
 
-    scratch = (
-        TemporaryDirectory(prefix="factory-scan-")
-        if options["staged"]
-        else nullcontext()
-    )
+    capture = options["staged"] or options["changed_default"]
+    scratch = TemporaryDirectory(prefix="factory-scan-") if capture else nullcontext()
     with scratch as options["_scratch"]:
+        if os.name == "nt":
+            options["_scan_deadline"] = monotonic() + budget
         child = process.run_cli_detailed(
             sys.executable,
             ["-I", "-c", launch, str(package), json.dumps([options, stats["reuse"]])],
@@ -230,17 +265,7 @@ def supervised_scan(args, stats, local, process):
     if child["reason"] == "stage timed out":
         return progress.partial(budget, child["cleanup_confirmed"])
     if not child["ok"]:
-        cleaned = child["cleanup_confirmed"]
-        result = progress.partial(budget, cleaned)
-        cause = "WORKER_EXIT" if cleaned else "CLEANUP_UNCONFIRMED"
-        result["static_security"]["audit_coverage"]["reason"] = cause
-        result["state"] = "INVALID"
-        result["worker_failure"] = dict(
-            result.pop("deadline"),
-            exit_code=child["exit_code"],
-            reason=child["reason"] or cause,
-        )
-        return result
+        return progress.worker_exit(budget, child)
     payload = json.loads(child["stdout"])
     if "error" in payload:
         raise ValueError(payload["error"])
@@ -332,8 +357,7 @@ def _which_names(name: str) -> tuple[str, ...]:
 
 
 def _which_candidates(directory: str, names: tuple[str, ...]) -> tuple[str, ...]:
-    # A single small directory read costs less on Windows than a failed stat
-    # for every PATHEXT suffix. Retain direct probes for large or private dirs.
+    # Avoid one failed stat per PATHEXT suffix on small Windows directories.
     if len(names) > 1:
         try:
             with os.scandir(directory) as entries:
@@ -520,6 +544,20 @@ def _pressure() -> tuple[int | None, int | None]:
         return _last_pressure
 
 
+_PROCESS_SLOT_MIB = 768
+
+
+def _scan_warmup_slots(workers, size, wire_limit):
+    """Leave room for the parent to expand the same source into a syntax model."""
+    if size <= wire_limit:
+        return workers
+    profile = cpu_kernel_profile()
+    slots = (
+        profile["worker_budget_mib"] - profile["reserved_mib"]
+    ) // _PROCESS_SLOT_MIB
+    return min(workers, max(1, slots - math.ceil(size / wire_limit)))
+
+
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return bounded host CPU topology and worker-pool budgets per workload class."""
     logical, effective, constrained = _effective_cpu_count()
@@ -531,18 +569,16 @@ def cpu_kernel_profile() -> dict[str, Any]:
     memory, busy = _pressure()
     active = min(override or effective, effective)
     if busy is not None:
-        # Taper on outside load only: this pool's own running workers are part
-        # of `busy`, and throttling on them drains the pool before refilling.
+        # Discount our own workers to avoid throttling the pool as it fills.
         own = round(100 * min(_running_workers, effective) / effective)
         outside = max(0, busy - own)
         # Allow light contention, then taper before the high-pressure cutoff.
         idle_share = (100 - outside) / (100 if outside >= 85 else 75)
         active = max(1, min(active, math.ceil(effective * idle_share)))
-    # Plan from free headroom, not installed RAM. Leave at least 2 GiB or
-    # one quarter free. Sixteen heavy slots need no more than 16 GiB total.
+    # Reserve 2 GiB or a quarter of free headroom, whichever is larger.
     budget = min(16384, memory) if memory is not None else 2048
     reserve = max(2048, budget // 4)
-    heavy = max(1, (budget - reserve) // 768)
+    heavy = max(1, (budget - reserve) // _PROCESS_SLOT_MIB)
     io_limit = max(2, min(16, (budget - 512) // 384))
     sub_workers = active if active <= 4 else max(4, active // 2)
     return {
@@ -651,6 +687,22 @@ def ordered_work(
     )
 
 
+def pack_scan_sources(retained, workers):
+    """Bind and compress large immutable inputs in parallel, keeping wire order."""
+
+    def pack(item):
+        path, data = item
+        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 1)
+
+    bindings, packed = {}, {}
+    rows = ordered_work(
+        pack, retained.items(), min(4, workers), kind="cpu_bound", batch_size=4
+    )
+    for path, binding, blob in rows:
+        bindings[path], packed[path] = binding, blob
+    return bindings, packed
+
+
 def _run_worker(fn, kind, check, item):
     global _running_workers
     ticket = object()
@@ -731,7 +783,13 @@ def _worker_results(run, items, workers, kind):
 _SPAWN_POOL_LOCK = Lock()
 _SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
-_SPAWN_POOL_SIZE = 8  # The scan limit. Processes start on demand.
+_SCAN_REPLICA_BYTES = 0
+
+
+def _init_scan_replica(size: int) -> None:
+    """Allow reuse of one already budgeted snapshot in this disposable scan worker."""
+    global _SCAN_REPLICA_BYTES
+    _SCAN_REPLICA_BYTES = size
 
 
 def spawn_pool_failure() -> str | None:
@@ -744,7 +802,7 @@ def spawn_pool_running() -> bool:
     return _SPAWN_POOL is not None
 
 
-def persistent_spawn_pool(workers: int):
+def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
     import atexit
     import multiprocessing
@@ -754,9 +812,19 @@ def persistent_spawn_pool(workers: int):
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
             return _SPAWN_POOL
-        # Never retire the executor under a caller still preparing its first submission.
+        stats = _SCAN_STATS.get() or {}
+        bounded = "_scan_deadline" in stats
+        limit = min(workers, 4, os.cpu_count() or 2) if bounded else 8
+        prescan = stats.get("_prescan") if bounded else None
+        size = (
+            int(replica_bytes)
+            if replica_bytes is not None
+            else (sum(map(len, prescan[2][0].values())) if prescan else 0)
+        )
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(_SPAWN_POOL_SIZE, mp_context=context)
+        pool = ProcessPoolExecutor(
+            limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
+        )
         _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)
@@ -885,114 +953,29 @@ def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
     return _file_batch(paths, stats=True)
 
 
-# Tracked-file size scans used by the architecture size guard.
-
-SIZE_COVERAGE_MAX_LINES = 6_000
-SIZE_COVERAGE_MAX_BYTES = 240_000
-
-
-def large_module_coverage_gaps(
-    root: Path, tracked_paths: list[Path], covered_paths: set[str]
-) -> list[dict[str, int | str]]:
-    """Find tracked production modules above discovery limits but outside the pin."""
-    root = root.resolve()
-    gaps: list[dict[str, int | str]] = []
-    for path in tracked_paths:
-        candidate, relative, error = _coverage_path(root, path)
-        if error:
-            gaps.append({"path": relative, "error": error})
-            continue
-        if not _uncovered_module(relative, covered_paths):
-            continue
-        gap = _module_size_gap(root, candidate, relative)
-        if gap:
-            gaps.append(gap)
-    return gaps
-
-
-def _coverage_path(root: Path, path: Path) -> tuple[Path | None, str, str | None]:
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
     try:
-        candidate = path if path.is_absolute() else root / path
-        return candidate, candidate.relative_to(root).as_posix(), None
-    except (OSError, ValueError):
-        outside = "factoryline" in path.parts and path.suffix == ".py"
-        return None, path.as_posix(), "outside_root" if outside else None
-
-
-def _uncovered_module(relative: str, covered_paths: set[str]) -> bool:
-    return (
-        relative.startswith("factoryline/")
-        and relative.endswith(".py")
-        and relative not in covered_paths
-    )
-
-
-def _module_size_gap(root: Path, candidate: Path, relative: str) -> dict | None:
-    try:
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root)
-        text = resolved.read_bytes().decode("utf-8")
-        lines = len(text.splitlines())
-        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        size_bytes = len(normalized.encode("utf-8"))
-    except (OSError, UnicodeDecodeError, RuntimeError, ValueError):
-        return {"path": relative, "error": "unreadable"}
-    if lines > SIZE_COVERAGE_MAX_LINES or size_bytes > SIZE_COVERAGE_MAX_BYTES:
-        return {"path": relative, "lines": lines, "bytes": size_bytes}
-    return None
-
-
-_ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".mp4", ".vsix", ".zip", ".whl"}
-)
-
-
-def tracked_file_sizes(paths: list[Path]) -> dict[Path, int]:
-    """Stat each path once; paths that cannot be statted are left out."""
-    sizes: dict[Path, int] = {}
-    for path in paths:
-        try:
-            sizes[path] = path.stat().st_size
-        except OSError:
-            continue
-    return sizes
-
-
-def find_oversized_tracked_files(
-    root: Path,
-    tracked_paths: list[Path] | None = None,
-    *,
-    max_bytes: int = 5_000_000,
-    sizes: dict[Path, int] | None = None,
-) -> list[dict[str, Any]]:
-    """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
-    resolved = Path(root).resolve()
-    candidates = (
-        tracked_paths
-        if tracked_paths is not None
-        else [p for p in resolved.rglob("*") if p.is_file() and ".git" not in p.parts]
-    )
-    oversized: list[dict[str, Any]] = []
-    for path in candidates:
-        if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
-            continue
-        if sizes is not None:
-            size = sizes.get(path)
-        else:
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-        if size is None:
-            continue
-        if size > max_bytes:
-            oversized.append(
-                {
-                    "path": path.relative_to(resolved).as_posix()
-                    if path.is_relative_to(resolved)
-                    else path.as_posix(),
-                    "bytes": size,
-                    "max_bytes": max_bytes,
-                }
-            )
-    return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None

@@ -6417,7 +6417,7 @@ def test_security_only_contextvar_skips_quality_in_source_scanner_paths(
 
 
 def test_default_security_tree_keeps_test_oracle_analysis(tmp_path, monkeypatch):
-    (tmp_path / "settings.py").write_text(
+    (tmp_path / "test_settings.py").write_text(
         "def test_empty():\n    pass\n", encoding="utf-8"
     )
     calls = {"oracle": 0, "implementation": 0}
@@ -6445,8 +6445,8 @@ def test_default_security_tree_keeps_test_oracle_analysis(tmp_path, monkeypatch)
 def test_non_boolean_security_only_flags_do_not_skip_quality(
     tmp_path, monkeypatch, flag
 ):
-    path = tmp_path / "settings.py"
-    path.write_text("value = 1\n", encoding="utf-8")
+    path = tmp_path / "test_settings.py"
+    path.write_text("def test_value():\n    assert 1\n", encoding="utf-8")
     calls = []
 
     def oracle(*args, **kwargs):
@@ -9499,3 +9499,32 @@ def test_malformed_nested_ast_fingerprint_cache_is_a_miss(tmp_path, monkeypatch)
     ctx._ast_fingerprint_cache_path().write_bytes(b"[" * 25000 + b"]" * 25000)
     ctx._ensure_ast_fingerprint_disk_loaded()
     assert not ctx._AST_FP_CACHE
+
+
+@pytest.mark.parametrize("prewalk", [False, True])
+def test_scan_parent_links_never_cross_shared_ast_leaves(prewalk):
+    from copy import deepcopy
+    from types import MappingProxyType
+
+    from factoryline import (
+        intent_quality,
+        runtime_audit_integrity,
+        security_effect_audit,
+    )
+
+    source = "def f(a, b):\n    return not a or a + b > 1"
+    tree = ast.parse(source)
+    tree._frozen = MappingProxyType({})
+    nodes = list(ast.walk(tree))
+    leaves = (ast.expr_context, ast.operator, ast.boolop, ast.unaryop, ast.cmpop)
+    security_effect_audit._bind_security_parents(tree, nodes if prewalk else None)
+    runtime_audit_integrity._conditional_provider_parents(tree)
+    intent_quality._canary_index(tree)
+    for node in nodes:
+        if isinstance(node, leaves):
+            assert getattr(node, "_security_parent", None) not in nodes
+            assert getattr(node, "_oracle_module", None) is not tree
+    value = tree.body[0].body[0].value
+    assert value._security_parent is tree.body[0].body[0]
+    fresh = ast.parse(source)
+    assert ast.dump(deepcopy(fresh)) == ast.dump(fresh)

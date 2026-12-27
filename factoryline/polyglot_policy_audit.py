@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import re
+from bisect import bisect_right
 from functools import lru_cache
 
 _POLICY_RULES = {
@@ -22,35 +23,13 @@ _POLICY_RULES = {
 }
 
 _POLICY_HINT_TOKENS = (
-    "unauthorized",
-    "ssl",
-    "verifypeer",
-    "curlopt",
-    "revocation",
-    "insecure",
-    "invalid",
-    "cleartext",
-    "debuggable",
-    "arbitrary",
-)
+    "unauthorized ssl verifypeer curlopt revocation insecure invalid cleartext debuggable arbitrary"
+).split()
 
 
 def _has_policy_key_hint(text: str) -> bool:
     low = text.lower()
     return any(tok in low for tok in _POLICY_HINT_TOKENS)
-
-
-_XREF_HINT_TOKENS = (
-    "export",
-    "import",
-    "require",
-    "package ",
-    "readonly",
-    "declare",
-    "typeset",
-    "source ",
-    "exports.",
-)
 
 
 def _has_shell_xref_hint(text: str) -> bool:
@@ -194,20 +173,8 @@ _SH_SOURCE_CMD = re.compile(
 _SH_PREFIX_WORDS = frozenset(
     {"export", "readonly", "local", "declare", "typeset", "env"}
 )
-_JS_IMPORT_EXTS = (
-    "",
-    ".js",
-    ".ts",
-    ".mjs",
-    ".cjs",
-    ".mts",
-    ".cts",
-    ".jsx",
-    ".tsx",
-    "/index.js",
-    "/index.ts",
-    "/index.mjs",
-    "/index.cjs",
+_JS_IMPORT_EXTS = ("", *".js .ts .mjs .cjs .mts .cts .jsx .tsx".split()) + tuple(
+    "/index" + suffix for suffix in (".js", ".ts", ".mjs", ".cjs")
 )
 
 
@@ -751,18 +718,15 @@ def _policy_exports(text, is_js, is_kt):
 
 
 def _policy_pattern(language):
-    is_js = language in _JS_LANGS
-    is_kt = language == "kotlin"
-    if is_js:
-        pattern = _POLICY_TOKENS_JS
-    elif is_kt:
-        pattern = _POLICY_TOKENS_KOTLIN
-    elif language in _HASH_COMMENT_LANGS:
-        pattern = _POLICY_TOKENS_HASH
-    else:
-        pattern = _POLICY_TOKENS_CLIQUE
-
-    return pattern
+    if language in _JS_LANGS:
+        return _POLICY_TOKENS_JS
+    if language == "kotlin":
+        return _POLICY_TOKENS_KOTLIN
+    return (
+        _POLICY_TOKENS_HASH
+        if language in _HASH_COMMENT_LANGS
+        else _POLICY_TOKENS_CLIQUE
+    )
 
 
 def _policy_matches(text, language):
@@ -907,21 +871,98 @@ def _policy_code_analyze(
     return signals, xref
 
 
-def _policy_code(text, language: str = ""):
-    """Review literal options and simple immutable aliases in lexical brace scopes."""
-    signals, _xref = _policy_code_analyze(text, language)
-    yield from signals
+_QUOTED = r"""'(?:\\.|[^'\\])*+'|"(?:\\.|[^"\\])*+"|\x60(?:\\.|[^\x60\\])*+\x60"""
+_COMMENTS = r"//[^\n]*|/\*.*?\*/"
+_JS_TEXT = re.compile(_COMMENTS + "|" + _QUOTED + r"""|['"\x60/]""", re.S)
+_PHP_TEXT = re.compile(
+    _COMMENTS + "|#[^\n]*|" + _QUOTED + r"""|['"\x60]|<<<|\?>|/\*""", re.S
+)
 
 
-def _policy_assignment(match, symbols):
-    key, value = match["key"], match["value"]
-    if key in symbols:
-        symbols.pop(key)
-    if match["decl"] and value.lower() in {"true", "false", "0", "1"}:
-        if len(symbols) >= 1024:
-            raise ValueError("policy symbols")
-        symbols[key] = value
-    return _policy_option(key, symbols.get(value, value))
+def _closed_tokens(text, php):
+    """Stop at ambiguous syntax rather than treating subsequent code as data."""
+    tokens = _PHP_TEXT if php else _JS_TEXT
+    pos = 0
+    while token := tokens.search(text, pos):
+        value = token[0]
+        if value == "/":
+            regex = _JS_REGEX_BODY.match(text, token.start())
+            if not regex or not _can_precede_js_regex(text, token.start()):
+                return
+            pos = regex.end()
+            continue
+        if len(value) == 1 or value in {"/*", "<<<", "?>"}:
+            return
+        pos = token.end()
+        yield token
+
+
+def _literal_spans(text, php):
+    """Only closed, non-interpolated literals can provide example context."""
+    if php and "<?" in text and not text.lstrip().startswith(("<?php", "<?=")):
+        # A URL or comment marker in markup says nothing about later PHP code.
+        return
+    for token in _closed_tokens(text, php):
+        value = token[0]
+        if php:
+            if "?>" in value or value.startswith("#["):
+                return
+            if value.startswith(("//", "/*", "#")) or (
+                value.startswith("'") and _data_position(text, token.start())
+            ):
+                yield token.span()
+        elif value.startswith("`"):
+            if "${" in value:
+                if not _SIMPLE_TEMPLATE.fullmatch(value):
+                    return
+            elif _data_position(text, token.start()):
+                yield token.span()
+
+
+_SIMPLE_TEMPLATE = re.compile(
+    r"\x60(?:[^$\x60\\]|\\.|\$(?!\{)|\$\{[^{}`'\x22/\\]*\})*+\x60", re.S
+)
+
+
+def _data_position(text, start):
+    return (
+        text[max(0, start - 120) : start].rstrip().endswith(("=", ":", "[", ",", "=>"))
+    )
+
+
+def _all_in_data(matches, offset, spans):
+    # Rules can visit different columns of one row in any order.
+    for match in matches:
+        start = offset + match.start()
+        slot = bisect_right(spans, (start, float("inf"))) - 1
+        if slot < 0 or spans[slot][1] < offset + match.end():
+            return False
+    return True
+
+
+def contextual_pattern_hits(lines, hits, lang):
+    """Retain quoted examples for review without mistaking them for live calls."""
+    spans = None
+    row = offset = 0
+    for index, rule in hits:
+        if rule["rule_id"] in {
+            "TSJS-SQLI-007",
+            "PHP-INCL-006",
+            "PHP-CMD-005",
+            "PHP-EVAL-001",
+        }:
+            if spans is None:
+                spans = list(_literal_spans("\n".join(lines), lang == "php"))
+            while row < index:
+                offset += len(lines[row]) + 1
+                row += 1
+            if _all_in_data(rule["_re"].finditer(lines[index]), offset, spans):
+                rule = dict(
+                    rule,
+                    severity="warning",
+                    message="Quoted example or comment. " + rule["message"],
+                )
+        yield index, rule
 
 
 _REQUIREMENT_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
@@ -955,46 +996,3 @@ def _requirements_policy(text, row):
         return "unsupported_dependency", ()
     row["rules_checked"] = count
     return "requirements", ()
-
-
-def _valid_lock_packages(packages):
-    return bool(packages) and all(
-        isinstance(p, dict)
-        and all(isinstance(p.get(k), str) and p[k].strip() for k in ("name", "version"))
-        for p in packages
-    )
-
-
-def _cargo_lock_policy(text, row, toml_parser, policy_mapping):
-    parser = toml_parser()
-    if not parser:
-        return "missing_parser", ()
-    data = parser.loads(text)
-    version, packages = data.get("version"), data.get("package")
-    if (
-        type(version) is not int
-        or version not in range(1, 5)
-        or not isinstance(packages, list)
-        or not _valid_lock_packages(packages)
-    ):
-        return "unsupported_dependency", ()
-    row["rules_checked"] = len(packages)
-    return "cargo_lock", policy_mapping(data)
-
-
-def _composer_lock_policy(text, row, parse_json, policy_mapping):
-    data = parse_json(text)
-    if not isinstance(data, dict):
-        return "unsupported_dependency", ()
-    chash, pkgs, dev = (
-        data.get("content-hash"),
-        data.get("packages"),
-        data.get("packages-dev", []),
-    )
-    all_pkgs = [*pkgs, *dev] if isinstance(pkgs, list) and isinstance(dev, list) else []
-    if not (
-        isinstance(chash, str) and chash.strip() and _valid_lock_packages(all_pkgs)
-    ):
-        return "unsupported_dependency", ()
-    row["rules_checked"] = len(all_pkgs)
-    return "composer_lock", policy_mapping(data)

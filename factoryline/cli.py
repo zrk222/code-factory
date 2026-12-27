@@ -573,6 +573,7 @@ def _build_parser(
     add_first_lap_parser(sub)
     if first_lap_only:
         return p
+    _lazy_import("cli_setup", "add_parser")(sub)
 
     agui = sub.add_parser(
         "agui", help="emit controlled, deterministic AGUI-style review events"
@@ -606,7 +607,7 @@ def _build_parser(
     from .cli_review_surfaces import add_parser as add_review_surface_parsers
 
     add_review_surface_parsers(sub)
-    from .precision_memory import add_parser as add_precision_parser
+    from .platform_adapters import add_parser as add_precision_parser
 
     add_precision_parser(sub)
 
@@ -790,6 +791,9 @@ def _build_parser(
     s = sub.add_parser("continue", help="resume assembly from the next safe stage")
     s.add_argument("feature", nargs="?")
     s.add_argument("--root", default=".")
+    s.add_argument(
+        "--handoff-id", help="verify the IDE workspace and spec before starting"
+    )
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--usage-json", help="exact measured usage JSON file")
     s.add_argument("--release-contract")
@@ -2232,6 +2236,7 @@ _DIRECT_ROUTES = {
         ("cli_studio", "studio"),
         ("cli_audit", "audit"),
         ("cli_first_lap", "first-lap first-proof scan check adopt"),
+        ("cli_setup", "setup"),
         (
             "cli_review_surfaces",
             "proof-card adoption counterexample guardrail resilience explain undo config-init pulse",
@@ -2249,7 +2254,7 @@ _DIRECT_ROUTES = {
         ("cli_controls", "control controls"),
         ("cli_assurance", "assurance"),
         ("cli_app", "app"),
-        ("precision_memory", "precision"),
+        ("platform_adapters", "precision"),
     )
     for command in commands.split()
 }
@@ -3043,6 +3048,15 @@ def _dispatch_route_group_15(a, capture_command, p):
 
 def _dispatch_route_group_16(a, capture_command, p):
     if a.cmd == "assemble":
+        if not a.dry_run:
+            try:
+                _lazy_import("mcp_setup", "require_assembly_ready")(
+                    a.root, a.assembly_args
+                )
+            except ValueError as exc:
+                _lazy_import("cli_agent", "_note_not_run")()
+                print(json.dumps({"ok": False, "reason": str(exc)}), file=sys.stderr)
+                return 2
         report = _lazy_import("assembly", "assemble_cli")(
             a.root,
             a.feature,
@@ -3083,12 +3097,54 @@ def _continuation_exit_code(report: dict) -> int:
     return 1 if report["status"] in {"halted", "BLOCKED"} else 0
 
 
+def _continuation_preflight(a):
+    """Bind a terminal preview before Assembly sees the spec or runs a stage."""
+    preview = a.summary_json and a.dry_run and not (a.release_contract or a.usage_json)
+    if a.handoff_id is not None:
+        if a.persist_intent or a.package or a.release_contract or a.usage_json:
+            raise ValueError(
+                "An IDE handoff cannot add packaging, policy or usage inputs."
+            )
+        if not preview:
+            _lazy_import("mcp_setup", "verify_assembly_handoff")(
+                a.root, a.feature, a.handoff_id, a.assembly_args
+            )
+    elif not preview and (not a.dry_run or a.summary_json):
+        _lazy_import("mcp_setup", "require_assembly_ready")(a.root, a.assembly_args)
+    if preview:
+        a.feature, _ = _lazy_import("continuation", "resolve_feature")(
+            a.root, a.feature
+        )
+        handoff = _lazy_import("mcp_setup", "assembly_handoff")(
+            Path(a.root).resolve(), a.feature
+        )
+        argv = handoff["continue_argv"]
+        if a.handoff_id is not None and (not argv or a.handoff_id != argv[-1]):
+            raise ValueError(
+                "Workspace or spec changed. Request a fresh Assembly handoff."
+            )
+        preview_argv = handoff["preview_argv"]
+        _lazy_import("mcp_setup", "require_assembly_ready")(
+            a.root,
+            argv[1:] if argv else (),
+            preview_argv[1:] if preview_argv else (),
+            a.assembly_args,
+        )
+        return argv
+    return None
+
+
 def _dispatch_route_group_17(a, capture_command, p):
     if a.cmd != "continue":
         return _UNHANDLED
     try:
         if a.intent_status or a.stop_hook:
             return _lazy_import("continuation", "intent_readback")(a)
+        try:
+            preview = _continuation_preflight(a)
+        except ValueError:
+            _lazy_import("cli_agent", "_note_not_run")()
+            raise
         usage = (
             json.loads(Path(a.usage_json).read_text(encoding="utf-8"))
             if a.usage_json
@@ -3103,6 +3159,11 @@ def _dispatch_route_group_17(a, capture_command, p):
             persist_intent=a.persist_intent,
             package_path=a.package,
         )
+        if preview and report["status"] == "planned":
+            report["continue_argv"] = preview
+        action = report.get("next_action")
+        if a.handoff_id and action and action.get("resume_argv"):
+            action["resume_argv"] = ["factory", *a.assembly_args]
     except (
         _lazy_import("continuation", "ContinuationError"),
         ValueError,
@@ -4692,6 +4753,8 @@ def _dispatch(argv=None) -> int:
         argv = argv[:capture_index]
     with _measure_phase("cli_parse"):
         p, a = _parse_command(argv)
+        if argv[:1] in (["continue"], ["assemble"]):
+            a.assembly_args = tuple(argv)
 
     with _measure_phase("cli_dispatch"):
         result = _dispatch_routes(a, capture_command, p)
@@ -4712,6 +4775,10 @@ def main(argv=None) -> int:
         print(SCAN_LEGEND)
         return 0
     root = _root_from_argv(values, Path.cwd())
+    if values[:1] == ["setup"]:
+        # Setup owns its reversible receipt. A lifecycle log would dirty dry runs
+        # and recreate the state directory immediately after --remove.
+        return int(_dispatch(values))
     read_only = is_read_only_command(values)
     try:
         code = int(_dispatch(values))

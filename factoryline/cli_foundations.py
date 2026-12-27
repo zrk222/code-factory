@@ -1903,9 +1903,8 @@ def _check_options(sub: Any) -> None:
         help="project interpreter with pytest (requires --trust-tests)",
     )
     scope = check.add_mutually_exclusive_group()
-    scope.add_argument(
-        "--staged", action="store_true", help="offline index scan (default)"
-    )
+    scope.add_argument("--staged", action="store_true", help="check the index offline")
+    check.add_argument("--reject-hollow", action="store_true", help="reject hollow")
     scope.add_argument(
         "--since",
         metavar="BASE",

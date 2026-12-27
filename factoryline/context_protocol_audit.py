@@ -21,9 +21,9 @@ from collections import OrderedDict
 from pathlib import Path, PurePath
 from typing import Any
 
-from . import canonical_ascii_json_compat_bytes
+from . import canonical_ascii_json_compat_bytes, fast_ast_nodes
 from .repo_coordination import _static_scan_cache_dir
-from .runtime_audit_process import _scan_auth_key
+from .worker_budget import _scan_auth_key
 
 _PROTOCOL_EXTERNAL_BINDINGS = frozenset(
     "abc abc.ABC abc.ABCMeta contextlib contextlib.suppress typing typing.TYPE_CHECKING sys sys.version_info".split()
@@ -96,7 +96,7 @@ def _protocol_context_for_snapshot(path, state):
         is_function = isinstance(test, (ast.FunctionDef, ast.AsyncFunctionDef))
         if not is_function or not test.name.startswith("test_"):
             continue
-        test_nodes = list(ast.walk(test))
+        test_nodes = fast_ast_nodes(test)
         state["active_test_nodes"] = (
             test,
             test_nodes,
@@ -1060,6 +1060,8 @@ def _protocol_pytest_closed(record, test, state, api):
             state["audit"],
             api=api,
             effect_nodes=_protocol_executed_nodes(tree, None, state),
+            nodes=record["nodes"],
+            parents=_protocol_parents(record),
         )
     # Keep both scopes together. A test can use an alias imported by its module.
     if not module_checks[api]:

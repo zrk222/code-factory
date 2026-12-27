@@ -110,7 +110,7 @@ from .repo_scan_lanes import (
     project_readiness as project_readiness,
     scan_gate as scan_gate,
 )
-from . import sha256_hex
+from . import is_sha256_hex, sha256_hex
 from .contract import write_atomic_json
 
 
@@ -1146,6 +1146,7 @@ def _input_summary(paths, checked, total):
         discovered=total,
         checked=len(bindings),
         checked_paths=[path for path, _ in bindings],
+        missing_paths=sorted(paths - checked.keys()),
         missing=total - len(bindings),
         manifest_sha256=_digest(bindings),
         scope="local_file_policy",
@@ -1202,14 +1203,37 @@ def _local_input_evidence(scan):
             docs.add(path)
             if _excluded_cache_document(row, policy):
                 excluded.add(path)
-        if row.get("reason_code") or row.get("truncated"):
+        if "reason_code" in row or row.get("truncated"):
             continue
-        if re.fullmatch("[0-9a-f]{64}", str(row.get("sha256", ""))):
+        if is_sha256_hex(row.get("sha256")):
             checked[path] = row["sha256"]
     return dict(
         documentation=_document_summary(docs, checked, count, excluded),
         dependencies=_input_summary(manifests, checked, len(manifests)),
     )
+
+
+def _identify_scan_findings(static_security, deep_audit, workspace):
+    """Add IDs without mutating the evidence shared with a deep audit."""
+    if isinstance(static_security.get("findings"), list):
+        if deep_audit is not None:
+            static_security = copy.deepcopy(static_security)
+        attach_stable_finding_ids(static_security["findings"], workspace)
+    return static_security
+
+
+def _bind_scan_scope(result, workspace, scan_scope, bind_static_scope):
+    """Describe changed-file measurement and bind eligible full static scans."""
+    if scan_scope:
+        result.update(scan_scope, results=result["static_security"].get("findings", []))
+        if scan_scope["scope"] == "changed":
+            result["evidence_limits"].insert(
+                0,
+                "Only current working bytes at changed paths were measured. Cross-file context "
+                "and runtime lanes are unmeasured. Use --staged to inspect exact index bytes.",
+            )
+    if bind_static_scope:
+        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
 
 
 def run_repo_scan(
@@ -1222,6 +1246,7 @@ def run_repo_scan(
     source_partition: tuple[int, int] | None = None,
     bind_static_scope: bool = False,
     worktree: bool = False,
+    scan_scope: dict | None = None,
 ) -> dict[str, Any]:
     """Run every local audit lane unless explicitly restricted to static checks.
 
@@ -1241,7 +1266,12 @@ def run_repo_scan(
 
     file_inputs = []
     with _measure_phase("source_inventory"):
-        inventory = _workspace_inventory(workspace, policy=file_inputs)
+        supporting = (scan_scope or {}).get("supporting_inputs", {})
+        inventory = _workspace_inventory(
+            workspace,
+            policy=file_inputs,
+            **({"supporting_inputs": supporting} if supporting else {}),
+        )
     oracle_options = _validated_oracle_options(
         oracle_options, int(inventory.get("file_types", {}).get("python", 0))
     )
@@ -1260,10 +1290,7 @@ def run_repo_scan(
             max_files,
             source_partition,
         )
-    if isinstance(static_security.get("findings"), list):
-        if deep_audit is not None:
-            static_security = copy.deepcopy(static_security)
-        attach_stable_finding_ids(static_security["findings"], workspace)
+    static_security = _identify_scan_findings(static_security, deep_audit, workspace)
     state, verdict = _repo_scan_state(deep_audit, static_security, deep, inventory)
     result = {
         "schema": "factory.repo-scan.v1",
@@ -1281,8 +1308,12 @@ def run_repo_scan(
         ],
         "next_actions": _repo_scan_next_actions(deep_audit, static_security),
     }
-    if bind_static_scope and not deep and not source_partition:
-        result["static_scope_sha256"] = _sha(["static-only", str(workspace)])
+    _bind_scan_scope(
+        result,
+        workspace,
+        scan_scope,
+        bind_static_scope and not deep and not source_partition,
+    )
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
     _bind_local_inputs(result, source_partition)
     if worktree:

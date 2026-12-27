@@ -3,6 +3,21 @@
 Code Factory 0.22 records exact baseline-versus-Factory observations and
 computes signed savings without filling in missing measurements.
 
+## Three editor checkpoint
+
+Checkpoint taken 2026-12-26 12:04:44 UTC on the local working tree based on `f4f40a93d`. [Download the aggregate readings](CF_EDITOR_CHECKPOINT.json).
+
+| Editor | Last report (UTC) | Reports since install | Full tokens | Brief tokens | Fewer | Reduction | Increase in gap since 0.56.1 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Codex | 2026-12-26 12:03:53 | 1,034 | 19,348,907 | 302,604 | 19,046,303 | 98.44% | +14,559,684 |
+| Claude Code | 2026-12-23 15:20:01 | 691 | 2,910,955 | 259,769 | 2,651,186 | 91.08% | +2,878 |
+
+Most recent session with reports in each editor. Codex had 975 reports (19,147,344 full vs 287,987 brief, 18,859,357 fewer). Claude Code had 84 reports (124,924 full vs 31,690 brief, 93,234 fewer).
+
+The Codex, Claude Code and Antigravity MCP adapters returned the same two reports. Using the briefs took **3,116 tokens** instead of **5,247**, saving **2,131 tokens of context (40.6%)** for the pair. The adapter test compared AppForge and Mission Control using compact, sorted JSON and o200k_base. Each adapter surfaced the open failure before Assembly. There is no verified native Antigravity session total.
+
+Each editor counts a distinct report once. Reports can overlap across editors. Keep the totals separate. Local deterministic checks can run without a model. These numbers measure report length. Actual model usage and billing depend on what you send.
+
 ## Release 0.56.1
 
 A second reading at 15:16 UTC on December 23, 2026 tracks the same installation as the [0.56.0 checkpoint](#release-0560). Since 14:42 UTC, Codex added seven reports and Claude Code added eight. The table compares each full JSON report with its brief. A brief leaves out details you can reopen locally.

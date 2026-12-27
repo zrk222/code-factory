@@ -13,6 +13,7 @@ from typing import Any
 # attribution, graph_ops (~2 s cold) and review_audits load inside the review
 # functions, so scope-check and proof review do not pay for them on import.
 from .proof import git_changed_paths, risk_for_paths
+from . import review_policy_path
 from .release_route_integrity import (
     verify_intent_diff as verify_intent_diff,
     verify_policy_pack as verify_policy_pack,
@@ -662,16 +663,15 @@ def _apply_code_audit(
     findings: list[dict[str, Any]],
     next_action: dict[str, Any],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-    policy_path = audit_policy or ".factory/review-audits.json"
     code_audits: dict[str, Any] = {
         "state": "not_configured",
         "unconfigured_tools": ["patterns", "guard-paths"],
     }
-    if audit_policy is not None or (workspace / policy_path).exists():
+    if review_policy_path(workspace, audit_policy) is not None:
         from .review_audits import ReviewAuditError, audit_code
 
         try:
-            code_audits = audit_code(workspace, policy_path)
+            code_audits = audit_code(workspace, audit_policy)
         except ReviewAuditError as exc:
             raise ChangeReviewError(exc.code, str(exc)) from exc
         for item in code_audits["findings"]:

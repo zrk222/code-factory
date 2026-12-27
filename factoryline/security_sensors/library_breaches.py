@@ -53,6 +53,49 @@ _REQ_LINE = re.compile(
 _EXACT = re.compile(r"^===?\s*(?P<ver>[A-Za-z0-9][A-Za-z0-9.!+_-]*)\s*(?:--.*)?$")
 
 
+def _valid_lock_packages(packages):
+    return bool(packages) and all(
+        isinstance(p, dict)
+        and all(isinstance(p.get(k), str) and p[k].strip() for k in ("name", "version"))
+        for p in packages
+    )
+
+
+def _cargo_lock_policy(text, row, toml_parser, policy_mapping):
+    parser = toml_parser()
+    if not parser:
+        return "missing_parser", ()
+    data = parser.loads(text)
+    version, packages = data.get("version"), data.get("package")
+    if (
+        type(version) is not int
+        or version not in range(1, 5)
+        or not isinstance(packages, list)
+        or not _valid_lock_packages(packages)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(packages)
+    return "cargo_lock", policy_mapping(data)
+
+
+def _composer_lock_policy(text, row, parse_json, policy_mapping):
+    data = parse_json(text)
+    if not isinstance(data, dict):
+        return "unsupported_dependency", ()
+    chash, pkgs, dev = (
+        data.get("content-hash"),
+        data.get("packages"),
+        data.get("packages-dev", []),
+    )
+    all_pkgs = [*pkgs, *dev] if isinstance(pkgs, list) and isinstance(dev, list) else []
+    if not (
+        isinstance(chash, str) and chash.strip() and _valid_lock_packages(all_pkgs)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(all_pkgs)
+    return "composer_lock", policy_mapping(data)
+
+
 def _http_fetch(queries: list[dict]) -> list[dict]:
     body = json.dumps({"queries": queries}).encode()
     req = urllib.request.Request(
@@ -81,6 +124,28 @@ def parse_requirements(text: str) -> list[tuple[str, str, str]]:
         ex = _EXACT.match(spec.split(",")[0].strip()) if "," not in spec else None
         out.append(("PyPI", m.group("name"), ex.group("ver") if ex else ""))
     return out
+
+
+def format_dependency_checks(dependencies: dict) -> str:
+    state = dependencies.get("state")
+    if state in ("OK", "PARTIAL"):
+        return (
+            f"deps     : {dependencies['checked_count']} packages from {len(dependencies['manifests'])} manifest(s): "
+            f"{dependencies['breach_count']} with known advisories, {dependencies['unknown_count']} unknown, "
+            f"{dependencies['unpinned_count']} unpinned"
+            + (" (OSV unreachable for some)" if dependencies["unknown_count"] else "")
+            + (
+                " (manifest coverage incomplete)"
+                if len(dependencies.get("manifest_sha256", dependencies["manifests"]))
+                != len(dependencies["manifests"])
+                else ""
+            )
+        )
+    if state == "NO_MANIFESTS":
+        return "deps     : no requirements or lockfiles found"
+    if state == "ERROR":
+        return f"deps     : check failed ({dependencies.get('message', '')})"
+    return ""
 
 
 def _locked_version(value):
@@ -188,6 +253,8 @@ def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
 
 
 def _parse_text(name: str, text: str):
+    if not _manifest_name(name):
+        raise ValueError("unsupported dependency manifest")
     if name == "package-lock.json":
         return parse_package_lock(text)
     if name == "pipfile.lock":
@@ -346,10 +413,12 @@ def check_manifests(paths: Iterable[Path], **kw) -> dict:
     pairs, used, pins = [], [], {}
     for path in map(Path, paths):
         used.append(str(path))
+        name = path.name.lower()
+        if not _manifest_name(name):
+            continue
         if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
             continue
         data = path.read_bytes()
-        name = path.name.lower()
         try:
             text = data.decode("utf-8-sig")
             parsed = _parse_text(name, text)

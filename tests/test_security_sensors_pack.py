@@ -39,6 +39,58 @@ def test_captured_patterns_reject_stale_bytes_and_count_exclusions(tmp_path):
     assert run_fast_checks(tmp_path, captured=hashes)["patterns"]["state"] == "ERROR"
 
 
+def test_extensionless_patterns_match_captured_and_walked_sources(tmp_path):
+    from factoryline import sha256_hex
+    from factoryline.security_sensors.core import scan_tree
+    from factoryline.security_sensors.fast_checks import captured_patterns
+
+    files = {
+        "gradlew": b"#!/bin/sh\ncurl -k $URL\n",
+        "run": b"#!/usr/bin/env -S pwsh -NoProfile\niwr $URL -SkipCertificateCheck\n",
+        "entry": b"#!/usr/bin/env bash\ncurl $URL\n",
+        "LICENSE": b"curl -k $URL\n",
+        "unknown": b"#!/not/a/shell-wrapper\ncurl -k $URL\n",
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    pins = {name: sha256_hex(data) for name, data in files.items()}
+    cache = tmp_path / "results.json"
+    report = scan_tree(tmp_path, cache_path=cache)
+    assert report["files_scanned"] == 3
+    assert {f["rule_id"] for f in report["findings"]} == {"SH-CURL-001", "PS-CERT-001"}
+    assert report["by_language"]["shell"] == report["by_language"]["powershell"] == 1
+    assert scan_tree(tmp_path, cache_path=cache)["cache_hits"] == 3
+    captured = run_fast_checks(tmp_path, captured=pins)["patterns"]
+    assert captured["observer"] == report["observer"]
+    assert captured_patterns(tmp_path, pins, [])["lead_count"] == 2
+    (tmp_path / "gradlew").write_bytes(b"plain text\n")
+    assert captured_patterns(tmp_path, pins, [])["state"] == "INCOMPLETE"
+    assert run_fast_checks(tmp_path, captured=pins)["patterns"]["state"] == "ERROR"
+    assert captured_patterns(tmp_path, {"gradlew": None}, [])["state"] == "INCOMPLETE"
+    conflict = b"#!/usr/bin/env pwsh\nWrite-Output 1\n"
+    (tmp_path / "wrong.sh").write_bytes(conflict)
+    bad = captured_patterns(tmp_path, {"wrong.sh": sha256_hex(conflict)}, [])
+    assert bad["state"] == "INCOMPLETE" and bad["files_scanned"] == 0
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "<idea-plugin-other>{}</idea-plugin-other>",
+        "<idea-plugin><extension>{}</extension></idea-plugin>",
+        "<idea-plugin><!-- {} --></idea-plugin>",
+        "<idea-plugin>{}<change-notes>actual</change-notes></idea-plugin>",
+        "<idea-plugin><change-notes><![CDATA[ ]]></change-notes></idea-plugin>",
+    ],
+)
+def test_plugin_release_notes_must_be_unique_direct_and_nonempty(template):
+    from factoryline.workflow_audit import _plugin_prose
+
+    notes = "<change-notes><![CDATA[<p>Update</p>]]></change-notes>"
+    with pytest.raises(ValueError):
+        _plugin_prose(template.format(notes))
+
+
 def test_triptych_selftest_green():
     results = run_selftest()
     assert results["pass"] is True, json.dumps(results, indent=1)
@@ -261,10 +313,13 @@ def scan_json(project, capsys, *extra):
     return code, json.loads(capsys.readouterr().out)
 
 
-def test_json_scan_includes_fast_checks_sorted_and_advisory(project, capsys, _hermetic):
+def test_json_scan_includes_sorted_patterns_and_advisory_dependencies(
+    project, capsys, _hermetic
+):
     code, out = scan_json(project, capsys, "--check-deps")
     fc = out["fast_checks"]
-    assert code == 0  # advisory: findings do not change the exit code
+    assert code == 2
+    assert [row["rule_id"] for row in out["gate"]["block"]] == ["PHP-SQLI-002"]
     assert out["state"] == "INCOMPLETE" and out["verdict"] == "INCOMPLETE"
     assert out["run_receipt_sha256"] == "b" * 64  # receipt untouched
     assert fc["authority"] == "advisory" and fc["receipt_bound"] is False
@@ -275,6 +330,44 @@ def test_json_scan_includes_fast_checks_sorted_and_advisory(project, capsys, _he
     assert [r["source"] for r in fc["findings"]] == ["dependency", "pattern"]
     assert all(r["severity"] == "error" for r in fc["findings"])
     assert len(_hermetic.calls) == 1  # one batched OSV request
+
+
+def test_scan_builtin_patterns_and_missing_language_lanes(tmp_path, capsys):
+    from factoryline.cli_first_lap import _check_scan
+
+    app = tmp_path / "app.js"
+    app.write_text(
+        "function run(code){return eval(code)}\n"
+        'function load(id){return db.query("SELECT * FROM users WHERE id = " + id)}\n'
+    )
+    code, result = scan_json(tmp_path, capsys)
+    assert code == 2 and result["coverage_gaps"] == []
+    assert [(row["rule_id"], row["severity"]) for row in result["gate"]["block"]] == [
+        ("TSJS-EVAL-001", "HIGH"),
+        ("TSJS-SQLI-007", "HIGH"),
+    ]
+    review = _check_scan(result, staged=False)
+    assert review["pattern_blocks"] == result["gate"]["block"]
+    assert review["receipt_sha256"] == result.get(
+        "observation_receipt_sha256", result["run_receipt_sha256"]
+    )
+    app.rename(tmp_path / "app.test.js")
+    code, result = scan_json(tmp_path, capsys, "--fail-on", "low")
+    assert code == 0 and result["gate"]["block"] == []
+    assert [row["severity"] for row in result["gate"]["advisory"]] == [
+        "MEDIUM",
+        "MEDIUM",
+    ]
+    app.write_text('db.query("SELECT * FROM users WHERE id = ?", [id])\n')
+    (tmp_path / "app.test.js").unlink()
+    code, result = scan_json(tmp_path, capsys)
+    assert code == 0 and not result["fast_checks"]["findings"]
+    app.unlink()
+    (tmp_path / "app.swift").write_text("func ready() -> Bool { true }\n")
+    code, result = scan_json(tmp_path, capsys)
+    assert code == 0 and result["coverage_gaps"] == ["swift"]
+    assert main(["scan", str(tmp_path), "--strict"]) == 2
+    assert "coverage : swift has no built-in pattern lane" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("options", [[], ["--no-deps"]])
@@ -321,13 +414,13 @@ def test_python_only_scan_explains_pattern_scope_and_sql_limits(
 
 @pytest.mark.usefixtures("_hermetic")
 def test_text_output_lines(project, capsys):
-    assert main(["scan", "--root", str(project), "--check-deps"]) == 0
+    assert main(["scan", "--root", str(project), "--check-deps"]) == 2
     text = capsys.readouterr().out
     assert "fast     : 1 pattern leads" in text
     assert "deps     : 3 packages from 1 manifest(s): 1 with known advisories" in text
-    assert "ERROR DEP-KNOWN-ADVISORY" in text and "ERROR PHP-SQLI-002 a.php:1" in text
+    assert "ERROR DEP-KNOWN-ADVISORY" in text and "HIGH PHP-SQLI-002 a.php:1" in text
     assert text.index("DEP-KNOWN-ADVISORY") < text.index("PHP-SQLI-002")
-    assert "advisory only; does not change the exit code" in text
+    assert "pattern findings feed the gate" in text
 
 
 @pytest.mark.usefixtures("_hermetic")
@@ -338,7 +431,7 @@ def test_osv_outage_is_partial_not_failure(project, capsys, monkeypatch):
     monkeypatch.setattr(lb, "_http_fetch", boom)
     code, out = scan_json(project, capsys, "--check-deps")
     d = out["fast_checks"]["dependencies"]
-    assert code == 0 and d["state"] == "PARTIAL" and d["unknown_count"] == 2
+    assert code == 2 and d["state"] == "PARTIAL" and d["unknown_count"] == 2
 
 
 @pytest.mark.usefixtures("_hermetic")

@@ -2,7 +2,7 @@ import os
 import stat
 import time
 
-__version__ = "0.56.1"
+__version__ = "0.56.2"
 
 import ast
 import hashlib
@@ -109,6 +109,22 @@ def read_bounded(stream, limit: int) -> bytes:
     if len(raw) > info.st_size and len(raw) <= limit:
         raw += stream.read(limit + 1 - len(raw))
     return raw
+
+
+def review_policy_path(root: _Path, explicit: str | None = None) -> str | None:
+    """Select an input without ever falling back past a broken local policy."""
+    if explicit is not None:
+        return explicit
+    for name in (".factory/review-audits.json", "review-audits.json"):
+        try:
+            (root / name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Let the bounded policy reader report the inaccessible input.
+            return name
+        return name
+    return None
 
 
 def file_sha256(path) -> str:

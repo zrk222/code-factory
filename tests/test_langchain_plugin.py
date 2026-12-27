@@ -50,7 +50,8 @@ def test_cross_tool_plugin_manifests_are_aligned_and_version_bound() -> None:
 
     assert codex == claude
     assert codex["name"] == "code-factory-langgraph"
-    assert codex["version"] == "2.0.0"
+    assert codex["version"] == "2.1.0"
+    assert codex["version"] == _json(ROOT / "editors/vscode/package.json")["version"]
     assert f"core {__version__}" in codex["interface"]["longDescription"]
     assert len(codex["interface"]["shortDescription"]) <= 30
     assert "resume-parity" in str(codex["description"])
@@ -125,7 +126,7 @@ def test_muse_native_plugin_declares_marketplace_hooks_and_safe_routing() -> Non
     capabilities = manifest["capabilities"]
 
     assert manifest["name"] == "code-factory-build-audit"
-    assert manifest["version"] == "2.0.2"
+    assert manifest["version"] == _json(PLUGIN / ".codex-plugin/plugin.json")["version"]
     assert f"Code Factory {__version__}" in manifest["description"]
     assert manifest["compat"] == {"source": "native", "manifestDir": ".muse-plugin"}
     assert {hook["event"] for hook in capabilities["hooks"]} == {
@@ -187,9 +188,9 @@ def test_claude_live_plugin_has_scoped_start_and_stop_hooks():
                 "timeout": timeout,
             }
         ]
-    assert hooks["PreToolUse"][0]["matcher"] == (
-        "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
-    )
+    # Native tools must also enter the pre-tool repair guard.
+    assert len(hooks["PreToolUse"]) == 1
+    assert set(hooks["PreToolUse"][0]) == {"hooks"}
     assert hooks["PostToolUse"][0]["matcher"] == "Bash|PowerShell"
 
 
@@ -2075,10 +2076,12 @@ def test_huggingface_space_has_static_metadata_and_canonical_release_links() -> 
     assert len(short_description) <= 60
     assert "factoryline-code-factory" in page
     assert "Static workflow overview" in page
-    assert (
-        f'href="https://github.com/zrk222/code-factory/releases/tag/v{__version__}"'
-        in page
-    )
+    for url in (
+        f"https://github.com/zrk222/code-factory/releases/tag/v{__version__}",
+        f"https://pypi.org/project/factoryline-code-factory/{__version__}/",
+    ):
+        assert f'href="{url}"' in page
+    assert f"factoryline-code-factory=={__version__}" in readme
     normalized_readme = " ".join(readme.split())
     assert "Other native analysis requires configured workers" in normalized_readme
     assert "Check the result status and audited file count" in normalized_readme

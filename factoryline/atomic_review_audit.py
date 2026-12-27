@@ -1826,7 +1826,10 @@ def db_module_name_facts(nodes, scope, import_names_fn):
 
 @lru_cache(maxsize=256)
 def _compiled_root_word_re(literal: bytes) -> re.Pattern[bytes]:
-    return re.compile(rb"(?<![A-Za-z0-9_])" + re.escape(literal) + rb"(?![A-Za-z0-9_])")
+    # Lead with a literal so search can skip to candidates. At the end of the
+    # match, a word byte followed by that same literal means a joined left edge.
+    word = re.escape(literal)
+    return re.compile(word + rb"(?!\w)(?<!\w" + word + rb")")
 
 
 def foreign_root_absent_ascii(data: bytes, literal: bytes) -> bool:

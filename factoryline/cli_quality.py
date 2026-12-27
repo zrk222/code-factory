@@ -279,13 +279,14 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     """Register the same scan options for quick and full discovery."""
     scan = sub.add_parser(
         "scan",
+        allow_abbrev=False,
         add_help=not telemetry,
         exit_on_error=not telemetry,
         help="check your code and show findings, missing checks, and next steps",
         description=(
             "Run local checks and authorized configured workers. Use --static-only "
             "to skip workers, --check-deps to look up pinned dependencies on OSV, "
-            "or --no-fast-checks to omit supplemental leads."
+            "or --no-fast-checks to skip built-in patterns and dependency checks."
         ),
         epilog=(
             "Exit 0: no blocking findings/checks (advisories may remain). Exit 1: "
@@ -293,22 +294,18 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
             "does not accept. Exit 2: blocked or invalid analysis, new HIGH or "
             "CRITICAL findings without --fail-on, or an incomplete result under --strict. "
             "Exit 3: workspace scan could not start due to quota or entitlement. "
-            "INCOMPLETE means evidence gaps remain. Base static analysis covers Python. "
-            "Supplemental leads are advisory."
+            "INCOMPLETE means evidence gaps remain. Python and built-in pattern findings "
+            "feed the gate. Dependency leads are advisory."
         ),
     )
     roots = scan.add_mutually_exclusive_group()
-    roots.add_argument(
-        "workspace", nargs="?", metavar="PATH", help="workspace (default: .)"
-    )
-    roots.add_argument(
-        "--root", metavar="PATH", help="workspace (same as positional PATH)"
-    )
+    roots.add_argument("workspace", nargs="?", metavar="PATH", help="root (.)")
+    roots.add_argument("--root", metavar="PATH", help="workspace directory")
     scan.add_argument(
         "--time-budget",
         type=float,
         metavar="SECONDS",
-        help="Wall-clock limit per scan (default 90s). A deadline returns 5 with partial coverage.",
+        help="Wall-clock limit (150s for --full, otherwise 90s). A deadline returns 5 with partial coverage.",
     )
     scan.add_argument(
         "--max-files",
@@ -320,12 +317,13 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         metavar="INDEX/COUNT",
         help="split only the Python lane with --static-only (e.g. 1/3). Other work is not partitioned",
     )
+    scan.add_argument("--since-last", action="store_true", help="compare scan findings")
     scan_scope = scan.add_mutually_exclusive_group()
     scan_scope.add_argument(
+        "--full",
         "--deep",
         action="store_true",
-        default=True,
-        help="use the default full local scan (retained for compatibility)",
+        help="scan the entire workspace and run all applicable local lanes",
     )
     scan_scope.add_argument(
         "--worktree",
@@ -336,7 +334,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--static-only",
         action="store_false",
         dest="deep",
-        help="run Python source checks without configured workers",
+        help="retained for compatibility; run Python source checks without configured workers",
     )
     scan_scope.add_argument(
         "--staged",
@@ -347,9 +345,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--worker-config",
         help="workspace-relative signed worker configuration; otherwise discover .factory/native-worker-config.json",
     )
-    formats = scan.add_mutually_exclusive_group()
-    for flag in ("json", "sarif", "output-contract", "pre-commit-config"):
-        formats.add_argument("--" + flag, action="store_true")
+    fmt = scan.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true")
+    fmt.add_argument("--sarif", action="store_true")
+    fmt.add_argument("--output-contract", "--output-contr", action="store_true")
+    fmt.add_argument("--pre-commit-config", "--pre-commit-confi", action="store_true")
     dependencies = scan.add_mutually_exclusive_group()
     dependencies.add_argument(
         "--check-deps",
@@ -413,9 +413,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         help="workspace-relative accepted-findings file "
         "(default: .factory/scan-baseline.json when present)",
     )
-    baseline.add_argument(
-        "--no-baseline", action="store_true", help="ignore accepted findings"
-    )
+    baseline.add_argument("--no-baseline", action="store_true", help="ignore baseline")
     scan.add_argument(
         "--update-baseline",
         action="store_true",

@@ -1,6 +1,7 @@
 """Runtime evidence joins, callback reconciliation, and advisory repair routing."""
 
 import ast
+from .security_effect_audit import _SHARED_AST_LEAVES
 from .import_context import (
     _exact_source_call as _exact_source_call,
     _full_repository_workspace_security_context as _full_repository_workspace_security_context,
@@ -1586,6 +1587,7 @@ def credential_validation_helpers():
     )
     from . import (
         finite_capture,
+        test_callback_closure as scopes,
         semantic_credential_sensor,
         security_effect_audit,
         primitive_observation_binding,
@@ -1600,6 +1602,17 @@ def credential_validation_helpers():
     )
     return (
         *credential_endpoint_admission.validation_helpers(),
+        # Keep lexical and oracle definitions in the validator fingerprint.
+        scopes._security_ast_span_contains,
+        scopes._record_security_scope_call,
+        scopes._function_annotations,
+        scopes._security_scope_nonlocal_names,
+        scopes._security_scope_declared_names,
+        scopes._security_module_scope,
+        scopes._collect_import_bound_names,
+        scopes._security_call_leaf,
+        scopes._oracle_body_layout,
+        scopes._append_oracle_statement,
         *(
             getattr(semantic_credential_sensor, name)
             for name, value in vars(security_effect_audit).items()
@@ -3811,6 +3824,8 @@ def _conditional_provider_parents(tree):
     pending = [(tree, None, None)]
     while pending:
         node, parent, scope = pending.pop()
+        if isinstance(node, _SHARED_AST_LEAVES):
+            continue
         if parent is not None:
             node._security_parent = parent
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -5870,4 +5885,18 @@ def _pickle_direct_dump_origin(node, scope, load_index, loaded_name, aliases, au
         (index, statement, call, name)
         if _pickle_bytes_flow_closed(scope, name, statement, node)
         else None
+    )
+
+
+def _runtime_completion_only_eligible(schema, eligible, parameterized):
+    from .runtime_attestation import (
+        TEST_ORACLE_VERIFICATION_SCHEMA,
+        TEST_ORACLE_VERIFICATION_SCHEMA_V2,
+    )
+
+    return bool(
+        eligible
+        and not parameterized
+        and schema
+        in {TEST_ORACLE_VERIFICATION_SCHEMA, TEST_ORACLE_VERIFICATION_SCHEMA_V2}
     )

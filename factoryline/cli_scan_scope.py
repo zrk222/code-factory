@@ -1,0 +1,527 @@
+"""Select Git working-tree inputs for the default scan."""
+
+from __future__ import annotations
+
+from hashlib import sha256
+import hmac
+import json
+import sqlite3
+import time
+from collections import namedtuple
+from contextlib import closing
+from . import runtime_audit_compatibility as prep
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import compat_sha as _sha
+from .runtime_audit_common import (
+    MAX_SECURITY_SOURCE_FILES,
+    RuntimeAuditError,
+    require_digest,
+)
+from .worker_budget import _scan_auth_key, scan_progress
+import subprocess
+from .deep_audit_io import LANGUAGES, LIMIT, _source_bytes, local_file, strict_json
+from .repo_coordination import (
+    git_environment_without_overrides,
+    run_workspace_git,
+)
+
+
+def _scan_merge_base(git):
+    default_ref = git(
+        "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", optional=True
+    ).strip()
+    if not default_ref:
+        default_ref = git(
+            "rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}", optional=True
+        ).strip()
+    fallback_refs = ("origin/main", "origin/master", "main", "master")
+    for ref in (default_ref.decode("utf-8"),) if default_ref else fallback_refs:
+        merge = git("merge-base", ref, "HEAD", optional=True).strip()
+        if merge:
+            return merge.decode("ascii")
+    return None
+
+
+def changed_scan_paths(root: Path, *, base_ref=None):
+    """Select current paths from the branch, index, working tree and untracked set."""
+    if not (root / ".git").exists():
+        return None, [], []
+
+    def git(*args, optional=False):
+        try:
+            return run_workspace_git(
+                root,
+                "-c",
+                "core.fsmonitor=false",
+                *args,
+                env=git_environment_without_overrides(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(
+                "Git inventory timed out. Retry factory scan --full."
+            ) from exc
+        except ValueError:
+            if optional:
+                return b""
+            raise
+
+    head = git("rev-parse", "--verify", "HEAD", optional=True).strip()
+    base = None
+    if head:
+        base = _explicit_base(git, base_ref) if base_ref else _scan_merge_base(git)
+        if base is None:
+            # A checkout without an identifiable default branch needs full coverage.
+            return None, [], []
+    diff = (
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--name-only",
+        "-z",
+    )
+
+    def names(raw):
+        return {name.decode("utf-8") for name in raw.split(b"\0") if name}
+
+    unstaged = names(git(*diff, "--"))
+    staged = names(git(*diff, "--cached", "--"))
+    paths = staged | unstaged
+    if base:
+        paths.update(names(git(*diff, base, "HEAD", "--")))
+    others = git("ls-files", "--others", "--exclude-standard", "-z")
+    paths.update(name for name in names(others) if not name.startswith(".factory/"))
+    return base, sorted(paths), sorted(staged & unstaged)
+
+
+ChangedScope = namedtuple("ChangedScope", "mode paths base_ref merge_base")
+LaneScanOutcome = namedtuple(
+    "LaneScanOutcome",
+    "mode target_paths audited reused_count remaining timed_out used_pool prep_ms elapsed_ms notice",
+)
+
+
+def _explicit_base(git, ref):
+    if ref.startswith("-") or "\x00" in ref:
+        raise ValueError("Invalid comparison ref")
+    return git("merge-base", ref, "HEAD").strip().decode("ascii")
+
+
+def collect_changed_scan_paths(repo_root, *, base_ref=None, suffixes=(".py",)):
+    """Select existing changed files under the repository, or return None without a base or changes."""
+    root = prep._prep_safe_path(repo_root)
+    base, paths, _ = changed_scan_paths(root, base_ref=base_ref)
+    if base is None and not paths:
+        return None
+    selected = []
+    for name in paths:
+        if suffixes and not name.endswith(tuple(suffixes)):
+            continue
+        rel = prep._prep_relative(name)
+        if prep._prep_safe_path(root / rel).is_file():
+            selected.append(rel)
+    return ChangedScope("diff", sorted(set(selected)), base_ref, base)
+
+
+def _lane_bytes(root, paths):
+    return {rel: _source_bytes(root, rel)[0] for rel in paths}
+
+
+def _lane_key(root, entry, engine, options, sources):
+    # All selected peers, caller-provided dependency identity and flags bind the cache.
+    identity = [
+        str(root),
+        entry,
+        engine,
+        options,
+        [(name, sha256(data).hexdigest()) for name, data in sources.items()],
+    ]
+    return sha256(prep._prep_json(identity).encode()).hexdigest()
+
+
+def _verdict_connection(root):
+    path = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
+    db = sqlite3.connect(str(path), timeout=0.25, isolation_level=None)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS scan_verdicts_v1("
+            "path TEXT, scope TEXT, body BLOB, tag BLOB, PRIMARY KEY(path,scope))"
+        )
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _cached_local_rows(db, key, scope, paths):
+    hits = {}
+    if not key:
+        return hits
+    for name in paths:
+        row = db.execute(
+            "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
+            (name, scope),
+        ).fetchone()
+        if row and all(isinstance(x, bytes) for x in row):
+            body, tag = row
+            mac = hmac.digest(
+                key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+            )
+            if hmac.compare_digest(mac, tag):
+                hits[name] = json.loads(body)
+    return hits
+
+
+def _record_local_result(db, key, scope, sources, row):
+    name = row.get("file") or row.get("rel_posix")
+    if name not in sources or row.get("sha256") != sha256(sources[name]).hexdigest():
+        raise ValueError("Unbound scan observation")
+    if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
+        body = prep._prep_json(row).encode()
+        tag = hmac.digest(
+            key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
+            (name, scope, body, tag),
+        )
+    return name
+
+
+def _dispatch_delta(root, db, prepared, sources, entry, engine, options, budget, hook):
+    key = _scan_auth_key(root)
+    scope = _lane_key(root, entry, engine, options, sources)
+    rows = _cached_local_rows(db, key, scope, sources)
+    reused = len(rows)
+    pending = [name for name in sources if name not in rows]
+
+    def checkpoint(row):
+        name = _record_local_result(db, key, scope, sources, row)
+        if name not in pending or name in rows:
+            raise ValueError("Unexpected scan row")
+        rows[name] = row
+        if hook:
+            hook(row)
+
+    result = prep.dispatch_zero_pickle_scan(
+        repo_root=root,
+        pending_paths=pending,
+        prep_paths=pending,
+        extract_fn=prep.extract_file_prep_summary,
+        engine_fingerprint=engine,
+        entry_spec=entry,
+        checkpoint_fn=checkpoint,
+        time_budget_s=max(0, budget - time.monotonic()),
+        scan_opts=options,
+        prepared=prepared,
+    )
+    if _lane_bytes(root, sources) != sources:
+        raise ValueError("Workspace changed during diff scan")
+    return [rows[name] for name in sources if name in rows], reused, result
+
+
+def run_diff_first_scan(
+    *,
+    repo_root,
+    all_tracked_paths,
+    entry_spec,
+    engine_fingerprint,
+    full=False,
+    base_ref=None,
+    time_budget_s=90.0,
+    scan_opts=None,
+    checkpoint_hook=None,
+):
+    """Parent-owned local observations. Cross-file callers must bind external dependencies in engine_fingerprint."""
+    start = time.monotonic()
+    root = prep._prep_safe_path(repo_root)
+    scope = None if full else collect_changed_scan_paths(root, base_ref=base_ref)
+    mode = "diff" if scope else "full"
+    paths = (
+        scope.paths
+        if scope
+        else sorted({prep._prep_relative(p) for p in all_tracked_paths})
+    )
+    sources = _lane_bytes(root, paths)
+    prepared = prep.sync_scan_prep(
+        root,
+        paths,
+        prep.extract_file_prep_summary,
+        engine_fingerprint=engine_fingerprint,
+        prune_missing=scope is None,
+        captured=sources,
+    )
+    with closing(_verdict_connection(root)) as db:
+        rows, reused, result = _dispatch_delta(
+            root,
+            db,
+            prepared,
+            sources,
+            entry_spec,
+            engine_fingerprint,
+            scan_opts or {},
+            start + time_budget_s,
+            checkpoint_hook,
+        )
+    if scope and collect_changed_scan_paths(root, base_ref=base_ref) != scope:
+        raise ValueError("Workspace scope changed during diff scan")
+    elapsed = round((time.monotonic() - start) * 1000, 2)
+    notice = f"{mode}: {len(rows)} of {len(paths)} files, {reused} reused."
+    if scope:
+        notice += " Use --full for the entire workspace."
+    return LaneScanOutcome(
+        mode,
+        paths,
+        rows,
+        reused,
+        result.remaining,
+        result.timed_out,
+        result.used_pool,
+        prepared.elapsed_ms,
+        elapsed,
+        notice,
+    )
+
+
+def _capture_scan_configuration(root, target, bindings, omitted):
+    config = {}
+    for name in (
+        "factory.toml",
+        "pyproject.toml",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "mypy.ini",
+        "pyrightconfig.json",
+    ):
+        if name in bindings:
+            config[name] = bindings[name]
+        elif name not in omitted and (
+            (root / name).exists() or (root / name).is_symlink()
+        ):
+            raw, _ = _source_bytes(root, name)
+            config[name] = sha256(raw).hexdigest()
+            if name != "factory.toml":
+                (target / name).write_bytes(raw)
+    return config
+
+
+def capture_changed_sources(root, base, paths, divergent, target):
+    """Copy the selected working files and bind the scan to their exact bytes."""
+    if len(paths) > MAX_SECURITY_SOURCE_FILES:
+        raise ValueError(
+            "Changed path inventory exceeds the limit. Run factory scan --full."
+        )
+    bindings, omitted, total = {}, [], 0
+    for name in paths:
+        source = root / name
+        if not source.exists() and not source.is_symlink():
+            omitted.append(name)
+            continue
+        raw, _ = _source_bytes(root, name)
+        total += len(raw)
+        if total > 96_000_000:
+            raise ValueError("Changed source snapshot exceeds its byte budget.")
+        destination = target / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
+        bindings[name] = sha256(raw).hexdigest()
+    config = _capture_scan_configuration(root, target, bindings, omitted)
+    scope = dict(
+        scope="changed",
+        merge_base=base,
+        changed_paths=paths,
+        source_hashes=bindings,
+        supporting_inputs={
+            name: digest for name, digest in config.items() if name not in bindings
+        },
+        unavailable_paths=omitted,
+        divergent_index_paths=divergent,
+    )
+    return scope, f"changed:{root}:{_sha(config)}"
+
+
+def _scan_partition(value: str | None) -> tuple[int, int] | None:
+    if value is None:
+        return None
+    try:
+        index, count = map(int, value.split("/"))
+        if 1 <= index <= count <= 2000 and count >= 2:
+            return index, count
+    except ValueError:
+        pass
+    raise ValueError(
+        "--partition needs INDEX/COUNT with 1 <= INDEX <= COUNT and 2 <= COUNT <= 2000"
+    )
+
+
+def default_changed(args):
+    """Choose the Git change set only for compatible everyday scan options."""
+    selected = args.deep and not any(
+        getattr(args, flag, None)
+        for flag in (
+            "full",
+            "staged",
+            "worktree",
+            "partition",
+            "max_files",
+            "require_complete",
+            "worker_config",
+            "oracle_evidence",
+            "oracle_trust_root",
+            "oracle_trust_sha256",
+            "oracle_environment_sha256",
+            "check_deps",
+            "update_baseline",
+            "fix",
+            "triage",
+            "sarif",
+            "sarif_out",
+            "fail_on",
+            "baseline",
+        )
+    )
+    if getattr(args, "since_last", False) and not (selected or args.full):
+        raise ValueError("--since-last requires a default or --full workspace scan")
+    return selected
+
+
+def analyze(args, stats, workspace_scan, attach_fast_checks):
+    """Run the requested scan and fast checks against a common source snapshot."""
+    scope = None
+    if getattr(args, "changed_default", False):
+        root = Path(args.root).resolve()
+        base, paths, divergent = changed_scan_paths(root)
+        if paths:
+            with TemporaryDirectory(
+                prefix="factory-changed-", dir=getattr(args, "_scratch", None)
+            ) as tmp:
+                captured = Path(tmp)
+                scope, identity = capture_changed_sources(
+                    root, base, paths, divergent, captured
+                )
+                stats["workspace"] = identity
+                result = workspace_scan(args, root=captured, scan_scope=scope)
+                attach_fast_checks(result, args, root=captured)
+                return result
+        scope = {"scope": "full"}
+    elif getattr(args, "full", False):
+        scope = {"scope": "full"}
+    result = workspace_scan(args, scan_scope=scope) if scope else workspace_scan(args)
+    stats["phase"] = "fast checks"
+    scan_progress(phase=stats["phase"])
+    attach_fast_checks(result, args)
+    return result
+
+
+def print_changed(result, elapsed):
+    """Show the changed scope, reuse counts and the full workspace command."""
+    if result.get("scope") == "changed":
+        reused = result.get("timing", {}).get("python_files_reused", 0)
+        print(
+            f"changed: {len(result['changed_paths'])} files in {elapsed:.2f}s ({reused} Python files reused)"
+        )
+        print("Scan the entire workspace with factory scan --full.")
+
+
+def _worker_inputs(workspace, config):
+    """Resolve the same bounded files for read-only inspection and execution."""
+    with local_file(workspace, config).open("rb") as stream:
+        settings = strict_json(stream.read(LIMIT + 1))
+    scope = settings.pop("scope", "full")
+    required = {
+        "manifest",
+        "manifest_sha256",
+        "authorization",
+        "trust_root",
+        "trust_root_sha256",
+    }
+    if set(settings) != required or scope not in ("full", "local-static"):
+        raise ValueError(
+            "Worker configuration fields or scope do not match the execution contract"
+        )
+    return dict(
+        manifest=local_file(workspace, settings["manifest"]),
+        manifest_sha256=require_digest(settings["manifest_sha256"], "manifest_sha256"),
+        authorization=local_file(workspace, settings["authorization"]),
+        trust_root=local_file(workspace, settings["trust_root"]),
+        trust_root_sha256=require_digest(
+            settings["trust_root_sha256"], "trust_root_sha256"
+        ),
+        **({"local_static": True} if scope == "local-static" else {}),
+    )
+
+
+def inspect_worker_config(
+    workspace: Path, config: str, *, workspace_only=False
+) -> dict:
+    """Check the signed plan offline. Do not launch tools or grant coverage."""
+    from .deep_audit_contract import EXECUTION_FAMILIES, load_execution_manifest
+    from .deep_audit_attestation import verify_execution_authorization
+
+    report = dict(
+        executed=False, coverage_verified=False, independent_review_required=True
+    )
+    stage = "configuration"
+    try:
+        inputs = _worker_inputs(workspace, config)
+        stage = "manifest"
+        local = inputs.pop("local_static", False)
+        plan = load_execution_manifest(
+            inputs.pop("manifest"),
+            inputs["manifest_sha256"],
+            candidate_root=workspace,
+            local_static=local,
+            workspace_only=workspace_only,
+        )
+        stage = "authorization"
+        verify_execution_authorization(plan, **inputs)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+        code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
+        return dict(report, state="BLOCKED", stage=stage, code=code)
+    return dict(
+        report,
+        state="SIGNATURE_VERIFIED",
+        scope="local-static" if local else "full",
+        manifest_sha256=inputs["manifest_sha256"],
+        trust_root_sha256=inputs["trust_root_sha256"],
+        candidate_sha256=plan["candidate_sha256"],
+        lanes=len(plan["lanes"]),
+        missing_execution_families=sorted(
+            EXECUTION_FAMILIES.difference(lane["family"] for lane in plan["lanes"])
+        ),
+        static_languages=_static_plan_modes(plan),
+    )
+
+
+def _static_plan_modes(plan):
+    """Report static declarations only after the signed plan has been verified."""
+    modes = {}
+    for lane in plan["lanes"]:
+        if lane["family"] != "static":
+            continue
+        for language in lane["languages"]:
+            if language in LANGUAGES:
+                modes.setdefault(language, "limited")
+                if lane["mode"] == "interprocedural-full":
+                    modes[language] = "full"
+    return dict(sorted(modes.items()))
+
+
+def _bind_file_policy(workspace, result, file_inputs, max_files, source_partition):
+    if source_partition:
+        return
+    from .deep_audit_contract import _gitleaks_disable_rule as disable
+    from .security_sensors.fast_checks import check_file_policy
+
+    if result["assessment"]["files_truncated"]:
+        file_inputs.append({"path": ".", "reason_code": "truncated", "directory": True})
+    options = dict(static=result["static_security"], disable_rule=disable)
+    report = check_file_policy(workspace, file_inputs, max_files, **options)
+    result["file_policy"] = report
+    if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
+        result.update(state="INCOMPLETE", verdict="INCOMPLETE")

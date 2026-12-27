@@ -23,9 +23,11 @@ and how to resume. Pro shows timings and evidence. Review requests never grant a
 An idle local audit closes after 15 minutes. Run `factoryd --panel` to restart it.
 
 For repeated workspace scans, try `factoryd --panel --prewarm`. After five
-quiet seconds it makes one background attempt to prepare Python observations.
-Saving, staging, pausing or quitting takes priority. Preparation is local,
-bounded to 90 seconds and never counts as a check. A later `factory scan`
+quiet seconds it starts preparing local Python observations. Each attempt has
+a 150-second limit. If it saves new results before timing out and
+the child process is confirmed stopped, the watcher can resume after another five
+idle seconds, at most twice. Saves, staged checks, pausing and quitting take
+priority. Preparation never counts as a check. A later `factory scan`
 verifies the cache against the workspace, scanner, settings and file contents,
 then applies the current gate. See `timing.python_files_reused` in JSON.
 Strict, partitioned and configured worker runs skip this reuse. A staged check
@@ -518,7 +520,8 @@ required evidence is available. Follow the printed next command for that scan
 scope. Exit 0 means checks did not block. Use `--strict` to require complete
 evidence.
 
-Standalone scans have a 90-second analysis deadline. To set a different
+Use `factory scan --full` for a 150-second workspace deadline on slower machines.
+Other standalone scans default to 90 seconds. To set a different
 limit, use `factory scan --time-budget 30 --json`. A timeout exits 5 even
 without `--detailed-exit-codes`. Review the phase, completed findings and
 `static_security.audit_coverage` for the Python counts. If inventory was

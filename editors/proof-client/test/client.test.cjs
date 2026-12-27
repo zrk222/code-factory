@@ -52,3 +52,17 @@ test("findings are bounded and redact sensitive literals", () => {
   assert.equal(found.length, 1);
   assert.equal(found[0].message, "api_key=[REDACTED]");
 });
+
+test("bounded private stdin reaches the process without appearing in output callbacks", async () => {
+  const input = "private tool input";
+  const seen = [];
+  const script = "process.stdout.write(String(require('node:fs').readFileSync(0).length))";
+  const result = await runCommand(process.execPath, ["-e", script], {
+    root, stdin: input, onOutput: (chunk) => seen.push(chunk),
+  });
+  assert.equal(result.state, "OBSERVED");
+  assert.equal(seen.join(""), String(Buffer.byteLength(input)));
+  await assert.rejects(runCommand(process.execPath, ["-e", script], {
+    root, stdin: "x".repeat(1024 * 1024 + 1),
+  }), /supported bound/);
+});

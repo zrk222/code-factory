@@ -33,6 +33,8 @@ from .mcp_setup import (
     ANTIGRAVITY_APP_URI,
     ANTIGRAVITY_INSTRUCTIONS,
     antigravity_tools,
+    assembly_handoff,
+    require_assembly_ready,
     tool_definitions as _build_tool_definitions,
 )
 
@@ -44,6 +46,11 @@ MCP_SERVER_NAME = "code-factory"
 _SERVER_INSTRUCTIONS = (
     "Code Factory returns read-only local evidence about this workspace. It does "
     "not run code, approve, publish, deploy, sign, message, or grant credentials. "
+    "Delegate deterministic Assembly to the local Code Factory CLI. For an agreed feature, "
+    "call factory.next_action with its feature ID. Run preview_argv, then the authorized "
+    "continue_argv unchanged in that terminal. Stop on absent arguments, human decisions "
+    "or failures. Read the receipt and "
+    "investigate only outstanding gaps. Never repeat a completed stage by hand. "
     "Search for its tools when you need to: pick the one next step "
     "(factory.next_action); see what a change touches (factory.graph_impact, "
     "factory.developer_memory); check a claim before calling work done "
@@ -2357,6 +2364,12 @@ def _model_route_audit_tool(_root: Path, arguments: object) -> dict[str, object]
 
 
 def _next_action_tool(root: Path, arguments: object) -> dict[str, object]:
+    if isinstance(arguments, dict) and set(arguments) == {"feature"}:
+        try:
+            handoff = assembly_handoff(root, arguments["feature"])
+        except ValueError as exc:
+            raise McpError(str(exc)) from exc
+        return {**handoff, "authority": dict(_AUTHORITY)}
     _require_empty(arguments, "factory.next_action")
     graph = _graph_snapshot(root)
     return {
@@ -2888,11 +2901,35 @@ _DECISION_TOOLS = frozenset(
 )
 
 
+def _repair_handoff(root, params):
+    """Only a current, bound retry may be offered during a failed continuation."""
+    if set(params) != {"name", "arguments"}:
+        return None
+    args = params["arguments"]
+    if not isinstance(args, dict) or set(args) != {"feature"}:
+        return None
+    try:
+        plan = _next_action_tool(root, args)
+        if argv := plan.get("continue_argv"):
+            try:
+                require_assembly_ready(root, argv[1:])
+            except ValueError:
+                require_assembly_ready(root, argv[1:], plan["preview_argv"][1:])
+                plan["continue_argv"] = None
+                plan["next_action"] = "Rerun the failed preview before continuing."
+            return _content({**plan, "repair": True})
+    except (McpError, ValueError):
+        pass
+    return None
+
+
 def _tools_call(root: Path, params: object) -> dict[str, object]:
     """Put this session's open failure first, whichever tool the client asked for."""
     name = params.get("name") if isinstance(params, dict) else None
     if not (found := _rules()._open_failure(root, "", "terminal")):
         return _tool_call(root, params)
+    if name == "factory.next_action" and (repair := _repair_handoff(root, params)):
+        return repair
     # Name the folder, never the full local path.
     text = _rules()._failure_text((found[0], re.sub(r" in .*[\\/]", " in ", found[1])))
     if name in _DECISION_TOOLS:

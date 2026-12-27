@@ -66,6 +66,7 @@ def main(argv):
             raise ValueError(f"unknown hook event {event!r}")
         raw = sys.stdin.buffer.read()
         if event != "pre-invocation" or not nothing_waiting(json.loads(raw or b"{}")):
+            os.environ["FACTORY_LIVE_APP"] = "antigravity"
             result = answer(event, raw)
     except Exception as exc:  # noqa: BLE001 - a broken hook must never stop the agent
         print(f"Code Factory {event} hook skipped: {exc!r}", file=sys.stderr)

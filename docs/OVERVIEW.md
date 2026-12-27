@@ -128,7 +128,7 @@ Choose the row that fits your next task. Both workflows use the same local recei
 | 4 | Break the rule in a temporary copy to see if your test notices. | Review severity, expiry and justification in [baseline policy](START_HERE.md#use-in-ci). |
 | 5 | Learn by watching the [factory in action](PREVIEW.md#code-factory-live). Select a station to see what it checks. | Rehearse an [assertion repair](START_HERE.md#automatically-strengthen-one-missed-assertion) against an approved expectation. |
 | 6 | Get a warning before you accidentally share a private server key. | Trace a failed command to its scope and receipt before rerunning it. |
-| 7 | Give your AI a shorter report. [See the millions of tokens left out of the reports in our sample](SAVINGS_TRACKER.md#release-0561). | Verify a compiled decision table at the exact approval threshold. |
+| 7 | Give your AI a shorter report. [See the millions of tokens left out of the reports in our sample](SAVINGS_TRACKER.md#three-editor-checkpoint). | Verify a compiled decision table at the exact approval threshold. |
 | 8 | Check whether shoppers can read the total and find the checkout button. | Review [runtime checks](RUNTIME_ASSURANCE.md) and [language coverage](START_HERE.md#polyglot-coverage) to identify missing workers. |
 | 9 | Try a coupon and check that shipping still works the way you intended. | Audit the [98.8% report-size reduction](SAVINGS_TRACKER.md#codex-and-claude-code) against the original counts. |
 | 10 | Hand a teammate the plan and test results so they can build on your prototype. | Bind PR evidence to the reviewed revision and [verify receipt history](PROOF_CONTINUITY_LEDGER.md#portable-audit-review). |

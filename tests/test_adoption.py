@@ -771,6 +771,100 @@ def test_local_coverage_rejects_unverified_and_duplicate_rows(tmp_path, capsys):
         ) == [row]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sha256": "b" * 64},
+        {"sha256": int("1" * 64)},
+        {"bytes": True},
+        {"reason_code": "missing"},
+        {"truncated": True},
+    ],
+)
+def test_local_policy_rechecks_source_bindings_without_losing_valid_peers(change):
+    from factoryline.protocol import bind_local_policy
+
+    good = dict(path="a.js", bytes=1, sha256="a" * 64)
+    peer = dict(good, path="b.js")
+    policy = {"files": [dict(r, handling="literal_policy") for r in (peer, good)]}
+    row = dict(language="javascript", sources=2, state="NOT_RUN", covered=0)
+    bind_local_policy([row], policy, [good, peer], static_only=False)
+    assert row["local_checked"] == 2
+    bind_local_policy([row], policy, [{**good, **change}, peer], static_only=False)
+    assert row["local_checked"] == 1
+    assert row["covered"] == 0
+    bind_local_policy([row], policy, [peer, peer], static_only=False)
+    assert "local_checked" not in row
+
+
+def test_native_static_requires_string_digests_for_every_obligation():
+    from factoryline.repo_scan_lanes import _native_static_paths
+
+    row = dict(
+        state="OBSERVED",
+        gaps=[],
+        obligations=["source"],
+        covered_paths=["a.go"],
+        report_sha256="a" * 64,
+        coverage_sha256="b" * 64,
+        challenge_sha256="c" * 64,
+    )
+    assert _native_static_paths(row, {"a.go"}) == {"a.go"}
+    for key in ("report_sha256", "coverage_sha256", "challenge_sha256"):
+        assert not _native_static_paths({**row, key: int("1" * 64)}, {"a.go"})
+
+
+def test_shell_launchers_join_bounded_policy_and_native_coverage(tmp_path):
+    import subprocess
+    from factoryline.adoption import _non_python_security_lane, _polyglot_coverage
+    from factoryline.deep_audit_io import inventory_candidate
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for name, body in {
+        "gradlew": "#!/bin/sh\n",
+        "launch": "#!/usr/bin/env -S pwsh -NoProfile\n",
+        "entrypoint": "#!/usr/bin/env bash\n",
+        "app.js": "console.log(1)\n",
+        "other.cmd": "echo batch\n",
+        "LICENSE": "plain text\n",
+    }.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
+    scan = run_repo_scan(tmp_path, deep=False)
+    row = next(r for r in scan["worker_coverage"] if r["language"] == "shell")
+    assert row["sources"] == row["local_checked"] == 3
+    assert row["covered"] == 0 and row["state"] == "NOT_RUN"
+    inputs = []
+    _workspace_inventory(tmp_path, policy=inputs)
+    inventory = inventory_candidate(tmp_path)
+    worker = dict(
+        family="static",
+        state="OBSERVED",
+        gaps=[],
+        obligations=["fixture"],
+        covered_paths=["entrypoint", "gradlew"],
+        report_sha256="a" * 64,
+        coverage_sha256="b" * 64,
+        challenge_sha256="c" * 64,
+    )
+    execution = dict(candidate_sha256=inventory["candidate_sha256"], lanes=[worker])
+    scan["deep_audit"] = {
+        "lanes": [dict(measurement_id="native_worker_execution", state="INCOMPLETE")]
+    }
+
+    def shell():
+        lane = _non_python_security_lane(tmp_path, ["javascript"], execution)
+        scan["static_security"] = lane["result"]
+        rows = _polyglot_coverage(scan, None, inputs)
+        return next(r for r in rows if r["language"] == "shell")
+
+    assert shell() == dict(language="shell", sources=3, covered=2, state="INCOMPLETE")
+    worker["covered_paths"].append("launch")
+    assert shell()["covered"] == 3
+    launcher = next(r for r in scan["file_policy"]["files"] if r["path"] == "launch")
+    launcher["sha256"] = "f" * 64
+    assert shell()["covered"] == 0
+
+
 def test_polyglot_coverage_requires_unique_current_inventory():
     from factoryline.adoption import _polyglot_coverage
 
@@ -844,6 +938,27 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     assert _polyglot_coverage(scan, None)[0]["covered"] == 0
     assert _polyglot_coverage(scan, None, [files[0], files[0]])[0]["covered"] == 0
     assert _polyglot_coverage(scan, "source changed", files)[0]["covered"] == 0
+    missing_size = [dict(path="s.swift"), files[1]]
+    assert _polyglot_coverage(scan, None, missing_size)[0]["covered"] == 0
+    for change in (
+        {"bytes": 9},
+        {"bytes": True},
+        {"truncated": True},
+        {"sha256": "c" * 64},
+    ):
+        inputs = [dict(files[0], **change), files[1]]
+        assert _polyglot_coverage(scan, None, inputs)[0]["covered"] == 0
+    worker = scan["deep_audit"]["lanes"][0]
+    for status in ("FAILED", "INVALID", "NOT_APPLICABLE", None, "PASS"):
+        untrusted = dict(scan, deep_audit={"lanes": [dict(worker, state=status)]})
+        assert _polyglot_coverage(untrusted, None, files)[0]["covered"] == 0
+    for key, value in (("bytes", 3), ("sha256", 1), ("truncated", True)):
+        invalid = dict(
+            group,
+            sources=[dict(group["sources"][0], **{key: value}), group["sources"][1]],
+        )
+        changed = dict(scan, static_security={"languages": [invalid]})
+        assert _polyglot_coverage(changed, None, files)[0]["covered"] == 0
     inventory["files_truncated"] = True
     assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
     inventory["files_truncated"] = False
@@ -2072,6 +2187,28 @@ def test_scan_binds_current_docs_and_manifests_without_granting_worker_credit(tm
     doc["sha256"] = old
     files.append(doc)
     assert _local_input_evidence(result)["documentation"]["checked"] == 0
+
+
+def test_local_input_evidence_reports_specific_missing_documents_and_manifests(
+    tmp_path,
+):
+    from factoryline import compat_sha
+    from factoryline.adoption import _local_input_evidence
+
+    for name in ("first.md", "second.rst", "package.json"):
+        (tmp_path / name).write_bytes(b"{}")
+    scan = run_repo_scan(tmp_path, deep=True)
+    policy = scan["file_policy"]
+    rows = {r["path"]: r for r in policy["files"]}
+    rows["second.rst"].update(reason_code="budget")
+    rows["package.json"]["sha256"] = int("1" * 64)
+    policy["digest"] = compat_sha({k: v for k, v in policy.items() if k != "digest"})
+    out = _local_input_evidence(scan)
+    assert out["documentation"]["missing_paths"] == ["second.rst"]
+    assert out["documentation"]["checked_paths"] == ["first.md"]
+    assert out["dependencies"]["missing_paths"] == ["package.json"]
+    assert out["dependencies"]["checked"] == 0
+    assert out["dependencies"]["authority"] == "none"
 
 
 def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
@@ -5405,7 +5542,20 @@ def test_staged_pattern_review_binds_index_even_in_build_folders(tmp_path, capsy
         ["git", "-C", str(tmp_path), "add", "-f", "--", "build/client.rs"], check=True
     )
     code.write_bytes(b"unstaged")
-    main(["scan", "--staged", "--root", str(tmp_path), "--json"])
+    assert (
+        main(
+            [
+                "scan",
+                "--staged",
+                "--root",
+                str(tmp_path),
+                "--json",
+                "--fail-on",
+                "medium",
+            ]
+        )
+        == 1
+    )
     result = json.loads(capsys.readouterr().out)
     review = result["fast_checks"]["patterns"]["observer"]
     [file] = review["files"]
@@ -5417,6 +5567,8 @@ def test_staged_pattern_review_binds_index_even_in_build_folders(tmp_path, capsy
     assert daily["pattern_review"]["observations_sha256"] == canonical_sha(review)
     assert daily["pattern_review"]["authority"] == "review_only"
     assert daily["leads"] == 1
+    assert daily["pattern_blocks"] == []
+    assert result["gate"]["block"][0]["severity"] == "MEDIUM"
 
 
 def test_first_proof_since_includes_worktree_edits_before_commit(tmp_path):
@@ -6410,6 +6562,34 @@ def test_daily_driver_assertion_suggestion_hooks_and_papercuts(tmp_path, capsys)
     assert "PostToolUse" in hooks["claude_code"]["config"]["hooks"]
     assert "afterFileEdit" in hooks["cursor"]["config"]["hooks"]
 
+    claude = hooks["claude_code"]["config"]["hooks"]["PreToolUse"]
+    codex = hooks["codex"]["config"]["hooks"]["PreToolUse"]
+    assert claude == [
+        {"hooks": [{"type": "command", "command": "factory agent claude-pre-tool"}]}
+    ]
+    assert codex == [
+        {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "factory agent host-hook --host codex --event pre-tool",
+                }
+            ]
+        }
+    ]
+    assert hooks["cursor"]["config"]["hooks"]["preToolUse"] == [
+        {"command": "factory agent host-hook --host cursor --event pre-tool"}
+    ]
+    assert hooks["t3_code"]["provider_pre_tool"] == {
+        "claude_code": hooks["claude_code"]["path"],
+        "codex": hooks["codex"]["path"],
+        "opencode": ".opencode/plugins/factoryline.js",
+    }
+    assert (
+        hooks["t3_code"]["command"]
+        == "factory first-proof --since HEAD --t3-checkpoint .factory/t3-checkpoint.json"
+    )
+
     # 3. Pytest plugin registers --first-proof-changed
     added = []
 
@@ -6734,7 +6914,7 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
     out = capsys.readouterr().out
     lines = out.splitlines()
-    assert lines[2] == "result   : 1 problem to fix before release (1 HIGH)."
+    assert lines[2] == "result   : 1 new finding at HIGH or above."
     assert "fix: pass the command as a list of arguments and drop shell=True" in out
     # Findings come straight after the result; the fixed legends wait for --explain.
     assert lines[3] == "findings : 1 (1 HIGH)"
@@ -8274,6 +8454,157 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     assert all(a != b for a, b in zip(left, right))
 
 
+def test_parallel_scan_packing_keeps_every_binding_and_byte(tmp_path, monkeypatch):
+    import hashlib
+    import zlib
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import worker_budget as wb
+
+    # Cross the wire threshold with a complete 424-file model.
+    sources = {
+        tmp_path / f"{i}.py": f"# item {i}\n".encode() * 2500 for i in range(424)
+    }
+    calls = []
+    original = wb.ordered_work
+
+    def observe(fn, items, workers, **kwargs):
+        if kwargs.get("batch_size", 1) > 1:
+            calls.append((workers, kwargs["kind"]))
+        return original(fn, items, workers, **kwargs)
+
+    monkeypatch.setattr(wb, "ordered_work", observe)
+    count, payload = provider._spawn_sources(sources, 4, parent=True)
+    assert calls == [(4, "cpu_bound")]
+    assert count == 4 * provider._SPAWN_WIRE_BYTES // sum(map(len, sources.values()))
+    bindings, compressed = payload
+    assert list(bindings) == list(compressed) == list(sources)
+    assert all(
+        bindings[p] == (len(b), hashlib.sha256(b).digest()) for p, b in sources.items()
+    )
+    assert all(compressed[p] == zlib.compress(b, 1) for p, b in sources.items())
+    assert provider._restore_scan_sources(payload) == sources
+    assert provider._spawn_sources({tmp_path / "small.py": b"pass"}, 4)[0] == 4
+    assert len(calls) == 1
+
+
+def test_supervised_full_scan_budget_and_explicit_override():
+    from argparse import Namespace
+    from factoryline import worker_budget as wb
+
+    def limit(**options):
+        return wb.console_scan(lambda _: wb._scan_limit(Namespace(**options)), [])
+
+    assert wb._scan_limit(Namespace(full=True)) is None
+    assert limit(full=True) == 150
+    assert limit(full=True, time_budget=42) == 42
+    assert limit(staged=True) == limit(changed_default=True) == 90
+    assert limit(full=False) == 90
+    assert wb._CONSOLE_BUDGET.get() is None
+
+
+def test_prewarm_resumes_only_durable_progress_while_idle(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from factoryline import cli_ops, assembly_process
+
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    monkeypatch.setattr(
+        cli_ops.repo_coordination, "_static_scan_cache_dir", lambda: tmp_path
+    )
+    child = dict(ok=False, reason="stage timed out", cleanup_confirmed=True)
+    kept = 5
+
+    def run(*args, stderr_line, **kwargs):
+        assert kwargs["timeout"] == 150
+        stderr_line(b'CF_SCAN {"python_files_reused":4}')
+        stderr_line(b'CF_SCAN {"kept":4,"checkpoint_gain":%d}' % (kept - 4))
+        return child
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", run)
+
+    def warm():
+        return cli_ops.prewarm_python(tmp_path, lambda: True)
+
+    assert warm() == "checkpoint"
+    kept = 4
+    assert warm() == "unavailable"
+    kept = 8
+    child["cleanup_confirmed"] = False
+    assert warm() == "unavailable"
+    child.update(cleanup_confirmed=True, reason="failed")
+    assert warm() == "unavailable"
+
+    pool = Mock()
+    watcher = cli_ops.AutoAudit(tmp_path, tmp_path, None, pool, None)
+    watcher.prewarm = True
+    for n in range(3):
+        watcher.last_activity -= 6
+        pool.submit.return_value = Future()
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+        pool.submit.return_value.set_result("checkpoint")
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+    watcher.last_activity -= 6
+    watcher._maybe_prewarm()
+    assert pool.submit.call_count == 3
+
+    failed = Future()
+    failed.set_exception(OSError("unavailable"))
+    watcher.prewarm_retries = 1
+    watcher.prewarm_stamp = watcher.last_activity
+    watcher.prewarm_task = failed
+    watcher._maybe_prewarm()
+    assert watcher.prewarm_task is None and pool.submit.call_count == 3
+
+
+def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        assembly_process,
+        cli_ops,
+        repo_scan_lanes as lanes,
+        worker_budget,
+    )
+
+    observed = []
+    prior = worker_budget._SCAN_STATS.get()
+    monkeypatch.setattr(
+        cli_ops.repo_coordination, "_static_scan_cache_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(lanes.advisor, "_workspace_inventory", lambda root: {})
+    monkeypatch.setattr(
+        lanes,
+        "_scan_static_security",
+        lambda *a, **kw: observed.append(dict(worker_budget._SCAN_STATS.get())),
+    )
+    monkeypatch.setattr(
+        cli_ops, "time", type("Clock", (), {"monotonic": lambda: 100.25})
+    )
+
+    def launch(executable, argv, cwd, **kwargs):
+        assert kwargs["timeout"] == worker_budget._FULL_SCAN_SECONDS == 150
+        assert float(argv[-1]) == 100.25 + kwargs["timeout"]
+        lanes._prewarm_observations(argv[-2], float(argv[-1]))
+        return {"ok": True, "stdout": b"stored"}
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", launch)
+    assert cli_ops.prewarm_python(tmp_path, lambda: False) == "disabled"
+    assert not observed
+    assert cli_ops.prewarm_python(tmp_path, lambda: True) == "stored"
+    assert worker_budget._SCAN_STATS.get() is prior
+    assert len(observed) == 1 and observed[0]["prewarm"]
+    if sys.platform == "win32":
+        assert (
+            observed[0]["_scan_deadline"] == 100.25 + worker_budget._FULL_SCAN_SECONDS
+        )
+    else:
+        assert "_scan_deadline" not in observed[0]
+
+
 def test_prewarm_reuses_only_exact_python_inputs_across_scan_modes(
     tmp_path, monkeypatch, capsys
 ):
@@ -8772,6 +9103,60 @@ def test_kept_scan_rows_stop_when_a_source_changes_during_the_scan(
     unit.write_text(original)
 
 
+def test_kept_rows_survive_a_stall_after_a_fast_burst_near_deadline(
+    tmp_path, monkeypatch
+):
+    from hashlib import sha256
+
+    from factoryline import repo_scan_lanes as lanes
+
+    clock = [80.0]
+    monkeypatch.setattr(lanes.time, "monotonic", lambda: clock[0])
+    paths = [tmp_path / f"m{i}.py" for i in range(7)]
+    captured = {p: f"x = {i}\n".encode() for i, p in enumerate(paths)}
+    sources = []
+    for path, raw in captured.items():
+        path.write_bytes(raw)
+        sources.append({"path": path.name, "sha256": sha256(raw).hexdigest()})
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", sources))
+
+    def start():
+        stats = {"_scan_deadline": 90.0}
+        kept = lanes._KeptScanRows(memo, stats, [], None, lambda: True)
+        kept.start(tmp_path, captured, {})
+        return kept
+
+    current = start()
+    for path in paths[:-1]:
+        current.keep(path, (None, [], "audited"))
+        clock[0] += 0.075
+    # Last file stalls. No final callback runs before the supervisor stops it.
+    retry = start()
+    assert set(retry.rows) == {p.name for p in paths[:-1]}
+    assert retry.lookup(paths[-1].name, None, None, None) is None
+
+
+def test_deadline_checkpoint_throttles_expensive_disk_writes(tmp_path, monkeypatch):
+    from factoryline import repo_scan_lanes as lanes
+
+    clock, writes = [80.0], []
+
+    def slow_write(self):
+        writes.append(clock[0])
+        clock[0] += 0.3
+
+    monkeypatch.setattr(lanes.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(lanes._KeptScanRows, "_write", slow_write)
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+    kept = lanes._KeptScanRows(memo, {"_scan_deadline": 90.0}, [], None, lambda: True)
+    for _ in range(50):
+        kept._save()
+    assert writes == [80.0]
+    clock[0] = 87.0
+    kept._save()
+    assert writes == [80.0, 87.0]
+
+
 def test_kept_rows_are_saved_on_a_schedule_that_grows_with_their_cost(
     tmp_path, monkeypatch
 ):
@@ -8901,6 +9286,78 @@ def test_resume_leaves_the_cache_file_another_scan_is_writing(resumable_scan):
     assert active.exists() and not torn.exists()
 
 
+def test_scan_checkpoint_denial_does_not_stall_dispatch(tmp_path, monkeypatch):
+    import tempfile
+    from factoryline import repo_scan_lanes as lanes
+
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+    kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+    kept.start(tmp_path, {}, {})
+    attempts = []
+
+    def denied(path, flags, mode):
+        attempts.append((path, flags, mode))
+        raise PermissionError("cache unavailable")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            tempfile, "mkstemp", lambda *a, **k: pytest.fail("unbounded Windows retry")
+        )
+        guard.setattr(lanes.os, "open", denied)
+        kept._write(spawn_pending=True)
+    assert len(attempts) == 1
+    path, flags, mode = attempts[0]
+    assert path.parent == tmp_path and path.name.startswith("observations-")
+    assert flags & os.O_EXCL and flags & os.O_CREAT and mode == 0o600
+    assert not list(tmp_path.iterdir())
+
+
+def test_scan_checkpoint_preserves_other_writer_and_previous_result(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_scan_lanes as lanes
+
+    path = tmp_path / "observations.bin"
+    args = path, b"key", (b"scope", [])
+    assert lanes._seal_python_scan(*args, '{"version":1}')
+    existing = tmp_path / ("observations-" + "ab" * 16 + ".tmp")
+    existing.write_bytes(b"another writer")
+    with monkeypatch.context() as guard:
+        guard.setattr(lanes.os, "urandom", lambda size: b"\xab" * size)
+        with pytest.raises(FileExistsError):
+            lanes._seal_python_scan(*args, '{"version":2}')
+    assert existing.read_bytes() == b"another writer"
+
+    def reject(*args):
+        raise PermissionError("destination locked")
+
+    monkeypatch.setattr(lanes.os, "replace", reject)
+    with pytest.raises(PermissionError):
+        lanes._seal_python_scan(*args, '{"version":3}')
+    assert set(tmp_path.iterdir()) == {existing, path}
+    assert lanes._read_python_scan(*args) == {"version": 1}
+
+
+def test_interrupted_context_or_legacy_checkpoint_does_not_disable_spawn(tmp_path):
+    from factoryline import repo_scan_lanes as lanes
+
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+
+    def resume():
+        kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+        kept.start(tmp_path, {}, {})
+        return kept
+
+    assert not resume().stats["serial_rows"]
+    kept = resume()
+    assert not kept.stats["serial_rows"]
+    assert not kept.path.exists()
+    lanes._seal_python_scan(
+        kept.path, kept.key, kept.scope, '{"first":0,"rows":{},"second":{}}'
+    )
+    assert not resume().stats["serial_rows"]
+
+
 def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
     resumable_scan, monkeypatch
 ):
@@ -8912,9 +9369,20 @@ def test_scan_goes_serial_after_a_pool_attempt_that_kept_nothing(
         pooled.append(1)
         raise _ScanKilled
 
-    monkeypatch.setattr(audit_action_refs, "map_scan_jobs_spawned", killed_pool)
-    from factoryline import context_efficiency
+    from factoryline import (
+        context_efficiency,
+        credential_role_constructor_provider,
+        worker_budget,
+    )
 
+    monkeypatch.setattr(audit_action_refs, "spawn_scan_workers", lambda *_: 2)
+    monkeypatch.setattr(worker_budget, "spawn_pool_failure", lambda: None)
+    monkeypatch.setattr(
+        credential_role_constructor_provider,
+        "_spawn_scan_chunks",
+        lambda *a, **kw: [1, 2],
+    )
+    monkeypatch.setattr(worker_budget, "persistent_spawn_pool", killed_pool)
     dispatch = context_efficiency._dispatch_security_scan_jobs
 
     def eligible(audit, *args):
@@ -9018,8 +9486,9 @@ def test_python_fixture_key_does_not_exempt_real_credentials(
     src.parent.mkdir()
     src.write_text(f"SECRET_KEY = {value!r}\n")
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    assert code == (0 if expected == "INFO" else 2)
-    assert gate["new_counts"] == {expected: 1}
+    assert code == 2 and gate["new_counts"] == {expected: 1}
+    assert [row["path"] for row in gate["block"]] == [relative]
+    assert gate["advisory"] == []
     assert result["static_security"]["findings"][0]["severity"] == expected
     assert value not in json.dumps(result)
 
@@ -9034,12 +9503,40 @@ def test_python_fixture_key_requires_scoped_fixture(tmp_path, capsys, exported):
         + "    SECRET_KEY = 'test key'\n    return {'key': SECRET_KEY}\n"
     )
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    assert code == (2 if exported else 0)
-    assert gate["new_counts"].get("CRITICAL", 0) == int(exported)
+    if exported:
+        assert code == 2 and gate["new_counts"] == {"CRITICAL": 1}
+        assert gate["advisory"] == []
+    else:
+        assert code == 0 and gate["block"] == []
+        assert gate["advisory"][0]["severity"] == "INFO"
     assert any(
         row["severity"] == ("CRITICAL" if exported else "INFO")
         for row in result["static_security"]["findings"]
     )
+
+
+def test_harness_quality_is_advisory_but_credentials_still_gate(tmp_path, capsys):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    fixture_source = "SECRET_KEY = 'synthetic-fixture-sample-424242'\n"
+    (tests / "conftest.py").write_text(
+        fixture_source + "def test_empty():\n    assert True\n"
+    )
+    code, gate, result, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
+    assert code == 1 and gate["new_counts"] == {"CRITICAL": 1}
+    assert [row["code"] for row in gate["block"]] == ["SECURITY_HARDCODED_SECRET"]
+    assert [row["code"] for row in gate["advisory"]] == ["QUALITY_HOLLOW_TEST"]
+    assert gate["advisory"][0]["severity"] == "MEDIUM"
+    assert len(result["static_security"]["findings"]) == 2
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "settings.py").write_text(fixture_source)
+    code, gate, _, _ = _gate_scan(tmp_path, capsys, "--strict")
+    assert code == 2 and len(gate["advisory"]) == 1
+    assert {row["path"] for row in gate["block"]} == {
+        "app/settings.py",
+        "tests/conftest.py",
+    }
 
 
 def test_python_fixture_key_imported_into_production_is_blocking(tmp_path, capsys):
@@ -9077,10 +9574,10 @@ def test_fixture_severity_is_only_a_display_choice(monkeypatch):
     monkeypatch.delenv("FACTORY_TEST_EVAL_LEVEL", raising=False)
     output = " ".join(format_fast_checks(fc))
     assert "INFO TSJS-EVAL-001 one.test.cjs" in output
-    assert "ERROR TSJS-EVAL-001 production.js" in output
+    assert "HIGH TSJS-EVAL-001 production.js" in output
     assert fc["findings"][0]["severity"] == "error"
     monkeypatch.setenv("FACTORY_TEST_EVAL_LEVEL", "original")
-    assert "ERROR TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
+    assert "MEDIUM TSJS-EVAL-001 one.test.cjs" in " ".join(format_fast_checks(fc))
 
 
 def test_worker_setup_precedes_scan_summary(tmp_path, capsys):
@@ -9114,7 +9611,8 @@ def test_native_usage_refreshes_next_second_without_recounting_cache(
     monkeypatch.setattr(savings, "datetime", SnapshotClock)
     monkeypatch.setattr(savings.time, "monotonic", lambda: clock[0])
 
-    def read_counter(root, home, selected):
+    def read_counter(root, home, selected, identity):
+        assert identity == {}
         reads.append(selected)
         return counter[0], 1_699_999_999
 

@@ -13,6 +13,7 @@ from typing import Any
 
 from . import repo_coordination
 from .repo_coordination import (
+    WORKSPACE_GIT_ERRORS,
     _janitor_head as _janitor_head,
     _janitor_selected as _janitor_selected,
     _janitor_changed as _janitor_changed,
@@ -61,13 +62,11 @@ from dataclasses import asdict
 from io import BytesIO
 from itertools import chain
 from itertools import islice
-from subprocess import TimeoutExpired
 from types import SimpleNamespace
 import hashlib
 import os
 import re
 import shutil
-import subprocess
 
 COMMAND_GROUP = "ops"
 OWNER = "operations-controls-maintainers"
@@ -1155,6 +1154,15 @@ def _janitor_lead_reviews(
     return reviews
 
 
+def _janitor_json(executable, arguments, directory, failure, *, env=None):
+    from .assembly_process import run_cli_detailed
+
+    result = run_cli_detailed(executable, arguments, directory, timeout=90, env=env)
+    if not result["ok"]:
+        raise ValueError(failure)
+    return json.loads(result["stdout"])
+
+
 def _janitor_core_guard(stage: Path) -> list[dict]:
     if not any(name.startswith("GIT_") for name in os.environ):
         return guard(stage)
@@ -1164,16 +1172,13 @@ def _janitor_core_guard(stage: Path) -> list[dict]:
         "from factoryline.the_janitor_core import guard;"
         "print(json.dumps(guard(sys.argv[2])))"
     )
-    process = subprocess.run(
-        [sys.executable, "-I", "-c", code, source, str(stage)],
+    return _janitor_json(
+        sys.executable,
+        ["-I", "-c", code, source, str(stage)],
+        Path.cwd(),
+        "Could not review the isolated Git snapshot",
         env=_janitor_sandbox_git(),
-        capture_output=True,
-        timeout=180,
-        check=False,
     )
-    if process.returncode:
-        raise ValueError("Could not review the isolated Git snapshot")
-    return json.loads(process.stdout)
 
 
 _JANITOR_HISTORY_COMMITS = 500
@@ -1354,7 +1359,7 @@ def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) ->
             input=_janitor_history_tips(snapshot),
         )
         at_head = _janitor_head_blob(root, head, path) == oid if head else None
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {**unknown, "limitation": "git_evidence_unavailable"}
     events = {**unknown, **_janitor_history_event_rows(raw, path, oid, at_head)}
     commits = events["observed_introduction_commits"]
@@ -1362,7 +1367,7 @@ def _janitor_history_events(root: Path, snapshot: bytes, oid: str, path: str) ->
         return events
     try:
         refs, limited = _janitor_history_ref_ancestry(root, snapshot, commits)
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {
             **events,
             "coverage": "INCOMPLETE",
@@ -1415,7 +1420,7 @@ def _janitor_blame_head_leads(root: Path, snapshot: bytes, path: str) -> dict:
             _janitor_private_git(root, "rev-parse", "--is-shallow-repository").strip()
             == b"true"
         )
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return {"coverage": "INCOMPLETE", "limitation": "git_evidence_unavailable"}
     events = _janitor_history_events(root, snapshot, oid, path)
     if (shallow or len(matches) > _JANITOR_HISTORY_LEADS) and not events["limitation"]:
@@ -1577,7 +1582,7 @@ def _janitor_history_role_snapshot(
             _, state, report = _janitor_classify(
                 stage, leads, {name: pair[1] for name, pair in bindings.items()}
             )
-    except (OSError, ValueError, TimeoutExpired):
+    except WORKSPACE_GIT_ERRORS:
         return "SNAPSHOT_UNAVAILABLE", {}, {}
     status = "CAPTURED" if state == "CLASSIFIED" else "CLASSIFIER_INCOMPLETE"
     return status, report, bindings
@@ -2242,19 +2247,12 @@ def _janitor_time(value: str | None) -> Any:
 
 
 def _janitor_hsf_command(executable: str, directory: Path, arguments: list[str]) -> Any:
-    result = subprocess.run(
-        [executable, *arguments],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=90,
+    return _janitor_json(
+        executable,
+        arguments,
+        directory,
+        "Janitor HSF policy failed its compile or structured execution gate",
     )
-    if result.returncode:
-        raise ValueError(
-            "Janitor HSF policy failed its compile or structured execution gate"
-        )
-    return json.loads(result.stdout)
 
 
 def _janitor_hsf_stage(directory: Path, key: Any) -> tuple[Path, Path, Path]:
@@ -2365,6 +2363,7 @@ def _janitor_policy_run(
             ("APPROVED", "At least 60 days old"): "WARN",
             ("DENIED", "At least 90 days old"): "ROTATE",
             ("HUMAN_REVIEW", "Creation date unavailable"): "UNKNOWN_AGE",
+            ("HUMAN_REVIEW", "Suspicious age_days"): "REVIEW_BOUNDS",
         }[(observed["status"], observed["reason"])]
     return outputs
 
@@ -3043,11 +3042,9 @@ def _run_janitor(args: Any) -> int:
             workspace = Path(body["repo"]) if args.janitor_cmd == "blame" else root
             result = _janitor_store(workspace, body, key, args.receipt_out)
     except (
-        OSError,
-        ValueError,
+        *WORKSPACE_GIT_ERRORS,
         TypeError,
         KeyError,
-        TimeoutExpired,
         CodedRuntimeError,
         EnterpriseReceiptError,
     ) as exc:
@@ -3116,7 +3113,7 @@ def _janitor_guard_command(root: Path, args: Any, key: Any) -> int:
             history=args.history,
             allowlist=allowlist,
         )
-    except (OSError, ValueError, TimeoutExpired) as error:
+    except WORKSPACE_GIT_ERRORS as error:
         body = _janitor_body(
             "guard",
             root=str(root),
@@ -3687,6 +3684,8 @@ class AutoAudit:
         self.queued = self.busy = False
         self.prewarm = False
         self.prewarm_task = None
+        self.prewarm_retries = 2
+        self.prewarm_stamp = None
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
@@ -3790,16 +3789,18 @@ class AutoAudit:
         self.last_update = time.monotonic()
 
     def _check(self):
+        from concurrent.futures import wait
+
         self._touch()
         if self.prewarm_task is not None:
             # Interrupt the supervised child before admitting foreground work.
-            self.prewarm_task.result(timeout=4)
+            if not wait([self.prewarm_task], timeout=4).done:
+                raise TimeoutError("Python prewarm did not stop.")
             self.prewarm_task = None
         self.current = {"scope": "staged", "state": "CHECKING"}
         self.publish()
         self.staged = None
         self.auto_count += 1
-        from concurrent.futures import wait
 
         task = self.pool.submit(self.request, "check")
         while not wait([task], timeout=4).done:
@@ -3852,8 +3853,26 @@ class AutoAudit:
         if time.monotonic() - self.last_update >= 5:
             self.publish()
 
+    def _resume_prewarm(self):
+        """Admit another idle window only after a durable checkpoint on this revision."""
+        task = self.prewarm_task
+        if task is None or not task.done():
+            return
+        self.prewarm_task = None
+        if (
+            not task.cancelled()
+            and self.prewarm_retries
+            and self.last_activity == self.prewarm_stamp
+            and task.exception() is None
+            and task.result() == "checkpoint"
+        ):
+            self.prewarm_retries -= 1
+            self.prewarm = True
+            self._touch()
+
     def _maybe_prewarm(self):
-        """One idle opportunity. A save, staged check or shutdown takes priority."""
+        """A save, staged check or shutdown takes priority over preparation."""
+        self._resume_prewarm()
         if not self.prewarm or time.monotonic() - self.last_activity < 5:
             return
 
@@ -3871,6 +3890,7 @@ class AutoAudit:
 
         if keep_running():
             self.prewarm = False
+            self.prewarm_stamp = stamp
             self.prewarm_task = self.pool.submit(
                 prewarm_python, self.root, keep_running
             )
@@ -3907,24 +3927,35 @@ def prewarm_python(root, keep_running):
     """Prepare local Python observations only. Never produce an audit verdict."""
 
     from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
-    from .worker_budget import _SCAN_SECONDS
+    from .worker_budget import _FULL_SCAN_SECONDS, _ScanProgress
 
     if not keep_running() or not repo_coordination._static_scan_cache_dir():
         return "disabled"
+    deadline = time.monotonic() + _FULL_SCAN_SECONDS
+    progress = _ScanProgress({})
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
-        "from factoryline.worker_budget import run_scan_child;"
+        "from factoryline.worker_budget import run_prewarm_child;"
         "from factoryline.repo_scan_lanes import _prewarm_observations;"
-        "print(run_scan_child(_prewarm_observations, sys.argv[1]))"
+        "print(run_prewarm_child(_prewarm_observations, sys.argv[1], float(sys.argv[2])))"
     )
     child = run_cli_detailed(
         sys.executable,
-        ["-I", "-c", launch, str(package), str(root)],
+        ["-I", "-c", launch, str(package), str(root), str(deadline)],
         package,
         heartbeat=keep_running,
-        timeout=_SCAN_SECONDS,
+        timeout=_FULL_SCAN_SECONDS,
+        stderr_line=progress.observe,
     )
     if not child["ok"]:
-        return "interrupted" if not keep_running() else "unavailable"
+        if not keep_running():
+            return "interrupted"
+        if (
+            child.get("cleanup_confirmed") is True
+            and child.get("reason") == "stage timed out"
+            and progress.stats.get("checkpoint_gain", 0) > 0
+        ):
+            return "checkpoint"
+        return "unavailable"
     state = child["stdout"].decode("ascii", errors="replace").strip()
     return state if state in {"stored", "reused"} else "unavailable"

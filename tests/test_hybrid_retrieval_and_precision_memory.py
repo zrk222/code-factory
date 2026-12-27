@@ -6,12 +6,91 @@ import subprocess
 import sys
 import time
 
-import numpy as np
 import pytest
 
 from factoryline import hybrid_retrieval as hr
 from factoryline import precision_memory as pm
 from factoryline.continuity import ContinuityPrincipal, ContinuityStore
+
+
+@pytest.mark.parametrize(
+    ("relative", "expected"),
+    [
+        ("tests/fixtures/test_sample.py", "fixture"),
+        (r"tests\test_module.py", "test"),
+        ("src/conftest.py", "test"),
+        ("src/test_config.py", "test"),
+        ("src/config_test.py", "test"),
+        ("src/app.spec.mtsx", "test"),
+        ("src/app.test.cjs", "test"),
+        ("docs/test_sample.py", "test"),
+        ("generated/docs/example.py", "docs"),
+        ("generated/example.py", "generated"),
+        ("src/example.generated.js", "generated"),
+        ("src/readme.rst", "docs"),
+        ("tests/../fixtures/keys.py", "product"),
+        ("/tests/config.py", "product"),
+        ("C:/tests/config.py", "product"),
+        ("src/testimony.py", "product"),
+        ("src/example.spec.ts.bak", "product"),
+    ],
+)
+def test_file_role_precedence(relative, expected):
+    assert pm.file_role(relative) == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "decorator", "key", "expected"),
+    [
+        ("tests/conftest.py", "@pytest.fixture", "test key", True),
+        ("fixtures/keys.py", "@pytest.fixture", "test-key", True),
+        ("tests/test_config.py", "@pytest.fixture", "test_key", True),
+        ("src/config.py", "@pytest.fixture", "test_key", False),
+        ("tests/helpers.py", "@pytest.fixture", "test_key", False),
+        ("tests/conftest.py", "", "test key", False),
+        ("tests/conftest.py", "@pytest.fixture", "test key extra", False),
+    ],
+)
+def test_fixture_secret_key_requires_isolated_fixture(path, decorator, key, expected):
+    import ast
+
+    from factoryline import review_audits, source_provenance
+
+    tree = ast.parse(
+        f"import pytest\n{decorator}\ndef config():\n    SECRET_KEY = {key!r}\n"
+    )
+    function = tree.body[1]
+    assignment = function.body[0]
+    function._security_parent = tree
+    assignment._security_parent = function
+    assert (
+        source_provenance.fixture_secret_key(
+            review_audits, path, assignment, assignment.targets[0]
+        )
+        is expected
+    )
+
+
+def test_bind_product_imports_tracks_only_reachable_fixtures(tmp_path):
+    from factoryline.source_provenance import bind_product_imports
+
+    def imports(*targets):
+        return {"captured_imports": {name: (name, None) for name in targets}}
+
+    facts = {
+        "app.py": imports("tests/helper.py", "missing.py"),
+        "tests/helper.py": imports("fixtures/key.py"),
+        "fixtures/key.py": imports("tests/helper.py"),
+        "tests/unrelated.py": imports("fixtures/unused.py"),
+        "fixtures/unused.py": {},
+    }
+    bind_product_imports(
+        tmp_path, {tmp_path / name: value for name, value in facts.items()}
+    )
+    assert facts["tests/helper.py"]["product_consumer"] == "app.py"
+    assert facts["fixtures/key.py"]["product_consumer"] == "tests/helper.py"
+    assert "product_consumer" not in facts["tests/unrelated.py"]
+    assert "product_consumer" not in facts["fixtures/unused.py"]
 
 
 # ---------------------------------------------------------------- chunking
@@ -76,6 +155,8 @@ def test_damped_rrf_uses_k60_weights():
 
 
 def test_embedding_is_deterministic_and_normalized():
+    import numpy as np
+
     a, b = hr.embed_text("parse_config loader"), hr.embed_text("parse_config loader")
     assert np.array_equal(a, b) and float(np.linalg.norm(a)) == pytest.approx(1.0)
 
@@ -416,6 +497,86 @@ def test_paired_cohort_requires_full_pairing():
 
 
 # ---------------------------------------------------------------- WS4
+
+
+def test_discovery_masks_framing_but_preserves_real_text_and_crlf():
+    source = (
+        '# looks fine\r\nclass Api:\r\n    """👀\r\n    approved"""\r\n'
+        '    def run(self): "é"; return "# remains"  # trusted\r\n'
+    )
+    masked = pm.strip_framing_preserve_lines(source)
+    assert len(masked) == len(source) and masked.count("\r\n") == 5
+    assert masked.index("return") == source.index("return")
+    assert '"# remains"' in masked
+    assert all(x not in masked for x in ("looks fine", "approved", "é", "trusted"))
+    files = {
+        "api.py": source,
+        "caller.py": "def ask():\n    return Api().run() # bias\n",
+    }
+    bundle = pm.micro_bundle(files, "api.py", 5)
+    assert bundle["target"] == pm.finding_anchor(source, 5)
+    assert "bias" not in "".join(bundle["lines"])
+    assert "trusted" not in "".join(bundle["lines"])
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm.micro_bundle(files, "api.py", 5, max_lines=181)
+
+
+def test_sibling_gap_uses_route_family_quorum_and_ignores_nested_checks():
+    src = "".join(
+        f"@router.get('/{i}')\nasync def route{i}():\n    require_team()\n"
+        for i in range(3)
+    )
+    src += "@router.get('/other')\ndef other():\n    def unused(): require_team()\n"
+    src += "@different.get('/other')\ndef elsewhere(): pass\n"
+    rows = pm.detect_symmetry_gaps(src, "a.py")
+    assert [(x["path"], x["line"], x["guard"], x["tier"]) for x in rows] == [
+        ("a.py", 11, "require_team()", "NOTE")
+    ]
+    assert not pm.detect_symmetry_gaps(src.replace("require_team()", "pass", 1), "a.py")
+
+
+def test_agent_gate_rejects_prose_and_forged_solver_dismissals(tmp_path):
+    from factoryline import platform_adapters as pa
+
+    row = {"path": "a.py", "code": "M", "line": 1, "verifier_wants_dismiss": True}
+    report = {
+        "audit_coverage": {"complete": True},
+        "findings": [
+            {**row, "severity": "HIGH", "z3": {"verdict": "UNSAT"}},
+            {**row, "severity": "LOW", "witness_ref": "probably safe"},
+        ],
+    }
+    result = pa.evaluate_agent_gate(report, root=tmp_path)
+    assert result["decision"] == "BLOCK"
+    assert result["notes"][0]["tier_reason"] == "E_UNWITNESSED_DISMISSAL"
+    assert result["counts"]["suppressed"] == 0
+    with pytest.raises(pa.PlatformAdapterError):
+        pa.evaluate_agent_gate(report, root=tmp_path, max_blocks=4)
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm.run_counterexample("pass", timeout_seconds=3.001)
+
+
+def test_gate_explicit_sources_only(tmp_path):
+    from factoryline import platform_adapters as pa
+
+    report = {"audit_coverage": {"complete": True}, "findings": []}
+    code = (
+        "class Api:\n"
+        + "".join(f"    def action{i}(self): check_role()\n" for i in range(3))
+        + "    def missing(self): pass\n"
+    )
+    (tmp_path / "api.py").write_text(code)
+    files = pm._review_sources(tmp_path, ["api.py", "./api.py"])
+    result = pa.evaluate_agent_gate(report, root=tmp_path, files=files)
+    assert [(r["line"], r["code"]) for r in result["notes"]] == [
+        (5, "SIBLING_GUARD_GAP")
+    ]
+    assert report["findings"] == []
+    assert not pa.evaluate_agent_gate(report, root=tmp_path)["notes"]
+    with pytest.raises(pm.PrecisionMemoryError):
+        pm._review_sources(tmp_path, ["../api.py"])
+    with pytest.raises(pa.PlatformAdapterError):
+        pa.evaluate_agent_gate(report, root=tmp_path, files={"a.py": "def ("})
 
 
 def test_micro_bundle_hard_cap_and_depth_one_callers():

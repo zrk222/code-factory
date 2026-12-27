@@ -4763,12 +4763,10 @@ def _security_request_binary_decode_kind(
     """Carry request text through an exact, source-stable base64-to-bytes transform."""
     if not isinstance(value, ast.Call) or len(value.args) != 1 or value.keywords:
         return None
-    if any((isinstance(argument, ast.Starred) for argument in value.args)):
+    if isinstance(value.args[0], ast.Starred):
         return None
-    if audit.security_call_name(value, aliases) not in {
-        "base64.b64decode",
-        "base64.urlsafe_b64decode",
-    }:
+    decoder = audit.security_call_name(value, aliases)
+    if decoder not in {"base64.b64decode", "base64.urlsafe_b64decode"}:
         return None
     from .semantic_credential_sensor import (
         _provider_identity_uncertain,
@@ -4777,7 +4775,7 @@ def _security_request_binary_decode_kind(
 
     module = audit._security_module_scope(scope)
     if module is None or _provider_identity_uncertain(
-        module, aliases, roots=(audit.security_call_name(value, aliases),)
+        module, aliases, roots=(decoder,), selected_paths=True, foreign_root="base64"
     ):
         return None
     source = value.args[0]

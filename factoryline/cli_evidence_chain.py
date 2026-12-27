@@ -29,7 +29,7 @@ def add_parser(sub) -> None:
     change_review.add_argument("--base", default="main")
     change_review.add_argument(
         "--audit-policy",
-        help="workspace-relative code-audit policy; defaults to .factory/review-audits.json when present",
+        help="Workspace-relative policy. Defaults to .factory/review-audits.json, then review-audits.json.",
     )
     change_review.add_argument(
         "--changed",

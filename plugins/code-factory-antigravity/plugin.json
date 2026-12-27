@@ -1,7 +1,7 @@
 {
   "name": "code-factory",
   "displayName": "Code Factory",
-  "version": "0.56.1",
+  "version": "0.56.2",
   "description": "Superfast local auditor and target/contract compiler for Antigravity IDE. Audits every edit, blocks regressions, and compiles verified contracts in a live side pane.",
   "logo": "assets/logo.svg",
   "homepage": "https://github.com/zrk222/code-factory",

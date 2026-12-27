@@ -39,7 +39,7 @@ npm run build
 
 Copy `dist/index.js` to `<your-project>/.opencode/plugins/factoryline.js`.
 The GitHub **OpenCode native plugin** workflow also packages a versioned
-`code-factory-opencode-2.0.0.tgz` artifact. Unpack that artifact and copy its
+`code-factory-opencode-2.1.0.tgz` artifact. Unpack that artifact and copy its
 `package/dist/index.js` into the project plugin path. This is a native
 OpenCode project plugin; no OpenCode Marketplace listing is implied.
 OpenCode automatically loads project plugins from that folder. The built file

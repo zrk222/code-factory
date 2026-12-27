@@ -40,7 +40,10 @@ def add_parser(sub: Any) -> None:
             "actionability",
         ],
     )
-    code_audit.add_argument("--policy", default=".factory/review-audits.json")
+    code_audit.add_argument(
+        "--policy",
+        help="Audit policy. Defaults to .factory/review-audits.json, then review-audits.json.",
+    )
     code_audit.add_argument("--root", default=".")
     code_audit.add_argument(
         "--file",
