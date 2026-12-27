@@ -660,7 +660,9 @@ def _native_worker_lane(
     from .deep_audit import scan_deep_audit
 
     def execute() -> dict:
+        scan_progress(phase="Native worker verification")
         inputs = _worker_inputs(workspace, config)
+        scan_progress(phase="Native worker execution")
         return scan_deep_audit(
             workspace, inputs.pop("manifest"), inputs.pop("manifest_sha256"), **inputs
         )
@@ -679,6 +681,48 @@ def _native_worker_lane(
         if error
         else "Inspect native gaps and repairs; obtain independent agent review for this run before release.",
     )
+
+
+def _worker_plan_current(workspace, config, execution):
+    from .deep_audit_io import inventory_candidate
+
+    current = inspect_worker_config(workspace, config or _WORKER_CONFIG)
+    pins = ("manifest_sha256", "candidate_sha256", "authorization_sha256")
+    if current["state"] != "SIGNATURE_VERIFIED" or any(
+        current[key] != execution.get(key) for key in pins
+    ):
+        return False
+    try:
+        snapshot = inventory_candidate(workspace)
+    except (OSError, ValueError):
+        return False
+    return (
+        not snapshot["gaps"]
+        and snapshot["candidate_sha256"] == current["candidate_sha256"]
+    )
+
+
+def _revalidate_worker_plan(workspace, config, execution, lanes):
+    """An early signed run must still match its grant and candidate after the other lanes."""
+    if not execution or "manifest_sha256" not in execution:
+        return
+    if _worker_plan_current(workspace, config, execution):
+        return
+    for i, lane in enumerate(lanes):
+        name = lane["measurement_id"]
+        if name in {"native_worker_execution", "non_python_security"}:
+            lanes[i] = _lane(
+                name,
+                state="BLOCKED",
+                applicable=True,
+                result={
+                    "verification": "STALE",
+                    "gaps": [{"code": "E_WORKER_BINDING_DRIFT"}],
+                    "stale_result_sha256": _digest(lane.get("result")),
+                },
+                basis="Worker authorization or candidate changed during the scan.",
+                next_action="Recheck the worker configuration and rerun on stable inputs.",
+            )
 
 
 def _candidate_inventory_lane(
@@ -1213,7 +1257,8 @@ def _reconcile_supply_chain(lane: dict[str, Any], execution: dict[str, Any]) -> 
         measurement_state="REVIEW_REQUIRED",
         denominator_state="SCOPED",
         next_action="Review native findings and supply missing evidence for "
-        + ", ".join(result["missing_evidence"]) + ".",
+        + ", ".join(result["missing_evidence"])
+        + ".",
     )
 
 
@@ -2055,6 +2100,71 @@ def _shell_launchers(inputs, files):
     return launchers
 
 
+def _polyglot_paths(inputs):
+    """Include extensionless entry points until policy identifies their interpreter."""
+    return {
+        row["path"]
+        for row in inputs
+        if not row.get("directory")
+        and (protocol.polyglot_language(row["path"]) or not Path(row["path"]).suffix)
+    }
+
+
+def _start_polyglot(workspace, inventory, inputs, limit, partition, deep):
+    """Check local language rules before expensive lanes. Only the final join grants credit."""
+    if partition or not _polyglot_paths(inputs):
+        return None
+    from .security_sensors.fast_checks import check_file_policy
+
+    scan_progress(phase="Polyglot local policy")
+    policy = check_file_policy(workspace, inputs, limit, static={}, polyglot_only=True)
+    preview = dict(
+        assessment=inventory,
+        file_policy=policy,
+        static_security={},
+        deep_audit={} if deep else None,
+    )
+    rows = _polyglot_coverage(preview, None, inputs, bind_local=True)
+    if not rows:
+        return None
+    launchers = _shell_launchers(inputs, policy["files"])
+    if launchers:
+        inventory["extensionless_shell_files"] = len(launchers)
+        inventory["file_types"]["shell"] += len(launchers)
+    scan_progress(
+        phase="Polyglot local policy complete",
+        polyglot=rows,
+        policy_digest=policy["digest"],
+        policy_leads=len(policy["leads"]),
+    )
+    return {r["path"]: r["sha256"] for r in policy["files"] if r.get("sha256")}
+
+
+def _finish_polyglot(workspace, result, inputs, preview, supporting, error):
+    """Reject changed membership and same-length replacements before sealing."""
+    if preview is None:
+        return error
+    current = []
+    advisor._workspace_inventory(
+        workspace, policy=current, supporting_inputs=supporting
+    )
+    changed = _polyglot_paths(current) != _polyglot_paths(inputs)
+    final = {r["path"]: r.get("sha256") for r in result["file_policy"]["files"]}
+    for row in inputs:
+        if digest := preview.get(row["path"]):
+            row["sha256"] = digest
+            changed |= final.get(row["path"]) != digest
+    if changed:
+        result.update(state="BLOCKED", verdict="BLOCKED")
+        result["evidence_limits"].insert(
+            0, "Polyglot sources changed during the scan. Rerun on stable inputs."
+        )
+        return (
+            error or "E_POLYGLOT_DRIFT: source set or contents changed during the scan"
+        )
+    return error
+
+
 def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     """Join discovered files with source-verified observations, without reading files again."""
     inventory = scan["assessment"]
@@ -2070,7 +2180,8 @@ def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     captured = protocol._local_sources(file_inputs, launchers)
     policy = protocol._local_sources(files, launchers)
     counts = inventory["file_types"].copy()
-    counts["shell"] = counts.get("shell", 0) + len(launchers)
+    if "extensionless_shell_files" not in inventory:
+        counts["shell"] = counts.get("shell", 0) + len(launchers)
     rows = [
         _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
         for name, count in sorted(counts.items())

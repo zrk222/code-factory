@@ -709,6 +709,131 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
     assert all(row["covered"] == 0 for row in deep["worker_coverage"])
 
 
+@pytest.mark.parametrize(
+    "name,body,language",
+    [("app.ts", "const x = 1;\n", "typescript"), ("launch", "#!/bin/sh\n", "shell")],
+)
+def test_polyglot_precedes_python_and_survives_interruption(
+    tmp_path, monkeypatch, name, body, language
+):
+    from factoryline import adoption, worker_budget
+    from factoryline.protocol import worker_coverage_rows
+
+    (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / name).write_text(body, encoding="utf-8")
+    stats = dict(phase="start", python_files_reused=0, elapsed_ms=100)
+    progress = worker_budget._ScanProgress(stats, worker_coverage_rows)
+    order = []
+    observe = adoption._observed_native_lane
+
+    def record(recorder, name, operation):
+        order.append(name)
+        if name == "python":
+            raise TimeoutError("test deadline")
+        return observe(recorder, name, operation)
+
+    def emit(event):
+        if "polyglot" in event:
+            order.append("policy")
+        progress.observe(b"CF_SCAN " + json.dumps(event).encode())
+
+    monkeypatch.setattr(adoption, "_observed_native_lane", record)
+    token = worker_budget._SCAN_PROGRESS.set((os.getpid(), emit))
+    try:
+        try:
+            run_repo_scan(tmp_path)
+        except TimeoutError as exc:
+            assert str(exc) == "test deadline"
+    finally:
+        worker_budget._SCAN_PROGRESS.reset(token)
+    assert order[:4] == ["policy", "inventory", "workers", "languages"]
+    assert order[-1] == "python"
+    partial = worker_budget.seal_deadline(progress.partial(1, True), stats, _digest)
+    assert partial["verdict"] == "INCOMPLETE" and "scan_sha256" not in partial
+    assert "worker_coverage" not in partial
+    assert partial["polyglot_progress"]["languages"] == [
+        {"language": language, "sources": 1, "local_checked": 1}
+    ]
+    assert "Polyglot local checks 1/1" in partial["message"]
+    failed = progress.worker_exit(
+        1, dict(cleanup_confirmed=True, exit_code=1, reason="exit")
+    )
+    assert failed["polyglot_progress"] == partial["polyglot_progress"]
+    assert failed["state"] == "INVALID"
+
+
+@pytest.mark.parametrize("change", ["replace", "add", "delete"])
+def test_polyglot_preview_rejects_drift_during_python(tmp_path, monkeypatch, change):
+    from factoryline import adoption
+
+    source = tmp_path / "a.js"
+    source.write_bytes(b"let x=1")
+    (tmp_path / "a.py").write_bytes(b"x=1")
+    analyze = adoption._scan_security_and_deep_audit
+
+    def drift(*args):
+        result = analyze(*args)
+        if change == "delete":
+            source.unlink()
+        else:
+            (source if change == "replace" else tmp_path / "b.js").write_bytes(
+                b"let x=2"
+            )
+        return result
+
+    monkeypatch.setattr(adoption, "_scan_security_and_deep_audit", drift)
+    report = run_repo_scan(tmp_path, deep=False)
+    assert report["verdict"] == "BLOCKED"
+    assert "E_POLYGLOT_DRIFT" in report["static_security_error"]
+    assert report["worker_missing"] == {"javascript": 1}
+    if change == "replace":
+        assert report["worker_coverage"][0]["local_checked"] == 0
+
+
+@pytest.mark.parametrize(
+    "pin", ["manifest_sha256", "candidate_sha256", "authorization_sha256", "source"]
+)
+def test_polyglot_worker_rechecks_signed_plan_after_python(tmp_path, monkeypatch, pin):
+    import subprocess
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline.deep_audit_io import inventory_candidate
+
+    source = tmp_path / "a.py"
+    source.write_bytes(b"x=1\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "a.py"], cwd=tmp_path, check=True)
+    candidate = inventory_candidate(tmp_path)
+    assert not candidate["gaps"]
+
+    pins = dict(
+        manifest_sha256="a" * 64,
+        candidate_sha256=candidate["candidate_sha256"],
+        authorization_sha256="c" * 64,
+    )
+    current = dict(pins, state="SIGNATURE_VERIFIED")
+    monkeypatch.setattr(lanes, "inspect_worker_config", lambda *_: current)
+    rows = [
+        dict(measurement_id=name, state="REVIEW_REQUIRED", result={"lanes": []})
+        for name in ("native_worker_execution", "non_python_security")
+    ]
+    lanes._revalidate_worker_plan(tmp_path, None, pins, rows)
+    assert all(row["state"] == "REVIEW_REQUIRED" for row in rows)
+    if pin == "source":
+        source.write_bytes(b"x=2\n")
+    else:
+        current[pin] = "e" * 64
+    lanes._revalidate_worker_plan(tmp_path, None, pins, rows)
+    assert all(row["state"] == "BLOCKED" for row in rows)
+    assert all(row["result"]["verification"] == "STALE" for row in rows)
+    rows.extend(
+        dict(measurement_id=target, result={})
+        for target in ("dependencies_and_supply_chain", "runtime_coverage")
+    )
+    projected = lanes._native_domain_projection(rows)
+    assert not projected["findings"]
+    assert all(row["state"] == "NOT_RUN" for row in projected["domains"])
+
+
 def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims():
     from factoryline.protocol import worker_coverage_rows
 

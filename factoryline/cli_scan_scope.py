@@ -479,13 +479,16 @@ def inspect_worker_config(
             workspace_only=workspace_only,
         )
         stage = "authorization"
-        verify_execution_authorization(plan, **inputs)
+        _, authorization_sha256 = verify_execution_authorization(
+            plan, **inputs, return_envelope_sha256=True
+        )
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
         code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
         return dict(report, state="BLOCKED", stage=stage, code=code)
     return dict(
         report,
         state="SIGNATURE_VERIFIED",
+        authorization_sha256=authorization_sha256,
         scope="local-static" if local else "full",
         manifest_sha256=inputs["manifest_sha256"],
         trust_root_sha256=inputs["trust_root_sha256"],

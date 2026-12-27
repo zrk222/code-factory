@@ -134,20 +134,50 @@ def scan_file_progress(path, row):
     return row
 
 
+def _provisional_polyglot(event, validate_rows):
+    """Only bounded local observations survive an interrupted scan."""
+    raw = event["polyglot"]
+    rows = validate_rows(raw)
+    digest, leads = event.get("policy_digest"), event.get("policy_leads")
+    if not rows or len(rows) != len(raw):
+        return None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    if type(leads) is not int or not 0 <= leads <= 256:
+        return None
+    return {
+        "state": "INCOMPLETE",
+        "policy_sha256": digest,
+        "local_leads": leads,
+        "languages": [
+            {
+                k: v
+                for k, v in row.items()
+                if k in ("language", "sources", "local_checked")
+            }
+            for row in rows
+        ],
+    }
+
+
 class _ScanProgress:
     """Retain only completed observations. No partial batch is proof of clean code."""
 
-    def __init__(self, stats):
+    def __init__(self, stats, validate_rows=None):
         self.stats = stats
+        self.validate_rows = validate_rows
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
         self.dispatch = {}
+        self.polyglot = None
 
     def observe(self, line):
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
+        if "polyglot" in event and self.validate_rows:
+            self.polyglot = _provisional_polyglot(event, self.validate_rows)
         known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
         for key in ("jobs", "slots", "retained_bytes"):
@@ -185,6 +215,7 @@ class _ScanProgress:
             "schema": "factory.repo-scan.error.v1",
             "state": "INCOMPLETE",
             "verdict": "INCOMPLETE",
+            **({"polyglot_progress": self.polyglot} if self.polyglot else {}),
             "deadline": {
                 "seconds": budget,
                 "phase": self.stats["phase"],
@@ -238,13 +269,13 @@ def _scan_limit(args):
     return budget
 
 
-def supervised_scan(args, stats, local, process):
+def supervised_scan(args, stats, local, process, validate_rows=None):
     """Budget console work without nesting another deadline inside daily checks."""
     budget = _scan_limit(args)
     if budget is None:
         return local(args, stats)
     options = _analysis_options(args)
-    progress = _ScanProgress(stats)
+    progress = _ScanProgress(stats, validate_rows)
     package = Path(__file__).resolve().parents[1]
     worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
     launch = process._SCAN_LAUNCH + worker
@@ -293,6 +324,13 @@ def seal_deadline(result, stats, digest):
         if kept := stats.get("kept"):
             again = f"unchanged to continue after {kept} finished file(s),"
         action = f"Rerun {again} or increase --time-budget SECONDS."
+    if progress := result.get("polyglot_progress"):
+        rows = progress["languages"]
+        seen = sum(row.get("local_checked", 0) for row in rows)
+        count = sum(row["sources"] for row in rows)
+        remainder += (
+            f". Polyglot local checks {seen}/{count}, worker coverage unverified"
+        )
     result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
     if not deadline["cleanup_confirmed"]:
         result["message"] += " Worker cleanup could not be confirmed."

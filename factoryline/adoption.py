@@ -83,6 +83,7 @@ from .repo_scan_lanes import (
     _deep_audit_report as _deep_audit_report,
     _digest as _digest,
     _documentation_integrity_lane as _documentation_integrity_lane,
+    _finish_polyglot,
     _mixed_security_report as _mixed_security_report,
     _native_domain_projection as _native_domain_projection,
     _native_static_projection as _native_static_projection,
@@ -93,12 +94,14 @@ from .repo_scan_lanes import (
     _polyglot_coverage as _polyglot_coverage,
     _python_audit_lanes as _python_audit_lanes,
     _receipt_inventory as _receipt_inventory,
+    _revalidate_worker_plan,
     _repo_scan_next_actions as _repo_scan_next_actions,
     _repo_scan_state as _repo_scan_state,
     _requirement_runtime_lanes as _requirement_runtime_lanes,
     _scan_identity_projection as _scan_identity_projection,
     _scan_static_security as _scan_static_security,
     _seal_repo_scan_result as _seal_repo_scan_result,
+    _start_polyglot,
     _state_for_findings as _state_for_findings,
     _supply_chain_lane as _supply_chain_lane,
     _validate_scan_profile as _validate_scan_profile,
@@ -1039,7 +1042,9 @@ def run_deep_repository_audit(
         ),
         (
             "documentation",
-            lambda: _documentation_integrity_lane(workspace, int(file_types.get("docs", 0))),
+            lambda: _documentation_integrity_lane(
+                workspace, int(file_types.get("docs", 0))
+            ),
         ),
         ("workflows", lambda: _workflow_integrity_lane(workspace)),
         ("runtime", lambda: _requirement_runtime_lanes(workspace, code_count)),
@@ -1051,12 +1056,14 @@ def run_deep_repository_audit(
     ]
     lanes = []
     if any(name not in {"python", "docs"} for name in languages):
-        operations.sort(key=lambda operation: operation[0] == "languages")
+        priority = {"inventory": 0, "workers": 1, "languages": 2}
+        operations.sort(key=lambda operation: priority.get(operation[0], 3))
     with measured_span(recorder, "repository_audit"):
         for name, operation in operations:
             lanes.extend(_observed_native_lane(recorder, name, operation))
             if name == "workers":
                 execution = lanes[-1].get("result")
+        _revalidate_worker_plan(workspace, worker_config, execution, lanes)
     report = _deep_audit_report(lanes, python_count, languages, max_files)
     report["telemetry"] = {
         "schema": "factory.scan-telemetry.v1",
@@ -1275,6 +1282,9 @@ def run_repo_scan(
     oracle_options = _validated_oracle_options(
         oracle_options, int(inventory.get("file_types", {}).get("python", 0))
     )
+    preview = _start_polyglot(
+        workspace, inventory, file_inputs, max_files, source_partition, deep
+    )
     from .pytest_collection_audit import advisory_collection_context
 
     with (
@@ -1315,6 +1325,9 @@ def run_repo_scan(
         bind_static_scope and not deep and not source_partition,
     )
     _bind_file_policy(workspace, result, file_inputs, max_files, source_partition)
+    security_error = _finish_polyglot(
+        workspace, result, file_inputs, preview, supporting, security_error
+    )
     _bind_local_inputs(result, source_partition)
     if worktree:
         result["worktree"] = {

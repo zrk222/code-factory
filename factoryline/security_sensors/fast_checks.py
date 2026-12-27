@@ -1744,6 +1744,7 @@ def check_file_policy(
     static=None,
     records_required=False,
     disable_rule=None,
+    polyglot_only=False,
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
     tracked = None
@@ -1762,6 +1763,7 @@ def check_file_policy(
         records_required=records_required,
         tracked=tracked,
         disable_rule=disable_rule,
+        polyglot_only=polyglot_only,
     )
 
 
@@ -1873,8 +1875,16 @@ def _policy_rows(
     records_required=False,
     tracked=None,
     disable_rule=None,
+    polyglot_only=False,
 ):
     to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
+    if polyglot_only:
+        # Allocate the normal budget first. A preview cannot widen the scan scope.
+        def candidate(row):
+            return polyglot_language(row["path"]) or not Path(row["path"]).suffix
+
+        files[:] = filter(candidate, files)
+        to_inspect = list(filter(candidate, to_inspect))
 
     cache_path = _policy_cache_path(root) if to_inspect else None
     results = _read_policy_batch(
