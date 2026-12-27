@@ -15035,6 +15035,31 @@ def test_live_factory_never_runs_the_line_for_a_command_that_never_ran(tmp_path)
         expect(floor).to_have_attribute("data-line", "run")
 
 
+def test_live_factory_precision_scan_tracks_active_stage(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        stages = page.locator("#foundry-stage-pills [data-stage]")
+
+        def scans():
+            return stages.evaluate_all("""buttons => buttons.filter(button =>
+                getComputedStyle(button, "::before").animationName === "stage-scan"
+            ).map(button => button.dataset.stage)""")
+
+        assert scans() == []
+        page.evaluate("report(command('check','running'))")
+        assert scans() == ["security"]
+        page.locator("#foundry-style-enterprise").click()
+        assert scans() == []
+        page.locator("#foundry-style-solo").click()
+        assert scans() == ["security"]
+        page.emulate_media(reduced_motion="reduce")
+        assert scans() == []
+        page.emulate_media(reduced_motion="no-preference")
+        page.evaluate("report(command('verify','running'))")
+        assert scans() == ["proof"]
+        page.evaluate("report(command('verify','finished'))")
+        assert scans() == []
+
+
 def test_live_factory_other_settings_keep_the_line_still(tmp_path):
     with _factory_scene(tmp_path) as (page, expect):
         scene = _needs_webgl(page, expect)

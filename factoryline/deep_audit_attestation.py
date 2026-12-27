@@ -2526,6 +2526,20 @@ def _semgrep_rule_exclusions(rule, eligible, lane):
     return {path for path in eligible if excluded.search(path)}
 
 
+def _verify_group_sources(native, group, lane, sources, timed, execution_context):
+    """Bind coverage and per-rule timing to the exact selected source set."""
+    expected = audit_io._semgrep_rule_sources(group[0], sources)
+    excluded = _semgrep_rule_exclusions(group[0], expected, lane)
+    scanned = audit_io._semgrep_scanned_sources(native, sources, lane)
+    if scanned != expected - excluded or (not scanned and native.get("results") != []):
+        raise RuntimeAuditError(
+            "E_SEMGREP_EXECUTION", "native source execution differs"
+        )
+    if timed and scanned:
+        _verify_rule_times(native, group, scanned, execution_context)
+    return scanned, excluded
+
+
 def verify_semgrep_rule_execution(
     evidence, lane, sources, report, *, execution_context=None
 ):
@@ -2552,17 +2566,9 @@ def verify_semgrep_rule_execution(
         native = observation["native_report"]
         if execution_context:
             native = _local_semgrep_report(native, sources, execution_context)
-        expected = audit_io._semgrep_rule_sources(group[0], sources)
-        excluded = _semgrep_rule_exclusions(group[0], expected, lane)
-        scanned = audit_io._semgrep_scanned_sources(native, sources, lane)
-        if scanned != expected - excluded or (
-            not scanned and native.get("results") != []
-        ):
-            raise RuntimeAuditError(
-                "E_SEMGREP_EXECUTION", "native source execution differs"
-            )
-        if timed and scanned:
-            _verify_rule_times(native, group, scanned, execution_context)
+        scanned, excluded = _verify_group_sources(
+            native, group, lane, sources, timed, execution_context
+        )
         allowed = frozenset(rule["id"] for rule in group)
         findings.extend(audit_io._semgrep_json_findings(native, allowed, scanned))
         not_applicable_sources = sorted(set(sources) - scanned)
@@ -3732,6 +3738,20 @@ def _native_source_accounting(
     return audit_io._native_runtime_accounting(report, inventory, lane)
 
 
+def _check_script_scope(rules, inventory):
+    """Text rules can only account for scripts identified by the captured bytes."""
+    for rule in rules:
+        if rule["rule_id"] != "script.dynamic-evaluation":
+            continue
+        scripts = {
+            item["path"]
+            for item in inventory["files"]
+            if item["language"] in {"shell", "powershell"}
+        }
+        if set(rule["executed_sources"]) != scripts:
+            raise RuntimeAuditError("E_SEMGREP_EXECUTION", "script inventory differs")
+
+
 def _semgrep_source_accounting(
     execution, inventory, lane, *, execution_context=None, rule_sources=None
 ):
@@ -3743,6 +3763,7 @@ def _semgrep_source_accounting(
         execution["raw_report"],
         execution_context=execution_context,
     )
+    _check_script_scope(checked["rules"], inventory)
     if rule_sources is not None:
         rule_sources.update(
             (rule["rule_id"], rule["executed_sources"]) for rule in checked["rules"]

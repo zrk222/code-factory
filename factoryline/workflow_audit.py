@@ -23,7 +23,8 @@ from .release_route_integrity import (
     _verify_inline_script,
 )
 from .security_sensors import scan_prompt_injection_and_bidi
-from .security_sensors.fast_checks import _policy_xml
+from .security_sensors.fast_checks import _policy_xml, _html_policy
+from .assembly_process import _checked_php
 from .journey_proof import (
     AUTHORITY,
     JourneyProofError,
@@ -321,13 +322,21 @@ def _checked_html(names, row, scope, compiler, capture):
     if current.content != old.content:
         if len(current.scripts) != 1 or len(old.scripts) != 1:
             return False
+        marker = b'<script type="application/x-factory-live">'
+        live = raw.count(marker) == prior.count(marker) == 1
+        if live and _html_policy(raw.decode()):
+            return False
         extra = _verify_inline_script(raw, prior, compiler)
         if (
             not extra
             or sha256(current.scripts[0].encode()).hexdigest() != extra["script_sha256"]
         ):
             return False
-        checks = ["unchanged_markup", "javascript_patterns", "javascript_syntax"]
+        checks = [
+            "live_markup" if live else "unchanged_markup",
+            "javascript_patterns",
+            "javascript_syntax",
+        ]
     row["document_checks"] = {
         "files": {name: digest},
         "prior_html": {name: sha256(prior).hexdigest()},
@@ -418,6 +427,16 @@ def _metadata_only(names, row, scope, compiler, capture):
         "executed": False,
     }
     return True
+
+
+def remaining_php(other, paths, row, policy, scan, compiler, capture):
+    """Keep PHP gaps until every selected blob passes a pinned syntax check."""
+    row.pop("php", None)
+    if compiler and policy in ("warn", "observe") and ".php" in other:
+        scope = (scan or {}).get("staged_scope")
+        if _checked_php(paths, row, scope, compiler, capture, _document_fully_checked):
+            return [ext for ext in other if ext != ".php"]
+    return other
 
 
 def checked_markdown(

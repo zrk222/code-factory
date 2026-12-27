@@ -2350,13 +2350,49 @@ def _trivy_matrix_ids(matrix, expected_ids):
         )
 
 
+def script_evaluation_rule(paths):
+    """Build a bounded text detector for inventoried launchers, including shebang files."""
+    return {
+        "id": "script.dynamic-evaluation",
+        "languages": ["regex"],
+        "paths": {"include": sorted(paths)},
+        "severity": "WARNING",
+        "message": "Check dynamic evaluation of a shell value. Prefer explicit arguments.",
+        "pattern-regex": (
+            r"(?im)(?:^|[;|&])[ \t]*(?:then[ \t]+)?"
+            r"(?:eval|Invoke-Expression|iex)[ \t]+[^\r\n]*\$"
+            r"|\|[ \t]*(?:Invoke-Expression|iex)\b"
+        ),
+    }
+
+
+def _script_rule_sources(rule, sources):
+    scope = rule.get("paths")
+    paths = scope.get("include") if isinstance(scope, dict) else None
+    if not isinstance(paths, list) or not paths or len(paths) > len(sources):
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "missing script path inventory")
+    for path in paths:
+        if (
+            not isinstance(path, str)
+            or path not in sources
+            or re.search(r"[?*[\]{}!\\]", path)
+        ):
+            raise RuntimeAuditError("E_SEMGREP_RULESET", "literal script path required")
+    selected = set(paths)
+    if rule != script_evaluation_rule(selected):
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "script detector or paths differ")
+    return selected
+
+
 def _semgrep_rule_sources(rule, sources):
     languages = rule.get("languages")
+    if languages == ["regex"]:
+        return _script_rule_sources(rule, sources)
     if (
         not isinstance(languages, list)
         or not languages
         or not all(isinstance(language, str) for language in languages)
-        or not set(languages) <= _deep_audit_io.SEMGREP_SOURCE_LANGUAGES
+        or not set(languages) <= _deep_audit_io.SEMGREP_SOURCE_LANGUAGES | {"kotlin"}
     ):
         raise RuntimeAuditError(
             "E_SEMGREP_RULESET", "unsupported pinned rule languages"

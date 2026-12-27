@@ -1809,9 +1809,10 @@ def discharge_checked_markdown(
     other, paths, row, policy, scan=None, compiler=None, validate=None, review=None
 ):
     """Check Markdown coverage against the staged bytes before clearing its warning."""
-    from .workflow_audit import checked_markdown
+    from .workflow_audit import checked_markdown, remaining_php
 
     capture = _staged_source_blobs
+    other = remaining_php(other, paths, row, policy, scan, compiler, capture)
     return checked_markdown(
         other, paths, row, policy, scan, compiler, capture, validate, review
     )

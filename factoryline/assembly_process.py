@@ -15,6 +15,7 @@ import math
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from base64 import b64encode
@@ -1355,9 +1356,10 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
     )
 
 
-def _pinned_staged_node(root, *extra_paths):
-    """Verify pinned Node binary (and optional toolchain paths) live outside the project."""
-    node = Path(os.environ.get("FACTORY_STAGED_NODE", ""))
+def _pinned_staged_node(root, *extra_paths, tool="NODE"):
+    """Verify pinned compiler and optional toolchain paths live outside the project."""
+    key = f"FACTORY_STAGED_{tool}"
+    node = Path(os.environ.get(key, ""))
     if any(
         not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
         for p in (*extra_paths, node)
@@ -1365,11 +1367,87 @@ def _pinned_staged_node(root, *extra_paths):
         raise ValueError(
             "Set trusted absolute compiler and Node paths outside the project."
         )
+    if tool == "PHP" and any(p.is_symlink() for p in (node, *node.parents)):
+        raise ValueError("Use a direct PHP compiler path.")
     node = node.resolve(strict=True)
-    pin = os.environ.get("FACTORY_STAGED_NODE_SHA256")
+    pin = os.environ.get(key + "_SHA256")
     if not node.is_file() or not pin or _file_sha(node) != pin:
-        raise ValueError("Check the trusted FACTORY_STAGED_NODE_SHA256 pin.")
+        raise ValueError(f"Check the trusted {key}_SHA256 pin.")
     return node, pin
+
+
+def _checked_php(paths, row, scope, compiler, capture, fully_checked):
+    """Bind every PHP lint to the literal-policy report and regular index blobs."""
+    if not os.getenv("FACTORY_STAGED_PHP") or not os.getenv(
+        "FACTORY_STAGED_PHP_SHA256"
+    ):
+        return False
+    names = [p for p in paths if Path(p).suffix.lower() == ".php"]
+    policy = row.get("file_policy", {})
+    integrity = row.get("text_integrity", {})
+    if (
+        not scope
+        or not 0 < len(names) <= 32
+        or not fully_checked(row, len(names), "source", "literal_policy")
+    ):
+        return False
+    if policy.get("state") != "OBSERVED" or integrity.get("findings") != []:
+        return False
+    files = {f["path"]: f for f in policy["files"]}
+    if len(files) != len(policy["files"]) or set(files) != set(paths):
+        return False
+    blobs = capture(*compiler, names, scope, None, "PHP")
+    if set(blobs) != set(names) or not all(
+        _php_input(files[n], raw) for n, raw in blobs.items()
+    ):
+        return False
+    pins = {_lint_staged_php(raw, *compiler) for raw in blobs.values()}
+    if len(pins) != 1:
+        return False
+    row["php"] = {
+        "files": {name: files[name]["sha256"] for name in names},
+        "php_sha256": pins.pop(),
+        "executed": False,
+    }
+    return True
+
+
+def _php_input(item, raw):
+    return (
+        item.get("language") == "php"
+        and item.get("handling") == "literal_policy"
+        and item.get("bytes") == len(raw)
+        and b"\0" not in raw
+        and raw.lstrip().startswith(b"<?php")
+        and sha256_hex(raw) == item.get("sha256")
+    )
+
+
+def _lint_staged_php(raw, root, deadline):
+    from .repo_coordination import _remaining
+
+    php, pin = _pinned_staged_node(root, tool="PHP")
+    with tempfile.TemporaryDirectory(prefix="cf-php-") as folder:
+        target = Path(folder).resolve()
+        unit = target / "unit.php"
+        unit.write_bytes(raw)
+        result = run_cli_detailed(
+            str(php),
+            ["-n", "-l", "unit.php"],
+            target,
+            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+            timeout=min(10, _remaining(deadline)),
+            max_stream_bytes=4096,
+        )
+        if (
+            not result["ok"]
+            or not result["cleanup_confirmed"]
+            or result["stdout"].strip() != b"No syntax errors detected in unit.php"
+            or _file_sha(php) != pin
+            or _file_sha(unit) != sha256_hex(raw)
+        ):
+            raise ValueError("Staged PHP syntax or identity check failed.")
+    return pin
 
 
 def _run_staged_node(node, pin, target, deadline, args, error, expected=None):

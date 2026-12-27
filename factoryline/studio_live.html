@@ -1978,6 +1978,19 @@
     [data-cf-mode="factory"] .foundry-stage-pills button::after {content:"";position:absolute;inset:-5px 0 0}
     [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="active"] {box-shadow:inset 0 3px 0 var(--warm);text-decoration:none;color:var(--warm)}
+    @media (prefers-reduced-motion:no-preference) {
+      [data-cf-mode="factory"] #foundry-floor[data-tone-mode="solo"][data-alert="false"] [data-stage][data-scanning="true"]::before {
+        content:"";position:absolute;inset:0 0 auto;height:6px;pointer-events:none;
+        background:linear-gradient(90deg,transparent,var(--warm) 45%,var(--text) 50%,var(--warm) 55%,transparent) no-repeat,
+          repeating-linear-gradient(90deg,var(--warm) 0 1px,transparent 1px 6px) bottom / 100% 3px no-repeat;
+        background-size:32% 3px,100% 3px;
+        animation:stage-scan 1.8s ease-in-out infinite alternate;
+      }
+      @keyframes stage-scan {
+        from {background-position:0 0,0 100%}
+        to {background-position:100% 0,0 100%}
+      }
+    }
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="done"] {box-shadow:inset 0 3px 0 var(--accent);color:var(--accent)}
     [data-cf-mode="factory"] .foundry-stage-pills button.level-up {animation:level-up .7s ease-out}
     @keyframes level-up {40%{background:color-mix(in srgb,var(--accent) 34%,var(--panel))}}
@@ -7477,6 +7490,7 @@
       for (const item of steps) {
         const lit=stations.has(item.dataset.stage)?"active":item.dataset.stage==="seal" && sealed?"done":"idle";
         item.dataset.lit=lit;
+        item.dataset.scanning=String(lit==="active" && acting.length>0);
         if (lit==="active") item.setAttribute("aria-current","step");
         else item.removeAttribute("aria-current");
       }

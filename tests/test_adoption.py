@@ -9958,6 +9958,99 @@ def test_explicit_flask_test_signing_literals(relative, function, value, expecte
     assert value not in rows[0].get("message", "")
 
 
+def test_live_inline_change_must_preserve_surrounding_markup():
+    from factoryline.release_route_integrity import _same_inline_markup
+
+    marker = b' type="application/x-factory-live"'
+    old = (b"<style>.a{color:red}</style><p>", marker, b"</p>")
+    new = (b"<style>/* theme */.a{color:blue}</style><p>", marker, old[2])
+    assert _same_inline_markup(old, new)
+    assert not _same_inline_markup(old, (new[0] + b"<img>", marker, new[2]))
+    assert not _same_inline_markup(old, (new[0], marker, b"<a>"))
+    assert not _same_inline_markup(old, (new[0], b"", new[2]))
+    for value in (b"url(x)", b"u/**/rl(x)", b"</STYLE><style>", b"@import 'x'"):
+        assert not _same_inline_markup(old, (new[0].replace(b"blue", value), *new[1:]))
+
+
+def test_mixed_staged_sources_require_pinned_syntax_and_exact_bytes(
+    tmp_path, monkeypatch
+):
+    from hashlib import sha256
+    import time
+    from factoryline import assembly_process, first_lap
+
+    php = "unit.php"
+    blobs = {php: b"<?php exit(1);"}
+    files = [
+        {
+            "path": name,
+            "sha256": sha256(raw).hexdigest(),
+            "bytes": len(raw),
+            "handling": "literal_policy",
+            "language": "php",
+        }
+        for name, raw in blobs.items()
+    ]
+    row = {
+        "omitted": 0,
+        "pattern_state": "OK",
+        "leads": 0,
+        "file_policy": {
+            "state": "OBSERVED",
+            "gaps": 0,
+            "leads": [],
+            "files": files,
+            "counts": {"literal_policy": 1},
+        },
+        "text_integrity": {
+            "omitted_count": 0,
+            "findings": [],
+            "coverage": {"source": dict(matched=1, checked=1, failed=0)},
+        },
+    }
+    monkeypatch.setattr(
+        first_lap, "_staged_source_blobs", lambda *args: {php: blobs[php]}
+    )
+
+    def gaps():
+        return first_lap.document_and_language_gaps(
+            [".php"],
+            [php],
+            row,
+            "warn",
+            {"staged_scope": {"captured": files}},
+            (tmp_path, time.monotonic() + 10),
+            None,
+        )
+
+    monkeypatch.setenv("FACTORY_STAGED_PHP", "operator-php")
+    monkeypatch.setenv("FACTORY_STAGED_PHP_SHA256", "a" * 64)
+    linted = []
+
+    def lint(raw, root, deadline):
+        linted.append(raw)
+        return "a" * 64
+
+    monkeypatch.setattr(assembly_process, "_lint_staged_php", lint)
+    assert gaps() == []
+    assert row["php"] == {
+        "files": {php: sha256(blobs[php]).hexdigest()},
+        "php_sha256": "a" * 64,
+        "executed": False,
+    }
+    row["file_policy"]["leads"] = ["review"]
+    assert gaps()
+    assert "php" not in row
+    row["file_policy"]["leads"] = []
+    blobs[php] = b"<?php exit(2);"
+    assert gaps()
+    blobs[php] = b"<?php exit(1);"
+    monkeypatch.delenv("FACTORY_STAGED_PHP", raising=False)
+    assert gaps()
+    assert "php" not in row
+    assert linted == [blobs[php]]
+
+
 def test_discovery_looks_each_import_path_up_once(tmp_path, monkeypatch):
     from factoryline import adoption
 

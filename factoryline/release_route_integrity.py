@@ -620,12 +620,12 @@ def verify_policy_pack(root: Path, pack_path: Path, out: Path) -> dict[str, Any]
     return _cr_receipt_write(root, out, core)
 
 
-def _document_fully_checked(row, total, kind="markdown"):
+def _document_fully_checked(row, total, kind="markdown", handling=None):
     """Both text checks must have read every document and reported nothing."""
     integrity = row.get("text_integrity") or {}
     structure = row.get("file_policy") or {}
     text = integrity.get("coverage", {}).get(kind, {})
-    counted = {text.get("checked"), structure.get("counts", {}).get(kind)}
+    counted = {text.get("checked"), structure.get("counts", {}).get(handling or kind)}
     problems = (
         text.get("failed"),
         integrity.get("omitted_count"),
@@ -651,14 +651,35 @@ def _inline_body(page):
     return (before, attrs, after), body
 
 
+def _same_inline_markup(old, new):
+    """Permit a Live style change only inside one existing, self-contained style block."""
+    if old == new:
+        return True
+    if old[1:] != new[1:] or new[1] != b' type="application/x-factory-live"':
+        return False
+    before, style, after = new[0].partition(b"<style>")
+    css, end, tail = after.partition(b"</style>")
+    if not style or not end or b"</" in css:
+        return False
+    css = re.sub(rb"/\*.*?\*/", b"", css, flags=re.S)
+    if re.search(rb"\\|/\*|@import|(?:url|expression|image-set)\s*\(", css, re.I):
+        return False
+    return all(
+        header.count(style) == header.count(end) == 1
+        and header.partition(style)[0] == before
+        and header.partition(end)[2] == tail
+        for header in (old[0], new[0])
+    )
+
+
 def _verify_inline_script(raw, prior, compiler):
-    """Bind a script-only edit to local patterns and isolated browser-script syntax."""
+    """Compile the whole inline script and verify the surrounding markup."""
     if not os.environ.get("FACTORY_STAGED_NODE_SHA256") or not os.environ.get(
         "FACTORY_STAGED_NODE"
     ):
         return None
     old, new = _inline_body(prior), _inline_body(raw)
-    if not old or not new or old[0] != new[0]:
+    if not old or not new or not _same_inline_markup(old[0], new[0]):
         return None
     from .security_sensors.fast_checks import captured_patterns
 

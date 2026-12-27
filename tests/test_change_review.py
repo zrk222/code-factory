@@ -3067,6 +3067,50 @@ def test_windows_native_schedule_requires_the_exact_signed_profile(tmp_path):
         _windows_rule_options(context)
 
 
+def test_timed_rule_bound_script_inventory_and_kotlin():
+    from factoryline.deep_audit_attestation import (
+        _check_script_scope,
+        _timed_rule_groups,
+    )
+    from factoryline.deep_audit_contract import (
+        _semgrep_rule_sources,
+        script_evaluation_rule,
+    )
+
+    scripts = ["boot", "build.sh", "ops.ps1"]
+    sources = dict.fromkeys([*scripts, "build.gradle.kts", "View.kt", "README.md"])
+    rule = script_evaluation_rule(scripts)
+    import re
+
+    for command in ('echo "$cmd" | iex', 'if ready; then eval "$cmd"; fi'):
+        assert re.search(rule["pattern-regex"], command)
+    assert not re.search(rule["pattern-regex"], 'echo "$cmd" | grep text')
+    kotlin = {"id": "kotlin.exec", "languages": ["kotlin"]}
+    assert _semgrep_rule_sources(kotlin, sources) == {"build.gradle.kts", "View.kt"}
+    assert _semgrep_rule_sources(rule, sources) == set(scripts)
+    assert _timed_rule_groups([rule, kotlin], sources) == [(0, [rule]), (1, [kotlin])]
+    for paths in ([], ["boot", "boot"], ["missing"], ["*.sh"]):
+        with pytest.raises(RuntimeAuditError):
+            _semgrep_rule_sources(
+                script_evaluation_rule(paths), {**sources, "*.sh": None}
+            )
+    with pytest.raises(RuntimeAuditError):
+        _semgrep_rule_sources({**rule, "pattern-regex": ".*"}, sources)
+    inventory = {
+        "files": [
+            {"path": "boot", "language": "shell"},
+            {"path": "build.sh", "language": "shell"},
+            {"path": "ops.ps1", "language": "powershell"},
+            {"path": "README.md", "language": "data"},
+        ]
+    }
+    record = {"rule_id": rule["id"], "executed_sources": scripts}
+    _check_script_scope([record], inventory)
+    for paths in (scripts[1:], [*scripts, "README.md"]):
+        with pytest.raises(RuntimeAuditError):
+            _check_script_scope([dict(record, executed_sources=paths)], inventory)
+
+
 def test_timed_rules_group_by_exact_source_set_in_first_seen_order():
     from factoryline.deep_audit_attestation import _timed_rule_groups
 
