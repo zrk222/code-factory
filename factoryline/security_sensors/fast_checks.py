@@ -34,10 +34,7 @@ from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, _scan_auth_key, polyglot_language
-from ..runtime_audit_process import (
-    git_inventory_names,
-    source_language,
-)
+from ..runtime_audit_process import git_inventory_names, source_language
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
@@ -74,9 +71,7 @@ from ..polyglot_policy_audit import (
     _requirements_policy,
     _policy_option,
 )
-from .. import canonical_sha
-from .. import compat_sha
-from .. import sha256_hex
+from .. import canonical_sha, compat_sha, sha256_hex
 
 SCHEMA = "factory.fast-checks.v1"
 MAX_SENSOR_FILES = 10000
@@ -191,7 +186,6 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     unsupported = set()
     omitted = []
     scheduled: list[tuple[str, str]] = []
-    checked = 0
     for name in paths:
         suffix = Path(name).suffix.lower()
         kind = _text_kind(name)
@@ -201,16 +195,20 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
             continue
         row = coverage[kind]
         row["matched"] += 1
-        if reason := _staged_limit(kind, checked, limit, toml):
+        if reason := _staged_limit(kind, len(scheduled), limit, toml):
             omitted.append(
                 {"path": name, "reason_code": reason, "reason": _POLICY_REASONS[reason]}
             )
             continue
-        checked += 1
         row["checked"] += 1
         scheduled.append((name, kind))
 
-    for name, kind, problem in _inspect_staged_text(root, scheduled, toml):
+    def inspect_one(item):
+        name, kind = item
+        return _staged_text_problem((root / name).read_bytes(), kind, toml, name)
+
+    problems = _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
+    for (name, kind), problem in zip(scheduled, problems, strict=True):
         if problem:
             line, guidance = problem
             coverage[kind]["failed"] += 1
@@ -232,15 +230,6 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
         "omitted_count": len(omitted),
         "toml_parser_available": toml is not None,
     }
-
-
-def _inspect_staged_text(root, scheduled, toml):
-    def inspect_one(item):
-        name, kind = item
-        problem = _staged_text_problem((root / name).read_bytes(), kind, toml, name)
-        return name, kind, problem
-
-    return _scan_work(inspect_one, scheduled, len(scheduled), 16, 12)
 
 
 def _sensor_cache_path(root: Path) -> Path | None:
@@ -1151,7 +1140,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v2"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v5", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v6", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1603,19 +1592,14 @@ def _named_policy(name, text, language, ext, row):
         return lb._cargo_lock_policy(text, row, _toml_parser, _policy_mapping)
     if name == "composer.lock":
         return lb._composer_lock_policy(text, row, _parse_policy_json, _policy_mapping)
-    if matched := _text_format_policy(
-        name,
-        text,
-        ext,
-        row,
-        (
-            _policy_yaml,
-            _markdown_policy,
-            _html_policy,
-            _policy_xml,
-            _DOCUMENT_CREDENTIAL,
-        ),
-    ):
+    helpers = (
+        _policy_yaml,
+        _markdown_policy,
+        _html_policy,
+        _policy_xml,
+        _DOCUMENT_CREDENTIAL,
+    )
+    if matched := _text_format_policy(name, text, ext, row, helpers):
         return matched
     return _policy_checks(text, language, ext, row)
 
@@ -1744,6 +1728,7 @@ def check_file_policy(
     static=None,
     records_required=False,
     disable_rule=None,
+    polyglot_only=False,
 ) -> dict:
     """Describe precisely the captured file policy, never native-worker credit."""
     tracked = None
@@ -1762,6 +1747,7 @@ def check_file_policy(
         records_required=records_required,
         tracked=tracked,
         disable_rule=disable_rule,
+        polyglot_only=polyglot_only,
     )
 
 
@@ -1873,8 +1859,16 @@ def _policy_rows(
     records_required=False,
     tracked=None,
     disable_rule=None,
+    polyglot_only=False,
 ):
     to_inspect = _policy_batch(inputs, remaining, byte_limit, files, tracked)
+    if polyglot_only:
+        # Allocate the normal budget first. A preview cannot widen the scan scope.
+        def candidate(row):
+            return polyglot_language(row["path"]) or not Path(row["path"]).suffix
+
+        files[:] = filter(candidate, files)
+        to_inspect = list(filter(candidate, to_inspect))
 
     cache_path = _policy_cache_path(root) if to_inspect else None
     results = _read_policy_batch(

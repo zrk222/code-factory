@@ -6043,6 +6043,79 @@ def test_staged_guide_checks_bind_index_and_preserve_instruction_review(
 
 
 @pytest.mark.parametrize(
+    "kind",
+    [
+        "classic",
+        "template",
+        "syntax",
+        "lead",
+        "markup",
+        "untrusted",
+        "multiple",
+        "return",
+    ],
+)
+def test_staged_inline_script_binds_checked_bytes(tmp_path, monkeypatch, capsys, kind):
+    import shutil
+    from hashlib import sha256
+    from factoryline import cli_first_lap as daily
+
+    runner = shutil.which("node")
+    if not runner:
+        pytest.skip("Node unavailable")
+    child = daily._check_child
+    _, git, _ = _daily_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "_check_child", child)
+    node = Path(runner).resolve()
+    monkeypatch.setenv("FACTORY_STAGED_NODE", str(node))
+    monkeypatch.setenv(
+        "FACTORY_STAGED_NODE_SHA256", sha256(node.read_bytes()).hexdigest()
+    )
+    if kind == "untrusted":
+        monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256")
+    page = tmp_path / "view.html"
+    tag = (
+        '<script type="application/x-factory-live">'
+        if kind == "template"
+        else "<script>"
+    )
+    original = f"<p>Current</p>{tag}const count = 0;</script>"
+    page.write_text(original, encoding="utf8")
+    git("add", "view.html")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "base",
+    )
+    body = {
+        "lead": "eval(input)",
+        "syntax": "const count = ;",
+        "multiple": "count++;</script><script>count++;",
+        "return": "return 1;",
+    }.get(kind, "throw new Error('must never execute');")
+    staged = original.replace("const count = 0;", body)
+    if kind == "markup":
+        staged = staged.replace("<p>", '<p onclick="other()">')
+    page.write_bytes(staged.encode())
+    git("add", "view.html")
+    page.write_text(original, encoding="utf8")
+    result = _daily_verdict(tmp_path, capsys, "--staged", "--budget", "60")
+    if kind in {"classic", "template"}:
+        assert result["verdict"] == "PASS", result["actions"]
+        proof = result["lanes"][0]["document_checks"]
+        assert proof["files"]["view.html"] == sha256(staged.encode()).hexdigest()
+        assert proof["script_sha256"] == sha256(body.encode()).hexdigest()
+        assert proof["patterns"]["files_scanned"] == 1
+        assert proof["worker_credit"] is proof["executed"] is False
+    else:
+        assert result["verdict"] in {"WARN", "BLOCK", "INCOMPLETE"}
+
+
+@pytest.mark.parametrize(
     "change", ["presentation", "script", "handler", "external", "duplicate"]
 )
 def test_staged_html_presentation_needs_unchanged_executable_content(

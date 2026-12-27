@@ -1642,7 +1642,7 @@ class _ScanBuiltinOwner:
         return self._fallback_model
 
 
-def cached_yaml_argument_escapes(module, helpers):
+def cached_yaml_argument_escapes(module, helpers, *, root=None):
     """Share the YAML argument-escape predicate across files sharing one scan source map."""
     consumer_fn, readonly_fn = helpers[0], helpers[1]
     ctx = getattr(module, "_security_oracle_context", None)
@@ -1651,9 +1651,12 @@ def cached_yaml_argument_escapes(module, helpers):
         ctx.get("_security_provider_batch_index") if type(ctx) is dict else None
     )
     sources = _yaml_source_map(src_ctx)
-    if isinstance(batch_index, dict) and isinstance(sources, dict):
+    shared = isinstance(batch_index, dict) and isinstance(sources, dict)
+    owner = module
+    if shared:
         key = (
             "yaml_arg_escapes",
+            root,
             id(sources),
             tuple((fn, getattr(fn, "__code__", None)) for fn in helpers),
         )
@@ -1665,24 +1668,20 @@ def cached_yaml_argument_escapes(module, helpers):
             src_ctx, ctx, getattr(module, "_security_source_model", None)
         )
 
-        def argument_escapes(node, local_aliases, parents):
-            consumer = consumer_fn(node, local_aliases, parents)
-            return consumer is None and not readonly_fn(
-                node, local_aliases, parents, owner
-            )
+    def argument_escapes(node, local_aliases, parents):
+        consumer = consumer_fn(node, local_aliases, parents)
+        return consumer is None and not readonly_fn(node, local_aliases, parents, owner)
 
-        argument_escapes._pure_provider_predicate = ("yaml_arg_escapes_v1", id(sources))
+    argument_escapes._only_provider_root = root
+    if shared:
+        argument_escapes._pure_provider_predicate = (
+            "yaml_arg_escapes_v2",
+            id(sources),
+            root,
+        )
         if len(batch_index) < 512:
             batch_index[key] = (snap, argument_escapes)
-        return argument_escapes
-
-    def fallback_escapes(node, local_aliases, parents):
-        consumer = consumer_fn(node, local_aliases, parents)
-        return consumer is None and not readonly_fn(
-            node, local_aliases, parents, module
-        )
-
-    return fallback_escapes
+    return argument_escapes
 
 
 _IS_NT = os.name == "nt"

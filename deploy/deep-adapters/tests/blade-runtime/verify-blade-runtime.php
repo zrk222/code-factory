@@ -58,12 +58,14 @@ function fixture(string $work, array $templates): array
     };
     $engine = new class($compiler, $files) implements Engine {
         public array $trace = [];
-        private readonly CompilerEngine $delegate;
+        private CompilerEngine $delegate;
+        private BladeCompiler $compiler;
 
         public function __construct(
-            private readonly BladeCompiler $compiler,
+            BladeCompiler $compiler,
             Filesystem $files,
         ) {
+            $this->compiler = $compiler;
             $this->delegate = new CompilerEngine($compiler, $files);
         }
 

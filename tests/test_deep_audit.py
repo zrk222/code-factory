@@ -18,7 +18,7 @@ from factoryline.deep_audit import (
 )
 from factoryline.deep_audit_contract import verify_deep_audit_plan
 from factoryline.deep_audit_sarif import normalize_sarif
-from factoryline.deep_audit_io import digest
+from factoryline.deep_audit_io import digest, inventory_candidate
 from factoryline.runtime_audit_common import RuntimeAuditError, sha256_bytes
 
 
@@ -223,11 +223,59 @@ def _workspace_policy319_request_pickle_fixture(root):
     )
 
 
+def test_candidate_live_state_is_exact_and_untracked_only(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "app.py").write_text("value = 1\n")
+    baseline = inventory_candidate(tmp_path)
+    live = tmp_path / ".factory" / ("live-" + "a" * 24)
+    live.mkdir(parents=True)
+    policy = live / ".gitignore"
+    policy.write_bytes(
+        b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+        b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+        b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
+    )
+    viewer = live / "viewer.json"
+    viewer.write_text("{}")
+    operation = f"operation-{'1' * 20}-{'b' * 16}-{'c' * 32}.json"
+    (live / operation).write_text("{}")
+    context = live / "context"
+    context.mkdir()
+    (context / ("d" * 64 + ".json")).write_text("{}")
+    (live / "telemetry.sqlite3-wal").write_bytes(b"")
+    cache = live.parent / "cache"
+    cache.mkdir()
+    (cache / "security-sensors.v1.json").write_text("{}")
+    current = inventory_candidate(tmp_path)
+    assert not current["gaps"]
+    assert current["candidate_sha256"] == baseline["candidate_sha256"]
+    (cache / "security-sensors.v1.py").write_text("value = 3")
+    assert (
+        inventory_candidate(tmp_path)["candidate_sha256"]
+        != baseline["candidate_sha256"]
+    )
+    (live / "operation-custom.json").write_text("{}")
+    assert inventory_candidate(tmp_path)["gaps"][0]["code"] == "IGNORED_INPUT_SCOPE"
+    policy.write_bytes(policy.read_bytes() + b"*.py\n")
+    (live / "viewer.py").write_text("value = 2")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-f", str(viewer)], check=True)
+    gaps = {
+        Path(g["path"]).name: g["code"] for g in inventory_candidate(tmp_path)["gaps"]
+    }
+    assert gaps["viewer.json"] == "E_RESERVED_SOURCE"
+    (context / "project.json").write_text("{}")
+    assert any(
+        gap["path"].endswith("/context/project.json")
+        and gap["code"] == "IGNORED_INPUT_SCOPE"
+        for gap in inventory_candidate(tmp_path)["gaps"]
+    )
+    assert gaps["viewer.py"] == gaps[".gitignore"] == "IGNORED_INPUT_SCOPE"
+
+
 def _capture_scope_gap_control(
     tmp_path, monkeypatch, *, gap=None, drift=False, denied=False
 ):
     from factoryline import deep_audit
-    from factoryline.deep_audit_io import inventory_candidate
 
     root, output = tmp_path / "candidate", tmp_path / "evidence"
     root.mkdir()

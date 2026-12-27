@@ -15,13 +15,19 @@ import math
 import json
 from .worker_budget import _SCAN_STATS, scan_progress
 import os
+import re
 from pathlib import Path
 from typing import Any, Callable
 from . import first_lap, protocol, workspace_advisor as advisor
 from .first_lap import SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA
-from . import is_sha256_hex, review_policy_path
-from .deep_audit_io import _source_bytes, digest as source_digest, local_file
-from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
+from . import read_bounded, review_policy_path
+from .deep_audit_io import (
+    inventory_candidate,
+    _source_bytes,
+    digest as source_digest,
+    local_file,
+)
+from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES, _linked_entry
 from .cli_scan_scope import (
     ChangedScope as ChangedScope,
     LaneScanOutcome as LaneScanOutcome,
@@ -30,68 +36,17 @@ from .cli_scan_scope import (
     _bind_file_policy as _bind_file_policy,
     _worker_inputs,
     inspect_worker_config,
+    _WORKER_CONFIG,
+    _polyglot_coverage as _polyglot_coverage,
+    _start_polyglot as _start_polyglot,
+    _finish_polyglot as _finish_polyglot,
+    _scan_identity_projection as _scan_identity_projection,
+    _reconcile_supply_chain,
+    _native_static_paths as _native_static_paths,
 )
 from . import compat_sha as _sha
 from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
 import time
-
-
-def _project_native_worker_execution(result: dict[str, Any]) -> None:
-    """Remove only run-envelope fields from the native worker result schema."""
-    for key in (
-        "run_id",
-        "parent_run",
-        "sequence",
-        "event_sha256",
-        "updated_at",
-        "review_evidence_path",
-    ):
-        result.pop(key, None)
-    enrollment = result.get("action_enrollment")
-    if isinstance(enrollment, dict):
-        enrollment.pop("actions_sha256", None)
-        for action in enrollment.get("actions", []):
-            if isinstance(action, dict):
-                action.pop("run_id", None)
-                action.pop("action_id", None)
-    for lane in result.get("lanes", []):
-        if isinstance(lane, dict):
-            lane.pop("action_id", None)
-
-
-def _project_native_observation(domain: object) -> None:
-    if isinstance(domain, dict) and isinstance(domain.get("result"), dict):
-        domain["result"].pop("run_id", None)
-
-
-def _scan_identity_projection(result: dict[str, Any]) -> dict[str, Any]:
-    """Return deterministic scan content while excluding run receipt evidence."""
-    identity = copy.deepcopy(result)
-    identity.pop("scan_sha256", None)
-    identity.pop("run_receipt_sha256", None)
-    deep_audit = identity.get("deep_audit")
-    if isinstance(deep_audit, dict):
-        deep_audit.pop("telemetry", None)
-        deep_audit.pop("audit_sha256", None)
-        for lane in deep_audit.get("lanes", []):
-            if isinstance(lane, dict) and isinstance(lane.get("result"), dict):
-                if lane.get("measurement_id") == "native_worker_execution":
-                    _project_native_worker_execution(lane["result"])
-                if lane.get("measurement_id") in {
-                    "runtime_coverage",
-                    "dependencies_and_supply_chain",
-                }:
-                    _project_native_observation(
-                        lane["result"].get("native_observations")
-                    )
-        native_domains = deep_audit.get("native_domains")
-        if isinstance(native_domains, dict):
-            for domain in native_domains.get("domains", []):
-                _project_native_observation(domain)
-            for finding in native_domains.get("findings", []):
-                if isinstance(finding, dict):
-                    finding.pop("run_id", None)
-    return identity
 
 
 SCHEMA = "factory.deep-repository-audit.v1"
@@ -605,9 +560,6 @@ def _python_audit_lanes(
     return lanes
 
 
-_WORKER_CONFIG = ".factory/native-worker-config.json"
-
-
 def project_readiness(workspace: Path) -> dict:
     """One bounded project snapshot for read-only clients. No host tools or raw paths."""
     from .live_activity import recent_project_proofs, workspace_focus
@@ -659,7 +611,9 @@ def _native_worker_lane(
     from .deep_audit import scan_deep_audit
 
     def execute() -> dict:
+        scan_progress(phase="Native worker verification")
         inputs = _worker_inputs(workspace, config)
+        scan_progress(phase="Native worker execution")
         return scan_deep_audit(
             workspace, inputs.pop("manifest"), inputs.pop("manifest_sha256"), **inputs
         )
@@ -678,6 +632,46 @@ def _native_worker_lane(
         if error
         else "Inspect native gaps and repairs; obtain independent agent review for this run before release.",
     )
+
+
+def _worker_plan_current(workspace, config, execution):
+    current = inspect_worker_config(workspace, config or _WORKER_CONFIG)
+    pins = ("manifest_sha256", "candidate_sha256", "authorization_sha256")
+    if current["state"] != "SIGNATURE_VERIFIED" or any(
+        current[key] != execution.get(key) for key in pins
+    ):
+        return False
+    try:
+        snapshot = inventory_candidate(workspace)
+    except (OSError, ValueError):
+        return False
+    return (
+        not snapshot["gaps"]
+        and snapshot["candidate_sha256"] == current["candidate_sha256"]
+    )
+
+
+def _revalidate_worker_plan(workspace, config, execution, lanes):
+    """An early signed run must still match its grant and candidate after the other lanes."""
+    if not execution or "manifest_sha256" not in execution:
+        return
+    if _worker_plan_current(workspace, config, execution):
+        return
+    for i, lane in enumerate(lanes):
+        name = lane["measurement_id"]
+        if name in {"native_worker_execution", "non_python_security"}:
+            lanes[i] = _lane(
+                name,
+                state="BLOCKED",
+                applicable=True,
+                result={
+                    "verification": "STALE",
+                    "gaps": [{"code": "E_WORKER_BINDING_DRIFT"}],
+                    "stale_result_sha256": _digest(lane.get("result")),
+                },
+                basis="Worker authorization or candidate changed during the scan.",
+                next_action="Recheck the worker configuration and rerun on stable inputs.",
+            )
 
 
 def _candidate_inventory_lane(
@@ -764,32 +758,6 @@ def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, An
     )
 
 
-def _unique_coverage_paths(values):
-    if not isinstance(values, list) or not all(
-        isinstance(value, str) and value for value in values
-    ):
-        return None
-    paths = set(values)
-    return paths if len(paths) == len(values) else None
-
-
-def _native_static_paths(row, source_paths):
-    paths = _unique_coverage_paths(row.get("covered_paths"))
-    if (
-        row.get("state") == "OBSERVED"
-        and row.get("gaps") == []
-        and _unique_coverage_paths(row.get("obligations"))
-        and paths
-        and paths <= source_paths
-        and all(
-            is_sha256_hex(row.get(key))
-            for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
-        )
-    ):
-        return paths
-    return set()
-
-
 def _non_python_security_lane(
     workspace: Path, languages: list[str], execution: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -808,8 +776,6 @@ def _non_python_security_lane(
     result = {"receipts": receipts, "verification": "UNVERIFIED"}
     state = "NOT_MEASURED" if non_python else "NOT_APPLICABLE"
     if non_python and execution and execution.get("candidate_sha256"):
-        from .deep_audit_io import inventory_candidate
-
         inventory = inventory_candidate(workspace)
         source_paths = {row["path"] for row in inventory["files"]}
         current = (
@@ -894,21 +860,164 @@ def _non_python_security_lane(
     )
 
 
-def _documentation_integrity_lane(documentation_count: int) -> dict[str, Any]:
+def _documentation_integrity_lane(
+    workspace: Path, documentation_count: int
+) -> dict[str, Any]:
+    """Verify indexed docs and contained local links; keep semantic checks open."""
     applicable = bool(documentation_count)
+    if not applicable:
+        return _lane(
+            "documentation_integrity",
+            state="NOT_APPLICABLE",
+            applicable=False,
+            result={"files_discovered": 0},
+            basis="No supported documentation files were discovered.",
+            next_action="No documentation integrity checks apply.",
+            denominator_state="MEASURED",
+        )
+    index_path = workspace / "docs" / "DOCUMENTATION_INDEX.json"
+    if not index_path.exists() and not index_path.is_symlink():
+        return _lane(
+            "documentation_integrity",
+            state="NOT_MEASURED",
+            applicable=True,
+            result={
+                "files_discovered": documentation_count,
+                "canonical_index": "MISSING",
+            },
+            basis="Documentation is inventoried, but no safe canonical index is available to bound review.",
+            next_action="Add or repair docs/DOCUMENTATION_INDEX.json; examples, claims and external links remain unverified.",
+            denominator_state="UNMEASURED",
+        )
+    index_sha256, source_hashes = None, []
+    try:
+        paths, canonical_result, index_sha256 = _canonical_document_scope(workspace)
+        link_errors, checked_links, source_hashes = _canonical_local_links(
+            workspace, paths
+        )
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        canonical_result = {"status": "invalid", "canonical_count": 0, "unmatched": []}
+        link_errors, checked_links = [], 0
+        diagnostic = type(exc).__name__
+    else:
+        diagnostic = None
+    canonical_ok = canonical_result.get("status") == "valid"
+    local_ok = not link_errors
+    state = "REVIEW_REQUIRED" if canonical_ok and local_ok else "BLOCKED"
+    result = {
+        "files_discovered": documentation_count,
+        "canonical_index": canonical_result,
+        "index_sha256": index_sha256,
+        "canonical_scope": "indexed entries and their declared evidence references; unindexed documentation inventory is not revalidated here",
+        "local_links": {"checked": checked_links, "errors": link_errors},
+        "source_hashes": source_hashes,
+        "unverified": ["examples", "product_claim_boundaries", "external_links"],
+    }
+    if diagnostic:
+        result["diagnostic"] = diagnostic
     return _lane(
         "documentation_integrity",
-        state="NOT_MEASURED" if applicable else "NOT_APPLICABLE",
-        applicable=applicable,
-        result={"files_discovered": documentation_count},
-        basis="Documentation was inventoried separately from executable source; links, examples and product claims need explicit documentation checks.",
-        next_action=(
-            "Run canonical-document, link, example and claim-boundary checks for the documentation set."
-            if applicable
-            else "No supported documentation files were discovered."
-        ),
-        denominator_state="UNMEASURED" if applicable else "MEASURED",
+        state=state,
+        applicable=True,
+        result=result,
+        basis="Canonical documentation coverage and contained local Markdown links were checked; examples, claim truth and external destinations are not validated.",
+        next_action="Review examples, product claims and external links; repair canonical-index or local-link errors if reported.",
+        denominator_state="SCOPED" if canonical_ok and local_ok else "MEASURED",
     )
+
+
+def _canonical_document_scope(workspace):
+    from . import architecture_health as policy
+
+    with local_file(workspace, "docs/DOCUMENTATION_INDEX.json").open("rb") as stream:
+        raw = read_bounded(stream, 1_048_576)
+    if len(raw) > 1_048_576:
+        raise ValueError("documentation index exceeds 1 MiB")
+    index_sha256 = sha256(raw).hexdigest()
+    index = json.loads(raw.decode("utf-8"))
+    if (
+        not isinstance(index, dict)
+        or index.get("schema") != "factory.documentation-index.v1"
+    ):
+        raise ValueError("invalid documentation index")
+    canonical, coverage = index.get("canonical"), index.get("coverage")
+    if (
+        not isinstance(canonical, list)
+        or not canonical
+        or not isinstance(coverage, list)
+    ):
+        raise ValueError("invalid documentation scope")
+    if not policy._valid_documentation_rules(index.get("rules")):
+        raise ValueError("invalid documentation rules")
+    references = _verified_document_references(workspace, canonical)
+    paths = policy._canonical_documentation_paths(canonical, references)
+    patterns = policy._documentation_coverage_patterns(coverage)
+    if not paths or not patterns:
+        raise ValueError("invalid documentation entry")
+    result = policy._document_index_coverage_result(sorted(paths), paths, patterns)
+    return sorted(paths), result, index_sha256
+
+
+def _verified_document_references(workspace, canonical):
+    refs = set()
+    for row in canonical:
+        if not isinstance(row, dict):
+            raise ValueError("invalid documentation entry")
+        for key in ("path", "executable", "decision"):
+            value = row.get(key)
+            if value:
+                local_file(workspace, value)
+                refs.add(value)
+    return sorted(refs)
+
+
+def _canonical_local_links(workspace, paths):
+    errors, hashes, checked, total = [], [], 0, 0
+    for rel in paths:
+        target = workspace / rel
+        with local_file(workspace, rel).open("rb") as stream:
+            limit = min(1_048_576, 33_554_432 - total)
+            raw = read_bounded(stream, limit)
+        if len(raw) > limit:
+            raise ValueError("documentation byte limit exceeded")
+        total += len(raw)
+        hashes.append({"path": rel, "sha256": sha256(raw).hexdigest()})
+        content = raw.decode("utf-8")
+        links = re.finditer(r"\]\(([^)\n]{1,2048})\)", content)
+        for match in links:
+            if checked >= 10_000:
+                raise ValueError("documentation link limit exceeded")
+            error = _local_document_link_error(workspace, target, match.group(1))
+            checked += error != "DOC_LINK_IGNORED"
+            if error and error != "DOC_LINK_IGNORED":
+                errors.append({"path": rel, "code": error})
+    return errors, checked, hashes
+
+
+def _local_document_link_error(workspace, source, raw_href):
+    value = raw_href.strip()
+    if not value:
+        return "DOC_LINK_IGNORED"
+    href = value.split(maxsplit=1)[0].strip("<>")
+    if not href or href.startswith(("http:", "https:", "mailto:", "#")):
+        return "DOC_LINK_IGNORED"
+    rel_target = Path(href.split("#", 1)[0].split("?", 1)[0])
+    if rel_target.anchor or ":" in href:
+        return "DOC_LINK_ESCAPE"
+    target = source.parent
+    try:
+        for part in rel_target.parts:
+            if part == "..":
+                if target == workspace:
+                    return "DOC_LINK_ESCAPE"
+                target = target.parent
+            else:
+                target = target / part
+                if _linked_entry(target.lstat()):
+                    return "DOC_LINK_ESCAPE"
+    except OSError:
+        return "DOC_LINK_MISSING"
+    return None
 
 
 def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
@@ -966,24 +1075,25 @@ def _requirement_runtime_lanes(
     )
 
     runtime = read_runtime_coverage_report(workspace, include_files=True)
-    runtime_state = (
-        "PASS"
-        if runtime.get("state") == "OBSERVED"
-        and runtime.get("receipt_status") == "VERIFIED"
-        else "NOT_MEASURED"
-        if runtime.get("state") == "NOT_RUN"
-        else "INCOMPLETE"
+    observed = (
+        runtime["state"] == "OBSERVED"
+        and runtime["receipt_status"] == "MATCHED_UNAUTHENTICATED"
     )
+    runtime_state = "REVIEW_REQUIRED" if observed else "INCOMPLETE"
+    if runtime["state"] == "NOT_RUN":
+        runtime_state = "NOT_MEASURED"
     runtime_lane = _lane(
         "runtime_coverage",
         state=runtime_state,
         applicable=bool(code_count),
         result=runtime,
         basis="Hash-bound Coverage.py statement and branch evidence; runtime counts do not prove correctness.",
-        next_action="Run the project tests with the documented coverage profile and bind a clean receipt.",
-        denominator_state=(
-            "MEASURED" if runtime.get("state") == "OBSERVED" else "UNMEASURED"
+        next_action=(
+            "Review the unsigned coverage observation. Authenticated test evidence is required for PASS."
+            if observed
+            else "Run the documented full test profile and bind the reports to the current checkout."
         ),
+        denominator_state="MEASURED" if observed else "UNMEASURED",
     )
     return [requirement_lane, runtime_lane]
 
@@ -1009,9 +1119,9 @@ def _supply_chain_lane(workspace: Path) -> dict[str, Any]:
             "worker_receipts": receipts,
             "verification": "UNVERIFIED",
         },
-        basis="Dependency manifests were inventoried; advisory, SBOM and provenance workers require explicit receipts.",
+        basis="Receipt filenames alone do not establish inventory, advisory or provenance coverage.",
         next_action=(
-            "Generate a pinned SBOM and run OSV/advisory/provenance workers."
+            "Run signed Syft and OSV workers against all dependency inputs and supply build provenance."
             if has_manifests
             else "No supported dependency manifest was discovered."
         ),
@@ -1094,6 +1204,8 @@ def _native_domain_projection(lanes: list[dict[str, Any]]) -> dict[str, Any]:
             row for row in domains if row["measurement_id"] == "native_" + family
         )
         lane["result"]["native_observations"] = domain
+        if family == "dependencies":
+            _reconcile_supply_chain(lane, execution)
     return {"domains": domains, "findings": findings, "authority": "none"}
 
 
@@ -1103,6 +1215,7 @@ def _deep_audit_report(
     languages: list[str],
     max_files: int | None = None,
 ) -> dict[str, Any]:
+    native_domains = _native_domain_projection(lanes)
     applicable = [lane for lane in lanes if lane["applicability_state"] == "APPLICABLE"]
     blocked = [lane for lane in applicable if lane["measurement_state"] == "BLOCKED"]
     unmeasured = [
@@ -1129,7 +1242,7 @@ def _deep_audit_report(
             "languages": languages,
         },
         "lanes": lanes,
-        "native_domains": _native_domain_projection(lanes),
+        "native_domains": native_domains,
         "coverage": {
             "applicable": len(applicable),
             "measured": len(measured),
@@ -1838,115 +1951,6 @@ def _validate_scan_profile(
         )
 
 
-def _shell_launchers(inputs, files):
-    """Use only extensionless interpreters found in both bounded snapshots."""
-    launchers = {
-        row["path"]
-        for row in files
-        if row.get("language") in ("shell", "powershell")
-        and not Path(row["path"]).suffix
-        and not row.get("directory")
-    }
-    if launchers:
-        launchers.intersection_update(
-            r["path"] for r in inputs if not r.get("directory")
-        )
-    return launchers
-
-
-def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
-    """Join discovered files with source-verified observations, without reading files again."""
-    inventory = scan["assessment"]
-    plan = (scan.get("deep_audit") or {}).get("lanes", [])
-    workers = [r for r in plan if r["measurement_id"] == "native_worker_execution"]
-    state = workers[0].get("state") if len(workers) == 1 else "NOT_RUN"
-    languages = scan["static_security"].get("languages", [])
-    groups = {row["language"]: row for row in languages} if not error else {}
-    if inventory["files_truncated"] or len(groups) != len(languages):
-        groups.clear()
-    files = scan.get("file_policy", {}).get("files", [])
-    launchers = _shell_launchers(file_inputs, files)
-    captured = protocol._local_sources(file_inputs, launchers)
-    policy = protocol._local_sources(files, launchers)
-    counts = inventory["file_types"].copy()
-    counts["shell"] = counts.get("shell", 0) + len(launchers)
-    rows = [
-        _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
-        for name, count in sorted(counts.items())
-        if count and name in protocol.POLYGLOT_SUFFIXES
-    ]
-    if bind_local and not inventory["files_truncated"]:
-        protocol.bind_local_policy(
-            rows,
-            scan["file_policy"],
-            file_inputs,
-            indexes=(captured, policy),
-            static_only=scan.get("deep_audit") is None and not error,
-        )
-    return rows
-
-
-def _language_coverage(name, count, status, group, captured, policy):
-    state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
-    covered = 0
-    sources, measured = group.get("sources"), group.get("covered")
-    group_state = group.get("state")
-    if (
-        status not in ("INCOMPLETE", "REVIEW_REQUIRED")
-        or group_state not in ("INCOMPLETE", "REVIEW_REQUIRED")
-        or not isinstance(sources, list)
-        or not all(isinstance(row, dict) for row in sources)
-    ):
-        return dict(language=name, sources=count, covered=covered, state=state)
-    # An unreadable path belongs in the inventory, but never earns coverage.
-    inputs = captured.get(name, [])
-    expected = _unique_coverage_paths([row["path"] for row in inputs])
-    readable = _current_worker_paths(inputs, policy.get(name, []), sources)
-    paths = _unique_coverage_paths([row.get("path") for row in sources])
-    observed = _unique_coverage_paths(group.get("covered_paths"))
-    if (
-        expected is not None
-        and len(expected) == count
-        and paths == expected
-        and observed is not None
-        and observed <= readable
-        and type(measured) is int
-        and measured == len(observed)
-        and (group_state != "REVIEW_REQUIRED" or measured == count)
-    ):
-        covered = len(observed)
-        if group_state == "REVIEW_REQUIRED":
-            state = "REVIEW_REQUIRED"
-    return dict(language=name, sources=count, covered=covered, state=state)
-
-
-def _same_worker_source(policy, captured, native):
-    """The inventory binds size. Policy and native reads must both bind the same bytes."""
-    size = policy.get("bytes")
-    return (
-        protocol.source_matches(policy, captured)
-        and native.get("sha256") == policy["sha256"]
-        and type(native.get("bytes", size)) is int
-        and native.get("bytes", size) == size
-        and "reason_code" not in native
-        and not native.get("truncated")
-    )
-
-
-def _current_worker_paths(inputs, policy, sources):
-    captured = {r["path"]: r for r in inputs}
-    if _unique_coverage_paths([r["path"] for r in policy]) != captured.keys():
-        return set()
-    by_path = {r["path"]: r for r in policy}
-    return {
-        path
-        for r in sources
-        if isinstance(path := r.get("path"), str)
-        and path in captured
-        and _same_worker_source(by_path[path], captured[path], r)
-    }
-
-
 def _seal_repo_scan_result(
     result, security_error, source_partition, file_inputs
 ) -> dict[str, Any]:
@@ -1962,9 +1966,12 @@ def _seal_repo_scan_result(
             row["language"]
             for row in rows
             if row["covered"] < row["sources"]
-            and any(
-                not RULES.get(EXT_LANG.get(ext))
-                for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
+            and (
+                row.get("local_checked") != row["sources"]
+                or any(
+                    not RULES.get(EXT_LANG.get(ext))
+                    for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
+                )
             )
         ]
         result["worker_coverage"] = rows

@@ -17,7 +17,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 from itertools import islice
-from .worker_budget import _darwin_stats
+from .worker_budget import _darwin_stats, _provisional_polyglot
 
 
 def live_ram_percent():
@@ -79,6 +79,10 @@ def live_deadline(row, coverage=None):
         "Python spawn analysis",
         "Python fork analysis",
         "Python serial analysis",
+        "Polyglot local policy",
+        "Polyglot local policy complete",
+        "Native worker verification",
+        "Native worker execution",
         "fast checks",
     )
     if (
@@ -105,11 +109,49 @@ def _deadline_counts(data, coverage):
     return {}
 
 
-def _language_summary(view, rows):
+def _language_summary(view, rows, progress=None):
     from .protocol import worker_coverage_rows
 
     if coverage := worker_coverage_rows(rows):
         view["worker_coverage"] = coverage
+    elif view.get("verdict") == "INCOMPLETE" and isinstance(progress, dict):
+        if local := _local_progress(progress, worker_coverage_rows):
+            view["polyglot_progress"] = local
+
+
+def _local_progress(progress, validate):
+    """Revalidate at both Live boundaries. Never relay worker claims from a preview."""
+    from .protocol import POLYGLOT_SUFFIXES
+
+    rows = progress.get("languages")
+    if progress.get("state") != "INCOMPLETE" or not isinstance(rows, list):
+        return None
+    if not 0 < len(rows) <= len(POLYGLOT_SUFFIXES):
+        return None
+    bounded = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        count, total = row.get("local_checked"), row.get("sources")
+        if type(count) is not int or type(total) is not int or not 0 <= count <= total:
+            return None
+        bounded.append(
+            dict(
+                language=row.get("language"),
+                sources=total,
+                local_checked=count,
+                state="INCOMPLETE",
+                covered=0,
+            )
+        )
+    return _provisional_polyglot(
+        dict(
+            polyglot=bounded,
+            policy_digest=progress.get("policy_sha256"),
+            policy_leads=progress.get("local_leads"),
+        ),
+        validate,
+    )
 
 
 def _daily_policy_counts(lanes):
@@ -733,7 +775,7 @@ def _cached_meter_rows(raw: bytes) -> tuple[list[dict[str, Any]], int]:
         parsed_rows, invalid = _parse_meter_lines(raw)
         cached_rows = parsed_rows
         if len(raw) <= _PARSED_JSON_CACHE_MAX_BYTES:
-            _cache_meter_value(digest, cached_rows, invalid)
+            _cache_json_value(digest, {"rows": cached_rows, "invalid_count": invalid})
     else:
         invalid = int(cached.get("invalid_count", 0))
     return cached_rows, invalid
@@ -756,14 +798,6 @@ def _parse_meter_lines(raw: bytes) -> tuple[list[dict[str, Any]], int]:
         else:
             invalid += 1
     return parsed_rows, invalid
-
-
-def _cache_meter_value(digest: str, rows: list[dict[str, Any]], invalid: int) -> None:
-    with _PARSED_JSON_CACHE_LOCK:
-        _PARSED_JSON_CACHE[digest] = {"rows": rows, "invalid_count": invalid}
-        _PARSED_JSON_CACHE.move_to_end(digest)
-        while len(_PARSED_JSON_CACHE) > _PARSED_JSON_CACHE_SIZE:
-            _PARSED_JSON_CACHE.popitem(last=False)
 
 
 def _meter_rows_from_cache(
@@ -821,68 +855,6 @@ def _add_observation(
         run_payloads.setdefault(run_id, []).append(digest)
 
 
-def _consume_ledger(
-    root: Path,
-    directory: str,
-    source: str,
-    invalid_key: str,
-    observations: list[dict[str, Any]],
-    run_payloads: dict[str, list[str]],
-    source_counts: Counter[str],
-    status_counts: Counter[str],
-    bounded_sources: list[str],
-    invalid_records: dict[str, int],
-    *,
-    schema: str | None = None,
-) -> None:
-    rows, bounded, invalid = _rows(root / directory)
-    if invalid:
-        invalid_records[invalid_key] = invalid
-    if bounded:
-        bounded_sources.append(invalid_key)
-    for path, value in rows:
-        if schema is None or value.get("schema") == schema:
-            _add_observation(
-                source,
-                path.name,
-                value,
-                observations,
-                run_payloads,
-                source_counts,
-                status_counts,
-            )
-
-
-def _consume_meter(
-    root: Path,
-    observations: list[dict[str, Any]],
-    run_payloads: dict[str, list[str]],
-    source_counts: Counter[str],
-    status_counts: Counter[str],
-    unknown_fields: Counter[str],
-    bounded_sources: list[str],
-    invalid_records: dict[str, int],
-) -> None:
-    rows, bounded, invalid = _meter_rows(root)
-    if bounded:
-        bounded_sources.append("meter")
-    if invalid:
-        invalid_records["meter"] = invalid
-    for source_id, value in rows:
-        _add_observation(
-            "meter",
-            source_id,
-            value,
-            observations,
-            run_payloads,
-            source_counts,
-            status_counts,
-        )
-        for field in ("tokens_in", "tokens_out", "cost_usd", "queue_ms", "cache_hits"):
-            if value.get(field) is None:
-                unknown_fields[field] += 1
-
-
 def _collect_telemetry(root: Path) -> dict[str, Any]:
     observations, run_payloads = [], {}
     source_counts, status_counts, unknown_fields = Counter(), Counter(), Counter()
@@ -893,30 +865,28 @@ def _collect_telemetry(root: Path) -> dict[str, Any]:
         (".factory/traces", "traces", "factory_traces", None),
         ("traces", "traces", "root_traces", None),
     )
+
+    def record_limits(key, bounded, invalid):
+        if bounded:
+            bounded_sources.append(key)
+        if invalid:
+            invalid_records[key] = invalid
+
+    counters = observations, run_payloads, source_counts, status_counts
     for directory, source, invalid_key, schema in ledgers:
-        _consume_ledger(
-            root,
-            directory,
-            source,
-            invalid_key,
-            observations,
-            run_payloads,
-            source_counts,
-            status_counts,
-            bounded_sources,
-            invalid_records,
-            schema=schema,
-        )
-    _consume_meter(
-        root,
-        observations,
-        run_payloads,
-        source_counts,
-        status_counts,
-        unknown_fields,
-        bounded_sources,
-        invalid_records,
-    )
+        rows, bounded, invalid = _rows(root / directory)
+        record_limits(invalid_key, bounded, invalid)
+        for path, value in rows:
+            if schema is None or value.get("schema") == schema:
+                _add_observation(source, path.name, value, *counters)
+
+    readings, bounded, invalid = _meter_rows(root)
+    record_limits("meter", bounded, invalid)
+    for source_id, value in readings:
+        _add_observation("meter", source_id, value, *counters)
+        for field in ("tokens_in", "tokens_out", "cost_usd", "queue_ms", "cache_hits"):
+            if value.get(field) is None:
+                unknown_fields[field] += 1
     return {
         "observations": observations,
         "run_payloads": run_payloads,

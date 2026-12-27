@@ -3077,7 +3077,12 @@ def _stub_scanner_package(tmp_path, mode):
     (package / "factoryline").mkdir(parents=True, exist_ok=True)
     # Exercise the real isolated worker protocol. Only the scanner itself is a stub.
     source = Path(__file__).resolve().parents[1] / "factoryline"
-    for name in ("__init__.py", "first_lap.py", "proof_delta_telemetry.py"):
+    for name in (
+        "__init__.py",
+        "assembly_process.py",
+        "first_lap.py",
+        "proof_delta_telemetry.py",
+    ):
         (package / "factoryline" / name).write_bytes((source / name).read_bytes())
     module = package / "factoryline" / "cli_first_lap.py"
     module.write_text(f"MODE = {mode!r}\n" + _STUB_SCANNER)

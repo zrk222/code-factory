@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+from typing import Any
 from hashlib import sha256
+from . import is_sha256_hex, protocol, workspace_advisor as advisor
 import hmac
 import json
 import sqlite3
@@ -21,7 +24,13 @@ from .runtime_audit_common import (
 )
 from .worker_budget import _scan_auth_key, scan_progress
 import subprocess
-from .deep_audit_io import LANGUAGES, LIMIT, _source_bytes, local_file, strict_json
+from .deep_audit_io import (
+    LANGUAGES,
+    LIMIT,
+    _source_bytes,
+    local_file,
+    strict_json,
+)
 from .repo_coordination import (
     git_environment_without_overrides,
     run_workspace_git,
@@ -479,13 +488,16 @@ def inspect_worker_config(
             workspace_only=workspace_only,
         )
         stage = "authorization"
-        verify_execution_authorization(plan, **inputs)
+        _, authorization_sha256 = verify_execution_authorization(
+            plan, **inputs, return_envelope_sha256=True
+        )
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
         code = error.code if isinstance(error, RuntimeAuditError) else "INVALID"
         return dict(report, state="BLOCKED", stage=stage, code=code)
     return dict(
         report,
         state="SIGNATURE_VERIFIED",
+        authorization_sha256=authorization_sha256,
         scope="local-static" if local else "full",
         manifest_sha256=inputs["manifest_sha256"],
         trust_root_sha256=inputs["trust_root_sha256"],
@@ -525,3 +537,319 @@ def _bind_file_policy(workspace, result, file_inputs, max_files, source_partitio
     result["file_policy"] = report
     if (report["gaps"] or report["leads"]) and result["state"] == "PASS":
         result.update(state="INCOMPLETE", verdict="INCOMPLETE")
+
+
+def _project_native_worker_execution(result: dict[str, Any]) -> None:
+    """Remove only run-envelope fields from the native worker result schema."""
+    for key in (
+        "run_id",
+        "parent_run",
+        "sequence",
+        "event_sha256",
+        "updated_at",
+        "review_evidence_path",
+    ):
+        result.pop(key, None)
+    enrollment = result.get("action_enrollment")
+    if isinstance(enrollment, dict):
+        enrollment.pop("actions_sha256", None)
+        for action in enrollment.get("actions", []):
+            if isinstance(action, dict):
+                action.pop("run_id", None)
+                action.pop("action_id", None)
+    for lane in result.get("lanes", []):
+        if isinstance(lane, dict):
+            lane.pop("action_id", None)
+
+
+def _project_native_observation(domain: object) -> None:
+    if isinstance(domain, dict) and isinstance(domain.get("result"), dict):
+        domain["result"].pop("run_id", None)
+
+
+def _scan_identity_projection(result: dict[str, Any]) -> dict[str, Any]:
+    """Return deterministic scan content while excluding run receipt evidence."""
+    identity = copy.deepcopy(result)
+    identity.pop("scan_sha256", None)
+    identity.pop("run_receipt_sha256", None)
+    deep_audit = identity.get("deep_audit")
+    if isinstance(deep_audit, dict):
+        deep_audit.pop("telemetry", None)
+        deep_audit.pop("audit_sha256", None)
+        for lane in deep_audit.get("lanes", []):
+            if isinstance(lane, dict) and isinstance(lane.get("result"), dict):
+                if lane.get("measurement_id") == "native_worker_execution":
+                    _project_native_worker_execution(lane["result"])
+                if lane.get("measurement_id") in {
+                    "runtime_coverage",
+                    "dependencies_and_supply_chain",
+                }:
+                    _project_native_observation(
+                        lane["result"].get("native_observations")
+                    )
+        native_domains = deep_audit.get("native_domains")
+        if isinstance(native_domains, dict):
+            for domain in native_domains.get("domains", []):
+                _project_native_observation(domain)
+            for finding in native_domains.get("findings", []):
+                if isinstance(finding, dict):
+                    finding.pop("run_id", None)
+    return identity
+
+
+def _unique_coverage_paths(values):
+    if not isinstance(values, list) or not all(
+        isinstance(value, str) and value for value in values
+    ):
+        return None
+    paths = set(values)
+    return paths if len(paths) == len(values) else None
+
+
+def _native_static_paths(row, source_paths):
+    paths = _unique_coverage_paths(row.get("covered_paths"))
+    if (
+        row.get("state") == "OBSERVED"
+        and row.get("gaps") == []
+        and _unique_coverage_paths(row.get("obligations"))
+        and paths
+        and paths <= source_paths
+        and all(
+            is_sha256_hex(row.get(key))
+            for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
+        )
+    ):
+        return paths
+    return set()
+
+
+def _reconcile_supply_chain(lane: dict[str, Any], execution: dict[str, Any]) -> None:
+    """Use only current, validated worker output from this scan."""
+    result = lane["result"]
+    manifests = set(result.get("manifests", ()))
+    domain = result["native_observations"]
+    if not manifests or domain["state"] != "REVIEW_REQUIRED":
+        return
+    if not all(
+        is_sha256_hex(execution.get(key))
+        for key in ("manifest_sha256", "candidate_sha256")
+    ):
+        return
+    verified = set()
+    for worker in domain["result"]["workers"]:
+        engine = worker["engine"]
+        accounting = worker.get("source_accounting") or {}
+        if engine not in {"syft", "osv"} or accounting.get("state") != "COMPLETE":
+            continue
+        paths = worker.get("covered_paths", [])
+        if (
+            accounting.get("missing_paths") != []
+            or accounting.get("required_paths") != paths
+            or accounting.get("measured_paths") != paths
+            or not manifests <= set(paths)
+        ):
+            continue
+        if not all(
+            is_sha256_hex(worker.get(key))
+            for key in ("report_sha256", "coverage_sha256", "challenge_sha256")
+        ):
+            continue
+        if engine == "osv" and (
+            not worker.get("obligations")
+            or accounting.get("report_sha256") != worker["report_sha256"]
+            or accounting.get("errors") != []
+        ):
+            continue
+        verified.add(engine)
+    if not verified:
+        return
+    result["verified_workers"] = sorted(verified)
+    result["verification"] = "PARTIAL"
+    missing = sorted({"syft", "osv"} - verified)
+    result["missing_evidence"] = [*missing, "build_provenance"]
+    lane.update(
+        state="REVIEW_REQUIRED",
+        measurement_state="REVIEW_REQUIRED",
+        denominator_state="SCOPED",
+        next_action="Review native findings and supply missing evidence for "
+        + ", ".join(result["missing_evidence"])
+        + ".",
+    )
+
+
+def _shell_launchers(inputs, files):
+    """Use only extensionless interpreters found in both bounded snapshots."""
+    launchers = {
+        row["path"]
+        for row in files
+        if row.get("language") in ("shell", "powershell")
+        and not Path(row["path"]).suffix
+        and not row.get("directory")
+    }
+    if launchers:
+        launchers.intersection_update(
+            r["path"] for r in inputs if not r.get("directory")
+        )
+    return launchers
+
+
+def _polyglot_paths(inputs):
+    """Include extensionless entry points until policy identifies their interpreter."""
+    return {
+        row["path"]
+        for row in inputs
+        if not row.get("directory")
+        and (protocol.polyglot_language(row["path"]) or not Path(row["path"]).suffix)
+    }
+
+
+def _start_polyglot(workspace, inventory, inputs, limit, partition, deep):
+    """Check local language rules before expensive lanes. Only the final join grants credit."""
+    if partition or not _polyglot_paths(inputs):
+        return None
+    from .security_sensors.fast_checks import check_file_policy
+
+    scan_progress(phase="Polyglot local policy")
+    policy = check_file_policy(workspace, inputs, limit, static={}, polyglot_only=True)
+    preview = dict(
+        assessment=inventory,
+        file_policy=policy,
+        static_security={},
+        deep_audit={} if deep else None,
+    )
+    rows = _polyglot_coverage(preview, None, inputs, bind_local=True)
+    if not rows:
+        return None
+    launchers = _shell_launchers(inputs, policy["files"])
+    if launchers:
+        inventory["extensionless_shell_files"] = len(launchers)
+        inventory["file_types"]["shell"] += len(launchers)
+    scan_progress(
+        phase="Polyglot local policy complete",
+        polyglot=rows,
+        policy_digest=policy["digest"],
+        policy_leads=len(policy["leads"]),
+    )
+    return {r["path"]: r["sha256"] for r in policy["files"] if r.get("sha256")}
+
+
+def _finish_polyglot(workspace, result, inputs, preview, supporting, error):
+    """Reject changed membership and same-length replacements before sealing."""
+    if preview is None:
+        return error
+    current = []
+    advisor._workspace_inventory(
+        workspace, policy=current, supporting_inputs=supporting
+    )
+    changed = _polyglot_paths(current) != _polyglot_paths(inputs)
+    final = {r["path"]: r.get("sha256") for r in result["file_policy"]["files"]}
+    for row in inputs:
+        if digest := preview.get(row["path"]):
+            row["sha256"] = digest
+            changed |= final.get(row["path"]) != digest
+    if changed:
+        result.update(state="BLOCKED", verdict="BLOCKED")
+        result["evidence_limits"].insert(
+            0, "Polyglot sources changed during the scan. Rerun on stable inputs."
+        )
+        return (
+            error or "E_POLYGLOT_DRIFT: source set or contents changed during the scan"
+        )
+    return error
+
+
+def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
+    """Join discovered files with source-verified observations, without reading files again."""
+    inventory = scan["assessment"]
+    plan = (scan.get("deep_audit") or {}).get("lanes", [])
+    workers = [r for r in plan if r["measurement_id"] == "native_worker_execution"]
+    state = workers[0].get("state") if len(workers) == 1 else "NOT_RUN"
+    languages = scan["static_security"].get("languages", [])
+    groups = {row["language"]: row for row in languages} if not error else {}
+    if inventory["files_truncated"] or len(groups) != len(languages):
+        groups.clear()
+    files = scan.get("file_policy", {}).get("files", [])
+    launchers = _shell_launchers(file_inputs, files)
+    captured = protocol._local_sources(file_inputs, launchers)
+    policy = protocol._local_sources(files, launchers)
+    counts = inventory["file_types"].copy()
+    if "extensionless_shell_files" not in inventory:
+        counts["shell"] = counts.get("shell", 0) + len(launchers)
+    rows = [
+        _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
+        for name, count in sorted(counts.items())
+        if count and name in protocol.POLYGLOT_SUFFIXES
+    ]
+    if bind_local and not inventory["files_truncated"]:
+        protocol.bind_local_policy(
+            rows,
+            scan["file_policy"],
+            file_inputs,
+            indexes=(captured, policy),
+            static_only=scan.get("deep_audit") is None and not error,
+        )
+    return rows
+
+
+def _language_coverage(name, count, status, group, captured, policy):
+    state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
+    covered = 0
+    sources, measured = group.get("sources"), group.get("covered")
+    group_state = group.get("state")
+    if (
+        status not in ("INCOMPLETE", "REVIEW_REQUIRED")
+        or group_state not in ("INCOMPLETE", "REVIEW_REQUIRED")
+        or not isinstance(sources, list)
+        or not all(isinstance(row, dict) for row in sources)
+    ):
+        return dict(language=name, sources=count, covered=covered, state=state)
+    # An unreadable path belongs in the inventory, but never earns coverage.
+    inputs = captured.get(name, [])
+    expected = _unique_coverage_paths([row["path"] for row in inputs])
+    readable = _current_worker_paths(inputs, policy.get(name, []), sources)
+    paths = _unique_coverage_paths([row.get("path") for row in sources])
+    observed = _unique_coverage_paths(group.get("covered_paths"))
+    if (
+        expected is not None
+        and len(expected) == count
+        and paths == expected
+        and observed is not None
+        and observed <= readable
+        and type(measured) is int
+        and measured == len(observed)
+        and (group_state != "REVIEW_REQUIRED" or measured == count)
+    ):
+        covered = len(observed)
+        if group_state == "REVIEW_REQUIRED":
+            state = "REVIEW_REQUIRED"
+    return dict(language=name, sources=count, covered=covered, state=state)
+
+
+def _same_worker_source(policy, captured, native):
+    """The inventory binds size. Policy and native reads must both bind the same bytes."""
+    size = policy.get("bytes")
+    return (
+        protocol.source_matches(policy, captured)
+        and native.get("sha256") == policy["sha256"]
+        and type(native.get("bytes", size)) is int
+        and native.get("bytes", size) == size
+        and "reason_code" not in native
+        and not native.get("truncated")
+    )
+
+
+def _current_worker_paths(inputs, policy, sources):
+    captured = {r["path"]: r for r in inputs}
+    if _unique_coverage_paths([r["path"] for r in policy]) != captured.keys():
+        return set()
+    by_path = {r["path"]: r for r in policy}
+    return {
+        path
+        for r in sources
+        if isinstance(path := r.get("path"), str)
+        and path in captured
+        and _same_worker_source(by_path[path], captured[path], r)
+    }
+
+
+_WORKER_CONFIG = ".factory/native-worker-config.json"

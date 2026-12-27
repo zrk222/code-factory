@@ -277,96 +277,38 @@ def _strip_shell_heredocs(lines: list[str]) -> list[str]:
     return out
 
 
-def _strip_shell_comment(line: str) -> str:
-    in_sq = in_dq = escaped = False
-    for idx, ch in enumerate(line):
+def _shell_boundaries(line, delimiters):
+    """Yield unquoted, unescaped separators without changing shell spelling."""
+    quote, escaped = None, False
+    for i, ch in enumerate(line):
         if escaped:
             escaped = False
-            continue
-        if ch == "\\" and not in_sq:
+        elif ch == "\\" and quote != "'":
             escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-        elif ch == '"' and not in_sq:
-            in_dq = not in_dq
-        elif ch == "#" and not in_sq and not in_dq:
-            if idx == 0 or line[idx - 1] in " \t;|&()":
-                return line[:idx]
+        elif ch == quote:
+            quote = None
+        elif quote is None:
+            if ch in "'\"":
+                quote = ch
+            elif ch in delimiters:
+                yield i
+
+
+def _strip_shell_comment(line: str) -> str:
+    for i in _shell_boundaries(line, "#"):
+        if not i or line[i - 1] in " \t;|&()":
+            return line[:i]
     return line
 
 
-def _split_shell_segments(line: str) -> list[str]:
-    segments: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    i, n = 0, len(line)
-    while i < n:
-        ch = line[i]
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            i += 1
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            i += 1
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            i += 1
-            continue
-        if not in_sq and not in_dq:
-            if ch in ";|&":
-                if buf:
-                    segments.append("".join(buf).strip())
-                    buf.clear()
-                i += 2 if i + 1 < n and line[i + 1] == ch and ch in "|&" else 1
-                continue
-        buf.append(ch)
-        i += 1
-    if buf:
-        segments.append("".join(buf).strip())
-    return [seg for seg in segments if seg]
-
-
-def _shell_words(segment: str) -> list[str]:
-    words: list[str] = []
-    buf: list[str] = []
-    in_sq = in_dq = escaped = False
-    for ch in segment:
-        if escaped:
-            buf.append(ch)
-            escaped = False
-            continue
-        if ch == "\\" and not in_sq:
-            buf.append(ch)
-            escaped = True
-            continue
-        if ch == "'" and not in_dq:
-            in_sq = not in_sq
-            buf.append(ch)
-            continue
-        if ch == '"' and not in_sq:
-            in_dq = not in_dq
-            buf.append(ch)
-            continue
-        if ch in " \t" and not in_sq and not in_dq:
-            if buf:
-                words.append("".join(buf))
-                buf.clear()
-            continue
-        buf.append(ch)
-    if buf:
-        words.append("".join(buf))
-    return words
+def _shell_parts(line, delimiters):
+    start = 0
+    for end in _shell_boundaries(line, delimiters):
+        if start < end:
+            yield line[start:end]
+        start = end + 1
+    if start < len(line):
+        yield line[start:]
 
 
 def _unquote_shell_value(raw: str) -> str:
@@ -379,23 +321,11 @@ def _shell_segments(text):
     raw_lines = text.splitlines()
     cleaned_lines = _strip_shell_heredocs(raw_lines) if "<<" in text else raw_lines
     for line_no, raw_line in enumerate(cleaned_lines, 1):
-        if (
-            "=" not in raw_line
-            and "{" not in raw_line
-            and "}" not in raw_line
-            and "source" not in raw_line
-            and ". " not in raw_line
-            and ".\t" not in raw_line
-        ):
+        if not any(mark in raw_line for mark in ("=", "{", "}", "source", ". ", ".\t")):
             continue
-        line = (
-            _strip_shell_comment(raw_line).strip()
-            if "#" in raw_line
-            else raw_line.strip()
-        )
-        if not line:
-            continue
-        for seg in _split_shell_segments(line):
+        line = _strip_shell_comment(raw_line) if "#" in raw_line else raw_line
+        for part in _shell_parts(line.strip(), ";|&"):
+            seg = part.strip()
             for lead in (
                 "if ",
                 "elif ",
@@ -451,7 +381,7 @@ def _shell_assignments(seg, scopes, sources):
             if len(sources) < 64:
                 sources.append(target)
         return
-    words = _shell_words(seg)
+    words = list(_shell_parts(seg, " \t"))
     idx, readonly = _shell_prefix(words)
     for tok in words[idx:]:
         if _shell_scope(tok, scopes):
@@ -940,8 +870,80 @@ def _all_in_data(matches, offset, spans):
     return True
 
 
-def contextual_pattern_hits(lines, hits, lang):
+_PHP_VAR = r"\$[a-zA-Z_][a-zA-Z_0-9]*"
+_PHP_COPY = re.compile(
+    rf"({_PHP_VAR})\s*=\s*({_PHP_VAR})(?:\s*\[\s*(?:\x00|\d+|{_PHP_VAR})\s*\])*"
+)
+_PHP_LITERAL = re.compile(rf"({_PHP_VAR})\s*=\s*(?:\x00|\d+|true|false|null)", re.I)
+_PHP_EVAL = re.compile(rf"(?i:(?:return\s+)?(eval))\s*\(\s*({_PHP_VAR})\s*\)")
+_PHP_INPUTS = frozenset({"$_GET", "$_POST", "$_REQUEST", "$_COOKIE"})
+
+
+def _php_statements(text):
+    """Preserve line numbers but keep quotes, comments and uncertain syntax out of code."""
+    text = re.sub(r"\A(\s*)<\?php\b", r"\1", text, flags=re.I)
+    pieces, start = [], 0
+    for token in _PHP_TEXT.finditer(text):
+        pieces.append(text[start : token.start()])
+        value = token[0]
+        if value == "?>" or (value.startswith(("//", "#")) and "?>" in value):
+            pieces.append(";")
+            break
+        if value in {"'", '"', "\x60", "/*", "<<<"}:
+            break
+        pieces.append(
+            (" " if value.startswith(("/", "#")) else "\0") + "\n" * value.count("\n")
+        )
+        start = token.end()
+    else:
+        pieces.append(text[start:])
+    line = start = 0
+    masked = "".join(pieces)
+    for part in re.finditer(r"[;{}]", masked):
+        code = masked[start : part.start()]
+        start = part.end()
+        prefix = code[: len(code) - len(code.lstrip())]
+        if part[0] != ";":
+            yield line, None
+        elif code.strip():
+            yield line + prefix.count("\n"), code.strip()
+        line += code.count("\n")
+
+
+def _php_eval_aliases(lines):
+    """Follow exact local assignments in straight-line code, stopping at unknown effects."""
+    text = "\n".join(lines)
+    if "eval" not in text.lower() or "$_" not in text:
+        return set()
+    aliases, sinks = set(_PHP_INPUTS), set()
+    for line, statement in _php_statements(text):
+        if statement is None:
+            aliases = set(_PHP_INPUTS)
+        elif copy := _PHP_COPY.fullmatch(statement):
+            dest, source = copy.groups()
+            if source in aliases:
+                aliases.add(dest)
+            else:
+                aliases.discard(dest)
+        elif literal := _PHP_LITERAL.fullmatch(statement):
+            aliases.discard(literal[1])
+        else:
+            call = _PHP_EVAL.fullmatch(statement)
+            if call and call[2] in aliases and call[2] not in _PHP_INPUTS:
+                sinks.add(line + statement[: call.start(1)].count("\n"))
+            aliases.intersection_update(_PHP_INPUTS)
+    return sinks
+
+
+def contextual_pattern_hits(lines, hits, lang, rules=()):
     """Retain quoted examples for review without mistaking them for live calls."""
+    if lang == "php" and rules:
+        indirect = _php_eval_aliases(lines)
+        if indirect:
+            rule = next(r for r in rules if r["rule_id"] == "PHP-EVAL-001")
+            # Native line filtering has no information about preceding assignments.
+            hits = [(i, r) for i, r in hits if i not in indirect or r is not rule]
+            yield from ((i, rule) for i in sorted(indirect))
     spans = None
     row = offset = 0
     for index, rule in hits:

@@ -320,10 +320,6 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
     roots = {selected, *_effects._YAML_TYPED_CONSUMER_SLOTS}
     root = "yaml" if all(r == "yaml" or r.startswith("yaml.") for r in roots) else None
     cache = getattr(module, "_security_builtin_identity_cache", {})
-    sources = getattr(module, "_security_source_context", None)
-    entry = cache.get("yaml_provider_mutations")
-    if entry is None or entry[0] is not sources:
-        entry = cache["yaml_provider_mutations"] = (sources, {})
     helpers = (
         yaml_loader_argument_consumer,
         _yaml_readonly_builtin_use,
@@ -336,13 +332,18 @@ def yaml_loader_provider_uncertain(module, aliases, selected):
         _effects.re.search,
         _effects.ast.parse,
     )
+    predicate = cached_yaml_argument_escapes(module, helpers, root=root)
+    # The predicate binds the source snapshot, restricted root and helper versions.
+    entry = cache.get("yaml_provider_mutations")
+    if entry is None or entry[0] is not predicate:
+        entry = cache["yaml_provider_mutations"] = (predicate, {})
     return _provider_identity_uncertain(
         module,
         aliases,
         roots=roots,
         selected_paths=True,
-        argument_predicate=cached_yaml_argument_escapes(module, helpers),
-        index_memo=(entry[1], (frozenset(aliases.items()), root)),
+        argument_predicate=predicate,
+        index_memo=(entry[1], frozenset(aliases.items())),
         foreign_root=root,
     )
 

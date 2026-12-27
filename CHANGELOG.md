@@ -2,21 +2,30 @@
 
 ## Unreleased
 
-- IDEs can hand an approved feature to local Code Factory Assembly. The CLI checks the workspace and spec again before running. Open failures take priority.
-- Antigravity can meter complete findings summaries separately from Codex and Claude Code. The [three editor checkpoint](https://github.com/zrk222/code-factory/blob/main/docs/SAVINGS_TRACKER.md#three-editor-checkpoint) compares the same two reports across all three adapters.
-- Restored the `factory precision` command and added output tokens per second to Live when recent host readings are available.
+## 0.56.2 (2026-12-27)
 
-## 0.56.2 (integration candidate, unpublished)
+This release candidate is pending publication. Install 0.56.1 until PyPI publishes 0.56.2. Live paid redemption and production tenant isolation remain unverified.
 
-Targeted for the combined wheel. Verify the assembled source before publication.
+- **Setup.** Run setup again to check generated files. Code Factory preserves your own configuration.
+- **Scans.** Review the Git changes first or request a full scan. After an interruption, Code Factory can reuse completed Python analysis when the inputs still match.
+- **Findings.** Compare stable finding IDs across checks. Reports separate test fixtures from product findings and show which languages still need native worker evidence.
+- **IDE recovery.** IDE hooks surface failed checks and validate repair commands against the current worktree (#975 and #976). Approved plans can pass to local Assembly after a workspace and spec check.
+- **Live.** Watch CPU, memory and output tokens per second when the editor supplies recent readings. Antigravity tracks report briefs separately from Claude Code and Codex.
+- **Precision.** Use `factory precision` to review evidence behind a finding.
+- **Commercial seats.** Signed seat activation enables metered scans with usage and reset information. Hosted checkout still needs provider verification.
 
-- **Setup.** The proposed setup command installs repository checks, recognizes its generated files on repeat runs and refuses to overwrite user configuration.
-- **Diff scans.** The proposed default scans changed Git paths and reuses eligible evidence. Full scans remain available.
-- **Finding changes.** Stable finding IDs support comparing reports to see which findings appeared or cleared.
-- **Test noise.** Test-harness findings remain visible separately from product findings used by the gate.
-- **Language coverage.** Reports distinguish built-in pattern checks from configured native analysis and identify missing language lanes.
-- **Commercial seats.** Signed seat activation enables an explicitly metered commercial scan with usage and reset information. Hosted Stripe checkout still needs provider verification.
-- **IDE recovery.** The integration list includes hook recovery from #975 and worktree-scoped repair command validation and finding-count changes from #976.
+### How much context did the briefs save?
+
+On one installation, from December 23 at 15:16 UTC to December 27 at 12:44 UTC, the difference between full reports and briefs grew by **27,806,577 tokens in Codex** and **2,878 in Claude Code**. At that same pace over 30 days, the differences would be about 214.2 million and 22,170 tokens respectively. This short period included heavy testing. These are report-length estimates. Actual usage and cost depend on what reaches the model.
+
+| Editor | Distinct reports since installation | Full tokens | Brief tokens | Difference |
+|---|---:|---:|---:|---:|
+| Codex | 1,304 | 32,658,579 | 365,383 | 32,293,196 |
+| Claude Code | 691 | 2,910,955 | 259,769 | 2,651,186 |
+
+Reports can overlap across editors. In a [separate comparison](docs/SAVINGS_TRACKER.md#three-editor-checkpoint), the Codex, Claude Code and Antigravity adapters each returned the same two reports in 3,116 tokens instead of 5,247. Antigravity has no verified native session total.
+
+**What can you do with the extra tokens saved?**
 
 ## 0.56.1 (2026-12-24)
 

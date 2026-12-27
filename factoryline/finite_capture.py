@@ -4260,6 +4260,18 @@ def finite_template_program_hashes(template, parameter, values):
     return _finite_template_hash_rows(pieces, values)
 
 
+def _provider_argument_escapes(paths, predicate, node, aliases, parents):
+    """Keep conservative escapes outside a caller's explicitly restricted root."""
+    root = getattr(predicate, "_only_provider_root", None)
+    if (
+        type(root) is str
+        and root
+        and all(path.partition(".")[0] != root for path in paths)
+    ):
+        return True
+    return predicate is None or predicate(node, aliases, parents)
+
+
 def _provider_mutation_for_node(
     node,
     aliases,
@@ -4283,8 +4295,8 @@ def _provider_mutation_for_node(
         node, parents
     ):
         paths, _ = _provider_paths(node, aliases, audit, bindings)
-        if paths and (
-            argument_predicate is None or argument_predicate(node, aliases, parents)
+        if paths and _provider_argument_escapes(
+            paths, argument_predicate, node, aliases, parents
         ):
             facts.update((path, "*") for path in paths)
     elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)):
@@ -4303,26 +4315,14 @@ def finite_provider_mutation_index(
     inventory_dependencies=(),
     foreign_root=None,
 ):
-    """Collect provider mutation facts from writes, reflective calls, captured assignments, passed aliases, and returned aliases.
-
-    A caller that reads only paths under one root name can pass it as
-    `foreign_root`, which skips other files that cannot name it.
-    """
+    """Collect provider mutations. Limit foreign files only for single-root queries."""
     nodes = tuple(nodes)
     events, bindings = _local_provider_events(
         nodes, parents, aliases, audit, capture_predicate, argument_predicate
     )
     facts = set()
-    _provider_mutation_facts(
-        events,
-        aliases,
-        audit,
-        parents,
-        bindings,
-        facts,
-        capture_predicate,
-        argument_predicate,
-    )
+    inputs = events, aliases, audit, parents, bindings, facts
+    _provider_mutation_facts(*inputs, capture_predicate, argument_predicate)
     facts.update(
         _foreign_provider_mutation_facts(
             nodes,

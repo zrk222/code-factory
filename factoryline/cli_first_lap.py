@@ -2925,7 +2925,9 @@ def _execute_scan_request(
         from . import assembly_process
 
         with _scan_clock(args) as stats:
-            result = supervised_scan(args, stats, _local_analysis, assembly_process)
+            result = supervised_scan(
+                args, stats, _local_analysis, assembly_process, worker_coverage_rows
+            )
             completed = _scan_execution_successful(result)
             code = _apply_scan_gate(result, args, baseline, completed)
         if "deadline" in result or "worker_failure" in result:

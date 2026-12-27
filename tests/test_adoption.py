@@ -709,6 +709,131 @@ def test_polyglot_inventory_matches_worker_suffixes_without_assuming_execution(
     assert all(row["covered"] == 0 for row in deep["worker_coverage"])
 
 
+@pytest.mark.parametrize(
+    "name,body,language",
+    [("app.ts", "const x = 1;\n", "typescript"), ("launch", "#!/bin/sh\n", "shell")],
+)
+def test_polyglot_precedes_python_and_survives_interruption(
+    tmp_path, monkeypatch, name, body, language
+):
+    from factoryline import adoption, worker_budget
+    from factoryline.protocol import worker_coverage_rows
+
+    (tmp_path / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / name).write_text(body, encoding="utf-8")
+    stats = dict(phase="start", python_files_reused=0, elapsed_ms=100)
+    progress = worker_budget._ScanProgress(stats, worker_coverage_rows)
+    order = []
+    observe = adoption._observed_native_lane
+
+    def record(recorder, name, operation):
+        order.append(name)
+        if name == "python":
+            raise TimeoutError("test deadline")
+        return observe(recorder, name, operation)
+
+    def emit(event):
+        if "polyglot" in event:
+            order.append("policy")
+        progress.observe(b"CF_SCAN " + json.dumps(event).encode())
+
+    monkeypatch.setattr(adoption, "_observed_native_lane", record)
+    token = worker_budget._SCAN_PROGRESS.set((os.getpid(), emit))
+    try:
+        try:
+            run_repo_scan(tmp_path)
+        except TimeoutError as exc:
+            assert str(exc) == "test deadline"
+    finally:
+        worker_budget._SCAN_PROGRESS.reset(token)
+    assert order[:4] == ["policy", "inventory", "workers", "languages"]
+    assert order[-1] == "python"
+    partial = worker_budget.seal_deadline(progress.partial(1, True), stats, _digest)
+    assert partial["verdict"] == "INCOMPLETE" and "scan_sha256" not in partial
+    assert "worker_coverage" not in partial
+    assert partial["polyglot_progress"]["languages"] == [
+        {"language": language, "sources": 1, "local_checked": 1}
+    ]
+    assert "Polyglot local checks 1/1" in partial["message"]
+    failed = progress.worker_exit(
+        1, dict(cleanup_confirmed=True, exit_code=1, reason="exit")
+    )
+    assert failed["polyglot_progress"] == partial["polyglot_progress"]
+    assert failed["state"] == "INVALID"
+
+
+@pytest.mark.parametrize("change", ["replace", "add", "delete"])
+def test_polyglot_preview_rejects_drift_during_python(tmp_path, monkeypatch, change):
+    from factoryline import adoption
+
+    source = tmp_path / "a.js"
+    source.write_bytes(b"let x=1")
+    (tmp_path / "a.py").write_bytes(b"x=1")
+    analyze = adoption._scan_security_and_deep_audit
+
+    def drift(*args):
+        result = analyze(*args)
+        if change == "delete":
+            source.unlink()
+        else:
+            (source if change == "replace" else tmp_path / "b.js").write_bytes(
+                b"let x=2"
+            )
+        return result
+
+    monkeypatch.setattr(adoption, "_scan_security_and_deep_audit", drift)
+    report = run_repo_scan(tmp_path, deep=False)
+    assert report["verdict"] == "BLOCKED"
+    assert "E_POLYGLOT_DRIFT" in report["static_security_error"]
+    assert report["worker_missing"] == {"javascript": 1}
+    if change == "replace":
+        assert report["worker_coverage"][0]["local_checked"] == 0
+
+
+@pytest.mark.parametrize(
+    "pin", ["manifest_sha256", "candidate_sha256", "authorization_sha256", "source"]
+)
+def test_polyglot_worker_rechecks_signed_plan_after_python(tmp_path, monkeypatch, pin):
+    import subprocess
+    from factoryline import repo_scan_lanes as lanes
+    from factoryline.deep_audit_io import inventory_candidate
+
+    source = tmp_path / "a.py"
+    source.write_bytes(b"x=1\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "a.py"], cwd=tmp_path, check=True)
+    candidate = inventory_candidate(tmp_path)
+    assert not candidate["gaps"]
+
+    pins = dict(
+        manifest_sha256="a" * 64,
+        candidate_sha256=candidate["candidate_sha256"],
+        authorization_sha256="c" * 64,
+    )
+    current = dict(pins, state="SIGNATURE_VERIFIED")
+    monkeypatch.setattr(lanes, "inspect_worker_config", lambda *_: current)
+    rows = [
+        dict(measurement_id=name, state="REVIEW_REQUIRED", result={"lanes": []})
+        for name in ("native_worker_execution", "non_python_security")
+    ]
+    lanes._revalidate_worker_plan(tmp_path, None, pins, rows)
+    assert all(row["state"] == "REVIEW_REQUIRED" for row in rows)
+    if pin == "source":
+        source.write_bytes(b"x=2\n")
+    else:
+        current[pin] = "e" * 64
+    lanes._revalidate_worker_plan(tmp_path, None, pins, rows)
+    assert all(row["state"] == "BLOCKED" for row in rows)
+    assert all(row["result"]["verification"] == "STALE" for row in rows)
+    rows.extend(
+        dict(measurement_id=target, result={})
+        for target in ("dependencies_and_supply_chain", "runtime_coverage")
+    )
+    projected = lanes._native_domain_projection(rows)
+    assert not projected["findings"]
+    assert all(row["state"] == "NOT_RUN" for row in projected["domains"])
+
+
 def test_worker_coverage_rows_preserve_uncertainty_and_reject_duplicate_claims():
     from factoryline.protocol import worker_coverage_rows
 
@@ -863,6 +988,34 @@ def test_shell_launchers_join_bounded_policy_and_native_coverage(tmp_path):
     launcher = next(r for r in scan["file_policy"]["files"] if r["path"] == "launch")
     launcher["sha256"] = "f" * 64
     assert shell()["covered"] == 0
+
+
+@pytest.mark.parametrize(
+    "change, gap",
+    [
+        ({}, False),
+        ({"sha256": "b" * 64}, True),
+        ({"truncated": True}, True),
+        ({"reason_code": "budget"}, True),
+        ({"handling": "text_integrity"}, True),
+    ],
+)
+def test_polyglot_gap_requires_current_local_policy(change, gap):
+    from factoryline.repo_scan_lanes import _seal_repo_scan_result
+
+    source = dict(path="app.js", bytes=10, sha256="a" * 64)
+    policy = dict(source, handling="literal_policy")
+    policy.update(change)
+    scan = dict(
+        assessment=dict(file_types={"javascript": 1}, files_truncated=False),
+        static_security={},
+        deep_audit=None,
+        file_policy={"files": [policy]},
+    )
+    result = _seal_repo_scan_result(scan, None, None, [source])
+    assert result["coverage_gaps"] == (["javascript"] if gap else [])
+    assert result["worker_missing"] == {"javascript": 1}
+    assert result["worker_coverage"][0]["state"] == "NOT_RUN"
 
 
 def test_polyglot_coverage_requires_unique_current_inventory():
@@ -2225,6 +2378,121 @@ def test_repo_scan_deep_exposes_non_python_and_supply_chain_gaps(
     assert lanes["dependencies_and_supply_chain"]["state"] == "NOT_MEASURED"
     assert result["worker_missing"] == {"typescript": 1}
     assert result["deep_audit"]["coverage"]["audit_rate"] < 1
+
+
+def test_documentation_lane_checks_canonical_index_and_local_links(tmp_path):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "README.md").write_text("# Guide\n\n[Next](next.md)\n", encoding="utf-8")
+    (docs / "next.md").write_text("# Next\n", encoding="utf-8")
+    (docs / "DOCUMENTATION_INDEX.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/README.md", "executable": "docs/next.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["result"]["canonical_index"]["status"] == "valid"
+    assert lane["result"]["local_links"] == {"checked": 1, "errors": []}
+    assert lane["result"]["source_hashes"][0]["path"] == "docs/README.md"
+    assert len(lane["result"]["source_hashes"][0]["sha256"]) == 64
+    assert lane["result"]["unverified"] == [
+        "examples",
+        "product_claim_boundaries",
+        "external_links",
+    ]
+
+
+def test_documentation_lane_accepts_contained_parents_and_requires_real_evidence(
+    tmp_path,
+):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    index = docs / "DOCUMENTATION_INDEX.json"
+    (docs / "guide.md").write_text("[Root](../README.md#hello)\n", encoding="utf-8")
+    (tmp_path / "README.md").write_text("# Hello\n", encoding="utf-8")
+    index.write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/guide.md", "decision": "README.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "REVIEW_REQUIRED"
+    assert lane["result"]["local_links"] == {"checked": 1, "errors": []}
+    (docs / "guide.md").write_text("[Outside](../../README.md)", encoding="utf-8")
+    lane = _documentation_integrity_lane(tmp_path, 2)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["local_links"]["errors"][0]["code"] == "DOC_LINK_ESCAPE"
+    (tmp_path / "README.md").unlink()
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["canonical_index"]["status"] == "invalid"
+
+
+@pytest.mark.parametrize(
+    "raw", ["[", "null", "[]", pytest.param(" " * 1_048_577, id="oversize")]
+)
+def test_documentation_lane_blocks_invalid_index_without_crashing(tmp_path, raw):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/DOCUMENTATION_INDEX.json").write_text(raw, encoding="utf-8")
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["source_hashes"] == []
+    assert lane["result"]["index_sha256"] is None
+
+
+def test_documentation_lane_reports_broken_local_link_without_pass(tmp_path):
+    from factoryline.repo_scan_lanes import _documentation_integrity_lane
+
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "README.md").write_text("[Missing](absent.md)\n", encoding="utf-8")
+    (docs / "DOCUMENTATION_INDEX.json").write_text(
+        json.dumps(
+            {
+                "schema": "factory.documentation-index.v1",
+                "canonical": [{"path": "docs/README.md", "decision": "docs/README.md"}],
+                "coverage": [{"glob": "**/*.md", "status": "canonical"}],
+                "rules": {
+                    "canonical_paths_must_exist": True,
+                    "canonical_entries_require_executable_or_decision": True,
+                    "evidence_refs_must_exist": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    lane = _documentation_integrity_lane(tmp_path, 1)
+    assert lane["state"] == "BLOCKED"
+    assert lane["result"]["local_links"]["errors"] == [
+        {"path": "docs/README.md", "code": "DOC_LINK_MISSING"}
+    ]
 
 
 def test_repo_scan_deep_blocks_when_python_limit_is_exceeded(tmp_path: Path) -> None:
@@ -9716,6 +9984,99 @@ def test_explicit_flask_test_signing_literals(relative, function, value, expecte
     rows = positional_credential_findings(tree, relative, None)
     assert len(rows) == 1 and rows[0]["severity"] == expected
     assert value not in rows[0].get("message", "")
+
+
+def test_live_inline_change_must_preserve_surrounding_markup():
+    from factoryline.release_route_integrity import _same_inline_markup
+
+    marker = b' type="application/x-factory-live"'
+    old = (b"<style>.a{color:red}</style><p>", marker, b"</p>")
+    new = (b"<style>/* theme */.a{color:blue}</style><p>", marker, old[2])
+    assert _same_inline_markup(old, new)
+    assert not _same_inline_markup(old, (new[0] + b"<img>", marker, new[2]))
+    assert not _same_inline_markup(old, (new[0], marker, b"<a>"))
+    assert not _same_inline_markup(old, (new[0], b"", new[2]))
+    for value in (b"url(x)", b"u/**/rl(x)", b"</STYLE><style>", b"@import 'x'"):
+        assert not _same_inline_markup(old, (new[0].replace(b"blue", value), *new[1:]))
+
+
+def test_mixed_staged_sources_require_pinned_syntax_and_exact_bytes(
+    tmp_path, monkeypatch
+):
+    from hashlib import sha256
+    import time
+    from factoryline import assembly_process, first_lap
+
+    php = "unit.php"
+    blobs = {php: b"<?php exit(1);"}
+    files = [
+        {
+            "path": name,
+            "sha256": sha256(raw).hexdigest(),
+            "bytes": len(raw),
+            "handling": "literal_policy",
+            "language": "php",
+        }
+        for name, raw in blobs.items()
+    ]
+    row = {
+        "omitted": 0,
+        "pattern_state": "OK",
+        "leads": 0,
+        "file_policy": {
+            "state": "OBSERVED",
+            "gaps": 0,
+            "leads": [],
+            "files": files,
+            "counts": {"literal_policy": 1},
+        },
+        "text_integrity": {
+            "omitted_count": 0,
+            "findings": [],
+            "coverage": {"source": dict(matched=1, checked=1, failed=0)},
+        },
+    }
+    monkeypatch.setattr(
+        first_lap, "_staged_source_blobs", lambda *args: {php: blobs[php]}
+    )
+
+    def gaps():
+        return first_lap.document_and_language_gaps(
+            [".php"],
+            [php],
+            row,
+            "warn",
+            {"staged_scope": {"captured": files}},
+            (tmp_path, time.monotonic() + 10),
+            None,
+        )
+
+    monkeypatch.setenv("FACTORY_STAGED_PHP", "operator-php")
+    monkeypatch.setenv("FACTORY_STAGED_PHP_SHA256", "a" * 64)
+    linted = []
+
+    def lint(raw, root, deadline):
+        linted.append(raw)
+        return "a" * 64
+
+    monkeypatch.setattr(assembly_process, "_lint_staged_php", lint)
+    assert gaps() == []
+    assert row["php"] == {
+        "files": {php: sha256(blobs[php]).hexdigest()},
+        "php_sha256": "a" * 64,
+        "executed": False,
+    }
+    row["file_policy"]["leads"] = ["review"]
+    assert gaps()
+    assert "php" not in row
+    row["file_policy"]["leads"] = []
+    blobs[php] = b"<?php exit(2);"
+    assert gaps()
+    blobs[php] = b"<?php exit(1);"
+    monkeypatch.delenv("FACTORY_STAGED_PHP", raising=False)
+    assert gaps()
+    assert "php" not in row
+    assert linted == [blobs[php]]
 
 
 def test_discovery_looks_each_import_path_up_once(tmp_path, monkeypatch):

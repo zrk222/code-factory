@@ -4911,6 +4911,11 @@ def _assert_live_pending_checks(page, expect):
     expect(card).to_have_attribute("data-open-error", "false")
     expect(card).to_contain_text("Architecture complete")
     expect(page.locator("#focus-step")).to_contain_text("Earlier issue")
+    expect(page.locator("#focus-step")).to_contain_text("1 failed attempt still open")
+    expect(page.locator("#focus-step")).to_have_attribute("data-outstanding", "true")
+    expect(page.locator('#attention-card [data-show="open"]')).to_have_text(
+        "Current issues"
+    )
     expect(page.locator("#brick-remedy")).to_be_hidden()
     expect(page.locator("#trail-step")).not_to_contain_text("open issue")
     expect(page.locator("#pilot-next")).not_to_contain_text("open issue")
@@ -5670,6 +5675,17 @@ def test_live_brick_depth_tracks_active_operations(tmp_path, theme):
             expect(
                 panel.get_by_role("progressbar", name="Kotlin local policy checks")
             ).to_have_attribute("value", "21")
+            page.evaluate("""() => paintPolyglot({operations:[{
+                brick:"factory",action:"scan",status:"failed",verdict:"INCOMPLETE",
+                receipt_sha256:"d".repeat(64),polyglot_progress:{local_leads:2,
+                languages:[{language:"shell",local_checked:3,sources:4}]}
+            }]})""")
+            expect(panel).to_contain_text("Local policy 3/4")
+            expect(panel).to_contain_text("2 local leads")
+            expect(panel).to_contain_text("Worker evidence unverified")
+            expect(panel).not_to_contain_text("Native workers 0/")
+            expect(panel).not_to_contain_text("Kotlin")
+            expect(panel.get_by_role("progressbar")).to_have_count(1)
             page.evaluate("() => paintPolyglot({operations:[]})")
             expect(panel).to_be_hidden()
             caption = page.locator("#file-limits summary")
@@ -9457,6 +9473,54 @@ def test_run_live_explain_help_signal_skips_binding(tmp_path, monkeypatch, capsy
     operation.record.assert_called_once_with(status="finished", exit_code=-9)
     bind.assert_not_called()
     assert capsys.readouterr() == ("partial", "killed")
+
+
+@pytest.mark.parametrize("interruption", ["deadline", "worker_failure"])
+def test_live_interrupted_polyglot_keeps_only_local_progress(
+    tmp_path, monkeypatch, interruption
+):
+    from factoryline import live_activity as live
+
+    monkeypatch.chdir(tmp_path)
+    directory = live.live_directory(tmp_path, create=True)
+    op = live.LiveOperation(directory, "factory", "scan", "codex")
+    monkeypatch.setenv("FACTORY_LIVE_OPERATION", op.path.name)
+    local = dict(language="shell", sources=4, local_checked=3)
+    progress = dict(
+        state="INCOMPLETE", policy_sha256="b" * 64, local_leads=2, languages=[local]
+    )
+    live.record_scan_result(
+        dict(
+            state="INVALID" if interruption == "worker_failure" else "INCOMPLETE",
+            verdict="INCOMPLETE",
+            run_receipt_sha256="a" * 64,
+            polyglot_progress=dict(
+                progress,
+                languages=[dict(local, path="PRIVATE_PATH", covered=4, state="PASS")],
+            ),
+            **{interruption: dict(phase="Native worker execution", seconds=90)},
+        )
+    )
+    op.record(status="finished", exit_code=5 if interruption == "deadline" else 2)
+    operation = live.live_view_snapshot(tmp_path)["operations"][0]
+    assert operation["verdict"] == "INCOMPLETE"
+    assert operation["polyglot_progress"] == progress
+    assert "worker_coverage" not in operation and "PRIVATE" not in json.dumps(operation)
+    if interruption == "deadline":
+        assert operation["deadline"]["phase"] == "Native worker execution"
+    for invalid in (
+        dict(languages=[local, local]),
+        dict(languages=[dict(local, language="PRIVATE")]),
+        dict(languages=[dict(local, local_checked=True)]),
+        dict(languages=[dict(local, local_checked=5)]),
+        dict(policy_sha256="PRIVATE"),
+        dict(local_leads=-1),
+    ):
+        row = dict(operation, polyglot_progress=dict(progress, **invalid))
+        assert "polyglot_progress" not in live._scan_summary(row)
+    assert "polyglot_progress" not in live._scan_summary(
+        dict(operation, verdict="PASS")
+    )
 
 
 def test_live_scan_requires_matching_scope_and_receipt_before_recovery(
@@ -14166,6 +14230,7 @@ _FACTORY_SCENE_PROBE = """(() => {
   gl.getSyncParameter=function(...a){ return probe.hold ? gl.UNSIGNALED : sync.apply(this,a); };
   const near=(p,x,y,z)=>[x,y,z].every((v,i)=>v===null || Math.abs(p.m[12+i]-v)<.02);
   const at={gears:[-5.18,1.95,1],scanner:[-1.6,1.42,0],press:[1.6,null,0],needle:[2.22,2.5,1.085]};
+  Object.assign(at,{train:[4.58,1.52,.702],pinion:[5.13,1.52,.702],balance:[4.99,1.11,.772]});
   probe.read=()=>{
     const out={};
     for (const [name,spot] of Object.entries(at)) out[name]=probe.parts.filter(p=>near(p,...spot) && (name!=="press" || p.m[13]>.5)).map(p=>p.m);
@@ -14289,8 +14354,27 @@ def _sample_scene(page):
 
 
 def _assert_every_machine_moves(frames):
-    for name in ("gears", "scanner", "press", "needle", "wheel", "boxes"):
+    import math
+
+    for name in (
+        "gears",
+        "scanner",
+        "press",
+        "needle",
+        "wheel",
+        "boxes",
+        "train",
+        "pinion",
+        "balance",
+    ):
         assert len({json.dumps(f[name]) for f in frames}) > 3, name
+    # The 14 and 8 tooth wheels stay meshed through a full turn at any frame rate.
+    for frame in frames:
+        train, pinion = frame["train"][0], frame["pinion"][0]
+        angle = 14 * math.atan2(train[1], train[0]) + 8 * math.atan2(
+            pinion[1], pinion[0]
+        )
+        assert math.cos(angle) == pytest.approx(-1, abs=1e-5)
 
 
 def _assert_whole_line_in_view(page):
@@ -14355,10 +14439,17 @@ _CANVAS_CHANGES = """async () => {
     });
     const now=pen.getImageData(0,0,copy.width,copy.height).data;
     if (last) {
-      const columns=[0,0,0,0];
-      for (let i=0;i<now.length;i+=4)
-        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])>40)
-          columns[Math.floor((i/4%copy.width)*4/copy.width)]++;
+      // The rack occupies the right edge. Measure only projected machine pixels.
+      const rect=canvas.getBoundingClientRect(), bounds=probe.bounds(), columns=[0,0,0,0];
+      const centers=bounds.map(([left,,right])=>(left+right)/2);
+      for (let i=0;i<now.length;i+=4) {
+        if (Math.abs(now[i]-last[i])+Math.abs(now[i+1]-last[i+1])+Math.abs(now[i+2]-last[i+2])<=40) continue;
+        const x=rect.left+(i/4%copy.width+.5)*rect.width/copy.width;
+        const y=rect.top+(Math.floor(i/4/copy.width)+.5)*rect.height/copy.height;
+        const station=centers.findIndex((c,j)=>j===3 || x<(c+centers[j+1])/2);
+        const [left,top,right,bottom]=bounds[station];
+        if (x>=left && x<=right && y>=top && y<=bottom) columns[station]++;
+      }
       changes.push(columns);
     }
     last=now;
@@ -14574,6 +14665,39 @@ def test_live_compact_factory_header_and_visible_next_step(tmp_path):
             }"""), width
 
 
+def test_live_factory_meter_restarts_reject_stale_samples(tmp_path):
+    with _factory_scene(tmp_path, width=456, height=686) as (page, expect):
+        page.locator("#pause").click()
+        expect(page.locator("#foundry-now-cooking")).to_have_text(
+            "Snapshot only · meters off"
+        )
+        resume = page.locator("#foundry-jump")
+        expect(resume).to_have_text("Resume")
+        resume.click()
+        expect(page.locator("#pause")).to_contain_text("Pause")
+        page.evaluate("""async () => {
+          const original=window.fetch;
+          const samples=[];
+          window.fetch=(url,opts)=>url==="/api/live/cpu"
+            ? new Promise(resolve=>samples.push({resolve,signal:opts.signal}))
+            : original(url,opts);
+          restartLoad();
+          restartLoad();
+          window.staleCancelled=samples[0].signal.aborted;
+          samples[1].resolve(Response.json({cpu_percent:43,ram_percent:76}));
+          window.lateLoad=()=>samples[0].resolve(Response.json({cpu_percent:1,ram_percent:2}));
+        }""")
+        expect(page.locator("#cpu-value")).to_have_text("43%")
+        assert page.evaluate("staleCancelled")
+        page.evaluate("lateLoad()")
+        expect(page.locator("#ram-value")).to_have_text("76%")
+        assert page.evaluate("""() => {
+          paintOutputRate(null);
+          paintOutputRate({age:"current",source:"codex",rate_at:Date.now()/1000,output_rate:11});
+          return document.getElementById("rate-trace").points.length===2;
+        }""")
+
+
 def test_live_factory_file_rack_and_cpu_samples(tmp_path):
     from factoryline.live_activity import _scan_summary
     from factoryline.telemetry import live_deadline
@@ -14743,7 +14867,7 @@ def test_live_factory_visibly_runs_every_machine_beside_an_open_issue(tmp_path):
         expect(page.locator("#foundry-jump")).to_have_text("Review issues")
         page.wait_for_timeout(1500)
         changes = page.evaluate(_CANVAS_CHANGES)
-        # Each quarter of the picture holds one machine, the vault last.
+        # All four machines must visibly move, excluding the rack and HUD.
         for machine in zip(*changes):
             assert sorted(machine)[2] > 150, changes
         page.evaluate("paint(base)")
@@ -14974,6 +15098,37 @@ def test_live_factory_never_runs_the_line_for_a_command_that_never_ran(tmp_path)
             assert floor.get_attribute("data-line") == "still", action
         page.evaluate("report(command('verify','finished'))")
         expect(floor).to_have_attribute("data-line", "run")
+
+
+def test_live_factory_precision_scan_tracks_active_stage(tmp_path):
+    with _factory_scene(tmp_path) as (page, expect):
+        stages = page.locator("#foundry-stage-pills [data-stage]")
+
+        def scans():
+            return stages.evaluate_all("""buttons => buttons.filter(button =>
+                getComputedStyle(button, "::before").animationName === "stage-scan"
+            ).map(button => button.dataset.stage)""")
+
+        assert scans() == []
+        page.evaluate("report(command('check','running'))")
+        assert scans() == ["security"]
+        page.evaluate("""() => {
+          const old={...command('scan','finished'),exit_code:2,verdict:'BLOCK'};
+          report(command('scan','running'),{issue_history:[old],latest_by_brick:{factory:old}});
+        }""")
+        expect(page.locator("#foundry-floor")).to_have_attribute("data-alert", "true")
+        assert scans() == ["security"]
+        page.locator("#foundry-style-enterprise").click()
+        assert scans() == []
+        page.locator("#foundry-style-solo").click()
+        assert scans() == ["security"]
+        page.emulate_media(reduced_motion="reduce")
+        assert scans() == []
+        page.emulate_media(reduced_motion="no-preference")
+        page.evaluate("report(command('verify','running'))")
+        assert scans() == ["proof"]
+        page.evaluate("report(command('verify','finished'))")
+        assert scans() == []
 
 
 def test_live_factory_other_settings_keep_the_line_still(tmp_path):

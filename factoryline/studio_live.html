@@ -1901,6 +1901,8 @@
     [data-cf-mode="factory"] #foundry-floor>* {grid-column:1;min-width:0}
     [data-cf-mode="factory"] .foundry-stage-wrap {grid-row:1/5;max-width:none;border:0;border-radius:11px 11px 0 0}
     [data-cf-mode="factory"] .foundry-scene {position:absolute;inset:0;max-height:none}
+    #foundry-floor #focus-step[data-outstanding=true] {border-color:var(--danger);border-left:5px solid var(--danger)}
+    #focus-step[data-outstanding=true] strong {color:var(--danger)}
     [data-cf-mode="factory"] .foundry-flat {position:absolute;inset:auto 0 58px;width:100%;height:calc(100% - 156px);max-height:none}
     [data-cf-mode="factory"] .foundry-top {
       grid-row:1;z-index:1;min-height:23px;margin:5px 8px 0;padding:0 3px 0 7px;border:1px solid var(--border-strong);
@@ -1978,6 +1980,19 @@
     [data-cf-mode="factory"] .foundry-stage-pills button::after {content:"";position:absolute;inset:-5px 0 0}
     [data-cf-mode="factory"] .foundry-stage-pills button:is(:hover,[aria-expanded="true"]) {background:color-mix(in srgb,var(--accent) 12%,var(--panel))}
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="active"] {box-shadow:inset 0 3px 0 var(--warm);text-decoration:none;color:var(--warm)}
+    @media (prefers-reduced-motion:no-preference) {
+      [data-cf-mode="factory"] #foundry-floor[data-tone-mode="solo"] [data-stage][data-scanning="true"]::before {
+        content:"";position:absolute;inset:0 0 auto;height:6px;pointer-events:none;
+        background:linear-gradient(90deg,transparent,var(--warm) 45%,var(--text) 50%,var(--warm) 55%,transparent) no-repeat,
+          repeating-linear-gradient(90deg,var(--warm) 0 1px,transparent 1px 6px) bottom / 100% 3px no-repeat;
+        background-size:32% 3px,100% 3px;
+        animation:stage-scan 1.8s ease-in-out infinite alternate;
+      }
+      @keyframes stage-scan {
+        from {background-position:0 0,0 100%}
+        to {background-position:100% 0,0 100%}
+      }
+    }
     [data-cf-mode="factory"] .foundry-stage-pills [data-lit="done"] {box-shadow:inset 0 3px 0 var(--accent);color:var(--accent)}
     [data-cf-mode="factory"] .foundry-stage-pills button.level-up {animation:level-up .7s ease-out}
     @keyframes level-up {40%{background:color-mix(in srgb,var(--accent) 34%,var(--panel))}}
@@ -3797,6 +3812,7 @@
       if (replayTimer !== null) replay.click();
       idleTag = null;
       paused = !paused;
+      restartLoad();
       if(paused) paintOutputRate(null);
       agentFrameAt=null;
       paintAgent();
@@ -3839,14 +3855,15 @@
       const panel=document.getElementById("polyglot");
       const last=data.operations?.find(r=>r.brick==="factory" && ["scan","check"].includes(r.action));
       const scan=last?.action==="scan", report=scan?last:data.daily_check;
-      const rows=report?.worker_coverage || [];
+      const preview=scan && report.verdict==="INCOMPLETE" && !report.worker_coverage && report.polyglot_progress;
+      const rows=report?.worker_coverage || preview?.languages || [];
       panel.hidden=!rows.length || last?.status==="running" || !report?.receipt_sha256 ||
         (!scan && last && last.receipt_sha256!==report.receipt_sha256);
       if(panel.hidden){panel.dataset.pin="";return;}
       if(panel.dataset.pin===report.receipt_sha256)return;
       panel.dataset.pin=report.receipt_sha256;
       const states={NOT_RUN:"Worker not run",INCOMPLETE:"Coverage incomplete",REVIEW_REQUIRED:"Review required",BLOCKED:"Worker blocked"};
-      const missing=rows.reduce((n,r)=>n+r.sources-r.covered,0);
+      const missing=preview?0:rows.reduce((n,r)=>n+r.sources-r.covered,0);
       const total=rows.reduce((n,r)=>n+r.sources,0);
       const unverified=rows.filter(r=>r.state!=="REVIEW_REQUIRED");
       const coverage=missing ? missing+" unverified" : unverified.length ? "Evidence incomplete" : "All files observed · review required";
@@ -3854,26 +3871,32 @@
       const local=rows.every(hasLocal)?rows.reduce((n,r)=>n+r.local_checked,0):null;
       const localSummary=local===null?"":"Local policy "+local+"/"+total+" · ";
       const offline=rows.every(r=>r.state==="NOT_RUN"&&r.worker_reason==="STATIC_ONLY");
-      document.getElementById("polyglot-meta").textContent=(scan?"Last scan":"Last check")+" · "+localSummary+"Native workers "+(total-missing)+"/"+total+" polyglot files · "+coverage+" · "+report.receipt_sha256.slice(0,10);
+      const status=preview ? preview.local_leads+" local "+(preview.local_leads===1?"lead":"leads")+" · Worker evidence unverified"
+        : "Native workers "+(total-missing)+"/"+total+" polyglot files · "+coverage;
+      document.getElementById("polyglot-meta").textContent=(preview?"Interrupted scan":scan?"Last scan":"Last check")+" · "+localSummary+status+" · "+report.receipt_sha256.slice(0,10);
       document.getElementById("polyglot-list").replaceChildren(...rows.map(r=>{
         const item=document.createElement("li"), name=document.createElement("strong"), count=document.createElement("span");
         const bar=document.createElement("progress"), label=document.createElement("small");
-        name.textContent=languageNames[r.language];item.dataset.state=r.state;
+        name.textContent=languageNames[r.language];item.dataset.state=preview?"INCOMPLETE":r.state;
         count.textContent=hasLocal(r)?"":r.covered+"/"+r.sources;
-        label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
-        bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
         item.append(name,count);
         if(hasLocal(r)){
           const summary=document.createElement("span"), localBar=document.createElement("progress");
           summary.className="local-policy";summary.textContent="Local policy "+r.local_checked+"/"+r.sources;
           localBar.max=r.sources;localBar.value=r.local_checked;localBar.setAttribute("aria-label",name.textContent+" local policy checks");
           summary.append(localBar);item.append(summary);
+          if(preview){label.textContent="Local only";item.append(label);return item;}
           label.textContent="Native "+r.covered+"/"+r.sources+" · "+states[r.state];
-        }
+        }else label.textContent=states[r.state]+(r.covered<r.sources?" · "+(r.sources-r.covered)+" unverified":"");
+        bar.max=r.sources;bar.value=r.covered;bar.setAttribute("aria-label",name.textContent+" sources observed");
         if(!hasLocal(r)||r.state!=="NOT_RUN")item.append(bar);
         item.append(label);return item;
       }));
       const next=document.getElementById("polyglot-action");
+      if(preview){
+        next.textContent="Only local checks were recorded. Repair the interruption and rerun the same scan to verify worker coverage.";
+        return;
+      }
       next.textContent="Observed files still need independent review.";
       if(unverified.length){
         const plan=document.createElement("code"), run=document.createElement("code");
@@ -3933,7 +3956,9 @@
       if (!message) { delete focusStep.dataset.brick; return focus; }
       focusStep.dataset.brick = focus.focus_brick;
       focusStep.dataset.attention = String(!earlier && !limitedScan(row) && focus.situation !== "RUNNING" && focus.situation !== "RETRYING");
-      const [lead, rest] = earlier ? ["Earlier issue", actionName(row)] : focusLead(focus, row, data);
+      const outstanding=earlier ? (data.issue_history||[]).filter(r=>!r.history_only && !r.resolved && needsReview(r) && !limitedScan(r)).length : 0;
+      focusStep.dataset.outstanding=String(outstanding>0);
+      const [lead, rest] = earlier ? ["Earlier issue",outstanding ? outstanding+" failed "+(outstanding===1?"attempt":"attempts")+" still open" : actionName(row)] : focusLead(focus, row, data);
       const full = names[focus.focus_brick] + " · " + (earlier ? actionName(row)+" · View open history" : message);
       const name = lead + " · " + rest + ". " + full;
       focusReason = earlier ? null : {brick:focus.focus_brick, text:full};
@@ -4685,7 +4710,7 @@
       const peak=Math.max(...rateHistory.map(sample=>sample.rate));
       const points=rateHistory.map(sample=>
         (58-(stamp-sample.stamp)/500)+","+(12-10*sample.rate/peak));
-      document.getElementById("rate-trace").setAttribute("points",points.join(" "));
+      paintTrace("rate",points);
     }
     const runDefinition=document.getElementById("meter-definition").textContent;
     document.addEventListener("visibilitychange",()=>{ if (document.hidden) paintOutputRate(null); });
@@ -5379,7 +5404,7 @@
       const retained = earlierBricks.size && groupAttempts((latestLive?.issue_history || []).filter(row =>
         earlierBricks.has(row.brick) && !row.history_only && !row.resolved && needsReview(row))).length;
       attentionCard.dataset.alert = limited ? "review" : String(attention > 0);
-      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : "Need attention";
+      attentionCard.querySelector('[data-show="open"]').textContent = limited ? "Review coverage" : retained && !openCount ? "Current issues" : "Need attention";
       const earlier = (latestLive?.issue_history || []).filter(row => row.history_only && !row.resolved).length;
       const prior = document.getElementById("prior-checks");
       prior.hidden = !earlier;
@@ -6762,10 +6787,27 @@
         shell(); box(0,1.4,-.2,2.3,2.1,1.7,.12); steel(); for (const y of [.52,2.32]) box(0,y,-.2,2.38,.14,1.78,.04);
         teal(); box(0,1.4,.655,2.0,1.72,.03,.03);
         place(chain(move(0,1.4,.6),turnX(Math.PI/2)),()=>{ steel(); lathe([[.7,0],[.94,0],[.97,.04],[.97,.12],[.92,.16],[.74,.16],[.7,.12]],44); dark(); lathe([[.74,.09],[0,.09]],36); lamp(); lathe([[.86,.163],[.82,.163]],44); });
-        paint([.6,.46,.22],1,.35); for (let i=0;i<4;i++) box(-.3+i*.2,1.3,.71,.13,.42-.06*(i%2),.05,.01);
+        // Recessed movement under the vault bezel. The shield alone indicates a pass.
+        paint([.045,.105,.16],.35,.32);
+        place(chain(move(0,1.4,.69),turnX(Math.PI/2)),()=>tube(.71,.055,.05,44));
+        chrome(); bolts([[-.43,1.84,.7],[.12,1.98,.7],[-.42,.97,.7],[.57,1.37,.7]]);
         steel(); box(0,2.5,-.2,1.4,.1,1.2,.04); chrome(); place(move(0,2.54,-.2),()=>tube(.52,.09,.08,40)); lamp(); place(move(0,2.545,-.2),()=>tube(.4,.05,.06,40));
         dark(); box(-1.16,1.05,-.05,.03,.72,.9,.01); chrome(); bolts([[-.98,2.1,.68],[.98,2.1,.68],[-.98,.7,.68],[.98,.7,.68]]);
       });
+      // Open spokes leave the lower train visible through the balance.
+      const movement=(r,teeth,spokes,color)=>{
+        paint(color,.42,.32);
+        place(turnX(Math.PI/2),()=>tube(r-.024,.052,.046,32));
+        for(let i=0;i<teeth;i++) place(turnZ(i*2*Math.PI/teeth),()=>box(r,0,.023,.062,.068,.042,.008));
+        for(let i=0;i<spokes;i++) place(turnZ(i*2*Math.PI/spokes),()=>box(r*.44,0,.022,r*.88,.043,.037,.008));
+        place(turnX(Math.PI/2),()=>{
+          chrome(); drum(.072,.056,.014,14);
+          paint([.8,.04,.12],.16,.22); drum(.042,.066,.009,12);
+        });
+      };
+      part("train",()=>movement(.35,14,5,[1,.59,.12]));
+      part("pinion",()=>movement(.20,8,4,[.56,.84,1]));
+      part("balance",()=>movement(.30,0,3,[1,.78,.33]));
       part("door",()=>{
         place(turnX(Math.PI/2),()=>{ chrome(); lathe([[0,-.02],[.66,-.02],[.7,.02],[.7,.12],[.8,.13],[.8,.2],[.76,.24],[.5,.24],[.46,.2],[0,.2]],44); });
         steel(); for (let i=0;i<8;i++) place(turnZ(i*Math.PI/4),()=>place(chain(move(.63,0,.24),turnX(Math.PI/2)),()=>drum(.05,.05,.012,12)));
@@ -6835,7 +6877,19 @@
       void main(){v=q;k=c;gl_Position=uCam*vec4(p,1.);}`;
     const FLASH_FRAGMENT=`#version 300 es
       precision highp float;in vec3 v;in vec4 k;out vec4 o;uniform float uSolid;
-      void main(){float r=length(v.xy),a=v.z<.5?pow(max(1.-r,0.),2.2):v.z<1.5?(1.-smoothstep(.75,1.,abs(v.y)))*(.25+.75*pow(1.-abs(v.x),2.)):
+      void main(){
+        if(v.z>3.5){
+          vec2 p=abs(v.xy);
+          float edge=abs(max(p.x,p.y)-.9);
+          float corner=step(.62,min(p.x,p.y));
+          float beam=abs(v.y-(v.z-5.));
+          float line=1.-smoothstep(.012,.036,beam);
+          float marks=corner*(1.-smoothstep(.018,.04,edge));
+          float halo=max(corner*(1.-smoothstep(.035,.08,edge)),1.-smoothstep(.02,.2,beam));
+          float a=max(marks,line)*step(p.x,.92);
+          o=vec4(mix(vec3(.01,.11,.17)*halo,k.rgb,a),max(a,.66*halo));return;
+        }
+        float r=length(v.xy),a=v.z<.5?pow(max(1.-r,0.),2.2):v.z<1.5?(1.-smoothstep(.75,1.,abs(v.y)))*(.25+.75*pow(1.-abs(v.x),2.)):
         v.z<2.5?1.:smoothstep(.72,.86,r)*(1.-smoothstep(.88,1.,r));a*=k.a;o=vec4(k.rgb*a,v.z>1.5&&v.z<2.5?a:a*uSolid);}`;
     const SCENE_THEMES={
       dark:{back:[.035,.052,.075],sky:[.12,.16,.22],ground:[.04,.055,.075],key:[.98,1.02,1.12],floor:[.075,.1,.135],line:[.05,.5,.42],hall:[.13,.17,.22],reflect:1,solid:0,
@@ -6943,7 +6997,11 @@
         add("needle",chain(move(2.22,2.5,1.085),turnZ(2.1-pressed*3.4)),[0,0,0]);
         // The vault works in plain view: its door takes each part in and its shield sways. It never closes before a pass.
         const swing=(1-closed)*(1.25-stir*(.35-.35*Math.cos(phase[3]*2.2)));
-        const hinge=chain(move(4.8-.82,1.4,.78),turnY(-swing),move(.82,0,0));
+        const train=phase[3]*1.35;
+        add("train",chain(move(4.58,1.52,.702),turnZ(train)),[0,0,0]);
+        add("pinion",chain(move(5.13,1.52,.702),turnZ((Math.PI-14*train)/8)),[0,0,0]);
+        add("balance",chain(move(4.99,1.11,.772),turnZ(1.45*Math.sin(phase[3]*9))),[0,0,0]);
+        const hinge=chain(move(4.8-.82,1.4,.87),turnY(-swing),move(.82,0,0));
         add("door",hinge,[0,0,0]); add("wheel",chain(hinge,move(0,0,.24),turnZ(closed*3.6+phase[3]*1.5)),[0,0,0]);
         const burst=sealClock>=0?clamp(sealClock/SEAL_SECONDS,0,1):1, bounce=burst<1?Math.sin(Math.min(1,burst*2.2)*Math.PI)*.16:0;
         const shield=chain(move(4.8,3.38+lifted*.12,-.2),turnY(.3+stir*.5*Math.sin(phase[3]*1.6)+(1-Math.pow(1-burst,3))*Math.PI*2),size(1+bounce));
@@ -6982,6 +7040,15 @@
           quad([STATION_X[i],.03,0],[2.05,0,0],[0,0,2.05],3,top(c),state.dark?.85:.75); });
         for (const [x,s,c] of shown.parts) glow([x,1.02,0],.62*s,top(c),state.dark?.42:.24);
         const run=state.mode==="run", share=i=>.35+.65*drive[i];
+        if (run && state.scanning && state.animate) {
+          // Mount a sweep in front of each working station, following the camera.
+          const front=M.cross(right,up);
+          for (const i of state.active) {
+            const center=[STATION_X[i],1.48,0].map((v,j)=>v+front[j]*1.94);
+            quad(center,right.map(v=>v*1.44),up.map(v=>v*1.61),
+              5+.78*Math.sin(phase[i]*3.1),[.28,1,.94],1);
+          }
+        }
         if (run) {
           const x=-1.6+(state.animate?Math.sin(phase[1]*2.4)*.32:0);
           quad([x,1.42,0],[0,0,.86],[0,.72,0],1,top(state.dark?[.35,1,.85]:[0,.5,.45]),(state.dark?.6:.5)*share(1));
@@ -7131,6 +7198,12 @@
     const STAGE_KEYS=["parse","security","proof","seal"], LEVEL_STEPS=[1,3,7,15,30];
     const sceneBox=floor.querySelector(".foundry-scene"), sceneCanvas=sceneBox.querySelector("canvas");
     const loadHistory={cpu:[],ram:[]};
+    function paintTrace(metric,points) {
+      // A single SVG vertex is invisible. Cap the same coordinate as a dot.
+      const trace=pilotNode(metric+"-trace");
+      trace.setAttribute("stroke-linecap","round");
+      trace.setAttribute("points",points.length===1?points[0]+" "+points[0]:points.join(" "));
+    }
     function drawLoad(metric,n) {
       const history=loadHistory[metric];
       const valid=Number.isInteger(n) && n>=0 && n<=100;
@@ -7140,22 +7213,38 @@
         if (history.length>31) history.shift();
       }
       pilotNode(metric+"-value").textContent=valid?n+"%":"—";
-      pilotNode(metric+"-trace").setAttribute("points",history.map((v,i)=>
-        (90-3*(history.length-1-i))+","+(22-v*.2)).join(" "));
+      paintTrace(metric,history.map((v,i)=>(90-3*(history.length-1-i))+","+(22-v*.2)));
     }
     const cpuVisible=()=>!paused && !document.hidden && document.documentElement.dataset.cfMode==="factory";
+    let loadTimer, loadRequest;
+    function restartLoad() {
+      clearTimeout(loadTimer);
+      loadRequest?.abort();
+      loadRequest=null;
+      if (cpuVisible()) sampleLoad();
+      else for (const key of ["cpu","ram"]) drawLoad(key,null);
+    }
     async function sampleLoad() {
+      const request=loadRequest=new AbortController();
+      const deadline=setTimeout(()=>request.abort(),3500);
       let sample;
       try {
-        if (cpuVisible()) {
-          const res=await fetch("/api/live/cpu",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",redirect:"error",signal:pollSignal()});
-          if (res.ok) sample=await res.json();
+        const res=await fetch("/api/live/cpu",{headers:{"X-Factory-Studio-Token":token},cache:"no-store",redirect:"error",signal:request.signal});
+        if (res.ok) sample=await res.json();
+        else if(res.status===403 && loadRequest===request) await refreshSessionToken(()=>loadRequest===request);
+      } catch { /* Never display a cached value as a fresh sample. */ }
+      finally {
+        clearTimeout(deadline);
+        if (loadRequest===request) {
+          loadRequest=null;
+          if (cpuVisible()) loadTimer=setTimeout(restartLoad,sample?2000:1000);
+          for (const key of ["cpu","ram"]) drawLoad(key,cpuVisible()?sample?.[key+"_percent"]:null);
         }
-      } catch { /* Leave missing readings blank during reconnect. */ }
-      for(const metric of ["cpu","ram"]) drawLoad(metric,cpuVisible()?sample?.[metric+"_percent"]:null);
-      setTimeout(sampleLoad,2000);
+      }
     }
-    setTimeout(sampleLoad,0);
+    document.addEventListener("visibilitychange",restartLoad);
+    window.addEventListener("pageshow",restartLoad);
+    window.addEventListener("online",restartLoad);
     let landing=0, shelfProject;
     function finishedBatch(op) {
       return op.brick==="factory" && ["check","scan"].includes(op.action) && op.status==="finished" &&
@@ -7285,6 +7374,7 @@
       showEvidence(pilotNode("last-check"));
     };
     pilotNode("foundry-jump").onclick=()=>{
+      if (paused) return pause.click();
       if (floor.dataset.alert==="true") document.querySelector('.stat-jump[data-show="open"]').click();
       else if (floor.dataset.sealed==="true") pilotNode("pro-receipt").click();
       else if (floor.dataset.cooking==="true") showEvidence(document.querySelector(".brick[data-running=true]") || pilotNode("operations-title"));
@@ -7404,10 +7494,10 @@
         STAGE_KEYS.indexOf(stationFor({brick:card.dataset.brick,action:data.latest_by_brick?.[card.dataset.brick]?.action || ""}))))].filter(i=>i>=0);
       const alert=!stopped && issues>0;
       const jump=pilotNode("foundry-jump");
-      jump.hidden=!!stopped;
+      jump.hidden=!!stopped && !paused;
       const repair=alert && (data.issue_history||[]).some(op=>op.brick==="factory" && op.action==="scan" && !op.resolved && !op.history_only && needsReview(op) && op.verdict!=="INCOMPLETE");
       jump.dataset.repair=String(repair);
-      const nextLabel=repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
+      const nextLabel=paused?"Resume":repair?"Review repair":alert?"Review issues":sealed?"View receipt":busy?"Inspect work":"Next step";
       if (jump.textContent!==nextLabel) jump.textContent=nextLabel;
       if(shelfProject!==data.project) { shelfProject=data.project; landing=0; seenWork=undefined; }
       noteFinishedWork(data,stopped);
@@ -7428,7 +7518,7 @@
         waiting?"Review needed":sealed?"Check passed":check?"Last check":"Ready";
       floor.dataset.empty=String(!stopped && !issues && !check && !busy && !waiting);
       const action=work.map(op=>(names[op.brick] || op.brick)+" · "+actionName(op));
-      const advice=stopped?"Live updates stopped.":alert?attentionCount.dataset.summary:
+      const advice=paused?"Snapshot only · meters off":stopped?"Live updates stopped.":alert?attentionCount.dataset.summary:
         waiting?"Waiting for a human decision.":sealed?"Receipt matches your change.":
         !check?"Stage a file to start your first check.":check.verdict==="NO_CHANGES"?"No staged changes. No proof recorded.":
         currentCheck?"Check the evidence before continuing.":scopeData?.state==="changed"?"Changes since the last check.":"No current proof.";
@@ -7450,7 +7540,7 @@
       const rack=pilotNode("rack-count");
       rack.textContent=files?files.toLocaleString()+(files===1?" file":" files"):batches.length?batches.length+(batches.length===1?" pass":" passes"):"0 files";
       rack.title="Up to 12 recent folders · latest file count when available, otherwise passed scans and checks for this project";
-      sceneInput={files,slots,landing,project:shelfProject,mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
+      sceneInput={files,slots,landing,project:shelfProject,scanning:acting.length>0,mode:stopped?"stop":busy||glimpse?"run":alert?"alert":waiting?"wait":"idle",sealed:!!sealed && !glimpse,turbo:acting.length>1,active:busyStations,trouble,
         focus:trouble.length?trouble:waiting?[2,3]:[]};
       paintScene();
       if (!pin) { delete floor.dataset.justSealed; sealBanner.hidden=true; }
@@ -7470,6 +7560,7 @@
       for (const item of steps) {
         const lit=stations.has(item.dataset.stage)?"active":item.dataset.stage==="seal" && sealed?"done":"idle";
         item.dataset.lit=lit;
+        item.dataset.scanning=String(lit==="active" && acting.length>0);
         if (lit==="active") item.setAttribute("aria-current","step");
         else item.removeAttribute("aria-current");
       }
@@ -7929,6 +8020,7 @@
       streamFailures = 0;
       clearTimeout(timer);
       stopStream();
+      if(!paused) restartLoad();
       idleTag = null;
       reconnectHelp.hidden = true;
       reconnect.disabled = true;
@@ -8477,6 +8569,7 @@
       const applySettings = () => {
         rootEl.dataset.cfMode = state.mode;
         if (state.mode !== lastLayout) {
+          restartLoad();
           const factory = state.mode === "factory";
           auditNode("launch").open=false;
           auditNode("launch").querySelector("summary").textContent=factory?"Change settings":"Choose your workflow";

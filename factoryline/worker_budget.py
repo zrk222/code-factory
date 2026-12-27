@@ -134,20 +134,44 @@ def scan_file_progress(path, row):
     return row
 
 
+def _provisional_polyglot(event, validate_rows):
+    """Only bounded local observations survive an interrupted scan."""
+    raw = event["polyglot"]
+    rows = validate_rows(raw)
+    digest, leads = event.get("policy_digest"), event.get("policy_leads")
+    if not rows or len(rows) != len(raw):
+        return None
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return None
+    if type(leads) is not int or not 0 <= leads <= 256:
+        return None
+    fields = ("language", "sources", "local_checked")
+    return {
+        "state": "INCOMPLETE",
+        "policy_sha256": digest,
+        "local_leads": leads,
+        "languages": [{k: v for k, v in row.items() if k in fields} for row in rows],
+    }
+
+
 class _ScanProgress:
     """Retain only completed observations. No partial batch is proof of clean code."""
 
-    def __init__(self, stats):
+    def __init__(self, stats, validate_rows=None):
         self.stats = stats
+        self.validate_rows = validate_rows
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
         self.dispatch = {}
+        self.polyglot = None
 
     def observe(self, line):
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
+        if "polyglot" in event and self.validate_rows:
+            self.polyglot = _provisional_polyglot(event, self.validate_rows)
         known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
         for key in ("jobs", "slots", "retained_bytes"):
@@ -185,6 +209,7 @@ class _ScanProgress:
             "schema": "factory.repo-scan.error.v1",
             "state": "INCOMPLETE",
             "verdict": "INCOMPLETE",
+            **({"polyglot_progress": self.polyglot} if self.polyglot else {}),
             "deadline": {
                 "seconds": budget,
                 "phase": self.stats["phase"],
@@ -238,13 +263,13 @@ def _scan_limit(args):
     return budget
 
 
-def supervised_scan(args, stats, local, process):
+def supervised_scan(args, stats, local, process, validate_rows=None):
     """Budget console work without nesting another deadline inside daily checks."""
     budget = _scan_limit(args)
     if budget is None:
         return local(args, stats)
     options = _analysis_options(args)
-    progress = _ScanProgress(stats)
+    progress = _ScanProgress(stats, validate_rows)
     package = Path(__file__).resolve().parents[1]
     worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
     launch = process._SCAN_LAUNCH + worker
@@ -293,6 +318,13 @@ def seal_deadline(result, stats, digest):
         if kept := stats.get("kept"):
             again = f"unchanged to continue after {kept} finished file(s),"
         action = f"Rerun {again} or increase --time-budget SECONDS."
+    if progress := result.get("polyglot_progress"):
+        rows = progress["languages"]
+        seen = sum(row.get("local_checked", 0) for row in rows)
+        count = sum(row["sources"] for row in rows)
+        remainder += (
+            f". Polyglot local checks {seen}/{count}, worker coverage unverified"
+        )
     result["message"] = f"{stop} during {deadline['phase']}. {remainder}. {action}"
     if not deadline["cleanup_confirmed"]:
         result["message"] += " Worker cleanup could not be confirmed."
@@ -410,7 +442,6 @@ def _cgroup_cpu_limit() -> int | None:
 def _effective_cpu_count() -> tuple[int, int, bool]:
     logical = max(1, os.cpu_count() or 1)
     effective = logical
-    affinity_constrained = False
     if os.name == "nt":
         import ctypes as c
 
@@ -422,17 +453,11 @@ def _effective_cpu_count() -> tuple[int, int, bool]:
         return logical, effective, effective < logical
     if hasattr(os, "sched_getaffinity"):
         try:
-            affinity = max(1, len(os.sched_getaffinity(0)))
-            if affinity < effective:
-                effective = affinity
-                affinity_constrained = True
+            effective = min(logical, max(1, len(os.sched_getaffinity(0))))
         except OSError:
             pass
-    cgroup = _cgroup_cpu_limit()
-    if cgroup is not None and cgroup < effective:
-        effective = cgroup
-        affinity_constrained = True
-    return logical, max(1, effective), affinity_constrained
+    effective = min(effective, _cgroup_cpu_limit() or effective)
+    return logical, effective, effective < logical
 
 
 _sample_lock = Lock()
@@ -499,7 +524,7 @@ def _memory_headroom_mib() -> int | None:
         )
     except (OSError, ValueError):
         pass
-    return min(limits) if limits else None
+    return min(limits, default=None)
 
 
 def _cpu_times() -> tuple[int, int]:
@@ -631,21 +656,18 @@ def shared_resource_budget(
     def share(total: int | None) -> int | None:
         if total is None:
             return None
-        base, extra = divmod(total, divisor)
+        base, extra = divmod(max(0, total), divisor)
         return base + int(brick_index is not None and brick_index < extra)
 
+    memory = None
+    if profile["available_mib"] is not None:
+        memory = profile["worker_budget_mib"] - profile["reserved_mib"]
     return {
         "active_bricks": bricks,
         "cpu_workers_per_brick": share(profile["cpu_bound"]),
         "subprocess_workers_per_brick": share(profile["subprocess"]),
-        "memory_mib_per_brick": share(
-            max(0, profile["worker_budget_mib"] - profile["reserved_mib"])
-            if profile["available_mib"] is not None
-            else None
-        ),
-        "model_tokens_per_brick": share(
-            None if model_tokens is None else max(0, model_tokens)
-        ),
+        "memory_mib_per_brick": share(memory),
+        "model_tokens_per_brick": share(model_tokens),
     }
 
 
@@ -903,11 +925,7 @@ def _batch_value(value, stats):
             raise ValueError("Invalid native line count")
     else:
         digest = value
-    if (
-        not isinstance(digest, str)
-        or len(digest) != 64
-        or bytes.fromhex(digest).hex() != digest
-    ):
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid native file digest")
     return value
 

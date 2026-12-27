@@ -70,12 +70,6 @@ $row = $pdo->query("SELECT * FROM t WHERE a=" . intval($_POST['a']));
   YAML.load_file("config.yml")
 end
 """,
-}
-
-# Documented limitation, not a pass/fail canary: single-line regex has no data
-# flow, so input copied into a variable first is not detected. If this ever
-# starts firing, update the table on purpose.
-KNOWN_MISSES = {
     "taint.php": """<?php
 $s = $_GET['x'];
 eval($s);
@@ -84,6 +78,7 @@ eval($s);
 
 # Exact counts: a canary that only checks ">= n" hides false positives.
 EXPECT = {
+    "taint.php": 1,
     "gradle.kts": 1,
     "gradle-clean.kts": 0,
     "client.rs": 1,
@@ -108,7 +103,7 @@ def run_selftest() -> dict:
     results: dict[str, object] = {}
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        for name, body in {**FIXTURES, **KNOWN_MISSES}.items():
+        for name, body in FIXTURES.items():
             (root / name).write_text(body, encoding="utf-8")
         report = scan_tree(root)
         counts: dict[str, int] = {}
@@ -117,10 +112,20 @@ def run_selftest() -> dict:
         for name, want in EXPECT.items():
             got = counts.get(name, 0)
             results[name] = {"expect": want, "got": got, "ok": got == want}
+        missed = (
+            ["taint.php"]
+            if not any(
+                Path(row["uri"]).name == "taint.php"
+                and (row["rule_id"], row["line"], row["level"])
+                == ("PHP-EVAL-001", 3, "error")
+                for row in report["findings"]
+            )
+            else []
+        )
         results["known-misses"] = {
-            "info": "no data flow: documented limitation",
-            "undetected": sorted(n for n in KNOWN_MISSES if counts.get(n, 0) == 0),
-            "ok": True,
+            "info": "Required alias-flow canary, including sink location and severity",
+            "undetected": missed,
+            "ok": not missed,
         }
         # determinism golden: two scans byte-identical (minus volatile root)
         r2 = scan_tree(root)

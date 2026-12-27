@@ -246,7 +246,7 @@ correct within that subset; no human has labelled them. The registered blind
 human precision audit stands at 0 of 60 labels. These are advisory-lane,
 model-labelled results against registered advisory fixes. Workspace scan
 false-positive rates on healthy repositories remain unmeasured. Q16 is unscored;
-0.53.0 through 0.56.1 establish no fresh held-out accuracy result. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
+0.53.0 through 0.56.2 establish no fresh held-out accuracy result. See the [Q8 receipt](docs/evidence/heldout-recall-results-20261206-q8.json)
 and [recall and precision methods](docs/RECALL_PRECISION.md) for the individual
 lanes, denominators and limits.
 
@@ -580,17 +580,21 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.2** (unpublished integration candidate)
+**Code Factory 0.56.2**
 
-- **Setup.** The proposed setup command installs repository checks, recognizes its generated files on repeat runs and refuses to overwrite user configuration.
-- **Diff scans.** The proposed default scans changed Git paths and reuses eligible evidence. Full scans remain available.
-- **Finding changes.** Stable finding IDs support comparing reports to see which findings appeared or cleared.
-- **Test noise.** Test-harness findings remain visible separately from product findings used by the gate.
-- **Language coverage.** Reports distinguish built-in pattern checks from configured native analysis and identify missing language lanes.
-- **Commercial seats.** Signed seat activation enables an explicitly metered commercial scan with usage and reset information. Hosted Stripe checkout still needs provider verification.
-- **IDE recovery.** The integration list includes hook recovery from #975 and worktree-scoped repair command validation and finding-count changes from #976.
+- **Setup.** Run setup again to check generated files. Code Factory preserves your own configuration.
+- **Scans.** Review the Git changes first or request a full scan. After an interruption, Code Factory can reuse completed Python analysis when the inputs still match.
+- **Findings.** Compare stable finding IDs across checks. Reports separate test fixtures from product findings and show which languages still need native worker evidence.
+- **IDE recovery.** IDE hooks surface failed checks and validate repair commands against the current worktree (#975 and #976). Approved plans can pass to local Assembly after a workspace and spec check.
+- **Live.** Watch CPU, memory and output tokens per second when the editor supplies recent readings. Antigravity tracks report briefs separately from Claude Code and Codex.
+- **Precision.** Use `factory precision` to review evidence behind a finding.
+- **Commercial seats.** Signed seat activation enables metered scans with usage and reset information. Hosted checkout still needs provider verification.
 
-- [Changelog](CHANGELOG.md) · [Release notes when published](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
+
+This checkout is the 0.56.2 release candidate. Install 0.56.1 until PyPI publishes 0.56.2. The release notes link above is for the planned GitHub release.
+
+Live paid redemption and production tenant isolation remain unverified. Token comparisons measure report length. Provider usage and billing depend on what reaches the model.
 
 ## Reference
 

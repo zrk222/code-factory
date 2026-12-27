@@ -10,6 +10,50 @@ from factoryline import review_audits as audit
 from factoryline import semantic_credential_sensor as sensors
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_yaml_escape_scope_rejects_only_unrelated_roots(tmp_path, batch):
+    from factoryline import finite_capture as capture
+
+    module = ast.parse("import yaml\n")
+    module._security_source_context = (tmp_path, {tmp_path / "y.py": b"import yaml\n"})
+    if batch:
+        module._security_oracle_context = {"_security_provider_batch_index": {}}
+    seen = []
+    helpers = (lambda *args: seen.append(True), lambda *args: True)
+    scoped = sensors.cached_yaml_argument_escapes(module, helpers, root="yaml")
+    unscoped = sensors.cached_yaml_argument_escapes(module, helpers)
+    assert scoped is not unscoped
+    for paths in ({"json"}, {"yaml_extra.load"}, {"yamlx", "my.yaml"}):
+        assert capture._provider_argument_escapes(paths, scoped, None, {}, {})
+    assert not seen
+    for paths in ({"yaml"}, {"yaml.SafeLoader"}, {"json", "yaml.load"}):
+        assert not capture._provider_argument_escapes(paths, scoped, None, {}, {})
+    assert not capture._provider_argument_escapes({"json"}, unscoped, None, {}, {})
+    assert len(seen) == 4
+
+
+def test_yaml_same_source_map_rechecks_sibling_edits(tmp_path):
+    main = tmp_path / "main.py"
+    peer = tmp_path / "other.py"
+    raw = b"import yaml\nyaml.load(data, Loader=yaml.SafeLoader)\n"
+    sources = {main: raw, peer: b"import yaml\n"}
+    tree = ast.parse(raw)
+    tree._oracle_source_sha256 = hashlib.sha256(raw).hexdigest()
+    tree._security_source_context = (tmp_path, sources)
+    tree._security_builtin_identity_cache = {}
+    tree._security_oracle_context = {
+        "_security_provider_mutation_cache": {},
+        "_security_provider_batch_index": {},
+    }
+    aliases = _security_aliases(list(ast.walk(tree)))
+    decision = sensors.yaml_loader_provider_uncertain
+    assert not decision(tree, aliases, "yaml.SafeLoader")
+    sources[peer] = b"import yaml\nunknown(yaml.SafeLoader)\n"
+    assert decision(tree, aliases, "yaml.SafeLoader")
+    sources[peer] = b"import yaml\n"
+    assert not decision(tree, aliases, "yaml.SafeLoader")
+
+
 _OAUTH_PLACEHOLDER_SOURCE = """\
 import tweepy as sdk
 consumer_key = "CONSUMER_KEY"

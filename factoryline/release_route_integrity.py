@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from . import read_yaml
+from .assembly_process import _pinned_staged_node, _run_staged_node
 from . import repo_coordination as git
 from .revenueforge import AUTHORITY as _CR_RECEIPT_AUTHORITY, RevenueForgeError
 
@@ -619,12 +620,12 @@ def verify_policy_pack(root: Path, pack_path: Path, out: Path) -> dict[str, Any]
     return _cr_receipt_write(root, out, core)
 
 
-def _document_fully_checked(row, total, kind="markdown"):
+def _document_fully_checked(row, total, kind="markdown", handling=None):
     """Both text checks must have read every document and reported nothing."""
     integrity = row.get("text_integrity") or {}
     structure = row.get("file_policy") or {}
     text = integrity.get("coverage", {}).get(kind, {})
-    counted = {text.get("checked"), structure.get("counts", {}).get(kind)}
+    counted = {text.get("checked"), structure.get("counts", {}).get(handling or kind)}
     problems = (
         text.get("failed"),
         integrity.get("omitted_count"),
@@ -633,6 +634,89 @@ def _document_fully_checked(row, total, kind="markdown"):
         row["omitted"],
     )
     return counted == {total} and not any(problems)
+
+
+def _inline_body(page):
+    """Recognize one complete classic script. Ambiguous HTML stays unverified."""
+    data = page.lower()
+    if data.count(b"<script") != 1 or data.count(b"</script") != 1:
+        return None
+    before, _, tail = page.partition(b"<script")
+    attrs, _, tail = tail.partition(b">")
+    body, close, after = tail.partition(b"</script>")
+    if attrs not in (b"", b' type="application/x-factory-live"') or not close:
+        return None
+    if not body.strip() or len(page) > 1_048_576 or b"\x00" in body:
+        return None
+    return (before, attrs, after), body
+
+
+def _same_inline_markup(old, new):
+    """Permit a Live style change only inside one existing, self-contained style block."""
+    if old == new:
+        return True
+    if old[1:] != new[1:] or new[1] != b' type="application/x-factory-live"':
+        return False
+    before, style, after = new[0].partition(b"<style>")
+    css, end, tail = after.partition(b"</style>")
+    if not style or not end or b"</" in css:
+        return False
+    css = re.sub(rb"/\*.*?\*/", b"", css, flags=re.S)
+    if re.search(rb"\\|/\*|@import|(?:url|expression|image-set)\s*\(", css, re.I):
+        return False
+    return all(
+        header.count(style) == header.count(end) == 1
+        and header.partition(style)[0] == before
+        and header.partition(end)[2] == tail
+        for header in (old[0], new[0])
+    )
+
+
+def _verify_inline_script(raw, prior, compiler):
+    """Compile the whole inline script and verify the surrounding markup."""
+    if not os.environ.get("FACTORY_STAGED_NODE_SHA256") or not os.environ.get(
+        "FACTORY_STAGED_NODE"
+    ):
+        return None
+    old, new = _inline_body(prior), _inline_body(raw)
+    if not old or not new or not _same_inline_markup(old[0], new[0]):
+        return None
+    from .security_sensors.fast_checks import captured_patterns
+
+    root, deadline = compiler
+    body = new[1]
+    digest = sha256(body).hexdigest()
+    node, pin = _pinned_staged_node(root)
+    with tempfile.TemporaryDirectory(prefix="cf-script-") as folder:
+        target = Path(folder).resolve()
+        (target / "inline.js").write_bytes(body)
+        report = captured_patterns(target, {"inline.js": digest}, [])
+        if (
+            report.get("state") != "OK"
+            or report.get("files_scanned") != 1
+            or report.get("omitted_count") != 0
+            or report.get("lead_count") != 0
+        ):
+            return None
+        # Only this fixed verifier runs. vm.Script compiles in Script grammar
+        # without invoking the staged program or enabling CommonJS top-level return.
+        verifier = (
+            "const b=require('node:fs').readFileSync('inline.js');"
+            "new (require('node:vm').Script)(b.toString('utf8'));"
+            "process.stdout.write(require('node:crypto').createHash('sha256').update(b).digest('hex'))"
+        )
+        _run_staged_node(
+            node,
+            pin,
+            target,
+            deadline,
+            ["-e", verifier],
+            "Inline JavaScript syntax or identity check failed.",
+            digest.encode("ascii"),
+        )
+    return dict(
+        script_sha256=digest, node_sha256=pin, patterns=report, worker_credit=False
+    )
 
 
 def _distinct_fields(pairs):

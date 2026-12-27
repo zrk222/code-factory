@@ -1346,7 +1346,7 @@ def _scan_summary(row):
         observations=count if type(count) is int and 0 <= count < 2**31 else None,
         **live_deadline(row),
     )
-    _language_summary(view, row.get("worker_coverage"))
+    _language_summary(view, row.get("worker_coverage"), row.get("polyglot_progress"))
     _policy_gap_summary(view, row.get("policy_gaps"))
     if verdict in _STATIC_VERDICTS:
         view.update(_static_summary(row, view))
@@ -2237,7 +2237,9 @@ def record_scan_result(result: dict, *, static_only: bool = False) -> None:
             view["accepted"] = reviewed_finding_count(
                 result, _static_findings(result), _utc_today()
             )
-        _language_summary(view, result.get("worker_coverage"))
+        _language_summary(
+            view, result.get("worker_coverage"), result.get("polyglot_progress")
+        )
         _policy_gap_summary(view, _daily_policy_counts([result]))
         write_live_record(path, view)
         from .savings import record_context

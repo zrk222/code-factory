@@ -122,9 +122,28 @@ _GENERATED_FACTORY_PREFIXES = (
 )
 
 
+_LIVE_DIR = r"\.factory/live(?:-[0-9a-f]{24})?/"
+_LIVE_OPERATION = r"operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}"
+
+
 def _generated_factory_path(name: str) -> bool:
     return (
-        name in {".factory/candidate.diff", ".factory/native-worker-config.json"}
+        name
+        in {
+            ".factory/candidate.diff",
+            ".factory/native-worker-config.json",
+            ".factory/cache/security-sensors.v1.json",
+        }
+        or re.fullmatch(
+            _LIVE_DIR
+            + r"(?:(?:viewer(?:-builds)?|panel|fleet-counts|bridge-report)\.json|"
+            + r"context/[0-9a-f]{64}\.json|popup-[0-9]{1,5}\.once|"
+            + r"telemetry\.sqlite3(?:-wal|-shm|-journal)?|"
+            + rf"(?:viewer|recheck)\.lock|{_LIVE_OPERATION}\.(?:json|daily)|"
+            + rf"checks/{_LIVE_OPERATION}\.json)",
+            name,
+        )
+        is not None
         or re.fullmatch(
             r"\.factory/operator/(manifest|authorization|trust)\.json", name
         )
@@ -348,6 +367,13 @@ def _local_state_policy(root: Path, name: str) -> bool:
     from .ops_telemetry import _LOCAL_POLICIES
 
     expected = _LOCAL_POLICIES.get(name)
+    if re.fullmatch(_LIVE_DIR + r"\.gitignore", name):
+        # Match the exact policy installed by live_activity._live_directory_at.
+        expected = (
+            b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+            b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+            b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
+        )
     if expected is None:
         return False
     with local_file(root, name).open("rb") as stream:

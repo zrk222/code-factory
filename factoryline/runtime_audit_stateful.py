@@ -528,12 +528,17 @@ def _clear_worker_snapshot_sidecars(audit, snapshots):
                 delattr(tree, attr)
 
 
-def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
-    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
+def _worker_chunk_paths(items):
     check_paths = {item[0] for item in items}
     for _, _, _, ctx in items:
         for name in ctx.get("_spawn_callback_pins", ()):
             check_paths.add(Path(name))
+    return check_paths
+
+
+def _verify_worker_chunk_paths(audit, snapshots, fingerprints, items):
+    """Verify exact tree fingerprints for every item and callback pin in this chunk."""
+    check_paths = _worker_chunk_paths(items)
     for path in check_paths:
         tree = snapshots.get(path)
         if tree is None or audit._oracle_tree_fingerprint(tree) != fingerprints.get(
@@ -806,7 +811,8 @@ def _worker_owner_skip(
 ):
     """Return (skip_owner, verified_paths, rejected) for a worker chunk."""
     if cache_hit:
-        return True, None, False
+        # _worker_cached_inputs just rehashed this chunk, not the whole model.
+        return True, _worker_chunk_paths(items), False
     stock_fresh = (
         stock_loader
         and model is not None
@@ -901,7 +907,7 @@ def _checkpoint_chunk(
         with ExitStack() as stack:
             if skip_owner:
                 stack.enter_context(audit._security_snapshot_analysis_batch(model_out))
-                if not cache_hit:
+                if not cache_hit or precomputed is not None:
                     seed_epoch(audit, model, snapshots, fingerprints, verified_paths)
             else:
                 stack.enter_context(prepare_batch(audit, workspace, model_out, inputs))

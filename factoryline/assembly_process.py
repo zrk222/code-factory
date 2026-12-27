@@ -15,6 +15,7 @@ import math
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from base64 import b64encode
@@ -22,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
-from . import sha256_hex
+from . import file_sha256 as _file_sha, sha256_hex
 from importlib.machinery import ExtensionFileLoader
 from itertools import islice
 import io
@@ -1353,3 +1354,77 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
         timeout=_remaining(deadline),
         max_stream_bytes=16 * 1024 * 1024,
     )
+
+
+def _pinned_staged_node(root, *extra_paths, tool="NODE"):
+    """Verify pinned compiler and optional toolchain paths live outside the project."""
+    key = f"FACTORY_STAGED_{tool}"
+    node = Path(os.environ.get(key, ""))
+    if any(
+        not p.is_absolute() or p.resolve().is_relative_to(root.resolve())
+        for p in (*extra_paths, node)
+    ):
+        raise ValueError(
+            "Set trusted absolute compiler and Node paths outside the project."
+        )
+    if tool == "PHP" and any(p.is_symlink() for p in (node, *node.parents)):
+        raise ValueError("Use a direct PHP compiler path.")
+    node = node.resolve(strict=True)
+    pin = os.environ.get(key + "_SHA256")
+    if not node.is_file() or not pin or _file_sha(node) != pin:
+        raise ValueError(f"Check the trusted {key}_SHA256 pin.")
+    return node, pin
+
+
+def _lint_staged_php(raw, root, deadline):
+    from .repo_coordination import _remaining
+
+    php, pin = _pinned_staged_node(root, tool="PHP")
+    with tempfile.TemporaryDirectory(prefix="cf-php-") as folder:
+        target = Path(folder).resolve()
+        unit = target / "unit.php"
+        unit.write_bytes(raw)
+        result = run_cli_detailed(
+            str(php),
+            ["-n", "-l", "unit.php"],
+            target,
+            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+            timeout=min(10, _remaining(deadline)),
+            max_stream_bytes=4096,
+        )
+        if (
+            not result["ok"]
+            or not result["cleanup_confirmed"]
+            or result["stdout"].strip() != b"No syntax errors detected in unit.php"
+            or _file_sha(php) != pin
+            or _file_sha(unit) != sha256_hex(raw)
+        ):
+            raise ValueError("Staged PHP syntax or identity check failed.")
+    return pin
+
+
+def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
+    from .repo_coordination import _remaining
+
+    flags = [
+        "--permission",
+        f"--allow-fs-read={target}",
+        "--no-global-search-paths",
+        "--no-addons",
+        "--max-old-space-size=256",
+    ]
+    child = run_cli_detailed(
+        str(node),
+        flags + args,
+        target,
+        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+        timeout=min(10, _remaining(deadline)),
+        max_stream_bytes=4096,
+    )
+    if (
+        not child["ok"]
+        or not child["cleanup_confirmed"]
+        or (expected is not None and child["stdout"] != expected)
+        or _file_sha(node) != pin
+    ):
+        raise ValueError(error)

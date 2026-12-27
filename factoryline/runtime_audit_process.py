@@ -826,6 +826,7 @@ def run_bounded_command(
     go_cache: Path | None = None,
     artifact_tree: Path | None = None,
     tool_context: dict | None = None,
+    native_barrier: threading.Barrier | None = None,
     swift_sdk: Path | None = None,
     windows_compiler_discovery: bool = False,
 ) -> dict:
@@ -846,6 +847,8 @@ def run_bounded_command(
             tool_context, argv, cwd, scratch, deadline=started + timeout_seconds
         )
         artifact_tree = _native_artifact_tree(tool_context, artifact_tree)
+        if native_barrier is not None:
+            artifact_tree["barrier"] = native_barrier
     capture, stderr_capture = _open_capture_files(stdout_path, stderr_path)
     # Start the budget before process creation and stream setup. Those steps
     # must not create unmeasured runtime outside the signed timeout.
@@ -1086,6 +1089,7 @@ def _run_child_bounded(
         )
         facts["output_limit_exceeded"] = overflow.is_set()
         cleanup_confirmed, streams_closed = _await_cleanup(child, threads)
+        _await_native_quiescence(artifact_tree, deadline)
         _observe_artifact_quota(artifact_tree, overflow, deadline, facts=facts)
         if isinstance(artifact_tree, dict) and time.monotonic() >= deadline:
             facts["timed_out"] = True
@@ -1105,6 +1109,17 @@ def _run_child_bounded(
         streams_closed,
         cancelled,
     )
+
+
+def _await_native_quiescence(artifact_tree, deadline):
+    """Finish all sibling writes before the strict shared-tree quota walk."""
+    if isinstance(artifact_tree, dict) and "barrier" in artifact_tree:
+        try:
+            artifact_tree["barrier"].wait(timeout=max(0, deadline - time.monotonic()))
+        except threading.BrokenBarrierError as exc:
+            raise RuntimeAuditError(
+                "E_NATIVE_BUDGET", "native batch interrupted"
+            ) from exc
 
 
 def _completed_child_facts(
