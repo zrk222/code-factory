@@ -126,17 +126,16 @@ def structured_text_shape(text: str) -> tuple[str, int] | None:
     """Recognize Python modules and titled prose only after named formats decline."""
     if len(text) > 65536:
         return None
-    if re.search(r"^(?:from |import )", text, re.M) and re.search(
-        r"^(?:async )?def ", text, re.M
-    ):
+    imports = re.search(r"^(?:from |import )", text, re.M)
+    if imports and re.search(r"^(?:async )?def ", text, re.M):
         return _python_text_shape(text)
+    return _titled_prose_shape(text)
 
+
+def _titled_prose_shape(text: str) -> tuple[str, int] | None:
     lines = text.splitlines()
-    if (
-        len(lines) < 3
-        or lines[1].strip()
-        or not re.fullmatch(r"[^\W\d_][\w -]{0,79}", lines[0])
-    ):
+    title = r"[^\W\d_][\w -]{0,79}"
+    if len(lines) < 3 or lines[1].strip() or not re.fullmatch(title, lines[0]):
         return None
     body = [line.strip() for line in lines[2:] if line.strip()]
     if not body or not body[-1].endswith((".", "!", "?")):
