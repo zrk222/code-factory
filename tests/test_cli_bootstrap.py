@@ -6158,6 +6158,125 @@ def test_staged_metadata_needs_text_only_edits(tmp_path, monkeypatch, capsys, ch
         assert result["verdict"] in {"WARN", "BLOCK"}
 
 
+def test_staged_panel_binds_css_to_the_index_and_all_build_inputs(tmp_path):
+    import time
+
+    from factoryline import cli_first_lap, sha256_hex
+    from factoryline.repo_coordination import _INDEX_DIFF, _check_git
+
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "config", "core.autocrlf", "false")
+    base = "editors/antigravity/"
+    source, output = base + "src/panel.html", "factoryline/antigravity_live.html"
+    manifest = base + "panel.sha256.json"
+    assets = {
+        base + n: n.encode() for n in ("src/panel.js", "package-lock.json", "build.mjs")
+    }
+    css = b"button:hover:not(:disabled) { color: red; }"
+    page = (
+        b"<html><head><style>"
+        + css
+        + b"</style></head><body><script>bundle</script></body></html>"
+    )
+
+    def stage(markup, bundle, *, duplicate=False):
+        inputs = {"src/panel.html": sha256_hex(markup)}
+        inputs.update({k[len(base) :]: sha256_hex(v) for k, v in assets.items()})
+        receipt = (
+            json.dumps(
+                {"inputs": inputs, "output": sha256_hex(bundle)}, indent=2
+            ).encode()
+            + b"\n"
+        )
+        if duplicate:
+            receipt = b'{"output":"duplicate",' + receipt[1:]
+        staged = {source: markup, output: bundle, manifest: receipt}
+        for name, data in {**assets, **staged}.items():
+            path = tmp_path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        _git(tmp_path, "add", ".")
+        return staged
+
+    initial = page.replace(b"bundle", b"/*__BUNDLE__*/")
+    stage(initial, page)
+    _git(
+        tmp_path,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.com",
+        "commit",
+        "-qm",
+        "base",
+    )
+    updated = page.replace(b":disabled", b':disabled, [aria-pressed="true"]')
+    template = updated.replace(b"bundle", b"/*__BUNDLE__*/")
+
+    def verify(staged, extra=None, matched=2):
+        files = [
+            dict(path=k, sha256=sha256_hex(v), handling=Path(k).suffix[1:])
+            for k, v in staged.items()
+        ]
+        counts = {"html": 2, "json": 1}
+        row = dict(
+            omitted=0,
+            file_policy=dict(
+                state="OBSERVED", files=files, counts=counts, gaps=0, leads=[]
+            ),
+            text_integrity=dict(
+                omitted_count=0,
+                coverage={
+                    k: dict(matched=v, checked=v, failed=0) for k, v in counts.items()
+                },
+            ),
+        )
+        compiler = (tmp_path, time.monotonic() + 15)
+        scope = dict(
+            captured=files,
+            change_sha256=sha256_hex(_check_git(*compiler, *_INDEX_DIFF)),
+        )
+        row.update(
+            static_state="NO_SOURCES",
+            full_scan_state="INCOMPLETE",
+            pattern_files=0,
+            pattern_matches=0,
+            pattern_state="OK",
+        )
+        row["text_integrity"]["coverage"]["html"]["matched"] = matched
+        gaps = cli_first_lap._check_scan_actions(
+            row,
+            {"staged_scope": scope},
+            [*staged, *(extra or [])],
+            "warn",
+            compiler=compiler,
+        )
+        return gaps, row
+
+    valid = stage(template, updated)
+    (tmp_path / source).write_bytes(b"unstaged edit")
+    gaps, row = verify(valid)
+    assert gaps == []
+    assert row["document_checks"]["executed"] is False
+    assert set(row["document_checks"]["files"]) == set(valid)
+    assert len(row["document_checks"]["build_inputs"]) == 4
+    assert verify(valid, ["unrelated.json"])[0]
+    assert verify(valid, matched=3)[0]
+    assert verify(stage(template, updated.replace(b"red", b"blue")))[0]
+    assert verify(stage(template, updated, duplicate=True))[0]
+    assert verify(stage(template, updated.replace(b"bundle", b"unexpected")))[0]
+    assert verify(stage(template, updated.replace(b"button", b"span")))[0]
+    for selector in (b"body", b"button:not("):
+        broadened = page.replace(b"button:hover:not(:disabled)", selector)
+        assert verify(
+            stage(broadened.replace(b"bundle", b"/*__BUNDLE__*/"), broadened)
+        )[0]
+    valid = stage(template, updated)
+    (tmp_path / base / "src/panel.js").write_bytes(b"changed input")
+    _git(tmp_path, "add", base + "src/panel.js")
+    assert verify(valid)[0]
+
+
 def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
     from factoryline import first_lap, sha256_hex
     from factoryline.repo_coordination import _INDEX_DIFF, _check_git

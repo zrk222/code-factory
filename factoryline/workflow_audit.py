@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 import yaml
 
 from . import read_yaml
+from . import repo_coordination as git
 from .security_sensors import scan_prompt_injection_and_bidi
 from .journey_proof import (
     AUTHORITY,
@@ -423,6 +424,189 @@ def _metadata_only(names, row, scope, compiler, capture):
     return True
 
 
+_PANEL_ROOT = "editors/antigravity/"
+_PANEL_SOURCE = _PANEL_ROOT + "src/panel.html"
+_PANEL_BUNDLE = "factoryline/antigravity_live.html"
+_PANEL_RECEIPT = _PANEL_ROOT + "panel.sha256.json"
+_PANEL_FILES = {_PANEL_SOURCE, _PANEL_BUNDLE, _PANEL_RECEIPT}
+_PANEL_INPUTS = ("src/panel.js", "package-lock.json", "build.mjs")
+
+
+def _panel_objects(root, deadline, diff):
+    """Pin the modified pair and receipt, plus unchanged stage-zero build inputs."""
+    names = [_PANEL_ROOT + name for name in _PANEL_INPUTS]
+    raw = git._check_git(root, deadline, "ls-files", "--stage", "-z", "--", *names)
+    objects = {}
+    for entry in raw.rstrip(b"\0").split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        name = path.decode("utf8")
+        if name not in names or not re.fullmatch(rb"100644 [0-9a-f]{40,64} 0", meta):
+            return {}
+        objects[name] = meta.split()[1]
+    fields = diff.split(b"\0")
+    for meta, path in zip(fields[:-1:2], fields[1::2], strict=True):
+        name = path.decode("utf8")
+        if name in names:
+            return {}
+        if name in _PANEL_FILES:
+            mode, current, old, new, status = meta.split()
+            if (mode, current, status) != (b":100644", b"100644", b"M"):
+                return {}
+            objects[name], objects["prior/" + name] = new, old
+    return objects
+
+
+def _panel_blobs(root, deadline, scope):
+    """Read nine immutable objects in one bounded Git process. Never run build scripts."""
+    raw = git._check_git(root, deadline, *git._INDEX_DIFF)
+    if sha256(raw).hexdigest() != scope.get("change_sha256"):
+        raise ValueError("Staged panel snapshot changed.")
+    objects = _panel_objects(root, deadline, raw)
+    if len(objects) != 9:
+        return {}
+    blobs = {}
+    with git._blob_reader(root, deadline, "--batch-command") as proc:
+        rows = [(k, v.decode("ascii")) for k, v in objects.items()]
+        sizes = git._blob_sizes(proc, rows, deadline, 1_048_576, 9 * 1_048_576)
+        for oid, header in git._blob_responses(proc, sizes, "contents", deadline):
+            size = sizes[oid]
+            if header != f"{oid} blob {size}\n".encode("ascii"):
+                raise ValueError("Panel Git metadata changed.")
+            data = proc.stdout.read(size)
+            if len(data) != size or proc.stdout.read(1) != b"\n":
+                raise ValueError("Truncated panel Git blob.")
+            blobs[oid] = data
+    if raw != git._check_git(root, deadline, *git._INDEX_DIFF):
+        raise ValueError("Staged panel snapshot changed.")
+    return {k: blobs[oid] for k, oid in rows}
+
+
+class _PanelStyle(HTMLParser):
+    """Reject style lookalikes in comments, attributes and script data."""
+
+    css = None
+
+    def handle_data(self, data):
+        if self.cdata_elem == "style":
+            self.css = data.encode()
+
+
+def _panel_styles(blobs, inputs):
+    """Recompute the build receipt without executing any project scripts."""
+    normalized = {k: v.replace(b"\r\n", b"\n") for k, v in blobs.items()}
+    source, bundle = normalized[_PANEL_SOURCE], normalized[_PANEL_BUNDLE]
+    expected = {
+        "inputs": {"src/panel.html": sha256(source).hexdigest(), **inputs},
+        "output": sha256(bundle).hexdigest(),
+    }
+    if normalized[_PANEL_RECEIPT] != (json.dumps(expected, indent=2) + "\n").encode():
+        return None
+    styles, fixed = [], []
+    for page in (source, bundle):
+        if page.count(b"<style>") != 1 or page.count(b"</style>") != 1:
+            return None
+        before, _, body = page.partition(b"<style>")
+        style, end, after = body.partition(b"</style>")
+        parser = _PanelStyle()
+        try:
+            parser.feed(page.decode())
+            parser.close()
+        except (ValueError, AssertionError):
+            return None
+        if not end or b"<" in style or parser.css != style:
+            return None
+        styles.append(style)
+        fixed.append((before, after))
+    return (fixed, styles[0].split(b"\n")) if styles[0] == styles[1] else None
+
+
+def _panel_selectors_only(old, new):
+    """Only narrowing existing hover styles for pressed/selected controls is covered."""
+    if not old or not new or old[0] != new[0] or len(old[1]) != len(new[1]):
+        return False
+    changed = False
+    for left, right in zip(old[1], new[1], strict=True):
+        if left == right:
+            continue
+        match = re.fullmatch(
+            rb'(\s*button:hover:not\(:disabled),\s*\[aria-(?:pressed|selected)="true"\]'
+            rb"(\)\s*\{\s*(?:background(?:-color)?|color)\s*:[^{};]+;?\s*\}\s*)",
+            right,
+        )
+        if not match or left != match[1] + match[2]:
+            return False
+        changed = True
+    return changed
+
+
+def _panel_coverage(row):
+    policy = row.get("file_policy") or {}
+    coverage = (row.get("text_integrity") or {}).get("coverage", {})
+    if (
+        policy.get("state") != "OBSERVED"
+        or policy.get("gaps") != 0
+        or policy.get("leads") != []
+    ):
+        return False
+    return all(
+        coverage.get(k) == dict(matched=n, checked=n, failed=0)
+        and _document_fully_checked(row, n, k)
+        for k, n in (("html", 2), ("json", 1))
+    )
+
+
+def _checked_panel(paths, row, scope, compiler):
+    candidates = [p for p in paths if Path(p).suffix.lower() in {".html", ".json"}]
+    if (
+        not scope
+        or sorted(candidates) != sorted(_PANEL_FILES)
+        or not _panel_coverage(row)
+    ):
+        return False
+    try:
+        blobs = _panel_blobs(*compiler, scope)
+    except git._BatchCommandUnavailable:
+        return False
+    if not blobs:
+        return False
+    current = {k: blobs[k] for k in candidates}
+    files = {name: sha256(raw).hexdigest() for name, raw in current.items()}
+    expected = [
+        (f.get("path"), f.get("handling"), f.get("sha256"))
+        for f in row["file_policy"].get("files", [])
+        if f.get("handling") in {"html", "json"}
+    ]
+    if len(expected) != 3 or any(
+        (n, Path(n).suffix[1:], files[n]) not in expected for n in candidates
+    ):
+        return False
+    captured = {item["path"]: item["sha256"] for item in scope["captured"]}
+    if any(captured.get(n) != files[n] for n in candidates):
+        raise ValueError("Staged panel content changed.")
+    prior = {k: blobs["prior/" + k] for k in candidates}
+    pins = {
+        k: sha256(blobs[_PANEL_ROOT + k].replace(b"\r\n", b"\n")).hexdigest()
+        for k in _PANEL_INPUTS
+    }
+    if not _panel_selectors_only(
+        _panel_styles(prior, pins), _panel_styles(current, pins)
+    ):
+        return False
+    row["document_checks"] = {
+        "files": files,
+        "prior_files": {name: sha256(blob).hexdigest() for name, blob in prior.items()},
+        "build_inputs": {
+            "src/panel.html": sha256(
+                current[_PANEL_SOURCE].replace(b"\r\n", b"\n")
+            ).hexdigest(),
+            **pins,
+        },
+        "checks": ["text_integrity", "html", "panel_sha256", "hover_exclusion_only"],
+        "executed": False,
+    }
+    return True
+
+
 def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
     """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
@@ -442,6 +626,8 @@ def checked_markdown(other, paths, row, policy, scan, compiler, capture, validat
 
 
 def _verified_page_or_packet(other, paths, row, scope, compiler, capture, validate):
+    if sorted(other) == [".html", ".json"]:
+        return _checked_panel(paths, row, scope, compiler)
     if other in ([".html"], [".htm"]):
         pages = [p for p in paths if Path(p).suffix.lower() in other]
         return _checked_html(pages, row, scope, compiler, capture)
