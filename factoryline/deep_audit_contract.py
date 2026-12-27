@@ -1500,19 +1500,15 @@ def _adapter_profile(profile: dict, lane: dict) -> list[dict]:
         "commands",
     }
     if set(profile) != expected or profile["schema"] != "factory.adapter-profile.v1":
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "invalid image-bundled profile"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "invalid image-bundled profile")
     for key in ("engine", "mode", "tool_version", "ruleset_sha256"):
         if profile[key] != lane.get(key):
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_PROFILE", "profile differs from signed lane"
             )
     commands = profile["commands"]
     if not isinstance(commands, list) or not 1 <= len(commands) <= 64:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "bounded command list required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "bounded command list required")
     for command in commands:
         _deep_audit_io._adapter_command_shape(command)
     return commands
@@ -1520,60 +1516,52 @@ def _adapter_profile(profile: dict, lane: dict) -> list[dict]:
 
 def _adapter_command_shape(command: dict) -> None:
     if not isinstance(command, dict) or set(command) != {"argv", "accepted_exit_codes"}:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "invalid command fields"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "invalid command fields")
     _deep_audit_io._adapter_argv_shape(command["argv"])
     _deep_audit_io._adapter_exit_shape(command["accepted_exit_codes"])
 
 
 def _adapter_argv_shape(argv):
     if not isinstance(argv, list) or not 1 <= len(argv) <= 128:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "bounded argv required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "bounded argv required")
     for arg in argv:
-        _deep_audit_io.require_str(arg, "adapter argument", maximum=2048)
-    if not _deep_audit_io.Path(argv[0]).is_absolute():
-        raise _deep_audit_io.RuntimeAuditError(
+        require_str(arg, "adapter argument", maximum=2048)
+    if not Path(argv[0]).is_absolute():
+        raise RuntimeAuditError(
             "E_ADAPTER_PROFILE", "absolute executable path required"
         )
 
 
 def _adapter_exit_shape(exits):
     if not isinstance(exits, list) or not 1 <= len(exits) <= 16:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "bounded exit codes required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "bounded exit codes required")
     if any(type(code) is not int or not 0 <= code <= 255 for code in exits):
-        raise _deep_audit_io.RuntimeAuditError("E_ADAPTER_PROFILE", "invalid exit code")
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "invalid exit code")
 
 
-def _adapter_sources(source: _deep_audit_io.Path, inventory: dict) -> None:
+def _adapter_sources(source: Path, inventory: dict) -> None:
     files = inventory.get("files")
     if not isinstance(files, list) or not 1 <= len(files) <= 50_000:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_INPUT", "bounded inventory required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_INPUT", "bounded inventory required")
     names = set()
     for item in files:
         if not isinstance(item, dict) or item.get("path") in names:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_INPUT", "unique source bindings required"
             )
-        names.add(path := _deep_audit_io.relative_path(item.get("path")))
+        names.add(path := relative_path(item.get("path")))
         item = {"path": path, "sha256": item.get("sha256")}
         _deep_audit_io.bound_bytes(source, item, _deep_audit_io.SOURCE_LIMIT)
     actual = _deep_audit_io._adapter_source_files(source)
     if actual != names:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_INPUT", "source file set differs from inventory"
         )
 
 
 def _adapter_source_files(source):
     if source.is_symlink() or not source.is_dir():
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_INPUT", "source root must be a real directory"
         )
     pending = [source]
@@ -1585,32 +1573,30 @@ def _adapter_source_files(source):
             for entry in iterator:
                 entries += 1
                 if entries > 100_000:
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_ADAPTER_INPUT", "source tree exceeds entry budget"
                     )
                 if entry.is_symlink():
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_ADAPTER_INPUT", "source links are unsupported"
                     )
                 if entry.is_dir(follow_symlinks=False):
-                    pending.append(_deep_audit_io.Path(entry.path))
+                    pending.append(Path(entry.path))
                     continue
                 if not entry.is_file(follow_symlinks=False):
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_ADAPTER_INPUT", "special source entries are unsupported"
                     )
-                relative = (
-                    _deep_audit_io.Path(entry.path).relative_to(source).as_posix()
-                )
-                names.add(_deep_audit_io.relative_path(relative))
+                relative = Path(entry.path).relative_to(source).as_posix()
+                names.add(relative_path(relative))
     return names
 
 
 def _adapter_commands(
     commands: list[dict],
     lane: dict,
-    source: _deep_audit_io.Path,
-    scratch: _deep_audit_io.Path,
+    source: Path,
+    scratch: Path,
     *,
     execution_context=None,
     cancelled=None,
@@ -1619,17 +1605,13 @@ def _adapter_commands(
 
     timeout = lane.get("timeout_seconds")
     if type(timeout) is not int or not 1 <= timeout <= 3600:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_INPUT", "bounded signed timeout required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_INPUT", "bounded signed timeout required")
     deadline = _deep_audit_io.time.monotonic() + timeout
     invocations = []
     for index, command in enumerate(commands):
         remaining = int(deadline - _deep_audit_io.time.monotonic())
         if remaining <= 0:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ADAPTER_TIMEOUT", "adapter deadline exhausted"
-            )
+            raise RuntimeAuditError("E_ADAPTER_TIMEOUT", "adapter deadline exhausted")
         directory = scratch / str(index)
         directory.mkdir()
         invocations.append(
@@ -1682,7 +1664,7 @@ def _adapter_invocation(
     if _deep_audit_io._adapter_command_failed(
         facts, command["accepted_exit_codes"], deadline
     ):
-        error = _deep_audit_io.RuntimeAuditError(
+        error = RuntimeAuditError(
             "E_ADAPTER_COMMAND", "native command did not complete"
         )
         if execution_context and lane.get("engine") == "semgrep":
@@ -1719,9 +1701,7 @@ def _json_value_size(item, pending):
         pending.extend(item.values())
         for key in item:
             if not isinstance(key, str):
-                raise _deep_audit_io.RuntimeAuditError(
-                    "E_NATIVE_BUNDLE_SIZE", "JSON key is not text"
-                )
+                raise RuntimeAuditError("E_NATIVE_BUNDLE_SIZE", "JSON key is not text")
         return (
             2
             + max(0, len(item) - 1)
@@ -1738,9 +1718,7 @@ def _json_value_size(item, pending):
         return len(str(item))
     if isinstance(item, float):
         return 32
-    raise _deep_audit_io.RuntimeAuditError(
-        "E_NATIVE_BUNDLE_SIZE", "unsupported JSON value"
-    )
+    raise RuntimeAuditError("E_NATIVE_BUNDLE_SIZE", "unsupported JSON value")
 
 
 def _json_string_size(value):
@@ -1758,7 +1736,7 @@ def _json_string_size(value):
 
 def _native_budget_error(code, sources, rules, estimate, limit):
     pairs = sources * rules
-    raise _deep_audit_io.RuntimeAuditError(
+    raise RuntimeAuditError(
         code,
         f"native budget requires {sources} sources x {rules} rules "
         f"({pairs} rows); estimated {estimate} bytes exceeds {limit}",
@@ -1839,38 +1817,31 @@ def _adapter_contract_parts(contract: dict) -> tuple[dict, dict]:
         or set(contract) != keys
         or contract["schema"] != "factory.deep-adapter-input.v1"
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_INPUT", "invalid adapter contract"
-        )
-    _deep_audit_io.require_str(contract["run_id"], "run_id", maximum=64)
-    _deep_audit_io.require_digest(contract["manifest_sha256"], "manifest_sha256")
+        raise RuntimeAuditError("E_ADAPTER_INPUT", "invalid adapter contract")
+    require_str(contract["run_id"], "run_id", maximum=64)
+    require_digest(contract["manifest_sha256"], "manifest_sha256")
     inventory, lane = contract["inventory"], contract["lane"]
     if not isinstance(inventory, dict) or not isinstance(lane, dict):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_INPUT", "inventory and lane objects required"
         )
-    _deep_audit_io.require_digest(inventory.get("candidate_sha256"), "candidate_sha256")
+    require_digest(inventory.get("candidate_sha256"), "candidate_sha256")
     return inventory, lane
 
 
 def _adapter_output_paths(
-    lane: dict, output: _deep_audit_io.Path, *, create_parents: bool = False
+    lane: dict, output: Path, *, create_parents: bool = False
 ) -> list[str]:
     """Reject stale or aliased artifacts before any native tool is started."""
     paths = [
-        _deep_audit_io.relative_path(lane[key])
-        for key in ("report", "coverage", "challenge_report")
+        relative_path(lane[key]) for key in ("report", "coverage", "challenge_report")
     ]
     if len(set(paths)) != 3:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_INPUT", "distinct artifact paths required"
-        )
+        raise RuntimeAuditError("E_ADAPTER_INPUT", "distinct artifact paths required")
     for path in paths:
         target = output / path
         if target.exists() or target.is_symlink():
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_ADAPTER_STALE", "preexisting output rejected"
-            )
+            raise RuntimeAuditError("E_ADAPTER_STALE", "preexisting output rejected")
         if create_parents:
             target.parent.mkdir(parents=True, exist_ok=True)
     return paths
@@ -1879,21 +1850,19 @@ def _adapter_output_paths(
 def execute_adapter_profile(
     profile: dict,
     contract: dict,
-    source: _deep_audit_io.Path,
-    output: _deep_audit_io.Path,
+    source: Path,
+    output: Path,
 ) -> dict:
     """Join actual native artifacts; never synthesize coverage or challenge success."""
     inventory, lane = _deep_audit_io._adapter_contract_parts(contract)
     commands = _deep_audit_io._adapter_profile(profile, lane)
     _deep_audit_io._adapter_sources(source, inventory)
-    report_paths = _deep_audit_io._adapter_output_paths(
-        lane, _deep_audit_io.Path(output)
-    )
+    report_paths = _deep_audit_io._adapter_output_paths(lane, Path(output))
     with _deep_audit_io.tempfile.TemporaryDirectory(
         prefix="factory-adapter-"
     ) as temporary:
         invocations = _deep_audit_io._adapter_commands(
-            commands, lane, _deep_audit_io.Path(source), _deep_audit_io.Path(temporary)
+            commands, lane, Path(source), Path(temporary)
         )
     artifacts = {}
     for path in sorted(report_paths):
@@ -1927,9 +1896,7 @@ def _native_profile(profile: dict, lane: dict) -> None:
         "report_format",
     }
     if set(profile) != expected or profile["schema"] != "factory.native-profile.v1":
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "invalid native profile"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "invalid native profile")
     projected = {
         key: value
         for key, value in profile.items()
@@ -1953,28 +1920,26 @@ def _native_profile(profile: dict, lane: dict) -> None:
         "zap": {"runtime-json"},
     }
     if profile["report_format"] not in formats.get(profile["engine"], set()):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_ADAPTER_PROFILE", "unsupported native report"
-        )
+        raise RuntimeAuditError("E_ADAPTER_PROFILE", "unsupported native report")
     if profile["engine"] == "runtime" and profile["report_format"] == "runtime-junit":
         if len(profile["commands"]) != 1:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_PROFILE", "runtime requires one bounded command"
             )
         if lane.get("native_artifact_roles") != ["coverage_json", "junit_xml"]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_PROFILE", "runtime artifact roles differ"
             )
         if not isinstance(lane.get("rule_ids"), list) or not lane["rule_ids"]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_ADAPTER_PROFILE", "runtime rule inventory required"
             )
 
 
 def _native_version(
     profile: dict,
-    source: _deep_audit_io.Path,
-    scratch: _deep_audit_io.Path,
+    source: Path,
+    scratch: Path,
     timeout: int,
     *,
     execution_context=None,
@@ -2003,21 +1968,17 @@ def _native_version(
         or facts["output_limit_exceeded"]
         or not facts["cleanup_confirmed"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TOOLCHAIN_PROBE", "native version probe failed"
-        )
+        raise RuntimeAuditError("E_TOOLCHAIN_PROBE", "native version probe failed")
     text = capture.read_text(encoding="utf-8")
     pattern = r"(?<![\w.])v?" + re.escape(profile["tool_version"]) + r"(?![\w.])"
     if not re.search(pattern, text):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TOOLCHAIN_DRIFT", "native version differs"
-        )
+        raise RuntimeAuditError("E_TOOLCHAIN_DRIFT", "native version differs")
     return facts
 
 
 def _codeql_ram_mib(lane: dict) -> int:
     """Evaluator RAM that fits the lane's container limit with JVM/process headroom."""
-    memory = _deep_audit_io.require_int(
+    memory = require_int(
         lane.get("memory_mib"), "memory_mib", minimum=64, maximum=32768
     )
     return memory - min(1024, memory // 4)
@@ -2030,7 +1991,7 @@ def _native_argv(commands: list, bindings: dict, lane: dict | None = None) -> li
         for value in command["argv"]:
             if "{ram_mib}" in value:
                 if lane is None or value != "--ram={ram_mib}":
-                    raise _deep_audit_io.RuntimeAuditError(
+                    raise RuntimeAuditError(
                         "E_ADAPTER_PROFILE", "lane memory binding required"
                     )
                 value = f"--ram={_codeql_ram_mib(lane)}"
@@ -2052,14 +2013,10 @@ def _gitleaks_rule_inventory(config: bytes, lane: dict) -> dict:
     expected = lane.get("rule_ids")
     if not isinstance(expected, list) or not expected:
         return {"state": "UNAVAILABLE", "rule_ids": [], "sha256": None}
-    if _deep_audit_io.sha256_bytes(config) != lane["ruleset_sha256"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_RULESET", "pinned ruleset bytes differ"
-        )
+    if sha256_bytes(config) != lane["ruleset_sha256"]:
+        raise RuntimeAuditError("E_GITLEAKS_RULESET", "pinned ruleset bytes differ")
     if len(actual) != len(set(actual)) or set(actual) != set(expected):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_RULESET", "enabled rule inventory differs"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_RULESET", "enabled rule inventory differs")
     identity = {"ruleset_sha256": lane["ruleset_sha256"], "rule_ids": sorted(actual)}
     return {
         "state": "VERIFIED",
@@ -2075,13 +2032,11 @@ def _gitleaks_rule_ids(config: bytes) -> list[str]:
         rules = toml.loads(config.decode("utf-8"))["rules"]
         actual = [item["id"] for item in rules]
     except (UnicodeError, KeyError, TypeError, toml.TOMLDecodeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_GITLEAKS_RULESET", "pinned ruleset is malformed"
         ) from exc
     if not all(isinstance(rule_id, str) and rule_id for rule_id in actual):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_RULESET", "enabled rule inventory differs"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_RULESET", "enabled rule inventory differs")
     return actual
 
 
@@ -2093,9 +2048,7 @@ def _gitleaks_disable_rule(config: bytes, detector_rule_id: str) -> bytes:
         for item in re.finditer(rb"(?m)^\[\[rules\]\][\t ]*(?:\r?\n|$)", config)
     ]
     if not starts:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_MUTATION", "rules section missing"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_MUTATION", "rules section missing")
     chunks = [config[: starts[0]]]
     removed = 0
     for index, start in enumerate(starts):
@@ -2110,7 +2063,7 @@ def _gitleaks_disable_rule(config: bytes, detector_rule_id: str) -> bytes:
             TypeError,
             toml.TOMLDecodeError,
         ) as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_GITLEAKS_MUTATION", "rule block malformed"
             ) from exc
         if rule_id == detector_rule_id:
@@ -2121,9 +2074,7 @@ def _gitleaks_disable_rule(config: bytes, detector_rule_id: str) -> bytes:
     original_ids = _deep_audit_io._gitleaks_rule_ids(config)
     expected = [rule_id for rule_id in original_ids if rule_id != detector_rule_id]
     if removed != 1 or _deep_audit_io._gitleaks_rule_ids(mutated) != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_GITLEAKS_MUTATION", "mutation must disable one rule"
-        )
+        raise RuntimeAuditError("E_GITLEAKS_MUTATION", "mutation must disable one rule")
     return mutated
 
 
@@ -2134,7 +2085,7 @@ def _toml_parser():
         try:
             import tomli as tomllib
         except ModuleNotFoundError as exc:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_GITLEAKS_RULESET", "TOML parser is unavailable"
             ) from exc
     return tomllib
@@ -2148,19 +2099,17 @@ def _gitleaks_mutation_valid(
             _deep_audit_io._gitleaks_disable_rule(baseline, detector_rule_id)
             == effective
         )
-    except _deep_audit_io.RuntimeAuditError:
+    except RuntimeAuditError:
         return False
 
 
 def _fuzz_execution_contract(contract, source):
-    if source == _deep_audit_io.Path("/src"):
+    if source == Path("/src"):
         return contract
     bindings = {item["path"]: item for item in contract["inventory"]["files"]}
     names = _deep_audit_io._adapter_source_files(source)
     if not names or not names <= bindings.keys():
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CONTROL", "fixture source is not inventoried"
-        )
+        raise RuntimeAuditError("E_FUZZ_CONTROL", "fixture source is not inventoried")
     inventory = {
         **contract["inventory"],
         "files": [bindings[name] for name in sorted(names)],
@@ -2172,14 +2121,12 @@ def _fuzz_execution_contract(contract, source):
 def _fuzz_profile_preflight(profile, lane):
     if lane["engine"] != "atheris":
         return None
-    path = _deep_audit_io.Path("/opt/factory/rules/fuzz-control.json")
+    path = Path("/opt/factory/rules/fuzz-control.json")
     raw = path.read_bytes()
-    if _deep_audit_io.sha256_bytes(raw) != profile[
+    if sha256_bytes(raw) != profile[
         "ruleset_sha256"
     ] or _deep_audit_io._fuzz_control_ids(raw) != ["FUZZ_EXCEPTION"]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_FUZZ_CONTROL", "pinned baseline fuzz rule required"
-        )
+        raise RuntimeAuditError("E_FUZZ_CONTROL", "pinned baseline fuzz rule required")
     return path
 
 
@@ -2245,9 +2192,7 @@ def _osv_config_rule_ids(raw, lane):
     for rule, aliases in policy.get("advisory_aliases", {}).items():
         if raw == _deep_audit_io._osv_suppression_bytes(aliases):
             return [item for item in rules if item != rule]
-    raise _deep_audit_io.RuntimeAuditError(
-        "E_OSV_POLICY", "unapproved suppression config"
-    )
+    raise RuntimeAuditError("E_OSV_POLICY", "unapproved suppression config")
 
 
 def _osv_mutation_valid(baseline, effective, rule_id, lane):
@@ -2257,10 +2202,9 @@ def _osv_mutation_valid(baseline, effective, rule_id, lane):
         return (
             baseline == b"\n"
             and effective == _deep_audit_io._osv_suppression_bytes(aliases)
-            and _deep_audit_io.sha256_bytes(effective)
-            == lane["mutation_config_sha256"][rule_id]
+            and sha256_bytes(effective) == lane["mutation_config_sha256"][rule_id]
         )
-    except (KeyError, _deep_audit_io.RuntimeAuditError, TypeError, ValueError):
+    except (KeyError, RuntimeAuditError, TypeError, ValueError):
         return False
 
 
@@ -2272,10 +2216,10 @@ def _osv_profile_preflight(profile, lane):
         return
     try:
         policy = _deep_audit_io.local_file(
-            _deep_audit_io.Path("/opt/factory/rules"), "osv-scanner.toml"
+            Path("/opt/factory/rules"), "osv-scanner.toml"
         ).read_bytes()
-    except (OSError, _deep_audit_io.RuntimeAuditError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+    except (OSError, RuntimeAuditError) as exc:
+        raise RuntimeAuditError(
             "E_OSV_POLICY", "trusted OSV configuration unavailable"
         ) from exc
     _deep_audit_io._osv_policy_inputs(profile, policy)
@@ -2303,7 +2247,7 @@ def _osv_policy_inputs(profile, policy_bytes):
         "accepted_exit_codes": [0, 1],
     }
     if profile.get("commands") != [expected] or policy_bytes != b"\n":
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_OSV_POLICY", "baseline requires the trusted empty OSV configuration"
         )
 
@@ -2319,23 +2263,19 @@ def _trivy_policy_inputs(config, ignore, lane):
     policy = lane.get("native_policy")
     if policy is None:
         return
-    if _deep_audit_io.sha256_bytes(config) != policy.get(
-        "config_sha256"
-    ) or _deep_audit_io.sha256_bytes(ignore) != policy.get("baseline_ignore_sha256"):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "pinned Trivy policy bytes differ"
-        )
+    if sha256_bytes(config) != policy.get("config_sha256") or sha256_bytes(
+        ignore
+    ) != policy.get("baseline_ignore_sha256"):
+        raise RuntimeAuditError("E_TRIVY_POLICY", "pinned Trivy policy bytes differ")
     if _deep_audit_io._trivy_ignore_ids(ignore):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "baseline ignorefile must be empty"
-        )
+        raise RuntimeAuditError("E_TRIVY_POLICY", "baseline ignorefile must be empty")
 
 
 def _trivy_ignore_ids(config):
     try:
         text = config.decode("ascii")
     except (AttributeError, UnicodeDecodeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_POLICY", "Trivy ignorefile is malformed"
         ) from exc
     ids = text.splitlines()
@@ -2344,9 +2284,7 @@ def _trivy_ignore_ids(config):
     if ids != sorted(set(ids)) or any(
         _deep_audit_io._trivy_rule_id_valid(item) is False for item in ids
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_POLICY", "Trivy ignore IDs are invalid"
-        )
+        raise RuntimeAuditError("E_TRIVY_POLICY", "Trivy ignore IDs are invalid")
     return ids
 
 
@@ -2359,20 +2297,16 @@ def _trivy_rule_id_valid(rule_id):
 
 def _trivy_mutation(ignore, rule_id):
     if _deep_audit_io._trivy_ignore_ids(ignore):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_MUTATION", "baseline ignorefile is not empty"
-        )
+        raise RuntimeAuditError("E_TRIVY_MUTATION", "baseline ignorefile is not empty")
     if not _deep_audit_io._trivy_rule_id_valid(rule_id):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_TRIVY_MUTATION", "unsupported Trivy check ID"
-        )
+        raise RuntimeAuditError("E_TRIVY_MUTATION", "unsupported Trivy check ID")
     return f"{rule_id}\n".encode("ascii")
 
 
 def _trivy_mutation_valid(baseline, effective, rule_id):
     try:
         return _deep_audit_io._trivy_mutation(baseline, rule_id) == effective
-    except (_deep_audit_io.RuntimeAuditError, ValueError, TypeError):
+    except (RuntimeAuditError, ValueError, TypeError):
         return False
 
 
@@ -2387,7 +2321,7 @@ def _trivy_json_argv(sarif_argv, output_path):
         result[output_index] = str(output_path)
         result.insert(result.index("config") + 1, "--include-non-failures")
     except (ValueError, IndexError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_PROFILE", "pinned Trivy command differs"
         ) from exc
     return result
@@ -2396,12 +2330,12 @@ def _trivy_json_argv(sarif_argv, output_path):
 def _trivy_expected_ids(lane, disabled_rule_id):
     ids = lane.get("rule_ids")
     if not isinstance(ids, list) or not ids or ids != sorted(set(ids)):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_RULES", "signed Trivy check inventory is missing"
         )
     if disabled_rule_id is not None:
         if disabled_rule_id not in ids:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_TRIVY_MUTATION", "target is not a signed Trivy check"
             )
         ids = [item for item in ids if item != disabled_rule_id]
@@ -2411,7 +2345,7 @@ def _trivy_expected_ids(lane, disabled_rule_id):
 def _trivy_matrix_ids(matrix, expected_ids):
     observed_ids = set().union(*(set(rows) for rows in matrix.values()))
     if observed_ids != set(expected_ids):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_TRIVY_APPLICABILITY", "signed Trivy check IDs differ"
         )
 
@@ -2424,7 +2358,7 @@ def _semgrep_rule_sources(rule, sources):
         or not all(isinstance(language, str) for language in languages)
         or not set(languages) <= _deep_audit_io.SEMGREP_SOURCE_LANGUAGES
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_RULESET", "unsupported pinned rule languages"
         )
     return {
@@ -2442,17 +2376,17 @@ def _semgrep_scanned_sources(native, sources, lane):
         or native.get("version") != lane["tool_version"]
         or native.get("errors") != []
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "native report failed or version drifted"
         )
     paths = native.get("paths", {}).get("scanned")
     if not isinstance(paths, list) or len(paths) > len(sources):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "bounded native scanned paths required"
         )
     observed = [_deep_audit_io._native_source_path(path, sources) for path in paths]
     if len(set(observed)) != len(observed):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "duplicate native source execution"
         )
     return set(observed)
@@ -2462,26 +2396,20 @@ def _codeql_query_preflight(profile, source, scratch, remaining, *, engine="code
     if engine != "codeql":
         return None
     if remaining < 1:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_ADAPTER_TIMEOUT", "query resolution deadline exhausted"
         )
     commands = profile.get("commands")
     if not isinstance(commands, list) or len(commands) < 2:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "analyze command required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "analyze command required")
     command = commands[1]
     argv = command.get("argv") if isinstance(command, dict) else None
     if not isinstance(argv, list) or len(argv) < 5:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "bounded analyze argv required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "bounded analyze argv required")
     if argv[1:3] != ["database", "analyze"] or not isinstance(argv[4], str):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "native analyze suite required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "native analyze suite required")
     return _deep_audit_io.resolve_codeql_query_inventory(
-        argv[0], _deep_audit_io.Path(argv[4]), source, scratch, remaining
+        argv[0], Path(argv[4]), source, scratch, remaining
     )
 
 
@@ -2489,9 +2417,7 @@ def _codeql_suite_bytes(suite):
     with suite.open("rb") as stream:
         raw = stream.read(1_048_577)
     if len(raw) > 1_048_576 or suite.is_symlink():
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "bounded regular suite required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "bounded regular suite required")
     return raw
 
 
@@ -2499,105 +2425,86 @@ def resolve_codeql_query_inventory(codeql, suite, source, scratch, timeout):
     """Record native suite resolution and query bytes, not query execution coverage."""
     from .runtime_audit_process import run_bounded_command
 
-    timeout = _deep_audit_io.require_int(
-        timeout, "query resolution timeout", minimum=1, maximum=3600
-    )
-    suite = _deep_audit_io.local_file(
-        _deep_audit_io.Path(suite).parent, _deep_audit_io.Path(suite).name
-    )
+    timeout = require_int(timeout, "query resolution timeout", minimum=1, maximum=3600)
+    suite = _deep_audit_io.local_file(Path(suite).parent, Path(suite).name)
     suite_raw = _deep_audit_io._codeql_suite_bytes(suite)
-    run_root = _deep_audit_io.Path(scratch) / (
-        "query-resolution-" + _deep_audit_io.uuid.uuid4().hex
-    )
+    run_root = Path(scratch) / ("query-resolution-" + _deep_audit_io.uuid.uuid4().hex)
     run_root.mkdir()
     capture = run_root / "queries.json"
     argv = [str(codeql), "resolve", "queries", "--format=json", "--", str(suite)]
     deadline = _deep_audit_io.time.monotonic() + timeout
     facts = run_bounded_command(argv, source, timeout, run_root, stdout_path=capture)
     if _deep_audit_io._adapter_command_failed(facts, [0], deadline):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "native query resolution failed"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "native query resolution failed")
     with capture.open("rb") as stream:
         raw = stream.read(1_048_577)
-    if (
-        len(raw) > 1_048_576
-        or _deep_audit_io.sha256_bytes(raw) != facts["stdout_sha256"]
-    ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "query resolution output differs"
-        )
+    if len(raw) > 1_048_576 or sha256_bytes(raw) != facts["stdout_sha256"]:
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "query resolution output differs")
     try:
         paths = _deep_audit_io.json.loads(raw, parse_constant=_deep_audit_io._finite)
     except (ValueError, RecursionError, UnicodeError) as error:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_INVENTORY", "invalid query resolution JSON"
         ) from error
     queries = _deep_audit_io._codeql_resolved_queries(paths)
     if _deep_audit_io._codeql_suite_bytes(suite) != suite_raw:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "suite changed during resolution"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "suite changed during resolution")
     return dict(
         schema="factory.codeql-query-inventory.v1",
-        suite_sha256=_deep_audit_io.sha256_bytes(suite_raw),
+        suite_sha256=sha256_bytes(suite_raw),
         queries=queries,
         query_ids=_deep_audit_io._codeql_query_ids(queries),
         query_inventory_sha256=_deep_audit_io.digest(queries),
         argv=argv,
         argv_sha256=_deep_audit_io.digest(argv),
         execution=facts,
-        raw_resolution_sha256=_deep_audit_io.sha256_bytes(raw),
+        raw_resolution_sha256=sha256_bytes(raw),
         claim_boundary="Native suite selection and query content identity only; not execution or source coverage",
     )
 
 
 def _codeql_resolved_queries(paths):
     if not isinstance(paths, list) or not 1 <= len(paths) <= 1024:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_INVENTORY", "bounded nonempty query list required"
         )
     queries, total = {}, 0
-    root = _deep_audit_io.Path("/opt/codeql/codeql/qlpacks")
+    root = Path("/opt/codeql/codeql/qlpacks")
     for value in paths:
-        _deep_audit_io.require_str(value, "resolved query", maximum=2048)
-        path = _deep_audit_io.Path(value)
+        require_str(value, "resolved query", maximum=2048)
+        path = Path(value)
         try:
             relative = path.relative_to(root).as_posix()
         except ValueError as error:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_INVENTORY", "query is outside pinned packs"
             ) from error
-        _deep_audit_io.relative_path(relative)
+        relative_path(relative)
         if path.suffix != ".ql" or relative in queries:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_INVENTORY", "duplicate or non-query path"
-            )
+            raise RuntimeAuditError("E_CODEQL_INVENTORY", "duplicate or non-query path")
         with _deep_audit_io.local_file(root, relative).open("rb") as stream:
             raw = stream.read(1_048_577)
         total += len(raw)
         if len(raw) > 1_048_576 or total > 8_388_608:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_INVENTORY", "query content budget exceeded"
             )
-        queries[relative] = _deep_audit_io.sha256_bytes(raw)
+        queries[relative] = sha256_bytes(raw)
     return dict(sorted(queries.items()))
 
 
 def verify_codeql_query_isolation(baseline, mutated, target_query):
     """Require exactly one removed query and unchanged nonempty sentinel inventory."""
-    _deep_audit_io.relative_path(target_query)
+    relative_path(target_query)
     for inventory in (baseline, mutated):
         if not isinstance(inventory, dict) or not inventory:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_MUTATION", "query inventory required"
-            )
+            raise RuntimeAuditError("E_CODEQL_MUTATION", "query inventory required")
         for path, seal in inventory.items():
-            _deep_audit_io.relative_path(path)
-            _deep_audit_io.require_digest(seal, "query content hash")
+            relative_path(path)
+            require_digest(seal, "query content hash")
     expected = {path: seal for path, seal in baseline.items() if path != target_query}
     if target_query not in baseline or not expected or mutated != expected:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_MUTATION", "mutation must remove only target query"
         )
     return dict(
@@ -2608,21 +2515,21 @@ def verify_codeql_query_isolation(baseline, mutated, target_query):
 
 def _codeql_query_ids(queries):
     identifiers = {}
-    root = _deep_audit_io.Path("/opt/codeql/codeql/qlpacks")
+    root = Path("/opt/codeql/codeql/qlpacks")
     for path, expected in queries.items():
         with _deep_audit_io.local_file(root, path).open("rb") as stream:
             raw = stream.read(1_048_577)
-        if _deep_audit_io.sha256_bytes(raw) != expected:
-            raise _deep_audit_io.RuntimeAuditError(
+        if sha256_bytes(raw) != expected:
+            raise RuntimeAuditError(
                 "E_CODEQL_INVENTORY", "query changed during metadata read"
             )
         text = raw.decode("utf-8")
         ids = re.findall(r"(?m)^\s*\*\s*@id\s+([^\s]+)\s*$", text)
         if len(ids) != 1 or ids[0] in identifiers:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_INVENTORY", "unique native query ID required"
             )
-        _deep_audit_io.require_str(ids[0], "native query ID", maximum=256)
+        require_str(ids[0], "native query ID", maximum=256)
         identifiers[ids[0]] = path
     return dict(sorted(identifiers.items()))
 
@@ -2632,42 +2539,32 @@ def _codeql_selection_shape(inventory):
         not isinstance(inventory, dict)
         or inventory.get("schema") != "factory.codeql-query-inventory.v1"
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "native query inventory required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "native query inventory required")
     queries, identifiers = inventory.get("queries"), inventory.get("query_ids")
     if not isinstance(queries, dict) or not 1 <= len(queries) <= 1024:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "bounded query map required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "bounded query map required")
     for path, seal in queries.items():
-        _deep_audit_io.relative_path(path)
-        _deep_audit_io.require_digest(seal, "query content hash")
+        relative_path(path)
+        require_digest(seal, "query content hash")
         if path not in _FACTORY_CODEQL_QUERIES and (
             not path.startswith("codeql/") or not path.endswith(".ql")
         ):
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_INVENTORY", "pinned query path required"
-            )
+            raise RuntimeAuditError("E_CODEQL_INVENTORY", "pinned query path required")
     _deep_audit_io._codeql_selection_ids(identifiers, queries)
-    _deep_audit_io.require_digest(inventory.get("suite_sha256"), "suite hash")
+    require_digest(inventory.get("suite_sha256"), "suite hash")
     if inventory.get("query_inventory_sha256") != _deep_audit_io.digest(queries):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "query inventory hash differs"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "query inventory hash differs")
     return queries, identifiers
 
 
 def _codeql_selection_ids(identifiers, queries):
     if not isinstance(identifiers, dict) or len(identifiers) != len(queries):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "complete query ID map required"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "complete query ID map required")
     for rule_id, path in identifiers.items():
-        _deep_audit_io.require_str(rule_id, "native query ID", maximum=256)
-        _deep_audit_io.relative_path(path)
+        require_str(rule_id, "native query ID", maximum=256)
+        relative_path(path)
     if set(identifiers.values()) != set(queries):
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_CODEQL_INVENTORY", "one-to-one query ID mapping required"
         )
 
@@ -2677,16 +2574,14 @@ def verify_codeql_query_selection(inventory, *, baseline=None, disabled_rule_id=
     queries, identifiers = _deep_audit_io._codeql_selection_shape(inventory)
     if baseline is None:
         if disabled_rule_id is not None:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_MUTATION", "baseline required for mutation"
             )
         return
     original, original_ids = _deep_audit_io._codeql_selection_shape(baseline)
     if disabled_rule_id is not None:
         if disabled_rule_id not in original_ids:
-            raise _deep_audit_io.RuntimeAuditError(
-                "E_CODEQL_MUTATION", "target query ID absent"
-            )
+            raise RuntimeAuditError("E_CODEQL_MUTATION", "target query ID absent")
         _deep_audit_io.verify_codeql_query_isolation(
             original, queries, original_ids[disabled_rule_id]
         )
@@ -2696,13 +2591,11 @@ def verify_codeql_query_selection(inventory, *, baseline=None, disabled_rule_id=
     else:
         expected_ids = original_ids
         if queries != original or inventory["suite_sha256"] != baseline["suite_sha256"]:
-            raise _deep_audit_io.RuntimeAuditError(
+            raise RuntimeAuditError(
                 "E_CODEQL_INVENTORY", "baseline query selection differs"
             )
     if identifiers != expected_ids:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_CODEQL_INVENTORY", "query ID binding differs"
-        )
+        raise RuntimeAuditError("E_CODEQL_INVENTORY", "query ID binding differs")
 
 
 def _semgrep_rule_ids(config, *, mode=None):
@@ -2711,27 +2604,21 @@ def _semgrep_rule_ids(config, *, mode=None):
     try:
         rules = read_yaml(config)["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "invalid Semgrep rules"
-        ) from exc
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid Semgrep rules") from exc
     return _semgrep_inventory_ids(rules, mode=mode)
 
 
 def _semgrep_inventory_ids(rules: object, *, mode=None) -> list[str]:
     limit = 73 if mode == "sink-coverage" else 65
     if not isinstance(rules, list) or not 1 <= len(rules) <= limit:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "bounded Semgrep rules required"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "bounded Semgrep rules required")
     ids = [
-        _deep_audit_io.require_str(rule.get("id"), "rule id", maximum=256)
+        require_str(rule.get("id"), "rule id", maximum=256)
         for rule in rules
         if isinstance(rule, dict)
     ]
     if len(ids) != len(rules) or len(set(ids)) != len(ids):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_RULESET", "invalid Semgrep rule IDs"
-        )
+        raise RuntimeAuditError("E_SEMGREP_RULESET", "invalid Semgrep rule IDs")
     return sorted(ids)
 
 
@@ -2742,10 +2629,8 @@ def _semgrep_mutation_file(case, baseline, lane, obligation):
     expected = lane.get("mutation_config_sha256", {}).get(
         obligation["detector_rule_id"]
     )
-    if _deep_audit_io.sha256_bytes(mutation) != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_MUTATION", "signed target removal differs"
-        )
+    if sha256_bytes(mutation) != expected:
+        raise RuntimeAuditError("E_SEMGREP_MUTATION", "signed target removal differs")
     path = case / "mutation.yml"
     path.write_bytes(mutation)
     return path
@@ -2759,21 +2644,17 @@ def _semgrep_disable_rule_cached(config, rule_id, mode):
         document = read_yaml(config)
         rules = document["rules"]
     except (yaml.YAMLError, KeyError, TypeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_SEMGREP_MUTATION", "pinned ruleset malformed"
         ) from exc
     before = _semgrep_inventory_ids(rules, mode=mode)
     if before.count(rule_id) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_MUTATION", "target rule not unique"
-        )
+        raise RuntimeAuditError("E_SEMGREP_MUTATION", "target rule not unique")
     document["rules"] = [item for item in rules if item.get("id") != rule_id]
     mutated = yaml.safe_dump(document, sort_keys=True).encode("utf-8")
     expected = [item for item in before if item != rule_id]
     if _semgrep_rule_ids(mutated, mode=mode) != expected:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_SEMGREP_MUTATION", "mutation removed extra rules"
-        )
+        raise RuntimeAuditError("E_SEMGREP_MUTATION", "mutation removed extra rules")
     return mutated
 
 
@@ -2787,12 +2668,12 @@ def _semgrep_disable_rule(config, rule_id, *, mode=None):
 def _semgrep_mutation_valid(baseline, effective, rule_id, *, mode=None):
     try:
         return _semgrep_disable_rule(baseline, rule_id, mode=mode) == effective
-    except _deep_audit_io.RuntimeAuditError:
+    except RuntimeAuditError:
         return False
 
 
 def _runtime_ruleset_preflight(lane):
-    config_path = _deep_audit_io.Path("/opt/factory/rules/runtime-control.toml")
+    config_path = Path("/opt/factory/rules/runtime-control.toml")
     _deep_audit_io._runtime_rule_inventory(config_path.read_bytes(), lane)
 
 
@@ -2806,26 +2687,22 @@ def _runtime_rule_ids(config):
         rules = value.get("rules", [])
         actual = [item["id"] for item in rules]
     except (UnicodeError, KeyError, TypeError, ValueError, toml.TOMLDecodeError) as exc:
-        raise _deep_audit_io.RuntimeAuditError(
+        raise RuntimeAuditError(
             "E_RUNTIME_RULESET", "runtime controls are malformed"
         ) from exc
     if actual not in ([], ["RUNTIME_TEST_FAILURE"]):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_RULESET", "runtime rule inventory differs"
-        )
+        raise RuntimeAuditError("E_RUNTIME_RULESET", "runtime rule inventory differs")
     return actual
 
 
 def _runtime_rule_inventory(config, lane):
     actual = _deep_audit_io._runtime_rule_ids(config)
     if (
-        _deep_audit_io.sha256_bytes(config) != lane.get("ruleset_sha256")
+        sha256_bytes(config) != lane.get("ruleset_sha256")
         or lane.get("rule_ids") != ["RUNTIME_TEST_FAILURE"]
         or actual != lane["rule_ids"]
     ):
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_RULESET", "pinned runtime controls differ"
-        )
+        raise RuntimeAuditError("E_RUNTIME_RULESET", "pinned runtime controls differ")
     return {
         "state": "VERIFIED",
         "rule_ids": actual,
@@ -2845,17 +2722,13 @@ def _runtime_disable_rule(config, rule_id):
     if rule_id != "RUNTIME_TEST_FAILURE" or _deep_audit_io._runtime_rule_ids(
         config
     ) != [rule_id]:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_MUTATION", "exact runtime rule required"
-        )
+        raise RuntimeAuditError("E_RUNTIME_MUTATION", "exact runtime rule required")
     starts = [
         item.start()
         for item in re.finditer(rb"(?m)^\[\[rules\]\][\t ]*(?:\r?\n|$)", config)
     ]
     if len(starts) != 1:
-        raise _deep_audit_io.RuntimeAuditError(
-            "E_RUNTIME_MUTATION", "one runtime rule block required"
-        )
+        raise RuntimeAuditError("E_RUNTIME_MUTATION", "one runtime rule block required")
     return config[: starts[0]]
 
 

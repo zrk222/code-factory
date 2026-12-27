@@ -48,6 +48,7 @@ from .deep_audit_sarif import (
     _challenge_execution_gap,
     _challenge_gap,
     _local_semgrep_report,
+    _local_source_path,
 )
 from .runtime_audit_common import _validate_runner_facts
 from pathlib import PurePosixPath
@@ -2281,6 +2282,45 @@ def _semgrep_rule_groups(rules, lane, sources=None):
 
 
 _WINDOWS_RULE_OPTIONS = ("--jobs", "2", "--timeout", "30")
+_WINDOWS_TIMED = ("--jobs", "6", "--timeout", "30", "--x-ignore-semgrepignore-files")
+
+
+def _timed_rule_groups(rules, sources):
+    """Only share a parse when every rule targets exactly the same files."""
+    groups = {}
+    for i, rule in enumerate(rules):
+        paths = frozenset(audit_io._semgrep_rule_sources(rule, sources))
+        groups.setdefault(paths, (i, []))[1].append(rule)
+    return list(groups.values())
+
+
+def _rule_times(row, count):
+    for key in ("match_times", "parse_times"):
+        values = row.get(key)
+        if not isinstance(values, list) or len(values) != count:
+            return False
+        if not all(type(v) in (int, float) and 0 <= v < math.inf for v in values):
+            return False
+    return True
+
+
+def _verify_rule_times(native, group, scanned, context):
+    """Bind the native per-target timing matrix to every selected rule and path."""
+    if native.get("skipped_rules", []) != []:
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native engine skipped rules")
+    timing = native.get("time")
+    if not isinstance(timing, dict) or timing.get("rules") != [r["id"] for r in group]:
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "rule timing order differs")
+    rows = timing.get("targets")
+    if not isinstance(rows, list) or len(rows) != len(scanned):
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "rule timing coverage differs")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or not _rule_times(row, len(group)):
+            raise RuntimeAuditError("E_SEMGREP_EXECUTION", "invalid rule timing vector")
+        seen.add(_local_source_path(row.get("path"), scanned, context))
+    if seen != scanned:
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "rule timing paths differ")
 
 
 def _windows_rule_options(context):
@@ -2300,6 +2340,8 @@ def _windows_rule_options(context):
         return ()
 
     _semgrep_challenge_command(profile, execution_context=context)
+    if "--x-ignore-semgrepignore-files" in argv:
+        return (*_WINDOWS_TIMED, "--time")
     return _WINDOWS_RULE_OPTIONS
 
 
@@ -2355,8 +2397,13 @@ def _semgrep_rule_runs(
                 "E_LOCAL_CONTEXT", "actual source or scratch role differs"
             )
     deadline = started + lane["timeout_seconds"]
-    groups = _semgrep_rule_groups(rules, lane, sources)
     scheduling = _windows_rule_options(execution_context)
+    timed = "--time" in scheduling
+    groups = (
+        _timed_rule_groups(rules, sources)
+        if timed
+        else _semgrep_rule_groups(rules, lane, sources)
+    )
 
     def execute(item, barrier):
         index, group = item
@@ -2427,7 +2474,7 @@ def _semgrep_rule_runs(
         }
 
     observations = _ordered_rule_runs(groups, execute, bool(scheduling), cancelled)
-    version = 2 if len(groups) < len(rules) else 1
+    version = 3 if timed else 2 if len(groups) < len(rules) else 1
     return {
         "schema": f"factory.semgrep-rule-execution.v{version}",
         "observations": observations,
@@ -2485,7 +2532,10 @@ def verify_semgrep_rule_execution(
     """Replay findings from pinned rules and per-rule JSON."""
 
     execution_context = _local_execution_context(execution_context, lane)
-    groups, observations = audit_io._semgrep_evidence_inputs(evidence, lane, sources)
+    timed = "--time" in _windows_rule_options(execution_context)
+    groups, observations = audit_io._semgrep_evidence_inputs(
+        evidence, lane, sources, timed=timed
+    )
     findings, dispositions = [], []
     for (index, group), observation in zip(groups, observations):
         audit_io._semgrep_observation_identity(
@@ -2502,21 +2552,19 @@ def verify_semgrep_rule_execution(
         native = observation["native_report"]
         if execution_context:
             native = _local_semgrep_report(native, sources, execution_context)
-        single_rule = len(group) == 1
-        expected = (
-            audit_io._semgrep_rule_sources(group[0], sources) if single_rule else set()
-        )
+        expected = audit_io._semgrep_rule_sources(group[0], sources)
         excluded = _semgrep_rule_exclusions(group[0], expected, lane)
         scanned = audit_io._semgrep_scanned_sources(native, sources, lane)
         if scanned != expected - excluded or (
-            not single_rule and native.get("results") != []
+            not scanned and native.get("results") != []
         ):
             raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "native source execution differs"
             )
-        findings.extend(
-            audit_io._semgrep_json_findings(native, group[0]["id"], scanned)
-        )
+        if timed and scanned:
+            _verify_rule_times(native, group, scanned, execution_context)
+        allowed = frozenset(rule["id"] for rule in group)
+        findings.extend(audit_io._semgrep_json_findings(native, allowed, scanned))
         not_applicable_sources = sorted(set(sources) - scanned)
         dispositions.extend(
             {
@@ -2539,7 +2587,7 @@ def verify_semgrep_rule_execution(
     return {"state": "VERIFIED", "rules": dispositions, "findings": len(findings)}
 
 
-def _semgrep_evidence_inputs(evidence, lane, sources):
+def _semgrep_evidence_inputs(evidence, lane, sources, *, timed=False):
     if (
         not isinstance(evidence, dict)
         or set(evidence) != {"schema", "ruleset_base64", "observations"}
@@ -2547,6 +2595,7 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
         not in (
             "factory.semgrep-rule-execution.v1",
             "factory.semgrep-rule-execution.v2",
+            "factory.semgrep-rule-execution.v3",
         )
     ):
         raise RuntimeAuditError("E_SEMGREP_EXECUTION", "native rule evidence missing")
@@ -2559,8 +2608,14 @@ def _semgrep_evidence_inputs(evidence, lane, sources):
         raise RuntimeAuditError(
             "E_SEMGREP_EXECUTION", "bounded source inventory required"
         )
+    if timed != (evidence["schema"] == "factory.semgrep-rule-execution.v3"):
+        raise RuntimeAuditError("E_SEMGREP_EXECUTION", "timed profile differs")
     grouped = evidence["schema"] == "factory.semgrep-rule-execution.v2"
-    groups = _semgrep_rule_groups(rules, lane, sources if grouped else None)
+    groups = (
+        _timed_rule_groups(rules, sources)
+        if timed
+        else _semgrep_rule_groups(rules, lane, sources if grouped else None)
+    )
     observations = evidence["observations"]
     if (
         not isinstance(observations, list)

@@ -4368,6 +4368,7 @@ def _semgrep_finding_span(start_line, start_column, end_line, end_column):
 
 
 def _semgrep_json_findings(native, rule_id, sources):
+    allowed = rule_id if isinstance(rule_id, frozenset) else (rule_id,)
     results = native.get("results")
     if not isinstance(results, list) or len(results) > 20_000:
         raise RuntimeAuditError(
@@ -4375,7 +4376,8 @@ def _semgrep_json_findings(native, rule_id, sources):
         )
     findings = []
     for result in results:
-        if not isinstance(result, dict) or result.get("check_id") != rule_id:
+        rule_id = result.get("check_id") if isinstance(result, dict) else None
+        if not isinstance(rule_id, str) or rule_id not in allowed:
             raise RuntimeAuditError(
                 "E_SEMGREP_EXECUTION", "unselected detector finding"
             )
@@ -5263,6 +5265,7 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
     from .deep_audit_attestation import (
         _OPENGREP_VERSIONS,
         _WINDOWS_RULE_OPTIONS,
+        _WINDOWS_TIMED,
         _php_interfile_flags,
         _semgrep_rules_path,
     )
@@ -5300,7 +5303,11 @@ def _semgrep_challenge_command(profile, *, execution_context=None):
         expected[expected.index("--config") + 1] = execution_context["rules_path"]
         if _windows_scheduling_profile(execution_context, profile, argv):
             pos = expected.index("--config")
-            expected[pos:pos] = _WINDOWS_RULE_OPTIONS
+            expected[pos:pos] = (
+                _WINDOWS_TIMED
+                if "--x-ignore-semgrepignore-files" in argv
+                else _WINDOWS_RULE_OPTIONS
+            )
     if argv != expected:
         raise RuntimeAuditError("E_SEMGREP_PROFILE", "pinned command differs")
     result = list(argv)

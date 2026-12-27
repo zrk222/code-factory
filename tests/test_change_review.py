@@ -3053,6 +3053,87 @@ def test_windows_native_schedule_requires_the_exact_signed_profile(tmp_path):
     with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
         _semgrep_challenge_command(profile, execution_context=context)
 
+    options = ("--jobs", "6", "--timeout", "30", "--x-ignore-semgrepignore-files")
+    command[6:10] = options
+    raw = json.dumps(profile).encode()
+    file.write_bytes(raw)
+    context["profile_sha256"] = hashlib.sha256(raw).hexdigest()
+    assert _windows_rule_options(context) == (*options, "--time")
+    command[7] = "5"
+    raw = json.dumps(profile).encode()
+    file.write_bytes(raw)
+    context["profile_sha256"] = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(RuntimeAuditError, match="E_SEMGREP_PROFILE"):
+        _windows_rule_options(context)
+
+
+def test_timed_rules_group_by_exact_source_set_in_first_seen_order():
+    from factoryline.deep_audit_attestation import _timed_rule_groups
+
+    rules = [
+        {"id": str(i), "languages": languages}
+        for i, languages in enumerate(
+            [["python"], ["ruby"], ["javascript"], ["python", "php"], ["go"]]
+        )
+    ]
+    sources = {"a.py": {}, "b.js": {}}
+    assert _timed_rule_groups(rules, sources) == [
+        (0, [rules[0], rules[3]]),
+        (1, [rules[1], rules[4]]),
+        (2, [rules[2]]),
+    ]
+
+
+def test_timed_rule_targets_require_exact_paths_and_ordered_ids(tmp_path):
+    from factoryline.deep_audit_attestation import _verify_rule_times
+
+    *_, context = _local_semgrep_admission_fixture()
+    context.update(
+        source_root=str(tmp_path), path_flavor="windows" if tmp_path.drive else "posix"
+    )
+    scanned = {"a.py", "b.py"}
+    group = [{"id": "one"}, {"id": "two"}]
+    ids = [rule["id"] for rule in group]
+    for path in scanned:
+        (tmp_path / path).write_text("pass")
+    rows = [
+        dict(path=path, parse_times=[0, 0.125], match_times=[0.25, 0])
+        for path in sorted(scanned)
+    ]
+    valid = dict(rules=ids, targets=rows)
+    _verify_rule_times({"time": valid}, group, scanned, context)
+    for skipped in ([{"rule_id": ids[1]}], None, {}):
+        with pytest.raises(RuntimeAuditError, match="native engine skipped rules"):
+            _verify_rule_times(
+                {"time": valid, "skipped_rules": skipped}, group, scanned, context
+            )
+    for invalid in (
+        {},
+        dict(valid, rules=ids[::-1]),
+        dict(valid, targets=rows[:1]),
+        dict(valid, targets=rows + rows[:1]),
+        dict(valid, targets=[rows[0], rows[0]]),
+        dict(valid, targets=[rows[0], dict(rows[1], path="other.py")]),
+    ):
+        with pytest.raises(RuntimeAuditError):
+            _verify_rule_times({"time": invalid}, group, scanned, context)
+    for key in ("parse_times", "match_times"):
+        for bad in (
+            None,
+            [0],
+            [0, 1, 2],
+            [0, True],
+            ["1", 0],
+            [-1, 0],
+            [0, float("inf")],
+            [float("nan"), 0],
+        ):
+            targets = [dict(rows[0], **{key: bad}), rows[1]]
+            with pytest.raises(RuntimeAuditError):
+                _verify_rule_times(
+                    {"time": dict(valid, targets=targets)}, group, scanned, context
+                )
+
 
 def test_local_rule_runner_threads_scoped_cwd_and_cancellation(tmp_path, monkeypatch):
     import base64
