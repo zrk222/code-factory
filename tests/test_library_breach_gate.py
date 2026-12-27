@@ -138,6 +138,42 @@ def test_uncovered_manifest_cannot_borrow_another_result(tmp_path, content):
     assert set(report["manifest_sha256"]) == {str(valid)}
 
 
+@pytest.mark.parametrize("name", ["package.json", "pyproject.toml", "notes.txt"])
+def test_unknown_manifest_format_never_reaches_lookup_or_earns_a_pin(tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(b"private-label==1.0\n")
+    fetch = fake_osv()
+    report = lb.check_manifests([path], fetch=fetch)
+    assert report["manifests"] == [str(path)]
+    assert not fetch.calls and not report["checked"] and not report["manifest_sha256"]
+    assert not lb.gate(report, fail_closed=True)
+    with pytest.raises(ValueError, match="unsupported"):
+        lb.parse_manifest(path)
+
+
+def test_scan_inventories_nested_dependency_inputs_without_worker_credit(tmp_path):
+    from factoryline.adoption import run_repo_scan
+
+    sub = tmp_path / "service"
+    sub.mkdir()
+    (sub / "Requirements-CI.txt").write_bytes(b"helper==1\n")
+    (sub / "composer.lock").write_bytes(b'{"packages":[],"packages-dev":[]}\n')
+    (sub / "requirements-dev.txt.bak").write_bytes(b"private-label==1.0\n")
+    result = run_repo_scan(tmp_path, deep=True)
+    lane = next(
+        row
+        for row in result["deep_audit"]["lanes"]
+        if row["measurement_id"] == "dependencies_and_supply_chain"
+    )
+    assert lane["result"]["manifests"] == [
+        "service/Requirements-CI.txt",
+        "service/composer.lock",
+    ]
+    assert lane["state"] == "NOT_MEASURED"
+    assert result["local_inputs"]["dependencies"]["discovered"] == 2
+    assert result["local_inputs"]["dependencies"]["authority"] == "none"
+
+
 def test_missing_or_non_version_lock_entries_are_never_sent(tmp_path):
     npm = tmp_path / "package-lock.json"
     npm.write_text(

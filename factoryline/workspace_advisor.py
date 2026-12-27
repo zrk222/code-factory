@@ -66,26 +66,27 @@ _MANIFESTS = {
 
 
 def _manifest_paths(root: Path) -> list[str]:
-    names = (
+    names = {
         "pyproject.toml",
-        "requirements.txt",
         "requirements.lock",
         "poetry.lock",
         "uv.lock",
-        "Pipfile.lock",
+        "pipfile.lock",
         "package.json",
         "package-lock.json",
         "pnpm-lock.yaml",
         "yarn.lock",
         "go.mod",
         "go.sum",
-        "Cargo.toml",
-        "Cargo.lock",
+        "cargo.toml",
+        "cargo.lock",
+        "composer.json",
+        "composer.lock",
         "pom.xml",
         "build.gradle",
         "build.gradle.kts",
-        "Gemfile.lock",
-    )
+        "gemfile.lock",
+    }
     ignored = {".git", ".factory", ".venv", "venv", "node_modules", "dist", "build"}
     found: list[str] = []
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
@@ -95,9 +96,13 @@ def _manifest_paths(root: Path) -> list[str]:
             if name not in ignored and not (Path(directory) / name).is_symlink()
         )
         for name in sorted(filenames):
-            path = Path(directory) / name
-            if name in names and not path.is_symlink():
-                found.append(path.relative_to(root).as_posix())
+            key = name.lower()
+            if key in names or (
+                key.startswith("requirements") and key.endswith(".txt")
+            ):
+                path = Path(directory) / name
+                if not path.is_symlink():
+                    found.append(path.relative_to(root).as_posix())
     return sorted(found)
 
 

@@ -253,6 +253,8 @@ def parse_manifest(path: Path) -> list[tuple[str, str, str]]:
 
 
 def _parse_text(name: str, text: str):
+    if not _manifest_name(name):
+        raise ValueError("unsupported dependency manifest")
     if name == "package-lock.json":
         return parse_package_lock(text)
     if name == "pipfile.lock":
@@ -411,10 +413,12 @@ def check_manifests(paths: Iterable[Path], **kw) -> dict:
     pairs, used, pins = [], [], {}
     for path in map(Path, paths):
         used.append(str(path))
+        name = path.name.lower()
+        if not _manifest_name(name):
+            continue
         if path.is_symlink() or path.resolve() != path.absolute() or not path.is_file():
             continue
         data = path.read_bytes()
-        name = path.name.lower()
         try:
             text = data.decode("utf-8-sig")
             parsed = _parse_text(name, text)
