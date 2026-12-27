@@ -34,11 +34,7 @@ from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
 from ..protocol import POLYGLOT_SUFFIXES, _scan_auth_key, polyglot_language
-from ..runtime_audit_process import (
-    git_inventory_names,
-    source_language,
-    structured_text_shape,
-)
+from ..runtime_audit_process import git_inventory_names, source_language
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
@@ -1605,9 +1601,6 @@ def _named_policy(name, text, language, ext, row):
     )
     if matched := _text_format_policy(name, text, ext, row, helpers):
         return matched
-    if ext == ".txt" and (shape := structured_text_shape(text)):
-        kind, row["rules_checked"] = shape
-        return kind, _markdown_policy(text)
     return _policy_checks(text, language, ext, row)
 
 

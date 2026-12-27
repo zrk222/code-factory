@@ -1376,53 +1376,6 @@ def _pinned_staged_node(root, *extra_paths, tool="NODE"):
     return node, pin
 
 
-def _checked_php(paths, row, scope, compiler, capture, fully_checked):
-    """Bind every PHP lint to the literal-policy report and regular index blobs."""
-    if not os.getenv("FACTORY_STAGED_PHP") or not os.getenv(
-        "FACTORY_STAGED_PHP_SHA256"
-    ):
-        return False
-    names = [p for p in paths if Path(p).suffix.lower() == ".php"]
-    policy = row.get("file_policy", {})
-    integrity = row.get("text_integrity", {})
-    if (
-        not scope
-        or not 0 < len(names) <= 32
-        or not fully_checked(row, len(names), "source", "literal_policy")
-    ):
-        return False
-    if policy.get("state") != "OBSERVED" or integrity.get("findings") != []:
-        return False
-    files = {f["path"]: f for f in policy["files"]}
-    if len(files) != len(policy["files"]) or set(files) != set(paths):
-        return False
-    blobs = capture(*compiler, names, scope, None, "PHP")
-    if set(blobs) != set(names) or not all(
-        _php_input(files[n], raw) for n, raw in blobs.items()
-    ):
-        return False
-    pins = {_lint_staged_php(raw, *compiler) for raw in blobs.values()}
-    if len(pins) != 1:
-        return False
-    row["php"] = {
-        "files": {name: files[name]["sha256"] for name in names},
-        "php_sha256": pins.pop(),
-        "executed": False,
-    }
-    return True
-
-
-def _php_input(item, raw):
-    return (
-        item.get("language") == "php"
-        and item.get("handling") == "literal_policy"
-        and item.get("bytes") == len(raw)
-        and b"\0" not in raw
-        and raw.lstrip().startswith(b"<?php")
-        and sha256_hex(raw) == item.get("sha256")
-    )
-
-
 def _lint_staged_php(raw, root, deadline):
     from .repo_coordination import _remaining
 

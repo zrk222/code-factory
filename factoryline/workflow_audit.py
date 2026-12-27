@@ -24,7 +24,6 @@ from .release_route_integrity import (
 )
 from .security_sensors import scan_prompt_injection_and_bidi
 from .security_sensors.fast_checks import _policy_xml, _html_policy
-from .assembly_process import _checked_php
 from .journey_proof import (
     AUTHORITY,
     JourneyProofError,
@@ -429,12 +428,12 @@ def _metadata_only(names, row, scope, compiler, capture):
     return True
 
 
-def remaining_php(other, paths, row, policy, scan, compiler, capture):
+def remaining_php(other, paths, row, policy, scan, compiler, capture, check_php):
     """Keep PHP gaps until every selected blob passes a pinned syntax check."""
     row.pop("php", None)
     if compiler and policy in ("warn", "observe") and ".php" in other:
         scope = (scan or {}).get("staged_scope")
-        if _checked_php(paths, row, scope, compiler, capture, _document_fully_checked):
+        if check_php(paths, row, scope, compiler, capture, _document_fully_checked):
             return [ext for ext in other if ext != ".php"]
     return other
 

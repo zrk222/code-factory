@@ -14,7 +14,7 @@ import ctypes
 import io
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -25,6 +25,7 @@ from typing import Any, Iterable
 from . import canonical_json_bytes as _canonical
 from . import canonical_or_bytes_sha as _sha
 from . import file_sha256 as _file_sha
+from . import assembly_process
 from .assembly_process import _pinned_staged_node, _run_staged_node
 from . import CodedMessageError
 from .proof_delta_telemetry import (
@@ -35,8 +36,6 @@ from .proof_delta_telemetry import (
     _legacy_static_finding_id as _legacy_static_finding_id,
     _normalized_code_span as _normalized_code_span,
 )
-from datetime import date
-from datetime import timedelta
 from itertools import islice
 
 try:
@@ -1795,6 +1794,51 @@ def _staged_js_blobs(root, deadline, paths, scope):
     )
 
 
+def _checked_php(paths, row, scope, compiler, capture, fully_checked):
+    """Bind every PHP lint to the literal-policy report and regular index blobs."""
+    if not all(map(os.getenv, ("FACTORY_STAGED_PHP", "FACTORY_STAGED_PHP_SHA256"))):
+        return False
+    names = [p for p in paths if Path(p).suffix.lower() == ".php"]
+    policy = row.get("file_policy", {})
+    integrity = row.get("text_integrity", {})
+    if (
+        not scope
+        or not 0 < len(names) <= 32
+        or not fully_checked(row, len(names), "source", "literal_policy")
+    ):
+        return False
+    if policy.get("state") != "OBSERVED" or integrity.get("findings") != []:
+        return False
+    files = {f["path"]: f for f in policy["files"]}
+    if len(files) != len(policy["files"]) or set(files) != set(paths):
+        return False
+    blobs = capture(*compiler, names, scope, None, "PHP")
+    if set(blobs) != set(names) or not all(
+        _php_input(files[n], raw) for n, raw in blobs.items()
+    ):
+        return False
+    pins = {assembly_process._lint_staged_php(raw, *compiler) for raw in blobs.values()}
+    if len(pins) != 1:
+        return False
+    row["php"] = {
+        "files": {name: files[name]["sha256"] for name in names},
+        "php_sha256": pins.pop(),
+        "executed": False,
+    }
+    return True
+
+
+def _php_input(item, raw):
+    return (
+        item.get("language") == "php"
+        and item.get("handling") == "literal_policy"
+        and item.get("bytes") == len(raw)
+        and b"\0" not in raw
+        and raw.lstrip().startswith(b"<?php")
+        and sha256(raw).hexdigest() == item.get("sha256")
+    )
+
+
 def document_and_language_gaps(
     other, paths, row, policy, scan, compiler, validate, review=None
 ):
@@ -1812,7 +1856,9 @@ def discharge_checked_markdown(
     from .workflow_audit import checked_markdown, remaining_php
 
     capture = _staged_source_blobs
-    other = remaining_php(other, paths, row, policy, scan, compiler, capture)
+    other = remaining_php(
+        other, paths, row, policy, scan, compiler, capture, _checked_php
+    )
     return checked_markdown(
         other, paths, row, policy, scan, compiler, capture, validate, review
     )

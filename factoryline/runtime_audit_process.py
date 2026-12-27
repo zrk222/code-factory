@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import re
@@ -120,48 +119,6 @@ def source_language(name: str, raw: bytes) -> str:
     web = re.match(rb"(?i)[\s\xef\xbb\xbf]*<!doctype html\b", raw[:82])
     other = "web" if web else "unknown"
     return LANGUAGE_BY_SUFFIX.get(suffix, "ruby" if base == "gemfile" else other)
-
-
-def structured_text_shape(text: str) -> tuple[str, int] | None:
-    """Recognize Python modules and titled prose only after named formats decline."""
-    if len(text) > 65536:
-        return None
-    imports = re.search(r"^(?:from |import )", text, re.M)
-    if imports and re.search(r"^(?:async )?def ", text, re.M):
-        return _python_text_shape(text)
-    return _titled_prose_shape(text)
-
-
-def _titled_prose_shape(text: str) -> tuple[str, int] | None:
-    lines = text.splitlines()
-    title = r"[^\W\d_][\w -]{0,79}"
-    if len(lines) < 3 or lines[1].strip() or not re.fullmatch(title, lines[0]):
-        return None
-    body = [line.strip() for line in lines[2:] if line.strip()]
-    if not body or not body[-1].endswith((".", "!", "?")):
-        return None
-    if not all(
-        line[0].isalpha() and re.fullmatch(r"[\w ,.!?;:'’() -]+", line) for line in body
-    ):
-        return None
-    return "titled_prose", len(body) + 1
-
-
-def _python_text_shape(text: str) -> tuple[str, int] | None:
-    try:
-        module = ast.parse(text)
-        # The parser accepts some invalid scopes, including a module-level return.
-        compile(module, "<policy text>", "exec", dont_inherit=True)
-    except SyntaxError as exc:
-        error = ValueError("invalid Python source")
-        error.lineno = exc.lineno
-        raise error from None
-    if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in module.body):
-        return None
-    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
-    if not any(isinstance(node, functions) for node in module.body):
-        return None
-    return "python_source_text", len(module.body)
 
 
 def git_inventory_names(

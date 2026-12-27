@@ -11,6 +11,7 @@ import re
 import stat
 from typing import Any
 from .runtime_audit_process import git_inventory_names
+from .runtime_audit_policy import structured_text_shape
 from .worker_budget import optimal_worker_count, ordered_work
 from .security_sensors.core import EXT_LANG
 from . import read_bounded
@@ -707,20 +708,15 @@ _RULE_ID_TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
 _LICENSE_NAMES = frozenset({"license", "license-apache", "license-mit", "notice"})
 
 
-_TXT_SUFFIX_TAGS = (
-    ("-license", "license"),
-    ("-identities", "identities"),
-    ("-ignore", "ignore"),
-    ("-table", "table"),
-)
+_TXT_SUFFIX_TAGS = ("license", "identities", "ignore", "table")
 
 
 def _txt_format_tag(name: str) -> str:
     if not name.endswith(".txt"):
         return ""
     stem = name[:-4]
-    for suffix, tag in _TXT_SUFFIX_TAGS:
-        if stem.endswith(suffix):
+    for tag in _TXT_SUFFIX_TAGS:
+        if stem.endswith("-" + tag):
             return tag
     if stem == "prompt" or "_prompt" in stem or stem.endswith("-prompt"):
         return "prompt"
@@ -980,10 +976,12 @@ def _text_format_policy(name: str, text: str, ext: str, row: dict, helpers):
     if ext == ".log":
         return _plain_text_policy("log_text", text, row, cred_re)
     if ext == ".txt":
-        return _txt_policy(_txt_format_tag(name), text, row, cred_re, policy_yaml)
+        return _txt_policy(
+            _txt_format_tag(name), text, row, cred_re, policy_yaml, markdown_policy
+        )
 
 
-def _txt_policy(tag, text, row, cred_re, policy_yaml):
+def _txt_policy(tag, text, row, cred_re, policy_yaml, markdown):
     handlers = dict(
         identities=_identities_policy, table=_text_table_policy, prompt=_prompt_policy
     )
@@ -997,3 +995,6 @@ def _txt_policy(tag, text, row, cred_re, policy_yaml):
         return "yaml", list(policy_yaml(text))
     if "ruleid:" in text or "ok:" in text:
         return _rule_fixture_policy(text, row, cred_re)
+    if shape := structured_text_shape(text):
+        kind, row["rules_checked"] = shape
+        return kind, markdown(text)
