@@ -15,13 +15,13 @@ from threading import RLock
 import json
 import os
 import re
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import chain, islice
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from ..runtime_audit_process import sensor_language, shell_launcher
+from ..runtime_audit_process import regular_target_within, source_language
 
 try:
     import msvcrt
@@ -68,80 +68,73 @@ def _disk_cache_file_lock(cache_path: Path):
             fh.close()
 
 
+_error = partial(dict, severity="error")
+_warning = partial(dict, severity="warning")
+
 # Each rule: rule_id, severity, cwe, message, pattern; optional `unless` is a
 # regex that suppresses the finding when it matches the same line (e.g. an
 # integer cast on the input). Configuration rules use lexical context below.
 RULES: dict[str, list[dict]] = {
     "php": [
-        dict(
+        _error(
             rule_id="PHP-EVAL-001",
-            severity="error",
             cwe="95",
             message="PHP eval on potentially untrusted input",
             pattern=r"\beval\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
         ),
-        dict(
+        _error(
             rule_id="PHP-SQLI-002",
-            severity="error",
             cwe="89",
             message="SQL string built by direct superglobal interpolation",
             pattern=r"(SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,200}\$_(GET|POST|REQUEST)",
             unless=r"\b(intval|floatval|absint|prepare|real_escape_string|quote)\s*\(|\((int|float)\)",
         ),
-        dict(
+        _warning(
             rule_id="PHP-UNSERIALIZE-003",
-            severity="warning",
             cwe="502",
             message="unserialize() on request input (object injection)",
             pattern=r"\bunserialize\s*\(\s*\$_(GET|POST|REQUEST|COOKIE)",
         ),
-        dict(
+        _warning(
             rule_id="PHP-XSS-004",
-            severity="warning",
             cwe="79",
             message="superglobal echoed without htmlspecialchars",
             pattern=r"echo\s+\$_(GET|POST|REQUEST|SERVER\['PHP_SELF'\])",
         ),
-        dict(
+        _error(
             rule_id="PHP-CMD-005",
-            severity="error",
             cwe="78",
             message="shell command composed from request input",
             pattern=r"(shell_exec|system|passthru|exec)\s*\([^)]*\$_(GET|POST|REQUEST)",
         ),
-        dict(
+        _error(
             rule_id="PHP-INCL-006",
-            severity="error",
             cwe="98",
             message="dynamic include/require of request-controlled path (RFI/LFI)",
             pattern=r"(include|require)(_once)?\s*\(?\s*\$_(GET|POST|REQUEST)",
         ),
-        dict(
+        _warning(
             rule_id="PHP-CRYPTO-007",
-            severity="warning",
             cwe="327",
             message="weak hash (md5/sha1) used on password-ish variable",
             pattern=r"\b(md5|sha1)\s*\(\s*\$(passwd|password|pwd|hash)",
         ),
-        dict(
+        _warning(
             rule_id="PHP-EXTRACT-008",
-            severity="warning",
             cwe="15",
             message="extract() on superglobal enables variable overwrite",
             pattern=r"\bextract\s*\(\s*\$_(GET|POST|REQUEST)",
         ),
     ],
     "ts_js": [
-        dict(
+        _error(
             rule_id="TSJS-EVAL-001",
-            severity="error",
             cwe="95",
             message="eval/Function constructor on dynamic input",
             pattern=r"\b(eval\s*\(|new\s+Function\s*\()",
         ),
-        dict(
+        _error(
             rule_id="TSJS-SQLI-007",
-            severity="error",
             cwe="89",
             message="SQL built with a dynamic value. Bind parameters separately.",
             pattern=(
@@ -151,31 +144,27 @@ RULES: dict[str, list[dict]] = {
             ),
             unless=r"^\s*(?://|/\*|\*)",
         ),
-        dict(
+        _warning(
             rule_id="TSJS-DHI-002",
             prefilter="dangerouslySetInnerHTML",
-            severity="warning",
             cwe="79",
             message="dangerouslySetInnerHTML with non-static value",
             pattern=r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*(?!['\"]).",
         ),
-        dict(
+        _error(
             rule_id="TSJS-SHELL-003",
-            severity="error",
             cwe="78",
             message="child_process with shell:true invites injection",
             pattern=r"(exec|spawn)s?(Sync)?\s*\([^)]*shell\s*:\s*true",
         ),
-        dict(
+        _warning(
             rule_id="TSJS-PROTO-004",
-            severity="warning",
             cwe="1321",
             message="recursive merge without __proto__ guard (prototype pollution)",
             pattern=r"\b(deepMerge|deepClone|deepExtend|mergeDeep)\b",
         ),
-        dict(
+        _error(
             rule_id="TSJS-JWT-005",
-            severity="error",
             cwe="347",
             message="JWT verification accepting arbitrary algorithms",
             pattern=r"jwt\.verify\s*\([^)]*algorithms\s*:\s*\[\s*['\"]none",
@@ -189,75 +178,65 @@ RULES: dict[str, list[dict]] = {
         ),
     ],
     "ruby": [
-        dict(
+        _error(
             rule_id="RB-OPEN-001",
-            severity="error",
             cwe="78",
             message="Kernel#open with interpolated input (command injection)",
             pattern=r"(?:^|[^\w.])open\s*\(\s*[\"'](?:\s*\||[^\"']*#\{)",
         ),
-        dict(
+        _error(
             rule_id="RB-YAML-002",
-            severity="error",
             cwe="502",
             message="YAML.load without safe mode (object deserialization)",
             pattern=r"\bYAML\.load(?:[\s(]|$)",
         ),
-        dict(
+        _error(
             rule_id="RB-SQLI-003",
-            severity="error",
             cwe="89",
             message="string-interpolated ActiveRecord where/order",
             pattern=r"\.(where|order|pluck)\s*\(\s*[\"'][^\"']*#\{",
         ),
-        dict(
+        _warning(
             rule_id="RB-ERB-004",
-            severity="warning",
             cwe="79",
             message="raw/ERB output escaped=false",
             pattern=r"\.html_safe\b|\braw\s*\(?\s*params\b",
         ),
-        dict(
+        _warning(
             rule_id="RB-TLS-005",
-            severity="warning",
             cwe="295",
             message="TLS verification disabled on Net::HTTP",
             pattern=r"verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE",
         ),
     ],
     "go": [
-        dict(
+        _error(
             rule_id="GO-TEMPL-001",
-            severity="error",
             cwe="79",
             message="text/template used where HTML escaping needed",
             pattern=r"text/template",
         ),
-        dict(
+        _warning(
             rule_id="GO-TIMEOUT-002",
             prefilter=r"http\.Server",
-            severity="warning",
             cwe="400",
             message="http.Server without ReadHeaderTimeout (Slowloris)",
             pattern=r"http\.Server\s*\{(?![^}]*ReadHeaderTimeout)",
         ),
-        dict(
+        _warning(
             rule_id="GO-MD5-003",
-            severity="warning",
             cwe="327",
             message="md5 for credential digest",
             pattern=r"crypto/md5",
         ),
-        dict(
+        _error(
             rule_id="GO-SQLI-004",
-            severity="error",
             cwe="89",
             message="SQL built with fmt.Sprintf",
             pattern=r"fmt\.Sprintf\s*\(\s*['\"`]?\s*(SELECT|INSERT|UPDATE|DELETE)",
         ),
-        dict(
+        _warning(
             rule_id="GO-EXEC-005",
-            severity="warning",
             cwe="78",
             message="sh -c composition from variables",
             pattern=r"exec\.Command\s*\(\s*['\"]sh['\"'],\s*['\"]-c['\"]",
@@ -349,31 +328,51 @@ RULES.update(
 )
 
 EXT_LANG = {
-    ".kt": "kotlin",
-    ".kts": "kotlin",
-    ".rs": "rust",
-    ".sh": "shell",
-    ".bash": "shell",
-    ".zsh": "shell",
-    ".ps1": "powershell",
-    ".psm1": "powershell",
-    ".psd1": "powershell",
-    ".php": "php",
-    ".phtml": "php",
-    ".inc": "php",
-    ".ts": "ts_js",
-    ".cts": "ts_js",
-    ".mts": "ts_js",
-    ".tsx": "ts_js",
-    ".js": "ts_js",
-    ".jsx": "ts_js",
-    ".mjs": "ts_js",
-    ".cjs": "ts_js",
-    ".rb": "ruby",
-    ".gemspec": "ruby",
-    ".erb": "ruby",
-    ".go": "go",
+    suffix: lang
+    for lang, extensions in (
+        ("kotlin", ".kt .kts"),
+        ("rust", ".rs"),
+        ("shell", ".sh .bash .zsh"),
+        ("powershell", ".ps1 .psm1 .psd1"),
+        ("php", ".php .phtml .inc"),
+        ("ts_js", ".ts .cts .mts .tsx .js .jsx .mjs .cjs"),
+        ("ruby", ".rb .gemspec .erb"),
+        ("go", ".go"),
+    )
+    for suffix in extensions.split()
 }
+
+
+def sensor_language(name: str, raw: bytes, suffix_kind: str | None) -> str | None:
+    """Never assign a shell detector when the launcher names another interpreter."""
+    if suffix_kind not in {None, "shell", "powershell"}:
+        return suffix_kind
+    if suffix_kind and not raw.startswith(b"#!"):
+        return suffix_kind
+    kind = source_language(name, raw)
+    if kind in {"shell", "powershell"} and suffix_kind in {None, kind}:
+        return kind
+    return None
+
+
+def shell_launcher(root: Path, path: Path, expected: str | None = None) -> bool:
+    """Identify extensionless shell scripts without executing or following them."""
+    if path.suffix:
+        return False
+    if not regular_target_within(root, path.absolute()):
+        raise OSError(None, "Unsafe launcher path", str(path))
+    with path.open("rb") as stream:
+        header = stream.readline(4097)
+        # Verify even a negative classification: an edit may remove the shebang.
+        if expected is not None:
+            digest = hashlib.sha256(header)
+            for block in iter(lambda: stream.read(65536), b""):
+                digest.update(block)
+            if digest.hexdigest() != expected:
+                raise ValueError("Launcher differs from the captured snapshot")
+    if len(header) > 4096 and header.startswith(b"#!"):
+        raise OSError(None, "Unbounded launcher directive", str(path))
+    return sensor_language(path.name, header, None) is not None
 
 
 @dataclass(slots=True)
@@ -565,12 +564,9 @@ def _config_hits(lines, lang, rules, native, cached):
 
 
 def _line_hits(lines, rules, native, cached):
-    indices = cached
-    if indices is None:
-        indices = (
-            native.matching_lines(lines) if native is not None else range(len(lines))
-        )
-    for index in indices:
+    if cached is None and native is not None:
+        cached = native.matching_lines(lines)
+    for index in range(len(lines)) if cached is None else cached:
         line = lines[index]
         for rule in rules:
             if rule["_re"].search(line) and not (
@@ -594,6 +590,10 @@ def _scan_text(
             )
         else:
             hits = _line_hits(lines, rules, native, cached)
+            if lang in {"php", "ts_js"}:
+                from ..polyglot_policy_audit import contextual_pattern_hits
+
+                hits = contextual_pattern_hits(lines, hits, lang)
         for index, rule in hits:
             f = Finding(
                 rule_id=rule["rule_id"],
@@ -827,15 +827,16 @@ def _ruleset_fingerprint() -> str:
         },
         sort_keys=True,
     )
-    return hashlib.sha256(
-        json.dumps([3, EXT_LANG, blob], sort_keys=True).encode()
-    ).hexdigest()
+    rules = json.dumps([4, EXT_LANG, blob], sort_keys=True)
+    return hashlib.sha256(rules.encode()).hexdigest()
 
 
 @lru_cache(maxsize=2)
 def _scanner_digest(backend):
     """Fingerprint the installed scanner once for its process lifetime."""
-    digest = hashlib.sha256(Path(__file__).read_bytes())
+    source = Path(__file__)
+    digest = hashlib.sha256(source.read_bytes())
+    digest.update((source.parents[1] / "polyglot_policy_audit.py").read_bytes())
     if backend == "sensors-rs":
         from . import sensors_rs
 

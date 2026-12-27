@@ -4,6 +4,7 @@ import ast
 from functools import lru_cache
 import re
 from types import MappingProxyType
+from . import _ORIG_ITER_CHILD_NODES, _ORIG_ITER_FIELDS
 from urllib.parse import urlsplit
 
 HTTP_CLIENT_METHODS = frozenset(
@@ -920,6 +921,89 @@ def _iter_ast_nodes(node: ast.AST):
         child = pending.pop()
         yield child
         pending.extend(_direct_ast_children(child))
+
+
+_ORACLE_REF_SKIP = (ast.Load, ast.Store, ast.Del, ast.Constant)
+
+
+def _push_oracle_ref_children(node, nd, append, ast_cls, list_cls):
+    for field in node._fields:
+        val = nd.get(field)
+        if type(val) is list_cls or isinstance(val, list_cls):
+            for item in val:
+                if isinstance(item, ast_cls):
+                    append(item)
+        elif isinstance(val, ast_cls):
+            append(val)
+
+
+def _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t):
+    nid = nd.get("id")
+    refs.add(nid)
+    if (al := aliases.get(nid)) is not None:
+        refs.add(al)
+    ctx = nd.get("ctx")
+    if isinstance(ctx, ast_cls) and (
+        type(ctx) not in skip_t or "_fields" in getattr(ctx, "__dict__", ())
+    ):
+        append(ctx)
+
+
+def _collect_oracle_refs_stock(
+    root: ast.AST, aliases: dict[str, str]
+) -> set[str | None]:
+    refs: set[str | None] = set()
+    stack = [root]
+    pop, append = stack.pop, stack.append
+    name_t, alias_t, skip_t = ast.Name, ast.alias, _ORACLE_REF_SKIP
+    ast_cls, list_cls = ast.AST, list
+    while stack:
+        node = pop()
+        nt = type(node)
+        nd = node.__dict__ if hasattr(node, "__dict__") else None
+        plain = nd is not None and "_fields" not in nd
+        if (
+            plain
+            and nt in skip_t
+            and (
+                nt is not ast.Constant
+                or not isinstance(nd.get("value"), (ast_cls, list_cls))
+            )
+        ):
+            continue
+        if plain and nt is name_t:
+            _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t)
+            continue
+        if isinstance(node, name_t):
+            refs.add(node.id)
+            refs.add(aliases.get(node.id))
+        elif isinstance(node, alias_t):
+            refs.add(node.name.partition(".")[0])
+        if plain:
+            _push_oracle_ref_children(node, nd, append, ast_cls, list_cls)
+        else:
+            stack.extend(_direct_ast_children(node))
+    return refs
+
+
+def _collect_oracle_refs(root: ast.AST, aliases: dict[str, str]) -> set[str | None]:
+    """Collect identifier and alias roots referenced inside an oracle helper."""
+    if (
+        ast.iter_child_nodes is _ORIG_ITER_CHILD_NODES
+        and ast.iter_fields is _ORIG_ITER_FIELDS
+    ):
+        return _collect_oracle_refs_stock(root, aliases)
+    refs: set[str | None] = set()
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            refs.add(node.id)
+            refs.add(aliases.get(node.id))
+        elif isinstance(node, ast.alias):
+            refs.add(node.name.partition(".")[0])
+        pending.extend(ast.iter_child_nodes(node))
+    return refs
 
 
 def _binding_name(node: ast.AST) -> str | None:

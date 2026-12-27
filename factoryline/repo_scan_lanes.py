@@ -12,7 +12,6 @@ from contextlib import suppress
 from hashlib import sha256
 import hmac
 import math
-import tempfile
 import json
 from .worker_budget import _SCAN_STATS, scan_progress
 import os
@@ -44,6 +43,10 @@ from .run_metrics import _SHA256
 from .deep_audit_io import local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .cli_scan_scope import (
+    ChangedScope as ChangedScope,
+    LaneScanOutcome as LaneScanOutcome,
+    collect_changed_scan_paths as collect_changed_scan_paths,
+    run_diff_first_scan as run_diff_first_scan,
     _bind_file_policy as _bind_file_policy,
     _worker_inputs,
     inspect_worker_config,
@@ -276,14 +279,19 @@ def _seal_python_scan(path, key, scope, text):
     body = text.encode()
     if len(body) + 32 > _SCAN_CACHE_BYTES:
         return
-    fd, tmp = tempfile.mkstemp(".tmp", "observations-", path.parent)
+    # Windows mkstemp retries a denied directory. Never stall worker dispatch
+    # on a checkpoint, or clean up a name we did not create.
+    tmp = path.with_name(f"observations-{os.urandom(16).hex()}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(hmac.digest(key, scope[0] + body, "sha256") + body)
         os.replace(tmp, path)
         return True
-    finally:
-        Path(tmp).unlink(missing_ok=True)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _exact_json(value):
@@ -308,6 +316,7 @@ class _KeptScanRows:
         self.unchanged = unchanged
         self.rows, self.second, self.bound = {}, {}, set()
         self.written, self.cost, self.reserve = -math.inf, 0, 0.5
+        self.spawn_pending, self.child_path = False, None
 
     def _stamp(self):
         """See an edit even when a stopped scan never reaches its final check."""
@@ -362,6 +371,8 @@ class _KeptScanRows:
         self.seen.add(relative)
         if row[2] == "audited" and _exact_json([*row]):
             self.rows[relative] = json.loads(json.dumps(row))
+            if path == self.child_path:
+                self.spawn_pending = False
         self._save(len(self.seen) == len(self.sources))
 
     def checked(self, captured):
@@ -381,6 +392,7 @@ class _KeptScanRows:
 
     def forget(self, resumed=True):
         """Drop a rejected batch, and earlier attempts too unless told otherwise."""
+        self.spawn_pending = False
         self.rows = {} if resumed else dict(self.resumed)
         self.second, self.seen = {} if resumed else self.second, set(self.rows)
         self.path.unlink(missing_ok=True)
@@ -399,8 +411,12 @@ class _KeptScanRows:
             if urgent:
                 self.reserve -= self.cost
 
-    def _write(self, *, spawn_pending=False):
-        kept = dict(rows=self.rows, second=self.second, spawn_pending=spawn_pending)
+    def _write(self, *, spawn_pending=None):
+        if spawn_pending is not None:
+            self.spawn_pending = spawn_pending
+        kept = dict(
+            rows=self.rows, second=self.second, spawn_pending=self.spawn_pending
+        )
         text = json.dumps(kept)
         with suppress(OSError):
             stored = self._stamp() == self.stamp and _seal_python_scan(
@@ -1344,13 +1360,15 @@ def _mixed_security_report(workspace, python, native, projection_error=None):
     return {**result, "audit_sha256": _digest(result)}, error
 
 
-def _prewarm_observations(workspace):
+def _prewarm_observations(workspace, deadline=None):
     """Use precisely the normal, offline, unpartitioned Python input contract."""
     from .pytest_collection_audit import advisory_collection_context
     from .review_audits import _validate_source_file_limit
 
     root = Path(workspace).resolve(strict=True)
     stats = dict(prewarm=True, reuse=True, python_files_reused=0)
+    if os.name == "nt" and deadline is not None:
+        stats["_scan_deadline"] = deadline
     token = _SCAN_STATS.set(stats)
     try:
         with advisory_collection_context(True):
@@ -1524,14 +1542,16 @@ def _classify_gate_findings(result):
     eligible, advisory, patterns = [], [], []
     for row in [*_static_findings(result), *_pattern_gate_rows(result)]:
         role = file_role(row.get("path") or "")
+        rule, severity = _finding_rule(row), row.get("severity")
+        high = _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]
         if (
             role in {"test", "fixture"}
             and not row.get("product_consumer")
-            and _finding_rule(row) not in _UNACCEPTABLE_FINDINGS
+            and rule not in _UNACCEPTABLE_FINDINGS
+            and not _unwaivable(rule, str(severity).upper())
+            and (not high or row.get("source") == "pattern")
         ):
-            severity = row.get("severity")
-            if _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]:
-                severity = "MEDIUM"
+            severity = "MEDIUM" if high else severity
             advisory.append({**row, "role": role, "severity": severity})
         elif row.get("source") == "pattern":
             patterns.append(row)
@@ -1895,7 +1915,7 @@ def _language_coverage(name, count, status, group, captured, policy):
     sources, measured = group.get("sources"), group.get("covered")
     group_state = group.get("state")
     if (
-        state != "INCOMPLETE"
+        status not in ("INCOMPLETE", "REVIEW_REQUIRED")
         or group_state not in ("INCOMPLETE", "REVIEW_REQUIRED")
         or not isinstance(sources, list)
         or not all(isinstance(row, dict) for row in sources)
@@ -1923,24 +1943,37 @@ def _language_coverage(name, count, status, group, captured, policy):
     return dict(language=name, sources=count, covered=covered, state=state)
 
 
+def _same_worker_source(policy, captured, native):
+    """The inventory binds size. Policy and native reads must both bind the same bytes."""
+    size, digest = policy.get("bytes"), policy.get("sha256")
+    if type(size) is not int or size < 0 or not isinstance(digest, str):
+        return False
+    return (
+        bool(_SHA256.fullmatch(digest))
+        and captured.get("bytes") == size
+        and native.get("sha256") == digest
+        and all(
+            "reason_code" not in row
+            and not row.get("truncated")
+            and type(row.get("bytes", size)) is int
+            and row.get("bytes", size) == size
+            and row.get("sha256", digest) == digest
+            for row in (policy, captured, native)
+        )
+    )
+
+
 def _current_worker_paths(inputs, policy, sources):
-    if _unique_coverage_paths([r["path"] for r in policy]) != {
-        r["path"] for r in inputs
-    }:
+    captured = {r["path"]: r for r in inputs}
+    if _unique_coverage_paths([r["path"] for r in policy]) != captured.keys():
         return set()
-    digests = {
-        r["path"]: r.get("sha256")
-        for r in policy
-        if "reason_code" not in r and not r.get("truncated")
-    }
-    readable = {r["path"] for r in inputs if "reason_code" not in r}
+    by_path = {r["path"]: r for r in policy}
     return {
-        r["path"]
+        path
         for r in sources
-        if isinstance(r.get("path"), str)
-        and r["path"] in readable
-        and _SHA256.fullmatch(str(r.get("sha256")))
-        and digests.get(r["path"]) == r["sha256"]
+        if isinstance(path := r.get("path"), str)
+        and path in captured
+        and _same_worker_source(by_path[path], captured[path], r)
     }
 
 

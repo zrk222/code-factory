@@ -1849,7 +1849,8 @@ def test_local_scan_runs_when_explicit_scan_gate_is_exhausted(
 
     calls = {"scans": 0}
 
-    def _fake_scan(args):
+    def _fake_scan(args, *, scan_scope=None):
+        assert scan_scope == (None if args.staged else {"scope": "full"})
         calls["scans"] += 1
         return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
 
@@ -1923,7 +1924,8 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     _freeze_scan_clock(monkeypatch)
     from factoryline import cli_first_lap
 
-    def _fake_scan(args):
+    def _fake_scan(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
         return {"schema": "factory.repo-scan.v1", "state": "PASS", "verdict": "PASS"}
 
     monkeypatch.setattr(cli_first_lap, "_workspace_scan", _fake_scan)
@@ -1946,7 +1948,8 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
 
-    def _boom(args):
+    def _boom(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
         raise ValueError("boom")
 
     monkeypatch.setattr(cli_first_lap, "_workspace_scan", _boom)
@@ -1955,16 +1958,17 @@ def test_local_scan_never_reserves_or_charges_even_on_error(monkeypatch, tmp_pat
     assert (
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0
     )
-    monkeypatch.setattr(
-        cli_first_lap,
-        "_workspace_scan",
-        lambda _: {
+
+    def _blocked(args, *, scan_scope):
+        assert scan_scope == {"scope": "full"}
+        return {
             "schema": "factory.repo-scan.v1",
             "state": "BLOCKED",
             "verdict": "BLOCKED",
             "static_security": {"state": "INVALID"},
-        },
-    )
+        }
+
+    monkeypatch.setattr(cli_first_lap, "_workspace_scan", _blocked)
     assert cli_first_lap._run_scan(args) == 2
     assert (
         UsageLedger(tmp_path / "scans").load(LAUNCH_T0).used("rick", LAUNCH_PERIOD) == 0

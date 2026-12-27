@@ -3495,7 +3495,11 @@ def test_daily_check_index_conflicts_and_language_policy():
             "observe",
         )
     assert "launch_gap" not in row
-    assert daily._check_scan_actions(row, {}, ["value.py"], "warn")
+    patterns = {"fast_checks": {"findings": [{"source": "pattern"}]}}
+    assert not daily._check_scan_actions(row, patterns, ["value.py"], "warn")
+    scan = {"fast_checks": {"findings": [{"source": "dependency"}]}}
+    assert not daily._check_scan_actions(row, scan, ["value.py"], "observe")
+    assert daily._check_scan_actions(row, scan, ["value.py"], "warn")
     for ext in ("js", "ts", "go", "java", "php", "kt", "swift", "rs"):
         gaps = daily._check_scan_actions(row, {}, ["component." + ext], "observe")
         assert "." + ext in gaps[0]
@@ -5690,7 +5694,9 @@ def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkey
     assert "pattern" in actions()[0]
     row["pattern_matches"] = 1
     row["leads"] = 1
-    assert actions()
+    scan["fast_checks"] = {"findings": [{"source": "dependency"}]}
+    assert "advisory leads" in actions()[0]
+    del scan["fast_checks"]
     row["leads"] = 0
     scope["captured"][0]["sha256"] = "c" * 64
     with pytest.raises(ValueError, match="changed"):
@@ -5833,7 +5839,9 @@ def test_daily_check_javascript_requires_pinned_isolated_node_and_current_blobs(
     row.update(static_state="NO_SOURCES", complete=False, audited=0)
     assert "No Python sources" in actions(("mod.mjs", "mod.cjs", "extra.py"))[0]
     row["leads"] = 1
+    scan["fast_checks"] = {"findings": [{"source": "dependency"}]}
     assert "advisory leads" in actions()[0]
+    del scan["fast_checks"]
     row["leads"] = 0
     monkeypatch.delenv("FACTORY_STAGED_NODE")
     assert "No Python sources" in actions()[0]
@@ -7146,7 +7154,9 @@ def test_run_contract_command_dispatches_and_rejects_stale_binding(tmp_path):
     assert len(result["attestation_digest"]) == 64
 
 
-def test_setup_ignores_foreign_git_overrides_and_respects_active_lock(tmp_path, monkeypatch):
+def test_setup_ignores_foreign_git_overrides_and_respects_active_lock(
+    tmp_path, monkeypatch
+):
     from factoryline.cli_setup_plan import apply_setup, git_output
 
     root = tmp_path.resolve()

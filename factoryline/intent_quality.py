@@ -2721,6 +2721,16 @@ def _sanitizer_foreign_mutated(
         and current_hash
         and isinstance(context[1], dict)
     ):
+        from .runtime_audit_stateful import foreign_import_absent
+
+        if foreign_import_absent(
+            module,
+            context[1],
+            expected.partition(".")[0],
+            alias_reader,
+            audit_ns._resolved_ast_name,
+        ):
+            return False
         # Since F(capture_predicate) is a subset of F(None), a clean unpredicated
         # batch aggregate proves no foreign sibling file can overlap `expected`.
         fast_foreign = finite_capture._foreign_provider_batch_aggregate(
@@ -3784,6 +3794,7 @@ def _oracle_source_snapshots(
 ):
     """Parse bounded retained oracle inputs while preserving their exact byte identity."""
     from .atomic_review_audit import take_prefetched_tree
+    from .runtime_audit_stateful import remember_import_roots
     from .credential_role_constructor_provider import (
         _STOCK_AST_PARSE,
         _STOCK_MEASURE_PARSE,
@@ -3813,6 +3824,8 @@ def _oracle_source_snapshots(
             for node in tree.body:
                 node._oracle_layout = None
             if reused is None:
+                if stock_parse_ok:
+                    remember_import_roots(tree, data, digest)
                 for node in fast_ast_nodes(tree):
                     node.__dict__["_scan_bound_names"] = None
             _db_register_clean_tree(tree)

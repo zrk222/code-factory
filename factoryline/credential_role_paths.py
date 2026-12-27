@@ -64,6 +64,107 @@ from .security_configuration import _keyword
 from .security_configuration import legacy_tls_verification_risk
 
 
+def terminal_events(nodes, parents):
+    """Share ordered syntax, never a receiver decision or a callback result."""
+    from . import finite_capture, import_context as ic
+
+    epoch = ic._FINGERPRINT_EPOCH.get()
+    if not (epoch and epoch.active and type(nodes) is tuple and nodes):
+        return nodes
+    tree = nodes[0]
+    if (
+        epoch.provider_walks.get(tree) is not nodes
+        or epoch.provider_inputs.get(tree, (None,))[0] is not parents
+        or not all(epoch.index.validated.get(p) for p in epoch.owned[tree])
+    ):
+        return nodes
+    if tree not in epoch.terminal_events:
+        epoch.terminal_events[tree] = finite_capture._provider_events(nodes, parents)
+    return epoch.terminal_events[tree]
+
+
+def registry_helpers_current(audit, path_helpers):
+    from . import credential_role_constructor_provider as provider, finite_capture
+
+    resolver = getattr(audit, "_resolved_ast_name", None)
+    helpers = (
+        getattr(resolver, "__globals__", {}).get("_name"),
+        resolver,
+        finite_capture._provider_paths,
+        finite_capture._provider_alias_bindings,
+    )
+    return (
+        provider._provider_paths is finite_capture._provider_paths
+        and provider._same_helper_epoch(
+            path_helpers, tuple(map(provider._helper_identity, helpers))
+        )
+    )
+
+
+def _registry_root(node):
+    # _provider_paths follows only these receivers and direct name bindings.
+    while isinstance(node, (ast.Attribute, ast.Subscript)):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _registry_aliases(roots, bindings):
+    """Over-approximate assignments, including cycles and ambiguous definitions."""
+    users = {}
+    for name, values in bindings.items():
+        for value in values:
+            users.setdefault(_registry_root(value), set()).add(name)
+    seen, pending = set(roots), list(roots)
+    while pending:
+        for name in users.get(pending.pop(), ()):
+            if name not in seen:
+                seen.add(name)
+                pending.append(name)
+    return seen
+
+
+def _registry_candidate(node, names):
+    if isinstance(node, (ast.Name, ast.Attribute)):
+        return _registry_root(node) in names
+    if isinstance(node, ast.Call):
+        return _registry_root(node.func) in names
+    if "target" in node._fields and _registry_root(node.target) in names:
+        return True
+    return "targets" in node._fields and any(
+        _registry_root(t) in names for t in node.targets
+    )
+
+
+def registry_query_nodes(nodes, aliases, audit, bindings):
+    """Share only a syntactic shortlist. Check keys and escapes for each provider."""
+    from . import import_context as ic
+    from .credential_role_constructor_provider import _REGISTRY_PATH_HELPERS
+
+    epoch = ic._FINGERPRINT_EPOCH.get()
+    if not (epoch and epoch.active and type(nodes) is tuple and nodes):
+        return nodes
+    tree = nodes[0]
+    if (
+        epoch.provider_walks.get(tree) is not nodes
+        or not all(epoch.index.validated.get(p) for p in epoch.owned[tree])
+        or epoch.provider_inputs.get(tree, (None, None))[1] is not bindings
+        or not registry_helpers_current(audit, _REGISTRY_PATH_HELPERS)
+    ):
+        return nodes
+    roots = frozenset(
+        k
+        for k, v in aliases.items()
+        if isinstance(v, str) and (v == "sys" or v.startswith("sys."))
+    )
+    cached = epoch.registry_candidates.get(tree)
+    if cached is not None and cached[0] == roots:
+        return cached[1]
+    names = _registry_aliases(roots, bindings)
+    selected = tuple(n for n in nodes if _registry_candidate(n, names))
+    epoch.registry_candidates[tree] = roots, selected
+    return selected
+
+
 def useful_body(function):
     """Return executable statements while excluding string-expression docstrings from a function body."""
     return [n for n in function.body if not _doc(n)]

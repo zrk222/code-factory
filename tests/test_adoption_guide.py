@@ -1931,7 +1931,9 @@ def test_write_and_cli_emit_the_same_manifest(tmp_path: Path, capsys):
     assert emitted["policy_sha256"] == expected["policy_sha256"]
 
 
-def test_policy_output_preserves_input_aliases_and_unrelated_temp(tmp_path: Path, monkeypatch):
+def test_policy_output_preserves_input_aliases_and_unrelated_temp(
+    tmp_path: Path, monkeypatch
+):
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps(_policy()), encoding="utf-8")
     original = policy.read_bytes()
@@ -1941,7 +1943,9 @@ def test_policy_output_preserves_input_aliases_and_unrelated_temp(tmp_path: Path
     alias = tmp_path / "alias.json"
     alias.write_bytes(original)
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "samefile", lambda path, other: path == alias and other == policy)
+        patch.setattr(
+            Path, "samefile", lambda path, other: path == alias and other == policy
+        )
         with pytest.raises(PolicyCompileError, match="distinct"):
             write_compiled_policy(tmp_path, policy, alias)
     assert alias.read_bytes() == original
@@ -1980,7 +1984,9 @@ def test_policy_cli_review_and_output_containment(tmp_path: Path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "REVIEW_REQUIRED"
     assert result["review_required"][0]["path"] == "quality.require_magic"
-    assert json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8")) == result
+    assert (
+        json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8")) == result
+    )
     assert main([*args, "../outside.json"]) == 2
     assert json.loads(capsys.readouterr().err)["code"] == "E_POLICY_PATH_ESCAPE"
 

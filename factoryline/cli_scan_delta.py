@@ -11,7 +11,6 @@ from .context_protocol_audit import _scan_auth_key
 from .proof_delta import _new_evidence
 from .repo_coordination import _make_scan_shard, _static_scan_cache_dir
 from .repo_scan_lanes import _read_python_scan, _seal_python_scan
-from .security_sensors.core import _disk_cache_file_lock
 
 
 def _history(root):
@@ -112,6 +111,8 @@ def _validate_history_lock(path):
 
 
 def _update_scan_history(path, key, scope, result, explicit):
+    from .security_sensors.core import _disk_cache_file_lock
+
     with _disk_cache_file_lock(path) as acquired:
         if not acquired:
             raise ValueError("Scan history is busy.")

@@ -53,6 +53,49 @@ _REQ_LINE = re.compile(
 _EXACT = re.compile(r"^===?\s*(?P<ver>[A-Za-z0-9][A-Za-z0-9.!+_-]*)\s*(?:--.*)?$")
 
 
+def _valid_lock_packages(packages):
+    return bool(packages) and all(
+        isinstance(p, dict)
+        and all(isinstance(p.get(k), str) and p[k].strip() for k in ("name", "version"))
+        for p in packages
+    )
+
+
+def _cargo_lock_policy(text, row, toml_parser, policy_mapping):
+    parser = toml_parser()
+    if not parser:
+        return "missing_parser", ()
+    data = parser.loads(text)
+    version, packages = data.get("version"), data.get("package")
+    if (
+        type(version) is not int
+        or version not in range(1, 5)
+        or not isinstance(packages, list)
+        or not _valid_lock_packages(packages)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(packages)
+    return "cargo_lock", policy_mapping(data)
+
+
+def _composer_lock_policy(text, row, parse_json, policy_mapping):
+    data = parse_json(text)
+    if not isinstance(data, dict):
+        return "unsupported_dependency", ()
+    chash, pkgs, dev = (
+        data.get("content-hash"),
+        data.get("packages"),
+        data.get("packages-dev", []),
+    )
+    all_pkgs = [*pkgs, *dev] if isinstance(pkgs, list) and isinstance(dev, list) else []
+    if not (
+        isinstance(chash, str) and chash.strip() and _valid_lock_packages(all_pkgs)
+    ):
+        return "unsupported_dependency", ()
+    row["rules_checked"] = len(all_pkgs)
+    return "composer_lock", policy_mapping(data)
+
+
 def _http_fetch(queries: list[dict]) -> list[dict]:
     body = json.dumps({"queries": queries}).encode()
     req = urllib.request.Request(

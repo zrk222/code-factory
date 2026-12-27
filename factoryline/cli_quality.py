@@ -279,6 +279,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
     """Register the same scan options for quick and full discovery."""
     scan = sub.add_parser(
         "scan",
+        allow_abbrev=False,
         add_help=not telemetry,
         exit_on_error=not telemetry,
         help="check your code and show findings, missing checks, and next steps",
@@ -335,7 +336,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--static-only",
         action="store_false",
         dest="deep",
-        help="run Python source checks without configured workers",
+        help="retained for compatibility; run Python source checks without configured workers",
     )
     scan_scope.add_argument(
         "--staged",

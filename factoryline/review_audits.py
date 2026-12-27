@@ -75,7 +75,10 @@ from .audit_action_refs import (
     with_captured_declaration_proof as with_decl_proof,
 )
 from .finite_capture import closed_shell_finding, shell_execution_calls
-from .security_effect_audit import SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES
+from .security_effect_audit import (
+    SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES,
+    _collect_oracle_refs,
+)
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
@@ -896,6 +899,10 @@ def _resolved_ast_name(node: ast.AST | None, aliases: dict[str, str]) -> str:
     name = _name(node) if node is not None else ""
     head, *tail = name.split(".")
     return ".".join([aliases.get(head, head), *tail])
+
+
+_ALIAS_FUNCS = _security_aliases, _resolved_ast_name, _name, provider_imports, ast.parse
+_PROVIDER_READERS = tuple((fn, fn.__code__) for fn in _ALIAS_FUNCS)
 
 
 def _catches_assertion_error(
@@ -3714,13 +3721,7 @@ def _reachable_oracle_functions(tree, aliases):
         selected.add(name)
         # Nested Click callbacks can use helpers too. Include aliased imports
         # as well as raw identifiers so lexical shadowing never drops a target.
-        refs = set()
-        for node in _iter_ast_nodes(functions[name]):
-            if isinstance(node, ast.Name):
-                refs.add(node.id)
-                refs.add(aliases.get(node.id))
-            elif isinstance(node, ast.alias):
-                refs.add(node.name.partition(".")[0])
+        refs = _collect_oracle_refs(functions[name], aliases)
         pending.update((refs & functions.keys()) - selected)
     if len(selected) == len(functions):
         return tree
@@ -3959,16 +3960,27 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
+    from . import runtime_audit_stateful as _ras
 
-    scan_progress(phase="Python syntax and fingerprints")
-    snapshots, snapshot_fingerprints = security_source_snapshots(
-        sys.modules[__name__],
-        root,
-        files,
-        source_bytes,
-        source_bindings,
-        model_out=producer_source_model_out,
+    stats = _SCAN_STATS.get()
+    prefetch = (
+        _ras.prefetch_python_database(root, files, source_bytes, stats)
+        if database_context_out is not None and cache_enabled
+        else None
     )
+    _ras.prefetch_worker_model(root, files, source_bytes, stats, busy=prefetch)
+    try:
+        scan_progress(phase="Python syntax and fingerprints")
+        snapshots, snapshot_fingerprints = security_source_snapshots(
+            sys.modules[__name__],
+            root,
+            files,
+            source_bytes,
+            source_bindings,
+            model_out=producer_source_model_out,
+        )
+    finally:
+        _ras.finish_database_prefetch(prefetch, stats)
     source_hashes = {root / row["path"]: row["sha256"] for row in source_bindings}
     from .context_efficiency import _populate_oracle_database_context
 
@@ -5459,7 +5471,7 @@ def _security_scan_tree(
         )
     )
     findings.extend(source_sink_findings)
-    if oracle is not None:
+    if oracle and (oracle[0] or Path(relative).name == "conftest.py"):
         findings.extend(
             _test_oracle_findings(
                 relative,
@@ -5655,7 +5667,9 @@ def _security_snapshot_analysis_batch(model_out):
 
 
 def _scan_security_sources(workspace, files, *args, **kwargs):
-    with _scan_gc_budget(len(files)), scan_prefetched_trees():
+    from .runtime_audit_stateful import model_warmup_scope
+
+    with _scan_gc_budget(len(files)), scan_prefetched_trees(), model_warmup_scope():
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)
 
 

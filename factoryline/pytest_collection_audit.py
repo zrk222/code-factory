@@ -300,7 +300,11 @@ def _pytest_collection_source_identity(
                 raise OSError("oversized hook source")
             tree = ast.parse(data, filename=relative)
             if not is_conftest:
-                record_prefetched_tree(path, data, sha256(data).hexdigest(), tree)
+                from .runtime_audit_stateful import remember_import_roots
+
+                digest = sha256(data).hexdigest()
+                remember_import_roots(tree, data, digest)
+                record_prefetched_tree(path, data, digest, tree)
         except (
             SyntaxError,
             OSError,

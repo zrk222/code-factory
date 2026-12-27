@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from contextlib import contextmanager
 
 from . import review_integrity as ri, test_callback_closure as callbacks
 from hashlib import sha256
@@ -2655,11 +2656,55 @@ def _source_callback_suite(
     return True
 
 
-def source_callback_snapshot_state(snapshots, fingerprints):
+@contextmanager
+def callback_batch(snapshots, fingerprints, security_only):
+    """Reuse captured path decisions within this dispatch only, then verify them."""
+    if security_only:
+        yield ()
+        return
+    paths = {}
+    limit = len(snapshots) + 1
+
+    def resolve(path):
+        key = str(path)
+        if key in paths:
+            return paths[key][1]
+        result = path.resolve()
+        if path.is_absolute() and len(paths) < limit:
+            paths[key] = path, result
+        return result
+
+    state = source_callback_snapshot_state(snapshots, fingerprints, resolve)
+    try:
+        yield (*state, resolve)
+    finally:
+        _recheck_callback_paths(paths)
+
+
+def _recheck_callback_paths(paths):
+    from .atomic_review_audit import ReviewAuditError
+    from .worker_budget import _SCAN_STATS
+
+    current = False
+    try:
+        current = all(
+            str(path.resolve()) == str(saved) for path, saved in paths.values()
+        )
+    except (OSError, RuntimeError) as exc:
+        raise ReviewAuditError("Callback path changed during scan") from exc
+    finally:
+        if not current and (kept := (_SCAN_STATS.get() or {}).get("second_pass")):
+            kept.forget()
+    if not current:
+        raise ReviewAuditError("Callback path changed during scan")
+
+
+def source_callback_snapshot_state(snapshots, fingerprints, resolve=None):
     """Retain captured callback trees with their source fingerprints."""
+    resolve = resolve or Path.resolve
     return (
         {
-            path.resolve(): (tree, fingerprints.get(path))
+            resolve(path): (tree, fingerprints.get(path))
             for path, tree in snapshots.items()
         },
         {},
@@ -2893,12 +2938,15 @@ def _source_class_methods(node, allowed):
     return {item.name: item for item in functions}
 
 
-def source_callback_snapshot_context(captured_imports, root, index, summaries=None):
+def source_callback_snapshot_context(
+    captured_imports, root, index, summaries=None, resolve=None
+):
     """Rebuild callback context using the captured in-workspace imports."""
 
     if not captured_imports:
         return {"callback_invokers": {}, "_callback_source_trees": {}}
-    root = Path(root).resolve()
+    resolve = resolve or Path.resolve
+    root = resolve(Path(root))
     imports = {}
     for local, value in captured_imports.items():
         if (
@@ -2907,7 +2955,7 @@ def source_callback_snapshot_context(captured_imports, root, index, summaries=No
             or not isinstance(value[0], str)
         ):
             continue
-        source = (root / value[0]).resolve()
+        source = resolve(root / value[0])
         if source in index and source.is_relative_to(root):
             imports[local] = (source, value[1])
     trees = {source: index[source][0] for source, _ in imports.values()}
@@ -2915,10 +2963,10 @@ def source_callback_snapshot_context(captured_imports, root, index, summaries=No
     return {
         "callback_invokers": invokers,
         "_callback_source_trees": {
-            Path(profile["source"]).resolve().as_posix(): index[
-                Path(profile["source"]).resolve()
-            ]
-            for profile in invokers.values()
+            source.as_posix(): index[source]
+            for source in (
+                resolve(Path(profile["source"])) for profile in invokers.values()
+            )
         },
     }
 
@@ -4003,6 +4051,8 @@ INERT_BODY_HELPERS = (
     source_callback_invokers,
     source_callback_snapshot_context,
     source_callback_snapshot_state,
+    callback_batch,
+    _recheck_callback_paths,
     _source_arguments,
     _source_formals_unique,
     _source_method_signature_closed,

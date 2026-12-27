@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import hmac
+import json
+import sqlite3
+import time
+from collections import namedtuple
+from contextlib import closing
+from . import runtime_audit_stateful as prep
+from .runtime_audit_process import _scan_auth_key
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -34,7 +42,7 @@ def _scan_merge_base(git):
     return None
 
 
-def changed_scan_paths(root: Path):
+def changed_scan_paths(root: Path, *, base_ref=None):
     """Select current paths from the branch, index, working tree and untracked set."""
     if not (root / ".git").exists():
         return None, [], []
@@ -60,7 +68,7 @@ def changed_scan_paths(root: Path):
     head = git("rev-parse", "--verify", "HEAD", optional=True).strip()
     base = None
     if head:
-        base = _scan_merge_base(git)
+        base = _explicit_base(git, base_ref) if base_ref else _scan_merge_base(git)
         if base is None:
             # A checkout without an identifiable default branch needs full coverage.
             return None, [], []
@@ -84,6 +92,196 @@ def changed_scan_paths(root: Path):
     others = git("ls-files", "--others", "--exclude-standard", "-z")
     paths.update(name for name in names(others) if not name.startswith(".factory/"))
     return base, sorted(paths), sorted(staged & unstaged)
+
+
+ChangedScope = namedtuple("ChangedScope", "mode paths base_ref merge_base")
+LaneScanOutcome = namedtuple(
+    "LaneScanOutcome",
+    "mode target_paths audited reused_count remaining timed_out used_pool prep_ms elapsed_ms notice",
+)
+
+
+def _explicit_base(git, ref):
+    if ref.startswith("-") or "\x00" in ref:
+        raise ValueError("Invalid comparison ref")
+    return git("merge-base", ref, "HEAD").strip().decode("ascii")
+
+
+def collect_changed_scan_paths(repo_root, *, base_ref=None, suffixes=(".py",)):
+    root = prep._prep_safe_path(repo_root)
+    base, paths, _ = changed_scan_paths(root, base_ref=base_ref)
+    if base is None and not paths:
+        return None
+    selected = []
+    for name in paths:
+        if suffixes and not name.endswith(tuple(suffixes)):
+            continue
+        rel = prep._prep_relative(name)
+        if prep._prep_safe_path(root / rel).is_file():
+            selected.append(rel)
+    return ChangedScope("diff", sorted(set(selected)), base_ref, base)
+
+
+def _lane_bytes(root, paths):
+    return {rel: _source_bytes(root, rel)[0] for rel in paths}
+
+
+def _lane_key(root, entry, engine, options, sources):
+    # All selected peers, caller-provided dependency identity and flags bind the cache.
+    identity = [
+        str(root),
+        entry,
+        engine,
+        options,
+        [(name, sha256(data).hexdigest()) for name, data in sources.items()],
+    ]
+    return sha256(prep._prep_json(identity).encode()).hexdigest()
+
+
+def _verdict_connection(root):
+    path = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
+    db = sqlite3.connect(str(path), timeout=0.25, isolation_level=None)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS scan_verdicts_v1("
+            "path TEXT, scope TEXT, body BLOB, tag BLOB, PRIMARY KEY(path,scope))"
+        )
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+def _cached_local_rows(db, key, scope, paths):
+    hits = {}
+    if not key:
+        return hits
+    for name in paths:
+        row = db.execute(
+            "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
+            (name, scope),
+        ).fetchone()
+        if row and all(isinstance(x, bytes) for x in row):
+            body, tag = row
+            mac = hmac.digest(
+                key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+            )
+            if hmac.compare_digest(mac, tag):
+                hits[name] = json.loads(body)
+    return hits
+
+
+def _record_local_result(db, key, scope, sources, row):
+    name = row.get("file") or row.get("rel_posix")
+    if name not in sources or row.get("sha256") != sha256(sources[name]).hexdigest():
+        raise ValueError("Unbound scan observation")
+    if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
+        body = prep._prep_json(row).encode()
+        tag = hmac.digest(
+            key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
+            (name, scope, body, tag),
+        )
+    return name
+
+
+def _dispatch_delta(root, db, prepared, sources, entry, engine, options, budget, hook):
+    key = _scan_auth_key(root)
+    scope = _lane_key(root, entry, engine, options, sources)
+    rows = _cached_local_rows(db, key, scope, sources)
+    reused = len(rows)
+    pending = [name for name in sources if name not in rows]
+
+    def checkpoint(row):
+        name = _record_local_result(db, key, scope, sources, row)
+        if name not in pending or name in rows:
+            raise ValueError("Unexpected scan row")
+        rows[name] = row
+        if hook:
+            hook(row)
+
+    result = prep.dispatch_zero_pickle_scan(
+        repo_root=root,
+        pending_paths=pending,
+        prep_paths=pending,
+        extract_fn=prep.extract_file_prep_summary,
+        engine_fingerprint=engine,
+        entry_spec=entry,
+        checkpoint_fn=checkpoint,
+        time_budget_s=max(0, budget - time.monotonic()),
+        scan_opts=options,
+        prepared=prepared,
+    )
+    if _lane_bytes(root, sources) != sources:
+        raise ValueError("Workspace changed during diff scan")
+    return [rows[name] for name in sources if name in rows], reused, result
+
+
+def run_diff_first_scan(
+    *,
+    repo_root,
+    all_tracked_paths,
+    entry_spec,
+    engine_fingerprint,
+    full=False,
+    base_ref=None,
+    time_budget_s=90.0,
+    scan_opts=None,
+    checkpoint_hook=None,
+):
+    """Parent-owned local observations. Cross-file callers must bind external dependencies in engine_fingerprint."""
+    start = time.monotonic()
+    root = prep._prep_safe_path(repo_root)
+    scope = None if full else collect_changed_scan_paths(root, base_ref=base_ref)
+    mode = "diff" if scope else "full"
+    paths = (
+        scope.paths
+        if scope
+        else sorted({prep._prep_relative(p) for p in all_tracked_paths})
+    )
+    sources = _lane_bytes(root, paths)
+    prepared = prep.sync_scan_prep(
+        root,
+        paths,
+        prep.extract_file_prep_summary,
+        engine_fingerprint=engine_fingerprint,
+        prune_missing=scope is None,
+        captured=sources,
+    )
+    with closing(_verdict_connection(root)) as db:
+        rows, reused, result = _dispatch_delta(
+            root,
+            db,
+            prepared,
+            sources,
+            entry_spec,
+            engine_fingerprint,
+            scan_opts or {},
+            start + time_budget_s,
+            checkpoint_hook,
+        )
+    if scope and collect_changed_scan_paths(root, base_ref=base_ref) != scope:
+        raise ValueError("Workspace scope changed during diff scan")
+    elapsed = round((time.monotonic() - start) * 1000, 2)
+    notice = f"{mode}: {len(rows)} of {len(paths)} files, {reused} reused."
+    if scope:
+        notice += " Use --full for the entire workspace."
+    return LaneScanOutcome(
+        mode,
+        paths,
+        rows,
+        reused,
+        result.remaining,
+        result.timed_out,
+        result.used_pool,
+        prepared.elapsed_ms,
+        elapsed,
+        notice,
+    )
 
 
 def _capture_scan_configuration(root, target, bindings, omitted):

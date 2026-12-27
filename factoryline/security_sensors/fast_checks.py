@@ -38,12 +38,12 @@ from ..runtime_audit_process import (
     _scan_auth_key,
     git_inventory_names,
     source_language,
-    shell_launcher,
 )
 from .library_breaches import format_dependency_checks as format_dependency_checks
 from . import library_breaches as lb, staged_source_problem
 from .core import (
     EXT_LANG,
+    shell_launcher,
     _disk_cache_file_lock,
     iter_source_files,
     scan_tree,
@@ -71,8 +71,6 @@ from ..launch_check_audit import (
 from ..polyglot_policy_audit import (
     _JS_IMPORT_EXTS,
     _POLICY_RULES,
-    _cargo_lock_policy,
-    _composer_lock_policy,
     _policy_code_analyze,
     _requirements_policy,
     _policy_option,
@@ -1603,9 +1601,9 @@ def _named_policy(name, text, language, ext, row):
     ):
         return _requirements_policy(text, row)
     if name == "cargo.lock":
-        return _cargo_lock_policy(text, row, _toml_parser, _policy_mapping)
+        return lb._cargo_lock_policy(text, row, _toml_parser, _policy_mapping)
     if name == "composer.lock":
-        return _composer_lock_policy(text, row, _parse_policy_json, _policy_mapping)
+        return lb._composer_lock_policy(text, row, _parse_policy_json, _policy_mapping)
     if matched := _text_format_policy(
         name,
         text,

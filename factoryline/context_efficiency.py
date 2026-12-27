@@ -873,8 +873,7 @@ def _dispatch_security_scan_jobs(
     security_only,
     source_model_out,
 ):
-    from .audit_action_refs import map_scan_jobs, map_scan_jobs_spawned
-    from .audit_action_refs import note_scan_dispatch, scan_batch_bridge, scan_workers
+    from . import audit_action_refs as pool
 
     if (
         scan_snapshot is audit._security_scan_file_snapshot
@@ -882,20 +881,19 @@ def _dispatch_security_scan_jobs(
         == "factoryline.review_audits"
         and not (_SCAN_STATS.get() or {}).get("serial_rows")
     ):
-        spawned = map_scan_jobs_spawned(
-            jobs,
-            workspace,
-            retained,
-            test_file_patterns,
-            security_only,
-            source_model_out,
-            scan_one,
+        settings = test_file_patterns, security_only, source_model_out
+        spawned = pool.map_scan_jobs_spawned(
+            jobs, workspace, retained, *settings, scan_one
         )
         if spawned is not None:
             return spawned
-    workers = scan_workers(len(jobs))
-    note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
-    return map_scan_jobs(jobs, scan_one, *scan_batch_bridge(source_model_out))
+    workers = pool.scan_workers(len(jobs))
+    pool.note_scan_dispatch(mode="fork" if workers > 1 else "serial", workers=workers)
+    if workers == 1:
+        rows = pool._late_parent_rows(jobs, retained, scan_one, 0)
+        if rows is not None:
+            return rows
+    return pool.map_scan_jobs(jobs, scan_one, *pool.scan_batch_bridge(source_model_out))
 
 
 def _snapshot_reuse(files, snapshots, workspace, retained):
@@ -933,12 +931,14 @@ def _consume_security_snapshots(
     provider_mutations, provider_batch_index = {}, {}
     scopes = scoped_reads or {}
     try:
-        with prepared_security_snapshot_batch(
-            audit, workspace, source_model_out, (snapshots, fingerprints, retained)
+        inputs = snapshots, fingerprints, retained
+        with (
+            prepared_security_snapshot_batch(
+                audit, workspace, source_model_out, inputs
+            ),
+            oracle.callback_batch(snapshots, fingerprints, security_only) as state,
         ):
-            rows, state = {}, ({}, {})
-            if not security_only:
-                state = oracle.source_callback_snapshot_state(snapshots, fingerprints)
+            rows = {}
             reuse = _snapshot_reuse(files, snapshots, workspace, retained)
             model = source_model_out or {}
             jobs = []
@@ -1376,45 +1376,45 @@ def _module_import_origin_module_path(module, origin, api):
 
 
 def _module_import_aliases_are_closed(
-    module, target_module, audit, *, api=None, effect_nodes=None
+    module,
+    target_module,
+    audit,
+    *,
+    api=None,
+    effect_nodes=None,
+    nodes=None,
+    parents=None,
 ):
     """Fail closed on equivalent imported modules that can mutate this API."""
     if not isinstance(module, ast.Module) or not isinstance(target_module, str):
         return False
-    nodes = _bounded_ast_nodes(module)
+    nodes = _bounded_ast_nodes(module) if nodes is None else nodes
     if nodes is None:
         return False
-    parents = _ast_parent_map(nodes)
+    parents = _ast_parent_map(nodes) if parents is None else parents
     candidates = []
     for statement in nodes:
-        bindings = _module_import_alias_candidates(statement, target_module, api)
-        if bindings is None:
+        if (
+            bindings := _module_import_alias_candidates(statement, target_module, api)
+        ) is None:
             return False
-        candidates.extend(
-            (statement, binding, imported_path, origin)
-            for binding, imported_path, origin in bindings
-        )
+        candidates.extend((statement, b, p, o) for b, p, o in bindings)
+    effects = nodes if effect_nodes is None else effect_nodes
     return (
         bool(candidates)
-        and not _module_has_dynamic_capability_access(
-            nodes if effect_nodes is None else effect_nodes
-        )
+        and not _module_has_dynamic_capability_access(effects)
         and all(
             _module_import_alias_is_closed(
-                module, candidate, target_module, parents, audit, api
+                module, c, target_module, parents, audit, api
             )
-            for candidate in candidates
+            for c in candidates
         )
     )
 
 
 def _ast_parent_map(nodes):
     """Build a bounded child-to-parent index for one AST walk."""
-    parents = {}
-    for parent in nodes:
-        for child in ast.iter_child_nodes(parent):
-            parents[id(child)] = parent
-    return parents
+    return import_context._ast_parent_map(nodes, by_id=True)
 
 
 def _module_import_alias_is_closed(

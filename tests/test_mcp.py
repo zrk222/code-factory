@@ -6060,6 +6060,33 @@ def test_antigravity_pane_matches_its_reviewed_source():
         assert digest(source / name) == expected, "run npm run build"
 
 
+def test_antigravity_selected_mode_keeps_its_colors_on_hover():
+    api = pytest.importorskip("playwright.sync_api")
+    source = Path(mcp.__file__).with_name("antigravity_live.html")
+    colors = """el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+    }"""
+    with api.sync_playwright() as motor:
+        if not Path(motor.chromium.executable_path).is_file():
+            pytest.skip("Antigravity pane verification requires Chromium")
+        with motor.chromium.launch() as browser:
+            page = browser.new_page(offline=True)
+            page.set_default_timeout(3000)
+            page.goto(source.as_uri())
+            page.add_style_tag(content="button { transition: none !important }")
+            for width in (390, 1440):
+                page.set_viewport_size({"width": width, "height": 844})
+                for mode in ("guided", "pro"):
+                    button = page.locator(f"#mode-{mode}")
+                    button.click()
+                    assert button.get_attribute("aria-pressed") == "true"
+                    page.mouse.move(0, 0)
+                    selected = button.evaluate(colors)
+                    button.hover()
+                    assert button.evaluate(colors) == selected
+
+
 def test_run_antigravity_hook_answers_neutrally_when_input_is_broken():
     from factoryline.agui import run_antigravity_hook
 

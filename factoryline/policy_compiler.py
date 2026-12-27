@@ -390,7 +390,9 @@ def write_compiled_policy(
             "path": str(destination),
         }
         try:
-            if destination.exists() and destination.samefile(_workspace_path(root, Path(policy))):
+            if destination.exists() and destination.samefile(
+                _workspace_path(root, Path(policy))
+            ):
                 raise PolicyCompileError(
                     "E_POLICY_OUTPUT", "output must be distinct from the input policy"
                 )

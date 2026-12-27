@@ -3907,15 +3907,16 @@ def prewarm_python(root, keep_running):
 
     if not keep_running() or not repo_coordination._static_scan_cache_dir():
         return "disabled"
+    deadline = time.monotonic() + _SCAN_SECONDS
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
         "from factoryline.worker_budget import run_scan_child;"
         "from factoryline.repo_scan_lanes import _prewarm_observations;"
-        "print(run_scan_child(_prewarm_observations, sys.argv[1]))"
+        "print(run_scan_child(_prewarm_observations, sys.argv[1], float(sys.argv[2])))"
     )
     child = run_cli_detailed(
         sys.executable,
-        ["-I", "-c", launch, str(package), str(root)],
+        ["-I", "-c", launch, str(package), str(root), str(deadline)],
         package,
         heartbeat=keep_running,
         timeout=_SCAN_SECONDS,

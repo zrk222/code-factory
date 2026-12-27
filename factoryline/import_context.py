@@ -383,6 +383,8 @@ def fingerprint_epoch(memo, state):
     for path, tree in index.snapshots.items():
         if type(tree) is ast.Module:
             owned.setdefault(tree, []).append(path)
+    raws = (v for v in index.source_bytes.values() if type(v) is bytes)
+    digests = {raw: hashlib.sha256(raw).hexdigest() for raw in raws}
     epoch = SimpleNamespace(
         index=index,
         state=state,
@@ -392,14 +394,12 @@ def fingerprint_epoch(memo, state):
         active=False,
         query_facts=None,
         provider_walks={},
+        provider_parents={},
         provider_imports={},
-        provider_digests=MappingProxyType(
-            {
-                raw: hashlib.sha256(raw).hexdigest()
-                for raw in index.source_bytes.values()
-                if type(raw) is bytes
-            }
-        ),
+        registry_syntax={},
+        terminal_events={},
+        registry_candidates={},
+        provider_digests=MappingProxyType(digests),
         provider_inputs={},
     )
 
@@ -427,7 +427,11 @@ def fingerprint_epoch(memo, state):
         epoch.active = False
         epoch.verified_seeds = None
         epoch.provider_walks.clear()
+        epoch.provider_parents.clear()
         epoch.provider_imports.clear()
+        epoch.terminal_events.clear()
+        epoch.registry_syntax.clear()
+        epoch.registry_candidates.clear()
         epoch.provider_digests = None
         epoch.provider_inputs.clear()
         _FINGERPRINT_EPOCH.reset(token)
@@ -468,6 +472,7 @@ def _fingerprint_epoch_helpers():
     from . import (
         credential_role_constructor_provider as provider,
         credential_role_identity_effects as effects,
+        credential_role_paths as paths,
         review_audits,
     )
 
@@ -497,6 +502,11 @@ def _fingerprint_epoch_helpers():
         fingerprint_epoch.__wrapped__,
         _query_owner,
         _valid_owned_roots,
+        *_attrs(
+            paths,
+            "terminal_events registry_helpers_current registry_query_nodes "
+            "_registry_root _registry_candidate _registry_aliases",
+        ),
         _stock_fingerprint_helpers,
         *_attrs(
             _effects,
@@ -523,7 +533,11 @@ def _fingerprint_epoch_helpers():
         getattr(ab, "__wrapped__", None),
         review_audits.provider_imports,
         MappingProxyType,
-        provider.finite_capture._provider_alias_bindings,
+        *_attrs(
+            provider.finite_capture,
+            "_provider_alias_bindings _provider_events "
+            "_provider_call_argument _PROVIDER_EVENT_TYPES _provider_mutation_for_node",
+        ),
     )
 
 
@@ -588,14 +602,8 @@ def _provider_source_digest(module, data):
 def provider_walk(index, tree, excluded, callback):
     """Share a module traversal only inside its validated, read-only batch."""
     epoch = _FINGERPRINT_EPOCH.get()
-    if (
-        epoch is None
-        or not epoch.active
-        or epoch.index is not index
-        or tree not in epoch.owned
-        or excluded
-        or callback is not None
-    ):
+    owned = epoch and epoch.active and epoch.index is index and tree in epoch.owned
+    if not owned or excluded or callback is not None:
         return [node for node in ast.walk(tree) if node not in excluded]
     if tree not in epoch.provider_walks:
         epoch.provider_walks[tree] = tuple(ast.walk(tree))
@@ -608,10 +616,7 @@ def provider_imports(nodes):
         return nodes
     epoch = _FINGERPRINT_EPOCH.get()
     tree = nodes[0]
-    if (
-        not getattr(epoch, "active", False)
-        or epoch.provider_walks.get(tree) is not nodes
-    ):
+    if not (epoch and epoch.active and epoch.provider_walks.get(tree) is nodes):
         return nodes
     if tree not in epoch.provider_imports:
         epoch.provider_imports[tree] = tuple(
@@ -654,12 +659,12 @@ def provider_inputs(nodes):
 
     epoch = _FINGERPRINT_EPOCH.get()
     tree = nodes[0] if type(nodes) is tuple and nodes else None
-    owned = (
-        epoch is not None and epoch.active and epoch.provider_walks.get(tree) is nodes
-    )
+    owned = epoch and epoch.active and epoch.provider_walks.get(tree) is nodes
     if owned and tree in epoch.provider_inputs:
         return epoch.provider_inputs[tree]
-    parents = _ast_parent_map(nodes, by_id=True)
+    parents = epoch.provider_parents.get(tree) if owned else None
+    if parents is None:
+        parents = _ast_parent_map(nodes, by_id=True)
     bindings = _provider_alias_bindings(nodes)
     if not owned:
         return parents, bindings
@@ -678,26 +683,19 @@ def provider_registry_possible(nodes, aliases, audit, path_helpers):
     if "sys" not in values:
         return False
     epoch = _FINGERPRINT_EPOCH.get()
-    if not getattr(epoch, "active", False) or type(nodes) is not tuple or not nodes:
+    tree = nodes[0] if type(nodes) is tuple and nodes else None
+    if not (epoch and epoch.active and epoch.provider_walks.get(tree) is nodes):
         return True
-    if epoch.provider_walks.get(nodes[0]) is not nodes:
-        return True
-    from . import credential_role_constructor_provider as provider, finite_capture
+    from .credential_role_paths import registry_helpers_current
 
-    resolver = getattr(audit, "_resolved_ast_name", None)
-    helpers = (
-        getattr(resolver, "__globals__", {}).get("_name"),
-        resolver,
-        finite_capture._provider_paths,
-        finite_capture._provider_alias_bindings,
-    )
-    if not provider._same_helper_epoch(
-        path_helpers, tuple(map(provider._helper_identity, helpers))
-    ):
+    if not registry_helpers_current(audit, path_helpers):
         return True
-    return any(
-        isinstance(node, ast.Attribute) and node.attr == "modules" for node in nodes
-    )
+    syntax = epoch.registry_syntax
+    if tree not in syntax:
+        syntax[tree] = any(
+            isinstance(n, ast.Attribute) and n.attr == "modules" for n in nodes
+        )
+    return syntax[tree]
 
 
 def _owned_ast_query_nodes(epoch, facts, module):
@@ -827,7 +825,7 @@ def _fp_is_plain_leaf(
         return 0 if "_fields" in node.__dict__ else 1
     if t is name_t:
         ndict = node.__dict__
-        if "_fields" in ndict:
+        if "_fields" in ndict or type(ndict.get("id")) is not str:
             return 0
         ctx = ndict.get("ctx")
         if type(ctx) in lsd and "_fields" not in ctx.__dict__:
@@ -919,19 +917,19 @@ def _fp_ctx_str(ndict):
 
 def _fp_emit_name(ndict, emit) -> bool:
     tail, ctx_s = _fp_loc_tail(ndict), _fp_ctx_str(ndict)
-    if tail is None or ctx_s is None or "id" not in ndict:
+    if tail is None or ctx_s is None or type(ndict.get("id")) is not str:
         return False
     emit(f"Name(id={ndict['id']!r}, ctx={ctx_s}{tail}")
     return True
 
 
 def _fp_emit_constant(ndict, emit) -> bool:
-    tail = _fp_loc_tail(ndict)
-    if tail is None or "value" not in ndict:
+    tail, val = _fp_loc_tail(ndict), ndict.get("value", _FP_MISSING)
+    if tail is None or val is _FP_MISSING or isinstance(val, (ast.AST, list)):
         return False
     kind = ndict.get("kind")
     extra = "" if kind is None and not _effects._SHOW_NONE else f", kind={kind!r}"
-    emit(f"Constant(value={ndict['value']!r}{extra}{tail}")
+    emit(f"Constant(value={val!r}{extra}{tail}")
     return True
 
 
@@ -4290,7 +4288,7 @@ def _db_context_traversal_refactor_helpers():
         *_attrs(
             sys.modules[__name__],
             "_db_context_traversal_refactor_helpers _attrs _ast_parent_map "
-            "_is_plain_const _push_ast_children _stock_ast_fields "
+            "_is_plain_const _fp_is_plain_leaf _push_ast_children _stock_ast_fields "
             "_db_python_context_name_stable _db_python_scope_assignment "
             "_db_python_nested_scope _db_python_nested_class_scope "
             "_db_python_sqlite_module_safety _db_python_sqlite_attr_mutation "

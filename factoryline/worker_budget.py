@@ -124,6 +124,7 @@ class _ScanProgress:
         self.total = self.finished = None
         self.files = {}
         self.pending_bytes = 0
+        self.dispatch = {}
 
     def observe(self, line):
         if not line.startswith(b"CF_SCAN "):
@@ -131,6 +132,9 @@ class _ScanProgress:
         event = json.loads(line[8:])
         known = ("phase", "kept", "python_files_reused")
         self.stats.update((k, event[k]) for k in known if k in event)
+        for key in ("jobs", "slots", "retained_bytes"):
+            if type(event.get(key)) is int and event[key] >= 0:
+                self.dispatch[key] = event[key]
         if self.finished is not None:
             return True
         if "total" in event:
@@ -167,6 +171,7 @@ class _ScanProgress:
                 "seconds": budget,
                 "phase": self.stats["phase"],
                 "cleanup_confirmed": cleanup,
+                **({"dispatch": self.dispatch.copy()} if self.dispatch else {}),
             },
             "static_security": {
                 "state": "INCOMPLETE",
@@ -223,11 +228,8 @@ def supervised_scan(args, stats, local, process):
     worker = "from factoryline.cli_bootstrap import _scan_worker;_scan_worker()"
     launch = process._SCAN_LAUNCH + worker
 
-    scratch = (
-        TemporaryDirectory(prefix="factory-scan-")
-        if options["staged"] or options["changed_default"]
-        else nullcontext()
-    )
+    capture = options["staged"] or options["changed_default"]
+    scratch = TemporaryDirectory(prefix="factory-scan-") if capture else nullcontext()
     with scratch as options["_scratch"]:
         if os.name == "nt":
             options["_scan_deadline"] = monotonic() + budget
@@ -334,8 +336,7 @@ def _which_names(name: str) -> tuple[str, ...]:
 
 
 def _which_candidates(directory: str, names: tuple[str, ...]) -> tuple[str, ...]:
-    # A single small directory read costs less on Windows than a failed stat
-    # for every PATHEXT suffix. Retain direct probes for large or private dirs.
+    # Avoid one failed stat per PATHEXT suffix on small Windows directories.
     if len(names) > 1:
         try:
             with os.scandir(directory) as entries:
@@ -533,15 +534,13 @@ def cpu_kernel_profile() -> dict[str, Any]:
     memory, busy = _pressure()
     active = min(override or effective, effective)
     if busy is not None:
-        # Taper on outside load only: this pool's own running workers are part
-        # of `busy`, and throttling on them drains the pool before refilling.
+        # Discount our own workers to avoid throttling the pool as it fills.
         own = round(100 * min(_running_workers, effective) / effective)
         outside = max(0, busy - own)
         # Allow light contention, then taper before the high-pressure cutoff.
         idle_share = (100 - outside) / (100 if outside >= 85 else 75)
         active = max(1, min(active, math.ceil(effective * idle_share)))
-    # Plan from free headroom, not installed RAM. Leave at least 2 GiB or
-    # one quarter free. Sixteen heavy slots need no more than 16 GiB total.
+    # Reserve 2 GiB or a quarter of free headroom, whichever is larger.
     budget = min(16384, memory) if memory is not None else 2048
     reserve = max(2048, budget // 4)
     heavy = max(1, (budget - reserve) // 768)
@@ -733,6 +732,13 @@ def _worker_results(run, items, workers, kind):
 _SPAWN_POOL_LOCK = Lock()
 _SPAWN_POOL: Any = None
 _SPAWN_POOL_FAILURE: str | None = None
+_SCAN_REPLICA_BYTES = 0
+
+
+def _init_scan_replica(size: int) -> None:
+    """Allow reuse of one already budgeted snapshot in this disposable scan worker."""
+    global _SCAN_REPLICA_BYTES
+    _SCAN_REPLICA_BYTES = size
 
 
 def spawn_pool_failure() -> str | None:
@@ -745,7 +751,7 @@ def spawn_pool_running() -> bool:
     return _SPAWN_POOL is not None
 
 
-def persistent_spawn_pool(workers: int):
+def persistent_spawn_pool(workers: int, replica_bytes: int | None = None):
     """Reuse one spawn pool. Non-fork pools start processes only as work arrives."""
     import atexit
     import multiprocessing
@@ -755,10 +761,19 @@ def persistent_spawn_pool(workers: int):
     with _SPAWN_POOL_LOCK:
         if _SPAWN_POOL is not None:
             return _SPAWN_POOL
-        bounded = "_scan_deadline" in (_SCAN_STATS.get() or {})
-        limit = min(4, os.cpu_count() or 2) if bounded else 8
+        stats = _SCAN_STATS.get() or {}
+        bounded = "_scan_deadline" in stats
+        limit = min(workers, 4, os.cpu_count() or 2) if bounded else 8
+        prescan = stats.get("_prescan") if bounded else None
+        size = (
+            int(replica_bytes)
+            if replica_bytes is not None
+            else (sum(map(len, prescan[2][0].values())) if prescan else 0)
+        )
         context = multiprocessing.get_context("spawn")
-        pool = ProcessPoolExecutor(limit, mp_context=context)
+        pool = ProcessPoolExecutor(
+            limit, mp_context=context, initializer=_init_scan_replica, initargs=(size,)
+        )
         _SPAWN_POOL = pool
         atexit.unregister(retire_spawn_pool)
         atexit.register(retire_spawn_pool)

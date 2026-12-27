@@ -42,6 +42,42 @@ CASES = [
 ]
 
 
+@pytest.mark.parametrize(
+    "lang, sample, levels",
+    [
+        ("php", "// include $_GET['x']", ["warning"]),
+        ("php", "'system($_GET[\"x\"])'; system($_GET['x']);", ["error"]),
+        ("php", "$s = 'system($_GET[\"x\"])';", ["warning"]),
+        ("php", "system('ls ' . $_GET['dir']);", ["error"]),
+        ("php", "$q = 'SELECT id FROM t WHERE id=' . $_GET['x'];", ["error"]),
+        ("php", "// ?> <?php include $_GET['x'];", ["error"]),
+        ("php", "<!-- // --> <?php include $_GET['x'];", ["error"]),
+        ("php", "<?php /* sample */ include $_GET['x'];", ["error"]),
+        ("php", "$s = 'system($_GET[1])'; system($_GET[2]);", ["error"]),
+        ("ts_js", 'const re = /[`]/; q = "SELECT id=" + x;', ["error"]),
+        ("ts_js", 'const re = /z/; const s = `q = "SELECT id=" + x`;', ["warning"]),
+        ("ts_js", 'const s = `\nq = "SELECT id=" + x\n`;', ["warning"]),
+        ("ts_js", 'const s = `q = "SELECT id=" + x`; q = "SELECT id=" + x;', ["error"]),
+        ("ts_js", "let q = `SELECT id=${x}`;", ["error"]),
+        ("ts_js", 'const s = `${run("SELECT id=" + x)}`;', ["error"]),
+        ("ts_js", 'const s = tag`q = "SELECT id=" + x`;', ["error"]),
+        ("ts_js", 'const s = `q = "SELECT id=" + x', ["error"]),
+    ],
+)
+def test_literal_pattern_context_preserves_executable_hits(lang, sample, levels):
+    from factoryline.security_sensors.core import _scan_text
+
+    class Prefilter:
+        def matching_lines(self, lines):
+            return list(range(len(lines)))
+
+    hits = _scan_text(sample, lang, "source")
+    assert [hit.level for hit in hits] == levels
+    indices = [hit.line - 1 for hit in hits]
+    assert _scan_text(sample, lang, "source", native=Prefilter()) == hits
+    assert _scan_text(sample, lang, "source", cached=indices) == hits
+
+
 @pytest.mark.parametrize("parent", ["ordinary", "build", ".factory"])
 def test_compiled_rules_and_sarif_keep_source_locations(tmp_path, parent):
     root = tmp_path / parent / "workspace"

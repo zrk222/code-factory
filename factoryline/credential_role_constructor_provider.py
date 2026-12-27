@@ -25,7 +25,7 @@ from .source_provenance import _ast_matches_source
 from .review_audits import _name, _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
-from functools import partial
+from functools import cached_property, partial
 from . import (
     finite_capture,
     credential_role_constructor_provider as _constructor_provider,
@@ -576,14 +576,14 @@ def _binding_occurrence_events(statements, name, *, per_pass_facts=None):
     return found
 
 
-def function_bindings(function, name, audit):
-    """Return local binding statements unless a function parameter already shadows the requested name."""
+def function_bindings(function, name, audit, *, grouped=True):
+    """Return statements or raw occurrences, with None for parameter shadowing."""
     args = [*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs]
     args.extend(item for item in (function.args.vararg, function.args.kwarg) if item)
     if any(argument.arg == name for argument in args):
         return None
-
-    return binding_statements(function.body, name)
+    query = binding_statements if grouped else binding_occurrences
+    return query(function.body, name)
 
 
 def module_literal_binding(fact, path, index, node, audit):
@@ -1022,11 +1022,8 @@ class SourceSnapshotIndex:
 
     def __init__(self, root, snapshots, source_bytes, inventory):
         self.root = Path(root)
-        self.snapshots, self.source_bytes, self.inventory = (
-            snapshots,
-            source_bytes,
-            inventory,
-        )
+        self.snapshots = snapshots
+        self.source_bytes, self.inventory = source_bytes, inventory
         self.validated, self.parents = {}, {}
         self._validation_inputs = {}
         self._relative_root, self._relative_paths = self.root, {}
@@ -1055,10 +1052,8 @@ class SourceSnapshotIndex:
     def validate(self, path):
         """Validate captured source bytes against the snapshot digest and AST, enforcing the one-megabyte source limit."""
         tree, raw = self.snapshots.get(path), self.source_bytes.get(path)
-        signature = (
-            self.inventory.get(path),
-            getattr(tree, "_oracle_source_sha256", None),
-        )
+        declared = getattr(tree, "_oracle_source_sha256", None)
+        signature = self.inventory.get(path), declared
         cached = self._validation_inputs.get(path)
         if cached and cached[0] is tree and cached[1] is raw and cached[2] == signature:
             return self.validated[path]
@@ -1068,9 +1063,16 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            from . import _fresh_tree_index
+            from . import _fresh_tree_index, _ORIG_AST_WALK
+            from .import_context import _FINGERPRINT_EPOCH
 
-            self.parents[path] = _fresh_tree_index(tree)[1]
+            nodes, self.parents[path] = _fresh_tree_index(tree)
+            epoch = _FINGERPRINT_EPOCH.get()
+            if epoch and epoch.active and epoch.index is self:
+                if ast.walk is _ORIG_AST_WALK and tree in epoch.owned:
+                    if epoch.provider_walks.setdefault(tree, nodes) is nodes:
+                        # Keep an independent copy before exposing mutable parents.
+                        epoch.provider_parents[tree] = self.parents[path].copy()
         return valid
 
     def _matches_snapshot(self, path, tree, raw, digest):
@@ -1322,7 +1324,7 @@ def _presentation_provider_shadow(expression, name, source, path, audit):
     while (current := parents.get(id(current))) is not None:
         if (
             isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and function_bindings(current, name, audit) != []
+            and function_bindings(current, name, audit, grouped=False) != []
         ):
             return True
         if isinstance(current, ast.ClassDef) and binding_occurrences(
@@ -1355,9 +1357,19 @@ class PresentationRoleIndex:
             for node in tree.body
             if isinstance(node, ast.ClassDef)
         }
-        self.complete = source.bounded and all(
-            source.validate(path) for path in source.snapshots
+        self._uses_ready = False
+
+    @cached_property
+    def complete(self):
+        return self.source.bounded and all(
+            map(self.source.validate, self.source.snapshots)
         )
+
+    def _index_uses(self):
+        """Validation-only consumers need no project-wide reference graph."""
+        if self._uses_ready:
+            return
+        source, audit = self.source, self.audit
         self.references, self.reflected_members = {}, set()
         self.reflective_paths, self.calls = set(), []
         reflection_names = set(
@@ -1382,17 +1394,10 @@ class PresentationRoleIndex:
                     name = node.id if isinstance(node, ast.Name) else node.attr
                     self.references.setdefault(name, []).append((path, node))
                     if name == "compile":
-                        head = (
-                            node.id
-                            if isinstance(node, ast.Name)
-                            else getattr(node.value, "id", None)
-                        )
-                        name = (
-                            "compile"
-                            if aliases.get(head)
-                            in {None, "builtins", "builtins.compile"}
-                            else ""
-                        )
+                        head = node if isinstance(node, ast.Name) else node.value
+                        alias = aliases.get(getattr(head, "id", None))
+                        builtin = alias in {None, "builtins", "builtins.compile"}
+                        name = name if builtin else ""
                     if name in reflection_names:
                         self.reflective_paths.add(path)
                 if isinstance(node, ast.ImportFrom) and any(
@@ -1412,11 +1417,19 @@ class PresentationRoleIndex:
                     and isinstance(node.args[1].value, str)
                 ):
                     self.reflected_members.add(node.args[1].value)
+        self._uses_ready = True
 
     def evidence(self, path, node):
         """Classify a declaration as presentation metadata only when source-linked schema or masking uses are proven; runtime and downstream security remain unassessed."""
-        fact = declaration_fact(self.source, path, node) if self.complete else None
-        if fact is None:
+        fact = declaration_fact(self.source, path, node)
+        if fact and fact.source_role == "local_literal":
+            aliases = self.audit._module_security_aliases(self.source.snapshots[path])
+            if not {"responses", "responses.add"}.intersection(aliases.values()):
+                return {
+                    "eligible": False,
+                    "reason": "missing or conflicting demanded value uses",
+                }
+        if fact is None or not self.complete:
             return {"eligible": False, "reason": "unbound or incomplete declaration"}
         if fact.source_role == "class_literal":
             uses = self._schema_uses(fact)
@@ -1439,10 +1452,8 @@ class PresentationRoleIndex:
         else:
             uses, profile = None, None
         if not uses:
-            return {
-                "eligible": False,
-                "reason": "missing or conflicting demanded value uses",
-            }
+            reason = "missing or conflicting demanded value uses"
+            return {"eligible": False, "reason": reason}
         return {
             "eligible": True,
             "classification": "PRESENTATION_METADATA_ROLE",
@@ -1461,6 +1472,7 @@ class PresentationRoleIndex:
         )
 
     def _schema_uses(self, fact):
+        self._index_uses()
         selected = self._chain(self.source.root / fact.path, fact.owner)
         if not selected or not _presentation_literal_matches(
             selected, fact, self.source.root
@@ -1551,7 +1563,7 @@ class PresentationRoleIndex:
 
     def _module_uses(self, fact, classify):
         """Share exact import/rebinding closure across modeled scalar roles."""
-
+        self._index_uses()
         uses = []
         if fact.member in self.reflected_members or self._reflection_conflict(fact):
             return None
@@ -1594,6 +1606,7 @@ class PresentationRoleIndex:
 
     def _data_reflection_conflict(self, fact):
         """Dynamic namespace access cannot establish complete scalar-use closure."""
+        self._index_uses()
         origin = self.source.root / fact.path
         return (
             self.star_imports
@@ -2720,14 +2733,12 @@ def _terminal_source_context_valid(index, tree, covered):
     if id(sources) in covered:
         return True
     covered.add(id(sources))
-    return not any(
-        str(path).lower().endswith(".py")
-        and (
-            Path(path) not in index.source_bytes
-            or index.source_bytes[Path(path)] != raw
-        )
-        for path, raw in sources.items()
-    )
+    for path, raw in sources.items():
+        if str(path).lower().endswith(".py"):
+            key = path if type(path) is type(index.root) else Path(path)
+            if key not in index.source_bytes or index.source_bytes[key] != raw:
+                return False
+    return True
 
 
 def _terminal_provider_mutated(
@@ -2747,6 +2758,7 @@ def _terminal_provider_mutated(
         for value in aliases.values()
     ):
         return False
+    from .credential_role_paths import terminal_events
     from .import_context import provider_inputs
 
     parents, bindings = provider_inputs(nodes)
@@ -2754,7 +2766,7 @@ def _terminal_provider_mutated(
     receiver_facts = {} if readonly_argument is None else None
     # The validated outer inventory owns the full closure; avoid rewalking foreign sources.
     finite_capture._provider_mutation_facts(
-        nodes,
+        terminal_events(nodes, parents),
         aliases,
         audit,
         parents,
@@ -2947,12 +2959,13 @@ def _terminal_namespace_import_prefix(bindings, name, canonical):
 
 
 def _terminal_registry_mutation(nodes, aliases, audit, canonical):
+    from .credential_role_paths import registry_query_nodes
     from .import_context import provider_inputs, provider_registry_possible
 
     if not provider_registry_possible(nodes, aliases, audit, _REGISTRY_PATH_HELPERS):
         return False
     parents, bindings = provider_inputs(nodes)
-    for node in nodes:
+    for node in registry_query_nodes(nodes, aliases, audit, bindings):
         if isinstance(node, ast.AugAssign) and _terminal_registry_augmented_alias(
             node, aliases, audit, bindings
         ):
@@ -5260,12 +5273,14 @@ def build_hops(
 
 def security_snapshot_model(root, snapshots, sources, fingerprints, *, existing=None):
     """Own the producer maps; reject trees whose captured structure changed."""
-    from .review_audits import _oracle_tree_fingerprint
+    from .import_context import _uncached_structural_ast_fingerprint
 
     selected = {path: sources.get(path) for path in snapshots}
-    if not _security_snapshot_inputs_valid(
-        snapshots, selected, fingerprints, _oracle_tree_fingerprint
-    ):
+    check = audit._oracle_tree_fingerprint
+    code = getattr(check, "__code__", None)
+    if existing is not None and code is _STOCK_ORACLE_TREE_FP_CODE:
+        check = _uncached_structural_ast_fingerprint
+    if not _security_snapshot_inputs_valid(snapshots, selected, fingerprints, check):
         return None
     return _own_security_snapshot(root, snapshots, selected, fingerprints, existing)
 
@@ -5343,9 +5358,7 @@ def _spawn_sources(retained, workers, parent=False):
     packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
     if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
         return 0, None
-    bindings = {
-        p: (len(raw), hashlib.sha256(raw).digest()) for p, raw in retained.items()
-    }
+    bindings = {p: (len(b), hashlib.sha256(b).digest()) for p, b in retained.items()}
     return slots, (bindings, packed)
 
 
@@ -5411,12 +5424,22 @@ def _spawn_scan_context(ctx, retained):
 
 
 def _spawn_scan_chunks(
-    jobs, workers, workspace, retained, *settings, precomputed=None, parent=False
+    jobs,
+    workers,
+    workspace,
+    retained,
+    *settings,
+    precomputed=None,
+    parent=False,
+    resident=None,
 ):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
         return None
-    replicas, sources = _spawn_sources(retained, workers, parent and len(jobs) >= 4)
+    share = parent and len(jobs) >= 4
+    replicas, sources = (
+        (1, resident) if resident else _spawn_sources(retained, workers, share)
+    )
     if sources is None:
         return None
     # Only count the existing parent snapshot when _local_scan_batch uses it.
@@ -5429,14 +5452,7 @@ def _spawn_scan_chunks(
             return None
         cleaned.append((path, calls, bindings, kept))
     bucket_count = max(1, min(workers, len(cleaned)))
-    # Compressed project models exceed the worker cache limit. Splitting them
-    # further makes each subchunk parse the entire project again.
-    whole_model = len(settings) >= 4 and settings[3] is not None
-    if (
-        len(cleaned) >= 64
-        and workers > 1
-        and not (whole_model and isinstance(sources, tuple))
-    ):
+    if len(cleaned) >= 64 and workers > 1:
         bucket_count = max(bucket_count, min(len(cleaned) // 12, workers * 4, 32))
     buckets, loads = [[] for _ in range(bucket_count)], [0] * bucket_count
     ranked = sorted(cleaned, key=lambda item: -len(retained.get(item[0]) or b""))
@@ -5462,18 +5478,16 @@ def _local_scan_batch(chunks, local):
     return sorted(selected, key=lambda job: len(retained[job[0]]))
 
 
-def _collect_scan_batches(pool, chunks, local, run_chunk, progress):
+def _collect_scan_batches(pool, chunks, local, run_chunk, progress, settle):
     chunks = list(chunks)
     selected = _local_scan_batch(chunks, local)
     pending = {}
     parts = [None] * len(chunks)
 
     def drain(ready):
-        for future in ready:
-            part = parts[pending.pop(future)] = future.result()
-            if part is not None:
-                for path, row in part[0]:
-                    progress(path, row)
+        from .runtime_audit_stateful import _drain_ready_futures
+
+        return _drain_ready_futures(pending, ready, parts, progress, stop_on_error=True)
 
     try:
         for index, chunk in enumerate(chunks):
@@ -5484,13 +5498,13 @@ def _collect_scan_batches(pool, chunks, local, run_chunk, progress):
                 row = local[1](*job)
                 progress(job[0], row)
                 rows.append((job[0], row))
-                drain([f for f in pending if f.done()])
+                if drain([f for f in pending if f.done()]):
+                    return parts
             # Parent rows already share the enclosing batch's freshness checks.
             parts.append((rows, None))
         drain(as_completed(pending))
     finally:
-        for future in pending:
-            future.cancel()
+        settle(pending)
     return parts
 
 
@@ -5517,39 +5531,29 @@ def _security_snapshot_inputs_valid(snapshots, sources, fingerprints, fingerprin
 def _reuse_security_snapshot(
     existing, root, snapshots, sources, inventory, fingerprints
 ):
-    if not _security_snapshot_matches(
-        existing, root, snapshots, sources, inventory, fingerprints
-    ):
-        return None
-    return existing if existing.bounded else None
-
-
-def _security_snapshot_matches(
-    existing, root, snapshots, sources, inventory, fingerprints
-):
-    return (
+    if (
         type(existing) is SourceSnapshotIndex
+        and existing.bounded
         and existing.root == root
         and existing.source_bytes == sources
         and existing.inventory == inventory
         and set(existing.snapshots) == set(snapshots)
         and all(existing.snapshots[path] is tree for path, tree in snapshots.items())
         and getattr(existing, "producer_fingerprints", None) == dict(fingerprints)
-    )
+    ):
+        return existing
+    return None
 
 
 def application_snapshot_index(root, modules, source_bytes, inventory, source_index):
     """Create a fresh capture or match the exact producer generation before reuse."""
     if source_index is None:
         return SourceSnapshotIndex(root, modules, source_bytes, inventory)
-    from .review_audits import _oracle_tree_fingerprint
-
+    fingerprints = getattr(source_index, "producer_fingerprints", None)
+    if type(fingerprints) is not dict or fingerprints.keys() != modules.keys():
+        return None
     source = security_snapshot_model(
-        root,
-        modules,
-        source_bytes,
-        {path: _oracle_tree_fingerprint(tree) for path, tree in modules.items()},
-        existing=source_index,
+        root, modules, source_bytes, fingerprints.copy(), existing=source_index
     )
     return source if source is not None and source.inventory == inventory else None
 

@@ -1458,10 +1458,10 @@ class _StoredTestClientCredential(_SourceTestScope):
         from .mock_fixture_provenance import _app_test_function_external_uses_clear
 
         if (
-            not self.view
-            or not self.view.complete
-            or self.fact is None
+            self.fact is None
             or self.fact.source_role != "module_literal"
+            or not self.view
+            or not self.view.complete
             or self.view._data_reflection_conflict(self.fact)
             or not self.audit._app_signing_terminal_stable(self.index, "unittest")
             or not self.literal_value_unique()

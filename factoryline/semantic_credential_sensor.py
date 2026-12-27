@@ -4322,16 +4322,7 @@ def security_precondition_providers_stable(tree, aliases, nodes):
 
 _LOG_SCALAR_LEVELS = frozenset(
     "logging." + level
-    for level in (
-        "DEBUG",
-        "INFO",
-        "WARNING",
-        "WARN",
-        "ERROR",
-        "CRITICAL",
-        "FATAL",
-        "NOTSET",
-    )
+    for level in "DEBUG INFO WARNING WARN ERROR CRITICAL FATAL NOTSET".split()
 )
 
 
@@ -4353,6 +4344,7 @@ def log_security_provider_stable(tree, aliases, nodes):
         tree,
         aliases,
         roots=("logging",),
+        foreign_root="logging",
         nodes=nodes,
         argument_predicate=_is_non_scalar_log_argument,
     )

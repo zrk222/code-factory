@@ -59,10 +59,16 @@ from .runtime_audit_stateful import (
     _checkpoint_chunk,
     _collect_windowed_batches as _windowed,
     _LocalScanError,
+    _ScanDrainTimeout,
+    _drain_scan_siblings,
     _spawn_snapshots,
+    _silent_import,
+    _original_readers,
     _spawn_replica_limit,
+    _resident_scan_wire,
     _spawn_precomputed_fingerprints,
     _skip_scan_startup,
+    _late_parent_rows,
     _use_windowed_dispatch,
 )
 from types import MappingProxyType
@@ -3453,10 +3459,13 @@ def _merge_spawned_chunks(source_model_out, parts, order=None):
 _SPAWN_JOB_LOCK = threading.Lock()
 
 
+def _settle_scan(pending):
+    _drain_scan_siblings(pending, (_SCAN_STATS.get() or {}).get("_scan_deadline"))
+
+
 def _collect_windowed_batches(pool, chunks, local, max_in_flight):
-    return _windowed(
-        pool, chunks, local, max_in_flight, _run_spawned_scan_chunk, scan_file_progress
-    )
+    callbacks = _run_spawned_scan_chunk, scan_file_progress, _settle_scan
+    return _windowed(pool, chunks, local, max_in_flight, *callbacks)
 
 
 def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
@@ -3468,7 +3477,7 @@ def _collect_spawned_parts(pool, chunks, local=None, max_in_flight=None):
             pool, chunks, local, max(1, int(max_in_flight))
         )
     return _collect_scan_batches(
-        pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress
+        pool, chunks, local, _run_spawned_scan_chunk, scan_file_progress, _settle_scan
     )
 
 
@@ -3479,20 +3488,41 @@ def _spawn_fallback(reason):
     return note_scan_dispatch(fallback=reason)
 
 
+def _dispatch_pool_matches(pool, replicas, chunks):
+    """Only the executor owning a ready, single replica can consume its reference."""
+    stats = _SCAN_STATS.get() or {}
+    if "_scan_deadline" in stats and getattr(pool, "_max_workers", replicas) > replicas:
+        return False
+    if chunks and isinstance(chunks[0], tuple) and type(chunks[0][1]) is str:
+        identity = stats.get("_resident_scan")
+        return bool(
+            identity and identity[0] == id(pool) and identity[2] == chunks[0][1]
+        )
+    return True
+
+
 def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
     local = (jobs, scan, retained)
     worker_budget.scan_progress(phase="Python spawn analysis")
     pool = None
     try:
+        pool = worker_budget.persistent_spawn_pool(replicas)
+        if not _dispatch_pool_matches(pool, replicas, chunks):
+            return _spawn_fallback("worker pool changed or exceeds replica budget")
         if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
             kept._write(spawn_pending=True)
-        pool = worker_budget.persistent_spawn_pool(replicas)
         return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
     except _LocalScanError as exc:
         raise exc.cause from None
     except Exception as exc:  # noqa: BLE001 - retain serial fallback for this scan
         reason = f"{type(exc).__name__}: {exc}"[:200]
+        if isinstance(exc, _ScanDrainTimeout):
+            exc.stop_workers(pool)
         worker_budget.retire_spawn_pool(reason, expected=pool)
+        if isinstance(exc, _ScanDrainTimeout):
+            if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+                kept.forget(resumed=False)
+            raise RuntimeAuditError("E_SCAN_DRAIN", reason) from exc
         return _spawn_fallback(reason)
 
 
@@ -3517,6 +3547,9 @@ def map_scan_jobs_spawned(
 
     work = sum(len(retained.get(job[0]) or b"") for job in jobs)
     workers = spawn_scan_workers(len(jobs), work)
+    worker_budget.scan_progress(
+        jobs=len(jobs), slots=workers, retained_bytes=sum(map(len, retained.values()))
+    )
     if workers < 2:
         return None
     if (failure := worker_budget.spawn_pool_failure()) is not None:
@@ -3527,6 +3560,11 @@ def map_scan_jobs_spawned(
         source = (model or {}).get("source")
         configs = (model or {}).get("configuration_bytes", {})
         paths = None if source is None else tuple(source.snapshots)
+        replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
+        late = _late_parent_rows(jobs, retained, scan, replicas)
+        if late is not None:
+            note_scan_dispatch(mode="serial", workers=1, fallback="late single replica")
+            return late
         precomputed = _spawn_precomputed_fingerprints(source)
         settings = patterns, security_only, configs, paths
         chunks = _spawn_scan_chunks(
@@ -3537,10 +3575,10 @@ def map_scan_jobs_spawned(
             *settings,
             precomputed=precomputed,
             parent=scan is not None,
+            resident=_resident_scan_wire(retained, replicas),
         )
         if chunks is None:
             return note_scan_dispatch(fallback="context not transferable")
-        replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
         parts = _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan)
         return _finish_spawn_batch(parts, jobs, replicas, model)
     finally:
@@ -3827,37 +3865,20 @@ def _pure_argument_predicate_token(argument_predicate):
     )
 
 
-def _build_foreign_provider_batch_entry(
-    fc, module, sources, audit, alias_reader, argument_predicate, inventory_projector
-):
+def _build_foreign_provider_batch_entry(fc, module, state, *analysis):
     from .source_provenance import _foreign_batch_file_facts
 
+    manifest, wildcard_for_all, cache = state
+    files = cache.setdefault("facts", {})
     by_hash, fact_counts, error_hashes = {}, defaultdict(int), set()
-    wildcard_for_all, total = False, 0
-    for source_path, source in sources.items():
-        if not str(source_path).lower().endswith(".py"):
-            continue
-        data = fc._foreign_provider_source_bytes(source)
-        if data is None:
-            wildcard_for_all = True
-            continue
-        total += len(data)
-        if total > 64 * 1024 * 1024:
-            wildcard_for_all = True
-            break
-        source_hash = import_context._provider_source_digest(module, data)
+    for _, data, source_hash in manifest:
         if source_hash in by_hash or source_hash in error_hashes:
             continue
-        file_facts = _foreign_batch_file_facts(
-            fc,
-            module,
-            data,
-            source_hash,
-            audit,
-            alias_reader,
-            argument_predicate,
-            inventory_projector,
-        )
+        if source_hash not in files:
+            files[source_hash] = _foreign_batch_file_facts(
+                fc, module, data, source_hash, *analysis
+            )
+        file_facts = files[source_hash]
         if file_facts is None:
             error_hashes.add(source_hash)
             continue
@@ -3884,6 +3905,21 @@ def _provider_batch_index(module, sources, capture, argument, projector):
         if isinstance(context, dict)
         else None
     )
+
+
+_STOCK_SILENT = import_context._foreign_source_silent
+
+
+def _root_filter(reader, resolver, argument, projector):
+    silent = import_context._foreign_source_silent
+    if (
+        argument is None
+        and projector is None
+        and silent is _STOCK_SILENT
+        and _original_readers(reader, resolver)
+    ):
+        return _silent_import
+    return silent
 
 
 def foreign_provider_batch_aggregate(
@@ -3943,41 +3979,50 @@ def foreign_provider_batch_aggregate(
             _current_ast_name_resolver(),
             *lookup,
         )
-    batch = _provider_batch_key(sources, key, token)
+    batch = (
+        _provider_batch_key(sources, key, token),
+        _foreign_batch_file_facts,
+        getattr(_foreign_batch_file_facts, "__code__", None),
+    )
+    predicates = argument_predicate, inventory_projector
     if foreign_root is not None:
+        lookup = (
+            lookup[0],
+            _root_filter(
+                alias_reader,
+                audit._resolved_ast_name,
+                argument_predicate,
+                inventory_projector,
+            ),
+        )
         return foreign_provider_lazy_batch(
             *shared,
-            argument_predicate,
-            inventory_projector,
+            *predicates,
             foreign_root,
             index,
             batch,
             *lookup,
             _foreign_batch_file_facts,
         )
-    entry = _provider_inventory_entry(
-        index,
-        batch,
-        sources,
-        fc,
-        module,
-        audit,
-        alias_reader,
-        argument_predicate,
-        inventory_projector,
-    )
+    analysis = audit, alias_reader, *predicates
+    entry = _provider_inventory_entry(index, batch, sources, fc, module, *analysis)
     return _other_provider_facts(entry, current_hash, aliases)
 
 
 def _provider_inventory_entry(index, batch, sources, fc, module, *analysis):
-    snapshot = tuple(sources.items())
-    cached = index.get(batch)
-    if cached is not None and cached[0] == snapshot:
-        return cached[1]
-    entry = _build_foreign_provider_batch_entry(fc, module, sources, *analysis)
-    if len(index) < 512:
-        index[batch] = (snapshot, entry)
-    return entry
+    """Reuse individual facts, never a root-filtered answer, for the full inventory."""
+    from .source_provenance import _capture_batch_state
+
+    digest = import_context._provider_source_digest
+    state = _capture_batch_state(
+        fc, module, sources, index, ("lazy-root", batch), digest
+    )
+    cache = state[2]
+    if "inventory" not in cache:
+        cache["inventory"] = _build_foreign_provider_batch_entry(
+            fc, module, state, *analysis
+        )
+    return cache["inventory"]
 
 
 def _current_ast_name_resolver():

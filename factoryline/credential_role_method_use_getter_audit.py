@@ -2,6 +2,7 @@
 
 import ast
 from dataclasses import dataclass, replace
+from functools import cached_property
 import hashlib
 from .credential_role_identity_effects import (
     _Value,
@@ -4874,10 +4875,7 @@ class _SourceTestScope:
     def __init__(self, index, path, assignment, secret):
         from . import credential_identity_audit as audit
         from . import mock_fixture_provenance as fixture
-        from .credential_role_constructor_provider import (
-            PresentationRoleIndex,
-            declaration_fact,
-        )
+        from .credential_role_constructor_provider import declaration_fact
 
         self.index, self.source = index, index["source"]
         self.audit, self.fixture = audit, fixture
@@ -4892,14 +4890,17 @@ class _SourceTestScope:
         self.native_profile_nodes = set()
         self.pytest_owners = {}
         self.flow = None
-        imports = audit._app_crypto_provider_imports(index)
-
-        self.view = (
-            PresentationRoleIndex(self.source, imports or {}, review_audits)
-            if imports is not None
-            else None
-        )
         self.fact = declaration_fact(self.source, path, assignment)
+
+    @cached_property
+    def view(self):
+        """Build cross-file evidence only when a local use could qualify."""
+        from .credential_role_constructor_provider import PresentationRoleIndex
+
+        imports = self.audit._app_crypto_provider_imports(self.index)
+        if imports is not None:
+            return PresentationRoleIndex(self.source, imports, review_audits)
+        return None
 
     def witness(self, path, node, role):
         """Retain one source-bound witness for each span and observed role."""
@@ -5418,39 +5419,42 @@ class _SourceTestScope:
         if trial.configured_settings_scope():
             self.__dict__.update(trial.__dict__)
             return True
-        if (
-            not self.view
-            or not self.view.complete
-            or self.fact is None
-            or self.fact.source_role not in {"module_literal", "local_literal"}
-        ):
+        if self.fact and self.fact.source_role == "local_literal":
+            return self._exercise_local() and bool(self.view and self.view.complete)
+        if not self.fact or self.fact.source_role != "module_literal":
             return captured_flask_fixture_configuration(self)
-        if self.fact.source_role == "local_literal":
-            parents = self.source.parents[self.path]
-            function = self.audit._legacy._enclosing_function(self.assignment, parents)
-            targets = (
-                self.assignment.targets
-                if isinstance(self.assignment, ast.Assign)
-                else [self.assignment.target]
-            )
-            if (
-                function is None
-                or parents.get(id(self.assignment)) is not function
-                or len(targets) != 1
-                or not isinstance(targets[0], ast.Name)
-                or targets[0].id != self.secret
-                or binding_occurrences(function.body, self.secret) != targets
-            ):
-                return False
-            owner = self.owner_for(self.path, self.assignment)
-            if owner is not None:
-                return self.exercise_owner(self.path, owner)
-            if self.pytest_root(self.path, self.assignment) is None:
-                return False
-            owner = parents.get(id(function))
-            if not isinstance(owner, ast.ClassDef):
-                owner = None
-            return self.exercise_pytest_root(self.path, function, owner)
+        if not self.view or not self.view.complete:
+            return False
+        return self._exercise_module()
+
+    def _exercise_local(self):
+        parents = self.source.parents[self.path]
+        function = self.audit._legacy._enclosing_function(self.assignment, parents)
+        targets = (
+            self.assignment.targets
+            if isinstance(self.assignment, ast.Assign)
+            else [self.assignment.target]
+        )
+        if (
+            function is None
+            or parents.get(id(self.assignment)) is not function
+            or len(targets) != 1
+            or not isinstance(targets[0], ast.Name)
+            or targets[0].id != self.secret
+            or binding_occurrences(function.body, self.secret) != targets
+        ):
+            return False
+        owner = self.owner_for(self.path, self.assignment)
+        if owner is not None:
+            return self.exercise_owner(self.path, owner)
+        if self.pytest_root(self.path, self.assignment) is None:
+            return False
+        owner = parents.get(id(function))
+        if not isinstance(owner, ast.ClassDef):
+            owner = None
+        return self.exercise_pytest_root(self.path, function, owner)
+
+    def _exercise_module(self):
         if self.view._data_reflection_conflict(self.fact):
             return False
         uses = self.view._module_uses(self.fact, self.origin_use)

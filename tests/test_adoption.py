@@ -895,6 +895,27 @@ def test_polyglot_coverage_requires_unique_current_inventory():
     assert _polyglot_coverage(scan, None)[0]["covered"] == 0
     assert _polyglot_coverage(scan, None, [files[0], files[0]])[0]["covered"] == 0
     assert _polyglot_coverage(scan, "source changed", files)[0]["covered"] == 0
+    missing_size = [dict(path="s.swift"), files[1]]
+    assert _polyglot_coverage(scan, None, missing_size)[0]["covered"] == 0
+    for change in (
+        {"bytes": 9},
+        {"bytes": True},
+        {"truncated": True},
+        {"sha256": "c" * 64},
+    ):
+        inputs = [dict(files[0], **change), files[1]]
+        assert _polyglot_coverage(scan, None, inputs)[0]["covered"] == 0
+    worker = scan["deep_audit"]["lanes"][0]
+    for status in ("FAILED", "INVALID", "NOT_APPLICABLE", None, "PASS"):
+        untrusted = dict(scan, deep_audit={"lanes": [dict(worker, state=status)]})
+        assert _polyglot_coverage(untrusted, None, files)[0]["covered"] == 0
+    for key, value in (("bytes", 3), ("sha256", 1), ("truncated", True)):
+        invalid = dict(
+            group,
+            sources=[dict(group["sources"][0], **{key: value}), group["sources"][1]],
+        )
+        changed = dict(scan, static_security={"languages": [invalid]})
+        assert _polyglot_coverage(changed, None, files)[0]["covered"] == 0
     inventory["files_truncated"] = True
     assert _polyglot_coverage(scan, None, files)[0]["covered"] == 0
     inventory["files_truncated"] = False
@@ -6828,7 +6849,7 @@ def test_scan_leads_with_a_plain_result_and_says_how_to_fix_each_finding(
     assert main(["scan", "--root", str(tmp_path), "--static-only"]) == 2
     out = capsys.readouterr().out
     lines = out.splitlines()
-    assert lines[2] == "result   : 1 problem to fix before release (1 HIGH)."
+    assert lines[2] == "result   : 1 new finding at HIGH or above."
     assert "fix: pass the command as a list of arguments and drop shell=True" in out
     # Findings come straight after the result; the fixed legends wait for --explain.
     assert lines[3] == "findings : 1 (1 HIGH)"
@@ -8368,6 +8389,49 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     assert all(a != b for a, b in zip(left, right))
 
 
+def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
+    tmp_path, monkeypatch
+):
+    from factoryline import (
+        assembly_process,
+        cli_ops,
+        repo_scan_lanes as lanes,
+        worker_budget,
+    )
+
+    observed = []
+    prior = worker_budget._SCAN_STATS.get()
+    monkeypatch.setattr(
+        cli_ops.repo_coordination, "_static_scan_cache_dir", lambda: tmp_path
+    )
+    monkeypatch.setattr(lanes, "_workspace_inventory", lambda root: {})
+    monkeypatch.setattr(
+        lanes,
+        "_scan_static_security",
+        lambda *a, **kw: observed.append(dict(worker_budget._SCAN_STATS.get())),
+    )
+    monkeypatch.setattr(
+        cli_ops, "time", type("Clock", (), {"monotonic": lambda: 100.25})
+    )
+
+    def launch(executable, argv, cwd, **kwargs):
+        assert kwargs["timeout"] == worker_budget._SCAN_SECONDS
+        assert float(argv[-1]) == 100.25 + kwargs["timeout"]
+        lanes._prewarm_observations(argv[-2], float(argv[-1]))
+        return {"ok": True, "stdout": b"stored"}
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", launch)
+    assert cli_ops.prewarm_python(tmp_path, lambda: False) == "disabled"
+    assert not observed
+    assert cli_ops.prewarm_python(tmp_path, lambda: True) == "stored"
+    assert worker_budget._SCAN_STATS.get() is prior
+    assert len(observed) == 1 and observed[0]["prewarm"]
+    if sys.platform == "win32":
+        assert observed[0]["_scan_deadline"] == 100.25 + worker_budget._SCAN_SECONDS
+    else:
+        assert "_scan_deadline" not in observed[0]
+
+
 def test_prewarm_reuses_only_exact_python_inputs_across_scan_modes(
     tmp_path, monkeypatch, capsys
 ):
@@ -9049,6 +9113,58 @@ def test_resume_leaves_the_cache_file_another_scan_is_writing(resumable_scan):
     assert active.exists() and not torn.exists()
 
 
+def test_scan_checkpoint_denial_does_not_stall_dispatch(tmp_path, monkeypatch):
+    import tempfile
+    from factoryline import repo_scan_lanes as lanes
+
+    memo = (tmp_path / "observations.bin", b"key", (b"shared", []))
+    kept = lanes._KeptScanRows(memo, {}, [], None, lambda: True)
+    kept.start(tmp_path, {}, {})
+    attempts = []
+
+    def denied(path, flags, mode):
+        attempts.append((path, flags, mode))
+        raise PermissionError("cache unavailable")
+
+    with monkeypatch.context() as guard:
+        guard.setattr(
+            tempfile, "mkstemp", lambda *a, **k: pytest.fail("unbounded Windows retry")
+        )
+        guard.setattr(lanes.os, "open", denied)
+        kept._write(spawn_pending=True)
+    assert len(attempts) == 1
+    path, flags, mode = attempts[0]
+    assert path.parent == tmp_path and path.name.startswith("observations-")
+    assert flags & os.O_EXCL and flags & os.O_CREAT and mode == 0o600
+    assert not list(tmp_path.iterdir())
+
+
+def test_scan_checkpoint_preserves_other_writer_and_previous_result(
+    tmp_path, monkeypatch
+):
+    from factoryline import repo_scan_lanes as lanes
+
+    path = tmp_path / "observations.bin"
+    args = path, b"key", (b"scope", [])
+    assert lanes._seal_python_scan(*args, '{"version":1}')
+    existing = tmp_path / ("observations-" + "ab" * 16 + ".tmp")
+    existing.write_bytes(b"another writer")
+    with monkeypatch.context() as guard:
+        guard.setattr(lanes.os, "urandom", lambda size: b"\xab" * size)
+        with pytest.raises(FileExistsError):
+            lanes._seal_python_scan(*args, '{"version":2}')
+    assert existing.read_bytes() == b"another writer"
+
+    def reject(*args):
+        raise PermissionError("destination locked")
+
+    monkeypatch.setattr(lanes.os, "replace", reject)
+    with pytest.raises(PermissionError):
+        lanes._seal_python_scan(*args, '{"version":3}')
+    assert set(tmp_path.iterdir()) == {existing, path}
+    assert lanes._read_python_scan(*args) == {"version": 1}
+
+
 def test_interrupted_context_or_legacy_checkpoint_does_not_disable_spawn(tmp_path):
     from factoryline import repo_scan_lanes as lanes
 
@@ -9197,12 +9313,9 @@ def test_python_fixture_key_does_not_exempt_real_credentials(
     src.parent.mkdir()
     src.write_text(f"SECRET_KEY = {value!r}\n")
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    harness = relative.startswith("tests/")
-    assert code == (0 if harness else 2)
-    assert gate["new_counts"] == ({} if harness else {expected: 1})
-    if harness:
-        assert gate["block"] == []
-        assert gate["advisory"][0]["severity"] == "MEDIUM"
+    assert code == 2 and gate["new_counts"] == {expected: 1}
+    assert [row["path"] for row in gate["block"]] == [relative]
+    assert gate["advisory"] == []
     assert result["static_security"]["findings"][0]["severity"] == expected
     assert value not in json.dumps(result)
 
@@ -9217,33 +9330,40 @@ def test_python_fixture_key_requires_scoped_fixture(tmp_path, capsys, exported):
         + "    SECRET_KEY = 'test key'\n    return {'key': SECRET_KEY}\n"
     )
     code, gate, result, _ = _gate_scan(tmp_path, capsys)
-    assert code == 0 and gate["block"] == []
-    assert gate["advisory"][0]["severity"] == ("MEDIUM" if exported else "INFO")
+    if exported:
+        assert code == 2 and gate["new_counts"] == {"CRITICAL": 1}
+        assert gate["advisory"] == []
+    else:
+        assert code == 0 and gate["block"] == []
+        assert gate["advisory"][0]["severity"] == "INFO"
     assert any(
         row["severity"] == ("CRITICAL" if exported else "INFO")
         for row in result["static_security"]["findings"]
     )
 
 
-def test_harness_findings_are_visible_and_never_gate(tmp_path, capsys):
+def test_harness_quality_is_advisory_but_credentials_still_gate(tmp_path, capsys):
     tests = tmp_path / "tests"
     tests.mkdir()
-    secret = "SECRET_KEY = 'synthetic-fixture-sample-424242'\n"
-    (tests / "conftest.py").write_text(secret + "def test_empty():\n    assert True\n")
+    fixture_source = "SECRET_KEY = 'synthetic-fixture-sample-424242'\n"
+    (tests / "conftest.py").write_text(
+        fixture_source + "def test_empty():\n    assert True\n"
+    )
     code, gate, result, _ = _gate_scan(tmp_path, capsys, "--fail-on", "low")
-    assert code == 0 and gate["block"] == []
-    assert {row["code"] for row in gate["advisory"]} == {
-        "SECURITY_HARDCODED_SECRET",
-        "QUALITY_HOLLOW_TEST",
-    }
-    assert all(row["severity"] == "MEDIUM" for row in gate["advisory"])
+    assert code == 1 and gate["new_counts"] == {"CRITICAL": 1}
+    assert [row["code"] for row in gate["block"]] == ["SECURITY_HARDCODED_SECRET"]
+    assert [row["code"] for row in gate["advisory"]] == ["QUALITY_HOLLOW_TEST"]
+    assert gate["advisory"][0]["severity"] == "MEDIUM"
     assert len(result["static_security"]["findings"]) == 2
     app = tmp_path / "app"
     app.mkdir()
-    (app / "settings.py").write_text(secret)
+    (app / "settings.py").write_text(fixture_source)
     code, gate, _, _ = _gate_scan(tmp_path, capsys, "--strict")
-    assert code == 2 and len(gate["advisory"]) == 2
-    assert [row["path"] for row in gate["block"]] == ["app/settings.py"]
+    assert code == 2 and len(gate["advisory"]) == 1
+    assert {row["path"] for row in gate["block"]} == {
+        "app/settings.py",
+        "tests/conftest.py",
+    }
 
 
 def test_python_fixture_key_imported_into_production_is_blocking(tmp_path, capsys):
