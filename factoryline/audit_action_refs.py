@@ -62,8 +62,6 @@ from .runtime_audit_stateful import (
     _ScanDrainTimeout,
     _drain_scan_siblings,
     _spawn_snapshots,
-    _silent_import,
-    _original_readers,
     _spawn_replica_limit,
     _resident_scan_wire,
     _spawn_precomputed_fingerprints,
@@ -71,7 +69,6 @@ from .runtime_audit_stateful import (
     _late_parent_rows,
     _use_windowed_dispatch,
 )
-from types import MappingProxyType
 import os
 
 _canonical = canonical_bytes
@@ -3412,7 +3409,8 @@ def warm_scan_pool(stats):
     workers = spawn_scan_workers(len(retained), size)
     if workers < 2 or size > workers * _SPAWN_WIRE_BYTES:
         return
-    count = min(4, _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES))
+    slots = worker_budget._scan_warmup_slots(workers, size, _SPAWN_WIRE_BYTES)
+    count = min(4, _spawn_replica_limit(retained, slots, _SPAWN_WIRE_BYTES))
     executor = None
     try:
         executor = worker_budget.persistent_spawn_pool(count)
@@ -3444,6 +3442,7 @@ def _scan_chunk(payload):
         _restore_scan_sources,
         rebind,
         _SPAWN_WIRE_BYTES,
+        audit.integrity._seed_fresh_worker_epoch,
     )
 
 
@@ -3506,11 +3505,11 @@ def _dispatch_spawn_chunks(chunks, jobs, retained, replicas, scan):
     worker_budget.scan_progress(phase="Python spawn analysis")
     pool = None
     try:
+        if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
+            kept._write(spawn_pending=True)
         pool = worker_budget.persistent_spawn_pool(replicas)
         if not _dispatch_pool_matches(pool, replicas, chunks):
             return _spawn_fallback("worker pool changed or exceeds replica budget")
-        if kept := (_SCAN_STATS.get() or {}).get("second_pass"):
-            kept._write(spawn_pending=True)
         return _collect_spawned_parts(pool, chunks, local, max_in_flight=replicas)
     except _LocalScanError as exc:
         raise exc.cause from None
@@ -3534,6 +3533,15 @@ def _finish_spawn_batch(parts, jobs, replicas, model):
     note_scan_dispatch(mode="spawn", workers=min(replicas, len(parts)), fallback=None)
     order = {job[0]: idx for idx, job in enumerate(jobs)}
     return _merge_spawned_chunks(model, parts, order=order)
+
+
+def _dispatch_capacity(replicas):
+    """Use the existing warm pool within the current snapshot and memory budget."""
+    pool = worker_budget._SPAWN_POOL
+    capacity = getattr(pool, "_max_workers", replicas)
+    if capacity > replicas and "_scan_deadline" in (_SCAN_STATS.get() or {}):
+        return 0
+    return min(replicas, capacity)
 
 
 def map_scan_jobs_spawned(
@@ -3561,6 +3569,8 @@ def map_scan_jobs_spawned(
         configs = (model or {}).get("configuration_bytes", {})
         paths = None if source is None else tuple(source.snapshots)
         replicas = _spawn_replica_limit(retained, workers, _SPAWN_WIRE_BYTES)
+        if not (replicas := _dispatch_capacity(replicas)):
+            return _spawn_fallback("warm pool exceeds the current replica budget")
         late = _late_parent_rows(jobs, retained, scan, replicas)
         if late is not None:
             note_scan_dispatch(mode="serial", workers=1, fallback="late single replica")
@@ -3576,6 +3586,7 @@ def map_scan_jobs_spawned(
             precomputed=precomputed,
             parent=scan is not None,
             resident=_resident_scan_wire(retained, replicas),
+            replica_cap=replicas,
         )
         if chunks is None:
             return note_scan_dispatch(fallback="context not transferable")
@@ -3736,80 +3747,6 @@ def _predicate_argument(node):
     )
 
 
-def _security_scope_helper_table(scope, scope_body):
-    cached = getattr(scope, "_security_helper_table", None)
-    if cached is not None:
-        return cached
-    from . import review_audits as audit
-
-    body = scope_body(scope)
-    if not any(isinstance(i, (ast.FunctionDef, ast.AsyncFunctionDef)) for i in body):
-        table = (False, {}, ())
-        scope._security_helper_table = table
-        return table
-    bindings, steps = {}, []
-    for item in body:
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bindings[item.name] = item
-            steps.append((item, True, item.name, item))
-            continue
-        bound = audit._bound_names(item)
-        value = getattr(item, "value", None)
-        targets = getattr(item, "targets", [getattr(item, "target", None)])
-        alias_target = (
-            targets[0].id
-            if len(targets) == 1 and isinstance(targets[0], ast.Name)
-            else None
-        )
-        alias_src = value.id if alias_target and isinstance(value, ast.Name) else None
-        alias = bindings.get(alias_src) if alias_src is not None else None
-        for bound_name in bound:
-            bindings[bound_name] = alias if bound_name == alias_target else None
-        steps.append((item, False, bound, (alias_src, alias_target)))
-    table = (True, bindings, tuple(steps))
-    scope._security_helper_table = table
-    return table
-
-
-def _security_prefix_helper_binding(steps, stop_statement, name):
-    bindings = {}
-    for item, is_func, info, payload in steps:
-        if item is stop_statement:
-            break
-        if is_func:
-            bindings[info] = payload
-            continue
-        alias_src, alias_target = payload
-        alias = bindings.get(alias_src) if alias_src is not None else None
-        for bound_name in info:
-            bindings[bound_name] = alias if bound_name == alias_target else None
-    return bindings.get(name)
-
-
-_PROTOCOL_CATALOG_LOCK = threading.Lock()
-_PROTOCOL_CATALOG_CACHE: dict = {}
-
-
-def _cached_protocol_catalog(raw, expected_sha, reader):
-    if not isinstance(raw, bytes):
-        return (), {}
-    key = (raw, expected_sha)
-    with _PROTOCOL_CATALOG_LOCK:
-        hit = _PROTOCOL_CATALOG_CACHE.get(key)
-    if hit is not None:
-        return hit
-    facts = tuple(MappingProxyType(fact) for fact in reader(raw))
-    grouped = {}
-    for fact in facts:
-        grouped.setdefault(fact["value"], []).append(fact)
-    entry = (facts, {v: tuple(items) for v, items in grouped.items()})
-    with _PROTOCOL_CATALOG_LOCK:
-        if len(_PROTOCOL_CATALOG_CACHE) >= 4:
-            _PROTOCOL_CATALOG_CACHE.clear()
-        _PROTOCOL_CATALOG_CACHE[key] = entry
-    return entry
-
-
 def _query_owner(root, facts):
     """A lexical link is a lookup hint only. Membership still requires identity."""
     owner = facts.top_level.get(id(root))
@@ -3911,14 +3848,16 @@ _STOCK_SILENT = import_context._foreign_source_silent
 
 
 def _root_filter(reader, resolver, argument, projector):
+    from .review_audits import integrity
+
     silent = import_context._foreign_source_silent
     if (
         argument is None
         and projector is None
         and silent is _STOCK_SILENT
-        and _original_readers(reader, resolver)
+        and integrity._original_readers(reader, resolver)
     ):
-        return _silent_import
+        return integrity._silent_import
     return silent
 
 

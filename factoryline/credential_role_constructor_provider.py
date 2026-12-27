@@ -1064,32 +1064,31 @@ class SourceSnapshotIndex:
         self._validation_inputs[path] = tree, raw, signature
         self.parents.pop(path, None)
         if valid:
-            from . import _fresh_tree_index, _ORIG_AST_WALK
-            from .import_context import _FINGERPRINT_EPOCH
-
-            nodes, self.parents[path] = _fresh_tree_index(tree)
-            epoch = _FINGERPRINT_EPOCH.get()
-            if epoch and epoch.active and epoch.index is self:
-                if ast.walk is _ORIG_AST_WALK and tree in epoch.owned:
-                    if epoch.provider_walks.setdefault(tree, nodes) is nodes:
-                        # Keep an independent copy before exposing mutable parents.
-                        epoch.provider_parents[tree] = self.parents[path].copy()
+            self._index_valid_tree(path, tree)
         return valid
 
+    def _index_valid_tree(self, path, tree):
+        from . import _fresh_tree_index, _ORIG_AST_WALK
+        from .import_context import _FINGERPRINT_EPOCH
+
+        nodes, parents = _fresh_tree_index(tree)
+        self.parents[path] = parents
+        epoch = _FINGERPRINT_EPOCH.get()
+        if epoch and epoch.active and epoch.index is self:
+            if ast.walk is _ORIG_AST_WALK and tree in epoch.owned:
+                if epoch.provider_walks.setdefault(tree, nodes) is nodes:
+                    epoch.provider_parents[tree] = parents.copy()
+
     def _matches_snapshot(self, path, tree, raw, digest):
-        if not (
+        return (
             self.bounded
             and isinstance(tree, ast.Module)
             and isinstance(raw, bytes)
             and len(raw) <= 1_000_000
-        ):
-            return False
-        if (
-            self.inventory.get(path) != digest
-            or getattr(tree, "_oracle_source_sha256", None) != digest
-        ):
-            return False
-        return _ast_matches_source(raw, tree)
+            and self.inventory.get(path) == digest
+            and getattr(tree, "_oracle_source_sha256", None) == digest
+            and _ast_matches_source(raw, tree)
+        )
 
     def relative(self, path):
         """Return a source-relative POSIX path only when the path is inside the snapshot root."""
@@ -1362,6 +1361,7 @@ class PresentationRoleIndex:
 
     @cached_property
     def complete(self):
+        """Require a bounded inventory and valid source bytes for every snapshot."""
         return self.source.bounded and all(
             map(self.source.validate, self.source.snapshots)
         )
@@ -1423,28 +1423,21 @@ class PresentationRoleIndex:
     def evidence(self, path, node):
         """Classify a declaration as presentation metadata only when source-linked schema or masking uses are proven; runtime and downstream security remain unassessed."""
         fact = declaration_fact(self.source, path, node)
+        missing = {
+            "eligible": False,
+            "reason": "missing or conflicting demanded value uses",
+        }
         if fact and fact.source_role == "local_literal":
             aliases = self.audit._module_security_aliases(self.source.snapshots[path])
             if not {"responses", "responses.add"}.intersection(aliases.values()):
-                return {
-                    "eligible": False,
-                    "reason": "missing or conflicting demanded value uses",
-                }
+                return missing
         if fact is None or not self.complete:
             return {"eligible": False, "reason": "unbound or incomplete declaration"}
         if fact.source_role == "class_literal":
             uses = self._schema_uses(fact)
             profile = "JSON_SCHEMA_ANNOTATION"
         elif fact.source_role == "module_literal":
-            uses = self._mask_uses(fact)
-            profile = "MASKING_SENTINEL"
-            if not uses:
-                uses = (
-                    None
-                    if self._data_reflection_conflict(fact)
-                    else self._module_uses(fact, self._data_role)
-                )
-                profile = "STATIC_API_DATA_ROLE"
+            uses, profile = self._module_profile(fact)
         elif fact.source_role == "local_literal":
             from .credential_role_paths import _presentation_local_api_url_uses
 
@@ -1453,8 +1446,7 @@ class PresentationRoleIndex:
         else:
             uses, profile = None, None
         if not uses:
-            reason = "missing or conflicting demanded value uses"
-            return {"eligible": False, "reason": reason}
+            return missing
         return {
             "eligible": True,
             "classification": "PRESENTATION_METADATA_ROLE",
@@ -1604,6 +1596,13 @@ class PresentationRoleIndex:
                 return None
             uses.append(self._witness(path, node, role))
         return uses
+
+    def _module_profile(self, fact):
+        if uses := self._mask_uses(fact):
+            return uses, "MASKING_SENTINEL"
+        if self._data_reflection_conflict(fact):
+            return None, None
+        return self._module_uses(fact, self._data_role), "STATIC_API_DATA_ROLE"
 
     def _data_reflection_conflict(self, fact):
         """Dynamic namespace access cannot establish complete scalar-use closure."""
@@ -5432,6 +5431,7 @@ def _spawn_scan_chunks(
     precomputed=None,
     parent=False,
     resident=None,
+    replica_cap=None,
 ):
     """Snapshot the bounded source map once and LPT-balance chunks by byte size."""
     if len(retained) > 1024:
@@ -5442,7 +5442,8 @@ def _spawn_scan_chunks(
     )
     if sources is None:
         return None
-    # Only count the existing parent snapshot when _local_scan_batch uses it.
+    if replica_cap is not None:
+        replicas = min(replicas, replica_cap)
     use_parent = parent and replicas < workers and len(jobs) >= 2 * (replicas + 1)
     workers = replicas + int(use_parent)
     cleaned = []

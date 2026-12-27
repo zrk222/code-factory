@@ -84,6 +84,7 @@ def terminal_events(nodes, parents):
 
 
 def registry_helpers_current(audit, path_helpers):
+    """Check resolver and alias helper identities before reusing registry observations."""
     from . import credential_role_constructor_provider as provider, finite_capture
 
     resolver = getattr(audit, "_resolved_ast_name", None)
@@ -141,11 +142,9 @@ def registry_query_nodes(nodes, aliases, audit, bindings):
     from .credential_role_constructor_provider import _REGISTRY_PATH_HELPERS
 
     epoch = ic._FINGERPRINT_EPOCH.get()
-    if not (epoch and epoch.active and type(nodes) is tuple and nodes):
-        return nodes
-    tree = nodes[0]
+    tree = ic._owned_walk_tree(epoch, nodes)
     if (
-        epoch.provider_walks.get(tree) is not nodes
+        tree is None
         or not all(epoch.index.validated.get(p) for p in epoch.owned[tree])
         or epoch.provider_inputs.get(tree, (None, None))[1] is not bindings
         or not registry_helpers_current(audit, _REGISTRY_PATH_HELPERS)

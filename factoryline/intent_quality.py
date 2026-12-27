@@ -2376,17 +2376,8 @@ def _canary_index(root):
 
 def _canary_build_index(module):
     """Index one module in a bounded preorder traversal."""
-    nodes, parents, starts, ends, types, positions, writes, attrs, subscripts = (
-        [],
-        {},
-        {},
-        {},
-        {},
-        {},
-        {},
-        [],
-        [],
-    )
+    nodes, parents, starts, ends = [], {}, {}, {}
+    types, positions, writes, attrs, subscripts = {}, {}, {}, [], []
     for node, parent, leaving in _canary_walk_events(module):
         if leaving:
             ends[id(node)] = len(nodes)
@@ -2396,7 +2387,10 @@ def _canary_build_index(module):
         starts[id(node)] = len(nodes)
         parents[id(node)] = parent
         nodes.append(node)
-        node._oracle_module = module
+        if not isinstance(
+            node, (ast.expr_context, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
+        ):
+            node._oracle_module = module
         types.setdefault(type(node), []).append(node)
         positions.setdefault(type(node), []).append(len(nodes) - 1)
         _canary_index_bindings(node, writes, attrs, subscripts)
@@ -2721,7 +2715,7 @@ def _sanitizer_foreign_mutated(
         and current_hash
         and isinstance(context[1], dict)
     ):
-        from .runtime_audit_stateful import foreign_import_absent
+        from .review_integrity import foreign_import_absent
 
         if foreign_import_absent(
             module,
@@ -3649,6 +3643,17 @@ def _ty_assertion_provider_mutated(module, aliases):
 # JSON bytes (never parser objects or source text) so callers cannot mutate entries.
 _DB_CACHE: dict[str, bytes] = {}
 _DB_CACHE_ORIGINAL = _DB_CACHE
+
+
+def _database_prefetch_available():
+    from . import context_protocol_audit as cache
+
+    return (
+        cache.disk_runtime_clean(_DB_CACHE, _DB_CACHE_ORIGINAL)
+        and cache._namespace_dir("db", create=True) is not None
+    )
+
+
 _DB_CACHE_BYTES = 0
 _DB_CACHE_LOCK = threading.RLock()
 _DB_LOG_FILTER_LOCK = threading.RLock()

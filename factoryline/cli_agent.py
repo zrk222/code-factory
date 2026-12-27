@@ -25,7 +25,6 @@ from .platform_adapters import (
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
 from .repo_coordination import _check_dirty
-from .guardrails import RepairInputError
 from .failure_guidance import (
     _remember_run,
     _repeat_guard,
@@ -50,6 +49,7 @@ from .ide_playbook import (
     _without_heredocs,
     _HOSTS,
     _p0_decision,
+    RepairInputError,
     record_repair,
     _failure_text,  # noqa: F401 - read by the runtime gate
     _open_failure,  # noqa: F401 - read by the runtime gate
@@ -95,18 +95,11 @@ def add_parser(sub: Any) -> None:
     add_contract_parsers(commands, _HOSTS)
 
 
-# --- Claude Code stop gate -------------------------------------------------
-# A Stop hook reads the session transcript. When the final message claims the
-# work is done or passing, some verification must have succeeded after the
-# last code edit. It never loops: a repeated stop is let through with a
-# visible warning. It reads only the transcript and never runs commands.
+# Stop hooks check transcript evidence after the last edit and never run commands.
+# Repeated stops pass through with a visible warning to avoid loops.
 _TRANSCRIPT_LIMIT = 64 * 1024 * 1024
-_EDIT_TOOLS = {
-    "Edit": "file_path",
-    "Write": "file_path",
-    "MultiEdit": "file_path",
-    "NotebookEdit": "notebook_path",
-}
+_EDIT_TOOLS = dict.fromkeys(("Edit", "Write", "MultiEdit"), "file_path")
+_EDIT_TOOLS["NotebookEdit"] = "notebook_path"
 _SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 _DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
 _CLAIMS = tuple(
@@ -662,9 +655,8 @@ def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
 
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:
     """Run strict doctor before code edits until a pass is recorded for this setup."""
-    raw = str(
-        (event.get("tool_input") or {}).get(_EDIT_TOOLS[event["tool_name"]]) or ""
-    )
+    key = _EDIT_TOOLS[event["tool_name"]]
+    raw = str((event.get("tool_input") or {}).get(key) or "")
     path = Path(os.path.abspath(Path(str(event.get("cwd") or ".")) / raw))
     root = _repo_root(path.parent) if raw else None
     if root is None or path.suffix.lower() in _DOC_SUFFIXES:

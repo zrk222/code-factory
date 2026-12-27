@@ -16,25 +16,27 @@ from .atomic_review_audit import (
     cached_utf8_ascii_flags,
     foreign_root_absent_ascii,
 )
-from . import security_effect_audit as _effects
-from .security_effect_audit import (
-    _provider_path_conflicts,
-    _bind_security_parents as _bind_security_parents,
-    _binding_name as _binding_name,
+from . import _replace_with_retry, security_effect_audit as _effects
+from .test_callback_closure import (
     _collect_import_bound_names as _collect_import_bound_names,
-    _declaration_bindings as _declaration_bindings,
-    _direct_ast_children as _direct_ast_children,
-    _exact_source_call as _exact_source_call,
     _function_annotations as _function_annotations,
-    _iter_ast_nodes as _iter_ast_nodes,
-    _node_subtree_total as _node_subtree_total,
-    _queue_unmeasured_children as _queue_unmeasured_children,
     _record_security_scope_call as _record_security_scope_call,
     _security_ast_span_contains as _security_ast_span_contains,
     _security_call_leaf as _security_call_leaf,
     _security_module_scope as _security_module_scope,
     _security_scope_declared_names as _security_scope_declared_names,
     _security_scope_nonlocal_names as _security_scope_nonlocal_names,
+)
+from .security_effect_audit import (
+    _provider_path_conflicts,
+    _bind_security_parents as _bind_security_parents,
+    _binding_name as _binding_name,
+    _declaration_bindings as _declaration_bindings,
+    _direct_ast_children as _direct_ast_children,
+    _exact_source_call as _exact_source_call,
+    _iter_ast_nodes as _iter_ast_nodes,
+    _node_subtree_total as _node_subtree_total,
+    _queue_unmeasured_children as _queue_unmeasured_children,
     _subtree_ast_sizes as _subtree_ast_sizes,
 )
 import hashlib
@@ -44,7 +46,6 @@ import tokenize
 import unicodedata
 from copy import deepcopy
 from collections import OrderedDict, defaultdict
-
 from . import database_context_audit as _dca
 from .database_context_audit import (
     _DB_EXEC_ATTRS,
@@ -100,11 +101,11 @@ from .database_context_audit import (
 )
 from itertools import islice
 from .runtime_audit_stateful import ast_disk_entries, write_ast_disk_entries
+from .runtime_audit_stateful import remember_import_roots as remember_import_roots
 import os
 import stat
 import sys
 import threading
-from . import _replace_with_retry
 
 
 _FINGERPRINT_EPOCH = ContextVar("factory_structural_fingerprint_epoch", default=None)
@@ -653,24 +654,28 @@ def _ast_parent_map(nodes, *, by_id=True):
     return parents
 
 
+def _owned_walk_tree(epoch, nodes):
+    if epoch and epoch.active and type(nodes) is tuple and nodes:
+        if epoch.provider_walks.get(nodes[0]) is nodes:
+            return nodes[0]
+
+
 def provider_inputs(nodes):
     """Reuse syntax indexes for exact owned walks. Re-evaluate all policy decisions."""
     from .finite_capture import _provider_alias_bindings
 
     epoch = _FINGERPRINT_EPOCH.get()
-    tree = nodes[0] if type(nodes) is tuple and nodes else None
-    owned = epoch and epoch.active and epoch.provider_walks.get(tree) is nodes
-    if owned and tree in epoch.provider_inputs:
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is not None and tree in epoch.provider_inputs:
         return epoch.provider_inputs[tree]
-    parents = epoch.provider_parents.get(tree) if owned else None
+    parents = epoch.provider_parents.get(tree) if tree is not None else None
     if parents is None:
         parents = _ast_parent_map(nodes, by_id=True)
     bindings = _provider_alias_bindings(nodes)
-    if not owned:
+    if tree is None:
         return parents, bindings
-    frozen = MappingProxyType(
-        {name: tuple(values) for name, values in bindings.items()}
-    )
+    groups = {name: tuple(values) for name, values in bindings.items()}
+    frozen = MappingProxyType(groups)
     epoch.provider_inputs[tree] = MappingProxyType(parents), frozen
     return epoch.provider_inputs[tree]
 
@@ -683,18 +688,15 @@ def provider_registry_possible(nodes, aliases, audit, path_helpers):
     if "sys" not in values:
         return False
     epoch = _FINGERPRINT_EPOCH.get()
-    tree = nodes[0] if type(nodes) is tuple and nodes else None
-    if not (epoch and epoch.active and epoch.provider_walks.get(tree) is nodes):
-        return True
     from .credential_role_paths import registry_helpers_current
 
-    if not registry_helpers_current(audit, path_helpers):
+    tree = _owned_walk_tree(epoch, nodes)
+    if tree is None or not registry_helpers_current(audit, path_helpers):
         return True
     syntax = epoch.registry_syntax
     if tree not in syntax:
-        syntax[tree] = any(
-            isinstance(n, ast.Attribute) and n.attr == "modules" for n in nodes
-        )
+        attrs = (n.attr for n in nodes if isinstance(n, ast.Attribute))
+        syntax[tree] = "modules" in attrs
     return syntax[tree]
 
 

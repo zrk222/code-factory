@@ -33,8 +33,7 @@ import time
 from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
-from ..protocol import POLYGLOT_SUFFIXES, polyglot_language
-from ..repo_coordination import _scan_auth_key
+from ..protocol import POLYGLOT_SUFFIXES, _scan_auth_key, polyglot_language
 from ..runtime_audit_process import (
     git_inventory_names,
     source_language,

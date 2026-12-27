@@ -8,6 +8,7 @@ from importlib import resources
 import json
 import re
 import threading
+from types import MappingProxyType
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -673,18 +674,16 @@ def catalog_content_digest():
 
 def endpoint_publications():
     """Read one immutable historical publication snapshot; never a safety verdict."""
-    from .audit_action_refs import _cached_protocol_catalog as _cc
-
-    return _cc(_catalog_bytes(), CATALOG_SHA256, _read)[0]
+    return _cached_protocol_catalog(_catalog_bytes(), CATALOG_SHA256, _read)[0]
 
 
 def endpoint_publication(value):
     """Exact published endpoint equality; no prefix/template or safety verdict."""
     if not isinstance(value, str):
         return None
-    from .audit_action_refs import _cached_protocol_catalog as _cc
-
-    m = _cc(_catalog_bytes(), CATALOG_SHA256, _read)[1].get(value, ())
+    m = _cached_protocol_catalog(_catalog_bytes(), CATALOG_SHA256, _read)[1].get(
+        value, ()
+    )
     return dict(m[0]) if len(m) == 1 else None
 
 
@@ -5872,3 +5871,27 @@ def _flask_credential_authority_witness(
         "deployment": "UNASSESSED",
         "claim": "Captured source binds a literal configuration default to same-app session authority.",
     }
+
+
+_PROTOCOL_CATALOG_LOCK = threading.Lock()
+_PROTOCOL_CATALOG_CACHE: dict = {}
+
+
+def _cached_protocol_catalog(raw, expected_sha, reader):
+    if not isinstance(raw, bytes):
+        return (), {}
+    key = (raw, expected_sha)
+    with _PROTOCOL_CATALOG_LOCK:
+        hit = _PROTOCOL_CATALOG_CACHE.get(key)
+    if hit is not None:
+        return hit
+    facts = tuple(MappingProxyType(fact) for fact in reader(raw))
+    grouped = {}
+    for fact in facts:
+        grouped.setdefault(fact["value"], []).append(fact)
+    entry = (facts, {v: tuple(items) for v, items in grouped.items()})
+    with _PROTOCOL_CATALOG_LOCK:
+        if len(_PROTOCOL_CATALOG_CACHE) >= 4:
+            _PROTOCOL_CATALOG_CACHE.clear()
+        _PROTOCOL_CATALOG_CACHE[key] = entry
+    return entry

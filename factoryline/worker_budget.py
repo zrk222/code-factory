@@ -11,6 +11,7 @@ from contextlib import nullcontext
 import re
 import os
 import sys
+import stat
 from collections import deque
 from pathlib import Path
 from threading import Condition, Lock, local
@@ -543,6 +544,20 @@ def _pressure() -> tuple[int | None, int | None]:
         return _last_pressure
 
 
+_PROCESS_SLOT_MIB = 768
+
+
+def _scan_warmup_slots(workers, size, wire_limit):
+    """Leave room for the parent to expand the same source into a syntax model."""
+    if size <= wire_limit:
+        return workers
+    profile = cpu_kernel_profile()
+    slots = (
+        profile["worker_budget_mib"] - profile["reserved_mib"]
+    ) // _PROCESS_SLOT_MIB
+    return min(workers, max(1, slots - math.ceil(size / wire_limit)))
+
+
 def cpu_kernel_profile() -> dict[str, Any]:
     """Return bounded host CPU topology and worker-pool budgets per workload class."""
     logical, effective, constrained = _effective_cpu_count()
@@ -563,7 +578,7 @@ def cpu_kernel_profile() -> dict[str, Any]:
     # Reserve 2 GiB or a quarter of free headroom, whichever is larger.
     budget = min(16384, memory) if memory is not None else 2048
     reserve = max(2048, budget // 4)
-    heavy = max(1, (budget - reserve) // 768)
+    heavy = max(1, (budget - reserve) // _PROCESS_SLOT_MIB)
     io_limit = max(2, min(16, (budget - 512) // 384))
     sub_workers = active if active <= 4 else max(4, active // 2)
     return {
@@ -938,114 +953,29 @@ def fast_python_file_stats(paths) -> dict[str, tuple[int, str]]:
     return _file_batch(paths, stats=True)
 
 
-# Tracked-file size scans used by the architecture size guard.
-
-SIZE_COVERAGE_MAX_LINES = 6_000
-SIZE_COVERAGE_MAX_BYTES = 240_000
-
-
-def large_module_coverage_gaps(
-    root: Path, tracked_paths: list[Path], covered_paths: set[str]
-) -> list[dict[str, int | str]]:
-    """Find tracked production modules above discovery limits but outside the pin."""
-    root = root.resolve()
-    gaps: list[dict[str, int | str]] = []
-    for path in tracked_paths:
-        candidate, relative, error = _coverage_path(root, path)
-        if error:
-            gaps.append({"path": relative, "error": error})
-            continue
-        if not _uncovered_module(relative, covered_paths):
-            continue
-        gap = _module_size_gap(root, candidate, relative)
-        if gap:
-            gaps.append(gap)
-    return gaps
-
-
-def _coverage_path(root: Path, path: Path) -> tuple[Path | None, str, str | None]:
+def _scan_auth_key(workspace):
+    """Never trust a key in the checkout or in the configurable cache directory."""
+    home = Path.home().resolve() / ".factoryline"
+    if home.resolve() != home or home.is_relative_to(workspace):
+        return None
+    home.mkdir(mode=0o700, exist_ok=True, parents=True)
+    path = home / "python-scan-v1.key"
     try:
-        candidate = path if path.is_absolute() else root / path
-        return candidate, candidate.relative_to(root).as_posix(), None
-    except (OSError, ValueError):
-        outside = "factoryline" in path.parts and path.suffix == ".py"
-        return None, path.as_posix(), "outside_root" if outside else None
-
-
-def _uncovered_module(relative: str, covered_paths: set[str]) -> bool:
-    return (
-        relative.startswith("factoryline/")
-        and relative.endswith(".py")
-        and relative not in covered_paths
-    )
-
-
-def _module_size_gap(root: Path, candidate: Path, relative: str) -> dict | None:
-    try:
-        resolved = candidate.resolve(strict=True)
-        resolved.relative_to(root)
-        text = resolved.read_bytes().decode("utf-8")
-        lines = len(text.splitlines())
-        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-        size_bytes = len(normalized.encode("utf-8"))
-    except (OSError, UnicodeDecodeError, RuntimeError, ValueError):
-        return {"path": relative, "error": "unreadable"}
-    if lines > SIZE_COVERAGE_MAX_LINES or size_bytes > SIZE_COVERAGE_MAX_BYTES:
-        return {"path": relative, "lines": lines, "bytes": size_bytes}
-    return None
-
-
-_ALLOWED_LARGE_BINARY_SUFFIXES = frozenset(
-    {".png", ".jpg", ".jpeg", ".gif", ".mp4", ".vsix", ".zip", ".whl"}
-)
-
-
-def tracked_file_sizes(paths: list[Path]) -> dict[Path, int]:
-    """Stat each path once; paths that cannot be statted are left out."""
-    sizes: dict[Path, int] = {}
-    for path in paths:
-        try:
-            sizes[path] = path.stat().st_size
-        except OSError:
-            continue
-    return sizes
-
-
-def find_oversized_tracked_files(
-    root: Path,
-    tracked_paths: list[Path] | None = None,
-    *,
-    max_bytes: int = 5_000_000,
-    sizes: dict[Path, int] | None = None,
-) -> list[dict[str, Any]]:
-    """Flag tracked text/JSON/code blobs above ``max_bytes`` (catches scratch dumps)."""
-    resolved = Path(root).resolve()
-    candidates = (
-        tracked_paths
-        if tracked_paths is not None
-        else [p for p in resolved.rglob("*") if p.is_file() and ".git" not in p.parts]
-    )
-    oversized: list[dict[str, Any]] = []
-    for path in candidates:
-        if path.suffix.lower() in _ALLOWED_LARGE_BINARY_SUFFIXES:
-            continue
-        if sizes is not None:
-            size = sizes.get(path)
-        else:
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue
-        if size is None:
-            continue
-        if size > max_bytes:
-            oversized.append(
-                {
-                    "path": path.relative_to(resolved).as_posix()
-                    if path.is_relative_to(resolved)
-                    else path.as_posix(),
-                    "bytes": size,
-                    "max_bytes": max_bytes,
-                }
-            )
-    return sorted(oversized, key=lambda row: row["bytes"], reverse=True)
+        with os.fdopen(
+            os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0),
+                0o600,
+            ),
+            "wb",
+        ) as f:
+            f.write(os.urandom(32))
+    except FileExistsError:
+        pass
+    meta = path.lstat()
+    if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or path.resolve() != path:
+        return None
+    if os.name != "nt" and (meta.st_uid != os.getuid() or meta.st_mode & 0o077):
+        return None
+    key = path.read_bytes() if meta.st_size == 32 else b""
+    return key if len(key) == 32 else None

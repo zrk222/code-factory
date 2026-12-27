@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import uuid
 import os
 import shutil
+import sys
 import time
 from .failure_guidance import _deny, _failure_text, _ledger, _ledger_add, _ledger_events
 
@@ -91,12 +92,11 @@ def _validate_guardrail(item: object, index: int, seen: set[str]) -> dict[str, A
             f"guardrails[{index}].path_prefixes must contain 1 through 16 entries",
         )
     tags = item.get("required_risk_tags")
-    if not isinstance(tags, list) or not 1 <= len(tags) <= 6:
-        raise GuardrailError(
-            "GUARDRAIL_MANIFEST_INVALID",
-            f"guardrails[{index}].required_risk_tags must contain supported tags",
-        )
-    if any(not isinstance(tag, str) or tag not in _RISK_TAGS for tag in tags):
+    if (
+        not isinstance(tags, list)
+        or not 1 <= len(tags) <= 6
+        or any(not isinstance(tag, str) or tag not in _RISK_TAGS for tag in tags)
+    ):
         raise GuardrailError(
             "GUARDRAIL_MANIFEST_INVALID",
             f"guardrails[{index}].required_risk_tags must contain supported tags",
@@ -118,14 +118,8 @@ def _validate_guardrail(item: object, index: int, seen: set[str]) -> dict[str, A
 
 def validate_guardrail_manifest(value: object) -> dict[str, Any]:
     """Validate and normalize a bounded manifest for redacted continuity guardrails."""
-    if not isinstance(value, dict) or set(value) != {
-        "schema",
-        "id",
-        "tenant_id",
-        "purpose",
-        "scope",
-        "guardrails",
-    }:
+    fields = {"schema", "id", "tenant_id", "purpose", "scope", "guardrails"}
+    if not isinstance(value, dict) or set(value) != fields:
         raise GuardrailError(
             "GUARDRAIL_MANIFEST_INVALID",
             "manifest must contain exactly schema, id, tenant_id, purpose, scope, and guardrails",
@@ -691,24 +685,12 @@ def _host_reply(host: str, event: str, message: str, block: str = "") -> dict:
 
 def _local_display(env):
     """Detect whether the current environment has a local desktop display."""
-    import sys
-
-    if any(
-        env.get(k)
-        for k in (
-            "CI",
-            "SSH_CONNECTION",
-            "SSH_CLIENT",
-            "VSCODE_REMOTE_NAME",
-            "GITHUB_ACTIONS",
-            "SSH_TTY",
-            "CODESPACES",
-            "PYTEST_CURRENT_TEST",
-            "T3CODE_THREAD_ID",
-            "VSCODE_AGENT_FOLDER",
-            "FACTORY_LIVE_OPERATION",
-        )
-    ):
+    remote = (
+        "CI SSH_CONNECTION SSH_CLIENT VSCODE_REMOTE_NAME GITHUB_ACTIONS SSH_TTY "
+        "CODESPACES PYTEST_CURRENT_TEST T3CODE_THREAD_ID VSCODE_AGENT_FOLDER "
+        "FACTORY_LIVE_OPERATION"
+    )
+    if any(map(env.get, remote.split())):
         return False
     if env.get("CLAUDE_CODE_REMOTE") in ("true", "1"):
         return False

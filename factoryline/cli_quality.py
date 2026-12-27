@@ -299,9 +299,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         ),
     )
     roots = scan.add_mutually_exclusive_group()
-    roots.add_argument(
-        "workspace", nargs="?", metavar="PATH", help="workspace (default: .)"
-    )
+    roots.add_argument("workspace", nargs="?", metavar="PATH", help="root (.)")
     roots.add_argument("--root", metavar="PATH", help="workspace directory")
     scan.add_argument(
         "--time-budget",
@@ -347,9 +345,11 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         "--worker-config",
         help="workspace-relative signed worker configuration; otherwise discover .factory/native-worker-config.json",
     )
-    formats = scan.add_mutually_exclusive_group()
-    for flag in ("json", "sarif", "output-contract", "pre-commit-config"):
-        formats.add_argument("--" + flag, action="store_true")
+    fmt = scan.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true")
+    fmt.add_argument("--sarif", action="store_true")
+    fmt.add_argument("--output-contract", "--output-contr", action="store_true")
+    fmt.add_argument("--pre-commit-config", "--pre-commit-confi", action="store_true")
     dependencies = scan.add_mutually_exclusive_group()
     dependencies.add_argument(
         "--check-deps",
@@ -413,9 +413,7 @@ def add_scan_parser(sub: Any, *, telemetry: bool = False) -> None:
         help="workspace-relative accepted-findings file "
         "(default: .factory/scan-baseline.json when present)",
     )
-    baseline.add_argument(
-        "--no-baseline", action="store_true", help="ignore accepted findings"
-    )
+    baseline.add_argument("--no-baseline", action="store_true", help="ignore baseline")
     scan.add_argument(
         "--update-baseline",
         action="store_true",

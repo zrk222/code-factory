@@ -9,7 +9,7 @@ import sqlite3
 import time
 from collections import namedtuple
 from contextlib import closing
-from . import runtime_audit_stateful as prep
+from . import runtime_audit_compatibility as prep
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,11 +19,10 @@ from .runtime_audit_common import (
     RuntimeAuditError,
     require_digest,
 )
-from .worker_budget import scan_progress
+from .worker_budget import _scan_auth_key, scan_progress
 import subprocess
 from .deep_audit_io import LANGUAGES, LIMIT, _source_bytes, local_file, strict_json
 from .repo_coordination import (
-    _scan_auth_key,
     git_environment_without_overrides,
     run_workspace_git,
 )
@@ -111,6 +110,7 @@ def _explicit_base(git, ref):
 
 
 def collect_changed_scan_paths(repo_root, *, base_ref=None, suffixes=(".py",)):
+    """Select existing changed files under the repository, or return None without a base or changes."""
     root = prep._prep_safe_path(repo_root)
     base, paths, _ = changed_scan_paths(root, base_ref=base_ref)
     if base is None and not paths:

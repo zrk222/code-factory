@@ -1,6 +1,11 @@
 """Fault, concurrency, idempotency, cleanup and recovery evaluation."""
 
 from __future__ import annotations
+from .failure_guidance import only_untraced_database_gaps
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from time import monotonic
+from . import worker_budget as budget
+
 
 from typing import Any
 
@@ -435,3 +440,201 @@ def evaluate_recovery(
         "The declared faults recovered without duplicate effects and cleanup completed.",
         details={"operations": len(operations), "fault_modes": sorted(observed_faults)},
     )
+
+
+class _LocalScanError(Exception):
+    """Wrap parent work-stealing scan_fn errors so healthy spawn pools are not retired."""
+
+    def __init__(self, cause: BaseException):
+        super().__init__(str(cause))
+        self.cause = cause
+
+
+def _drain_ready_futures(pending, ready, parts, progress, *, stop_on_error=False):
+    failed = False
+    for future in ready:
+        idx = pending.pop(future)
+        part = parts[idx] = future.result()
+        if part is None:
+            if stop_on_error:
+                return True
+            failed = True
+        else:
+            # Parent and child share a callback. Only a saved child row counts.
+            kept = (budget._SCAN_STATS.get() or {}).get("second_pass")
+            for path, row in part[0]:
+                if kept is not None:
+                    kept.child_path = path
+                progress(path, row)
+    return failed
+
+
+def _submit_up_to(submit, queue, pending, limit):
+    while queue and len(pending) < limit:
+        idx, chunk = queue.pop(0)
+        pending[submit(chunk)] = idx
+
+
+def _run_local_window_chunk(
+    submit, chunk, job_map, scan_fn, pending, queue, parts, limit, progress
+):
+    rows = []
+    # LPT packs largest first. Checkpoint the short end while the child starts.
+    for item in reversed(chunk[6]):
+        job = job_map[item[0]]
+        try:
+            row = scan_fn(*job)
+        except Exception as exc:
+            raise _LocalScanError(exc) from exc
+        progress(job[0], row)
+        rows.append((job[0], row))
+        ready = [f for f in pending if f.done()]
+        if ready:
+            if _drain_ready_futures(pending, ready, parts, progress):
+                return rows, True
+            _submit_up_to(submit, queue, pending, limit)
+    return rows, False
+
+
+class _ScanDrainTimeout(TimeoutError):
+    def stop_workers(self, pool):
+        """Only stop children of this scan's executor. Its manager owns reaping."""
+        if not isinstance(pool, ProcessPoolExecutor):
+            return
+        try:
+            if kill := getattr(pool, "kill_workers", None):
+                kill()
+                return
+            # CPython 3.11–3.13 has no executor kill API. Use the actual child
+            # handles before shutdown clears the executor's process table.
+            children = (getattr(pool, "_processes", None) or {}).copy()
+            for child in children.values():
+                try:
+                    if child.is_alive():
+                        child.kill()
+                except (OSError, ValueError):
+                    self.add_note("Child stop could not be confirmed.")
+        except (OSError, RuntimeError, ValueError):
+            self.add_note("Pool stop could not be confirmed.")
+
+
+def _drain_scan_siblings(pending, deadline):
+    """A replay may start only after all submitted calls have stopped."""
+    running = [f for f in pending if not f.cancel() and not f.done()]
+    if running:
+        grace = 1.0 if deadline is None else min(1.0, max(0.0, deadline - monotonic()))
+        if wait(running, timeout=grace).not_done:
+            raise _ScanDrainTimeout(
+                "Scan workers still running. Serial replay stopped."
+            )
+
+
+def _collect_windowed_batches(
+    pool, chunks, local, max_in_flight, runner, progress, settle
+):
+    """Stream sub-chunks with <= max_in_flight child futures and parent work-stealing."""
+
+    limit = max(1, int(max_in_flight))
+
+    def submit(chunk):
+        return pool.submit(runner, chunk)
+
+    queue = list(enumerate(chunks))
+    parts = [None] * len(chunks)
+    pending = {}
+    job_map = (
+        {job[0]: job for job in local[0]} if local and local[1] is not None else None
+    )
+    try:
+        _submit_up_to(submit, queue, pending, limit)
+        while queue or pending:
+            if job_map is not None and queue:
+                idx, chunk = queue.pop()
+                rows, failed = _run_local_window_chunk(
+                    submit,
+                    chunk,
+                    job_map,
+                    local[1],
+                    pending,
+                    queue,
+                    parts,
+                    limit,
+                    progress,
+                )
+                parts[idx] = (rows, None)
+                if failed:
+                    break
+                continue
+            if not pending:
+                _submit_up_to(submit, queue, pending, limit)
+                continue
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            if _drain_ready_futures(pending, done, parts, progress):
+                break
+            _submit_up_to(submit, queue, pending, limit)
+    finally:
+        settle(pending)
+    return parts
+
+
+def _use_windowed_dispatch(chunks, local, max_in_flight):
+    if max_in_flight is None:
+        return False
+    parent_steal = bool(
+        local and local[1] is not None and len(local[0]) >= 2 * len(chunks)
+    )
+    return len(chunks) > max(1, int(max_in_flight)) + int(parent_steal)
+
+
+_DATABASE_NOTE_LIMIT = 20
+
+
+def _database_alone_incomplete(scan, security, database):
+    """Any other cause of an incomplete scan rewrites the state or the summary."""
+    coverage = security["audit_coverage"]
+    return (
+        scan["state"] != "BLOCKED"
+        and {security["state"], database.get("status")} == {"INCOMPLETE"}
+        and security.get("action_summary")
+        == _security_scan_action_summary("INCOMPLETE")
+        and coverage.get("complete") is True
+        and bool(coverage.get("files_audited"))
+    )
+
+
+def database_note(scan: dict) -> dict | None:
+    """List untraced details. A visible schema makes a missing table a real problem."""
+    security = scan["static_security"]
+    database = security.get("database_context") or {}
+    gaps = database.get("gaps")
+    if not gaps or not _database_alone_incomplete(scan, security, database):
+        return None
+    if not only_untraced_database_gaps(database):
+        return None
+    return {"total": len(gaps), "gaps": gaps[:_DATABASE_NOTE_LIMIT]}
+
+
+def record_database_note(row: dict, scan: dict, policy: str) -> bool:
+    """Attach the note to a scan lane. A blocking policy keeps its required action."""
+    note = database_note(scan) if row["static_state"] == "INCOMPLETE" else None
+    if note and policy != "block" and not row["static_findings"]:
+        row["database_note"] = note
+        return True
+    if note and note["gaps"] == ["database_dialect_confirmation_required"]:
+        row["database_dialect_required"] = True
+    return False
+
+
+def _security_scan_action_summary(state: str) -> str:
+    if state == "INCOMPLETE":
+        return (
+            "Some sources or database details could not be verified. "
+            "Review the reported coverage gaps and rerun after resolving them."
+        )
+    if state == "NO_SOURCES":
+        return (
+            "No eligible Python sources were found; no security conclusions were drawn."
+        )
+    if state == "CLEAN":
+        return "No high-risk static security or quality patterns found."
+    return "Resolve each listed finding and rerun this deterministic scan before release review."

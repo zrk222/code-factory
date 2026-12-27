@@ -17,30 +17,10 @@ from .worker_budget import _SCAN_STATS, scan_progress
 import os
 from pathlib import Path
 from typing import Any, Callable
-from .first_lap import (
-    SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA,
-    _SEVERITY_RANK,
-    _UNACCEPTABLE_FINDINGS,
-    _accepted_entry,
-    _DISPUTE,
-    _LEGACY_UNWAIVABLE_SUNSET,
-    _baseline_entry,
-    _baseline_summary,
-    _declaration_rename,
-    _finding_coordinate,
-    _finding_rule,
-    _finding_scan_order,
-    _legacy_static_finding_id,
-    _match_baseline,
-    _require_judged_scan,
-    _severity_rank,
-    _static_findings,
-    _unwaivable,
-    _waivable_signing_role,
-    _utc_today,
-)
+from . import first_lap, protocol, workspace_advisor as advisor
+from .first_lap import SCAN_BASELINE_SCHEMA as SCAN_BASELINE_SCHEMA
 from . import is_sha256_hex, review_policy_path
-from .deep_audit_io import local_file
+from .deep_audit_io import _source_bytes, digest as source_digest, local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .cli_scan_scope import (
     ChangedScope as ChangedScope,
@@ -51,20 +31,8 @@ from .cli_scan_scope import (
     _worker_inputs,
     inspect_worker_config,
 )
-from .protocol import (
-    POLYGLOT_SUFFIXES,
-    _local_sources,
-    bind_local_policy,
-    source_matches,
-)
-from .workspace_advisor import (
-    _enclosing_python_symbol,
-    _workspace_inventory,
-    _local_python_reuse,
-    _manifest_paths,
-    _normalized_code_span,
-)
 from . import compat_sha as _sha
+from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
 import time
 
 
@@ -465,7 +433,7 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     if saved and saved["sources"] == memo[2][1]:
         return saved
     inputs = stats.get("_prescan")
-    clean = saved and _local_python_reuse(saved, reused, matches_test, inputs)
+    clean = saved and advisor._local_python_reuse(saved, reused, matches_test, inputs)
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 
@@ -731,6 +699,19 @@ def _candidate_inventory_lane(
     )
 
 
+def _finding_lane(name, result, error, *, basis, next_action, clean="PASS"):
+    if error:
+        result["next_action"] = error
+    return _lane(
+        name,
+        state=_state_for_findings(result, clean=clean),
+        applicable=True,
+        result=result,
+        basis=basis,
+        next_action=result.get("next_action", next_action),
+    )
+
+
 def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
     policy_path = workspace / "architecture-policy.json"
     if not policy_path.is_file():
@@ -748,15 +729,13 @@ def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
         lambda: evaluate_architecture_health(workspace, policy_path, strict=True),
         error_action="Repair the architecture policy or runner error, then rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "architecture_health",
-        state=_state_for_findings(result, clean=result.get("decision", "INVALID")),
-        applicable=True,
-        result=result,
+        result,
+        error,
+        clean=result.get("decision", "INVALID"),
         basis="Strict architecture budgets, file-size guards, boundaries, changelog and cadence policy.",
-        next_action=result.get("next_action", "Resolve architecture findings."),
+        next_action="Resolve architecture findings.",
     )
 
 
@@ -776,17 +755,12 @@ def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, An
         lambda: audit_code(workspace, tool="all"),
         error_action="Repair or bind the project review-audits manifest, then rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "pattern_and_guard_path_audit",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
+        result,
+        error,
         basis="Manifest-bound patterns and guard paths; unlisted paths are not silently counted as clean.",
-        next_action=result.get(
-            "next_action", "Resolve each pattern or guard-path finding."
-        ),
+        next_action="Resolve each pattern or guard-path finding.",
     )
 
 
@@ -920,9 +894,7 @@ def _non_python_security_lane(
     )
 
 
-def _documentation_integrity_lane(
-    documentation_count: int,
-) -> dict[str, Any]:
+def _documentation_integrity_lane(documentation_count: int) -> dict[str, Any]:
     applicable = bool(documentation_count)
     return _lane(
         "documentation_integrity",
@@ -956,17 +928,12 @@ def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
         lambda: audit_action_pins(workspace),
         error_action="Repair workflow evidence and rerun.",
     )
-    if error:
-        result["next_action"] = error
-    return _lane(
+    return _finding_lane(
         "workflow_integrity",
-        state=_state_for_findings(result),
-        applicable=True,
-        result=result,
+        result,
+        error,
         basis="GitHub workflow syntax and immutable action/container reference pinning.",
-        next_action=result.get(
-            "next_action", "Pin every workflow action to an immutable revision."
-        ),
+        next_action="Pin every workflow action to an immutable revision.",
     )
 
 
@@ -1022,7 +989,7 @@ def _requirement_runtime_lanes(
 
 
 def _supply_chain_lane(workspace: Path) -> dict[str, Any]:
-    manifests = _manifest_paths(workspace)
+    manifests = advisor._manifest_paths(workspace)
     receipts = _receipt_inventory(
         workspace,
         patterns=(
@@ -1247,15 +1214,13 @@ def _native_static_projection(payload):
 
 
 def _mixed_security_sources(workspace, python, native):
-    from .deep_audit_io import _source_bytes, digest
-
     native_sources = native.get("sources", [])
     findings = native.get("findings", [])
     if len({row["path"] for row in native_sources}) != len(native_sources):
         raise ValueError("duplicate native source binding")
     if (native_sources or findings) and (
         native.get("source_current") is not True
-        or digest(native_sources) != native.get("candidate_sha256")
+        or source_digest(native_sources) != native.get("candidate_sha256")
     ):
         raise ValueError("native source inventory is not current and bound")
     sources = {}
@@ -1381,7 +1346,7 @@ def _prewarm_observations(workspace, deadline=None):
         with advisory_collection_context(True):
             _scan_static_security(
                 root,
-                _workspace_inventory(root),
+                advisor._workspace_inventory(root),
                 max_files=_validate_source_file_limit(None),
             )
         return stats.get("cache", "unavailable")
@@ -1436,8 +1401,6 @@ def _repo_scan_state(
     deep: bool,
     inventory: dict[str, Any],
 ) -> tuple[str, str]:
-    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
-
     python_security = static_security.get("python_ast_security", static_security)
     collection = python_security.get("oracle_context", {}).get(
         "static_pytest_collection", {}
@@ -1475,11 +1438,9 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
         return ["CHANGED_BYTES_UNMEASURED"]
     if result.get("state") not in {"BLOCKED", "INVALID"}:
         return []
-    from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
-
     static = result.get("static_security") or {}
     python = static.get("python_ast_security", static)
-    findings = _static_findings(result)
+    findings = first_lap._static_findings(result)
     deep = result.get("deep_audit") or {}
     lanes = [
         lane
@@ -1495,7 +1456,10 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
         ("test_collection", collection.get("state") in _UNAVAILABLE_COLLECTION_INPUTS),
         (
             "audit_incomplete",
-            any(_finding_rule(row) in _UNACCEPTABLE_FINDINGS for row in findings),
+            any(
+                first_lap._finding_rule(row) in first_lap._UNACCEPTABLE_FINDINGS
+                for row in findings
+            ),
         ),
         (
             "audit_invalid",
@@ -1515,7 +1479,8 @@ def _scan_block_reasons(result: dict[str, Any]) -> list[str]:
         }
     )
     if not reasons and not any(
-        _severity_rank(row.get("severity")) >= _SEVERITY_RANK["HIGH"]
+        first_lap._severity_rank(row.get("severity"))
+        >= first_lap._SEVERITY_RANK["HIGH"]
         for row in findings
     ):
         reasons.append("unexplained")
@@ -1547,15 +1512,15 @@ def _classify_gate_findings(result):
     from .security_configuration import file_role
 
     eligible, advisory, patterns = [], [], []
-    for row in [*_static_findings(result), *_pattern_gate_rows(result)]:
+    for row in [*first_lap._static_findings(result), *_pattern_gate_rows(result)]:
         role = file_role(row.get("path") or "")
-        rule, severity = _finding_rule(row), row.get("severity")
-        high = _severity_rank(severity) > _SEVERITY_RANK["MEDIUM"]
+        rule, severity = first_lap._finding_rule(row), row.get("severity")
+        high = first_lap._severity_rank(severity) > first_lap._SEVERITY_RANK["MEDIUM"]
         if (
             role in {"test", "fixture"}
             and not row.get("product_consumer")
-            and rule not in _UNACCEPTABLE_FINDINGS
-            and not _unwaivable(rule, str(severity).upper())
+            and rule not in first_lap._UNACCEPTABLE_FINDINGS
+            and not first_lap._unwaivable(rule, str(severity).upper())
             and (not high or row.get("source") == "pattern")
         ):
             severity = "MEDIUM" if high else severity
@@ -1579,11 +1544,11 @@ def scan_gate(
     The receipt's own state and verdict are never changed. A block that a
     finding acceptance cannot explain stays BLOCKED.
     """
-    day = (today or _utc_today()).isoformat()
+    day = (today or first_lap._utc_today()).isoformat()
     threshold = (fail_on or "high").upper()
     entries = {row["finding_id"]: row for row in (baseline or {}).get("entries", [])}
     eligible, advisory, patterns = _classify_gate_findings(result)
-    accepted, matched, expired, fresh = _match_baseline(
+    accepted, matched, expired, fresh = first_lap._match_baseline(
         eligible, entries, day, (baseline or {}).get("rename_sha256", {})
     )
     # Pattern observations have no baseline authority.
@@ -1591,7 +1556,7 @@ def scan_gate(
     failing = sum(
         count
         for severity, count in fresh.items()
-        if _severity_rank(severity) >= _SEVERITY_RANK[threshold]
+        if first_lap._severity_rank(severity) >= first_lap._SEVERITY_RANK[threshold]
     )
     reasons = _scan_block_reasons(result)
     accepted_ids = {entry["finding_id"] for entry in accepted}
@@ -1607,7 +1572,8 @@ def scan_gate(
         "block": [
             row
             for row in [*eligible, *patterns]
-            if _severity_rank(row.get("severity")) >= _SEVERITY_RANK[threshold]
+            if first_lap._severity_rank(row.get("severity"))
+            >= first_lap._SEVERITY_RANK[threshold]
             and row.get("finding_id") not in accepted_ids
         ],
         "accepted": len(accepted),
@@ -1617,7 +1583,7 @@ def scan_gate(
         ],
         "expired": expired,
         "stale_entries": len(set(entries) - matched),
-        "baseline": _baseline_summary(baseline, len(entries)),
+        "baseline": first_lap._baseline_summary(baseline, len(entries)),
         **_disposition_counts(accepted),
     }
 
@@ -1627,12 +1593,16 @@ def _disposition_counts(accepted: list[dict[str, Any]]) -> dict[str, Any]:
     disputed = sum("disposition" in entry for entry in accepted)
     legacy = sum(
         "disposition" not in entry
-        and _unwaivable(entry["rule"], entry["severity"], entry.get("source_role"))
+        and first_lap._unwaivable(
+            entry["rule"], entry["severity"], entry.get("source_role")
+        )
         for entry in accepted
     )
     counts = {"disputed": disputed} if disputed else {}
     if legacy:
-        counts.update(legacy_unwaivable=legacy, legacy_sunset=_LEGACY_UNWAIVABLE_SUNSET)
+        counts.update(
+            legacy_unwaivable=legacy, legacy_sunset=first_lap._LEGACY_UNWAIVABLE_SUNSET
+        )
     return counts
 
 
@@ -1652,12 +1622,12 @@ def _accepted_row(row: dict, active: dict, disputes: tuple[str, ...], fields: di
     """Use one review per finding. Missing prior fields must stay absent."""
     fid = row.get("finding_id")
     if fid in disputes:
-        return {**fields, "disposition": _DISPUTE}
+        return {**fields, "disposition": first_lap._DISPUTE}
     if fid in active:
         return active[fid]
     severity = str(row.get("severity") or "").upper()
-    if disputes or _unwaivable(
-        _finding_rule(row), severity, _waivable_signing_role(row)
+    if disputes or first_lap._unwaivable(
+        first_lap._finding_rule(row), severity, first_lap._waivable_signing_role(row)
     ):
         return None
     return fields
@@ -1668,7 +1638,7 @@ def _check_dispute_request(result, disputes, policy) -> None:
         return
     if policy and not policy.get("allow_disputes", True):
         raise ValueError(f"waiver policy {policy['path']} forbids disputes")
-    known = {row.get("finding_id") for row in _static_findings(result)}
+    known = {row.get("finding_id") for row in first_lap._static_findings(result)}
     if missing := sorted(set(disputes) - known):
         raise ValueError(f"finding {missing[0]} is not in this scan")
 
@@ -1700,23 +1670,23 @@ def accept_scan_findings(
         "ticket": ticket,
         "approver": approver,
     }
-    day = today or _utc_today()
+    day = today or first_lap._utc_today()
     gate = scan_gate(result, baseline=baseline, today=day)
-    _require_judged_scan(result, gate["reasons"])
+    first_lap._require_judged_scan(result, gate["reasons"])
     disputes = tuple(disputes)
     _check_dispute_request(result, disputes, policy)
     active = {row["finding_id"]: row for row in gate["accepted_findings"]}
     fields = {key: value for key, value in acceptance.items() if value}
     kept, renames = {}, {}
     added = 0
-    for row in _static_findings(result):
+    for row in first_lap._static_findings(result):
         if (review := _accepted_row(row, active, disputes, fields)) is None:
             continue
-        entry = _accepted_entry(row, **review)
+        entry = first_lap._accepted_entry(row, **review)
         fid = entry["finding_id"]
         if fid in kept:
             raise ValueError("finding_id values must be unique")
-        kept[fid] = _baseline_entry(entry, day)
+        kept[fid] = first_lap._baseline_entry(entry, day)
         added += int(fid not in active)
         if digest := row.get("rename_sha256"):
             renames[fid] = digest
@@ -1808,7 +1778,7 @@ def _bind_declaration_rename(row, tree):
         return
     from .review_audits import _SECRET_ASSIGNMENT
 
-    if digest := _declaration_rename(row, tree, _SECRET_ASSIGNMENT):
+    if digest := first_lap._declaration_rename(row, tree, _SECRET_ASSIGNMENT):
         row["rename_sha256"] = digest
 
 
@@ -1822,25 +1792,25 @@ def attach_stable_finding_ids(
     sources = dict(file_contents or {})
     tree_cache: dict[str, ast.AST | None] = {}
     ordinals: Counter[tuple[str, str, str, str]] = Counter()
-    for row in sorted(findings, key=_finding_scan_order):
+    for row in sorted(findings, key=first_lap._finding_scan_order):
         if row.get("lane_id") and row.get("finding_id"):
             continue
         rel_path = str(row.get("path") or "")
         rule = str(row.get("code") or row.get("rule_id") or "FINDING")
-        line = _finding_coordinate(row, "line")
-        end_line = _finding_coordinate(row, "end_line", line)
+        line = first_lap._finding_coordinate(row, "line")
+        end_line = first_lap._finding_coordinate(row, "end_line", line)
         source = _load_scan_source(rel_path, workspace, sources)
         is_py = rel_path.endswith(".py")
         symbol = (
-            _enclosing_python_symbol(source, line, tree_cache, rel_path)
+            advisor._enclosing_python_symbol(source, line, tree_cache, rel_path)
             if is_py
             else ""
         )
-        snippet = _normalized_code_span(source, line, end_line, is_python=is_py)
+        snippet = advisor._normalized_code_span(source, line, end_line, is_python=is_py)
         key = (rule, rel_path, symbol, snippet)
         ordinal = ordinals[key]
         ordinals[key] += 1
-        row.setdefault("legacy_finding_id", _legacy_static_finding_id(row))
+        row.setdefault("legacy_finding_id", first_lap._legacy_static_finding_id(row))
         row["enclosing_symbol"] = symbol
         _bind_declaration_rename(row, tree_cache.get(rel_path))
         row["finding_id"] = _sha(
@@ -1896,17 +1866,17 @@ def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
         groups.clear()
     files = scan.get("file_policy", {}).get("files", [])
     launchers = _shell_launchers(file_inputs, files)
-    captured = _local_sources(file_inputs, launchers)
-    policy = _local_sources(files, launchers)
+    captured = protocol._local_sources(file_inputs, launchers)
+    policy = protocol._local_sources(files, launchers)
     counts = inventory["file_types"].copy()
     counts["shell"] = counts.get("shell", 0) + len(launchers)
     rows = [
         _language_coverage(name, count, state, groups.get(name, {}), captured, policy)
         for name, count in sorted(counts.items())
-        if count and name in POLYGLOT_SUFFIXES
+        if count and name in protocol.POLYGLOT_SUFFIXES
     ]
     if bind_local and not inventory["files_truncated"]:
-        bind_local_policy(
+        protocol.bind_local_policy(
             rows,
             scan["file_policy"],
             file_inputs,
@@ -1954,7 +1924,7 @@ def _same_worker_source(policy, captured, native):
     """The inventory binds size. Policy and native reads must both bind the same bytes."""
     size = policy.get("bytes")
     return (
-        source_matches(policy, captured)
+        protocol.source_matches(policy, captured)
         and native.get("sha256") == policy["sha256"]
         and type(native.get("bytes", size)) is int
         and native.get("bytes", size) == size
@@ -1994,7 +1964,7 @@ def _seal_repo_scan_result(
             if row["covered"] < row["sources"]
             and any(
                 not RULES.get(EXT_LANG.get(ext))
-                for ext in POLYGLOT_SUFFIXES[row["language"]]
+                for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
             )
         ]
         result["worker_coverage"] = rows

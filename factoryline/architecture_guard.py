@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from threading import Lock
 from typing import Any
 
-from .worker_budget import (
+from .runtime_coverage import (
     SIZE_COVERAGE_MAX_LINES as SIZE_COVERAGE_MAX_LINES,
     SIZE_COVERAGE_MAX_BYTES as SIZE_COVERAGE_MAX_BYTES,
     large_module_coverage_gaps as large_module_coverage_gaps,

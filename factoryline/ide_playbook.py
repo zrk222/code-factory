@@ -33,6 +33,7 @@ from .guardrails import (  # noqa: F401 - cli_agent reads them here
     _REDIRECT,
     _shell_text,
     _guard_operation,
+    RepairInputError,
     record_repair,
     _without_heredocs,
 )

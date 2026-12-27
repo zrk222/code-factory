@@ -4,8 +4,18 @@ import ast
 from functools import lru_cache
 import re
 from types import MappingProxyType
-from . import _ORIG_ITER_CHILD_NODES, _ORIG_ITER_FIELDS
 from urllib.parse import urlsplit
+
+_ORIG_ITER_CHILD_NODES = ast.iter_child_nodes
+_ORIG_ITER_FIELDS = ast.iter_fields
+# CPython reuses these leaves across parses. They can never own a file's metadata.
+_SHARED_AST_LEAVES = (
+    ast.expr_context,
+    ast.operator,
+    ast.unaryop,
+    ast.boolop,
+    ast.cmpop,
+)
 
 HTTP_CLIENT_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "request"}
@@ -798,23 +808,10 @@ def _subtree_ast_sizes(root) -> dict[int, int]:
 
 
 def _set_direct_security_parents(parent, _AST, _list) -> list:
-    children = []
-    ndict = parent.__dict__
-    if "_fields" in ndict:
-        for child in _direct_ast_children(parent, _AST, _list):
+    children = list(_direct_ast_children(parent, _AST, _list))
+    for child in children:
+        if not isinstance(child, _SHARED_AST_LEAVES):
             child.__dict__["_security_parent"] = parent
-            children.append(child)
-        return children
-    for field in parent._fields:
-        val = ndict.get(field)
-        if isinstance(val, _list):
-            for child in val:
-                if isinstance(child, _AST):
-                    child.__dict__["_security_parent"] = parent
-                    children.append(child)
-        elif isinstance(val, _AST):
-            val.__dict__["_security_parent"] = parent
-            children.append(val)
     return children
 
 
@@ -839,79 +836,6 @@ def _direct_ast_children(node: ast.AST, ast_cls=ast.AST, list_cls=list):
                     yield child
         elif isinstance(val, ast_cls):
             yield val
-
-
-def _security_ast_span_contains(node, container):
-    return (container.lineno, container.col_offset) <= (
-        node.lineno,
-        node.col_offset,
-    ) and (node.end_lineno, node.end_col_offset) <= (
-        container.end_lineno,
-        container.end_col_offset,
-    )
-
-
-def _record_security_scope_call(node, scope, shadowed, flow_statement) -> None:
-    node._security_shadowed_names = shadowed
-    node._security_lexical_scope = scope
-    node._security_flow_statement = flow_statement
-    calls = getattr(scope, "_security_calls_by_statement", None)
-    if calls is None:
-        calls = {}
-        scope._security_calls_by_statement = calls
-    calls.setdefault(id(flow_statement), []).append(node)
-
-
-def _function_annotations(node):
-    args = node.args
-    values = [
-        arg.annotation for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    ]
-    values.extend(arg.annotation for arg in (args.vararg, args.kwarg) if arg)
-    if getattr(node, "returns", None) is not None:
-        values.append(node.returns)
-    return [value for value in values if value is not None]
-
-
-def _security_scope_nonlocal_names(scope):
-    return _security_scope_declared_names(scope, ast.Nonlocal)
-
-
-def _security_scope_declared_names(scope, declaration):
-    body = getattr(scope, "body", [])
-    pending = list(body) if isinstance(body, list) else [body]
-    names = set()
-    skip = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-    while pending:
-        node = pending.pop()
-        if not isinstance(node, ast.AST) or isinstance(node, ast.expr):
-            continue
-        if node is not scope and isinstance(node, skip):
-            continue
-        if isinstance(node, declaration):
-            names.update(node.names)
-            continue
-        ndict = node.__dict__
-        # ExceptHandler and match_case expose their suites through body too.
-        for field in ("body", "orelse", "finalbody", "handlers", "cases"):
-            if type(items := ndict.get(field)) is list:
-                pending.extend(items)
-    return names
-
-
-def _security_module_scope(scope):
-    pending = [scope]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, ast.Module):
-            return current
-        parent = getattr(current, "_security_parent_scope", None)
-        if parent is not None:
-            pending.append(parent)
-        class_scope = getattr(current, "_security_class_scope", None)
-        if class_scope is not None:
-            pending.append(class_scope)
-    return None
 
 
 def _iter_ast_nodes(node: ast.AST):
@@ -947,54 +871,6 @@ def _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t):
         type(ctx) not in skip_t or "_fields" in getattr(ctx, "__dict__", ())
     ):
         append(ctx)
-
-
-def _oracle_body_layout(body, scope, skip: tuple) -> tuple[list, dict] | None:
-    """Build the body and lineage together for ordinary parser output."""
-    if type(body) is not list:
-        return None
-    nodes, parents = [], {}
-    for statement in body:
-        if not _append_oracle_statement(statement, scope, skip, nodes, parents):
-            return None
-    return nodes, parents
-
-
-def _append_oracle_statement(statement, scope, skip, nodes, parents) -> bool:
-    # Discover children in field order so shared Load/operator nodes keep
-    # the same last parent as the ancestor map. Reverse postorder restores
-    # source order without walking the fields a second time.
-    lineage = parents[id(statement)] = (
-        ((scope, statement),) if scope is not None else ()
-    )
-    pending = [(statement, lineage)]
-    pop, push = pending.pop, pending.append
-    reversed_nodes = []
-    ast_type = ast.AST
-    while pending:
-        parent, ancestors = pop()
-        if ancestors is None or isinstance(parent, skip):
-            reversed_nodes.append(parent)
-            continue
-        fields = parent._fields
-        if type(fields) not in (tuple, list):
-            return False
-        push((parent, None))
-        values = parent.__dict__
-        for key in fields:
-            value = values.get(key)
-            if isinstance(value, ast_type):
-                lineage = parents[id(value)] = (*ancestors, (parent, value))
-                push((value, lineage))
-            elif type(value) is list:
-                for child in value:
-                    if isinstance(child, ast_type):
-                        lineage = parents[id(child)] = (*ancestors, (parent, child))
-                        push((child, lineage))
-            elif isinstance(value, list):
-                return False
-    nodes.extend(reversed(reversed_nodes))
-    return True
 
 
 def _collect_oracle_refs_stock(
@@ -1066,21 +942,6 @@ def _binding_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.MatchMapping):
         return node.rest
     return None
-
-
-def _collect_import_bound_names(node: ast.AST, names: set[str]) -> None:
-    is_import = isinstance(node, ast.Import)
-    for item in node.names:
-        if item.name == "*":
-            names.add("*")
-        else:
-            names.add(
-                item.asname or (item.name.split(".")[0] if is_import else item.name)
-            )
-
-
-def _security_call_leaf(node):
-    return node.func.attr if isinstance(node.func, ast.Attribute) else ""
 
 
 def _declaration_bindings(nodes, names):

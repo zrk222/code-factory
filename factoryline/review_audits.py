@@ -78,9 +78,10 @@ from .audit_action_refs import (
 from .finite_capture import closed_shell_finding, shell_execution_calls
 from .security_effect_audit import (
     SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES,
+    _SHARED_AST_LEAVES,
     _collect_oracle_refs,
-    _oracle_body_layout,
 )
+from .test_callback_closure import _oracle_body_layout
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
 from .runtime_audit_common import (
@@ -827,13 +828,13 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
     if layout is None:
         nodes = []
         parents = _oracle_ancestor_map(node.body, node, skip_nested=True, out=nodes)
+        nodes = [child for child in nodes if not isinstance(child, _SHARED_AST_LEAVES)]
         if hasattr(node, "_oracle_layout"):
             node._oracle_layout = (nodes, parents)
     else:
         nodes, parents = layout
-    if layout is None or (
-        nodes and getattr(nodes[0], "_oracle_scope", None) is not node
-    ):
+    stale = nodes and getattr(nodes[0], "_oracle_scope", None) is not node
+    if layout is None or stale:
         for child in nodes:
             ancestors = parents.get(id(child), ())
             child._oracle_ancestors, child._oracle_scope = ancestors, node
@@ -3966,7 +3967,7 @@ def _project_oracle_context(
                 )
             return contexts, bindings, edges, source_bytes
     from .credential_role_constructor_provider import security_source_snapshots
-    from . import runtime_audit_stateful as _ras
+    from . import review_integrity as _ras
 
     stats = _SCAN_STATS.get()
     prefetch = (
@@ -5454,7 +5455,7 @@ def _security_scan_tree(
     context = oracle_context or {}
     oracle = None
     if not security_only:
-        from .runtime_audit_stateful import _prepare_test_oracle_scan
+        from .review_integrity import _prepare_test_oracle_scan
 
         oracle = _prepare_test_oracle_scan(
             sys.modules[__name__], relative, tree, context, test_file_patterns
@@ -5670,7 +5671,7 @@ def _security_snapshot_analysis_batch(model_out):
 
 
 def _scan_security_sources(workspace, files, *args, **kwargs):
-    from .runtime_audit_stateful import model_warmup_scope
+    from .review_integrity import model_warmup_scope
 
     with _scan_gc_budget(len(files)), scan_prefetched_trees(), model_warmup_scope():
         return _scan_security_sources_inner(workspace, files, *args, **kwargs)

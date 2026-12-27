@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import CodedError, __version__, is_sha256_hex
 from .worker_budget import (
+    _scan_auth_key as _scan_auth_key,
     _which_candidates as _which_candidates,
     _which_names as _which_names,
     _which_signature,
@@ -124,10 +125,8 @@ def receipt_stage(module: str, args: list[str] | tuple[str, ...]) -> str:
     as ``gate`` let a later plan gate replace the spec gate during rollup.
     """
     stage = args[0].replace("_", "-")
-    if module == "specline" and stage == "gate" and len(args) > 1:
-        return f"gate-{args[1].replace('_', '-')}"
-    if module == "hsf" and stage == "harness" and len(args) > 1:
-        return f"harness-{args[1].replace('_', '-')}"
+    if (module, stage) in {("specline", "gate"), ("hsf", "harness")} and len(args) > 1:
+        return f"{stage}-{args[1].replace('_', '-')}"
     return stage
 
 
@@ -891,15 +890,8 @@ def _sarif_scan_properties(result: dict, code: int, contract=None) -> dict:
     if partition := result.get("source_partition"):
         properties["sourcePartition"] = partition
     if integrity := result.get("text_integrity"):
-        properties["stagedTextIntegrity"] = {
-            key: integrity[key]
-            for key in (
-                "coverage",
-                "omitted",
-                "omitted_count",
-                "unsupported_extensions",
-            )
-        }
+        fields = ("coverage", "omitted", "omitted_count", "unsupported_extensions")
+        properties["stagedTextIntegrity"] = {key: integrity[key] for key in fields}
     if "file_policy" in result:
         properties["filePolicy"] = result["file_policy"]
     properties.update(_sarif_native_context(result))
@@ -972,28 +964,20 @@ def _scan_sarif(result: dict, code: int, *, contract: dict) -> dict:
                     "justification": _waiver_justification(entry),
                 }
             ]
-    notifications = []
+    warnings = []
     if result.get("state") != "PASS" or result.get("verdict") != "PASS":
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
-                },
-            }
+        warnings.append(
+            "Scan is not PASS; findings or evidence gaps remain. No release approval is granted."
         )
     if any("locations" not in row for row in rows):
-        notifications.append(
-            {
-                "level": "warning",
-                "message": {
-                    "text": "Some findings lack a safe known source location; no location or column was inferred."
-                },
-            }
+        warnings.append(
+            "Some findings lack a safe known source location; no location or column was inferred."
         )
     invocation = {"executionSuccessful": _scan_execution_successful(result)}
-    if notifications:
-        invocation["toolExecutionNotifications"] = notifications
+    if warnings:
+        invocation["toolExecutionNotifications"] = [
+            {"level": "warning", "message": {"text": text}} for text in warnings
+        ]
     return {
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

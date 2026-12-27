@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from functools import cache, partial
 
 from . import canonical_json_compat_bytes
+from .security_effect_audit import _bind_security_parents
 
 from .audit_action_refs import _primitive_source_capture, _tier_native_evidence
 from .captured_operand_audit import _source_index, entry_reach_tier
@@ -1206,9 +1207,6 @@ def _local_control_label_binding(finding, sources, bindings, source_bytes):
         tree._oracle_source_sha256 = bindings[path]
         audit.integrity.bind_security_call_scopes(tree)
         nodes = list(ast.walk(tree))
-        for parent in nodes:
-            for child in ast.iter_child_nodes(parent):
-                child._security_parent = parent
         aliases = audit._security_aliases(nodes)
         targets = _jwt_declaration_targets(tree, finding.get("facts", {}))
         return (
@@ -1616,9 +1614,7 @@ def _jwt_operation_recomputes_from_sources(
     targets = _jwt_declaration_targets(tree, facts)
     if len(targets) != 1:
         return False
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            child._security_parent = parent
+    _bind_security_parents(tree)
     captured_imports = _jwt_captured_api_imports(tree, captured, test_path)
     tree._security_source_context = (Path("."), captured)
     tree._security_oracle_context = {"captured_imports": captured_imports}
