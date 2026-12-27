@@ -78,6 +78,7 @@ from .finite_capture import closed_shell_finding, shell_execution_calls
 from .security_effect_audit import (
     SECURITY_CALL_NAMES as _SECURITY_CALL_NAMES,
     _collect_oracle_refs,
+    _oracle_body_layout,
 )
 from .captured_security_audit import argument_role_proof_helpers
 from .ops_telemetry import _measure_hash, _measure_parse
@@ -264,6 +265,7 @@ def _name(node: ast.AST) -> str:
 
 
 _BODY_SKIP = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _body_nodes(node: ast.AST):
@@ -823,8 +825,8 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
     """Return test-body nodes without calls shadowed by comprehension targets."""
     layout = getattr(node, "_oracle_layout", None)
     if layout is None:
-        nodes = [child for statement in node.body for child in _body_nodes(statement)]
-        parents = _oracle_ancestor_map(node.body, node, skip_nested=True)
+        nodes = []
+        parents = _oracle_ancestor_map(node.body, node, skip_nested=True, out=nodes)
         if hasattr(node, "_oracle_layout"):
             node._oracle_layout = (nodes, parents)
     else:
@@ -838,9 +840,7 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
             child._oracle_parent = ancestors[-1][0] if ancestors else None
     shadowed_calls: set[int] = set()
     for child in nodes:
-        if not isinstance(
-            child, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-        ):
+        if not isinstance(child, _COMPREHENSIONS):
             continue
         targets = {
             target.id
@@ -857,17 +857,23 @@ def _test_oracle_body_nodes(node: ast.AST, aliases: dict[str, str]) -> list[ast.
             if isinstance(call, ast.Call)
             and _call_name(call).split(".", 1)[0] in targets
         )
-    return [
-        child
-        for child in nodes
-        if not isinstance(child, ast.Call) or id(child) not in shadowed_calls
-    ]
+    if not shadowed_calls:
+        return nodes.copy()
+    return [child for child in nodes if id(child) not in shadowed_calls]
 
 
-def _oracle_ancestor_map(
-    body: list[ast.stmt], scope: ast.AST | None = None, *, skip_nested: bool = False
-) -> dict[int, tuple]:
+def _oracle_ancestor_map(body, scope=None, *, skip_nested=False, out=None):
     """Map every descendant to its lineage, visiting children as iter_child_nodes."""
+    if out is not None:
+        layout = _oracle_body_layout(body, scope, _BODY_SKIP) if skip_nested else None
+        if layout is not None:
+            out.extend(layout[0])
+            return layout[1]
+        out.extend(child for stmt in body for child in _body_nodes(stmt))
+    return _oracle_parent_paths(body, scope, skip_nested)
+
+
+def _oracle_parent_paths(body, scope, skip_nested) -> dict[int, tuple]:
     parents = {}
     ast_cls, list_cls = ast.AST, list
     for statement in body:
@@ -4763,10 +4769,7 @@ def _tenant_comprehension_targets(function: ast.AST) -> set[int]:
         id(target)
         for statement in function.body
         for expression in _body_nodes(statement)
-        if isinstance(
-            expression,
-            (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp),
-        )
+        if isinstance(expression, _COMPREHENSIONS)
         for generator in expression.generators
         for target in _body_nodes(generator.target)
         if isinstance(target, ast.Name) and isinstance(target.ctx, ast.Store)

@@ -949,6 +949,54 @@ def _oracle_ref_name(node, nd, aliases, refs, append, ast_cls, skip_t):
         append(ctx)
 
 
+def _oracle_body_layout(body, scope, skip: tuple) -> tuple[list, dict] | None:
+    """Build the body and lineage together for ordinary parser output."""
+    if type(body) is not list:
+        return None
+    nodes, parents = [], {}
+    for statement in body:
+        if not _append_oracle_statement(statement, scope, skip, nodes, parents):
+            return None
+    return nodes, parents
+
+
+def _append_oracle_statement(statement, scope, skip, nodes, parents) -> bool:
+    # Discover children in field order so shared Load/operator nodes keep
+    # the same last parent as the ancestor map. Reverse postorder restores
+    # source order without walking the fields a second time.
+    lineage = parents[id(statement)] = (
+        ((scope, statement),) if scope is not None else ()
+    )
+    pending = [(statement, lineage)]
+    pop, push = pending.pop, pending.append
+    reversed_nodes = []
+    ast_type = ast.AST
+    while pending:
+        parent, ancestors = pop()
+        if ancestors is None or isinstance(parent, skip):
+            reversed_nodes.append(parent)
+            continue
+        fields = parent._fields
+        if type(fields) not in (tuple, list):
+            return False
+        push((parent, None))
+        values = parent.__dict__
+        for key in fields:
+            value = values.get(key)
+            if isinstance(value, ast_type):
+                lineage = parents[id(value)] = (*ancestors, (parent, value))
+                push((value, lineage))
+            elif type(value) is list:
+                for child in value:
+                    if isinstance(child, ast_type):
+                        lineage = parents[id(child)] = (*ancestors, (parent, child))
+                        push((child, lineage))
+            elif isinstance(value, list):
+                return False
+    nodes.extend(reversed(reversed_nodes))
+    return True
+
+
 def _collect_oracle_refs_stock(
     root: ast.AST, aliases: dict[str, str]
 ) -> set[str | None]:
