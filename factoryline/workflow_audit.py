@@ -17,6 +17,7 @@ import yaml
 from . import read_yaml
 from . import repo_coordination as git
 from .security_sensors import scan_prompt_injection_and_bidi
+from .security_sensors.fast_checks import _policy_xml
 from .journey_proof import (
     AUTHORITY,
     JourneyProofError,
@@ -360,8 +361,6 @@ def _publication_text(name, raw):
 
 
 def _plugin_prose(text):
-    from .security_sensors.fast_checks import _policy_xml
-
     start, end = "<change-notes><![CDATA[", "]]></change-notes>"
     if _policy_xml(text) or text.count(start) != 1 or text.count(end) != 1:
         raise ValueError("Expected checked plugin notes")
@@ -607,9 +606,92 @@ def _checked_panel(paths, row, scope, compiler):
     return True
 
 
-def checked_markdown(other, paths, row, policy, scan, compiler, capture, validate=None):
+def _review_source_oid(compiler, name):
+    if not re.fullmatch(r"(?:[\w.-]+/)*[\w.-]+\.py", name) or ".." in Path(name).parts:
+        raise ValueError("Unsupported review target")
+    data = git._check_git(
+        *compiler, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", name
+    )
+    meta, _, path = data.partition(b"\t")
+    if path != name.encode() + b"\0" or not re.fullmatch(
+        rb"100(?:644|755) [0-9a-f]{40,64} 0", meta
+    ):
+        raise ValueError("Review target must be a single regular index file")
+    return meta.split()[1].decode("ascii")
+
+
+def _staged_review_checks(raw, compiler, review):
+    """Evaluate the same bounded policy against index blobs without importing project code."""
+    objects, cache = {}, {}
+
+    def read(name):
+        oid = objects[name] = _review_source_oid(compiler, name)
+        size = int(git._check_git(*compiler, "cat-file", "-s", oid))
+        if not 0 < size <= review.MAX_BYTES:
+            raise ValueError("Unsupported review target size")
+        data = git._check_git(*compiler, "cat-file", "blob", oid)
+        if len(data) != size:
+            raise ValueError("Incomplete review target")
+        return data, {"path": name, "sha256": sha256(data).hexdigest()}
+
+    if len(raw) > review.MAX_BYTES:
+        return {}
+    policy = json.loads(raw, object_pairs_hook=_distinct_fields)
+    patterns, guards = review._prepare(read, policy, cache)
+    results = review._run(patterns, guards, "all")
+    if (
+        not patterns
+        or not guards
+        or any(r["state"] != "no_structural_findings" for r in results)
+    ):
+        return {}
+    if any(_review_source_oid(compiler, k) != v for k, v in objects.items()):
+        return {}
+    return {name: binding["sha256"] for name, (_, binding) in cache.items()}
+
+
+def _checked_review_policy(name, row, scope, compiler, capture, *, review):
+    policy = row.get("file_policy") or {}
+    if (
+        not scope
+        or policy.get("state") != "OBSERVED"
+        or not _document_fully_checked(row, 1, "json")
+    ):
+        return False
+    raw = capture(*compiler, [name], scope, None, "review policy")[name]
+    digest = sha256(raw).hexdigest()
+    pins = [
+        (f.get("path"), f.get("sha256"))
+        for f in policy.get("files", [])
+        if f.get("handling") == "json"
+    ]
+    if pins != [(name, digest)]:
+        return False
+    try:
+        sources = _staged_review_checks(raw, compiler, review)
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    if (
+        not sources
+        or raw != capture(*compiler, [name], scope, None, "review policy")[name]
+    ):
+        return False
+    row["review_policy_checks"] = {
+        "files": {name: digest},
+        "sources": sources,
+        "checks": ["json", "patterns", "guard-paths"],
+        "executed": False,
+    }
+    row["document_checks"] = row["review_policy_checks"]
+    return True
+
+
+def checked_markdown(
+    other, paths, row, policy, scan, compiler, capture, validate=None, review=None
+):
     """Credit only verified documents in the current staged scope."""
     row.pop("document_checks", None)
+    row.pop("review_policy_checks", None)
     if compiler and policy in ("warn", "observe"):
         scope = (scan or {}).get("staged_scope")
         if _verified_page_or_packet(
@@ -618,9 +700,17 @@ def checked_markdown(other, paths, row, policy, scan, compiler, capture, validat
             return []
         if ".json" in other:
             names = [name for name in paths if Path(name).suffix.lower() == ".json"]
-            if names == [
-                "plugins/code-factory-live/hooks/hooks.json"
-            ] and _checked_live_hooks(names[0], row, scope, compiler, capture):
+            checker = (
+                {
+                    "review-audits.json": partial(_checked_review_policy, review=review)
+                    if review
+                    else None,
+                    "plugins/code-factory-live/hooks/hooks.json": _checked_live_hooks,
+                }.get(names[0])
+                if len(names) == 1
+                else None
+            )
+            if checker and checker(names[0], row, scope, compiler, capture):
                 other = [suffix for suffix in other if suffix != ".json"]
     return _remaining_markdown(other, paths, row, policy, scan, compiler, capture)
 

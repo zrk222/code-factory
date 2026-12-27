@@ -695,8 +695,19 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     row.pop("javascript", None)
     row.pop("typescript", None)
     other = _non_python_suffixes(paths)
+    review = None
+    if compiler and "review-audits.json" in paths:
+        from . import review_audits as review
+
     languages = first_lap.document_and_language_gaps(
-        other, paths, row, policy, scan, compiler, contract._validated_forge_acceptance
+        other,
+        paths,
+        row,
+        policy,
+        scan,
+        compiler,
+        contract._validated_forge_acceptance,
+        review,
     )
     gaps = [] if noted else _check_static_actions(row, scan, paths)
     policy_report = row.get("file_policy", {})

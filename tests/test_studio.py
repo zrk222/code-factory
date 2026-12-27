@@ -10190,6 +10190,55 @@ def test_live_scan_that_stops_before_checking_is_not_run_not_an_issue(tmp_path):
     assert view["focus"]["situation"] != "IDLE"
 
 
+def test_live_corrected_repair_supersedes_only_the_exact_rejected_input(tmp_path):
+    from factoryline import live_activity as live
+
+    directory = live.live_directory(tmp_path, create=True)
+    prefix = ["agent", "repair", "a" * 24]
+    protected = ".factory/review-audits.json"
+    bad = [*prefix, protected]
+    previous = live.LiveOperation(
+        directory,
+        "factory",
+        "command",
+        "claude",
+        target=live.retry_target(tmp_path, "factory", "command", bad),
+    )
+    previous.record(status="finished", exit_code=1)
+    old = live.live_record(previous.path)
+    fixed = ["factory", "agent", "repair", "b" * 24, "review-audits.json"]
+    flag = ["--correct-protected", prefix[-1]]
+    code, view = _live_run(tmp_path, *fixed, *flag, "app.py")
+    assert code == 2 and view["focus"]["situation"] == "ATTENTION"
+    code, view = _live_run(tmp_path, *fixed, *flag, ".factory/other.json")
+    assert code == 0 and view["focus"]["situation"] == "ATTENTION"
+    code, view = _live_run(tmp_path, *fixed[:-1], *flag, protected, fixed[-1])
+    assert code == 0 and view["focus"]["situation"] == "IDLE"
+    assert live.live_record(previous.path) == old
+    new = view["operations"][0]
+    assert protected not in json.dumps(view)
+    assert new.get("verdict") is None
+    earlier = old.copy()
+    live._command_activity([{**new, "host": "codex"}, new, earlier])
+    assert earlier["resolved"]
+    for change in ({"host": "codex"}, {"exit_code": 1}, {"status": "interrupted"}):
+        failed = old.copy()
+        live._command_activity([{**new, **change}, failed])
+        assert not failed.get("resolved") and not failed.get("history_only")
+
+
+def test_repair_alias_respects_end_of_options_and_never_retries_a_check(tmp_path):
+    from factoryline import live_activity as live
+
+    ref, path = "c" * 24, ".factory/policy.json"
+    request = ("agent", "repair", "a" * 24, "app.py")
+    args = ("--correct-protected", ref, path)
+    target = live.protected_repair_pin(str(tmp_path), ref, path)
+    assert target and live._repair_alias((str(tmp_path), request + args)) == target
+    assert live._repair_alias((str(tmp_path), request + ("--",) + args)) is None
+    assert live._repair_alias((str(tmp_path), ("check",) + args)) is None
+
+
 def _live_run(tmp_path, *command):
     """Run one real command through the Live wrapper and return the new view."""
     from factoryline import live_activity as live
@@ -10208,6 +10257,9 @@ def _live_run(tmp_path, *command):
         ("factory", "check", "--private-name"),
         ("factory", "blame"),
         ("factory", "appforge", "private-name"),
+        ("factory", "agent", "repair", "a" * 24, "app.py", ".factory/live/state.json"),
+        ("factory", "agent", "repair", "invalid", "app.py"),
+        ("factory", "agent", "repair", "a" * 24, "../outside.py"),
     ],
 )
 def test_live_command_the_parser_rejects_is_not_run(tmp_path, command):

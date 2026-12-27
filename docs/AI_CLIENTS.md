@@ -163,6 +163,11 @@ worktree of the repository:
   multiple files. The declaration expires after 15 minutes and applies only
   to that failure. It grants no release permission. Run the failing check
   again after the edit. The original result stays in history.
+- If an older client crashed while declaring a single protected file, use
+  `factory agent repair REF path/to/source.py --correct-protected OLD_REF OLD_PATH`.
+  Live matches the exact rejected declaration in this checkout and editor.
+  The new declaration grants access only to the listed source files. It does
+  not verify code or resolve the check that prompted the repair.
 - Claude Code, Codex, Cursor, Copilot and Junie refuse to end the turn. After three
   refusals for one failure the turn ends and names what is still open, so a fix
   that needs your decision can reach you.

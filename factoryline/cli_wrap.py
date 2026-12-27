@@ -223,8 +223,19 @@ def run(args: Any) -> int:
 def add_contract_parsers(commands, hosts):
     """Register proof and routing commands before adding IDE hooks."""
     command = commands.add_parser
-    repair = command("repair", help="name exact files to repair an open Live failure")
+    repair = command(
+        "repair",
+        allow_abbrev=False,
+        help="name exact files to repair an open Live failure",
+    )
     repair.add_argument("failure", help="current P0 reference from the hook")
+    repair.add_argument(
+        "--correct-protected",
+        action="append",
+        nargs=2,
+        metavar=("OLD_REF", "OLD_PATH"),
+        help="Identify a rejected single protected path declaration. Never grants access to it.",
+    )
     repair.add_argument(
         "paths", nargs="+", help="affected files in the failed checkout"
     )

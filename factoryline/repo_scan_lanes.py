@@ -40,6 +40,7 @@ from .first_lap import (
     _utc_today,
 )
 from .run_metrics import _SHA256
+from . import review_policy_path
 from .deep_audit_io import local_file
 from .runtime_audit_common import MAX_SECURITY_SOURCE_FILES
 from .cli_scan_scope import (
@@ -756,20 +757,19 @@ def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
 
 
 def _pattern_guard_path_lane(workspace: Path, source_count: int) -> dict[str, Any]:
-    review_policy = workspace / ".factory" / "review-audits.json"
-    if not review_policy.is_file():
+    if review_policy_path(workspace) is None:
         return _lane(
             "pattern_and_guard_path_audit",
             state="NOT_MEASURED",
             applicable=bool(source_count),
-            basis="No .factory/review-audits.json manifest was supplied.",
-            next_action="Create a project review-audits manifest before treating pattern coverage as measured.",
+            basis="No project or local review-audits.json manifest was supplied.",
+            next_action="Add review-audits.json at the project root with the peer calls and guard paths to check.",
             denominator_state="UNDECLARED",
         )
     from .review_audits import audit_code
 
     result, error = _safe(
-        lambda: audit_code(workspace, ".factory/review-audits.json", tool="all"),
+        lambda: audit_code(workspace, tool="all"),
         error_action="Repair or bind the project review-audits manifest, then rerun.",
     )
     if error:

@@ -25,6 +25,7 @@ from .platform_adapters import (
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
 from .repo_coordination import _check_dirty
+from .guardrails import RepairInputError
 from .failure_guidance import (
     _remember_run,
     _repeat_guard,
@@ -957,7 +958,20 @@ _HOOK_COMMANDS = frozenset({"stop-gate", "host-hook", *_CLAUDE_COMMANDS})
 def run(args: Any) -> dict[str, Any]:
     """Execute one selected agent command after the parser has resolved it."""
     if args.agent_cmd == "repair":
-        return record_repair(args.failure, args.paths)
+        try:
+            correction = getattr(args, "correct_protected", None)
+            if correction and (
+                len(correction) != 1
+                or not _live_module().protected_repair_pin(
+                    str(Path.cwd()), *correction[0]
+                )
+            ):
+                raise RepairInputError("Expected a prior reference and protected path.")
+            return record_repair(args.failure, args.paths)
+        except RepairInputError as exc:
+            _note_not_run()
+            print(f"Repair declaration refused. {exc}", file=sys.stderr)
+            raise SystemExit(2) from None
     if args.agent_cmd in _HOOK_COMMANDS:
         return _run_stop_gate(args)
     if args.agent_cmd == "prove":

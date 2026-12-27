@@ -955,6 +955,8 @@ def _live_action(arguments: list[str]) -> str:
 
     if "--help" in arguments or "-h" in arguments or arguments == ["scan", "--explain"]:
         return "help"
+    if arguments[:2] == ["agent", "repair"]:
+        return "command"
     if "--version" in arguments:
         return "version"
     if arguments[:1] == ["scan"] and {

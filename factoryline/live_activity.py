@@ -23,6 +23,10 @@ from .proof_delta_telemetry import (
     _parse_time,
     _snapshot_key,
     _challenge_alias,
+    _repair_alias,
+    _display_alias_key,
+    _retry_applicable,
+    protected_repair_pin as protected_repair_pin,
     _external_record,  # noqa: F401 - used by the external check recorder
     _not_run_view,
     _nothing_checked,
@@ -1113,6 +1117,9 @@ class LiveOperation:
                 self.state["assembly_scope_sha256"] = scope
         if alias := _challenge_alias(self.state["brick"], action, target):
             self.state["format_target_sha256"] = alias
+        if self.state["brick"] == "factory" and action == "command":
+            if rejected := _repair_alias(target):
+                self.state["rejected_repair_sha256"] = rejected
         if action == "scan" and scan_scope and (pin := scan_scope(target)):
             self.state["static_scope_sha256"] = pin
             root, flags = target
@@ -1377,7 +1384,12 @@ def _operation_fields(row):
     fields = _scan_summary(row) if action == "scan" else {}
     if action == "check":
         fields.update(_failure_fields(row))
-    for key in ("target_sha256", "format_target_sha256", "review_target_sha256"):
+    for key in (
+        "target_sha256",
+        "format_target_sha256",
+        "review_target_sha256",
+        "rejected_repair_sha256",
+    ):
         if _weekly_digest(row.get(key)):
             fields[key] = row[key]
     if action == "continue" and _weekly_digest(row.get("assembly_scope_sha256")):
@@ -3360,7 +3372,9 @@ def live_view_snapshot(root: Path, *, summary_only: bool = False) -> dict[str, A
 def _alternate_retry(row):
     if not _successful_retry(row):
         return None
-    if row.get("assembly_scope_sha256"):
+    if row["brick"] == "factory" and row["action"] == "command":
+        pin = row.get("rejected_repair_sha256")
+    elif row.get("assembly_scope_sha256"):
         pin = row.get("target_sha256")
     elif row.get("brick") == "prestige" and row.get("action") == "challenge":
         pin = row.get("format_target_sha256")
@@ -3377,20 +3391,6 @@ def _alternate_retry(row):
     if _weekly_digest(pin):
         return row["brick"], row["action"], pin
     return None
-
-
-def _retry_applicable(old, new):
-    if new.get("assembly_scope_sha256"):
-        return old.get("target_sha256") == new.get("target_sha256")
-    if new.get("brick") == "prestige":
-        return old.get("exit_code") == 2
-    return (
-        old.get("host") == new.get("host")
-        and old.get("exit_code") == 0
-        and old.get("verdict") == "BLOCK"
-        and bool(old.get("observations"))
-        and _weekly_digest(old.get("receipt_sha256"))
-    )
 
 
 def _notice(row):
@@ -3470,7 +3470,7 @@ def _remember_display_scope(row, scoped_success, formats):
     if _notice(row) and not row["observations"]:
         scoped_success.setdefault(_status_key(row), started)
     if alias := _alternate_retry(row):
-        formats.setdefault(alias, (started, row))
+        formats.setdefault(_display_alias_key(alias, row), (started, row))
 
 
 def _command_activity(operations: list[dict]) -> dict[str, dict]:
@@ -3506,7 +3506,7 @@ def _command_activity(operations: list[dict]) -> dict[str, dict]:
         retry = successes.get(identity)
         if (
             not retry
-            and (other := formats.get(identity))
+            and (other := formats.get(_display_alias_key(identity, row)))
             and _retry_applicable(row, other[1])
         ):
             retry = other

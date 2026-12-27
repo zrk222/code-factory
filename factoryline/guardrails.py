@@ -789,11 +789,22 @@ def _repair_path(root, path):
     return _sha(os.path.normcase(str(target)))
 
 
+class RepairInputError(ValueError):
+    """The repair declaration was rejected before any ledger access."""
+
+
 def record_repair(failure, paths):
     """The hook validates the current failure and workspace again on every edit."""
     if not re.fullmatch("[0-9a-f]{24}", failure) or not 1 <= len(paths) <= 64:
-        raise ValueError("Use the current P0 reference and 1–64 repair files.")
-    pins = sorted({_repair_path(Path.cwd(), p) for p in paths})
+        raise RepairInputError("Use the current P0 reference and 1–64 repair files.")
+    root = Path.cwd()
+    try:
+        pins = sorted({_repair_path(root, p) for p in paths})
+    except ValueError as exc:
+        raise RepairInputError(
+            "Repair paths must be individual workspace files outside protected "
+            "directories. For review policy use review-audits.json at the project root."
+        ) from exc
     _ledger_add(_ledger("repair", failure), [("files", pins, time.time())])
     return {"failure": failure, "files": len(pins), "release_approval": False}
 

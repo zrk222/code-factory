@@ -344,6 +344,63 @@ def _clean_review(report):
     )
 
 
+def protected_repair_pin(root, ref, path):
+    """Only an inherently invalid single-file declaration can be corrected."""
+    if re.fullmatch("[0-9a-f]{24}", ref) and re.fullmatch(
+        r"\.(?:factory|git|hsf-harness)/[\w.-]+(?:/[\w.-]+)*", path
+    ):
+        return _sha((root, ("agent", "repair", ref, path)))
+    return None
+
+
+def _repair_alias(target):
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    root, args = target
+    if not isinstance(args, tuple) or args[:2] != ("agent", "repair"):
+        return None
+    options = args[: args.index("--")] if "--" in args else args
+    flag = "--correct-protected"
+    if options.count(flag) != 1:
+        return None
+    i = options.index(flag)
+    if i + 2 < len(options):
+        return protected_repair_pin(root, options[i + 1], options[i + 2])
+    return None
+
+
+def _retry_applicable(old, new):
+    if new.get("brick") == "factory" and new.get("action") == "command":
+        return (
+            old.get("host") == new.get("host")
+            and old.get("status") == "finished"
+            and old.get("exit_code") == 1
+            and old.get("verdict") is None
+            and old.get("receipt_sha256") is None
+            and old.get("target_sha256") == new.get("rejected_repair_sha256")
+        )
+    if new.get("assembly_scope_sha256"):
+        return old.get("target_sha256") == new.get("target_sha256")
+    if new.get("brick") == "prestige":
+        return old.get("exit_code") == 2
+    return (
+        old.get("host") == new.get("host")
+        and old.get("exit_code") == 0
+        and old.get("verdict") == "BLOCK"
+        and bool(old.get("observations"))
+        and isinstance(old.get("receipt_sha256"), str)
+        and _DIGEST.fullmatch(old["receipt_sha256"]) is not None
+    )
+
+
+def _display_alias_key(identity, row):
+    return (
+        (*identity, row.get("host"))
+        if identity[:2] == ("factory", "command")
+        else identity
+    )
+
+
 def _challenge_alias(brick, action, target):
     """Correlate a successful JSON-emitting challenge with its old --json usage error."""
     if brick == "prestige" and action == "challenge" and isinstance(target, tuple):

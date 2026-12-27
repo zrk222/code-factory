@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .audit_trace import AuditTraceError, build_audit_trace
+from . import review_policy_path
 from .audit_taxonomy import (
     audit_domain_ids,
     audit_taxonomy,
@@ -211,7 +212,7 @@ def _known_gaps(
     root: Path, paths: list[str], coverage: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """Return explicit, actionable audit limits for the current changed paths."""
-    manifest = root / ".factory" / "review-audits.json"
+    manifest = root / (review_policy_path(root) or "review-audits.json")
     manifest_digest = None
     manifest_status = "MISSING"
     try:
@@ -329,7 +330,7 @@ def _known_gaps(
             "candidate_path_denominator": len(paths),
             "candidate_paths_measured": 0,
             "affected_paths": paths,
-            "action": "Validate the project .factory/review-audits.json and run the pattern and guard-path review; manifest presence alone is not an audit result.",
+            "action": "Validate the selected review-audits.json policy and run the pattern and guard-path review. Presence alone does not verify it.",
         },
         {
             "id": "security_language_coverage",

@@ -15,6 +15,7 @@ from .atomic_review_audit import (
     scan_retention_options,
     retain_native_observations,
 )
+from . import review_policy_path
 from .import_context import (
     _FUNCTION_NODES,
     _iter_ast_nodes as _iter_ast_nodes,
@@ -100,32 +101,27 @@ from . import fast_ast_nodes
 from .audit_action_refs import blocked_security_scan_report
 from .audit_action_refs import seal_security_scan
 from .audit_action_refs import static_scan_cache_clear
-from .import_context import import_source_symbol
-from .import_context import structural_ast_fingerprint
+from .import_context import import_source_symbol, structural_ast_fingerprint
 from .intent_quality import _mock_scope_binding
 from .review_integrity import _direct_vacuous_assertions
 from .review_integrity import _source_name_aliases
-from .review_integrity import assigned_sync_function_call
-from .review_integrity import callback_argument
+from .review_integrity import assigned_sync_function_call, callback_argument
 from .review_integrity import decode_structural_context
 from .review_integrity import encode_structural_context
-from .review_integrity import mock_patch_dict_slot
-from .review_integrity import redirect_source_findings
+from .review_integrity import mock_patch_dict_slot, redirect_source_findings
 from .review_integrity import remember_direct_constant_assignment
 from .review_integrity import shell_execution_enabled
 from .review_integrity import structural_oracle_finding
 from .review_integrity import test_execution_findings
 from .runtime_audit_integrity import oracle_bound_row
 from .runtime_audit_integrity import reconcile_runtime_oracles
-from .runtime_audit_integrity import tenant_scope_read
-from .runtime_audit_integrity import validate_tenant_scopes
+from .runtime_audit_integrity import tenant_scope_read, validate_tenant_scopes
 from .security_configuration import _keyword
 from .semantic_credential_sensor import (
     configuration_and_credential_findings as configuration_findings,
 )
 from .semantic_credential_sensor import security_evals as evaluate
-from .source_provenance import credential_role_witness
-from .source_provenance import exception_capture_call
+from .source_provenance import credential_role_witness, exception_capture_call
 from .source_provenance import literal_credential_candidate
 import builtins
 
@@ -317,7 +313,7 @@ def _symbol(tree: ast.Module, symbol: str):
     return selected
 
 
-def _target(root: Path, value: Any, cache: dict):
+def _target(read, value: Any, cache: dict):
     if not isinstance(value, dict) or set(value) != {"path", "symbol"}:
         raise ReviewAuditError("Target requires exactly path and symbol.")
     path, symbol = value["path"], value["symbol"]
@@ -335,7 +331,7 @@ def _target(root: Path, value: Any, cache: dict):
             raise ReviewAuditError(
                 "At most 64 source files may be inspected per policy."
             )
-        data, binding = _read(root, path)
+        data, binding = read(path)
         tree = ast.parse(data, filename=path)
         if sum(1 for _ in ast.walk(tree)) > 10000:
             raise ReviewAuditError(f"AST node limit exceeded: {path}")
@@ -590,13 +586,13 @@ def _policy_parts(policy: dict) -> tuple[list, list]:
 
 
 def _prepare_pattern(
-    root: Path, value: dict, cache: dict, seen: set[str]
+    read, value: dict, cache: dict, seen: set[str]
 ) -> tuple[dict, list, set[str]]:
     rule = _rule(value, seen, {"members", "required_calls"})
     calls = _call_names(rule["required_calls"])
     if not isinstance(rule["members"], list) or not 2 <= len(rule["members"]) <= 32:
         raise ReviewAuditError("Pattern groups require 2..32 peers.")
-    members = [_target(root, item, cache) for item in rule["members"]]
+    members = [_target(read, item, cache) for item in rule["members"]]
     if len({(target["path"], target["symbol"]) for target, _ in members}) != len(
         members
     ):
@@ -604,18 +600,18 @@ def _prepare_pattern(
     return rule, members, calls
 
 
-def _prepare_effect(root: Path, value: dict, cache: dict, seen: set[str]) -> tuple:
+def _prepare_effect(read, value: dict, cache: dict, seen: set[str]) -> tuple:
     rule = _rule(value, seen, {"target", "guard_call", "effect_call"})
     _call_names([rule["guard_call"], rule["effect_call"]])
-    target, node = _target(root, rule["target"], cache)
+    target, node = _target(read, rule["target"], cache)
     return rule, target, node
 
 
-def _prepare(root: Path, policy: dict, cache: dict) -> tuple[list, list]:
+def _prepare(read, policy: dict, cache: dict) -> tuple[list, list]:
     groups, effects = _policy_parts(policy)
     seen: set[str] = set()
-    patterns = [_prepare_pattern(root, value, cache, seen) for value in groups]
-    guards = [_prepare_effect(root, value, cache, seen) for value in effects]
+    patterns = [_prepare_pattern(read, value, cache, seen) for value in groups]
+    guards = [_prepare_effect(read, value, cache, seen) for value in effects]
     return patterns, guards
 
 
@@ -670,7 +666,7 @@ def _receipt(tool: str, bindings: list, results: list) -> dict:
 
 
 def audit_code(
-    root: Path, policy_path: str = ".factory/review-audits.json", *, tool: str = "all"
+    root: Path, policy_path: str | None = None, *, tool: str = "all"
 ) -> dict:
     """Inspect declared source without importing it, running commands or writing it."""
     if not isinstance(tool, str) or tool not in {"all", "patterns", "guard-paths"}:
@@ -678,12 +674,16 @@ def audit_code(
     workspace = Path(root).resolve()
     cache: dict = {}
     try:
-        data, policy_binding = _read(workspace, policy_path)
-        patterns, guards = _prepare(
-            workspace, json.loads(data, object_pairs_hook=_unique_fields), cache
-        )
+        selected = review_policy_path(workspace, policy_path)
+        if selected is None:
+            raise ReviewAuditError("Missing project review-audits.json policy.")
+        data, policy_binding = _read(workspace, selected)
+        policy = json.loads(data, object_pairs_hook=_unique_fields)
+        patterns, guards = _prepare(lambda p: _read(workspace, p), policy, cache)
         results = _run(patterns, guards, tool)
         bindings = [policy_binding] + [cache[path][1] for path in sorted(cache)]
+        if selected != review_policy_path(workspace, policy_path):
+            raise ReviewAuditError("Policy selection changed during analysis.")
         if any(_read(workspace, item["path"])[1] != item for item in bindings):
             raise ReviewAuditError("Evidence changed during analysis.")
     except (OSError, UnicodeError, SyntaxError, RecursionError, ValueError) as exc:
@@ -693,7 +693,7 @@ def audit_code(
 
 def audit_fingerprint(
     root: Path,
-    policy_path: str = ".factory/review-audits.json",
+    policy_path: str | None = None,
     *,
     baseline_path: Path | None = None,
     out_path: Path | None = None,

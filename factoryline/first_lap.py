@@ -1839,22 +1839,25 @@ def _staged_js_blobs(root, deadline, paths, scope):
     )
 
 
-def document_and_language_gaps(other, paths, row, policy, scan, compiler, validate):
+def document_and_language_gaps(
+    other, paths, row, policy, scan, compiler, validate, review=None
+):
     """Return staged coverage gaps after checking documents and language-specific evidence."""
     other = discharge_checked_markdown(
-        other, paths, row, policy, scan, compiler, validate
+        other, paths, row, policy, scan, compiler, validate, review
     )
     return staged_language_gaps(other, paths, row, scan, compiler, policy)
 
 
 def discharge_checked_markdown(
-    other, paths, row, policy, scan=None, compiler=None, validate=None
+    other, paths, row, policy, scan=None, compiler=None, validate=None, review=None
 ):
     """Check Markdown coverage against the staged bytes before clearing its warning."""
     from .workflow_audit import checked_markdown
 
+    capture = _staged_source_blobs
     return checked_markdown(
-        other, paths, row, policy, scan, compiler, _staged_source_blobs, validate
+        other, paths, row, policy, scan, compiler, capture, validate, review
     )
 
 
