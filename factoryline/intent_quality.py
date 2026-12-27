@@ -4086,19 +4086,21 @@ _DB_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*", re.DOTALL)
 
 
 def _db_source_creates_table(raw, tree=None):
-    """Read decoded string literals, so split or escaped SQL cannot hide a schema."""
-    folded = raw.lower()
-    if b"create" not in folded or b"table" not in folded:
-        return False
+    """Check decoded literals. Keep docstrings, which can be read through __doc__."""
     try:
-        nodes = ast.walk(tree if isinstance(tree, ast.Module) else ast.parse(raw))
+        nodes = fast_ast_nodes(tree if isinstance(tree, ast.Module) else ast.parse(raw))
     except (SyntaxError, ValueError, RecursionError):
         return True
-    literals = [
-        node.value
-        for node in nodes
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    ]
+    heads, inert, literals = set(), set(), []
+    owners = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    for node in nodes:  # Breadth first, so parents precede their expressions.
+        if isinstance(node, owners) and node.body:
+            heads.add(node.body[0])
+        elif isinstance(node, ast.Expr) and node not in heads:
+            inert.add(node.value)
+        elif isinstance(node, ast.Constant) and node not in inert:
+            if isinstance(node.value, str):
+                literals.append(node.value)
     plain = [_DB_SQL_COMMENT.sub(" ", literal) for literal in literals]
     return bool(_DB_CREATES_TABLE.search("\n".join([*literals, *plain])))
 
@@ -5369,14 +5371,11 @@ def _static_imports(
     # A single import list may name the same module many times. Never carry
     # filesystem observations over to the next source or scan.
     local_probe = lru_cache(maxsize=512)(probe)
-    found: list[str] = []
-    seen: set[str] = set()
-    for stmt in _iter_live_statements(list(getattr(parsed, "body", ())), tc_names):
-        for cand in _node_import_candidates(local_probe, rel, stmt):
-            if cand not in seen:
-                seen.add(cand)
-                found.append(cand)
-    return found
+    live = _iter_live_statements(list(getattr(parsed, "body", ())), tc_names)
+    paths = (
+        p for stmt in live for p in _node_import_candidates(local_probe, rel, stmt)
+    )
+    return list(dict.fromkeys(paths))
 
 
 def _collect_imported_ddl_for_file(
@@ -5385,7 +5384,7 @@ def _collect_imported_ddl_for_file(
     selected: dict[str, bytes],
     trees: dict[str, ast.AST] | None,
     read_source: Callable[[Path, str], bytes],
-    iq: Any,
+    has_ddl: Callable[[bytes], bool],
     read_cache: dict[str, tuple[bytes, str] | None],
     probe: Callable[[str], bool],
 ) -> dict[str, tuple[bytes, str]]:
@@ -5413,7 +5412,7 @@ def _collect_imported_ddl_for_file(
                 continue
             examined += 1
             total_bytes += len(cand_raw)
-            if iq._db_source_creates_table(cand_raw):
+            if has_ddl(cand_raw):
                 ddl_modules[cand] = (cand_raw, digest)
             elif depth + 1 < _MAX_IMPORT_DEPTH:
                 queue.append((cand, cand_raw, None, depth + 1))
@@ -5685,9 +5684,10 @@ def _collect_per_file_ddl_resolutions(
             resolved_root = root.resolve()
         return _safe_candidate_file(root, resolved_root, rel)
 
+    has_ddl = lru_cache(maxsize=_MAX_MODULES)(iq._db_source_creates_table)
     for seed_rel in seed_files:
         ddl_mods = _collect_imported_ddl_for_file(
-            root, seed_rel, selected, trees, read_source, iq, read_cache, probe
+            root, seed_rel, selected, trees, read_source, has_ddl, read_cache, probe
         )
         if not ddl_mods:
             continue

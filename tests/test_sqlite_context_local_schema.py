@@ -924,6 +924,28 @@ with sqlite3.connect(':memory:') as db:
     assert "query_table_unresolved:things" in result["gaps"]
 
 
+@pytest.mark.parametrize(
+    ("statement", "has_schema"),
+    [
+        ('"CREATE TABLE other(id INTEGER)"', False),
+        ('db.execute("CREATE TABLE other(id INTEGER)")', True),
+        (r'db.execute("\x43REATE TABLE other(id INTEGER)")', True),
+        ('db.execute("CRE" "ATE TA" "BLE other(id INTEGER)")', True),
+        ('db.execute("CREATE /* note */ TABLE other(id INTEGER)")', True),
+    ],
+)
+def test_missing_table_distinguishes_inert_text_from_decoded_sql(statement, has_schema):
+    source = (
+        'import sqlite3\ndb = sqlite3.connect("app.db")\n'
+        + statement
+        + '\ndb.execute("SELECT id FROM missing")\n'
+    )
+    result = project(source)
+    assert result["status"] == "INCOMPLETE"
+    assert "query_table_unresolved:missing" in result["gaps"]
+    assert result["queries"][-1].get("local_schema_miss", False) is has_schema
+
+
 def test_db_mark_local_schema_misses_skips_unrelated_files_and_reuses_trees(
     monkeypatch,
 ):
