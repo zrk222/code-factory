@@ -1582,3 +1582,245 @@ def _verify_enterprise_ci(root: Path, evidence: Path) -> None:
     report = verify_compiled_target(root, package_licenses=licenses)
     evidence.write_text(json.dumps(report), encoding="utf-8")
     verify_ci_evidence_json(evidence, label="enterprise source and SBOM")
+
+
+_BLOOD_OUTPUT = ("wasm", "native")
+_BLOOD_VERSION = "0.0.25"
+
+
+def _blood_project(root, dest=None):
+    """Snapshot a standalone package. No inherited workspace or build products."""
+    import os
+    from .repo_coordination import is_workspace_link
+
+    def failed(error):
+        raise error
+
+    sources = {}
+    total = 0
+    for base, dirs, files in os.walk(root, onerror=failed):
+        dirs[:] = [d for d in dirs if d not in {".git", ".factory", ".blood"}]
+        if any(is_workspace_link(Path(base) / name) for name in dirs):
+            raise TargetCompileError(
+                "BLOOD_LINK", "Linked directories are unsupported."
+            )
+        for name in files:
+            if not name.endswith(".blood") and name != "package.lock":
+                continue
+            file = Path(base) / name
+            if is_workspace_link(file) or not file.is_file():
+                raise TargetCompileError(
+                    "BLOOD_LINK", "Expected a regular source file."
+                )
+            rel = file.relative_to(root).as_posix()
+            with file.open("rb") as stream:
+                raw = stream.read(8_000_001)
+            total += len(raw)
+            _blood_source_limit(len(sources), len(raw), total)
+            sources[rel] = sha256(raw).hexdigest()
+            if dest:
+                (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+                (dest / rel).write_bytes(raw)
+    if "package.blood" not in sources or "workspace.blood" in sources:
+        raise TargetCompileError(
+            "BLOOD_PACKAGE", "Select a standalone package.blood directory."
+        )
+    return sources
+
+
+def _blood_source_limit(count, size, total):
+    if count >= 4096 or size > 8_000_000 or total > 64_000_000:
+        raise TargetCompileError(
+            "BLOOD_LIMIT", "Package exceeds the source snapshot limits."
+        )
+
+
+def _blood_check_tool(compiler, pin):
+    import re
+
+    if not compiler.is_absolute() or not compiler.is_file() or compiler.is_symlink():
+        raise TargetCompileError(
+            "BLOOD_TOOL", "Use an absolute path to a trusted Blood compiler."
+        )
+    if not re.fullmatch("[a-f0-9]{64}", pin) or _file_sha(compiler) != pin:
+        raise TargetCompileError(
+            "BLOOD_PIN", "Compiler digest does not match the supplied SHA-256."
+        )
+
+
+def _blood_invoke(tool, args, work, deadline):
+    import os
+    import time
+    from .assembly_process import run_cli_detailed
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TargetCompileError("BLOOD_TIMEOUT", "Compilation deadline reached.")
+    allowed = {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PATHEXT",
+        "INCLUDE",
+        "LIB",
+        "LIBPATH",
+        "SDKROOT",
+        "BLOOD_CC",
+        "BLOOD_WASM_LD",
+    }
+    env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+    result = run_cli_detailed(
+        str(tool),
+        args,
+        work,
+        env={**env, "BLOOD_TOOLCHAIN": "local"},
+        timeout=remaining,
+        max_stream_bytes=1_048_576,
+    )
+    if not (
+        result.get("ok")
+        and result.get("cleanup_confirmed")
+        and result.get("streams_closed")
+        and result.get("exit_code") == 0
+    ):
+        raise TargetCompileError(
+            "BLOOD_COMMAND",
+            f"Step {args[0]} failed or cleanup was incomplete (exit {result.get('exit_code')}).",
+        )
+    return result["stdout"]
+
+
+def _blood_preflight(tool, work, deadline):
+    version = _blood_invoke(tool, ["--version"], work, deadline).decode().strip()
+    if version.split()[:2] != ["blood", _BLOOD_VERSION]:
+        raise TargetCompileError("BLOOD_VERSION", "Use Blood " + _BLOOD_VERSION + ".")
+    try:
+        checked = json.loads(_blood_invoke(tool, ["--json", "check"], work, deadline))
+    except (ValueError, UnicodeError) as exc:
+        raise TargetCompileError(
+            "BLOOD_DIAGNOSTICS", "Cannot verify compiler response."
+        ) from exc
+    if (
+        not isinstance(checked, dict)
+        or checked.get("ok") is not True
+        or checked.get("diagnostics") != []
+    ):
+        raise TargetCompileError(
+            "BLOOD_DIAGNOSTICS", "Resolve compiler diagnostics first."
+        )
+
+
+def _blood_build(kind, tool, entry, work, stage, deadline):
+    import sys
+
+    native = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    output = stage / ("module.wasm" if kind == "wasm" else "module" + native)
+    flags = (
+        ["--target", "wasm32-unknown-unknown", "--opt", "z"]
+        if kind == "wasm"
+        else ["--opt", "2"]
+    )
+    args = ["build", entry, "--emit", "cdylib", "--release", *flags]
+    _blood_invoke(tool, [*args, "-o", str(output)], work, deadline)
+    if (
+        output.is_symlink()
+        or not output.is_file()
+        or not 8 <= output.stat().st_size <= 128_000_000
+    ):
+        raise TargetCompileError(
+            "BLOOD_ARTIFACT", "Missing or invalid compiler output."
+        )
+    with output.open("rb") as stream:
+        header = stream.read(8)
+    magic = {"win32": b"MZ", "darwin": b"\xcf\xfa\xed\xfe"}.get(
+        sys.platform, b"\x7fELF"
+    )
+    if not header.startswith(b"\0asm\x01\0\0\0" if kind == "wasm" else magic):
+        raise TargetCompileError(
+            "BLOOD_FORMAT", "Artifact header did not match its target."
+        )
+    return {
+        "name": output.name,
+        "sha256": _file_sha(output),
+        "bytes": output.stat().st_size,
+        "argv": args,
+    }
+
+
+def _blood_outputs(target, tool, entry, work, stage, deadline):
+    from concurrent.futures import ThreadPoolExecutor
+
+    kinds = ("native", "wasm") if target == "both" else (target,)
+    if any(kind not in _BLOOD_OUTPUT for kind in kinds):
+        raise TargetCompileError("BLOOD_TARGET", "Use native, wasm or both.")
+    if len(kinds) == 1:
+        return {target: _blood_build(target, tool, entry, work, stage, deadline)}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = {
+            k: pool.submit(_blood_build, k, tool, entry, work, stage, deadline)
+            for k in kinds
+        }
+        return {k: job.result() for k, job in jobs.items()}
+
+
+def compile_blood_target(
+    out_dir,
+    *,
+    project,
+    entry,
+    compiler,
+    compiler_sha256,
+    target="wasm",
+    trust_project=False,
+):
+    """Explicitly compile a trusted standalone Blood package. Never load its output."""
+    import re
+    from tempfile import TemporaryDirectory
+    from time import monotonic
+
+    if trust_project is not True:
+        raise TargetCompileError(
+            "BLOOD_TRUST", "Review the package and pass --trust-project to compile."
+        )
+    if not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", entry, re.ASCII):
+        raise TargetCompileError(
+            "BLOOD_ENTRY", "Use a qualified entry such as app.preview."
+        )
+    tool = Path(compiler)
+    _blood_check_tool(tool, compiler_sha256)
+    root = Path(project).resolve(strict=True)
+    deadline = monotonic() + 90
+    with (
+        _staged_scaffold(Path(out_dir), "blood") as stage,
+        TemporaryDirectory(prefix="cf-blood-") as tmp,
+    ):
+        work = Path(tmp).resolve()
+        sources = _blood_project(root, work)
+        _blood_preflight(tool, work, deadline)
+        artifacts = _blood_outputs(target, tool, entry, work, stage, deadline)
+        _blood_check_tool(tool, compiler_sha256)
+        if sources != _blood_project(root) or sources != _blood_project(work):
+            raise TargetCompileError(
+                "BLOOD_DRIFT", "Package inputs changed during compilation."
+            )
+        report = {
+            "schema": "factory.blood-build.v1",
+            "scope": "compile_only",
+            "compiler_version": _BLOOD_VERSION,
+            "compiler_sha256": compiler_sha256,
+            "sources": sources,
+            "artifacts": artifacts,
+            "entry": entry,
+            "runtime_verified": False,
+            "release_approval": False,
+        }
+        report["receipt_sha256"] = _verification_digest(report)
+        _write_json(stage / "receipt.json", report)
+    return report

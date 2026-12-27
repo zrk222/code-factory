@@ -1682,9 +1682,17 @@ def _adapter_invocation(
     if _deep_audit_io._adapter_command_failed(
         facts, command["accepted_exit_codes"], deadline
     ):
-        raise _deep_audit_io.RuntimeAuditError(
+        error = _deep_audit_io.RuntimeAuditError(
             "E_ADAPTER_COMMAND", "native command did not complete"
         )
+        if execution_context and lane.get("engine") == "semgrep":
+            error.native_diagnostic = {
+                "stage": "semgrep_baseline_command",
+                "argv_sha256": _deep_audit_io.digest(argv),
+                "deadline_exhausted": _deep_audit_io.time.monotonic() > deadline,
+                "process": facts,
+            }
+        raise error
     invocation = {
         "argv_sha256": _deep_audit_io.digest(command["argv"]),
         "execution": facts,

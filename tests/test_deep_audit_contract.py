@@ -6289,6 +6289,183 @@ def test_secrets_sidecar_cannot_claim_native_scan_coverage(tmp_path):
     assert "SECRETS_NATIVE_ACCOUNTING_UNAVAILABLE" in result["gaps"]
 
 
+def test_local_failure_diagnostic_rejects_untrusted_process_fields():
+    from factoryline.runtime_audit_recovery import local_failure_diagnostic
+
+    error = ValueError("sensitive workspace name")
+    error.native_diagnostic = {
+        "stage": "semgrep_rule_command",
+        "rule_index": True,
+        "rule_id": "../private",
+        "argv_sha256": "a" * 63,
+        "deadline_exhausted": "yes",
+        "process": {
+            "stderr": "private",
+            "timed_out": 1,
+            "exit_code": None,
+            "cleanup_confirmed": False,
+        },
+    }
+    assert local_failure_diagnostic(error) == {
+        "command_diagnostic": {
+            "stage": "semgrep_rule_command",
+            "process": {"cleanup_confirmed": False, "exit_code": None},
+        }
+    }
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_local_baseline_failure_records_safe_process_facts(tmp_path, timeout):
+    from factoryline.deep_audit import _local_failure_diagnostic
+    from factoryline.deep_audit_contract import _adapter_invocation
+
+    def fail(*args, **kwargs):
+        return {
+            "exit_code": 2,
+            "timed_out": timeout,
+            "launch_error": False,
+            "output_limit_exceeded": False,
+            "cleanup_confirmed": True,
+            "stderr": "private output",
+            "timeout_seconds": 18,
+        }
+
+    argv = ["opengrep", "scan", "private input"]
+    with pytest.raises(RuntimeAuditError, match="E_ADAPTER_COMMAND") as caught:
+        _adapter_invocation(
+            fail,
+            {"argv": argv, "accepted_exit_codes": [0, 1]},
+            {"engine": "semgrep"},
+            tmp_path,
+            tmp_path,
+            18,
+            0 if timeout else float("inf"),
+            execution_context={"tool_context": {"bundle_root": tmp_path}},
+        )
+    report = _local_failure_diagnostic(caught.value)["command_diagnostic"]
+    assert report["stage"] == "semgrep_baseline_command"
+    assert report["argv_sha256"] == digest(argv)
+    assert report["process"]["exit_code"] == 2
+    assert report["process"]["timed_out"] is timeout
+    assert report["deadline_exhausted"] is timeout
+    assert "private" not in json.dumps(report)
+
+
+def test_failure_burst_keeps_each_event_and_bounds_state_writes(tmp_path, monkeypatch):
+    from factoryline import deep_audit as audit, deep_audit_io as io
+
+    state = {
+        "run_id": "a" * 32,
+        "candidate_sha256": "b" * 64,
+        "manifest_sha256": "c" * 64,
+    }
+    codes = ["UNCOVERED_SOURCE"] * 256 + ["DEPENDENCY_DEPTH"]
+    state["gaps"] = [{"code": code, "path": str(i)} for i, code in enumerate(codes)]
+    writes = []
+    save = io.write_run_json
+
+    def record(directory, name, value):
+        save(directory, name, value)
+        if name == "state.json":
+            writes.append(value["sequence"])
+
+    monkeypatch.setattr(io, "write_run_json", record)
+    audit._record_failures(tmp_path, state, None, codes, None)
+    durable = io.read_run_json(tmp_path, "state.json")
+    assert durable["gaps"] == state["gaps"]
+    assert durable["sequence"] == len(codes)
+    assert (
+        audit._verified_event_chain(tmp_path, durable)[-1]["details"]["code"]
+        == codes[-1]
+    )
+    assert writes == [1, 128, 256, 257]
+    assert "failure_batch_start" not in durable
+    published = []
+
+    def observe(event):
+        assert io.read_run_json(tmp_path, "state.json")["sequence"] == event["sequence"]
+        published.append(event["details"]["code"])
+
+    audit._record_failures(tmp_path, state, "worker", ["A", "B"], observe)
+    assert published == ["A", "B"]
+    assert writes[-2:] == [258, 259]
+
+
+@pytest.mark.parametrize(
+    ("lost_write", "head", "last"),
+    [
+        ("event-00128.json", 1, 127),
+        ("state.json", 128, 256),
+    ],
+)
+def test_interrupted_failure_playback_recovers_bound_tail_only(
+    tmp_path, monkeypatch, lost_write, head, last
+):
+    from factoryline import deep_audit as audit, deep_audit_io as io
+
+    run_id = "a" * 32
+    directory = io.run_directory(tmp_path, run_id, create=True)
+    codes = ["UNCOVERED_SOURCE"] * 257
+    state = dict(
+        run_id=run_id,
+        schema="factory.deep-run.v1",
+        state="RUNNING",
+        candidate_sha256="b" * 64,
+        manifest_sha256="c" * 64,
+        gaps=[{"code": code} for code in codes],
+    )
+    save = io.write_run_json
+
+    def interrupt(folder, name, value):
+        if name == lost_write and value["sequence"] > head:
+            raise OSError("interrupted")
+        save(folder, name, value)
+
+    monkeypatch.setattr(io, "write_run_json", interrupt)
+    with pytest.raises(OSError, match="interrupted"):
+        audit._record_failures(directory, state, None, codes, None)
+    assert io.read_run_json(directory, "state.json")["sequence"] == head
+    page = audit.playback_deep_run(tmp_path, run_id, after=last - 1, limit=1)
+    assert page["observed_state"] == "RUNNING"
+    assert page["next_cursor"] == last and not page["release_approval"]
+    with pytest.raises(RuntimeAuditError, match="E_RESUME_ACTIVE"):
+        audit._check_resume(
+            tmp_path, run_id, "c" * 64, {}, None, io.read_run_json, io.run_directory
+        )
+    name = f"event-{last:05d}.json"
+    event = io.read_run_json(directory, name)
+    if last == 127:
+        event["details"]["code"] = "wrong-code"
+    else:
+        event["details"]["execution"]["untrusted"] = "unexpected"
+    save(directory, name, event)
+    with pytest.raises(RuntimeAuditError, match="E_EVENT_INTEGRITY"):
+        audit.deep_run_status(tmp_path, run_id)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows machine environment")
+def test_local_worker_recovers_missing_arch_without_overriding_mismatch(monkeypatch):
+    from factoryline import deep_audit as audit
+    import sysconfig
+    import winreg
+
+    monkeypatch.setattr(audit.platform, "machine", lambda: "")
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda *_: ("AMD64", winreg.REG_SZ))
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-arm64")
+    assert audit._local_architecture() == ""
+    monkeypatch.setattr(sysconfig, "get_platform", lambda: "win-amd64")
+    assert audit._local_architecture() == "x86_64"
+    monkeypatch.setattr(audit.platform, "machine", lambda: "ARM64")
+    assert audit._local_architecture() == "aarch64"
+    monkeypatch.setattr(audit.platform, "machine", lambda: "")
+
+    def unavailable(*_):
+        raise PermissionError
+
+    monkeypatch.setattr(winreg, "QueryValueEx", unavailable)
+    assert audit._local_architecture() == ""
+
+
 def test_failure_playback_is_paged_and_tamper_checked(tmp_path, monkeypatch):
     import factoryline.deep_audit as module
     from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
@@ -6698,6 +6875,18 @@ def test_signed_local_static_scan_runs_without_docker_or_full_audit_credit(
     preview = adoption.inspect_worker_config(root, adoption._WORKER_CONFIG)
     assert preview["state"] == "SIGNATURE_VERIFIED"
     assert preview["static_languages"] == {"python": "limited"}
+    assert preview["missing_execution_families"] == [
+        "configuration",
+        "dependencies",
+        "fuzz",
+        "runtime",
+        "secrets",
+    ]
+    from factoryline.cli_first_lap import _adopt_workers
+
+    _, hint = _adopt_workers(root, adoption._WORKER_CONFIG)
+    assert "cannot complete a full audit" in hint
+    assert all(family in hint for family in preview["missing_execution_families"])
     assert preview["scope"] == "local-static" and preview["lanes"] == 1
     assert preview["independent_review_required"] is True
     assert not preview["executed"] and not preview["coverage_verified"] and not calls

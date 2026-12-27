@@ -460,7 +460,7 @@ def inspect_worker_config(
     workspace: Path, config: str, *, workspace_only=False
 ) -> dict:
     """Check the signed plan offline. Do not launch tools or grant coverage."""
-    from .deep_audit_contract import load_execution_manifest
+    from .deep_audit_contract import EXECUTION_FAMILIES, load_execution_manifest
     from .deep_audit_attestation import verify_execution_authorization
 
     report = dict(
@@ -491,6 +491,9 @@ def inspect_worker_config(
         trust_root_sha256=inputs["trust_root_sha256"],
         candidate_sha256=plan["candidate_sha256"],
         lanes=len(plan["lanes"]),
+        missing_execution_families=sorted(
+            EXECUTION_FAMILIES.difference(lane["family"] for lane in plan["lanes"])
+        ),
         static_languages=_static_plan_modes(plan),
     )
 

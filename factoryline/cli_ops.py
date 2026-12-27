@@ -2363,6 +2363,7 @@ def _janitor_policy_run(
             ("APPROVED", "At least 60 days old"): "WARN",
             ("DENIED", "At least 90 days old"): "ROTATE",
             ("HUMAN_REVIEW", "Creation date unavailable"): "UNKNOWN_AGE",
+            ("HUMAN_REVIEW", "Suspicious age_days"): "REVIEW_BOUNDS",
         }[(observed["status"], observed["reason"])]
     return outputs
 

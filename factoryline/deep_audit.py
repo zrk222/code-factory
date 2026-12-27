@@ -57,14 +57,28 @@ from .runtime_audit_common import require_int
 _EVENT_LOCK = threading.RLock()
 
 
-def _event(directory: Path, state: dict, kind: str, details: dict, emit=None) -> None:
+def _event(
+    directory: Path,
+    state: dict,
+    kind: str,
+    details: dict,
+    emit=None,
+    *,
+    checkpoint=True,
+) -> None:
     # Heartbeat and coordinator writes must not race the durable sequence/head.
     with _EVENT_LOCK:
-        _write_event(directory, state, kind, details, emit)
+        _write_event(directory, state, kind, details, emit, checkpoint=checkpoint)
 
 
 def _write_event(
-    directory: Path, state: dict, kind: str, details: dict, emit=None
+    directory: Path,
+    state: dict,
+    kind: str,
+    details: dict,
+    emit=None,
+    *,
+    checkpoint=True,
 ) -> None:
     from .deep_audit_io import write_run_json
 
@@ -79,7 +93,8 @@ def _write_event(
     }
     write_run_json(directory, f"event-{sequence:05d}.json", event)
     state.update(sequence=sequence, event_sha256=digest(event), updated_at=event["at"])
-    write_run_json(directory, "state.json", state)
+    if checkpoint or emit is not None:
+        write_run_json(directory, "state.json", state)
     if emit is not None:
         emit(event)
 
@@ -593,18 +608,33 @@ def _execute_lane(
     return result
 
 
+def _local_architecture() -> str:
+    """Recover the native Windows architecture when an IDE strips the environment."""
+    arch = platform.machine().lower()
+    if not arch and sys.platform == "win32":
+        import sysconfig
+        import winreg
+
+        key = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as machine:
+                value, kind = winreg.QueryValueEx(machine, "PROCESSOR_ARCHITECTURE")
+        except OSError:
+            return ""
+        if kind != winreg.REG_SZ or not isinstance(value, str):
+            return ""
+        arch = value.lower()
+        if sysconfig.get_platform().lower() != f"win-{arch}":
+            return ""
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+
+
 def _local_profile_context(root, snapshot, scratch, lane):
     """Resolve only verified operator-owned tool roles, never candidate configuration."""
     from .deep_audit_attestation import verify_local_tool_manifest
 
     binding = lane["runner_binding"]
-    actual = {
-        "os": platform.system().lower(),
-        "architecture": platform.machine().lower(),
-    }
-    actual["architecture"] = {"amd64": "x86_64", "arm64": "aarch64"}.get(
-        actual["architecture"], actual["architecture"]
-    )
+    actual = {"os": platform.system().lower(), "architecture": _local_architecture()}
     if actual != binding["platform"]:
         raise RuntimeAuditError("E_LOCAL_PLATFORM", "signed local platform differs")
     manifest = verify_local_tool_manifest(binding, candidate_root=root)
@@ -694,111 +724,10 @@ def _local_failure_transport(directory, output, lane, inventory, context, error)
 
 
 def _local_failure_diagnostic(error):
-    """Retain controlled command identity and scalar facts, never exception text."""
-    value = getattr(error, "native_diagnostic", None)
-    if not isinstance(value, dict) or value.get("stage") != "semgrep_rule_command":
-        return _local_semgrep_verification_diagnostic(error)
-    metadata = {"stage": "semgrep_rule_command"}
-    index, rule, argv = (
-        value.get(key) for key in ("rule_index", "rule_id", "argv_sha256")
-    )
-    if type(index) is int and 0 <= index < 64:
-        metadata["rule_index"] = index
-    if isinstance(rule, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", rule):
-        metadata["rule_id"] = rule
-    if isinstance(argv, str) and re.fullmatch(r"[0-9a-f]{64}", argv):
-        metadata["argv_sha256"] = argv
-    if type(value.get("deadline_exhausted")) is bool:
-        metadata["deadline_exhausted"] = value["deadline_exhausted"]
-    metadata["process"] = _local_failure_process_facts(value.get("process"))
-    return {"command_diagnostic": metadata}
+    # Windows host diagnostics stay outside the container adapter import closure.
+    from .runtime_audit_recovery import local_failure_diagnostic
 
-
-def _local_semgrep_verification_diagnostic(error):
-    reasons = {
-        "rule exceeds signed budget": "rule_budget",
-        "native rule did not complete": "rule_incomplete",
-        "native source execution differs": "source_execution",
-        "per-rule findings contradict baseline": "baseline_parity",
-        "native rule evidence missing": "missing_rule_evidence",
-        "rule observation inventory differs": "observation_inventory",
-        "bounded source inventory required": "source_inventory",
-        "invalid native rule record": "rule_record",
-        "native report digest differs": "report_digest",
-        "isolated command differs": "isolated_command",
-        "native command binding differs": "command_binding",
-        "bounded raw report required": "raw_report_bound",
-        "invalid raw report": "raw_report_invalid",
-        "raw report binding differs": "raw_report_binding",
-        "local isolated command differs": "local_isolated_command",
-        "local execution role binding differs": "local_role_binding",
-        "native source accounting incomplete": "source_accounting",
-    }
-    if getattr(error, "code", None) != "E_SEMGREP_EXECUTION":
-        return {}
-    message = getattr(error, "message", None)
-    reason = reasons.get(message) if isinstance(message, str) else None
-    if reason is None:
-        return {}
-    return {"command_diagnostic": {"stage": "semgrep_verification", "reason": reason}}
-
-
-def _local_failure_process_facts(value):
-    if not isinstance(value, dict):
-        return {}
-    output = {}
-    for key in (
-        "timed_out",
-        "launch_error",
-        "output_limit_exceeded",
-        "cleanup_confirmed",
-        "cancelled",
-    ):
-        if type(value.get(key)) is bool:
-            output[key] = value[key]
-    for key in (
-        "exit_code",
-        "timeout_seconds",
-        "duration_ms",
-        "stdout_bytes",
-        "stderr_bytes",
-    ):
-        number = value.get(key)
-        if (type(number) is int and -(2**31) <= number < 2**63) or (
-            key == "exit_code" and number is None
-        ):
-            output[key] = number
-    for key in ("stdout_sha256", "stderr_sha256"):
-        if isinstance(value.get(key), str) and re.fullmatch(
-            r"[0-9a-f]{64}", value[key]
-        ):
-            output[key] = value[key]
-    reason = value.get("termination_reason")
-    if isinstance(reason, str) and reason in {
-        "process_exit",
-        "timeout",
-        "output_limit",
-        "launch_error",
-        "cancelled",
-    }:
-        output["termination_reason"] = reason
-    artifact_reason = value.get("artifact_limit_reason")
-    if (
-        output.get("output_limit_exceeded") is True
-        and isinstance(artifact_reason, str)
-        and artifact_reason
-        in {
-            "invalid_root",
-            "entry_disappeared",
-            "entry_unreadable",
-            "linked_entry",
-            "file_count",
-            "byte_count",
-            "entry_count",
-        }
-    ):
-        output["artifact_limit_reason"] = artifact_reason
-    return output
+    return local_failure_diagnostic(error)
 
 
 def _execute_local_lane(root, directory, state, snapshot, lane, inventory, plan, emit):
@@ -2624,10 +2553,10 @@ def _finish_scan(
     paused = (
         state.get("pause_requested", False) and not (directory / "cancel.json").exists()
     )
-    state["state"] = "PAUSED" if paused else "INCOMPLETE"
     _record_failures(
         directory, state, None, [gap["code"] for gap in state["gaps"]], emit
     )
+    state["state"] = "PAUSED" if paused else "INCOMPLETE"
     state["analysis_complete"] = (
         plan.get("schema") != "factory.deep-execution.local-static.v1"
         and not paused
@@ -2849,6 +2778,61 @@ def _request_file_reference(root: Path, value: Path | None) -> dict | None:
     return {"path": relative, "sha256": sha256_bytes(raw), "bytes": len(raw)}
 
 
+_FAILURE_CHECKPOINT_INTERVAL = 128
+
+
+def _failure_details(state, code, lane_id=None, execution=None):
+    return {
+        "code": code,
+        "lane_id": lane_id,
+        "candidate_sha256": state["candidate_sha256"],
+        "manifest_sha256": state["manifest_sha256"],
+        "execution": execution or {},
+        "resolution": "Inspect the lane evidence, repair prerequisites or code, and retry with fresh authorization.",
+    }
+
+
+def _recover_failure_tail(directory, state):
+    """Expose a durable, contiguous failure suffix without promoting or resuming it."""
+    first = state.get("failure_batch_start")
+    if first is None:
+        return
+    head = state.get("sequence")
+    gaps = state.get("gaps")
+    if (
+        type(first) is not int
+        or type(head) is not int
+        or not 1 <= first <= head <= 100_000
+        or not isinstance(gaps, list)
+        or not head < first + len(gaps)
+        or state.get("state") != "RUNNING"
+    ):
+        raise RuntimeAuditError("E_EVENT_INTEGRITY", "invalid failure checkpoint")
+    # The checkpoint event itself may have landed just before a failed state write.
+    end = min(first + len(gaps), head + _FAILURE_CHECKPOINT_INTERVAL + 1, 100_001)
+    for seq in range(head + 1, end):
+        name = f"event-{seq:05d}.json"
+        if not (directory / name).exists():
+            break
+        event = _deep_audit_io.read_run_json(directory, name)
+        if not _matches_failure_event(event, state, seq, gaps[seq - first]):
+            raise RuntimeAuditError("E_EVENT_INTEGRITY", "unbound failure event")
+        state.update(sequence=seq, event_sha256=digest(event), updated_at=event["at"])
+
+
+def _matches_failure_event(event, state, seq, gap):
+    if not isinstance(gap, dict) or not isinstance(gap.get("code"), str):
+        return False
+    return (
+        event.get("kind") == "failure_recorded"
+        and event.get("sequence") == seq
+        and isinstance(event.get("at"), str)
+        and event.get("run_id") == state["run_id"]
+        and event.get("previous_sha256") == state["event_sha256"]
+        and event.get("details") == _failure_details(state, gap["code"])
+    )
+
+
 def deep_run_status(root: Path, run_id: str) -> dict:
     """Read and verify state hashes only; never execute Git, Docker, or analyzers."""
     from .deep_audit_io import read_run_json, run_directory
@@ -2857,6 +2841,7 @@ def deep_run_status(root: Path, run_id: str) -> dict:
     state = read_run_json(directory, "state.json")
     if state.get("run_id") != run_id or state.get("schema") != "factory.deep-run.v1":
         raise RuntimeAuditError("E_RUN_INTEGRITY", "run identity mismatch")
+    _recover_failure_tail(directory, state)
     events = _verified_event_chain(directory, state)
     coverage = _status_action_coverage(directory, state, events)
     # Self hashes are not authentication. Read-only status never promotes a run.
@@ -2881,20 +2866,23 @@ def _record_failures(
     execution: dict | None = None,
 ) -> None:
     """Persist failure identities and bounded process facts without raw secrets."""
-    for code in codes:
+    # Each gap still gets a durable hash-linked event. Bound full state rewrites
+    # during final accounting, keeping lane transitions and streamed events current.
+    batch = lane_id is None and emit is None and len(codes) > 1
+    if batch:
+        state["failure_batch_start"] = state.get("sequence", 0) + 1
+    for index, code in enumerate(codes, 1):
+        if batch and index == len(codes):
+            state.pop("failure_batch_start")
         _event(
             directory,
             state,
             "failure_recorded",
-            {
-                "code": code,
-                "lane_id": lane_id,
-                "candidate_sha256": state["candidate_sha256"],
-                "manifest_sha256": state["manifest_sha256"],
-                "execution": execution or {},
-                "resolution": "Inspect the lane evidence, repair prerequisites or code, and retry with fresh authorization.",
-            },
+            _failure_details(state, code, lane_id, execution),
             emit,
+            checkpoint=not batch
+            or index in (1, len(codes))
+            or index % _FAILURE_CHECKPOINT_INTERVAL == 0,
         )
 
 

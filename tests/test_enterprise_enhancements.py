@@ -957,3 +957,145 @@ def test_staged_gitlab_ci_templates_validate_job_structure_and_coverage(tmp_path
         body = (repo / filename).read_text(encoding="utf-8")
         assert 'factory check --root . --since "$CF_BASE" --strict' in body
         assert "_verify_enterprise_ci" in body
+
+
+def test_blood_target_requires_a_pinned_tool_and_an_explicit_trust_decision(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly_process, target_compiler as tc
+    from hashlib import sha256
+
+    compiler = tmp_path / "blood.exe"
+    compiler.write_bytes(b"fixture")
+    source = tmp_path / "package"
+    source.mkdir()
+    (source / "package.blood").write_text("Package {}", encoding="utf-8")
+    options = dict(
+        project=source, entry="app.main", compiler=compiler, compiler_sha256="0" * 64
+    )
+    out = tmp_path / "out"
+    monkeypatch.setattr(
+        assembly_process, "run_cli_detailed", lambda *a, **kw: pytest.fail("executed")
+    )
+    with pytest.raises(tc.TargetCompileError, match="TRUST"):
+        tc.compile_blood_target(out, **options)
+    with pytest.raises(tc.TargetCompileError, match="PIN"):
+        tc.compile_blood_target(out, **options, trust_project=True)
+    options["compiler_sha256"] = sha256(compiler.read_bytes()).hexdigest()
+    with pytest.raises(tc.TargetCompileError, match="ENTRY"):
+        tc.compile_blood_target(
+            out, **{**options, "entry": "--dev"}, trust_project=True
+        )
+    assert not out.exists()
+
+
+def test_blood_target_binds_inputs_and_rejects_partial_builds(tmp_path, monkeypatch):
+    from factoryline import assembly_process, target_compiler as tc
+    from hashlib import sha256
+    from pathlib import Path
+    import json
+
+    compiler = tmp_path / "blood"
+    compiler.write_bytes(b"fixture")
+    source = tmp_path / "package"
+    source.mkdir()
+    (source / "package.blood").write_text("Package {}", encoding="utf-8")
+    main = source / "main.blood"
+    main.write_text("namespace app", encoding="utf-8")
+    out = tmp_path / "out"
+    options = dict(
+        project=source,
+        entry="app.root",
+        compiler=compiler,
+        compiler_sha256=sha256(compiler.read_bytes()).hexdigest(),
+        trust_project=True,
+    )
+    monkeypatch.setenv("PRIVATE_TOKEN", "PRIVATE VALUE")
+    calls = []
+    mode = "ok"
+    wasm = b"\x00asm\x01\x00\x00\x00"
+
+    def run(exe, args, cwd, *, env, timeout, max_stream_bytes):
+        assert "PRIVATE_TOKEN" not in env and env["BLOOD_TOOLCHAIN"] == "local"
+        assert timeout <= 90 and cwd != source and max_stream_bytes <= 1_048_576
+        assert Path(exe) == compiler
+        calls.append(args)
+        output = b"blood 0.0.25 (fixture)"
+        if "check" in args:
+            output = (
+                b'{"ok":false}'
+                if mode == "refused"
+                else b'{"ok":true,"diagnostics":[]}'
+            )
+        if "build" in args:
+            if mode == "drift":
+                main.write_text("changed", encoding="utf-8")
+            if mode != "missing":
+                Path(args[-1]).write_bytes(wasm if mode != "bad" else b"malformed")
+        good = mode != "timeout"
+        return {
+            "ok": good,
+            "exit_code": 0,
+            "stdout": output,
+            "stderr": b"private text",
+            "cleanup_confirmed": good,
+            "streams_closed": good,
+        }
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", run)
+    for mode in ("timeout", "refused", "missing", "bad", "drift"):
+        with pytest.raises(tc.TargetCompileError) as error:
+            tc.compile_blood_target(out, **options)
+        assert "private text" not in str(error.value)
+        assert not out.exists()
+    mode = "ok"
+    calls.clear()
+    result = tc.compile_blood_target(out, **options)
+    assert result == json.loads((out / "receipt.json").read_bytes())
+    assert result["artifacts"]["wasm"]["sha256"] == sha256(wasm).hexdigest()
+    assert result["sources"]["main.blood"] == sha256(main.read_bytes()).hexdigest()
+    assert result["release_approval"] is False and not result["runtime_verified"]
+    assert (
+        len(calls) == 3
+        and "--target" in calls[-1]
+        and "wasm32-unknown-unknown" in calls[-1]
+    )
+    assert (out / "module.wasm").read_bytes() == wasm
+    with pytest.raises(tc.ScaffoldOutputExists):
+        tc.compile_blood_target(out, **options)
+    assert len(calls) == 3
+
+
+def test_blood_janitor_parity_rejects_disagreement_and_changed_module(
+    tmp_path, monkeypatch
+):
+    from factoryline import cli_blueprint, cli_ops, target_compiler as tc
+    import shutil
+
+    module = tmp_path / "module.wasm"
+    module.write_bytes(b"fixture")
+    compiled = {
+        "artifacts": {
+            "wasm": {"sha256": hashlib.sha256(module.read_bytes()).hexdigest()}
+        }
+    }
+    monkeypatch.setattr(shutil, "which", lambda name: "node")
+    monkeypatch.setattr(
+        cli_ops,
+        "_janitor_rotation_policy",
+        lambda ages: ({"golden_cases": 6}, {age: "HOLD" for age in ages}),
+    )
+
+    def windows_shim(_exe, args, *_):
+        assert args[0] == "-e" and args[1].strip() and "\n" not in args[1]
+        return b""
+
+    monkeypatch.setattr(tc, "_blood_invoke", windows_shim)
+    with pytest.raises(tc.TargetCompileError, match="BLOOD_RUNTIME"):
+        cli_blueprint._blood_janitor_parity(tmp_path, compiled)
+    monkeypatch.setattr(tc, "_blood_invoke", lambda *args: b'["WARN"]')
+    with pytest.raises(tc.TargetCompileError, match="BLOOD_PARITY"):
+        cli_blueprint._blood_janitor_parity(tmp_path, compiled)
+    module.write_bytes(b"drift")
+    with pytest.raises(tc.TargetCompileError, match="BLOOD_DRIFT"):
+        cli_blueprint._blood_janitor_parity(tmp_path, compiled)

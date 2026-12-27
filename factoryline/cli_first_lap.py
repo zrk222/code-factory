@@ -2432,6 +2432,12 @@ def _adopt_workers(root, path):
     modes = ", ".join(
         f"{lang} ({mode})" for lang, mode in result["static_languages"].items()
     )
+    if missing := result.get("missing_execution_families"):
+        return result, (
+            f"Signature verified for {result['scope']}. Static languages: {modes or 'none'}. "
+            f"No coverage established. This plan cannot complete a full audit. "
+            f"Obtain a signed plan that also covers {', '.join(missing)} before a full run."
+        )
     return result, (
         f"Signature verified for {result['scope']}. Worker lanes: {result['lanes']}. "
         f"Static languages: {modes or 'none'}. No coverage established. "
