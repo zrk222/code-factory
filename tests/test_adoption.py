@@ -8389,6 +8389,112 @@ def test_local_worktree_binds_changed_bytes(tmp_path, capsys):
     assert all(a != b for a, b in zip(left, right))
 
 
+def test_parallel_scan_packing_keeps_every_binding_and_byte(tmp_path, monkeypatch):
+    import hashlib
+    import zlib
+    from factoryline import credential_role_constructor_provider as provider
+    from factoryline import worker_budget as wb
+
+    # Cross the wire threshold with a complete 424-file model.
+    sources = {
+        tmp_path / f"{i}.py": f"# item {i}\n".encode() * 2500 for i in range(424)
+    }
+    calls = []
+    original = wb.ordered_work
+
+    def observe(fn, items, workers, **kwargs):
+        if kwargs.get("batch_size", 1) > 1:
+            calls.append((workers, kwargs["kind"]))
+        return original(fn, items, workers, **kwargs)
+
+    monkeypatch.setattr(wb, "ordered_work", observe)
+    count, payload = provider._spawn_sources(sources, 4, parent=True)
+    assert calls == [(4, "cpu_bound")]
+    assert count == 4 * provider._SPAWN_WIRE_BYTES // sum(map(len, sources.values()))
+    bindings, compressed = payload
+    assert list(bindings) == list(compressed) == list(sources)
+    assert all(
+        bindings[p] == (len(b), hashlib.sha256(b).digest()) for p, b in sources.items()
+    )
+    assert all(compressed[p] == zlib.compress(b, 1) for p, b in sources.items())
+    assert provider._restore_scan_sources(payload) == sources
+    assert provider._spawn_sources({tmp_path / "small.py": b"pass"}, 4)[0] == 4
+    assert len(calls) == 1
+
+
+def test_supervised_full_scan_budget_and_explicit_override():
+    from argparse import Namespace
+    from factoryline import worker_budget as wb
+
+    def limit(**options):
+        return wb.console_scan(lambda _: wb._scan_limit(Namespace(**options)), [])
+
+    assert wb._scan_limit(Namespace(full=True)) is None
+    assert limit(full=True) == 150
+    assert limit(full=True, time_budget=42) == 42
+    assert limit(staged=True) == limit(changed_default=True) == 90
+    assert limit(full=False) == 90
+    assert wb._CONSOLE_BUDGET.get() is None
+
+
+def test_prewarm_resumes_only_durable_progress_while_idle(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from factoryline import cli_ops, assembly_process
+
+    monkeypatch.setattr(cli_ops, "_audit_git_paths", lambda root: ())
+    monkeypatch.setattr(
+        cli_ops.repo_coordination, "_static_scan_cache_dir", lambda: tmp_path
+    )
+    child = dict(ok=False, reason="stage timed out", cleanup_confirmed=True)
+    kept = 5
+
+    def run(*args, stderr_line, **kwargs):
+        assert kwargs["timeout"] == 150
+        stderr_line(b'CF_SCAN {"python_files_reused":4}')
+        stderr_line(b'CF_SCAN {"kept":4,"checkpoint_gain":%d}' % (kept - 4))
+        return child
+
+    monkeypatch.setattr(assembly_process, "run_cli_detailed", run)
+
+    def warm():
+        return cli_ops.prewarm_python(tmp_path, lambda: True)
+
+    assert warm() == "checkpoint"
+    kept = 4
+    assert warm() == "unavailable"
+    kept = 8
+    child["cleanup_confirmed"] = False
+    assert warm() == "unavailable"
+    child.update(cleanup_confirmed=True, reason="failed")
+    assert warm() == "unavailable"
+
+    pool = Mock()
+    watcher = cli_ops.AutoAudit(tmp_path, tmp_path, None, pool, None)
+    watcher.prewarm = True
+    for n in range(3):
+        watcher.last_activity -= 6
+        pool.submit.return_value = Future()
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+        pool.submit.return_value.set_result("checkpoint")
+        watcher._maybe_prewarm()
+        assert pool.submit.call_count == n + 1
+    watcher.last_activity -= 6
+    watcher._maybe_prewarm()
+    assert pool.submit.call_count == 3
+
+    failed = Future()
+    failed.set_exception(OSError("unavailable"))
+    watcher.prewarm_retries = 1
+    watcher.prewarm_stamp = watcher.last_activity
+    watcher.prewarm_task = failed
+    watcher._maybe_prewarm()
+    assert watcher.prewarm_task is None and pool.submit.call_count == 3
+
+
 def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     tmp_path, monkeypatch
 ):
@@ -8415,7 +8521,7 @@ def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     )
 
     def launch(executable, argv, cwd, **kwargs):
-        assert kwargs["timeout"] == worker_budget._SCAN_SECONDS
+        assert kwargs["timeout"] == worker_budget._FULL_SCAN_SECONDS == 150
         assert float(argv[-1]) == 100.25 + kwargs["timeout"]
         lanes._prewarm_observations(argv[-2], float(argv[-1]))
         return {"ok": True, "stdout": b"stored"}
@@ -8427,7 +8533,9 @@ def test_idle_prewarm_keeps_outer_deadline_and_restores_scan_state(
     assert worker_budget._SCAN_STATS.get() is prior
     assert len(observed) == 1 and observed[0]["prewarm"]
     if sys.platform == "win32":
-        assert observed[0]["_scan_deadline"] == 100.25 + worker_budget._SCAN_SECONDS
+        assert (
+            observed[0]["_scan_deadline"] == 100.25 + worker_budget._FULL_SCAN_SECONDS
+        )
     else:
         assert "_scan_deadline" not in observed[0]
 

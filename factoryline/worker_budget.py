@@ -5,6 +5,7 @@ from __future__ import annotations
 import gc
 import math
 import json
+import zlib
 from tempfile import TemporaryDirectory
 from contextlib import nullcontext
 import re
@@ -25,6 +26,7 @@ from contextvars import ContextVar
 # Embedded callers (including the daily check worker) own their outer deadlines.
 _CONSOLE_BUDGET = ContextVar("console_scan_budget", default=None)
 _SCAN_SECONDS = 90
+_FULL_SCAN_SECONDS = 150
 
 
 def _freeze_full_collection_survivors(phase, info):
@@ -107,6 +109,21 @@ def scan_progress(**event):
         active[1](event)
 
 
+def run_prewarm_child(run, *args):
+    """Forward saved counts only. A background attempt never issues a verdict."""
+
+    def emit(event):
+        # Only _KeptScanRows._write emits a gain after an authenticated save.
+        if "checkpoint_gain" in event:
+            print("CF_SCAN", json.dumps(event), file=sys.stderr, flush=True)
+
+    token = _SCAN_PROGRESS.set((os.getpid(), emit))
+    try:
+        return run_scan_child(run, *args)
+    finally:
+        _SCAN_PROGRESS.reset(token)
+
+
 def scan_file_progress(path, row):
     """Keep and relay a completed file without changing its analysis result."""
     if keep := (_SCAN_STATS.get() or {}).get("keep_row"):
@@ -130,7 +147,7 @@ class _ScanProgress:
         if not line.startswith(b"CF_SCAN "):
             return False
         event = json.loads(line[8:])
-        known = ("phase", "kept", "python_files_reused")
+        known = ("phase", "kept", "python_files_reused", "checkpoint_gain")
         self.stats.update((k, event[k]) for k in known if k in event)
         for key in ("jobs", "slots", "retained_bytes"):
             if type(event.get(key)) is int and event[key] >= 0:
@@ -211,7 +228,10 @@ def _analysis_options(args):
 def _scan_limit(args):
     budget = getattr(args, "time_budget", None)
     if budget is None:
-        return _CONSOLE_BUDGET.get()
+        console = _CONSOLE_BUDGET.get()
+        if console is not None and getattr(args, "full", False):
+            return _FULL_SCAN_SECONDS
+        return console
     if not math.isfinite(budget) or budget <= 0:
         raise ValueError("--time-budget must be a positive finite number of seconds")
     return budget
@@ -650,6 +670,22 @@ def ordered_work(
     yield from _ordered_pool(
         partial(_run_worker, fn, kind, check), items, workers, kind
     )
+
+
+def pack_scan_sources(retained, workers):
+    """Bind and compress large immutable inputs in parallel, keeping wire order."""
+
+    def pack(item):
+        path, data = item
+        return path, (len(data), hashlib.sha256(data).digest()), zlib.compress(data, 1)
+
+    bindings, packed = {}, {}
+    rows = ordered_work(
+        pack, retained.items(), min(4, workers), kind="cpu_bound", batch_size=4
+    )
+    for path, binding, blob in rows:
+        bindings[path], packed[path] = binding, blob
+    return bindings, packed
 
 
 def _run_worker(fn, kind, check, item):

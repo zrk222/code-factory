@@ -424,7 +424,10 @@ class _KeptScanRows:
             )
             # Promise a useful retry only after this attempt added something.
             if stored and len(self.rows) + len(self.second) > self.before:
-                scan_progress(kept=len(self.rows))
+                scan_progress(
+                    kept=len(self.rows),
+                    checkpoint_gain=len(self.rows) + len(self.second) - self.before,
+                )
 
 
 def _cached_python_lane(scan, root, **options):

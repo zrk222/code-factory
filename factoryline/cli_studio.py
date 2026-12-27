@@ -1949,7 +1949,7 @@ def _factoryd_options(argv):
     parser.add_argument(
         "--prewarm",
         action="store_true",
-        help="prepare local Python scan observations once after five idle seconds",
+        help="prepare Python observations after five idle seconds, resuming saved progress at most twice",
     )
     parser.add_argument(
         "--trust-tests",

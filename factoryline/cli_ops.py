@@ -3683,6 +3683,8 @@ class AutoAudit:
         self.queued = self.busy = False
         self.prewarm = False
         self.prewarm_task = None
+        self.prewarm_retries = 2
+        self.prewarm_stamp = None
         self.auto_count = 0
         self.saves = {}
         self.root, self.directory, self.request = root, directory, request
@@ -3786,16 +3788,18 @@ class AutoAudit:
         self.last_update = time.monotonic()
 
     def _check(self):
+        from concurrent.futures import wait
+
         self._touch()
         if self.prewarm_task is not None:
             # Interrupt the supervised child before admitting foreground work.
-            self.prewarm_task.result(timeout=4)
+            if not wait([self.prewarm_task], timeout=4).done:
+                raise TimeoutError("Python prewarm did not stop.")
             self.prewarm_task = None
         self.current = {"scope": "staged", "state": "CHECKING"}
         self.publish()
         self.staged = None
         self.auto_count += 1
-        from concurrent.futures import wait
 
         task = self.pool.submit(self.request, "check")
         while not wait([task], timeout=4).done:
@@ -3848,8 +3852,26 @@ class AutoAudit:
         if time.monotonic() - self.last_update >= 5:
             self.publish()
 
+    def _resume_prewarm(self):
+        """Admit another idle window only after a durable checkpoint on this revision."""
+        task = self.prewarm_task
+        if task is None or not task.done():
+            return
+        self.prewarm_task = None
+        if (
+            not task.cancelled()
+            and self.prewarm_retries
+            and self.last_activity == self.prewarm_stamp
+            and task.exception() is None
+            and task.result() == "checkpoint"
+        ):
+            self.prewarm_retries -= 1
+            self.prewarm = True
+            self._touch()
+
     def _maybe_prewarm(self):
-        """One idle opportunity. A save, staged check or shutdown takes priority."""
+        """A save, staged check or shutdown takes priority over preparation."""
+        self._resume_prewarm()
         if not self.prewarm or time.monotonic() - self.last_activity < 5:
             return
 
@@ -3867,6 +3889,7 @@ class AutoAudit:
 
         if keep_running():
             self.prewarm = False
+            self.prewarm_stamp = stamp
             self.prewarm_task = self.pool.submit(
                 prewarm_python, self.root, keep_running
             )
@@ -3903,25 +3926,35 @@ def prewarm_python(root, keep_running):
     """Prepare local Python observations only. Never produce an audit verdict."""
 
     from .assembly_process import _SCAN_LAUNCH, run_cli_detailed
-    from .worker_budget import _SCAN_SECONDS
+    from .worker_budget import _FULL_SCAN_SECONDS, _ScanProgress
 
     if not keep_running() or not repo_coordination._static_scan_cache_dir():
         return "disabled"
-    deadline = time.monotonic() + _SCAN_SECONDS
+    deadline = time.monotonic() + _FULL_SCAN_SECONDS
+    progress = _ScanProgress({})
     package = Path(__file__).resolve().parents[1]
     launch = _SCAN_LAUNCH + (
-        "from factoryline.worker_budget import run_scan_child;"
+        "from factoryline.worker_budget import run_prewarm_child;"
         "from factoryline.repo_scan_lanes import _prewarm_observations;"
-        "print(run_scan_child(_prewarm_observations, sys.argv[1], float(sys.argv[2])))"
+        "print(run_prewarm_child(_prewarm_observations, sys.argv[1], float(sys.argv[2])))"
     )
     child = run_cli_detailed(
         sys.executable,
         ["-I", "-c", launch, str(package), str(root), str(deadline)],
         package,
         heartbeat=keep_running,
-        timeout=_SCAN_SECONDS,
+        timeout=_FULL_SCAN_SECONDS,
+        stderr_line=progress.observe,
     )
     if not child["ok"]:
-        return "interrupted" if not keep_running() else "unavailable"
+        if not keep_running():
+            return "interrupted"
+        if (
+            child.get("cleanup_confirmed") is True
+            and child.get("reason") == "stage timed out"
+            and progress.stats.get("checkpoint_gain", 0) > 0
+        ):
+            return "checkpoint"
+        return "unavailable"
     state = child["stdout"].decode("ascii", errors="replace").strip()
     return state if state in {"stored", "reused"} else "unavailable"

@@ -22,6 +22,7 @@ from types import FunctionType, MethodType, SimpleNamespace
 from contextlib import contextmanager
 from .finite_capture import finite_provider_mutation_index
 from .source_provenance import _ast_matches_source
+from .worker_budget import pack_scan_sources
 from .review_audits import _name, _resolved_ast_name
 from .review_integrity import bind_source_call
 from urllib.parse import urlsplit
@@ -5355,10 +5356,9 @@ def _spawn_sources(retained, workers, parent=False):
     slots = workers * _SPAWN_WIRE_BYTES // size
     if slots < (1 if parent else 2) or size > 32 * 1024 * 1024:
         return 0, None
-    packed = {p: zlib.compress(raw, 1) for p, raw in retained.items()}
+    bindings, packed = pack_scan_sources(retained, workers)
     if sum(map(len, packed.values())) > _SPAWN_WIRE_BYTES:
         return 0, None
-    bindings = {p: (len(b), hashlib.sha256(b).digest()) for p, b in retained.items()}
     return slots, (bindings, packed)
 
 
