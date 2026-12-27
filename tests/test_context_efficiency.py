@@ -6292,6 +6292,29 @@ def test_pytest_argument_policy_change_invalidates_context_epoch(
     assert _audit_refactor._oracle_context_cache_key(tmp_path, [], {}) != native_before
 
 
+def test_helper_epoch_rejects_live_code_and_binding_changes(monkeypatch):
+    from factoryline import credential_role_constructor_provider as provider
+
+    def helper():
+        return 1
+
+    def replacement():
+        return 2
+
+    values = [helper, values_method := [].append]
+
+    def epoch():
+        return tuple(values)
+
+    epochs = {"test": (epoch, provider._helper_snapshot(epoch))}
+    assert provider.helper_epochs_valid(epochs)
+    values[1] = [].append
+    assert not provider.helper_epochs_valid(epochs)
+    values[1] = values_method
+    monkeypatch.setattr(helper, "__code__", replacement.__code__)
+    assert not provider.helper_epochs_valid(epochs)
+
+
 def test_workflow_configuration_bytes_reach_independent_role_inputs(tmp_path):
     import hashlib
 
@@ -8801,6 +8824,37 @@ def test_spawn_worker_shares_fresh_fingerprints_and_provider_index(
     assert seen == [first[0][0][1]]
     assert scan_pool._run_spawned_scan_chunk(chunk) == first
     assert seen[-1] is None  # Cached models get no fresh parse seed.
+
+
+def test_warm_worker_reuses_only_this_chunks_reverified_fingerprints(
+    tmp_path, monkeypatch
+):
+    from factoryline import import_context, review_audits as audit
+    from factoryline import runtime_audit_stateful as worker
+
+    first, second, unused = (tmp_path / name for name in ("a.py", "b.py", "c.py"))
+    data = {
+        path: f"value = {i}\n".encode()
+        for i, path in enumerate((first, second, unused))
+    }
+    trees, fingerprints = scan_pool._spawn_snapshots(audit, data, tuple(data))
+    known = {(p, t._oracle_source_sha256): fingerprints[p] for p, t in trees.items()}
+    observed = []
+
+    def inspect(*args):
+        epoch = import_context._FINGERPRINT_EPOCH.get()
+        observed.append(
+            {p for p, t in epoch.index.snapshots.items() if t in epoch.verified_seeds}
+        )
+        return args[-1]
+
+    monkeypatch.setattr(worker, "_WORKER_MODEL_CACHE", {})
+    monkeypatch.setattr(audit, "_security_scan_file_snapshot", inspect)
+    for path in (first, second):
+        items = [(path, (), {}, {})]
+        chunk = (tmp_path, data, (), False, {}, tuple(data), items, known)
+        assert scan_pool._run_spawned_scan_chunk(chunk) is not None
+    assert observed == [{first}, {second}]
 
 
 def test_spawned_provider_fingerprint_transfer(tmp_path, monkeypatch):

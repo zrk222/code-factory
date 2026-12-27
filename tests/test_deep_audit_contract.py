@@ -5808,6 +5808,78 @@ def test_specialty_review_reconciles_its_own_findings(
     assert reviewed["authority"] == "none" and not reviewed["release_approval"]
 
 
+def test_signed_review_rechecks_events_after_the_worker_has_finished(
+    tmp_path, monkeypatch
+):
+    from factoryline import deep_audit_attestation as attest
+    from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
+
+    args, result = synthetic_execution(tmp_path, monkeypatch)
+    root, run_id = args[0], result["run_id"]
+    signed = review_documents(tmp_path, args, result)
+    # Isolate the action chain from the deliberately incomplete secrets fixture.
+    monkeypatch.setattr(attest, "_review_native_lanes", lambda *_: None)
+    inputs = (root, run_id, *signed, args[4], args[5]["trust_root_sha256"])
+    assert attest.verify_execution_review(*inputs)["state"] == "INCOMPLETE"
+    directory = run_directory(root, run_id)
+    event = read_run_json(directory, "event-00001.json")
+    event["kind"] = "altered"
+    write_run_json(directory, "event-00001.json", event)
+    with pytest.raises(RuntimeAuditError, match="E_EVENT_INTEGRITY"):
+        attest.verify_execution_review(*inputs)
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        ("verified", "READY_FOR_HUMAN_REVIEW"),
+        ("missing_gaps", "INCOMPLETE"),
+        ("stale", "INCOMPLETE"),
+        ("missing_terminal", "INCOMPLETE"),
+        ("missing_terminal_high", "BLOCKED"),
+    ],
+)
+def test_signed_review_reconciles_worker_actions(tmp_path, monkeypatch, case, expected):
+    from factoryline import deep_audit as module
+    from factoryline import deep_audit_attestation as attest
+    from factoryline.deep_audit_io import read_run_json, run_directory, write_run_json
+
+    args, result = synthetic_execution(tmp_path, monkeypatch)
+    root, run_id = args[0], result["run_id"]
+    directory = run_directory(root, run_id)
+    status, state, events = _observed_action_status(
+        module, root, directory, run_id, read_run_json, digest, write_run_json
+    )
+    assert status["analysis_complete"] is True
+    state["action_coverage"] = status["action_coverage"]
+    if case == "missing_gaps":
+        del state["gaps"]
+    if case == "stale":
+        state["action_coverage"]["terminal_count"] -= 1
+    if case.startswith("missing_terminal"):
+        terminal = next(event for event in events if event["kind"] == "lane_completed")
+        terminal["kind"] = "unrecognized"
+        _rechain_action_test_events(directory, events, state, digest, write_run_json)
+    write_run_json(directory, "evidence.json", state)
+    findings = []
+    if case == "missing_terminal_high":
+        findings.append(
+            {
+                "id": "review-1",
+                "severity": "high",
+                "path": "app.py",
+                "evidence": "fixture",
+                "remediation": "repair",
+            }
+        )
+    signed = review_documents(tmp_path, args, result, findings)
+    monkeypatch.setattr(attest, "_review_native_lanes", lambda *_: None)
+    reviewed = attest.verify_execution_review(
+        root, run_id, *signed, args[4], args[5]["trust_root_sha256"]
+    )
+    assert reviewed["state"] == expected
+
+
 def test_signed_review_and_repairs_keep_sink_coverage_leads_separate(
     tmp_path, monkeypatch
 ):

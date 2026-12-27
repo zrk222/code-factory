@@ -584,6 +584,27 @@ def _review_candidate(
         )
 
 
+def _review_actions(directory, evidence, run_id):
+    """Reconcile the signed worker record with each action and its terminal event."""
+    from .deep_audit import _status_action_coverage, _verified_event_chain
+
+    if (
+        evidence.get("run_id") != run_id
+        or evidence.get("schema") != "factory.deep-run.v1"
+    ):
+        raise RuntimeAuditError("E_RUN_INTEGRITY", "review run identity mismatch")
+    events = _verified_event_chain(directory, evidence)
+    # Status projection can downgrade completion. Never mutate the signed input.
+    checked = evidence.copy()
+    coverage = _status_action_coverage(directory, checked, events)
+    return (
+        checked["analysis_complete"] is True
+        and evidence.get("gaps") == []
+        and coverage["state"] == "VERIFIED"
+        and digest(coverage) == digest(evidence.get("action_coverage"))
+    )
+
+
 def verify_execution_review(
     root: Path,
     run_id: str,
@@ -627,9 +648,7 @@ def verify_execution_review(
     }
     _review_provenance(review, coordinator, binding)
     complete = (
-        evidence.get("analysis_complete") is True
-        and not evidence["gaps"]
-        and not review["coverage_gaps"]
+        _review_actions(directory, evidence, run_id) and not review["coverage_gaps"]
     )
     lead_lanes = {
         lane["id"] for lane in plan["lanes"] if lane["mode"] == "sink-coverage"

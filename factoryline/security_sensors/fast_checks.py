@@ -20,6 +20,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from xml.parsers import expat
+import ast
 import codecs
 import csv
 import hashlib
@@ -1145,7 +1146,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v2"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v5", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v6", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1611,7 +1612,55 @@ def _named_policy(name, text, language, ext, row):
         ),
     ):
         return matched
+    if ext == ".txt" and len(text) <= 65536:
+        if matched := _structured_text_policy(text, row):
+            return matched
     return _policy_checks(text, language, ext, row)
+
+
+def _structured_text_policy(text, row):
+    """Recognize Python modules and titled prose only after named formats decline."""
+    if re.search(r"^(?:from |import )", text, re.M) and re.search(
+        r"^(?:async )?def ", text, re.M
+    ):
+        return _python_text_policy(text, row)
+
+    lines = text.splitlines()
+    if (
+        len(lines) < 3
+        or lines[1].strip()
+        or not re.fullmatch(r"[^\W\d_][\w -]{0,79}", lines[0])
+    ):
+        return None
+    body = [line.strip() for line in lines[2:] if line.strip()]
+    if not body or not body[-1].endswith((".", "!", "?")):
+        return None
+    if not all(
+        line[0].isalpha() and re.fullmatch(r"[\w ,.!?;:'’() -]+", line) for line in body
+    ):
+        return None
+    row["rules_checked"] = len(body) + 1
+    return "titled_prose", _markdown_policy(text)
+
+
+def _python_text_policy(text, row):
+    try:
+        module = ast.parse(text)
+        # The parser accepts some invalid scopes, including a module-level return.
+        compile(module, "<policy text>", "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        error = ValueError("invalid Python source")
+        error.lineno = exc.lineno
+        raise error from None
+    if not any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in module.body):
+        return None
+    if not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in module.body
+    ):
+        return None
+    row["rules_checked"] = len(module.body)
+    return "python_source_text", _markdown_policy(text)
 
 
 def _policy_parse_reason(exc):

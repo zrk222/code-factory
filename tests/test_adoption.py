@@ -990,6 +990,34 @@ def test_shell_launchers_join_bounded_policy_and_native_coverage(tmp_path):
     assert shell()["covered"] == 0
 
 
+@pytest.mark.parametrize(
+    "change, gap",
+    [
+        ({}, False),
+        ({"sha256": "b" * 64}, True),
+        ({"truncated": True}, True),
+        ({"reason_code": "budget"}, True),
+        ({"handling": "text_integrity"}, True),
+    ],
+)
+def test_polyglot_gap_requires_current_local_policy(change, gap):
+    from factoryline.repo_scan_lanes import _seal_repo_scan_result
+
+    source = dict(path="app.js", bytes=10, sha256="a" * 64)
+    policy = dict(source, handling="literal_policy")
+    policy.update(change)
+    scan = dict(
+        assessment=dict(file_types={"javascript": 1}, files_truncated=False),
+        static_security={},
+        deep_audit=None,
+        file_policy={"files": [policy]},
+    )
+    result = _seal_repo_scan_result(scan, None, None, [source])
+    assert result["coverage_gaps"] == (["javascript"] if gap else [])
+    assert result["worker_missing"] == {"javascript": 1}
+    assert result["worker_coverage"][0]["state"] == "NOT_RUN"
+
+
 def test_polyglot_coverage_requires_unique_current_inventory():
     from factoryline.adoption import _polyglot_coverage
 

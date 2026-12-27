@@ -2032,6 +2032,33 @@ def _policy_rows_from_files(root: Path, files: dict[str, str]) -> list[dict]:
     return rows
 
 
+def test_structured_text_policy_preserves_unknown_formats_and_budget(tmp_path):
+    from factoryline.security_sensors.fast_checks import check_file_policy
+
+    files = {
+        "module.txt": "import os\ndef load():\n    return os.name\n",
+        "broken.txt": "import os\ndef load(:\n",
+        "bad_scope.txt": "import os\ndef load(): pass\nreturn 1\n",
+        "notes.txt": "Title\n\nThis is a complete paragraph.\n",
+        "unknown.txt": "Unstructured text\n",
+        "secret.txt": "Title\n\nKey is AKIA" + "Q7" * 8 + ".\n",
+    }
+    rows = _policy_rows_from_files(tmp_path, files)
+    report = check_file_policy(tmp_path, rows, len(rows))
+    by_path = {item["path"]: item for item in report["files"]}
+    assert by_path["module.txt"]["handling"] == "python_source_text"
+    assert by_path["broken.txt"]["reason_code"] == "syntax"
+    assert by_path["broken.txt"]["line"] == 2
+    assert by_path["bad_scope.txt"]["reason_code"] == "syntax"
+    assert by_path["bad_scope.txt"]["line"] == 3
+    assert by_path["notes.txt"]["handling"] == "titled_prose"
+    assert by_path["unknown.txt"]["reason_code"] == "text_integrity"
+    assert [(lead["path"], lead["line"]) for lead in report["leads"]] == [
+        ("secret.txt", 3)
+    ]
+    assert check_file_policy(tmp_path, rows, 1)["counts"]["budget"] == len(rows) - 1
+
+
 def test_js_regex_body_requires_closed_classes_and_preserves_escapes():
     from factoryline.polyglot_policy_audit import _JS_REGEX_BODY
 

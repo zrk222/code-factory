@@ -1966,9 +1966,12 @@ def _seal_repo_scan_result(
             row["language"]
             for row in rows
             if row["covered"] < row["sources"]
-            and any(
-                not RULES.get(EXT_LANG.get(ext))
-                for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
+            and (
+                row.get("local_checked") != row["sources"]
+                or any(
+                    not RULES.get(EXT_LANG.get(ext))
+                    for ext in protocol.POLYGLOT_SUFFIXES[row["language"]]
+                )
             )
         ]
         result["worker_coverage"] = rows
