@@ -592,6 +592,10 @@ establish complete coverage. The default command can return 0 with
 
 - [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.2)
 
+This checkout is the 0.56.2 release candidate. Install 0.56.1 until PyPI publishes 0.56.2. The release notes link above is for the planned GitHub release.
+
+Live paid redemption and production tenant isolation remain unverified. Token comparisons measure report length. Provider usage and billing depend on what reaches the model.
+
 ## Reference
 
 [Product walkthrough](docs/OVERVIEW.md) ·

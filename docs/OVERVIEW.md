@@ -153,6 +153,8 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 ## Release and source status
 
+This checkout is the 0.56.2 release candidate. Install 0.56.1 until PyPI publishes 0.56.2. Live paid redemption and production tenant isolation remain unverified.
+
 Run `factory --version` before comparing your installation with the repository. Python 3.10 can resolve an unpinned install to 0.54.0.
 
 The core 0.56.1 `[factory]` extra pins SpecLine 0.6.1, ForgeLine

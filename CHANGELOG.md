@@ -4,6 +4,8 @@
 
 ## 0.56.2 (2026-12-27)
 
+This release candidate is pending publication. Install 0.56.1 until PyPI publishes 0.56.2. Live paid redemption and production tenant isolation remain unverified.
+
 - **Setup.** Run setup again to check generated files. Code Factory preserves your own configuration.
 - **Scans.** Review the Git changes first or request a full scan. After an interruption, Code Factory can reuse completed Python analysis when the inputs still match.
 - **Findings.** Compare stable finding IDs across checks. Reports separate test fixtures from product findings and show which languages still need native worker evidence.
