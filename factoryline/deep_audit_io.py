@@ -18,8 +18,7 @@ import time
 import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path
-from . import read_bounded
-from .repo_coordination import LEGACY_LIVE_IGNORE, LIVE_IGNORE, LIVE_RECEIPT
+from . import LIVE_RECEIPT, read_bounded
 from .runtime_audit_process import (
     git_inventory_names,
     LANGUAGES as LANGUAGES,
@@ -368,7 +367,12 @@ def _inventory_candidate_file(
 def _local_state_policy(root: Path, name: str) -> bool:
     if not name.endswith("/.gitignore"):
         return False
-    from .ops_telemetry import _LOCAL_POLICIES, _PRE_GOVERNOR_STATE
+    from .ops_telemetry import (
+        LEGACY_LIVE_IGNORE,
+        LIVE_IGNORE,
+        _LOCAL_POLICIES,
+        _PRE_GOVERNOR_STATE,
+    )
 
     expected = _LOCAL_POLICIES.get(name)
     legacy = _PRE_GOVERNOR_STATE if name == ".factory/.gitignore" else None

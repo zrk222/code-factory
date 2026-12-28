@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
-from . import CodedError, canonical_sha as _sha, is_governor_output
+from . import CodedError, LIVE_RECEIPT, canonical_sha as _sha, is_governor_output
 from . import ascii_compat_sha, canonical_ascii_json_compat_bytes, compat_sha
 from functools import partial
 from threading import Timer
@@ -361,16 +361,6 @@ def _staged_review_pin(root, paths):
 
 
 _SAFE_DIFF = ("--no-ext-diff", "--no-textconv")
-LEGACY_LIVE_IGNORE = (
-    b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
-    b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
-    b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
-)
-LIVE_IGNORE = LEGACY_LIVE_IGNORE + b"/recheck-" + b"[0-9a-f]" * 64 + b".json\n"
-LIVE_RECEIPT = re.compile(
-    r"\.factory/live(?:-[0-9a-f]{24})?/(?:recheck-[0-9a-f]{64}|"
-    r"checks/operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32})\.json"
-)
 
 
 def _check_dirty(git, since):

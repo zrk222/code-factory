@@ -1,4 +1,5 @@
 import os
+import re
 import stat
 import time
 
@@ -188,6 +189,11 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 
 # Exact paths shared by Git's local policy and both untracked-file inventories.
+# Slim audit workers also consume this policy without the Git integration.
+LIVE_RECEIPT = re.compile(
+    r"\.factory/live(?:-[0-9a-f]{24})?/(?:recheck-[0-9a-f]{64}|"
+    r"checks/operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32})\.json"
+)
 _GOVERNOR_SESSION = "governor_state/" + "[0-9a-f]" * 16 + ".json"
 _GOVERNOR_DATABASES = tuple(
     db + suffix

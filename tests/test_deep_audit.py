@@ -223,6 +223,37 @@ def _workspace_policy319_request_pickle_fixture(root):
     )
 
 
+def test_slim_worker_can_import_audit_io_without_checkout(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    recipe = (root / "deploy/deep-adapters/Dockerfile").read_text(encoding="utf-8")
+    shipped = next(
+        line.split()[1:-1]
+        for line in recipe.splitlines()
+        if line.startswith("COPY factoryline/__init__.py ")
+    )
+    package = tmp_path / "factoryline"
+    package.mkdir()
+    for source in (root / "factoryline").glob("*.py"):
+        if source.relative_to(root).as_posix() in shipped:
+            shutil.copyfile(source, package / source.name)
+    assert (package / "deep_audit_io.py").is_file()
+    # Exclude installed wheels, PYTHONPATH and the full checkout.
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from factoryline.deep_audit_io import sha256_bytes",
+            str(tmp_path),
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=15,
+    )
+
+
 def test_candidate_live_state_is_exact_and_untracked_only(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "app.py").write_text("value = 1\n")

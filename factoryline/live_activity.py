@@ -15,6 +15,7 @@ from collections import Counter, deque
 import os
 import re
 from . import _editor_host, _shell_host, worker_budget
+from .ops_telemetry import LIVE_IGNORE
 from .proof_delta_telemetry import (
     _daily_milestone,
     _failure_to_keep,
@@ -583,7 +584,7 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
     state = _local_directory(workspace / ".factory", create=create)
     directory = _local_directory(state / ("live" + _scope()[0]), create=create)
     if create and (workspace / ".git").exists():
-        from .repo_coordination import LIVE_IGNORE, install_local_ignore
+        from .repo_coordination import install_local_ignore
 
         install_local_ignore(directory / ".gitignore", LIVE_IGNORE)
     return directory
