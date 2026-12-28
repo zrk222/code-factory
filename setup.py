@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 from setuptools import setup
 from setuptools.command.build_py import build_py as _build_py
@@ -87,9 +87,15 @@ class sdist(_sdist):
 class bdist_wheel(_bdist_wheel):
     def run(self) -> None:
         """Never resurrect deleted source or data from previous build outputs."""
-        with TemporaryDirectory(prefix="factoryline-wheel-") as scratch:
+        # setuptools expands {variables} and $names in install.root. Keep a
+        # literal, private relative path if TEMP contains that syntax.
+        local = any(char in gettempdir() for char in "{}$")
+        with TemporaryDirectory(
+            prefix="factoryline-wheel-", dir="." if local else None
+        ) as scratch:
+            stage = Path(scratch).name if local else scratch
             command = self.reinitialize_command("build", reinit_subcommands=True)
-            command.build_base = str(Path(scratch) / "build")
+            command.build_base = str(Path(stage) / "build")
             for option in (
                 "build_lib",
                 "build_purelib",
@@ -98,7 +104,7 @@ class bdist_wheel(_bdist_wheel):
                 "build_scripts",
             ):
                 setattr(command, option, None)
-            self.bdist_dir = str(Path(scratch) / "wheel")
+            self.bdist_dir = str(Path(stage) / "wheel")
             self.skip_build = False
             super().run()
 

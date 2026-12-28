@@ -155,7 +155,7 @@ The optional [RED-TEAM bridge](EXTERNAL_RUNTIME_EVIDENCE.md#red-team-bridge) con
 
 [Core 0.56.2 is available on PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/). Live paid redemption and production tenant isolation remain unverified.
 
-**Claude Code workaround for 0.56.2.** If a push leaves only new Governor files, add the following patterns to the file printed by `git rev-parse --git-path info/exclude`. Rerun the same `factory check --since` command and review any other changes separately. The [0.56.3 patch](../CHANGELOG.md) handles these paths automatically.
+**Claude Code workaround for 0.56.2.** If a push leaves only new Governor files, add the following patterns to the file printed by `git rev-parse --git-path info/exclude`. Rerun the same `factory check --since` command and review any other changes separately. The [0.56.4 patch](../CHANGELOG.md) handles these paths automatically.
 
 ```gitignore
 /.factory/governor_state/[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json

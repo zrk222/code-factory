@@ -7,7 +7,9 @@ from factoryline import review_audits as _audit_refactor
 import ast
 import io
 import json
+import multiprocessing
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -8212,6 +8214,11 @@ def test_scan_workers_respects_pressure_even_with_explicit_cap(
     from factoryline import worker_budget
 
     _single_threaded(monkeypatch)
+    # Isolate the job threshold from host eligibility. No workers are started.
+    monkeypatch.setattr(scan_pool, "_can_fork", lambda: True)
+    assert scan_pool.scan_workers(3) == 1
+    assert scan_pool.scan_workers(4) == 2
+
     monkeypatch.setattr(worker_budget, "_pressure", lambda: (memory, busy))
     assert (
         worker_budget.optimal_worker_count(
@@ -8222,10 +8229,31 @@ def test_scan_workers_respects_pressure_even_with_explicit_cap(
     assert scan_pool.scan_workers(6) == 1
 
 
-def test_map_scan_jobs_replays_a_worker_exception_in_the_parent(monkeypatch):
+def _run_in_scan_process(check):
+    with pytest.MonkeyPatch.context() as patches:
+        _single_threaded(patches)
+        if sys.platform == "linux":
+            assert scan_pool.scan_workers(6) == 2
+        check()
+
+
+def _exercise_scan_pool(check):
+    # A threaded pytest runner cannot safely test fork by hiding its threads.
+    if sys.platform != "linux":
+        return _run_in_scan_process(check)
+    with ProcessPoolExecutor(
+        1, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        pool.submit(_run_in_scan_process, check).result(timeout=30)
+
+
+def test_map_scan_jobs_replays_a_worker_exception_in_the_parent():
+    _exercise_scan_pool(_check_scan_replay)
+
+
+def _check_scan_replay():
     from factoryline.runtime_audit_common import RuntimeAuditError
 
-    _single_threaded(monkeypatch)
     jobs = [(name, index) for index, name in enumerate("abcdef")]
     with pytest.raises(RuntimeAuditError) as error:
         scan_pool.map_scan_jobs(jobs, _raise_on_third)
@@ -8233,8 +8261,11 @@ def test_map_scan_jobs_replays_a_worker_exception_in_the_parent(monkeypatch):
     assert scan_pool._run_forked.__doc__
 
 
-def test_map_scan_jobs_absorbs_settle_state_only_when_forking(monkeypatch):
-    _single_threaded(monkeypatch)
+def test_map_scan_jobs_absorbs_settle_state_only_when_forking():
+    _exercise_scan_pool(_check_scan_settle)
+
+
+def _check_scan_settle():
     jobs = [(name, index) for index, name in enumerate("abcdef")]
     seen = []
     rows = scan_pool.map_scan_jobs(
@@ -8249,9 +8280,33 @@ def test_scan_workers_stays_serial_in_a_threaded_process(monkeypatch):
     import threading
 
     _single_threaded(monkeypatch)
+    monkeypatch.setattr(scan_pool, "_single_native_thread", lambda: True)
     assert scan_pool.scan_workers(6) == (2 if sys.platform == "linux" else 1)
     monkeypatch.setattr(threading, "active_count", lambda: 2)
     assert scan_pool.scan_workers(6) == 1
+
+
+@pytest.mark.parametrize("tasks", [["1"], ["1", "2"], None])
+def test_native_thread_visibility_selects_safe_scan_pool(monkeypatch, tasks):
+    from factoryline import worker_budget
+
+    def list_threads(path):
+        assert path == "/proc/self/task"
+        if tasks is None:
+            raise PermissionError(path)
+        return tasks
+
+    linux = _Namespace_refactor(
+        name="posix",
+        uname=lambda: _Namespace_refactor(sysname="Linux"),
+        listdir=list_threads,
+    )
+    _single_threaded(monkeypatch)
+    monkeypatch.setattr(scan_pool, "os", linux)
+    monkeypatch.setattr(worker_budget, "spawn_pool_running", lambda: False)
+    assert scan_pool.scan_workers(6) == (2 if tasks == ["1"] else 1)
+    assert scan_pool.spawn_scan_workers(6, 1 << 20) == (1 if tasks == ["1"] else 2)
+    assert scan_pool.spawn_scan_workers(6, 128) == 1
 
 
 def test_batch_bridge_rejects_a_stale_worker_and_merges_validated_paths():
@@ -9059,7 +9114,8 @@ def test_zero_pickle_threshold_and_warmup(tmp_path, monkeypatch):
         return sync(*args, **kwargs)
 
     class Pool:
-        def __init__(self, max_workers):
+        def __init__(self, max_workers, *, mp_context):
+            assert mp_context.get_start_method() == "spawn"
             assert 1 <= max_workers <= 4
 
         def submit(self, fn, *args):

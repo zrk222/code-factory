@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -198,7 +199,13 @@ def test_security_scan_reports_statically_truthy_assertions(
         f"def compute(): return 1\ndef test_behavior():\n    {assertion}\n",
         encoding="utf-8",
     )
-    report = security_scan(tmp_path, cache_enabled=False)
+    expected = (
+        pytest.warns(SyntaxWarning, match="assertion is always true")
+        if assertion == "assert (compute(), expected)"
+        else nullcontext()
+    )
+    with expected:
+        report = security_scan(tmp_path, cache_enabled=False)
     findings = [
         item
         for item in report["findings"]
@@ -233,7 +240,8 @@ def test_specific_local_defect_survives_an_independent_strong_assertion(tmp_path
         "    assert (compute(), 1)\n",
         encoding="utf-8",
     )
-    report = security_scan(tmp_path, cache_enabled=False)
+    with pytest.warns(SyntaxWarning, match="assertion is always true"):
+        report = security_scan(tmp_path, cache_enabled=False)
     findings = [
         item
         for item in report["findings"]

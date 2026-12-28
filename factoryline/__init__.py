@@ -1,8 +1,9 @@
 import os
+import re
 import stat
 import time
 
-__version__ = "0.56.3"
+__version__ = "0.56.4"
 
 import ast
 import hashlib
@@ -188,6 +189,11 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 
 # Exact paths shared by Git's local policy and both untracked-file inventories.
+# Slim audit workers also consume this policy without the Git integration.
+LIVE_RECEIPT = re.compile(
+    r"\.factory/live(?:-[0-9a-f]{24})?/(?:recheck-[0-9a-f]{64}|"
+    r"checks/operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32})\.json"
+)
 _GOVERNOR_SESSION = "governor_state/" + "[0-9a-f]" * 16 + ".json"
 _GOVERNOR_DATABASES = tuple(
     db + suffix
@@ -195,6 +201,10 @@ _GOVERNOR_DATABASES = tuple(
     for suffix in ("", "-wal", "-shm", "-journal")
 )
 GOVERNOR_OUTPUTS = (_GOVERNOR_SESSION, *_GOVERNOR_DATABASES)
+PRIVATE_MCP_PATH = re.compile(
+    r"(?:^|/)\.factory/(?:mcp\.json|\.mcp\.json\.[^/]+\.tmp)\Z", re.I
+)
+PRIVATE_MCP_RULES = b"/mcp.json\n/.mcp.json.*.tmp\n"
 
 
 def is_governor_output(name: str) -> bool:

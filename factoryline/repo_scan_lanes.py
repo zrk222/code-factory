@@ -44,8 +44,14 @@ from .cli_scan_scope import (
     _reconcile_supply_chain,
     _native_static_paths as _native_static_paths,
 )
+from . import architecture_health as policy
 from . import compat_sha as _sha
 from .pytest_collection_audit import _UNAVAILABLE_COLLECTION_INPUTS
+from .pytest_collection_audit import advisory_collection_context
+from .security_configuration import file_role
+from .operations import measured_span
+from .runtime_coverage import read_runtime_coverage_report
+from .attribution import requirement_coverage
 import time
 
 
@@ -265,8 +271,14 @@ class _KeptScanRows:
             }
             if captured == self.sources and self.unchanged():
                 self._resume()
+                shapes = advisor._return_shapes(root, retained, snapshots)
+                self.stats["_returns"] = shapes
+                if self.clean:
+                    self.clean = self.clean(shapes, snapshots)
+            else:
+                self.clean = None
         except (OSError, ValueError, KeyError, TypeError):
-            self.rows = {}
+            self.rows, self.clean = {}, None
         return self.lookup
 
     def _resume(self):
@@ -385,32 +397,41 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     inputs = stats.get("_prescan")
     if saved:
+        shapes = saved.pop("_returns", {})
         exact = saved["sources"] == memo[2][1]
-        result = saved if exact else advisor._comment_observations(saved, inputs)
+        result = (
+            saved if exact else advisor._comment_observations(saved, inputs, shapes)
+        )
         if result and not unchanged():
             stats.pop("_prescan", None)
             raise ValueError("Python inputs changed during cache verification")
         if result:
             if not exact:
+                stats["_returns"] = shapes
                 _store_python_scan(memo, result, stats)
             stats.update(
                 cache="reused",
                 python_files_reused=len(result["sources"]) - int(not exact),
             )
             return result
-    clean = saved and advisor._local_python_reuse(saved, reused, matches_test, inputs)
+    clean = saved and advisor._local_python_reuse(
+        saved, reused, matches_test, inputs, shapes
+    )
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 
 
 def _store_python_scan(memo, result, stats):
     """Store a complete result; its partial rows are then no longer needed."""
+    if shapes := stats.get("_returns"):
+        result = dict(result, _returns=shapes)
     if _save_python_scan(*memo, result):
         stats["cache"] = "stored"
         memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
 
 
 def _drop_scan_hooks(stats):
+    stats.pop("_returns", None)
     for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
         stats.pop(name, None)
 
@@ -421,8 +442,7 @@ def _reuse_python_observations(scan, root, options, stats):
 
     if options.get("source_partition") is None:
         options.pop("source_partition", None)
-    memo = None
-    reused = []
+    memo, reused = None, []
 
     def unchanged():
         return memo[2] == _scan_input_key(root, options)
@@ -459,6 +479,21 @@ def _reuse_python_observations(scan, root, options, stats):
     return result
 
 
+def _tenant_security(workspace, tenant_contract, **options):
+    from .review_audits import load_tenant_read_contract, security_scan
+
+    calls, bindings, contract = load_tenant_read_contract(workspace, tenant_contract)
+    return _cached_python_lane(
+        security_scan,
+        workspace,
+        tenant_read_calls=tuple(calls),
+        tenant_read_bindings=tuple(bindings),
+        tenant_read_scopes=contract.get("scoped_reads"),
+        tenant_policy_applies=contract.get("policy_applies", False),
+        **options,
+    )
+
+
 def _python_audit_lanes(
     workspace: Path,
     python_count: int,
@@ -468,24 +503,13 @@ def _python_audit_lanes(
 ) -> list[dict[str, Any]]:
     lanes: list[dict[str, Any]] = []
     if python_count:
-        from .review_audits import (
-            load_tenant_read_contract,
-            security_evals,
-            security_scan,
-        )
+        from .review_audits import security_evals
 
         try:
-            calls, bindings, contract = load_tenant_read_contract(
-                workspace, tenant_contract
-            )
-            security = _cached_python_lane(
-                security_scan,
+            security = _tenant_security(
                 workspace,
+                tenant_contract,
                 max_files=max_files,
-                tenant_read_calls=tuple(calls),
-                tenant_read_bindings=tuple(bindings),
-                tenant_read_scopes=contract.get("scoped_reads"),
-                tenant_policy_applies=contract.get("policy_applies", False),
                 **(oracle_options or {}),
             )
             security_state = _state_for_findings(
@@ -494,10 +518,7 @@ def _python_audit_lanes(
                 advisory_findings=True,
             )
         except Exception as exc:
-            security = {
-                "state": "INVALID",
-                "message": _analyzer_failure_message(exc),
-            }
+            security = {"state": "INVALID", "message": _analyzer_failure_message(exc)}
             security_state = "BLOCKED"
         lanes.append(
             _lane(
@@ -704,8 +725,8 @@ def _finding_lane(name, result, error, *, basis, next_action, clean="PASS"):
 
 
 def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
-    policy_path = workspace / "architecture-policy.json"
-    if not policy_path.is_file():
+    path = workspace / "architecture-policy.json"
+    if not path.is_file():
         return _lane(
             "architecture_health",
             state="NOT_APPLICABLE",
@@ -714,10 +735,8 @@ def _architecture_health_lane(workspace: Path) -> dict[str, Any]:
             next_action="Add a reviewed architecture policy if architecture budgets are required.",
             denominator_state="UNDECLARED",
         )
-    from .architecture_health import evaluate_architecture_health
-
     result, error = _safe(
-        lambda: evaluate_architecture_health(workspace, policy_path, strict=True),
+        lambda: policy.evaluate_architecture_health(workspace, path, strict=True),
         error_action="Repair the architecture policy or runner error, then rerun.",
     )
     return _finding_lane(
@@ -924,8 +943,6 @@ def _documentation_integrity_lane(
 
 
 def _canonical_document_scope(workspace):
-    from . import architecture_health as policy
-
     with local_file(workspace, "docs/DOCUMENTATION_INDEX.json").open("rb") as stream:
         raw = read_bounded(stream, 1_048_576)
     if len(raw) > 1_048_576:
@@ -1046,9 +1063,6 @@ def _workflow_integrity_lane(workspace: Path) -> dict[str, Any]:
 def _requirement_runtime_lanes(
     workspace: Path, code_count: int
 ) -> list[dict[str, Any]]:
-    from .attribution import requirement_coverage
-    from .runtime_coverage import read_runtime_coverage_report
-
     requirement = requirement_coverage(workspace)
     applies = bool(requirement.get("applicable"))
     requirement_lane = _lane(
@@ -1259,8 +1273,6 @@ def _deep_audit_report(
 
 
 def _observed_native_lane(recorder, name, operation):
-    from .operations import measured_span
-
     attributes = {"operation": name}
     try:
         with measured_span(recorder, name, attributes=attributes) as parent_id:
@@ -1444,7 +1456,6 @@ def _mixed_security_report(workspace, python, native, projection_error=None):
 
 def _prewarm_observations(workspace, deadline=None):
     """Use precisely the normal, offline, unpartitioned Python input contract."""
-    from .pytest_collection_audit import advisory_collection_context
     from .review_audits import _validate_source_file_limit
 
     root = Path(workspace).resolve(strict=True)
@@ -1480,20 +1491,11 @@ def _scan_static_security(
             "action_summary": "No eligible Python sources were found; no static security conclusions were drawn.",
         }
     try:
-        from .review_audits import load_tenant_read_contract, security_scan
-
-        calls, bindings, contract = load_tenant_read_contract(
-            workspace, ".factory/tenant-read-contract.json"
-        )
-        return _cached_python_lane(
-            security_scan,
+        return _tenant_security(
             workspace,
+            ".factory/tenant-read-contract.json",
             max_files=max_files,
             source_partition=source_partition,
-            tenant_read_calls=tuple(calls),
-            tenant_read_bindings=tuple(bindings),
-            tenant_read_scopes=contract.get("scoped_reads"),
-            tenant_policy_applies=contract.get("policy_applies", False),
             **(oracle_options or {}),
         )
     except Exception as exc:
@@ -1619,8 +1621,6 @@ def _pattern_gate_rows(result):
 
 def _classify_gate_findings(result):
     """Separate advisory fixture observations before applying baseline policy."""
-    from .security_configuration import file_role
-
     eligible, advisory, patterns = [], [], []
     for row in [*first_lap._static_findings(result), *_pattern_gate_rows(result)]:
         role = file_role(row.get("path") or "")

@@ -9083,6 +9083,75 @@ def test_python_scan_reuses_calls_only_after_verified_comment_append(
     assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
 
 
+def test_python_return_edit_rechecks_importers_and_unknowns(
+    tmp_path, capsys, monkeypatch
+):
+    from factoryline import review_audits
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("FACTORY_SCAN_CACHE_DIR", str(tmp_path / "cache"))
+    checked = []
+    scan = review_audits._security_scan_tree
+
+    def observed(root, path, *args, **kwargs):
+        checked.append(path.name)
+        return scan(root, path, *args, **kwargs)
+
+    monkeypatch.setattr(review_audits, "_security_scan_tree", observed)
+    pkg = repo / "pkg"
+    pkg.mkdir()
+    leaf = pkg / "leaf.py"
+    leaf.write_text("def value(x): return x + 1\n")
+    (pkg / "__init__.py").write_text("from .leaf import value\n")
+    (pkg / "relative.py").write_text("from . import value\nanswer = value(2)\n")
+    (repo / "relay.py").write_text("from pkg.leaf import value as compute\n")
+    (repo / "consumer.py").write_text("import relay\ny = relay.compute(2)\n")
+    (repo / "dynamic.py").write_text("mod = __import__('pkg')\n")
+    (repo / "unknown.py").write_text("from dynamic import mod\n")
+    (repo / "wild.py").write_text("from math import *\n")
+    (repo / "flag.py").write_text("def unsafe(x): return eval(x)\n")
+    for i in range(8):
+        (repo / f"peer{i}.py").write_text("import math\ny = math.sqrt(9)\n")
+    _gate_scan(repo, capsys)
+    leaf.write_text("def value(x): return x + 1\n# change notes\n")
+    _gate_scan(repo, capsys)
+    checked.clear()
+    leaf.write_text("def value(x): return x + 42\n# change notes\n")
+    warm = _gate_scan(repo, capsys)[2]
+    assert warm["timing"]["python_files_reused"] == 8
+    assert set(checked) == {
+        "leaf.py",
+        "__init__.py",
+        "relative.py",
+        "wild.py",
+        "unknown.py",
+        "relay.py",
+        "consumer.py",
+        "dynamic.py",
+        "flag.py",
+    }
+    assert warm["static_security"]["findings"]
+    with monkeypatch.context() as cold:
+        cold.setenv("FACTORY_SCAN_CACHE_DIR", "off")
+        baseline = _gate_scan(repo, capsys)[2]
+        assert baseline["scan_sha256"] == warm["scan_sha256"]
+        assert (
+            baseline["static_security"]["findings"]
+            == warm["static_security"]["findings"]
+        )
+    (repo / "relay.py").write_text("from pkg import value as compute\n")
+    leaf.write_text("def value(x): return x + 2\n# change notes\n")
+    assert _gate_scan(repo, capsys)[2]["timing"]["python_files_reused"] == 0
+    leaf.write_text("def value(x): return eval(x)\n")
+    changed = _gate_scan(repo, capsys)[2]
+    assert changed["timing"]["python_files_reused"] == 0
+    assert any(
+        f["path"] == "pkg/leaf.py" for f in changed["static_security"]["findings"]
+    )
+
+
 def test_python_scan_rechecks_reverse_contract_dependency(
     tmp_path, capsys, monkeypatch
 ):

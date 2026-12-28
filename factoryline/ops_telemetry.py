@@ -372,6 +372,12 @@ def _write_provenance_cache(cache: Path, value: dict[str, Any]) -> None:
         pass
 
 
+LEGACY_LIVE_IGNORE = (
+    b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
+    b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
+    b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
+)
+LIVE_IGNORE = LEGACY_LIVE_IGNORE + b"/recheck-" + b"[0-9a-f]" * 64 + b".json\n"
 _LIFECYCLE_PATTERNS = (
     "/lifecycle/" + "[0-9a-f]" * 32 + ".json\n/lifecycle/.*.json.*.tmp\n"
 )

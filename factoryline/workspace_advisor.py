@@ -24,7 +24,7 @@ import stat
 from .protocol import POLYGLOT_SUFFIXES
 from .runtime_audit_common import _linked_entry
 from . import compat_sha as _sha
-from . import CodedError
+from . import CodedError, fast_ast_nodes
 
 
 WORKSPACE_ADVISOR_SCHEMA = "factory.workspace_advisor.v1"
@@ -716,7 +716,7 @@ def _comment_projection(before, after, data, prior):
     return graph
 
 
-def _comment_observations(saved, inputs):
+def _comment_observations(saved, inputs, shapes=None):
     """Reuse observations only for one proven inert append in the signed input set."""
     if not inputs or not inputs[2][0] or "selected_defect_policy" in saved:
         return None
@@ -740,10 +740,12 @@ def _comment_observations(saved, inputs):
     # source-text sensors independently of the location-preserving AST proof.
     path = root / relative
     data = contents[path]
-    if audit._security_scan_tree(
-        root, path, ast.parse(data), source_text=data.decode("utf-8")
-    ):
+    tree = ast.parse(data)
+    if audit._security_scan_tree(root, path, tree, source_text=data.decode("utf-8")):
         return None
+    if shapes and relative in shapes:
+        shapes.pop(relative)
+        shapes.update(_return_shapes(root, {path: data}, {path: tree}))
     db = _comment_projection(old, new, data, saved["database_context"])
     if db is None:
         return None
@@ -759,12 +761,125 @@ def _comment_observations(saved, inputs):
     return result if result["finding_conservation"]["state"] == "PASS" else None
 
 
-def _local_python_reuse(saved, reused, matches_test, prescan=None):
+def _return_shapes(root, retained, snapshots):
+    """Bind every byte except decimal digits in plain module function returns."""
+    shapes = {}
+    if not snapshots:
+        return shapes
+    for path, data in retained.items():
+        if (
+            snapshots.get(path) is None
+            or path.name == "__init__.py"
+            or b"coding:" in data
+            or b"coding=" in data
+            or b"\r" in data.replace(b"\r\n", b"")
+            or data.startswith(b"\xef\xbb\xbf")
+        ):
+            continue
+        spans = [
+            (node.lineno, node.col_offset, node.end_col_offset)
+            for fn in snapshots[path].body
+            if isinstance(fn, ast.FunctionDef) and not fn.decorator_list
+            for stmt in fn.body
+            if isinstance(stmt, ast.Return)
+            for node in (
+                ast.iter_child_nodes(stmt.value)
+                if isinstance(stmt.value, ast.BinOp)
+                else (stmt.value,)
+            )
+            if isinstance(node, ast.Constant) and type(node.value) is int
+        ]
+        if spans:
+            lines = data.split(b"\n")
+            for line, start, end in sorted(spans, reverse=True):
+                raw = lines[line - 1]
+                if raw[start:end].isdigit():
+                    lines[line - 1] = raw[:start] + b"?" + raw[end:]
+            shapes[path.relative_to(root).as_posix()] = sha256(
+                b"\n".join(lines)
+            ).hexdigest()
+    return shapes
+
+
+def _return_dependencies(tree, relative, reverse, pending, decorated):
+    """Index possible module references and invalidate ambiguous imports."""
+    for node in fast_ast_nodes(tree):
+        if getattr(node, "decorator_list", None):
+            decorated.add(relative)
+        if isinstance(node, (ast.alias, ast.ImportFrom)):
+            # A relative import can resolve through any enclosing package
+            # initializer. Its target need not appear in the source text.
+            if isinstance(node, ast.ImportFrom) and node.level:
+                pending.append(relative)
+                continue
+            name = node.name if isinstance(node, ast.alias) else node.module
+            for part in name.split("."):
+                if part in {"*", "importlib", "__import__", "runpy"}:
+                    pending.append(relative)
+                reverse.setdefault(part.casefold(), set()).add(relative)
+        elif isinstance(node, ast.Attribute):
+            reverse.setdefault(node.attr.casefold(), set()).add(relative)
+            if node.attr in {
+                "__import__",
+                "import_module",
+                "modules",
+                "load_module",
+            }:
+                pending.append(relative)
+        elif isinstance(node, ast.Name) and node.id in {
+            "__import__",
+            "exec",
+            "eval",
+            "getattr",
+            "globals",
+            "locals",
+            "vars",
+        }:
+            pending.append(relative)
+
+
+def _return_peers(previous, shapes, prescan, sources, snapshots):
+    """Only a proven return edit preserves imports. Revisit transitive importers."""
+    if not previous or not shapes or not prescan:
+        return set()
+    root, _, (_, current, _, safe), _ = prescan
+    edits = [b["path"] for a, b in zip(sources, current, strict=True) if a != b]
+    if (
+        not safe
+        or any(snapshots.get(root / row["path"]) is None for row in current)
+        or len(edits) != 1
+        or shapes.get(edits[0]) != previous.get(edits[0], "")
+    ):
+        return set()
+    reverse, peers, pending, decorated = {}, set(), list(edits), set()
+    for path, tree in snapshots.items():
+        relative = path.relative_to(root).as_posix()
+        peers.add(relative)
+        _return_dependencies(tree, relative, reverse, pending, decorated)
+    while pending:
+        relative = pending.pop()
+        if relative in peers:
+            peers.remove(relative)
+            path = Path(relative)
+            key = path.parent.name if path.name == "__init__.py" else path.stem
+            pending.extend(reverse.pop(key.casefold(), ()))
+    return peers - decorated
+
+
+def _local_python_reuse(saved, reused, matches_test, prescan, previous):
     """Reuse clean rows when project syntax is unchanged or the row stands alone."""
     flagged = {row["path"] for row in saved["findings"]}
     clean = {row["path"]: row for row in saved["sources"] if row["path"] not in flagged}
     equivalent = _only_comment_appends(saved["sources"], prescan)
     blocked = (ast.Import, ast.ImportFrom, ast.ClassDef, ast.Attribute, ast.Call)
+    peers = set()
+
+    def prepare(shapes, snapshots):
+        if not equivalent:
+            peers.update(
+                _return_peers(previous, shapes, prescan, saved["sources"], snapshots)
+            )
+        return lookup
 
     def lookup(relative, data, tree, patterns):
         binding = clean.get(relative)
@@ -775,13 +890,13 @@ def _local_python_reuse(saved, reused, matches_test, prescan=None):
             or matches_test(relative, patterns["python_files"])
         ):
             return None
-        # Dependency-bearing rows require proof that every prior source is
-        # intact and every change preserves the full AST including locations.
-        for node in ast.walk(tree):
-            if not equivalent and isinstance(node, blocked):
-                return None
-            if getattr(node, "decorator_list", None):
-                return None
+        # Outside the proven independent set, preserve the standalone rule.
+        if relative not in peers:
+            for node in ast.walk(tree):
+                if getattr(node, "decorator_list", None) or (
+                    not equivalent and isinstance(node, blocked)
+                ):
+                    return None
         if data is None and prescan and not prescan[2][0]:
             data = _unretained_source(prescan[0], relative)
         if data is None or sha256(data).hexdigest() != binding["sha256"]:
@@ -789,7 +904,7 @@ def _local_python_reuse(saved, reused, matches_test, prescan=None):
         reused.append(relative)
         return binding, [], "audited"
 
-    return lookup
+    return prepare
 
 
 def _find_enclosing_symbol(

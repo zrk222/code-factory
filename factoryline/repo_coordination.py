@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from . import canonical_json_bytes as _canonical  # noqa: F401 - module encoder contract
-from . import CodedError, canonical_sha as _sha, is_governor_output
+from . import CodedError, LIVE_RECEIPT, canonical_sha as _sha, is_governor_output
 from . import ascii_compat_sha, canonical_ascii_json_compat_bytes, compat_sha
 from functools import partial
 from threading import Timer
@@ -361,9 +361,6 @@ def _staged_review_pin(root, paths):
 
 
 _SAFE_DIFF = ("--no-ext-diff", "--no-textconv")
-_LIVE_CHECK = re.compile(
-    rb"\.factory/live(?:-[0-9a-f]{24})?/checks/operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}\.json"
-)
 
 
 def _check_dirty(git, since):
@@ -386,8 +383,8 @@ def _check_dirty(git, since):
     )
     # Existing workspaces can predate the local ignore rules.
     return any(
-        p and not (_LIVE_CHECK.fullmatch(p) or is_governor_output(os.fsdecode(p)))
-        for p in os.fsencode(untracked).split(b"\0")
+        p and not (LIVE_RECEIPT.fullmatch(p) or is_governor_output(p))
+        for p in os.fsdecode(untracked).split("\0")
     )
 
 

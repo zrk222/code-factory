@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
 import sys
+from fnmatch import fnmatchcase
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import cli_scan_delta, cli_scan_scope
-from .cli_scan_scope import _scan_partition
+from .cli_scan_scope import (
+    _scan_partition,
+    unverified_suffixes,
+    _checked_language_paths,
+)
+from .cli_scan_delta import _non_python_suffixes, _database_inputs
 from .repo_coordination import (
     CheckDeadline,
     UnknownCheckBase,
@@ -34,6 +41,7 @@ from .cli_setup_plan import extra_check_blocks
 from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
+    _review_security_evidence,
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
     _scan_preferences as _scan_preferences,
@@ -118,7 +126,7 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-from . import check_exit_code
+from . import PRIVATE_MCP_PATH, check_exit_code
 from . import compat_sha
 from . import file_sha256
 from .cli_coordination import _display_value
@@ -665,12 +673,20 @@ def _check_static_actions(row, scan, paths=()):
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
-        checked = set(row.get("document_checks", {}).get("files", {}))
-        for language in ("javascript", "typescript"):
-            evidence = row.get(language, {})
-            if evidence.get("state") == "PASS":
-                checked.update(evidence.get("inputs", {}))
-        if paths and set(paths) == set(checked):
+        if paths and set(paths) <= _checked_language_paths(row, scan):
+            return actions
+        from .first_lap import _JS_SUFFIXES, _staged_node_configured
+
+        if (
+            paths
+            and all(Path(p).suffix.lower() in _JS_SUFFIXES for p in paths)
+            and not _staged_node_configured("javascript")
+        ):
+            actions.append(
+                "No Python sources. Set FACTORY_STAGED_NODE to a trusted absolute Node "
+                "executable outside the project and FACTORY_STAGED_NODE_SHA256 to its "
+                "independently verified lowercase SHA-256. Restart the host."
+            )
             return actions
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
@@ -684,17 +700,18 @@ def _check_static_actions(row, scan, paths=()):
     return actions
 
 
-def _non_python_suffixes(paths):
-    return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
-
-
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     from . import audit_action_refs, contract, first_lap
 
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
     row.pop("typescript", None)
-    other = _non_python_suffixes(paths)
+    row.pop("shell", None)
+    row.pop("php", None)
+    row.pop("workflow_checks", None)
+    other = _database_inputs(_non_python_suffixes(paths), paths, row, scan, compiler)
+    if compiler is None and other and scan.get("deep_audit"):
+        other = unverified_suffixes(scan, paths, other)
     review = None
     if compiler and "review-audits.json" in paths:
         from . import review_audits as review
@@ -1867,7 +1884,6 @@ def _daily_inputs(args, root, deadline, report):
         rows = []
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
-        from .cli_quality import _review_security_evidence
 
         _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
@@ -1907,7 +1923,6 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             raise ValueError(
                 "Scanner or Git configuration changed. Restart the watcher."
             )
-        from .cli_quality import _review_security_evidence
 
         _review_security_evidence(args, root, report, snapshot)
     finally:
@@ -2624,7 +2639,11 @@ def _scan_staged(args: Any) -> dict:
     changed, rows = _index_changes(raw, skipped=skipped)
     names = set(changed)
     selected = {name for name, _ in rows}
-    generated = sorted(name for name in selected if name.startswith(".factory/"))
+    generated = sorted(
+        name
+        for name in selected
+        if name.startswith(".factory/") or PRIVATE_MCP_PATH.search(name)
+    )
     generated_names = set(generated)
     rows = [row for row in rows if row[0] not in generated_names]
     with TemporaryDirectory(
@@ -2647,6 +2666,7 @@ def _scan_staged(args: Any) -> dict:
                 deps=False,
                 captured={packet["path"]: packet["sha256"] for packet in packets},
             )
+    cli_scan_scope.flag_private_configs(selected, integrity)
     result["text_integrity"] = integrity
     result["commit_scope" if commits else "staged_scope"] = {
         **(
@@ -2973,7 +2993,6 @@ def _review_and_scan(args, interactive, baseline):
 
 def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
-    from fnmatch import fnmatchcase
 
     cli_scan_delta.print_delta(result)
     cli_scan_scope.print_changed(result, elapsed)
@@ -3317,7 +3336,6 @@ class FactoryParser(argparse.ArgumentParser):
 
 def friendly_parse_error(parser: Any, message: str) -> str:
     """Point a typo at the closest command or flag instead of listing every choice."""
-    import difflib
 
     prog = parser.prog
     choice = re.search(
@@ -3358,8 +3376,6 @@ def _subcommand(parser: Any, token: str) -> Any:
 
 
 def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
-    import difflib
-
     target = parser
     for token in getattr(parser, "factory_argv", None) or []:
         child = _subcommand(target, token)

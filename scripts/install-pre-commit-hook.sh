@@ -124,8 +124,8 @@ if ! command -v factory >/dev/null 2>&1; then
   exit 0
 fi
 reader=python3
-case "${OS:-}" in
-  Windows_NT) command -v python >/dev/null 2>&1 && reader=python ;;
+case "${OS:-$(uname -s 2>/dev/null || :)}" in
+  Windows_NT|MINGW*|MSYS*|CYGWIN*) command -v python >/dev/null 2>&1 && reader=python ;;
 esac
 command -v "$reader" >/dev/null 2>&1 || reader=python
 result=$(
