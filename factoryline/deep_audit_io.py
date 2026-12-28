@@ -18,7 +18,7 @@ import time
 import tokenize  # noqa: F401
 from collections import Counter
 from pathlib import Path
-from . import read_bounded
+from . import LIVE_RECEIPT, read_bounded
 from .runtime_audit_process import (
     git_inventory_names,
     LANGUAGES as LANGUAGES,
@@ -131,6 +131,7 @@ def _generated_factory_path(name: str) -> bool:
 
     return (
         is_governor_output(name)
+        or LIVE_RECEIPT.fullmatch(name) is not None
         or name
         in {
             ".factory/candidate.diff",
@@ -142,8 +143,7 @@ def _generated_factory_path(name: str) -> bool:
             + r"(?:(?:viewer(?:-builds)?|panel|fleet-counts|bridge-report)\.json|"
             + r"context/[0-9a-f]{64}\.json|popup-[0-9]{1,5}\.once|"
             + r"telemetry\.sqlite3(?:-wal|-shm|-journal)?|"
-            + rf"(?:viewer|recheck)\.lock|{_LIVE_OPERATION}\.(?:json|daily)|"
-            + rf"checks/{_LIVE_OPERATION}\.json)",
+            + rf"(?:viewer|recheck)\.lock|{_LIVE_OPERATION}\.(?:json|daily))",
             name,
         )
         is not None
@@ -367,23 +367,22 @@ def _inventory_candidate_file(
 def _local_state_policy(root: Path, name: str) -> bool:
     if not name.endswith("/.gitignore"):
         return False
-    from .ops_telemetry import _LOCAL_POLICIES, _PRE_GOVERNOR_STATE
+    from .ops_telemetry import (
+        LEGACY_LIVE_IGNORE,
+        LIVE_IGNORE,
+        _LOCAL_POLICIES,
+        _PRE_GOVERNOR_STATE,
+    )
 
     expected = _LOCAL_POLICIES.get(name)
+    legacy = _PRE_GOVERNOR_STATE if name == ".factory/.gitignore" else None
     if re.fullmatch(_LIVE_DIR + r"\.gitignore", name):
-        # Match the exact policy installed by live_activity._live_directory_at.
-        expected = (
-            b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
-            b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
-            b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n"
-        )
+        expected, legacy = LIVE_IGNORE, LEGACY_LIVE_IGNORE
     if expected is None:
         return False
     with local_file(root, name).open("rb") as stream:
         actual = stream.read(len(expected) + 1)
-        return actual == expected or (
-            name == ".factory/.gitignore" and actual == _PRE_GOVERNOR_STATE
-        )
+        return actual in (expected, legacy)
 
 
 def _ignored_names(root: Path) -> list[str]:

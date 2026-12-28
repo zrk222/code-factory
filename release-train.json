@@ -450,6 +450,14 @@
         "environment": "pypi",
         "owner_request": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
         "monthly_cap": true
+      },
+      {
+        "version": "0.56.4",
+        "channel": "core",
+        "candidate_tag": "v0.56.4",
+        "environment": "pypi",
+        "owner_request": "approed",
+        "monthly_cap": true
       }
     ]
   },

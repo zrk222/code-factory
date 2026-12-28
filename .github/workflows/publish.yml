@@ -296,6 +296,7 @@ jobs:
               "v0.56.1": "core-only",
               "v0.56.2": "core-only",
               "v0.56.3": "core-only",
+              "v0.56.4": "core-only",
           }
           mode = historical_modes.get(exception)
           if exception:
@@ -793,6 +794,7 @@ jobs:
               "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
               "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
               "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+              "0.56.4": "approed",
           }
           if version in core_requests and os.environ["CORE_ONLY"] != "true":
               raise SystemExit("The approved cadence exception requires core-only mode")

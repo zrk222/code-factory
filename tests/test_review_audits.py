@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from contextlib import nullcontext
 from pathlib import Path
 import textwrap
 
@@ -7472,7 +7473,18 @@ def test_oracle_precision_reported_truth_and_reachability(tmp_path, body, expect
     (tmp_path / "test_case.py").write_text(
         "def test_behavior():\n    " + body + "\n", encoding="utf-8"
     )
-    result = security_scan(tmp_path, cache_enabled=False)
+    tuple_asserts = {
+        "assert (compute(), expected)",
+        "assert (*values, compute())",
+        "assert (*values,)",
+    }
+    warning = (
+        pytest.warns(SyntaxWarning, match="assertion is always true")
+        if body in tuple_asserts
+        else nullcontext()
+    )
+    with warning:
+        result = security_scan(tmp_path, cache_enabled=False)
     assert result["finding_counts"] == ({expected: 1} if expected else {})
     if expected:
         assert result["findings"][0]["facts"]["symbol"] == "test_behavior"
