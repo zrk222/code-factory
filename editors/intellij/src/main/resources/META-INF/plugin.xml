@@ -31,12 +31,14 @@
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.vcs</depends>
+    <!-- From 2026.2 the JCEF classes live in the bundled Web Browser plugin. The alias
+         exists since 2025.3.1, so this stays optional to keep 2025.2 loadable. -->
+    <depends optional="true" config-file="factoryline-jcef.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <applicationService serviceImplementation="app.factoryline.intellij.FactoryLineSettings"/>
         <applicationConfigurable instance="app.factoryline.intellij.FactoryLineSettingsConfigurable"
                                displayName="FactoryLine" parentId="tools"/>
-        <postStartupActivity implementation="app.factoryline.intellij.FactoryLineLiveStartup"/>
         <toolWindow id="FactoryLine"
                     anchor="right"
                     factoryClass="app.factoryline.intellij.FactoryLineToolWindowFactory"/>
