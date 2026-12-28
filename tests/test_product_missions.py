@@ -3262,6 +3262,60 @@ def _wired(tmp_path, url):
     return tmp_path
 
 
+def test_wire_protects_local_credentials_and_rejects_forced_index(tmp_path):
+    _git(tmp_path, "init", "-q")
+    (tmp_path / ".factory").mkdir()
+    marker = tmp_path / ".factory/.gitignore"
+    marker.write_bytes(b"/my-own-rule")
+    _wired(tmp_path, rb.DEFAULT_URL)
+    config = ".factory/mcp.json"
+    assert _git(tmp_path, "check-ignore", config) == config
+    assert marker.read_bytes().startswith(b"/my-own-rule")
+    before = marker.read_bytes()
+    _wired(tmp_path, rb.DEFAULT_URL)
+    assert marker.read_bytes() == before
+    _git(tmp_path, "add", "-A")
+    assert not _git(tmp_path, "ls-files", "--", config)
+    _git(tmp_path, "add", "-f", config)
+    saved = (tmp_path / config).read_bytes()
+    with pytest.raises(ValueError, match="tracked"):
+        rb.wire(tmp_path, key="do-not-persist")
+    assert (tmp_path / config).read_bytes() == saved
+
+
+def test_wire_before_git_init_protects_only_the_local_config(tmp_path):
+    _wired(tmp_path, rb.DEFAULT_URL)
+    _git(tmp_path, "init", "-q")
+    (tmp_path / ".factory/keep.json").write_text("{}")
+    _git(tmp_path, "add", "-A")
+    names = _git(tmp_path, "ls-files").splitlines()
+    assert ".factory/mcp.json" not in names
+    assert ".factory/keep.json" in names
+
+
+def test_wire_requires_ignore_for_the_real_temporary_file(tmp_path):
+    _git(tmp_path, "init", "-q")
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    (folder / ".gitignore").write_bytes(b"/mcp.json\n/.mcp.json.probe.tmp\n")
+    _git(tmp_path, "add", "-f", ".factory/.gitignore")
+    with pytest.raises(ValueError, match="Ignore"):
+        _wired(tmp_path, rb.DEFAULT_URL)
+    assert {p.name for p in folder.iterdir()} == {".gitignore"}
+
+
+@pytest.mark.parametrize("filename", ["mcp.json", ".gitignore", "red-team-recipe.md"])
+def test_wire_never_overwrites_linked_state(tmp_path, filename):
+    folder = tmp_path / ".factory"
+    folder.mkdir()
+    target = tmp_path / "outside"
+    target.write_text("{}")
+    (folder / filename).hardlink_to(target)
+    with pytest.raises(ValueError, match="Unsafe"):
+        _wired(tmp_path, rb.DEFAULT_URL)
+    assert target.read_text() == "{}"
+
+
 def test_doctor_refusal_handles_unwired_and_remote_targets():
     unwired = rb._doctor_refusal("", allow_remote=False)
     assert unwired["state"] == "NOT_WIRED"

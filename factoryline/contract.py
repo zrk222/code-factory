@@ -83,6 +83,7 @@ def write_atomic_bytes(
     *,
     force: bool,
     on_exists: Callable[[], Exception],
+    before_write: Callable[[Path], None] | None = None,
 ) -> Path:
     """Atomically write bytes with fsync; preserve existing identical output or raise."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +97,8 @@ def write_atomic_bytes(
     )
     try:
         with _fdopen_or_close(handle, "wb") as stream:
+            if before_write is not None:
+                before_write(Path(temporary))
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())

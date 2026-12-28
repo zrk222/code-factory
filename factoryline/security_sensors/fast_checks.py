@@ -30,6 +30,7 @@ import plistlib
 import posixpath
 import re
 import time
+import tomllib
 from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
@@ -106,6 +107,8 @@ def _text_kind(name: str) -> str | None:
     path = name.replace("\\", "/")
     if _WORKFLOW.fullmatch(path) or _GITLAB_TEMPLATE.fullmatch(path):
         return "workflow"
+    if path.lower().endswith(".sqlite.sql"):
+        return "sql"
     return _TEXT_KINDS.get(Path(name).suffix.lower())
 
 
@@ -159,14 +162,7 @@ def _staged_text_problem(
 
 
 def _toml_parser():
-    try:
-        import tomllib as toml
-    except ImportError:  # Python 3.10
-        try:
-            import tomli as toml
-        except ImportError:
-            return None
-    return toml
+    return tomllib
 
 
 def _staged_limit(kind, checked, limit, toml):
@@ -180,7 +176,7 @@ def check_staged_text(root: Path, paths: list[str], limit: int) -> dict:
     toml = _toml_parser()
     coverage = {
         kind: dict(matched=0, checked=0, failed=0)
-        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow"])
+        for kind in dict.fromkeys([*_TEXT_KINDS.values(), "workflow", "sql"])
     }
     findings = []
     unsupported = set()
@@ -591,13 +587,7 @@ _POLICY_KINDS = {
     ".bat": "powershell",
     ".cmd": "powershell",
 }
-_ARCHIVES = (
-    b"PK\x03\x04",
-    b"PK\x05\x06",
-    b"\x1f\x8b",
-    b"7z\xbc\xaf\x27\x1c",
-    b"Rar!\x1a",
-)
+_ARCHIVES = (b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b", b"7z\xbc\xaf'\x1c", b"Rar!\x1a")
 
 
 def _policy_pairs(pairs):
@@ -1015,10 +1005,25 @@ def _html_policy(text):
     return signals
 
 
-def _policy_toml(text):
-    if parser := _toml_parser():
-        return "toml", _policy_mapping(parser.loads(text))
-    return "missing_parser", ()
+def sqlite_schema_policy(text):
+    """Only grant structural coverage for bounded SQLite table declarations."""
+    if not 0 < len(text) <= 65536:
+        return "text_integrity", ()
+    import sqlglot as sql
+
+    try:
+        rows = sql.parse(text, read="sqlite", error_level=sql.ErrorLevel.RAISE)
+    except sql.errors.SqlglotError as exc:
+        raise ValueError("invalid SQLite schema") from exc
+    if 0 < len(rows) <= 64 and all(
+        isinstance(s, sql.exp.Create)
+        and s.kind == "TABLE"
+        and isinstance(s.this, sql.exp.Schema)
+        and not s.expression
+        for s in rows
+    ):
+        return "sqlite_schema", ()
+    return "text_integrity", ()
 
 
 def _policy_checks(text, language, suffix, row):
@@ -1034,7 +1039,9 @@ def _policy_checks(text, language, suffix, row):
         row["rules_checked"] = sum(1 for _ in _ignore_rules(text))
         return "gitignore", ()
     if suffix == ".toml":
-        return _policy_toml(text)
+        if parser := _toml_parser():
+            return "toml", _policy_mapping(parser.loads(text))
+        return "missing_parser", ()
     if suffix in {".yaml", ".yml", ".cff"}:
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
@@ -1140,7 +1147,7 @@ def _policy_plist(raw):
 _POLICY_CACHE_SCHEMA = "factory.file-policy-cache.v2"
 _POLICY_CACHE_FINGERPRINT = hashlib.sha256(
     json.dumps(
-        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v6", sorted(_POLICY_RULES.items())],
+        [_POLICY_CACHE_SCHEMA, "polyglot-xref-v7", sorted(_POLICY_RULES.items())],
         separators=(",", ":"),
     ).encode("utf-8")
 ).hexdigest()
@@ -1582,6 +1589,8 @@ def _policy_format(raw, name, row):
 
 
 def _named_policy(name, text, language, ext, row):
+    if name.endswith(".sqlite.sql"):
+        return sqlite_schema_policy(text)
     if ext == ".jsonl":
         return "json", _json_lines_policy(text, row)
     if name == "requirements.txt" or (

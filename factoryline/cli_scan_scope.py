@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 from hashlib import sha256
-from . import is_sha256_hex, protocol, workspace_advisor as advisor
+from . import PRIVATE_MCP_PATH, is_sha256_hex, protocol, workspace_advisor as advisor
 import hmac
 import json
 import sqlite3
@@ -28,6 +28,7 @@ from .deep_audit_io import (
     LANGUAGES,
     LIMIT,
     _source_bytes,
+    digest,
     local_file,
     strict_json,
 )
@@ -35,6 +36,33 @@ from .repo_coordination import (
     git_environment_without_overrides,
     run_workspace_git,
 )
+
+
+def flag_private_configs(selected, integrity):
+    """Report prohibited local configuration paths without reading their contents."""
+    for name in sorted(selected):
+        if PRIVATE_MCP_PATH.search(name):
+            integrity["findings"].append(
+                {
+                    "category": "credentials",
+                    "severity": "error",
+                    "code": "PRIVATE_MCP_CONFIG",
+                    "path": name,
+                    "line": 1,
+                    "message": "Remove the local MCP configuration from Git and rotate any exposed keys.",
+                }
+            )
+
+
+def _checked_language_paths(row, scan):
+    checked = verified_worker_paths(scan)
+    for lane in ("document_checks", "php", "workflow_checks", "database_checks"):
+        checked.update(row.get(lane, {}).get("files", {}))
+    for language in ("javascript", "typescript", "shell"):
+        evidence = row.get(language, {})
+        if evidence.get("state") == "PASS":
+            checked.update(evidence.get("inputs", {}))
+    return checked
 
 
 def _scan_merge_base(git):
@@ -150,66 +178,86 @@ def _lane_key(root, entry, engine, options, sources):
     return sha256(prep._prep_json(identity).encode()).hexdigest()
 
 
-def _verdict_connection(root):
-    path = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
-    db = sqlite3.connect(str(path), timeout=0.25, isolation_level=None)
-    try:
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA journal_mode=WAL")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS scan_verdicts_v1("
+class _VerdictConnection(sqlite3.Connection):
+    """Each scan owns its connection and checks the on-disk cache layout before reuse."""
+
+    def initialize(self):
+        super().execute("PRAGMA trusted_schema=OFF")
+        super().execute("PRAGMA journal_mode=WAL")
+        expected = (
+            "CREATE TABLE scan_verdicts_v1("
             "path TEXT, scope TEXT, body BLOB, tag BLOB, PRIMARY KEY(path,scope))"
         )
-        return db
-    except BaseException:
-        db.close()
-        raise
+        existing = self._definition()
+        if existing is None:
+            # A concurrent first writer can win between lookup and creation.
+            try:
+                super().execute(expected)
+            except sqlite3.OperationalError:
+                if self._definition() != (expected,):
+                    raise
+        elif existing != (expected,):
+            raise ValueError("Unexpected scan cache schema")
 
+    def _definition(self):
+        return (
+            super()
+            .execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='scan_verdicts_v1'"
+            )
+            .fetchone()
+        )
 
-def _cached_local_rows(db, key, scope, paths):
-    hits = {}
-    if not key:
+    def cached_rows(self, key, scope, paths):
+        hits = {}
+        if not key:
+            return hits
+        for name in paths:
+            row = (
+                super()
+                .execute(
+                    "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
+                    (name, scope),
+                )
+                .fetchone()
+            )
+            if row and all(isinstance(x, bytes) for x in row):
+                body, tag = row
+                mac = hmac.digest(
+                    key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
+                )
+                if hmac.compare_digest(mac, tag):
+                    hits[name] = json.loads(body)
         return hits
-    for name in paths:
-        row = db.execute(
-            "SELECT body,tag FROM scan_verdicts_v1 WHERE path=? AND scope=?",
-            (name, scope),
-        ).fetchone()
-        if row and all(isinstance(x, bytes) for x in row):
-            body, tag = row
-            mac = hmac.digest(
+
+    def record_result(self, key, scope, sources, row):
+        name = row.get("file") or row.get("rel_posix")
+        if (
+            name not in sources
+            or row.get("sha256") != sha256(sources[name]).hexdigest()
+        ):
+            raise ValueError("Unbound scan observation")
+        if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
+            body = prep._prep_json(row).encode()
+            tag = hmac.digest(
                 key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
             )
-            if hmac.compare_digest(mac, tag):
-                hits[name] = json.loads(body)
-    return hits
-
-
-def _record_local_result(db, key, scope, sources, row):
-    name = row.get("file") or row.get("rel_posix")
-    if name not in sources or row.get("sha256") != sha256(sources[name]).hexdigest():
-        raise ValueError("Unbound scan observation")
-    if key and row.get("state") not in {"ERROR", "INCOMPLETE", "INVALID"}:
-        body = prep._prep_json(row).encode()
-        tag = hmac.digest(
-            key, scope.encode() + name.encode() + b"\x00" + body, "sha256"
-        )
-        db.execute(
-            "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
-            (name, scope, body, tag),
-        )
-    return name
+            super().execute(
+                "INSERT OR REPLACE INTO scan_verdicts_v1 VALUES (?,?,?,?)",
+                (name, scope, body, tag),
+            )
+        return name
 
 
 def _dispatch_delta(root, db, prepared, sources, entry, engine, options, budget, hook):
     key = _scan_auth_key(root)
     scope = _lane_key(root, entry, engine, options, sources)
-    rows = _cached_local_rows(db, key, scope, sources)
+    rows = db.cached_rows(key, scope, sources)
     reused = len(rows)
     pending = [name for name in sources if name not in rows]
 
     def checkpoint(row):
-        name = _record_local_result(db, key, scope, sources, row)
+        name = db.record_result(key, scope, sources, row)
         if name not in pending or name in rows:
             raise ValueError("Unexpected scan row")
         rows[name] = row
@@ -264,7 +312,11 @@ def run_diff_first_scan(
         prune_missing=scope is None,
         captured=sources,
     )
-    with closing(_verdict_connection(root)) as db:
+    cache = prep._prep_db_path(root, ".factory/cache/scan_verdicts.sqlite3")
+    with closing(
+        _VerdictConnection(str(cache), timeout=0.25, isolation_level=None)
+    ) as db:
+        db.initialize()
         rows, reused, result = _dispatch_delta(
             root,
             db,
@@ -789,6 +841,91 @@ def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
             static_only=scan.get("deep_audit") is None and not error,
         )
     return rows
+
+
+def unverified_suffixes(scan, paths, other):
+    """One uncovered path keeps the entire changed suffix open."""
+    verified = verified_worker_paths(scan)
+    groups = {}
+    for path in paths:
+        groups.setdefault(Path(path).suffix.lower() or "(no extension)", set()).add(
+            path
+        )
+    return [ext for ext in other if ext not in groups or not groups[ext] <= verified]
+
+
+def verified_worker_paths(scan):
+    """Recover scoped observations from a verified deep scan, never from display counts."""
+    if not scan.get("deep_audit") or "staged_scope" in scan or "commit_scope" in scan:
+        return set()
+    try:
+        return _verified_native_paths(scan)
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return set()
+
+
+def _verified_native_paths(scan):
+    lanes = scan["deep_audit"]["lanes"]
+    results = []
+    for key in ("native_worker_execution", "non_python_security"):
+        (lane,) = [item for item in lanes if item["measurement_id"] == key]
+        if (
+            lane["state"] != "REVIEW_REQUIRED"
+            or lane["measurement_state"] != lane["state"]
+        ):
+            return set()
+        results.append(lane["result"])
+    execution, native = results
+    security = scan["static_security"]
+    sources = native["sources"]
+    paths = _unique_coverage_paths([s["path"] for s in sources])
+    if (
+        not paths
+        or scan.get("static_security_error")
+        or not is_sha256_hex(scan["run_receipt_sha256"])
+        or execution["analysis_complete"] is not True
+        or execution["action_coverage"]["state"] != "VERIFIED"
+        or execution["gaps"] != []
+        or not is_sha256_hex(execution["manifest_sha256"])
+        or not is_sha256_hex(execution["authorization_sha256"])
+        or native["source_current"] is not True
+        or native["verification"] != "SCOPED"
+        or native["remaining_gaps"] != []
+        or native["languages"] != security["languages"]
+        or not (
+            digest(sources)
+            == native["candidate_sha256"]
+            == execution["candidate_sha256"]
+            == security["candidate_sha256"]
+        )
+    ):
+        return set()
+    measured = set()
+    for worker in execution["lanes"]:
+        if worker["family"] == "static":
+            if not (observed := _native_static_paths(worker, paths)):
+                return set()
+            measured.update(observed)
+    # Repeat the inventory/policy/hash join using the signed candidate as input.
+    rows = _polyglot_coverage(scan, None, sources)
+    reported = protocol.worker_coverage_rows(scan["worker_coverage"])
+    if not rows or len(rows) != len(reported):
+        return set()
+    counts = {
+        r["language"]: r["sources"] for r in reported if r["state"] == "REVIEW_REQUIRED"
+    }
+    if any(
+        r["state"] != "REVIEW_REQUIRED" or counts.get(r["language"]) != r["sources"]
+        for r in rows
+    ):
+        return set()
+    covered = {
+        p
+        for g in native["languages"]
+        if g["language"] in counts
+        for p in g["covered_paths"]
+    }
+    return covered if covered <= measured else set()
 
 
 def _language_coverage(name, count, status, group, captured, policy):

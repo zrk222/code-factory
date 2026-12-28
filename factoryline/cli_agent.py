@@ -15,9 +15,15 @@ from pathlib import Path
 from typing import Any
 import sys
 
-from . import __version__
+from . import __version__, cli_wrap
 from .cli_wrap import (
+    _SHELL_TOOLS,
+    _check_dirty,
+    _found_nothing,
+    _js_worktree_matches as _js_worktree_matches,
+    _result_text,
     add_contract_parsers,
+    repo_untouched,
     run_contract_command,
     unchanged_check,
     _ide_marker,
@@ -29,7 +35,6 @@ from .platform_adapters import (
     governor_host_event,
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
-from .repo_coordination import _check_dirty
 from .failure_guidance import (
     _remember_run,
     _repeat_guard,
@@ -79,6 +84,7 @@ from .ide_playbook import (
 
 COMMAND_GROUP = "agent"
 OWNER = "agent-governance"
+_repo_untouched = partial(repo_untouched, _git_out)
 
 
 def _note_not_run():
@@ -105,7 +111,6 @@ def add_parser(sub: Any) -> None:
 _TRANSCRIPT_LIMIT = 64 * 1024 * 1024
 _EDIT_TOOLS = dict.fromkeys(("Edit", "Write", "MultiEdit"), "file_path")
 _EDIT_TOOLS["NotebookEdit"] = "notebook_path"
-_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 _DOC_SUFFIXES = frozenset({".md", ".mdx", ".markdown", ".rst", ".txt", ".adoc"})
 _CLAIMS = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -205,15 +210,6 @@ def _claims(text: str) -> list[str]:
     return found[:3]
 
 
-def _result_text(block: dict[str, Any]) -> str:
-    content = block.get("content")
-    if isinstance(content, list):
-        content = " ".join(
-            str(item.get("text", "")) for item in content if isinstance(item, dict)
-        )
-    return str(content or "")[-200_000:]
-
-
 def _verification_name(command: str) -> str | None:
     """Accept direct checks only. Never echo raw shell arguments into chat."""
     command = _STDERR_JOIN.sub("", command)
@@ -261,7 +257,7 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
         if clean and "|" not in command:
             kind = "clean"
-        if check_name.split()[0] in _CF_CHECK_TOOLS and not (passed or error):
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not passed:
             check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
     if _edits_nothing(command, _MUTATE):
@@ -271,25 +267,6 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         only = targets and not _MUTATE.search(_REDIRECT.sub(" ", text))
         return ("edit", f"{name} {short}", targets if only else "")
     return None
-
-
-def _found_nothing(name: str, output: str) -> bool:
-    """A `factory check` that reported NO_CHANGES, which verifies no code."""
-    with contextlib.suppress(ValueError, AttributeError, RecursionError):
-        report = json.loads(output[output.find("{") :])
-        return name == "factory check" and report.get("verdict") == "NO_CHANGES"
-    return False
-
-
-def _repo_untouched(edit: tuple, root: Path) -> bool:
-    """A shell edit that left no tracked, untracked or unpushed change behind."""
-    if edit[2] or edit[1].split()[0] not in _SHELL_TOOLS:
-        return False  # an editor tool, or a redirect into a project file
-    git = partial(_git_out, root)
-    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        ahead = git("rev-list", "-n1", "HEAD", "--not", "--remotes")
-        return not (ahead or _check_dirty(git, "HEAD"))
-    return False
 
 
 def _check_passed(name, output, response=None):
@@ -304,15 +281,34 @@ def _check_passed(name, output, response=None):
     return cf_verification_passed(name, output)
 
 
-def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
+def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
     blocks = [block for row in rows for block in _blocks(row)]
     results = {
         block.get("tool_use_id"): (block.get("is_error") is True, _result_text(block))
         for block in blocks
         if block["type"] == "tool_result"
     }
-    events = (_tool_event(b, results) for b in blocks if b["type"] == "tool_use")
-    return [event for event in events if event]
+    events, last, checks = [], None, []
+    for block in blocks:
+        if block["type"] != "tool_use" or not (event := _tool_event(block, results)):
+            continue
+        if _cf_check(event) or event[0] == "clean":
+            last = (len(events), results.get(block.get("id"), (True, ""))[1])
+            if event == ("verify", "factory check", True):
+                checks.append(last)
+        events.append(event)
+    if (
+        root
+        and last
+        and events[last[0]][2]
+        and (edits := cli_wrap.js_edits(root, events, _code_edit))
+    ):
+        kind, name, _ = events[last[0]]
+        if name != "factory check" or not cli_wrap._current_js_check(
+            root, last[1], edits, checks[:-1]
+        ):
+            events[last[0]] = (kind, name, False)
+    return events
 
 
 def _code_edit(event: tuple, root: Path) -> bool:
@@ -412,7 +408,7 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         }
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
-    events = _session_events(rows) if claims or strict else []
+    events = _session_events(rows, root if strict else None) if claims or strict else []
     problem = (_cf_check_problem(events, root) if strict else None) or (
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )

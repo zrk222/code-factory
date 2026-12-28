@@ -112,7 +112,12 @@ def source_language(name: str, raw: bytes) -> str:
     if raw.startswith(b"#!"):
         line_end = raw.find(b"\n")
         return _interpreter_language(raw if line_end < 0 else raw[:line_end])
-    if base in {".npmrc", ".vscodeignore", "manifest.in", "env.example"}:
+    if base.endswith(".sqlite.sql") or base in {
+        ".npmrc",
+        ".vscodeignore",
+        "manifest.in",
+        "env.example",
+    }:
         return "configuration"
     if base in DATA_BASENAMES:
         return "data"
