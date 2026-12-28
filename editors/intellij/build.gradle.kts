@@ -140,7 +140,7 @@ plugins {
 }
 
 group = "app.factoryline"
-version = "2.1.0"
+version = "2.1.1"
 
 // Keep release task inputs configuration-cache safe. Do not resolve the
 // Project from a task action: Gradle 9.5 treats that as a release-gate error.
