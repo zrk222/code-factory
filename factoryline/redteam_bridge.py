@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from . import PRIVATE_MCP_RULES
+
 
 def _urllib_modules():
     import urllib.error
@@ -236,7 +238,6 @@ def _wire_git(root, *args):
 
 
 def _wiring_inputs(root, in_git):
-    from . import PRIVATE_MCP_RULES
     from .cli_setup_plan import _read
     from .contract import write_atomic_bytes
 

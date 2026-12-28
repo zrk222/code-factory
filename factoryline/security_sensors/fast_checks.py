@@ -30,6 +30,7 @@ import plistlib
 import posixpath
 import re
 import time
+import tomllib
 from typing import Any
 
 from .. import runtime_audit_common as _runtime_audit_common
@@ -161,14 +162,7 @@ def _staged_text_problem(
 
 
 def _toml_parser():
-    try:
-        import tomllib as toml
-    except ImportError:  # Python 3.10
-        try:
-            import tomli as toml
-        except ImportError:
-            return None
-    return toml
+    return tomllib
 
 
 def _staged_limit(kind, checked, limit, toml):
@@ -593,13 +587,7 @@ _POLICY_KINDS = {
     ".bat": "powershell",
     ".cmd": "powershell",
 }
-_ARCHIVES = (
-    b"PK\x03\x04",
-    b"PK\x05\x06",
-    b"\x1f\x8b",
-    b"7z\xbc\xaf\x27\x1c",
-    b"Rar!\x1a",
-)
+_ARCHIVES = (b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b", b"7z\xbc\xaf'\x1c", b"Rar!\x1a")
 
 
 def _policy_pairs(pairs):
@@ -1017,10 +1005,25 @@ def _html_policy(text):
     return signals
 
 
-def _policy_toml(text):
-    if parser := _toml_parser():
-        return "toml", _policy_mapping(parser.loads(text))
-    return "missing_parser", ()
+def sqlite_schema_policy(text):
+    """Only grant structural coverage for bounded SQLite table declarations."""
+    if not 0 < len(text) <= 65536:
+        return "text_integrity", ()
+    import sqlglot as sql
+
+    try:
+        rows = sql.parse(text, read="sqlite", error_level=sql.ErrorLevel.RAISE)
+    except sql.errors.SqlglotError as exc:
+        raise ValueError("invalid SQLite schema") from exc
+    if 0 < len(rows) <= 64 and all(
+        isinstance(s, sql.exp.Create)
+        and s.kind == "TABLE"
+        and isinstance(s.this, sql.exp.Schema)
+        and not s.expression
+        for s in rows
+    ):
+        return "sqlite_schema", ()
+    return "text_integrity", ()
 
 
 def _policy_checks(text, language, suffix, row):
@@ -1036,7 +1039,9 @@ def _policy_checks(text, language, suffix, row):
         row["rules_checked"] = sum(1 for _ in _ignore_rules(text))
         return "gitignore", ()
     if suffix == ".toml":
-        return _policy_toml(text)
+        if parser := _toml_parser():
+            return "toml", _policy_mapping(parser.loads(text))
+        return "missing_parser", ()
     if suffix in {".yaml", ".yml", ".cff"}:
         return "yaml", _policy_yaml(text)
     if suffix in {".xml", ".csproj", ".props", ".targets", ".svg"}:
@@ -1585,8 +1590,6 @@ def _policy_format(raw, name, row):
 
 def _named_policy(name, text, language, ext, row):
     if name.endswith(".sqlite.sql"):
-        from ..migration import sqlite_schema_policy
-
         return sqlite_schema_policy(text)
     if ext == ".jsonl":
         return "json", _json_lines_policy(text, row)

@@ -6557,7 +6557,7 @@ def test_staged_sqlite_contract_requires_consistent_sources(tmp_path):
 
 def test_sqlite_schema_policy_requires_table_declarations_and_valid_columns():
     from factoryline.intent_quality import database_structure
-    from factoryline.migration import sqlite_schema_policy
+    from factoryline.security_sensors.fast_checks import sqlite_schema_policy
 
     schema = "CREATE TABLE sample(id INTEGER PRIMARY KEY);"
     assert sqlite_schema_policy(schema) == ("sqlite_schema", ())
@@ -6633,10 +6633,14 @@ def test_staged_mixed_language_checks_require_separate_current_results(
     valid = first_lap._staged_node_result(
         {"b.js": blobs["b.js"]}, "a" * 64, "isolated-syntax-check"
     )
+    assert not assembly_process.staged_lane_matches(
+        ["other.js"], {"b.js": blobs["b.js"]}, valid
+    )
     for change in (
         {},
         {"inputs": {}},
         {"checked": True},
+        {"checked": 2},
         {"state": "FAIL"},
         {"inputs": {"b.js": "b" * 64}},
     ):

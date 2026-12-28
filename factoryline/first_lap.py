@@ -1912,10 +1912,16 @@ def _staged_node_configured(key):
     return os.getenv(env) and os.getenv(env + "_SHA256")
 
 
+def _staged_language_scope(compiler, row, scan):
+    if compiler and row.get("omitted") == 0 and row.get("pattern_state") == "OK":
+        return scan.get("staged_scope")
+    return None
+
+
 def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
     """Discharge only the matching language check. All other gates remain independent."""
     other = _remaining_workflow_gaps(other, paths, row, scan, compiler, policy)
-    if compiler and row.get("omitted") == 0 and row.get("pattern_state") == "OK":
+    if scope := _staged_language_scope(compiler, row, scan):
         lanes = (
             ("typescript", {".ts"}, _isolated_ts_source, _compile_staged_typescript),
             ("javascript", _JS_SUFFIXES, _isolated_js_source, _check_staged_javascript),
@@ -1925,22 +1931,11 @@ def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
             if set(suffixes).isdisjoint(other) or not _staged_node_configured(key):
                 continue
             names = [p for p in paths if Path(p).suffix.lower() in suffixes]
-            if not scan.get("staged_scope") or not 0 < len(names) <= min(
-                32, row.get("pattern_files", 0)
-            ):
+            if not 0 < len(names) <= min(32, row.get("pattern_files", 0)):
                 continue
-            blobs = _staged_source_blobs(
-                *compiler, names, scan["staged_scope"], predicate, key
-            )
+            blobs = _staged_source_blobs(*compiler, names, scope, predicate, key)
             result = check(blobs, *compiler)
-            inputs = {p: sha256(b).hexdigest() for p, b in blobs.items()}
-            if (
-                isinstance(result, dict)
-                and type(result.get("checked")) is int
-                and result.get("state") == "PASS"
-                and result["checked"] == len(names) == len(inputs)
-                and result.get("inputs") == inputs
-            ):
+            if assembly_process.staged_lane_matches(names, blobs, result):
                 row[key] = result
                 other = [ext for ext in other if ext not in suffixes]
     if other:

@@ -764,9 +764,12 @@ def _comment_observations(saved, inputs, shapes=None):
 def _return_shapes(root, retained, snapshots):
     """Bind every byte except decimal digits in plain module function returns."""
     shapes = {}
+    if not snapshots:
+        return shapes
     for path, data in retained.items():
         if (
-            path.name == "__init__.py"
+            snapshots.get(path) is None
+            or path.name == "__init__.py"
             or b"coding:" in data
             or b"coding=" in data
             or b"\r" in data.replace(b"\r\n", b"")
@@ -843,6 +846,7 @@ def _return_peers(previous, shapes, prescan, sources, snapshots):
     edits = [b["path"] for a, b in zip(sources, current, strict=True) if a != b]
     if (
         not safe
+        or any(snapshots.get(root / row["path"]) is None for row in current)
         or len(edits) != 1
         or shapes.get(edits[0]) != previous.get(edits[0], "")
     ):

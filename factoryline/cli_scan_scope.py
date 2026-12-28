@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 from hashlib import sha256
-from . import is_sha256_hex, protocol, workspace_advisor as advisor
+from . import PRIVATE_MCP_PATH, is_sha256_hex, protocol, workspace_advisor as advisor
 import hmac
 import json
 import sqlite3
@@ -28,6 +28,7 @@ from .deep_audit_io import (
     LANGUAGES,
     LIMIT,
     _source_bytes,
+    digest,
     local_file,
     strict_json,
 )
@@ -35,6 +36,33 @@ from .repo_coordination import (
     git_environment_without_overrides,
     run_workspace_git,
 )
+
+
+def flag_private_configs(selected, integrity):
+    """Report prohibited local configuration paths without reading their contents."""
+    for name in sorted(selected):
+        if PRIVATE_MCP_PATH.search(name):
+            integrity["findings"].append(
+                {
+                    "category": "credentials",
+                    "severity": "error",
+                    "code": "PRIVATE_MCP_CONFIG",
+                    "path": name,
+                    "line": 1,
+                    "message": "Remove the local MCP configuration from Git and rotate any exposed keys.",
+                }
+            )
+
+
+def _checked_language_paths(row, scan):
+    checked = verified_worker_paths(scan)
+    for lane in ("document_checks", "php", "workflow_checks", "database_checks"):
+        checked.update(row.get(lane, {}).get("files", {}))
+    for language in ("javascript", "typescript", "shell"):
+        evidence = row.get(language, {})
+        if evidence.get("state") == "PASS":
+            checked.update(evidence.get("inputs", {}))
+    return checked
 
 
 def _scan_merge_base(git):
@@ -837,8 +865,6 @@ def verified_worker_paths(scan):
 
 
 def _verified_native_paths(scan):
-    from .deep_audit_io import digest
-
     lanes = scan["deep_audit"]["lanes"]
     results = []
     for key in ("native_worker_execution", "non_python_security"):

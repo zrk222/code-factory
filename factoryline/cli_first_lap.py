@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import hashlib
 import json
 import re
 import sys
+from fnmatch import fnmatchcase
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import cli_scan_delta, cli_scan_scope
-from .cli_scan_scope import _scan_partition, unverified_suffixes, verified_worker_paths
+from .cli_scan_scope import (
+    _scan_partition,
+    unverified_suffixes,
+    _checked_language_paths,
+)
+from .cli_scan_delta import _non_python_suffixes, _database_inputs
 from .repo_coordination import (
     CheckDeadline,
     UnknownCheckBase,
@@ -34,6 +41,7 @@ from .cli_setup_plan import extra_check_blocks
 from .failure_guidance import _running_check, nothing_staged, print_database_notes
 from .proof_delta_telemetry import _pattern_status
 from .cli_quality import (
+    _review_security_evidence,
     add_scan_parser as add_scan_parser,
     _scan_review_requested as _scan_review_requested,
     _scan_preferences as _scan_preferences,
@@ -644,17 +652,6 @@ def _check_scan(scan, staged):
     return row
 
 
-def _checked_language_paths(row, scan):
-    checked = verified_worker_paths(scan)
-    for lane in ("document_checks", "php", "workflow_checks", "database_checks"):
-        checked.update(row.get(lane, {}).get("files", {}))
-    for language in ("javascript", "typescript", "shell"):
-        evidence = row.get(language, {})
-        if evidence.get("state") == "PASS":
-            checked.update(evidence.get("inputs", {}))
-    return checked
-
-
 def _check_static_actions(row, scan, paths=()):
     actions = []
     state = row["static_state"]
@@ -701,55 +698,6 @@ def _check_static_actions(row, scan, paths=()):
             "Check static coverage, file limits and parse errors with factory scan."
         )
     return actions
-
-
-def _non_python_suffixes(paths):
-    return sorted({Path(p).suffix.lower() or "(no extension)" for p in paths} - {".py"})
-
-
-def _database_inputs(other, paths, row, scan, compiler):
-    """Use only parser-verified SQLite declarations from this exact index."""
-    row.pop("database_checks", None)
-    db = scan.get("static_security", {}).get("database_context") or {}
-    if (
-        not compiler
-        or db.get("status") != "COMPLETE"
-        or db.get("gaps") != []
-        or db.get("dialect") != "sqlite"
-        or row.get("omitted") != 0
-        or not scan.get("staged_scope")
-    ):
-        return other
-    from .first_lap import _staged_source_blobs
-
-    names = [
-        p
-        for p in paths
-        if p == "factory.database.json" or p.lower().endswith(".sqlite.sql")
-    ]
-    if not 0 < len(names) <= 32:
-        return other
-    pins = {s["path"]: s["sha256"] for s in db.get("configuration_sources", [])}
-    policy = row.get("file_policy") or {}
-    if policy.get("state") != "OBSERVED" or policy.get("gaps") != 0:
-        return other
-    checked = {
-        s["path"]: s.get("sha256")
-        for s in policy["files"]
-        if s.get("handling")
-        == ("json" if s["path"] == "factory.database.json" else "sqlite_schema")
-    }
-    if not all(pins.get(p) and pins[p] == checked.get(p) for p in names):
-        return other
-    blobs = _staged_source_blobs(
-        *compiler, names, scan["staged_scope"], None, "database"
-    )
-    inputs = {p: hashlib.sha256(raw).hexdigest() for p, raw in blobs.items()}
-    if inputs != {p: pins[p] for p in names}:
-        return other
-    row["database_checks"] = dict(files=inputs, dialect="sqlite", worker_credit=False)
-    remaining = _non_python_suffixes(set(paths) - set(inputs))
-    return [s for s in other if s in remaining]
 
 
 def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
@@ -1936,7 +1884,6 @@ def _daily_inputs(args, root, deadline, report):
         rows = []
         snapshot = _check_snapshot(root, deadline, args.since, args.trust_tests, rows)
         report["snapshot"] = snapshot
-        from .cli_quality import _review_security_evidence
 
         _review_security_evidence(args, root, report, snapshot)
         rules = _check_policy(root, deadline, snapshot)
@@ -1976,7 +1923,6 @@ def _recheck_inputs(args, root, deadline, report, snapshot):
             raise ValueError(
                 "Scanner or Git configuration changed. Restart the watcher."
             )
-        from .cli_quality import _review_security_evidence
 
         _review_security_evidence(args, root, report, snapshot)
     finally:
@@ -2720,18 +2666,7 @@ def _scan_staged(args: Any) -> dict:
                 deps=False,
                 captured={packet["path"]: packet["sha256"] for packet in packets},
             )
-    for name in sorted(selected):
-        if PRIVATE_MCP_PATH.search(name):
-            integrity["findings"].append(
-                {
-                    "category": "credentials",
-                    "severity": "error",
-                    "code": "PRIVATE_MCP_CONFIG",
-                    "path": name,
-                    "line": 1,
-                    "message": "Remove the local MCP configuration from Git and rotate any exposed keys.",
-                }
-            )
+    cli_scan_scope.flag_private_configs(selected, integrity)
     result["text_integrity"] = integrity
     result["commit_scope" if commits else "staged_scope"] = {
         **(
@@ -3058,7 +2993,6 @@ def _review_and_scan(args, interactive, baseline):
 
 def _render_human_scan(args, result, code, elapsed):
     from .cli_review_surfaces import _print_fix_hint, _remember_findings
-    from fnmatch import fnmatchcase
 
     cli_scan_delta.print_delta(result)
     cli_scan_scope.print_changed(result, elapsed)
@@ -3402,7 +3336,6 @@ class FactoryParser(argparse.ArgumentParser):
 
 def friendly_parse_error(parser: Any, message: str) -> str:
     """Point a typo at the closest command or flag instead of listing every choice."""
-    import difflib
 
     prog = parser.prog
     choice = re.search(
@@ -3443,8 +3376,6 @@ def _subcommand(parser: Any, token: str) -> Any:
 
 
 def _unknown_flag_message(parser: Any, message: str) -> tuple[str, str]:
-    import difflib
-
     target = parser
     for token in getattr(parser, "factory_argv", None) or []:
         child = _subcommand(target, token)

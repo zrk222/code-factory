@@ -9,6 +9,7 @@ import atexit
 import hashlib
 import json
 import ctypes
+from ctypes import wintypes
 import errno
 import os
 import math
@@ -44,9 +45,16 @@ _ISSUE_CONTROL_ENV = frozenset(
 )
 
 
+_WINDOWS_ERRORS = (AttributeError, OSError, TypeError, ValueError)
+
+
+def _valid_pid(pid):
+    return type(pid) is int and 0 < pid <= 0xFFFFFFFF
+
+
 def _process_creation_identity(pid) -> str | None:
     """Observe creation identity, never signalling or authorizing later PID use."""
-    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+    if not _valid_pid(pid):
         return None
     if os.name == "nt":
         return _windows_process_creation_identity(pid)
@@ -61,7 +69,7 @@ def _process_creation_identity(pid) -> str | None:
 
 def _process_identity_absent(pid, creation) -> bool:
     """Prove a recorded process exited; any ambiguity is False and never signals."""
-    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+    if not _valid_pid(pid):
         return False
     if not isinstance(creation, str) or not 1 <= len(creation) <= 256:
         return False
@@ -85,11 +93,8 @@ def _linux_identity_absent(pid: int, parts: list[str]) -> bool:
         text = _bounded_identity_text(Path(f"/proc/{pid}/stat"), 4096)
     except FileNotFoundError:
         return True
-    opening, closing = text.find("("), text.rfind(")")
-    fields = text[closing + 1 :].split()
-    if opening < 1 or closing <= opening or text[:opening].strip() != str(pid):
-        return False
-    if len(fields) < 20 or not fields[19].isdecimal():
+    fields = _linux_stat_fields(text, pid)
+    if not fields or not fields[19].isdecimal():
         return False
     # A later start time proves PID reuse; Z/X proves the recorded process exited.
     return fields[19] != parts[3] or fields[0] in {"Z", "X", "x"}
@@ -100,8 +105,6 @@ def _windows_last_error() -> int:
 
 
 def _windows_creation_ticks(kernel32, handle) -> int | None:
-    from ctypes import wintypes
-
     times = [wintypes.FILETIME() for _ in range(4)]
     if not kernel32.GetProcessTimes(handle, *map(ctypes.byref, times)):
         return None
@@ -135,12 +138,17 @@ def _bounded_identity_text(path: Path, limit: int) -> str:
     return text.strip()
 
 
-def _linux_stat_start_ticks(text: str, pid: int) -> str | None:
+def _linux_stat_fields(text: str, pid: int) -> list[str]:
     opening, closing = text.find("("), text.rfind(")")
     if opening < 1 or closing <= opening or text[:opening].strip() != str(pid):
-        return None
+        return []
     fields = text[closing + 1 :].split()
-    if len(fields) < 20 or fields[0] not in set("RSDTtWPI"):
+    return fields if len(fields) >= 20 else []
+
+
+def _linux_stat_start_ticks(text: str, pid: int) -> str | None:
+    fields = _linux_stat_fields(text, pid)
+    if not fields or fields[0] not in set("RSDTtWPI"):
         return None
     ticks = fields[19]
     return ticks if ticks.isascii() and ticks.isdecimal() and int(ticks) > 0 else None
@@ -160,8 +168,6 @@ def _linux_creation_observation(pid: int) -> str | None:
 
 
 def _windows_identity_api():
-    from ctypes import wintypes
-
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -177,8 +183,7 @@ def _windows_identity_api():
 
 
 def _windows_process_creation_identity(pid) -> str | None:
-    """Observe an opened Windows process without granting signal authority."""
-    if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+    if not _valid_pid(pid):
         return None
     try:
         kernel32 = _windows_identity_api()
@@ -190,7 +195,7 @@ def _windows_process_creation_identity(pid) -> str | None:
         finally:
             if not kernel32.CloseHandle(handle):
                 raise OSError("process identity handle closure failed")
-    except (AttributeError, OSError, TypeError, ValueError):
+    except _WINDOWS_ERRORS:
         return None
 
 
@@ -215,8 +220,6 @@ WINDOWS_CREATE_NEW_PROCESS_GROUP = getattr(
 
 @dataclass(frozen=True)
 class _PosixProcess:
-    """One PID identity and lineage observation from the native process table."""
-
     pid: int
     ppid: int
     pgid: int
@@ -224,7 +227,7 @@ class _PosixProcess:
 
 
 class _CleanupUnit:
-    """The OS-owned unit used to observe and terminate one process tree."""
+    """OS-owned process tree."""
 
     def __init__(
         self,
@@ -242,7 +245,6 @@ class _CleanupUnit:
         self.snapshot_total: int | None = None
 
     def close(self) -> None:
-        """Close the native cleanup handles after process exit is observed."""
         if os.name != "nt" or self.job_handle is None:
             return
         members, self.members = self.members or [], []
@@ -255,12 +257,9 @@ class _CleanupUnit:
 
 
 def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
-    """Create and bind a kill-on-close Windows Job Object to *child*."""
     if os.name != "nt":
         return None, None
     try:
-        from ctypes import wintypes
-
         kernel32 = _windows_identity_api()
         kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
         kernel32.CreateJobObjectW.restype = wintypes.HANDLE
@@ -311,7 +310,7 @@ def _windows_job(child: subprocess.Popen) -> tuple[int | None, str | None]:
         error = ctypes.get_last_error()
         kernel32.CloseHandle(handle)
         return None, f"{step} failed: {error}"
-    except (AttributeError, OSError, TypeError, ValueError) as error:
+    except _WINDOWS_ERRORS as error:
         return None, f"Windows Job Object setup failed: {error}"
 
 
@@ -325,7 +324,7 @@ def _resume_windows_process(child: subprocess.Popen) -> tuple[bool, str | None]:
         resume.argtypes = [ctypes.c_void_p]
         resume.restype = ctypes.c_long
         status = int(resume(child._handle))
-    except (AttributeError, OSError, TypeError, ValueError) as error:
+    except _WINDOWS_ERRORS as error:
         return False, f"Windows suspended-process resume unavailable: {error}"
     if status != 0:
         return False, f"NtResumeProcess failed: NTSTATUS {status}"
@@ -371,7 +370,6 @@ def _posix_group_members(pgid: int) -> set[int] | None:
 
 
 def _posix_group_status(pgid: int) -> bool | None:
-    """Return true when no process remains in a POSIX group."""
     members = _posix_group_members(pgid)
     if members is not None:
         return not members
@@ -404,7 +402,6 @@ def _parse_posix_processes(output: str) -> dict[int, _PosixProcess] | None:
 
 
 def _posix_processes() -> dict[int, _PosixProcess] | None:
-    """Read stable-enough native PID lineage for this short-lived invocation."""
     if os.name == "nt":
         return None
     try:
@@ -476,7 +473,7 @@ def _observe_descendants(
 
 
 def _escaped_descendant_status(unit: _CleanupUnit) -> bool | None:
-    """Return false for a still-live observed descendant outside the cleanup group."""
+    """Detect surviving descendants outside the group."""
     if os.name == "nt" or not unit.observed_descendants:
         return True
     processes = _posix_processes()
@@ -503,7 +500,6 @@ class _JobMembers(ctypes.Structure):
 
 
 def _windows_job_query(job_handle: int | None, kind: int, value) -> None:
-    """Fill *value* with Job Object state or raise ``OSError``."""
     if os.name != "nt" or job_handle is None:
         raise OSError("no Job Object")
     query = ctypes.WinDLL("kernel32").QueryInformationJobObject
@@ -513,16 +509,15 @@ def _windows_job_query(job_handle: int | None, kind: int, value) -> None:
 
 
 def _windows_job_counts(job_handle: int | None) -> tuple[int, int] | None:
-    """Read lifetime membership and active count from one accounting snapshot."""
     try:
         _windows_job_query(job_handle, 1, value := _JobAccounting())
         return value.counts[1], value.counts[2]
-    except (AttributeError, OSError, TypeError, ValueError):
+    except _WINDOWS_ERRORS:
         return None
 
 
 def _windows_open_member(kernel32, job_handle: int, pid: int) -> int | None:
-    """Open one job member; ``None`` means it already exited or left the PID."""
+    """Return None for exited or replaced members."""
     handle = kernel32.OpenProcess(0x00101000, False, pid)
     if not handle and ctypes.get_last_error() == 87:  # no such process
         return None
@@ -556,7 +551,7 @@ def _windows_job_members(job_handle: int) -> list[int] | None:
             if handle := _windows_open_member(kernel32, job_handle, pid):
                 members.append(handle)
         return members
-    except (AttributeError, OSError, TypeError, ValueError):
+    except _WINDOWS_ERRORS:
         _close_windows_handles(members)
         return None
 
@@ -585,7 +580,6 @@ def _windows_snapshot(unit: _CleanupUnit, counts: tuple[int, int] | None) -> Non
 
 
 def _windows_members_exited(members: list[int] | None) -> bool | None:
-    """Return whether every opened job member has finished exiting."""
     if not members:
         return None if members is None else True
     wait = _windows_identity_api().WaitForSingleObject
@@ -595,7 +589,6 @@ def _windows_members_exited(members: list[int] | None) -> bool | None:
 def _drain(
     stream, output: bytearray, failed: threading.Event, limit: int, on_line=None
 ) -> None:
-    """Drain a pipe without retaining output beyond its configured byte budget."""
     try:
         read = stream.read if on_line is None else stream.readline
         while chunk := read(READ_CHUNK_BYTES if on_line is None else limit + 1):
@@ -630,7 +623,6 @@ def _taskkill_tree(pid: int) -> None:
 
 
 def _emergency_terminate(child: subprocess.Popen) -> None:
-    """Best-effort fallback used when the cleanup unit cannot be created."""
     try:
         if os.name == "nt":
             _taskkill_tree(child.pid)
@@ -655,7 +647,6 @@ def _launch(
     env: dict[str, str] | None = None,
     stdin: BinaryIO | int = subprocess.DEVNULL,
 ) -> tuple[subprocess.Popen | None, _CleanupUnit | None, str | None]:
-    """Start a command and bind it to a process-group or Job Object."""
     options = (
         {
             "creationflags": WINDOWS_CREATE_NO_WINDOW
@@ -693,7 +684,6 @@ def _launch(
 
 
 def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
-    """Return true only when the root and every observable member have exited."""
     if child.poll() is None:
         return False
     if os.name == "nt":
@@ -712,7 +702,6 @@ def _unit_status(child: subprocess.Popen, unit: _CleanupUnit) -> bool | None:
 
 
 def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
-    """Request termination of the bound cleanup unit without unbounded waits."""
     clean = True
     # Capture children that called setsid before killing the group erases parentage.
     _observe_descendants(child, unit, force=True)
@@ -745,7 +734,6 @@ def _terminate_unit(child: subprocess.Popen, unit: _CleanupUnit) -> bool:
 def _await_cleanup(
     child: subprocess.Popen, unit: _CleanupUnit, *, terminate: bool
 ) -> bool:
-    """Observe root and cleanup-unit exit within the ten-second hard bound."""
     if terminate:
         _terminate_unit(child, unit)
     deadline = time.monotonic() + CLEANUP_TIMEOUT_SECONDS
@@ -762,14 +750,12 @@ def _await_cleanup(
 
 
 def _stop(child: subprocess.Popen, unit: _CleanupUnit | None = None) -> bool:
-    """Terminate only the bound unit and require observable exit of all members."""
     cleanup = unit or _CleanupUnit(pgid=child.pid)
     status = _unit_status(child, cleanup)
     return _await_cleanup(child, cleanup, terminate=status is not True)
 
 
 def _measure_call(name: str, operation: Callable, *args, **kwargs):
-    """Measure one existing operation through shared lifecycle telemetry."""
     from .ops_telemetry import _measure_call as measure
 
     return measure(name, operation, *args, **kwargs)
@@ -788,7 +774,6 @@ def _finish_and_close(child, unit, readers, outputs, reason):
 
 
 def _wait_briefly(child, readers, quantum: float = 0.01) -> None:
-    """Return as soon as the child exits or its output drains, using a tight 10 ms quantum."""
     if child.poll() is None:
         try:
             child.wait(timeout=quantum)
@@ -801,7 +786,6 @@ def _wait_briefly(child, readers, quantum: float = 0.01) -> None:
 
 
 def _monitor(child, unit, readers, failed, heartbeat, deadline: float) -> str:
-    """Wait for exit and pipe EOF, checking interruption throughout."""
     while True:
         _observe_descendants(child, unit)
         if failed.is_set():
@@ -820,7 +804,6 @@ def _monitor(child, unit, readers, failed, heartbeat, deadline: float) -> str:
 
 
 def _observe_started_child(observer, child, unit, readers, outputs) -> None:
-    """Share observation only; failures clean up the existing owned launch."""
     if observer is None:
         return
     try:
@@ -848,7 +831,6 @@ def _capture(value: bytes | str | None) -> bytes:
 
 
 def proof_child_environment() -> dict[str, str]:
-    """Keep tracker credentials in the control process."""
     return {
         key: value
         for key, value in os.environ.items()
@@ -924,7 +906,6 @@ def run_supervised_command(
 
 
 def _feed_stdin(stream: BinaryIO, data: bytes, failed: threading.Event) -> None:
-    """Send one in-memory input within the same deadline as both output streams."""
     try:
         with stream:
             if stream.write(data) != len(data):
@@ -1084,9 +1065,13 @@ _STAGED_WORKER_SCRIPT = (
 _WORKER_REPLY_LIMIT = 16 * 1024 * 1024 + 4096
 
 
-def _watch_entries(folder, deadline):
-    from .repo_coordination import _remaining
+def _remaining(deadline):
+    from .repo_coordination import _remaining as remaining
 
+    return remaining(deadline)
+
+
+def _watch_entries(folder, deadline):
     with os.scandir(folder) as entries:
         for item in sorted(entries, key=lambda e: e.name):
             if item.name == "__pycache__":
@@ -1101,8 +1086,6 @@ def _watch_entries(folder, deadline):
 
 
 def _source_digest(path, deadline):
-    from .repo_coordination import _remaining
-
     with open(path, "rb") as stream:
         file_hash = hashlib.sha256()
         while block := stream.read(131072):
@@ -1112,9 +1095,6 @@ def _source_digest(path, deadline):
 
 
 def _watch_package(folder, digest, deadline, batch_hash=None):
-    """Use the same ordered byte identity for watch reuse and worker restarts."""
-    from .repo_coordination import _remaining
-
     entries = _watch_entries(folder, deadline)
     while batch := list(islice(entries, 32)):
         # Bound the read-ahead even on large workstations. Stream larger files.
@@ -1137,7 +1117,6 @@ def _watch_package(folder, digest, deadline, batch_hash=None):
 
 
 def _scanner_stamp(folder, deadline):
-    """A changed extension, missing binary or failed batch cannot match Rust credit."""
     from importlib.util import find_spec
     from . import worker_budget as budget
 
@@ -1170,7 +1149,6 @@ def _drain_quietly(stream) -> None:
 
 
 def _read_reply(streams, root, deadline):
-    """Keep a blocked request write and the reply under one deadline."""
     writer, reader = streams
     box: list[str] = []
 
@@ -1200,8 +1178,6 @@ def _worker_result(reason: str, cleanup: bool, reply: dict | None = None) -> dic
 
 
 class _StagedScanWorker:
-    """Isolated offline staged scanner. Restart on code changes and verify tree exit."""
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
@@ -1318,8 +1294,6 @@ _SCAN_LAUNCH = _CHILD_LAUNCH + (
 
 
 def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed):
-    from .repo_coordination import _remaining
-
     if (
         command == "scan"
         and flags == ("--staged",)
@@ -1357,7 +1331,7 @@ def _spawn_check_child(root, deadline, command, flags, package, run_cli_detailed
 
 
 def _pinned_staged_node(root, *extra_paths, tool="NODE"):
-    """Verify pinned compiler and optional toolchain paths live outside the project."""
+    """Verify external compiler paths and pins."""
     key = f"FACTORY_STAGED_{tool}"
     node = Path(os.environ.get(key, ""))
     if any(
@@ -1376,14 +1350,39 @@ def _pinned_staged_node(root, *extra_paths, tool="NODE"):
     return node, pin
 
 
+def staged_lane_matches(names, blobs, result):
+    return (
+        isinstance(result, dict)
+        and type(result.get("checked")) is int
+        and result.get("state") == "PASS"
+        and result["checked"] == len(names) == len(blobs)
+        and blobs.keys() == set(names)
+        and result.get("inputs") == {p: sha256_hex(b) for p, b in blobs.items()}
+    )
+
+
+def _staged_compiler(tool, pin, args, target, deadline, error, *, raw=None):
+    result = run_cli_detailed(
+        str(tool),
+        args,
+        target,
+        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
+        stdin_bytes=raw,
+        timeout=min(10, _remaining(deadline)),
+        max_stream_bytes=4096,
+    )
+    if not result["ok"] or not result["cleanup_confirmed"] or _file_sha(tool) != pin:
+        raise ValueError(error)
+    return result
+
+
 def _check_staged_bash(blobs, root, deadline):
-    """Parse isolated index bytes only. POSIX mode does not establish portability."""
-    from .repo_coordination import _remaining
+    """Check index syntax only, without claiming portability."""
 
     bash, pin = _pinned_staged_node(root, tool="BASH")
-    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
     inputs = {}
     with tempfile.TemporaryDirectory(prefix="cf-bash-") as folder:
+        target = Path(folder).resolve()
         for name, raw in blobs.items():
             suffix = Path(name).suffix.lower()
             if (
@@ -1397,25 +1396,12 @@ def _check_staged_bash(blobs, root, deadline):
                 flags.append("--posix")
             if inputs and _file_sha(bash) != pin:
                 raise ValueError("Staged Bash executable changed.")
-            result = run_cli_detailed(
-                str(bash),
-                [*flags, "-n", "-s"],
-                Path(folder).resolve(),
-                env=env,
-                stdin_bytes=raw,
-                timeout=min(10, _remaining(deadline)),
-                max_stream_bytes=4096,
+            error = f"Staged Bash syntax or identity check failed for {name}."
+            result = _staged_compiler(
+                bash, pin, [*flags, "-n", "-s"], target, deadline, error, raw=raw
             )
-            if (
-                not result["ok"]
-                or not result["cleanup_confirmed"]
-                or result["stdout"]
-                or result["stderr"]
-                or _file_sha(bash) != pin
-            ):
-                raise ValueError(
-                    f"Staged Bash syntax or identity check failed for {name}."
-                )
+            if result["stdout"] or result["stderr"]:
+                raise ValueError(error)
             inputs[name] = sha256_hex(raw)
     return dict(
         state="PASS",
@@ -1428,35 +1414,22 @@ def _check_staged_bash(blobs, root, deadline):
 
 
 def _lint_staged_php(raw, root, deadline):
-    from .repo_coordination import _remaining
-
     php, pin = _pinned_staged_node(root, tool="PHP")
     with tempfile.TemporaryDirectory(prefix="cf-php-") as folder:
         target = Path(folder).resolve()
         unit = target / "unit.php"
         unit.write_bytes(raw)
-        result = run_cli_detailed(
-            str(php),
-            ["-n", "-l", "unit.php"],
-            target,
-            env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
-            timeout=min(10, _remaining(deadline)),
-            max_stream_bytes=4096,
+        error = "Staged PHP syntax or identity check failed."
+        result = _staged_compiler(
+            php, pin, ["-n", "-l", "unit.php"], target, deadline, error
         )
-        if (
-            not result["ok"]
-            or not result["cleanup_confirmed"]
-            or result["stdout"].strip() != b"No syntax errors detected in unit.php"
-            or _file_sha(php) != pin
-            or _file_sha(unit) != sha256_hex(raw)
-        ):
-            raise ValueError("Staged PHP syntax or identity check failed.")
+        expected = b"No syntax errors detected in unit.php"
+        if result["stdout"].strip() != expected or _file_sha(unit) != sha256_hex(raw):
+            raise ValueError(error)
     return pin
 
 
 def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
-    from .repo_coordination import _remaining
-
     flags = [
         "--permission",
         f"--allow-fs-read={target}",
@@ -1464,18 +1437,6 @@ def _run_staged_node(node, pin, target, deadline, args, error, expected=None):
         "--no-addons",
         "--max-old-space-size=256",
     ]
-    child = run_cli_detailed(
-        str(node),
-        flags + args,
-        target,
-        env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
-        timeout=min(10, _remaining(deadline)),
-        max_stream_bytes=4096,
-    )
-    if (
-        not child["ok"]
-        or not child["cleanup_confirmed"]
-        or (expected is not None and child["stdout"] != expected)
-        or _file_sha(node) != pin
-    ):
+    child = _staged_compiler(node, pin, flags + args, target, deadline, error)
+    if expected is not None and child["stdout"] != expected:
         raise ValueError(error)

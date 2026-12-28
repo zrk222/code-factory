@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
+import subprocess
+import time
+from functools import partial
 import json
 import re
 import sys
@@ -11,6 +16,17 @@ from typing import Any
 
 from .agent_contract import run_contract_command as run_contract_command
 
+
+from .repo_coordination import (
+    _check_digest,
+    _check_dirty,
+    _check_git,
+    _check_snapshot,
+    _staged_blob_digests,
+    workspace_path_without_links,
+)
+
+_SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
 
 _HARNESS_GUIDANCE = (
     "Initialize with hsf harness init NAME, then use hsf harness seed --from all --feature NAME for reviewed plans.",
@@ -341,3 +357,151 @@ def unchanged_check(output: str, message) -> bool:
         and re.fullmatch("[0-9a-f]{64}", str(prior[1])) is not None
         and row == json.loads(message(True, prior))
     )
+
+
+def _result_text(block: dict[str, Any]) -> str:
+    content = block.get("content")
+    if isinstance(content, list):
+        content = "\n".join(
+            str(item.get("text", "")) for item in content if isinstance(item, dict)
+        )
+    return str(content or "")[-200_000:]
+
+
+def _found_nothing(name: str, output: str) -> bool:
+    """A `factory check` that reported NO_CHANGES, which verifies no code."""
+    with contextlib.suppress(ValueError, AttributeError, RecursionError):
+        report = json.loads(output[output.find("{") :])
+        return name == "factory check" and report.get("verdict") == "NO_CHANGES"
+    return False
+
+
+def repo_untouched(git_out, edit: tuple, root: Path) -> bool:
+    """A shell edit that left no tracked, untracked or unpushed change behind."""
+    if edit[2] or edit[1].split()[0] not in _SHELL_TOOLS:
+        return False  # an editor tool, or a redirect into a project file
+    git = partial(git_out, root)
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        ahead = git("rev-list", "-n1", "HEAD", "--not", "--remotes")
+        return not (ahead or _check_dirty(git, "HEAD"))
+    return False
+
+
+_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
+def js_edits(root, events, code_edit):
+    """Include shell changes even when the command gives no literal target."""
+    edits = {}
+    shell = False
+    for index, event in enumerate(events):
+        if not code_edit(event, root):
+            continue
+        shell |= event[1].split()[0] in _SHELL_TOOLS
+        for path in (event[2],) if isinstance(event[2], str) else event[2]:
+            if Path(path).suffix.lower() in _JS_SUFFIXES:
+                with contextlib.suppress(ValueError):
+                    edits[(root / path).relative_to(root).as_posix()] = index
+    if edits or shell:
+        try:
+            status = _check_git(
+                root,
+                time.monotonic() + 5,
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+                "--",
+                *(":(icase)*" + suffix for suffix in _JS_SUFFIXES),
+            )
+            edits.update(
+                (row[3:].decode(), len(events)) for row in status.split(b"\0") if row
+            )
+        except (ValueError, OSError):
+            edits[""] = len(
+                events
+            )  # unreadable scope cannot prove an unidentified edit
+    return edits
+
+
+def _js_worktree_matches(root, inputs):
+    for name, digest in inputs.items():
+        path = workspace_path_without_links(root, Path(name))
+        if not path.is_file() or path.stat().st_size > 262144:
+            return False
+        with path.open("rb") as stream:
+            if hashlib.sha256(stream.read(262145)).hexdigest() != digest:
+                return False
+    return True
+
+
+def _js_receipt(output):
+    report = json.loads(output[output.index("{") :])
+    if report.get("scope") != "staged" or report.get("schema") != "factory.check.v1":
+        raise ValueError("Expected staged check")
+    _check_digest(report, "receipt_sha256")
+    (scan,) = [lane for lane in report["lanes"] if lane.get("lane") == "scan"]
+    js = scan["javascript"]
+    if scan.get("omitted") != 0 or js.get("profile") != "isolated-syntax-check":
+        raise ValueError("Incomplete JavaScript evidence")
+    paths = set(report["snapshot"]["paths"])
+    names = {p for p in paths if Path(p).suffix.lower() in _JS_SUFFIXES}
+    if (
+        len(names) > 32
+        or names != js["inputs"].keys()
+        or (names != paths and scan.get("complete") is not True)
+    ):
+        raise ValueError("Incomplete staged coverage")
+    return report["snapshot"], js["inputs"]
+
+
+def _committed_js(root, missing, edits, checks, head, deadline):
+    """Earlier receipts cover only unchanged, committed bytes after the last edit."""
+    covered = {}
+    for index, output in reversed(checks):
+        with contextlib.suppress(ValueError, TypeError, LookupError, RecursionError):
+            snapshot, inputs = _js_receipt(output)
+            if snapshot["head"] != head:
+                covered.update(
+                    {p: inputs[p] for p in missing & inputs.keys() if edits[p] < index}
+                )
+                missing -= covered.keys()
+        if not missing:
+            break
+    if missing or not _js_worktree_matches(root, covered):
+        return False
+    raw = _check_git(
+        root, deadline, "--literal-pathspecs", "ls-tree", "-z", head, "--", *covered
+    )
+    rows = []
+    for entry in raw.split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        if mode in (b"100644", b"100755") and kind == b"blob":
+            rows.append((path.decode(), oid.decode()))
+    hashes = _staged_blob_digests(root, deadline, rows, 262144, 32 * 262144)
+    return covered == {path: hashes[oid] for path, oid in rows}
+
+
+def _current_js_check(root, output, edits, checks):
+    """Bind Claude's staged JS proof to both the index and the edited paths."""
+    with contextlib.suppress(
+        OSError, ValueError, TypeError, LookupError, RecursionError
+    ):
+        reported, inputs = _js_receipt(output)
+        deadline, rows = time.monotonic() + 5, []
+        snapshot = _check_snapshot(root, deadline, None, False, rows)
+        if snapshot != reported:
+            return False
+        missing = edits.keys() - inputs.keys()
+        if missing and not _committed_js(
+            root, missing, edits, checks, snapshot["head"], deadline
+        ):
+            return False
+        selected = [(path, oid) for path, oid in rows if path in inputs]
+        hashes = _staged_blob_digests(root, deadline, selected, 262144, 32 * 262144)
+        return inputs == {
+            path: hashes[oid] for path, oid in selected
+        } and _js_worktree_matches(root, inputs)
+    return False
