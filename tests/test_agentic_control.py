@@ -4495,6 +4495,60 @@ def test_install_governor_ignore_preserves_user_policy_and_non_repos(tmp_path):
     assert marker.read_bytes() == b"/user-cache/\n"
 
 
+@pytest.mark.parametrize("suffix", ["", "-" + "a" * 24])
+@pytest.mark.parametrize("existing_policy", [False, True])
+def test_live_recheck_keeps_only_untracked_receipts_out_of_proof(
+    tmp_path, monkeypatch, suffix, existing_policy
+):
+    import time
+
+    from factoryline import live_activity as live
+    from factoryline.cli_agent import _check_preflight
+    from factoryline.deep_audit_io import _git_paths, _ignored_names
+    from factoryline.repo_coordination import _check_snapshot
+
+    root = _pushed_repo(tmp_path / "repo")
+    git = partial(subprocess.check_output, cwd=root)
+    git(["git", "config", "core.excludesFile", str(tmp_path / "empty")])
+    monkeypatch.setattr(live, "_scope", lambda: (suffix, "test"))
+    directory = root / ".factory" / ("live" + suffix)
+    policy = directory / ".gitignore"
+    if existing_policy:
+        directory.mkdir(parents=True)
+        policy.write_bytes(b"/.gitignore\n/local-only\n")
+    assert live.live_directory(root, create=True) == directory
+    receipt = directory / ("recheck-" + "b1" * 32 + ".json")
+    live.write_live_record(receipt, {"schema": "factory.live-recheck.v1"})
+    command = "factory check --since HEAD"
+    assert _check_preflight(command, root) is None
+    _check_snapshot(root, time.monotonic() + 10, "HEAD", False)
+    assert _git_paths(root) == ["app.py"]
+    if existing_policy:
+        assert policy.read_bytes() == b"/.gitignore\n/local-only\n"
+    else:
+        assert git(["git", "status", "--porcelain"]) == b""
+        assert _ignored_names(root) == []
+
+    for name in (
+        "recheck-user.json",
+        receipt.name[1:],
+        receipt.name + ".bak",
+        "recheck-" + "a" * 63 + ".json",
+        "recheck-" + "g" * 64 + ".json",
+    ):
+        other = directory / name
+        other.write_bytes(b"{}")
+        assert _check_preflight(command, root)
+        assert other.relative_to(root).as_posix() in _git_paths(root)
+        other.unlink()
+
+    git(["git", "add", "-f", receipt.relative_to(root).as_posix()])
+    assert _check_preflight(command, root)
+    assert receipt.relative_to(root).as_posix() in _git_paths(root)
+    with pytest.raises(ValueError, match="clean worktree"):
+        _check_snapshot(root, time.monotonic() + 10, "HEAD", False)
+
+
 @pytest.mark.parametrize("existing_policy", [False, True])
 def test_claude_push_governor_does_not_dirty_since_check(
     tmp_path, capsys, monkeypatch, existing_policy

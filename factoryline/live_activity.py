@@ -583,15 +583,9 @@ def _live_directory_at(workspace: Path, *, create: bool = False) -> Path:
     state = _local_directory(workspace / ".factory", create=create)
     directory = _local_directory(state / ("live" + _scope()[0]), create=create)
     if create and (workspace / ".git").exists():
-        from .repo_coordination import install_local_ignore
+        from .repo_coordination import LIVE_IGNORE, install_local_ignore
 
-        # Older workspaces already have a .factory/.gitignore. Never rewrite it.
-        install_local_ignore(
-            directory / ".gitignore",
-            b"/.gitignore\n/viewer.json\n/viewer-builds.json\n/viewer.lock\n"
-            b"/recheck.lock\n/telemetry.sqlite3*\n/panel.json\n/popup-[0-9]*.once\n/fleet-counts.json\n/bridge-report.json\n"
-            b"/operation-*.json\n/operation-*.daily\n/context/\n/checks/operation-????????????????????-*.json\n",
-        )
+        install_local_ignore(directory / ".gitignore", LIVE_IGNORE)
     return directory
 
 
