@@ -1,8 +1,10 @@
 # FactoryLine for IntelliJ Changelog
 
-## 2.1.0 - 2026-12-26
+## 2.1.1 - 2026-12-28
 
-- Declare the optional Web Browser (JCEF) dependency. From 2026.2 the JCEF classes live in that bundled plugin, so the Code Factory Live panel registers from an optional descriptor and the plugin keeps loading on an IDE without JCEF.
+- Declare the optional Web Browser (JCEF) dependency. From 2026.2 the JCEF classes live in that bundled plugin, so the Code Factory Live panel registers from an optional descriptor and the plugin keeps loading on an IDE without JCEF. Fixes the Plugin Verifier IDE-run failure that held 2.1.0 back.
+
+## 2.1.0 - 2026-12-26
 
 - Pair the editor with Code Factory core 0.56.2. Review unresolved checks in Live and rerun the affected check in the same workspace.
 - Install the CLI separately. The editor package grants no release approval.
