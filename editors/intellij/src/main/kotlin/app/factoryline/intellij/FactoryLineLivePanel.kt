@@ -146,9 +146,16 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
         }, 1, 2, TimeUnit.SECONDS)
     }
 
+    /**
+     * JCEF is an optional platform feature. From 2026.2 its classes live in the bundled
+     * Web Browser (JCEF) plugin instead of the core classloader, so a missing class means
+     * "no embedded Live panel" rather than a failure that reaches the IDE log.
+     */
+    private fun jcefAvailable(): Boolean = runCatching { JBCefApp.isSupported() }.getOrDefault(false)
+
     private fun canOpenAutomatically(): Boolean =
         !project.isDisposed && TrustedProjects.isProjectTrusted(project) &&
-            FactoryLineSettings.instance().autoOpenLive() && JBCefApp.isSupported()
+            FactoryLineSettings.instance().autoOpenLive() && jcefAvailable()
 
     private fun currentSignal(reopen: String? = null, continuing: String? = null): LivePanelSignal? {
         val root = project.basePath?.let(Path::of)?.toRealPath() ?: return null
@@ -196,7 +203,7 @@ class FactoryLineLivePanel(private val project: Project) : Disposable {
     /** Select the interactive Live content without activating the window or editor focus. */
     fun show(url: String, manual: Boolean = true): Boolean {
         val validUrl = StudioUrl.activity(url.substringBefore('?')) ?: return false
-        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !JBCefApp.isSupported()) return false
+        if (project.isDisposed || !TrustedProjects.isProjectTrusted(project) || !jcefAvailable()) return false
         if (manual) userDismissed = false
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(FactoryLineIds.TOOL_WINDOW) ?: return false
         allowedPort = URI(validUrl).port
