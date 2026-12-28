@@ -52,7 +52,7 @@ not turn a source merge into release approval.
 | Devin | `code-factory-evidence` plugin 2.1.1 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
 | OpenCode | Native `code-factory-opencode` plugin 2.1.1 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Muse | 2.1.1 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
-| Codex and Claude Code | Code Factory for LangGraph 2.1.1 | Local MCP plugin for core 0.56.3 | A local install does not establish directory approval |
+| Codex and Claude Code | Code Factory for LangGraph 2.1.1 | Local MCP plugin for core 0.56.4 | A local install does not establish directory approval |
 | Product Hunt | Product page, gallery, and YouTube link | Signed-in maker editor | Public page visibly reflects the new copy/media |
 
 ### Verify the release handoff
@@ -128,12 +128,16 @@ The owner-approved cooldown exception applies only to `vscode-v2.0.0` on VS Code
 Marketplace and Open VSX and `jetbrains-v2.0.0` on JetBrains Marketplace.
 All other release checks and the monthly cap remain in effect.
 
-### Core 0.56.3 candidate
+### Core 0.56.4 candidate
 
-The candidate package is `factoryline-code-factory==0.56.3`. Dispatch the
-protected core publisher with `core_only=true` and `cadence_exception_tag=v0.56.3`
+The candidate package is `factoryline-code-factory==0.56.4`. Dispatch the
+protected core publisher with `core_only=true` and `cadence_exception_tag=v0.56.4`
 only after the release checks pass. Confirm the PyPI hashes before updating
 the MCP Registry and Hugging Face.
+
+The owner approved a separate one-time cadence exception for core `v0.56.4` only.
+The `v0.56.3` tag stays intact. Its cadence exception cannot authorize this build.
+CI, release review, signatures and the protected PyPI publisher still apply.
 
 ### Core 0.56.2
 

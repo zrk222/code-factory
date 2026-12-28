@@ -4510,6 +4510,8 @@ def test_live_recheck_keeps_only_untracked_receipts_out_of_proof(
     root = _pushed_repo(tmp_path / "repo")
     git = partial(subprocess.check_output, cwd=root)
     git(["git", "config", "core.excludesFile", str(tmp_path / "empty")])
+    # A Windows sandbox can put the receipt beyond MAX_PATH for both add and status.
+    git(["git", "config", "--local", "core.longpaths", "true"])
     monkeypatch.setattr(live, "_scope", lambda: (suffix, "test"))
     directory = root / ".factory" / ("live" + suffix)
     policy = directory / ".gitignore"

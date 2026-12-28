@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.56.4 (2026-12-28)
+
+- **Live rechecks.** You can rerun a check without its new receipt blocking your next push. Tracked edits and unrelated files still count.
+- **Linux scans.** Code Factory checks for native threads before it forks. When it cannot safely fork, larger scans can still run in parallel using fresh worker processes.
+- **Wheel builds.** You can build from source when your temporary folder contains braces or dollar signs. The build keeps your existing caches and leaves stale files out of the wheel.
+
+This candidate includes the Claude Code, JavaScript and Python scan fixes from
+the 0.56.3 source tag. Check the [PyPI files](https://pypi.org/project/factoryline-code-factory/0.56.4/#files)
+before installing `factoryline-code-factory==0.56.4`. Restart editor sessions
+after upgrading and run `factory doctor --strict --json`.
+
 ## 0.56.3 (2026-12-28)
 
 - **Claude Code.** A push no longer leaves Governor files that block the next `factory check --since`. You can keep your own ignore rules. Tracked edits and unrelated files still count.
@@ -10,11 +21,8 @@
 - **JetBrains.** The Live panel uses the optional Web Browser plugin where available. IntelliJ 2025.2 keeps its built-in browser startup path.
 - **Other integrations.** VS Code, Open VSX, Muse, OpenCode, Devin, the session recorder and the LangGraph plugins target 2.1.1. Antigravity and the MCP descriptor follow core 0.56.3.
 
-### Upgrade and verification
-
-Check the [PyPI files](https://pypi.org/project/factoryline-code-factory/0.56.3/#files) before installing `factoryline-code-factory==0.56.3`. Restart editor sessions after upgrading and run `factory doctor --strict --json`. Store listings update separately.
-
-For 0.56.2, see the [local Claude Code workaround](docs/OVERVIEW.md#release-and-source-status). The patch does not require ignoring the entire `.factory/` directory.
+The 0.56.3 tag is retained for source history. The corrected package targets 0.56.4.
+For 0.56.2, see the [local Claude Code workaround](docs/OVERVIEW.md#release-and-source-status).
 
 ## 0.56.2 (2026-12-27)
 

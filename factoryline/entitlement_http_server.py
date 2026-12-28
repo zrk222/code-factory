@@ -992,7 +992,7 @@ def _billing_config_for(folder):
         identity="code-factory-entitlements",
         issuer="https://code-factory-entitlements.vercel.app",
         covered_min="0.52.7",
-        covered_max="0.56.3",
+        covered_max="0.56.4",
         state_path=Path(folder) / "unused",
         webhook_secret=os.environ["STRIPE_WEBHOOK_SECRET"],
         stripe_payment_link=monthly,

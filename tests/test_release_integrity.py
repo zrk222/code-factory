@@ -157,6 +157,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.1", "zrk222", "v0.56.1", "true", True),
         ("v0.56.2", "zrk222", "v0.56.2", "true", True),
         ("v0.56.3", "zrk222", "v0.56.3", "true", True),
+        ("v0.56.4", "zrk222", "v0.56.4", "true", True),
         ("v0.54.1", "zrk222", "v0.54.1", "false", False),
         ("v0.54.2", "zrk222", "v0.54.2", "false", False),
         ("v0.55.0", "zrk222", "v0.55.0", "false", False),
@@ -164,6 +165,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.1", "zrk222", "v0.56.1", "false", False),
         ("v0.56.2", "zrk222", "v0.56.2", "false", False),
         ("v0.56.3", "zrk222", "v0.56.3", "false", False),
+        ("v0.56.4", "zrk222", "v0.56.4", "false", False),
         ("v0.54.1", "other-user", "v0.54.1", "true", False),
         ("v0.54.2", "other-user", "v0.54.2", "true", False),
         ("v0.55.0", "other-user", "v0.55.0", "true", False),
@@ -171,6 +173,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.1", "other-user", "v0.56.1", "true", False),
         ("v0.56.2", "other-user", "v0.56.2", "true", False),
         ("v0.56.3", "other-user", "v0.56.3", "true", False),
+        ("v0.56.4", "other-user", "v0.56.4", "true", False),
         ("v0.54.1", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "", "true", False),
         ("v0.55.0", "zrk222", "", "true", False),
@@ -178,6 +181,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.1", "zrk222", "", "true", False),
         ("v0.56.2", "zrk222", "", "true", False),
         ("v0.56.3", "zrk222", "", "true", False),
+        ("v0.56.4", "zrk222", "", "true", False),
         ("v0.54.2", "zrk222", "v0.54.1", "true", False),
         ("v0.55.0", "zrk222", "v0.54.2", "true", False),
         ("v0.56.0", "zrk222", "v0.54.2", "true", False),
@@ -186,6 +190,7 @@ def test_publish_reuses_only_matching_signed_python_profile(
         ("v0.56.1", "zrk222", "v0.56.0", "true", False),
         ("v0.56.2", "zrk222", "v0.56.1", "true", False),
         ("v0.56.3", "zrk222", "v0.56.2", "true", False),
+        ("v0.56.4", "zrk222", "v0.56.3", "true", False),
         ("v0.53.2", "zrk222", "v0.53.2", "true", False),
         ("v0.52.13", "zrk222", "v0.52.13", "true", False),
         ("v0.52.3", "zrk222", "v0.52.3", "true", False),
@@ -373,6 +378,7 @@ def test_publish_0496_guard_keeps_cooldown_cap_and_exact_owner(
         "0.56.1",
         "0.56.2",
         "0.56.3",
+        "0.56.4",
     ],
 )
 def test_publish_core_exception_record_binds_request_and_candidate_sha(
@@ -437,6 +443,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
         "0.56.1",
         "0.56.2",
         "0.56.3",
+        "0.56.4",
     }:
         expected_requests = {
             "0.52.5": "APPROVE ALL EXCEPTIONS TO 0.52.5 RELEASES",
@@ -456,6 +463,7 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
             "0.56.1": "these speed up fixes and all claude unpublished work, needs to be all included in 0.56.1 and approved exception for this",
             "0.56.2": "Approve v0.56.2 core cadence exception as zrk222",
             "0.56.3": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+            "0.56.4": "approed",
         }
         assert record["request"] == expected_requests[version]
         assert record["scope"] == [f"core {version}"]

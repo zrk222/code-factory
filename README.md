@@ -580,15 +580,13 @@ establish complete coverage. The default command can return 0 with
 
 ## What changed
 
-**Code Factory 0.56.3**
+**Code Factory 0.56.4**
 
-- **Claude Code.** A push no longer leaves Governor files that block the next `factory check --since`. You can keep your own ignore rules. Tracked edits and unrelated files still count.
-- **JavaScript.** A staged JavaScript check must account for every reported input. A zero count or a failed JavaScript result cannot earn a verified stop. A successful First Proof still counts.
-- **Python scans.** After one plain trailing comment, Code Factory checks the changed file and can reuse unchanged observations. It verifies the original bytes, syntax, source locations and project inputs before rebuilding the report. Changes to executable code still require analysis.
-- **JetBrains.** The Live panel uses the optional Web Browser plugin where available. IntelliJ 2025.2 keeps its built-in browser startup path.
-- **Other integrations.** VS Code, Open VSX, Muse, OpenCode, Devin, the session recorder and the LangGraph plugins target 2.1.1. Antigravity and the MCP descriptor follow core 0.56.3.
+- **Live rechecks.** You can rerun a check without its new receipt blocking your next push. Tracked edits and unrelated files still count.
+- **Linux scans.** Code Factory checks for native threads before it forks. When it cannot safely fork, larger scans can still run in parallel using fresh worker processes.
+- **Wheel builds.** You can build from source when your temporary folder contains braces or dollar signs. The build keeps your existing caches and leaves stale files out of the wheel.
 
-- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.3)
+- [Changelog](CHANGELOG.md) · [Release notes](https://github.com/zrk222/code-factory/releases/tag/v0.56.4)
 
 This is the source candidate. Install [0.56.2 from PyPI](https://pypi.org/project/factoryline-code-factory/0.56.2/). If Claude Code leaves your checkout dirty after a push, see the [workaround](docs/OVERVIEW.md#release-and-source-status).
 
