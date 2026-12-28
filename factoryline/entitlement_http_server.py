@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 from http import HTTPStatus
 
+from . import enterprise_receipts as receipts
+
 logger = logging.getLogger("factoryline.entitlement-http")
 
 
@@ -171,8 +173,6 @@ class ServiceConfig:
         """The trust root clients install, from config or derived from the key."""
         if self.trust_root is not None:
             return self.trust_root
-        from .enterprise_receipts import TRUST_ROOT_SCHEMA
-
         from cryptography.hazmat.primitives import serialization
         from cryptography.hazmat.primitives.asymmetric.ed25519 import (
             Ed25519PrivateKey,
@@ -192,7 +192,7 @@ class ServiceConfig:
             .rstrip("=")
         )
         return {
-            "schema": TRUST_ROOT_SCHEMA,
+            "schema": receipts.TRUST_ROOT_SCHEMA,
             "version": 1,
             "keys": [
                 {
@@ -262,9 +262,7 @@ class ServiceState:
 
     def mint_license_key(self, *, customer_id: str, subject: str) -> str:
         """Mint (or update and return the existing) license key for a customer."""
-        from .enterprise_receipts import normalize_commercial_subject
-
-        clean_subject = normalize_commercial_subject(subject)
+        clean_subject = receipts.normalize_commercial_subject(subject)
         with self._lock:
             for key, record in self._data["license_keys"].items():
                 if record.get("customer_id") == customer_id:
@@ -683,8 +681,6 @@ def _subscription_issue_context(
 def _handle_checkout_completed(
     obj: dict[str, Any], config: ServiceConfig, state: ServiceState
 ) -> dict[str, Any]:
-    from .enterprise_receipts import normalize_commercial_subject
-
     if obj.get("mode") != "subscription" or obj.get("payment_status") != "paid":
         return {"handled": False, "reason": "not_paid_subscription"}
     if (
@@ -697,7 +693,7 @@ def _handle_checkout_completed(
         return {"handled": False, "reason": "missing_subscription"}
     customer_id = _customer_id(obj.get("customer"))
     details = obj.get("customer_details") or {}
-    subject = normalize_commercial_subject(
+    subject = receipts.normalize_commercial_subject(
         str(details.get("email") or obj.get("customer_email") or "")
     )
     if not customer_id or not subject:
@@ -721,22 +717,20 @@ def _handle_subscription_changed(
     if rejection is not None:
         return rejection
     assert context is not None
-    from .enterprise_receipts import PRODUCT, SOLO_PRODUCT, sign_entitlement
-
     period_start, period_end = context["period_start"], context["period_end"]
     subscription_id, customer_id = context["subscription_id"], context["customer_id"]
     entitlement = {
         "schema": "factory.commercial.entitlement.v1",
         "entitlement_id": f"ent-{subscription_id}-{period_start}",
         "subject": context["subject"],
-        "product": SOLO_PRODUCT if context["solo"] else PRODUCT,
+        "product": receipts.SOLO_PRODUCT if context["solo"] else receipts.PRODUCT,
         "covered_versions": {"min": config.covered_min, "max": config.covered_max},
         "seats": context["seats"],
         "not_before": _iso(period_start),
         "not_after": _iso(period_end),
         "issued_at": datetime.now(timezone.utc).isoformat(),
     }
-    envelope = sign_entitlement(
+    envelope = receipts.sign_entitlement(
         entitlement,
         private_key_path=str(config.signing_key_path),
         keyid=config.keyid,
@@ -827,9 +821,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         if self.path.rstrip("/") == "/health":
-            from .enterprise_receipts import PRODUCT
-
-            self._send_json(200, {"status": "ok", "product": PRODUCT})
+            self._send_json(200, {"status": "ok", "product": receipts.PRODUCT})
         else:
             self._send_json(404, {"error": "not_found"})
 
@@ -908,14 +900,12 @@ class EntitlementHTTPServer(ThreadingHTTPServer):
 
 def run_service(config: ServiceConfig) -> None:
     """Serve the webhook + activation endpoints until interrupted."""
-    from .enterprise_receipts import PRODUCT
-
     server = EntitlementHTTPServer(config)
     logger.info(
         "entitlement service listening on %s:%d (product %s)",
         config.host,
         config.port,
-        PRODUCT,
+        receipts.PRODUCT,
     )
     try:
         server.serve_forever()
@@ -1257,8 +1247,6 @@ def _prepare_delivery(state, obj, event, sub, *, sandbox=False):
 
 def _billing_claim(db, config, payload):
     """Serialize redemption with both replays and concurrent cancellations."""
-    from .enterprise_receipts import verify_entitlement_envelope
-
     digest = _checkout_digest(
         payload.get("session"), payload.get("email"), sandbox=config.sandbox
     )
@@ -1283,7 +1271,7 @@ def _billing_claim(db, config, payload):
     record = state._data["entitlements"].get(sub)
     if not record or record.get("customer_id") != customer:
         return unavailable
-    seat = verify_entitlement_envelope(
+    seat = receipts.verify_entitlement_envelope(
         record["envelope"], trust_root=config.effective_trust_root()
     )
     if not seat.not_before <= datetime.now(timezone.utc) < seat.not_after:
@@ -1367,10 +1355,8 @@ def _report_event(db, config, event, obj):
 
 
 def _report_receipt(config, binding, created):
-    from .enterprise_receipts import sign_payload
-
     expires = created + 7 * 86400
-    receipt = sign_payload(
+    receipt = receipts.sign_payload(
         dict(
             schema="factory.launch-report.v1",
             **binding,
@@ -1446,8 +1432,6 @@ def _billing_apply_event(db, config, event):
 
 
 def _claimed_envelope(state, record, config):
-    from .enterprise_receipts import verify_entitlement_envelope
-
     customer = record["customer_id"]
     sub = record.get("subscription")
     records = state._data["entitlements"]
@@ -1461,7 +1445,7 @@ def _claimed_envelope(state, record, config):
         or state.subscription_state(sub).get("deleted")
     ):
         return None
-    seat = verify_entitlement_envelope(
+    seat = receipts.verify_entitlement_envelope(
         entry["envelope"], trust_root=config.effective_trust_root()
     )
     if (
@@ -1663,8 +1647,6 @@ def _make_harness_config(folder: Path) -> ServiceConfig:
 def _run_harness_roundtrip(
     port: int, server: EntitlementHTTPServer, config: ServiceConfig
 ) -> dict[str, bool]:
-    from .enterprise_receipts import verify_entitlement_envelope
-
     now = int(time.time())
     checkout = json.dumps(
         {
@@ -1723,7 +1705,7 @@ def _run_harness_roundtrip(
         port, "/activate", json.dumps({"license_key": license_key}).encode(), {}
     )
     seat = (
-        verify_entitlement_envelope(
+        receipts.verify_entitlement_envelope(
             act_body["envelope"], trust_root=config.effective_trust_root()
         )
         if act_status == 200

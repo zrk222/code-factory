@@ -12,7 +12,7 @@ Code Factory is published to the Official MCP Registry as
 `io.github.zrk222/code-factory`. The source descriptor targets
 `factoryline-code-factory==0.56.3`. Keep the registry on the published
 0.56.2 wheel until the new wheel and its attestation are verified.
-Run the released local stdio adapter through `uvx`.
+Use the released local stdio adapter until then.
 
 **Use it to give an AI coding client read-only facts about declared intent,
 test challenges, Graph Ops, and review evidence—without handing that client
@@ -20,6 +20,12 @@ write or release authority.**
 
 ```text
 uvx --from factoryline-code-factory==0.56.2 factory mcp serve
+```
+
+After 0.56.3 is published and verified, use this matching command.
+
+```text
+uvx --from factoryline-code-factory==0.56.3 factory mcp serve
 ```
 
 Compare the [active public registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.zrk222%2Fcode-factory/versions/latest)
