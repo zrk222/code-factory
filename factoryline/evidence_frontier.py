@@ -7,9 +7,9 @@ separate. It never generates code, executes commands, or changes a workspace.
 
 from __future__ import annotations
 
-
 import ast
 from collections import Counter
+from functools import partial
 from heapq import nsmallest
 from itertools import chain, combinations
 from keyword import iskeyword
@@ -18,8 +18,8 @@ from typing import Any
 import hashlib
 import json
 import re
-
 import tempfile
+
 from . import read_bounded
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
@@ -125,9 +125,7 @@ def candidate_review_routes(
     remaining = set().union(*traces) - primary.keys() - set(reserve)
     selected.extend(sorted(remaining)[: 6 - len(selected)])
     routes = [dict(file=path, line=line) for path, line in selected]
-    return routes, hashlib.sha256(
-        _canonical([packet, review_digests, routes])
-    ).hexdigest()
+    return routes, _digest([packet, review_digests, routes])
 
 
 REQUEST_SCHEMA = "factory.evidence-frontier-request.v1"
@@ -192,18 +190,6 @@ def _document(source: Path | bytes, error, prefix: str) -> dict[str, Any]:
     return value
 
 
-def _load(path: Path) -> dict[str, Any]:
-    return _document(Path(path), EvidenceFrontierError, "EVIDENCE_FRONTIER")
-
-
-def _load_search(path: Path) -> dict[str, Any]:
-    return _document(Path(path), ProofSearchError, "PROOFSEARCH")
-
-
-def _parse_search(data: bytes) -> dict[str, Any]:
-    return _document(data, ProofSearchError, "PROOFSEARCH")
-
-
 def _bound_bytes(root, relative, expected, field, error, prefix) -> bytes:
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
@@ -216,16 +202,13 @@ def _bound_bytes(root, relative, expected, field, error, prefix) -> bytes:
     return data
 
 
-def _proof_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
-    return _bound_bytes(
-        root, relative, expected, field, ProofSearchError, "PROOFSEARCH"
-    )
-
-
-def _frontier_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
-    return _bound_bytes(
-        root, relative, expected, field, EvidenceFrontierError, "EVIDENCE_FRONTIER"
-    )
+_load = partial(_document, error=EvidenceFrontierError, prefix="EVIDENCE_FRONTIER")
+_load_search = partial(_document, error=ProofSearchError, prefix="PROOFSEARCH")
+_parse_search = _load_search
+_proof_bytes = partial(_bound_bytes, error=ProofSearchError, prefix="PROOFSEARCH")
+_frontier_bytes = partial(
+    _bound_bytes, error=EvidenceFrontierError, prefix="EVIDENCE_FRONTIER"
+)
 
 
 def _write(payload: dict[str, Any], out: Path) -> None:
@@ -367,7 +350,7 @@ def _evaluation(
     path = _relative(raw.get("path"), "evaluation.path")
     digest = _sha(raw.get("sha256"), "evaluation.sha256")
     # Hash, verify and rank the same snapshot even if the file is replaced.
-    value = _parse_search(_frontier_bytes(root, path, digest, "evaluation"))
+    value = _load_search(_frontier_bytes(root, path, digest, "evaluation"))
     verification = _verify_evaluation(root, value)
     if verification.get("valid") is not True:
         raise EvidenceFrontierError(
@@ -754,11 +737,7 @@ def _reported_locations(files, issue):
     locations = {}
     for traceback, line, citation, number in _REPORTED_LINE.findall(issue):
         path = (traceback or citation).replace("\\", "/")
-        hits = (
-            [path]
-            if path in files
-            else [name for name in files if path.endswith("/" + name)]
-        )
+        hits = [path] if path in files else [p for p in files if path.endswith("/" + p)]
         if len(hits) == 1:
             locations.setdefault(hits[0], set()).add(int(line or number))
     return locations

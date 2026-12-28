@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import pytest
 
+from factoryline.evidence_frontier import rank_source_spans
 from factoryline.senior_assurance import evaluate_source_bound_recall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -8155,33 +8156,7 @@ def test_load_review_context_prioritizes_base_and_keeps_five_files(tmp_path):
     assert set(pins) == set(files)
 
 
-def test_rank_source_spans_finds_short_async_callable_named_in_issue():
-    from factoryline.evidence_frontier import rank_source_spans
-
-    files = {
-        "other.py": ["def get():", "    return 1"],
-        "queue.py": ["async def pop():", "    return None"],
-    }
-    assert rank_source_spans(files, "pop() returns None", []) == [("queue.py", 1)]
-    assert rank_source_spans(files, "pop the last item", []) == []
-
-
-def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
-    from factoryline.evidence_frontier import rank_source_spans
-
-    files = {"a.py": ["find_status()"] * 12, "b.py": ["find_status()"]}
-    anchors = [("a.py", n) for n in (0, 1, 2, 13)]
-    assert rank_source_spans(files, "find_status", anchors) == [
-        ("a.py", 1),
-        ("a.py", 2),
-        ("a.py", 10),
-        ("b.py", 1),
-    ]
-
-
 def test_rank_source_spans_keeps_equal_evidence_across_files_at_capacity():
-    from factoryline.evidence_frontier import rank_source_spans
-
     files = {
         "a.py": ["find_status()"] * 48,
         "b.py": ["find_status()"],
@@ -8191,6 +8166,26 @@ def test_rank_source_spans_keeps_equal_evidence_across_files_at_capacity():
     assert spans == [("a.py", n) for n in (1, 9, 17, 25, 33)] + [("b.py", 1)]
     anchors = [("a.py", n) for n in range(1, 7)]
     assert rank_source_spans(files, "find_status", anchors) == anchors
+
+
+def test_rank_source_spans_finds_short_async_callable_named_in_issue():
+    files = {
+        "other.py": ["def get():", "    return 1"],
+        "queue.py": ["async def pop():", "    return None"],
+    }
+    assert rank_source_spans(files, "pop() returns None", []) == [("queue.py", 1)]
+    assert rank_source_spans(files, "pop the last item", []) == []
+
+
+def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
+    files = {"a.py": ["find_status()"] * 12, "b.py": ["find_status()"]}
+    anchors = [("a.py", n) for n in (0, 1, 2, 13)]
+    assert rank_source_spans(files, "find_status", anchors) == [
+        ("a.py", 1),
+        ("a.py", 2),
+        ("a.py", 10),
+        ("b.py", 1),
+    ]
 
 
 def test_advisory_source_locations_ignores_non_block_and_blank_source():
