@@ -2713,10 +2713,11 @@ def _root_from_argv(argv: list[str], fallback: Path) -> Path:
         scan_root = _scan_root_from_argv(argv)
         if scan_root is not None:
             return (fallback / scan_root).resolve()
-    for index, value in enumerate(argv):
-        if value == "--":
-            break
-        if value == "--root" and index + 1 < len(argv):
+    # Match argparse: the last explicit root before the option terminator wins.
+    stop = argv.index("--") if "--" in argv else len(argv)
+    for index in reversed(range(stop)):
+        value = argv[index]
+        if value == "--root" and index + 1 < stop:
             return (fallback / argv[index + 1]).resolve()
         if value.startswith("--root="):
             return (fallback / value.partition("=")[2]).resolve()

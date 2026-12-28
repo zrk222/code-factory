@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import io
 import json
 import os
 import re
 import shlex
 import subprocess
-import tempfile
-import time
 from functools import partial
 from pathlib import Path
 from typing import Any
 import sys
 
 from . import __version__
-from .cli_wrap import add_contract_parsers, run_contract_command, unchanged_check
+from .cli_wrap import (
+    add_contract_parsers,
+    run_contract_command,
+    unchanged_check,
+    _ide_marker,
+    _check_ide_health,
+    _ide_coordination,
+    probe_factory_hygiene as probe_factory_hygiene,
+)
 from .platform_adapters import (
     governor_host_event,
     run_governor_shadow_hook as _run_governor_shadow_hook,
@@ -489,7 +494,7 @@ _CF_ARGS = re.compile(
     re.IGNORECASE,
 )
 _DOCTOR_TIMEOUT = 45
-_DOCTOR_TTL = 12 * 60 * 60  # a passing doctor is trusted this long
+
 _NO_CF_CHECK = "no Code Factory check ran after your last code edit"
 _HOOKS_OFF = frozenset({"off", "0", "false"})
 
@@ -594,19 +599,13 @@ def _route_cf_command(command: str, cwd: str | Path = ".") -> dict[str, Any]:
 
 
 def _doctor_marker(root: Path) -> Path:
-    """A passing doctor holds across sessions until CF, Python or config change."""
-    try:
-        config = (root / "factory.toml").read_bytes()
-    except OSError:
-        config = b""
-    key = f"{__version__}\0{sys.executable}\0{root}\0".encode() + config
-    name = hashlib.sha256(key).hexdigest()[:32]
-    return Path(tempfile.gettempdir()) / "factoryline-claude" / name
+    """Bind a cached companion check to this environment and workspace."""
+    return _ide_marker(root, __version__)
 
 
 def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
     """Run `factory doctor --strict --json` through factory-live in ``root``."""
-    command = [sys.executable, "-c", _LIVE_SCRIPT, "--root", str(root)]
+    command = [sys.executable, "-I", "-c", _LIVE_SCRIPT, "--root", str(root)]
     command += ["--host", host, "--", "factory", "doctor", "--strict", "--json"]
     try:
         done = subprocess.run(
@@ -636,21 +635,21 @@ def _run_cf_doctor(root: Path, host: str = "claude") -> dict[str, Any]:
         if key.endswith("_ok") and value is not True
     ]
     fixes = [fix for fix in report.get("fixes") or () if isinstance(fix, str)]
+    decision = report.get("diagnosis")
+    step = decision.get("first_action") if isinstance(decision, dict) else None
+    if isinstance(step, dict) and isinstance(step.get("next"), str):
+        fixes.insert(0, step["next"][:250])
     detail = "; ".join(fixes) or ", ".join(failed) or f"exit code {done.returncode}"
     return {"ok": ok, "url": found and found.group(0), "detail": "" if ok else detail}
 
 
 def _ensure_doctor(root: Path, *hosts: str) -> tuple[bool, dict[str, Any]]:
-    marker = _doctor_marker(root)
-    try:
-        fresh = time.time() - marker.stat().st_mtime < _DOCTOR_TTL
-    except OSError:
-        fresh = False
-    result = {"ok": True, "url": None} if fresh else _run_cf_doctor(root, *hosts)
-    if not fresh and result["ok"]:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-    return fresh, result
+    return _check_ide_health(
+        root,
+        _doctor_marker(root),
+        lambda: _run_cf_doctor(root, *hosts),
+        _ide_coordination,
+    )
 
 
 def _doctor_gate(event: dict[str, Any]) -> dict[str, Any]:

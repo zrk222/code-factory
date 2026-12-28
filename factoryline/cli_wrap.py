@@ -9,7 +9,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .agent_contract import run_contract_command as run_contract_command
+from .agent_contract import (
+    run_contract_command as run_contract_command,
+    session_relative,
+)
+from .runtime_audit_policy import (
+    _check_ide_health as _check_ide_health,
+    _ide_marker as _ide_marker,
+)
+from .update_check import probe_factory_hygiene as probe_factory_hygiene
+
+
+def _ide_coordination(root):
+    from .cli_setup import _coordination
+
+    return _coordination(root)
 
 
 _HARNESS_GUIDANCE = (
@@ -23,8 +37,6 @@ _HARNESS_GUIDANCE = (
 
 
 def _policy_file(root, name):
-    from .agent_contract import session_relative
-
     path, _ = session_relative(root, root / name, name)
     if path != root / name or not path.is_file():
         raise ValueError

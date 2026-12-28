@@ -3221,7 +3221,7 @@ def janitor_workspace_summary(root: Path) -> dict:
     try:
         public = _janitor_trust(Path(configured))
         files = _janitor_recent_receipts(root)
-    except (OSError, ValueError, CodedRuntimeError):
+    except (OSError, ValueError, CodedRuntimeError, EnterpriseReceiptError):
         return {
             "state": "unavailable",
             "records": [],
@@ -3243,6 +3243,7 @@ def janitor_workspace_summary(root: Path) -> dict:
             KeyError,
             IndexError,
             CodedRuntimeError,
+            EnterpriseReceiptError,
         ):
             rejected += 1
     return {

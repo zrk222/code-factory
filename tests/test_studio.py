@@ -7554,7 +7554,13 @@ def test_live_meter_tracks_json_checks_without_waiting_for_host_tokens(
 
     def active(action):
         live.write_live_record(
-            path, dict(schema=live.OPERATION_SCHEMA, action=action, status="running")
+            path,
+            dict(
+                schema=live.OPERATION_SCHEMA,
+                brick="factory",
+                action=action,
+                status="running",
+            ),
         )
 
     def readings():

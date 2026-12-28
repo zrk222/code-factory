@@ -33,6 +33,7 @@ from .mcp_setup import (
     ANTIGRAVITY_APP_URI,
     ANTIGRAVITY_INSTRUCTIONS,
     antigravity_tools,
+    workspace_hygiene_status,
     assembly_handoff,
     require_assembly_ready,
     tool_definitions as _build_tool_definitions,
@@ -2712,6 +2713,15 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
     from .agui import antigravity_panel, discover_manifests
 
     _require_empty(arguments, "factory.context_brief")
+    state = workspace_hygiene_status(root)
+    if state != "ok":
+        return {
+            "schema": "factory.context-brief.v1",
+            "marker": "MCP_CONTEXT_BRIEF_COMPRESSED",
+            "workspace_hygiene": state,
+            "next_action": "Run factory doctor --strict --brief before scanning.",
+            "authority": dict(_AUTHORITY),
+        }
     panel = antigravity_panel(root)
     totals = panel.get("totals") or {}
     manifests = discover_manifests(root, brief=True)
@@ -2726,6 +2736,7 @@ def _context_brief(root: Path, arguments: object) -> dict[str, object]:
         "schema": "factory.context-brief.v1",
         "marker": "MCP_CONTEXT_BRIEF_COMPRESSED",
         "workspace": root.name,
+        "workspace_hygiene": state,
         "edited_files": int(totals.get("files") or 0),
         "blocking_findings": blocking,
         "new_findings": fresh,

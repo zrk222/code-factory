@@ -1752,6 +1752,8 @@ def _doctor_parser(sub):
     s.add_argument("--json", action="store_true")
     for flag, text in (
         ("--no-cache", "bypass doctor cache"),
+        ("--brief", "emit compact deterministic JSON for agents and editors"),
+        ("--probe-sinks", "verify paired offline source-to-sink cases"),
         ("--fix", "show the onboarding and policy hygiene plan (dry-run by default)"),
         (
             "--optimize-cpu",
@@ -1761,7 +1763,31 @@ def _doctor_parser(sub):
         ("--revert", "with --optimize-cpu, restore the saved Windows power plan"),
     ):
         s.add_argument(flag, action="store_true", help=text)
-    s.add_argument("--root", default=".", help="workspace root for --fix")
+    s.add_argument("--root", default=".")
+    s.add_argument("--worker-config", help="verify a signed Polyglot plan offline")
+    s.add_argument(
+        "--auto-repair",
+        action="store_true",
+        help="apply and recheck process-only Doctor repairs",
+    )
+    s.add_argument("--janitor", action="store_true", help="verify Janitor receipts")
+    s.add_argument(
+        "--probe-scan",
+        action="store_true",
+        help="run an isolated three-file scanner smoke test",
+    )
+    s.add_argument(
+        "--online", action="store_true", help="compare the installed version to PyPI"
+    )
+    mode = s.add_mutually_exclusive_group()
+    for flag in (
+        "install-hooks",
+        "verify-hooks",
+        "uninstall-hooks",
+        "emit-ci",
+        "emit-ide",
+    ):
+        mode.add_argument("--" + flag, action="store_true")
 
 
 def _plan_parser(sub):
@@ -1801,7 +1827,9 @@ COMMON_PARSERS = {
 
 def _check_options(sub: Any) -> None:
     check = sub.add_parser(
-        "check", help="one bounded local verdict for staged files or a clean PR"
+        "check",
+        allow_abbrev=False,
+        help="one bounded local verdict for staged files or a clean PR",
     )
     check.add_argument(
         "--run-bricks",
@@ -1968,32 +1996,3 @@ def _doctor_failures(checks: list) -> list:
         for check, workflow in checks
         if not check.ok or not workflow["ok"] or not workflow.get("provenance_ok")
     ]
-
-
-def _doctor_report(checks: list, live: dict, record=None) -> dict:
-    installation_ok = live["ok"] and all(item[0].ok for item in checks)
-    workflow_ok = all(item[1]["ok"] for item in checks)
-    provenance_ok = all(item[1].get("provenance_ok", False) for item in checks)
-    report = {
-        "ok": installation_ok and workflow_ok and provenance_ok,
-        "installation_ok": installation_ok,
-        "workflow_ok": workflow_ok,
-        "provenance_ok": provenance_ok,
-        "live": live,
-        "worker_setup": "factory adopt --verify-workers",
-        "modules": [
-            check.__dict__
-            | {
-                "installation_ok": check.ok,
-                "binary": workflow.get("binary"),
-                "version_mismatch": workflow.get("version_mismatch", False),
-                "workflow": workflow,
-            }
-            for check, workflow in checks
-        ],
-    }
-    if record:
-        brief = {k: v for k, v in report.items() if k == "ok" or k.endswith("_ok")}
-        brief["failed"] = [item.module for item in _doctor_failures(checks)]
-        record(report, brief)
-    return report

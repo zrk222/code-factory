@@ -4380,14 +4380,12 @@ def test_repo_root_walks_up_to_the_nearest_git_folder(tmp_path) -> None:
 def test_doctor_marker_is_shared_by_sessions_and_follows_version_and_config(
     tmp_path, monkeypatch
 ) -> None:
-    import tempfile
-
-    from factoryline import cli_agent
+    from factoryline import cli_agent, update_check
 
     repo = tmp_path / "repo"
     repo.mkdir()
     marker = _doctor_marker(repo)
-    assert marker.parent == Path(tempfile.gettempdir()) / "factoryline-claude"
+    assert marker.parent == update_check.user_cache_path().parent
     assert _doctor_marker(repo) == marker
     assert _doctor_marker(tmp_path / "other") != marker
     (repo / "factory.toml").write_text("[check]\n", encoding="utf-8")
@@ -6647,7 +6645,8 @@ def test_run_cf_doctor_reads_live_url_and_failed_checks(tmp_path, monkeypatch) -
     url = "http://127.0.0.1:7/activity"
     monkeypatch.setattr(sp, "run", fake('{"ok": true, "live": {}}\n', url + "\n", 0))
     assert cli_agent._run_cf_doctor(tmp_path) == {"ok": True, "url": url, "detail": ""}
-    assert seen[0][3:] == [
+    assert seen[0][1:3] == ["-I", "-c"]
+    assert seen[0][4:] == [
         "--root",
         str(tmp_path),
         "--host",

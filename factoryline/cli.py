@@ -26,8 +26,6 @@ from importlib import import_module
 from . import SCAN_LEGEND
 from .cli_foundations import (
     COMMON_PARSERS,
-    _doctor_report,
-    _doctor_failures,
     add_app_parser,
     add_deep_audit_parser,
     add_github_parser,
@@ -38,7 +36,7 @@ from .cli_foundations import (
     project_script_inventory as _project_typescript_inventory,
 )
 from .cli_foundations import _run_canary_batch
-from .cli_foundations import _run_doctor_checks, _print_doctor_module
+from .cli_foundations import _run_doctor_checks
 from .cli_foundations import add_launch_parser
 from . import protocol
 from .protocol import cached_which
@@ -98,7 +96,10 @@ def _canary_version(module) -> tuple[dict | None, dict | None]:
     except (OSError, ValueError) as error:
         return None, {"ok": False, "reason": type(error).__name__}
     if not version["ok"]:
-        return None, {"ok": False, "reason": "version command failed"}
+        return None, {
+            "ok": False,
+            "reason": _lazy_import("runtime_audit_policy", "version_fault")(version),
+        }
     try:
         payload = json.loads(version["stdout"].decode("utf-8", errors="replace"))
     except json.JSONDecodeError:
@@ -397,12 +398,19 @@ def _doctor_module_check(
         else None
     )
     help_text, workflow = _doctor_probe_module(
-        module, binary, _probe_module_help, _workflow_canary, cache, cache_out
+        module,
+        binary,
+        _probe_module_help,
+        partial(_lazy_import("runtime_audit_policy", "retry_canary"), _workflow_canary),
+        cache,
+        cache_out,
     )
     return _build_doctor_check_result(module, binary, help_text, workflow)
 
 
-def _doctor_checks(*, no_cache: bool = False) -> tuple[list, list]:
+def _doctor_checks(*, no_cache: bool = False, inventory=False) -> tuple[list, list]:
+    if inventory:
+        return _lazy_import("cli_setup", "doctor_inventory")()
     return _run_doctor_checks(
         _lazy_import("assembly", "detect")(),
         _doctor_module_check,
@@ -417,6 +425,8 @@ _DEFAULT_RUN_FEATURE_CANARY = _run_feature_canary
 
 
 def _doctor_module_mark(module: Any, check: Any, workflow: dict) -> str:
+    if workflow.get("inventory") and check.ok:
+        return "compatible"
     if check.ok and workflow["ok"] and workflow.get("provenance_ok"):
         return "compatible"
     if check.ok and workflow["ok"]:
@@ -461,52 +471,12 @@ def doctor_install_hints(failed: list) -> list[str]:
     return doctor_fixes(failed, {"ok": True}, pinned=pinned)
 
 
-def _print_doctor_summary(failed: list) -> None:
-    if failed:
-        print("\nResolve incompatible bricks:")
-        for hint in doctor_install_hints(failed):
-            print(f"  {hint}")
-    else:
-        print(
-            "\nAll four companion bricks plus FactoryLine satisfy the five-brick factory protocol."
-        )
-
-
-def _doctor_text(
-    mods: list, checks: list, strict: bool, live: dict, elapsed: float
-) -> int:
-    print("factoryline doctor - Lego assembly compatibility\n" + "=" * 48)
-    if live["ok"]:
-        print("  [       ready]  Live imports and viewer files")
-    else:
-        print(f"  [ unavailable]  {live['reason']} {live['remediation']}")
-    for module, (check, workflow) in zip(mods, checks):
-        _print_doctor_module(
-            module, check, workflow, _doctor_module_mark(module, check, workflow)
-        )
-    failed = _doctor_failures(checks)
-    if failed or live["ok"]:
-        _print_doctor_summary(failed)
-    _lazy_import("mcp_setup", "print_doctor_notes")(elapsed)
-    return int(bool(failed) or (strict and not live["ok"]))
-
-
 def _doctor(
-    strict: bool = False, as_json: bool = False, *, no_cache: bool = False
+    strict: bool = False, as_json: bool = False, *, no_cache: bool = False, options=None
 ) -> int:
-    started = time.perf_counter()
-    mods, checks = _doctor_checks(no_cache=no_cache)
-    live = _lazy_import("cli_studio", "live_readiness")()
-    elapsed = time.perf_counter() - started
-    record = _live_brief(Path.cwd(), "doctor")
-    if as_json or record:
-        report = _doctor_report(checks, live, record)
-    if as_json:
-        report["fixes"] = doctor_fixes(_doctor_failures(checks), live)
-        report |= _lazy_import("mcp_setup", "doctor_notes")()
-        print(json.dumps(report, indent=2))
-        return int(bool(_doctor_failures(checks)) or (strict and not live["ok"]))
-    return _doctor_text(mods, checks, strict, live, elapsed)
+    return _lazy_import("cli_setup", "run_doctor")(
+        sys.modules[__name__], strict, as_json, no_cache, options
+    )
 
 
 def _plan() -> int:
@@ -2372,7 +2342,7 @@ def _dispatch_route_group_01(a, capture_command, p):
     if a.cmd == "doctor":
         if a.fix or a.apply or a.optimize_cpu:
             return _lazy_import("policy_compiler", "run_doctor_fix_args")(a)
-        return _doctor(a.strict, a.json, no_cache=getattr(a, "no_cache", False))
+        return _doctor(a.strict, a.json, no_cache=a.no_cache, options=a)
     return _UNHANDLED
 
 
@@ -4771,15 +4741,30 @@ def main(argv=None) -> int:
 
     started = time.monotonic()
     values = list(sys.argv[1:] if argv is None else argv)
+    if values[:3] == ["ops", "janitor", "doctor"]:
+        values = ["doctor", "--janitor", *values[3:]]
     if values == ["scan", "--explain"]:
         print(SCAN_LEGEND)
         return 0
     root = _root_from_argv(values, Path.cwd())
-    if values[:1] == ["setup"]:
+    if values[:1] in (["setup"], ["doctor"]):
         # Setup owns its reversible receipt. A lifecycle log would dirty dry runs
         # and recreate the state directory immediately after --remove.
         return int(_dispatch(values))
-    read_only = is_read_only_command(values)
+    if (
+        values
+        and values[0] in {"scan", "check", "first-proof"}
+        and not {"--help", "-h"} & set(values)
+    ):
+        return _lazy_import("cli_setup", "command_preflight")(
+            root,
+            values[0],
+            partial(_run_recorded, values, root, started, is_read_only_command(values)),
+        )
+    return _run_recorded(values, root, started, is_read_only_command(values))
+
+
+def _run_recorded(values, root, started, read_only):
     try:
         code = int(_dispatch(values))
     except BaseException as exc:

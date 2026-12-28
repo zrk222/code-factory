@@ -12,6 +12,14 @@ import sysconfig
 from tempfile import NamedTemporaryFile
 import os
 
+from .update_check import probe_factory_hygiene
+
+
+def workspace_hygiene_status(root):
+    """Return only local readiness, without exposing private filesystem details."""
+    return probe_factory_hygiene(root)["status"]
+
+
 MCP_SETUP_SCHEMA = "factory.mcp.setup.v1"
 MCP_SETUP_MARKER = "FACTORY_MCP_CONFIG_READY"
 MCP_SETUP_MARKERS = (

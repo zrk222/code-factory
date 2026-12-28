@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import ast
+from contextlib import closing, contextmanager
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
 import re
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
 from typing import Any
 
+from . import __version__, update_check as probes
 from .runtime_audit_common import (
     RuntimeAuditError,
     exact_keys,
@@ -441,3 +453,542 @@ def _python_text_shape(text: str) -> tuple[str, int] | None:
     if not any(isinstance(node, functions) for node in module.body):
         return None
     return "python_source_text", len(module.body)
+
+
+class DoctorHookRegistry:
+    """Dispatch only explicitly registered local callbacks, never shell strings."""
+
+    def __init__(self):
+        self._subscribers = {}
+
+    def on(self, event, callback):
+        """Subscribe a trusted in-process handler to a Doctor event."""
+        if not callable(callback):
+            raise TypeError("Expected a callback")
+        self._subscribers.setdefault(event, []).append(callback)
+
+    def emit(self, event, payload):
+        """Isolate handler errors and prevent callbacks from rewriting evidence."""
+        failed = 0
+        for callback in self._subscribers.get(event, ()):
+            try:
+                callback(event, json.loads(json.dumps(payload)))
+            except Exception:
+                failed += 1
+        return failed
+
+
+def _decision(checks, strict):
+    statuses = {c["status"] for c in checks}
+    if "fail" in statuses:
+        return 2, "blocked"
+    if "transient" in statuses:
+        return 3, "transient"
+    if "warn" in statuses:
+        return int(strict), "degraded"
+    return 0, "ready"
+
+
+def _events(checks, status):
+    events = set()
+    if status != "ready":
+        events.add("on_blocker" if status == "blocked" else "on_" + status)
+    for item in checks:
+        name, state = item["probe_id"], item["status"]
+        if state in {"warn", "fail", "transient"}:
+            events.add(f"on_{name}_{state}")
+        if (
+            name == "scan_survivability"
+            and item["details"].get("recommended_partitions", 1) > 1
+        ):
+            events.add("on_resource_pressure")
+        if name == "factory_hygiene" and state == "fail":
+            events.add("on_telemetry_anomaly")
+        if name == "token_meter" and item["details"].get("state") in {
+            "unavailable",
+            "stale",
+        }:
+            events.add("on_meter_unavailable")
+    return sorted(events)
+
+
+def _meter_age():
+    app = os.getenv("FACTORY_LIVE_APP")
+    if not app:
+        return None
+    path = Path.home() / ".factoryline" / "usage-v1.sqlite3"
+    try:
+        probes._local_stat(path.parent)
+        probes._local_stat(path)
+        if probes._database_busy(path):
+            return None
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)
+        ) as conn:
+            key = hashlib.sha256(app.encode()).hexdigest()
+            row = conn.execute(
+                "SELECT at_ms FROM brief_latest WHERE session=?", (key,)
+            ).fetchone()
+        return max(0, int(time.time() - row[0] / 1000)) if row else None
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
+        return None
+
+
+def _meter_input():
+    try:
+        if importlib.util.find_spec("tiktoken") is None:
+            return False
+        folder = os.getenv("TIKTOKEN_CACHE_DIR", os.getenv("DATA_GYM_CACHE_DIR"))
+        base = (
+            Path(folder) if folder else Path(tempfile.gettempdir()) / "data-gym-cache"
+        )
+        path = base / "fb374d419588a4632f3f557e76b4b70aebbca790"
+        if not base.is_absolute() or probes._local_stat(path).st_size != 3613922:
+            return False
+        with path.open("rb") as fh:
+            return (
+                hashlib.sha256(fh.read(3613923)).hexdigest()
+                == "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
+            )
+    except (OSError, ValueError, ImportError):
+        return False
+
+
+def _meter():
+    if os.getenv("FACTORY_AUTO_USAGE", "").lower() in {"off", "0", "false"}:
+        return probes._probe(
+            "token_meter", "info", "Local usage disabled", {"state": "disabled"}
+        )
+    if not _meter_input():
+        return probes._probe(
+            "token_meter",
+            "info",
+            "Token estimate unavailable. Report sizes only.",
+            {"state": "unavailable"},
+            "Check the optional tiktoken package and its verified offline o200k_base ranks.",
+        )
+    age = _meter_age()
+    stale = age is not None and age >= 900
+    return probes._probe(
+        "token_meter",
+        "info",
+        "No recent Live brief. Idle time is possible."
+        if stale
+        else "Offline tokenizer inputs verified.",
+        {"state": "stale" if stale else "available", "last_brief_seconds_ago": age},
+        "Run a wrapped check to refresh the sample. Repeated reports do not add savings."
+        if stale
+        else "",
+    )
+
+
+def _stat_key(path):
+    try:
+        info = path.lstat()
+        return info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode
+    except OSError:
+        return None
+
+
+def _git_identity(root):
+    git = root / ".git"
+    try:
+        if not git.is_dir() and probes._local_stat(git).st_size < 4096:
+            pointer = git.read_text(encoding="utf8").strip()
+            if pointer.startswith("gitdir: "):
+                git = root / pointer[8:]
+        head = git / "HEAD"
+        state = [
+            _stat_key(head),
+            _stat_key(git / "index"),
+            _stat_key(git / "packed-refs"),
+        ]
+        if probes._local_stat(head).st_size < 1024:
+            ref = head.read_text(encoding="utf8").strip()
+            if ref.startswith("ref: refs/") and ".." not in ref:
+                state.append(_stat_key(git / ref[5:]))
+        return state
+    except (OSError, ValueError):
+        return None
+
+
+def _cache_key(root, version):
+    paths = [root / ".factory" / "doctor_hooks.json", Path(sys.executable)]
+    variables = (
+        "PATH",
+        "VIRTUAL_ENV",
+        "FACTORY_SCAN_WORKERS",
+        "PYTHONPATH",
+        "NODE_PATH",
+        "FACTORY_AUTO_USAGE",
+        "FACTORY_JANITOR_PUBLIC_KEY",
+        "TIKTOKEN_CACHE_DIR",
+        "DATA_GYM_CACHE_DIR",
+    )
+    env = [os.environ.get(name) for name in variables]
+    facts = (
+        str(root),
+        version,
+        sys.version,
+        str(sys.executable),
+        env,
+        _git_identity(root),
+        probes._effective_ram_mib(),
+        [_stat_key(p) for p in paths],
+    )
+    return hashlib.sha256(repr(facts).encode()).hexdigest()
+
+
+def _cache_location(root):
+    key = hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
+    return probes.user_cache_path().with_name(f"doctor-{key}.json")
+
+
+def _cached_advice(path, key, ttl):
+    try:
+        if probes._local_stat(path).st_size > 32768:
+            return None
+        data = json.loads(path.read_bytes())
+        if data["key"] != key or not 0 <= time.time() - data["time"] < ttl:
+            return None
+        rows = data["rows"]
+        if [c["probe_id"] for c in rows] != ["scan_survivability", "runner_and_lanes"]:
+            return None
+        if all(_valid_advice(c) for c in rows):
+            return rows
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        pass
+    return None
+
+
+def _valid_advice(row):
+    return (
+        row["status"] in ("ok", "info", "warn")
+        and isinstance(row["details"], dict)
+        and type(row["details"].get("recommended_partitions", 1)) is int
+        and isinstance(row["summary"], str)
+        and isinstance(row["remediation"], str)
+    )
+
+
+def _store_advice(path, key, rows):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        probes._local_root(path.parent)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            f.write(json.dumps(dict(key=key, time=time.time(), rows=rows)).encode())
+        try:
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+def _advice(root, version, ttl):
+    if not ttl or not 0 < ttl <= 300:
+        return [
+            probes.probe_scan_survivability(root),
+            probes.probe_test_runner_and_lanes(root),
+        ], False
+    path, key = _cache_location(root), _cache_key(root, version)
+    rows = _cached_advice(path, key, ttl)
+    if rows is not None:
+        return rows, True
+    rows, _ = _advice(root, version, 0)
+    _store_advice(path, key, rows)
+    return rows, False
+
+
+def _repair_meter():
+    # Respect an explicit cache, including a disabled one. Never download ranks.
+    var = "TIKTOKEN_CACHE_DIR"
+    if var in os.environ or "DATA_GYM_CACHE_DIR" in os.environ:
+        return False
+    os.environ[var] = str(Path.home() / "AppData/Local/Temp/data-gym-cache")
+    if _meter_input():
+        return True
+    os.environ.pop(var, None)
+    return False
+
+
+def _repair_names(root, event):
+    # A workspace may narrow the enabled built-ins, never provide executable code.
+    allowed = {
+        "on_resource_pressure": "limit_workers",
+        "on_meter_unavailable": "restore_meter",
+    }
+    action = allowed.get(event)
+    if not action:
+        return None
+    path = root / ".factory" / "doctor_hooks.json"
+    try:
+        if probes._local_stat(path).st_size > 8192:
+            return None
+        config = json.loads(path.read_bytes())
+        if not isinstance(config, dict) or config.get(event) != [action]:
+            return None
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return None
+    return action
+
+
+def _janitor_repairs(root, events, checks):
+    repairs = []
+    for event in sorted(set(events)):
+        action = _repair_names(root, event)
+        if action == "limit_workers":
+            prior = next(c for c in checks if c["probe_id"] == "scan_survivability")
+            if prior["details"].get("effective_scan_workers") == 1:
+                continue
+            previous = os.getenv("FACTORY_SCAN_WORKERS")
+            os.environ["FACTORY_SCAN_WORKERS"] = "1"
+            check = probes.probe_scan_survivability(root)
+            verified = check["details"].get("effective_scan_workers") == 1
+            if not verified:
+                _restore_env("FACTORY_SCAN_WORKERS", previous)
+        elif action == "restore_meter":
+            prior = next(c for c in checks if c["probe_id"] == "token_meter")
+            if prior["details"]["state"] != "unavailable" or not _repair_meter():
+                continue
+            check = _meter()
+            verified = check["details"]["state"] == "available"
+            if not verified:
+                os.environ.pop("TIKTOKEN_CACHE_DIR", None)
+        else:
+            continue
+        repairs.append(
+            dict(
+                action=action,
+                verified=verified,
+                scope="process",
+                before=prior,
+                after=check,
+                resolved=verified and check["status"] in ("ok", "info"),
+            )
+        )
+    return repairs
+
+
+def _restore_env(name, value):
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
+
+
+_REPAIR_LOCK = threading.RLock()
+
+
+@contextmanager
+def doctor_environment(enabled=True):
+    """Limit all automatic repairs to the current invocation, including embedded use."""
+    if not enabled:
+        yield
+        return
+    with _REPAIR_LOCK:
+        original = {
+            k: os.environ.get(k) for k in ("FACTORY_SCAN_WORKERS", "TIKTOKEN_CACHE_DIR")
+        }
+        try:
+            yield
+        finally:
+            for name, value in original.items():
+                _restore_env(name, value)
+
+
+def preflight_doctor_trigger(
+    repo_root,
+    *,
+    command_name,
+    core_version=__version__,
+    strict=False,
+    ttl_s=300,
+    hooks=None,
+    auto_repair=False,
+    extra=(),
+):
+    """Refresh advisory facts on drift and always inspect live safety boundaries."""
+    root = Path(repo_root).resolve()
+    hygiene = probes.probe_factory_hygiene(root, strict=True)
+    checks = [hygiene]
+    cached = False
+    if hygiene["status"] == "ok":
+        checks.extend(extra() if callable(extra) else extra)
+        advisory, cached = _advice(root, core_version, 0 if strict else ttl_s)
+        checks.extend(advisory)
+        if command_name == "doctor" or auto_repair:
+            checks.append(_meter())
+    code, status = _decision(checks, strict)
+    events = _events(checks, status)
+    repairs = []
+    if auto_repair and code not in (2, 3) and _safe_repairs(checks):
+        repairs = _janitor_repairs(root, events, checks)
+        _apply_verified(checks, repairs)
+        code, status = _decision(checks, strict)
+    report = dict(
+        schema_version="doctor.v2",
+        timestamp_utc=round(time.time(), 3),
+        core_version=core_version,
+        mode="strict" if strict else "default",
+        checks=checks,
+        overall_status=status,
+        exit_code=code,
+        triggers_fired=events,
+        repairs=repairs,
+    )
+    report["hook_errors"] = _notify_hooks(
+        hooks, cached, events, checks, strict, command_name, report
+    )
+    return dict(command=command_name, report=report, cached=cached, exit_code=code)
+
+
+def _notify_hooks(hooks, cached, events, checks, strict, command_name, report):
+    failures = 0
+    if hooks:
+        emitted = events
+        if cached:
+            current = [
+                c
+                for c in checks
+                if c["probe_id"] not in {"scan_survivability", "runner_and_lanes"}
+            ]
+            emitted = _events(current, _decision(current, strict)[1])
+        for event in emitted:
+            failures += hooks.emit(event, dict(command=command_name, report=report))
+    return failures
+
+
+def _apply_verified(checks, repairs):
+    for result in repairs:
+        if result["verified"]:
+            checks[checks.index(result["before"])] = result["after"]
+
+
+def _safe_repairs(checks):
+    return not any(
+        row["probe_id"] == "janitor" and row["status"] == "warn" for row in checks
+    )
+
+
+def automatic_doctor(root, command, dispatch, evidence=None):
+    """Check state before starting a scan and confine changes to this command."""
+    automatic = os.getenv("FACTORY_DOCTOR_AUTO_REPAIR") == "1"
+    with doctor_environment(automatic):
+        result = preflight_doctor_trigger(
+            root,
+            command_name=command,
+            auto_repair=automatic,
+            extra=evidence if automatic and evidence else (),
+        )
+        if result["exit_code"] in (2, 3):
+            state = "fail" if result["exit_code"] == 2 else "transient"
+            blocking = next(
+                c for c in result["report"]["checks"] if c["status"] == state
+            )
+            print(
+                "Doctor preflight: "
+                + blocking["summary"]
+                + ". Run factory doctor --strict.",
+                file=sys.stderr,
+            )
+            return result["exit_code"]
+        for repair in result["report"]["repairs"]:
+            print(
+                f"Doctor {repair['action']} verified={repair['verified']}",
+                file=sys.stderr,
+            )
+        return dispatch()
+
+
+def retry_canary(canary, module):
+    """Retry only temporary canary faults once and expose persistent failures."""
+    for attempt in range(2):
+        try:
+            result = canary(module)
+        except (TimeoutError, BlockingIOError):
+            result = {"ok": False, "reason": "temporarily unavailable"}
+        if result.get("ok"):
+            return result | {"recovered_transient": True} if attempt else result
+        reason = str(result.get("reason", "")).lower()
+        if not any(
+            s in reason
+            for s in (
+                "unreadable",
+                "temporarily unavailable",
+                "503",
+                "locked",
+                "timeout",
+                "429",
+            )
+        ):
+            return result
+        if not attempt:
+            time.sleep(0.15)
+    return result | {"transient": True}
+
+
+def version_fault(result):
+    """Classify temporary version failures without exposing command output."""
+    detail = str(result.get("stderr", "")).lower()
+    if result.get("timed_out") or any(
+        t in detail
+        for t in ("unreadable", "temporarily unavailable", "503", "locked", "429")
+    ):
+        return "Version temporarily unavailable"
+    return "version command failed"
+
+
+def _ide_marker(root, version):
+    """Cache a strict toolchain result privately, never a workspace verdict."""
+    seed = hashlib.sha256(_cache_key(root, version).encode())
+    try:
+        config = root / "factory.toml"
+        if probes._local_stat(config).st_size <= 1024 * 1024:
+            seed.update(config.read_bytes())
+        else:
+            seed.update(repr(_stat_key(config)).encode())
+    except (OSError, ValueError):
+        seed.update(b"missing")
+    return probes.user_cache_path().with_name("doctor-ide-" + seed.hexdigest() + ".ok")
+
+
+def _check_ide_health(root, marker, verify, coordination):
+    """Refresh hygiene on each edit even if companion workflow results are fresh."""
+    hygiene = probes.probe_factory_hygiene(root)
+    if hygiene["status"] != "ok":
+        return False, dict(
+            ok=False,
+            url=None,
+            detail=hygiene["summary"] + ". " + hygiene["remediation"],
+        )
+    try:
+        probes._local_root(marker.parent)
+        info = probes._local_stat(marker)
+        if (
+            0 <= time.time() - info.st_mtime < 300
+            and info.st_size == 2
+            and marker.read_bytes() == b"ok"
+        ):
+            for row in coordination(root):
+                if row["status"] in {"warn", "fail", "transient"}:
+                    return False, dict(ok=False, url=None, detail=row["remediation"])
+            return True, dict(ok=True, url=None)
+    except (OSError, ValueError):
+        pass
+    result = verify()
+    if result["ok"] is True:
+        try:
+            marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            probes._local_root(marker.parent)
+            with tempfile.NamedTemporaryFile(dir=marker.parent, delete=False) as tmp:
+                tmp.write(b"ok")
+            try:
+                os.replace(tmp.name, marker)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+    return False, result

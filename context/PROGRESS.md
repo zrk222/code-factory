@@ -1130,3 +1130,17 @@ Durable SpecLine gate receipts for focused feature work.
 - [2026-12-25 06:13] DONE policy-check-compiler-v1 T2 verify_pass=true receipt_seal=f0b4134a5fff834c257f5c20284d041b087959b497b716596b8354b9d9db4fda
 - [2026-12-25 06:13] DONE policy-check-compiler-v1 T3 verify_pass=true receipt_seal=ae0002abd54833c922463935e04812f8dc2bca62d2ade35ed29462ee1a06555d
 - [2026-12-25 06:14] DONE policy-check-compiler-v1 T4 verify_pass=true receipt_seal=320899df08884a583c5c90cec90076c5b0cc29fb1ea41b2c322288f995c6bc5f
+- [2026-12-28 16:10] GATE spec doctor-s-class approver=zrk222 strict=True sha=561ae6dbf8723bbf
+- [2026-12-28 16:10] GATE plan doctor-s-class approver=zrk222 tasks=4 sha=561ae6dbf8723bbf
+- [2026-12-28 16:10] PACKET doctor-s-class T1 tokens=843 sha=d9dc637b9ba13b2c
+- [2026-12-28 16:49] VERIFY doctor-s-class T1 status=FAIL verify_pass=false
+- [2026-12-28 16:51] DONE doctor-s-class T1 verify_pass=true receipt_seal=c8e4adbee7ca4ed7a5ee913b111ab88408971b0588d8bded147cca11018d8ba7
+- [2026-12-28 17:01] DONE doctor-s-class T1 verify_pass=true receipt_seal=986e6ae3d8db2d71e5de337475499dd96972c4ca3b329d741a4ac8ff3b45b657
+- [2026-12-28 17:01] PACKET doctor-s-class T2 tokens=838 sha=dcf2c94c7fad60c8
+- [2026-12-28 17:02] DONE doctor-s-class T2 verify_pass=true receipt_seal=622efdb60cf0af1d536487400bed817fd2588203098c1721beb1202de8ba5df5
+- [2026-12-28 17:02] PACKET doctor-s-class T3 tokens=853 sha=504048c961b2ae3c
+- [2026-12-28 17:02] DONE doctor-s-class T3 verify_pass=true receipt_seal=179ad0a9a00ffa504e50a756baf5f6a5890717c2670a3694cbd8e9ae1f1a355b
+- [2026-12-28 17:02] PACKET doctor-s-class T4 tokens=821 sha=2d0fb8418d40222e
+- [2026-12-28 17:02] DONE doctor-s-class T4 verify_pass=true receipt_seal=dcdb7196e9848b5b17b817f30610ab3afe9585eedbb4ee734592632623ceeb52
+- [2026-12-28 17:09] DONE doctor-s-class T1 verify_pass=true receipt_seal=08d3a90a21fb4f4082967db89c10958022eba0b3badaa96dd068ad3fd749a04a
+- [2026-12-28 17:09] DONE doctor-s-class T3 verify_pass=true receipt_seal=ff6cfc8701ad427ea10e4748badba3b876e6aeaae1edb3ccf2cff31d57f8b77b

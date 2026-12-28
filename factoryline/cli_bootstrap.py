@@ -194,6 +194,11 @@ def _gated(values, run):
         "argv": values,
     }
     if not found and rules._repeat_guard(event, "factory check"):
+        health = rules.probe_factory_hygiene(root)
+        if health["status"] != "ok":
+            print(health["summary"], file=sys.stderr)
+            rules._note_not_run()
+            return 2 if health["status"] == "fail" else 3
         _say_unchanged("--json" in flags, event.get("prior"))
         return 0
     token = rules._running_check.set(event)
