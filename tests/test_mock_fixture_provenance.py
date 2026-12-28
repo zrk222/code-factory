@@ -11,6 +11,42 @@ from factoryline.review_audits import security_scan
 import pytest
 
 
+@pytest.mark.parametrize(
+    "example, accepted",
+    [
+        ('tool "--format" json', True),
+        ("tool 'input file' '--verbose'", True),
+        ('tool "report --format json"', False),
+        ('tool "--format" json | other', False),
+        ("tool '--verbose' && other", False),
+        ('tool "--format" $(other)', False),
+        ('tool "--format json', False),
+        (r"C:\My Project\report.txt", True),
+        (r"C:\My Project\report.txt & other", False),
+    ],
+)
+def test_counterexample_witness_argument_boundaries(example, accepted):
+    from factoryline.counterexample import _single_witness, has_concrete_counterexample
+
+    witness = {
+        "input": example,
+        "actual_vs_expected": "actual: missing; expected: present",
+    }
+    assert _single_witness(witness) is accepted
+    trace = [
+        {
+            "file": "report.py",
+            "line": 1,
+            "source_line": "return lookup(path)",
+            "reason": "The lookup receives the supplied path",
+        }
+    ]
+    assert (
+        has_concrete_counterexample({"counterexample": dict(witness, trace=trace)})
+        is accepted
+    )
+
+
 def test_captured_configuration_owns_explicit_pytest_selection(tmp_path):
     from types import SimpleNamespace
 

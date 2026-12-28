@@ -7,9 +7,9 @@ separate. It never generates code, executes commands, or changes a workspace.
 
 from __future__ import annotations
 
-
 import ast
 from collections import Counter
+from functools import partial
 from heapq import nsmallest
 from itertools import chain, combinations
 from keyword import iskeyword
@@ -18,8 +18,8 @@ from typing import Any
 import hashlib
 import json
 import re
-
 import tempfile
+
 from . import read_bounded
 from . import canonical_json_compat_bytes as _canonical  # noqa: F401 - module encoder contract
 from . import compat_sha as _digest
@@ -31,7 +31,7 @@ def _relevance(text, names):
         return 0
     words = set(re.findall(r"[A-Za-z_]\w{3,}", text))
     score = sum(min(4, names[w]) for w in words if "_" in w or w.lower() != w)
-    definition = re.match(r"(?:def|class) (\w+)", text.strip())
+    definition = re.match(r"(?:async\s+def|def|class)\s+(\w+)", text.strip())
     if definition and names[definition[1]]:
         score += 20
     return min(35, score)
@@ -39,6 +39,8 @@ def _relevance(text, names):
 
 def _span_scores(files, issue, anchors):
     names = Counter(re.findall(r"[A-Za-z_]\w{3,}", issue))
+    # Short names are often prose, so require explicit call syntax.
+    names.update(re.findall(r"\b([A-Za-z_]\w{0,2})\s*\(", issue))
     rank = Counter()
     for name, body in files.items():
         for n, text in enumerate(body, 1):
@@ -50,16 +52,33 @@ def _span_scores(files, issue, anchors):
     return rank.most_common()
 
 
+def _admit_tied_file(chosen, loc, weight):
+    """At the cutoff, trade a repeated file for an unseen file of equal relevance."""
+    if weight >= 100 or any(site[0] == loc[0] for site, _ in chosen):
+        return
+    counts = Counter(site[0] for site, _ in chosen)
+    for i, (site, score) in reversed(list(enumerate(chosen))):
+        if score == weight and counts[site[0]] > 1:
+            chosen.pop(i)
+            chosen.append((loc, weight))
+            return
+
+
 def rank_source_spans(files, issue, anchors):
     """Rank up to six distinct source sites by issue terms and explicit anchors."""
     chosen = []
     for loc, weight in _span_scores(files, issue, anchors):
-        if weight < 100 and any(f == loc[0] and abs(n - loc[1]) < 8 for f, n in chosen):
-            continue
-        chosen.append(loc)
         if len(chosen) == 6:
-            break
-    return chosen
+            if weight < chosen[-1][1]:
+                break
+            _admit_tied_file(chosen, loc, weight)
+            continue
+        if weight < 100 and any(
+            f == loc[0] and abs(n - loc[1]) < 8 for (f, n), _ in chosen
+        ):
+            continue
+        chosen.append((loc, weight))
+    return [site for site, _ in chosen]
 
 
 def advisory_source_locations(judgment, files):
@@ -94,23 +113,19 @@ def candidate_review_routes(
 ):
     """Select at most six unresolved locations without exposing peer judgments."""
     primary = Counter(loc for group in candidate_sets for loc in group - confirmed)
-    traces = [
-        _trace_sites(group, primary_paths) - confirmed - primary.keys()
-        for group in validated
-    ]
+    traces = [_trace_sites(group, primary_paths) - confirmed for group in validated]
     shared = Counter()
     for left, right in zip(traces[::2], traces[1::2], strict=True):
         shared.update(left & right)
     # Reserve up to two slots for corroborated traces, even at maximum primary fan-out.
-    reserve = sorted(shared, key=lambda loc: (-shared[loc], loc))[:2]
-    ranked = sorted(primary, key=lambda loc: (-primary[loc], loc))
+    extra = shared.keys() - primary.keys()
+    reserve = sorted(extra, key=lambda loc: (-shared[loc], loc))[:2]
+    ranked = sorted(primary, key=lambda loc: (-primary[loc], -shared[loc], loc))
     selected = ranked[: 6 - len(reserve)] + reserve
-    remaining = set().union(*traces) - set(reserve)
+    remaining = set().union(*traces) - primary.keys() - set(reserve)
     selected.extend(sorted(remaining)[: 6 - len(selected)])
     routes = [dict(file=path, line=line) for path, line in selected]
-    return routes, hashlib.sha256(
-        _canonical([packet, review_digests, routes])
-    ).hexdigest()
+    return routes, _digest([packet, review_digests, routes])
 
 
 REQUEST_SCHEMA = "factory.evidence-frontier-request.v1"
@@ -175,18 +190,6 @@ def _document(source: Path | bytes, error, prefix: str) -> dict[str, Any]:
     return value
 
 
-def _load(path: Path) -> dict[str, Any]:
-    return _document(Path(path), EvidenceFrontierError, "EVIDENCE_FRONTIER")
-
-
-def _load_search(path: Path) -> dict[str, Any]:
-    return _document(Path(path), ProofSearchError, "PROOFSEARCH")
-
-
-def _parse_search(data: bytes) -> dict[str, Any]:
-    return _document(data, ProofSearchError, "PROOFSEARCH")
-
-
 def _bound_bytes(root, relative, expected, field, error, prefix) -> bytes:
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
@@ -199,16 +202,13 @@ def _bound_bytes(root, relative, expected, field, error, prefix) -> bytes:
     return data
 
 
-def _proof_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
-    return _bound_bytes(
-        root, relative, expected, field, ProofSearchError, "PROOFSEARCH"
-    )
-
-
-def _frontier_bytes(root: Path, relative: str, expected: str, field: str) -> bytes:
-    return _bound_bytes(
-        root, relative, expected, field, EvidenceFrontierError, "EVIDENCE_FRONTIER"
-    )
+_load = partial(_document, error=EvidenceFrontierError, prefix="EVIDENCE_FRONTIER")
+_load_search = partial(_document, error=ProofSearchError, prefix="PROOFSEARCH")
+_parse_search = _load_search
+_proof_bytes = partial(_bound_bytes, error=ProofSearchError, prefix="PROOFSEARCH")
+_frontier_bytes = partial(
+    _bound_bytes, error=EvidenceFrontierError, prefix="EVIDENCE_FRONTIER"
+)
 
 
 def _write(payload: dict[str, Any], out: Path) -> None:
@@ -350,7 +350,7 @@ def _evaluation(
     path = _relative(raw.get("path"), "evaluation.path")
     digest = _sha(raw.get("sha256"), "evaluation.sha256")
     # Hash, verify and rank the same snapshot even if the file is replaced.
-    value = _parse_search(_frontier_bytes(root, path, digest, "evaluation"))
+    value = _load_search(_frontier_bytes(root, path, digest, "evaluation"))
     verification = _verify_evaluation(root, value)
     if verification.get("valid") is not True:
         raise EvidenceFrontierError(
@@ -737,7 +737,7 @@ def _reported_locations(files, issue):
     locations = {}
     for traceback, line, citation, number in _REPORTED_LINE.findall(issue):
         path = (traceback or citation).replace("\\", "/")
-        hits = [name for name in files if name == path or path.endswith("/" + name)]
+        hits = [path] if path in files else [p for p in files if path.endswith("/" + p)]
         if len(hits) == 1:
             locations.setdefault(hits[0], set()).add(int(line or number))
     return locations

@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import pytest
 
+from factoryline.evidence_frontier import rank_source_spans
 from factoryline.senior_assurance import evaluate_source_bound_recall
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -7001,6 +7002,69 @@ def test_paired_probe_requires_execution_at_an_agreed_site(tmp_path):
     assert parts["sites"] == [(1, 1)]
 
 
+def test_single_witness_repair_requires_fresh_exact_pair_and_preserves_score(tmp_path):
+    from factoryline.counterexample import CounterexampleError, review_counterexample
+
+    args = argparse.Namespace(
+        issue="issue.txt",
+        files=["price.py"],
+        reviews=[],
+        second_look=[],
+        anchor=[],
+        single_witness=True,
+    )
+    (tmp_path / "issue.txt").write_text("Unexpected total for a zero quantity.")
+    (tmp_path / "price.py").write_text("def total(n):\n    return n + 1\n")
+    packet = review_counterexample(tmp_path, args)["packet_sha256"]
+
+    def submit(name, line, example, pin=packet):
+        witness = dict(input=example, actual_vs_expected="actual: 1; expected: 0")
+        finding = dict(_v4_finding(line), counterexample=witness)
+        row = dict(
+            reviewer=name,
+            packet_sha256=pin,
+            judgment=dict(verdict="BLOCK", findings=[finding]),
+        )
+        (tmp_path / name).write_text(json.dumps(row))
+
+    args.reviews = ["left", "right"]
+    submit("left", 1, "a description only")
+    submit("right", 1, "total(0)")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+    args.second_look = ["new1", "new2"]
+    submit("new1", 1, "total(0)")
+    submit("new2", 2, "total(0)")
+    rejected = review_counterexample(tmp_path, args)
+    assert rejected["verdict"] != "BLOCK" and rejected["confirmed_spans"] == []
+    submit("new2", 1, "total(0)")
+    recovered = review_counterexample(tmp_path, args)
+    assert recovered["evidence_pair"] == 2 and recovered["exact_matches"] == 1
+    assert recovered["matches"] == [dict(file="price.py", line=1, peer_line=1)]
+    (span,) = recovered["confirmed_spans"]
+    assert (span["original_line"], span["start_line"], span["end_line"]) == (1, 2, 2)
+    assert not recovered["execution_verified"] and not recovered["blocking_authority"]
+    for line, bad, pin in [
+        (1, "description only", packet),
+        (3, "total(0)", packet),
+        (1, "total(0)", "0" * 64),
+    ]:
+        submit("new2", line, bad, pin)
+        with pytest.raises(CounterexampleError):
+            review_counterexample(tmp_path, args)
+    submit("left", 3, "description only")
+    submit("new2", 1, "total(0)")
+    with pytest.raises(CounterexampleError):
+        review_counterexample(tmp_path, args)
+    submit("left", 2, "total(0)")
+    submit("new2", 2, "total(0)")
+    for retry in (["new1", "new2"], []):
+        args.second_look = retry
+        nearby = review_counterexample(tmp_path, args)
+        assert nearby["matches"] and nearby["exact_matches"] == 0
+        assert nearby["confirmed_spans"] == []
+
+
 def test_paired_probe_cli_refuses_unbound_and_overwrite(tmp_path, monkeypatch, capsys):
     from factoryline import repair_sandbox as pair
     from factoryline.cli import main
@@ -7810,6 +7874,21 @@ def test_review_route_reserves_space_for_shared_traces_and_keeps_legacy_ranges()
     assert {row["line"] for row in routes} == {1, 2, 3, 4, 5, 9}
 
 
+def test_review_route_keeps_corroborated_primary_when_trace_slots_are_full():
+    from factoryline.evidence_frontier import candidate_review_routes
+
+    path = "billing.py"
+    primary = [{(path, n) for n in lines} for lines in ((1, 2, 3), (4, 5, 6))]
+    trace = [dict(file=path, line=n) for n in (6, 9, 10)]
+    valid = [{(path, n): dict(counterexample=dict(trace=trace))} for n in (1, 4)]
+    routes, _ = candidate_review_routes("packet", ["a", "b"], primary, set(), valid)
+    assert [row["line"] for row in routes] == [6, 1, 2, 3, 9, 10]
+    routes, _ = candidate_review_routes(
+        "packet", ["a", "b"], primary, {(path, 6)}, valid
+    )
+    assert [row["line"] for row in routes] == [1, 2, 3, 4, 9, 10]
+
+
 def test_functional_v4_never_promotes_a_split_or_legacy_pair():
     from evals.run_detector_outcomes import confirm_paired_verdict
 
@@ -8140,9 +8219,28 @@ def test_load_review_context_prioritizes_base_and_keeps_five_files(tmp_path):
     assert set(pins) == set(files)
 
 
-def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
-    from factoryline.evidence_frontier import rank_source_spans
+def test_rank_source_spans_keeps_equal_evidence_across_files_at_capacity():
+    files = {
+        "a.py": ["find_status()"] * 48,
+        "b.py": ["find_status()"],
+        "c.py": ["pass"],
+    }
+    spans = rank_source_spans(files, "find_status", [])
+    assert spans == [("a.py", n) for n in (1, 9, 17, 25, 33)] + [("b.py", 1)]
+    anchors = [("a.py", n) for n in range(1, 7)]
+    assert rank_source_spans(files, "find_status", anchors) == anchors
 
+
+def test_rank_source_spans_finds_short_async_callable_named_in_issue():
+    files = {
+        "other.py": ["def get():", "    return 1"],
+        "queue.py": ["async def pop():", "    return None"],
+    }
+    assert rank_source_spans(files, "pop() returns None", []) == [("queue.py", 1)]
+    assert rank_source_spans(files, "pop the last item", []) == []
+
+
+def test_rank_source_spans_preserves_adjacent_anchors_and_eight_line_boundary():
     files = {"a.py": ["find_status()"] * 12, "b.py": ["find_status()"]}
     anchors = [("a.py", n) for n in (0, 1, 2, 13)]
     assert rank_source_spans(files, "find_status", anchors) == [
@@ -8240,6 +8338,14 @@ def test_reported_traceback_must_resolve_to_one_executable_source():
     assert not _causal_sites(files, "status.py:2")
     assert not _causal_sites(files, 'File "/old/pkg/a/status.py", line 3')
     assert not _causal_sites(files, "pkg/a/status.py:" + "9" * 5000)
+
+
+def test_reported_traceback_exact_relative_path_beats_shorter_suffix():
+    from factoryline.counterexample import _causal_sites
+
+    files = {p: ["def run():", "    return 1"] for p in ("status.py", "pkg/status.py")}
+    assert _causal_sites(files, "pkg/status.py:2") == [("pkg/status.py", 2)]
+    assert not _causal_sites(files, 'File "/old/pkg/status.py", line 2')
 
 
 def test_counterexample_review_uses_exact_current_source_without_disclosing_code(

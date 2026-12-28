@@ -1,13 +1,13 @@
 """Fault, concurrency, idempotency, cleanup and recovery evaluation."""
 
 from __future__ import annotations
+import ast
+from dataclasses import dataclass
 import re
 from .failure_guidance import only_untraced_database_gaps
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from time import monotonic
 from . import worker_budget as budget
-
-
 from typing import Any
 
 from .runtime_audit_common import (
@@ -25,6 +25,249 @@ from .runtime_audit_common import (
 from .runtime_audit_policy import validate_lane_policy
 
 LANE = "failure_recovery"
+
+
+@dataclass(slots=True, frozen=True)
+class PinnedLocation:
+    start_line: int
+    end_line: int
+    anchor_line: int
+    strategy: str
+    original_line: int
+
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_SCOPES = (*_FUNCTIONS, ast.ClassDef, ast.Lambda, ast.comprehension)
+_FRAME = re.compile(r'File "([^"]+)", line ([0-9]{1,9}), in (\S+)')
+
+
+def _path_parts(path):
+    if not isinstance(path, str):
+        return []
+    parts = path.replace("\\", "/").removeprefix("./").split("/")
+    return parts if not {"", ".", ".."}.intersection(parts) else []
+
+
+def _pin_path_matches(item, path):
+    target = _path_parts(path)
+    return bool(target) and all(
+        _path_parts(item[k]) == target
+        for k in ("file", "path", "filename", "rel_path", "rel_posix")
+        if k in item
+    )
+
+
+def _frame_matches(path, target):
+    parts = _path_parts(path)
+    return bool(parts) and (
+        parts == target
+        or (
+            len(target) > 1
+            and len(parts) > len(target)
+            and re.fullmatch("[A-Za-z]:", parts[0])
+            and parts[-len(target) :] == target
+        )
+    )
+
+
+def _covers(node, line):
+    start = min(
+        (d.lineno for d in getattr(node, "decorator_list", ())), default=node.lineno
+    )
+    return start <= line <= node.end_lineno
+
+
+def _statement(tree, line):
+    nodes = [n for n in ast.walk(tree) if isinstance(n, ast.stmt) and _covers(n, line)]
+    if not nodes:
+        return None, None
+    stmt = nodes[-1]
+    if any(n is not stmt and n.lineno == stmt.lineno for n in nodes):
+        return None, None
+    scope = next(
+        (n for n in reversed(nodes) if isinstance(n, (*_FUNCTIONS, ast.ClassDef))), None
+    )
+    return stmt, scope if isinstance(scope, _FUNCTIONS) else None
+
+
+def _trace_anchor(tree, fn, target, text):
+    frames = [
+        (int(line), name, tuple(_path_parts(path)))
+        for path, line, name in _FRAME.findall(text)
+        if _frame_matches(path, target)
+    ]
+    if not frames or fn is None:
+        return None
+    if len({path for _, _, path in frames}) != 1:
+        return None
+    matches = [
+        line for line, name, _ in frames if name == fn.name and _covers(fn, line)
+    ]
+    if len(matches) != 1:
+        return None
+    stmt, owner = _statement(tree, matches[0])
+    if owner is fn and stmt in fn.body and stmt is not fn:
+        return matches[0]
+    return None
+
+
+def _header_end(stmt):
+    if isinstance(stmt, (ast.If, ast.While)):
+        return stmt.test.end_lineno
+    if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        return stmt.iter.end_lineno
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return stmt.items[-1].context_expr.end_lineno
+    if isinstance(stmt, ast.Match):
+        return stmt.subject.end_lineno
+    return stmt.lineno if hasattr(stmt, "body") else stmt.end_lineno
+
+
+def _direct_nodes(stmt):
+    if isinstance(stmt, (ast.If, ast.While)):
+        return ast.walk(stmt.test)
+    return () if hasattr(stmt, "body") else ast.walk(stmt)
+
+
+def _header_candidate(fn, symbols, diff):
+    candidates = []
+    for stmt in fn.body:
+        if isinstance(stmt, _SCOPES):
+            continue
+        nodes = list(_direct_nodes(stmt))
+        if any(isinstance(n, _SCOPES) for n in nodes):
+            continue
+        names = {n.id for n in nodes if isinstance(n, ast.Name)}
+        names.update(n.attr for n in nodes if isinstance(n, ast.Attribute))
+        changed = any(n in diff for n in range(stmt.lineno, _header_end(stmt) + 1))
+        score = (changed, len(names & symbols))
+        if any(score):
+            candidates.append((score, stmt))
+    if not candidates:
+        if len(fn.body) == 1 and isinstance(fn.body[0], ast.Return) and not symbols:
+            return fn.body[0]
+        return None
+    best = max(score for score, _ in candidates)
+    winners = [stmt for score, stmt in candidates if score == best]
+    return winners[0] if len(winners) == 1 else None
+
+
+def _definition(fn, stmt, symbols):
+    if (
+        fn is None
+        or stmt not in fn.body
+        or not isinstance(stmt, (ast.Expr, ast.Return, ast.Raise))
+    ):
+        return None
+    prior = fn.body[: fn.body.index(stmt)]
+    if any(not isinstance(n, (ast.Assign, ast.AnnAssign, ast.Expr)) for n in prior):
+        return None
+    nodes = [n for item in [*prior, stmt] for n in ast.walk(item)]
+    if any(
+        isinstance(n, (*_SCOPES, ast.NamedExpr, ast.IfExp, ast.BoolOp)) for n in nodes
+    ):
+        return None
+    loaded = {n.id for n in ast.walk(stmt) if isinstance(n, ast.Name)}
+    focus = loaded & symbols if symbols else loaded
+    stored = [
+        n
+        for n in nodes
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in focus
+    ]
+    if len(stored) != 1:
+        return None
+    return next(
+        (s for s in prior if isinstance(s, ast.Assign) and s.targets == stored), None
+    )
+
+
+def pin_causal_span(
+    *,
+    source,
+    reported_line,
+    target_file="",
+    symbols=(),
+    traceback_text="",
+    pr_diff_lines=(),
+    max_span_lines=12,
+) -> PinnedLocation:
+    """Locate a bounded statement span without evaluating the source."""
+    original = reported_line
+    fallback = PinnedLocation(original, original, original, "fallback_line", original)
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError, OverflowError, RecursionError):
+        return PinnedLocation(
+            original, original, original, "fallback_unparsed", original
+        )
+    stmt, fn = _statement(tree, original)
+    if stmt is None:
+        return fallback
+    anchor, strategy = original, "stmt_span"
+    if _FRAME.search(traceback_text):
+        anchor = _trace_anchor(tree, fn, _path_parts(target_file), traceback_text)
+        if anchor is None:
+            return fallback
+        stmt, fn = _statement(tree, anchor)
+        strategy = "traceback_enclosing_fn_frame"
+    elif stmt is fn or (
+        fn and stmt is fn.body[0] and ast.get_docstring(fn, clean=False) is not None
+    ):
+        stmt = _header_candidate(fn, set(symbols), set(pr_diff_lines))
+        if stmt is None:
+            return fallback
+        anchor, strategy = stmt.lineno, "def_header_descent"
+    return _bounded_pin(stmt, fn, anchor, strategy, original, max_span_lines, symbols)
+
+
+def _bounded_pin(stmt, fn, anchor, strategy, original, limit, symbols):
+    start, end = stmt.lineno, _header_end(stmt)
+    if anchor > end:
+        return PinnedLocation(original, original, original, "fallback_line", original)
+    cap = min(12, max(1, limit))
+    if end - start >= cap:
+        start = min(anchor, end - cap + 1)
+        end = start + cap - 1
+    cause = (
+        None
+        if strategy == "def_header_descent"
+        else _definition(fn, stmt, set(symbols))
+    )
+    if cause and end - cause.lineno < cap:
+        start = anchor = cause.lineno
+        strategy += "+def_use"
+    return PinnedLocation(start, end, anchor, strategy, original)
+
+
+def _confirmed_pin(item, source, path, diff, limit):
+    lines = [item[k] for k in ("line", "start_line", "lineno") if k in item]
+    if not lines or not all(type(n) is int and n == lines[0] and n > 0 for n in lines):
+        return item
+    symbols, trace = item.get("symbols", ()), item.get("traceback", "")
+    if (
+        not isinstance(symbols, (list, tuple))
+        or not all(isinstance(s, str) for s in symbols)
+        or not isinstance(trace, str)
+    ):
+        return item
+    pin = pin_causal_span(
+        source=source,
+        reported_line=lines[0],
+        target_file=path,
+        symbols=symbols,
+        traceback_text=trace,
+        pr_diff_lines=diff,
+        max_span_lines=limit,
+    )
+    if not pin.strategy.startswith("fallback"):
+        item.update(
+            line=pin.anchor_line,
+            start_line=pin.start_line,
+            end_line=pin.end_line,
+            original_line=pin.original_line,
+            line_pin_strategy=pin.strategy,
+        )
+    return item
 
 
 def local_failure_diagnostic(error):
@@ -163,7 +406,8 @@ def _required_faults(config: dict[str, Any], artifact: dict[str, Any]):
     if not isinstance(observations, list) or not 1 <= len(observations) <= 32:
         return None, _incomplete(
             "RECOVERY_FAULT_EVIDENCE_MISSING",
-            "Each declared fault needs its own observed, phase- and operation-bound evidence.",
+            "Each declared fault needs its own observed, phase- and "
+            "operation-bound evidence.",
         )
     observed: dict[str, dict[str, Any]] = {}
     operation_ids = {
@@ -445,7 +689,8 @@ def _invariant_result(
         LANE,
         "FAIL",
         "RECOVERY_INVARIANT_VIOLATION",
-        "Retries, faults or cleanup left duplicate effects or an invalid recovered state.",
+        "Retries, faults or cleanup left duplicate effects or an invalid "
+        "recovered state.",
         details={
             "duplicate_effects": duplicates,
             "postcondition_failures": failures,
@@ -547,13 +792,14 @@ def evaluate_recovery(
         LANE,
         "PASS",
         "RECOVERY_INVARIANTS_HELD",
-        "The declared faults recovered without duplicate effects and cleanup completed.",
+        "The declared faults recovered without duplicate effects and cleanup "
+        "completed.",
         details={"operations": len(operations), "fault_modes": sorted(observed_faults)},
     )
 
 
 class _LocalScanError(Exception):
-    """Wrap parent work-stealing scan_fn errors so healthy spawn pools are not retired."""
+    """Keep healthy spawn pools after parent work-stealing scan failures."""
 
     def __init__(self, cause: BaseException):
         super().__init__(str(cause))
@@ -642,7 +888,7 @@ def _drain_scan_siblings(pending, deadline):
 def _collect_windowed_batches(
     pool, chunks, local, max_in_flight, runner, progress, settle
 ):
-    """Stream sub-chunks with <= max_in_flight child futures and parent work-stealing."""
+    """Stream sub-chunks with bounded child futures and parent work-stealing."""
 
     limit = max(1, int(max_in_flight))
 
@@ -747,4 +993,7 @@ def _security_scan_action_summary(state: str) -> str:
         )
     if state == "CLEAN":
         return "No high-risk static security or quality patterns found."
-    return "Resolve each listed finding and rerun this deterministic scan before release review."
+    return (
+        "Resolve each listed finding and rerun this deterministic scan before "
+        "release review."
+    )
