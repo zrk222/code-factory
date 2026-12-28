@@ -7388,13 +7388,14 @@ def test_codeql_archived_sources_ignores_duplicate_member_names(tmp_path):
         _codeql_source_accounting,
     )
 
-    source, scratch, _, member, source_sha = _codeql_archive_fixture(
-        tmp_path,
-        lambda name: [
-            (name, b"candidate source bytes"),
-            (name, b"different duplicate bytes"),
-        ],
-    )
+    with pytest.warns(UserWarning, match="Duplicate name:"):
+        source, scratch, _, member, source_sha = _codeql_archive_fixture(
+            tmp_path,
+            lambda name: [
+                (name, b"candidate source bytes"),
+                (name, b"different duplicate bytes"),
+            ],
+        )
     archived, _ = _codeql_archived_sources(source, scratch, {"src/a.js": source_sha})
     assert archived == {}
     accounting = _codeql_source_accounting(

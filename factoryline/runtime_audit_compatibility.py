@@ -6,6 +6,7 @@ import atexit
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import sqlite3
 import stat
@@ -945,7 +946,13 @@ def dispatch_zero_pickle_scan(
         return DispatchResult([], list(pending), bool(pending), False, 0, 0, True)
     root = _prep_safe_path(repo_root)
     parallel = len(pending) >= 4 and time_budget_s >= min_parallel_budget_s
-    pool = ProcessPoolExecutor(max_workers=workers) if parallel else None
+    pool = (
+        ProcessPoolExecutor(
+            max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+        )
+        if parallel
+        else None
+    )
     done = []
     try:
         warm = _warm_imports(pool, entry_spec, workers)

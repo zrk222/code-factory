@@ -3255,12 +3255,27 @@ def ast_dump_digest(node):
     return digest
 
 
+def _single_native_thread():
+    """Native threads started outside Python are absent from active_count()."""
+    try:
+        return len(os.listdir("/proc/self/task")) == 1
+    except OSError:
+        return False
+
+
+def _can_fork():
+    return (
+        os.name == "posix"
+        and os.uname().sysname == "Linux"
+        and threading.active_count() == 1
+        and _single_native_thread()
+    )
+
+
 def scan_workers(jobs):
     """Forked workers on Linux for four or more files; FACTORY_SCAN_WORKERS overrides the count."""
 
-    if jobs < 4 or os.name != "posix" or os.uname().sysname != "Linux":
-        return 1
-    if threading.active_count() > 1:  # fork() from a threaded process can deadlock
+    if jobs < 4 or not _can_fork():
         return 1
     from .worker_budget import optimal_worker_count
 
@@ -3344,7 +3359,7 @@ def note_scan_dispatch(**fields):
 
 
 def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
-    """Spawn pool size on Windows and macOS above the measured break-even; 1 is serial."""
+    """Use spawn for sufficiently large work when fork is unavailable or unsafe."""
 
     from .worker_budget import optimal_worker_count, spawn_pool_running
 
@@ -3354,7 +3369,7 @@ def spawn_scan_workers(job_count: int, source_bytes: int) -> int:
     floor = _SPAWN_SCAN_WARM_BYTES if warm else _SPAWN_SCAN_COLD_BYTES
     if job_count < 2 or source_bytes < floor:
         return 1
-    if os.name == "posix" and os.uname().sysname == "Linux":
+    if _can_fork():
         return 1
     return max(
         1,
