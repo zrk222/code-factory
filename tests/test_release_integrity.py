@@ -479,14 +479,17 @@ def test_publish_core_exception_record_binds_request_and_candidate_sha(
 
 
 @pytest.mark.parametrize(
-    "workflow_name,channel,environment",
+    "workflow_name,channel,environment,version",
     [
-        ("openvsx", "vscode", "openvsx"),
-        ("vscode-marketplace", "vscode", "vscode-marketplace"),
-        ("jetbrains-marketplace", "jetbrains", "jetbrains-marketplace"),
+        (publisher, "vscode", publisher, version)
+        for publisher in ("openvsx", "vscode-marketplace")
+        for version in ("1.3.6", "1.5.1", "2.0.0", "2.1.1")
+    ]
+    + [
+        ("jetbrains-marketplace", "jetbrains", "jetbrains-marketplace", version)
+        for version in ("1.3.6", "1.5.1", "2.0.0", "2.1.1", "2.1.2")
     ],
 )
-@pytest.mark.parametrize("version", ["1.3.6", "1.5.1", "2.0.0", "2.1.1"])
 def test_editor_dispatch_receipt_matches_runtime_policy(
     tmp_path, monkeypatch, workflow_name, channel, environment, version
 ):
@@ -499,7 +502,7 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     Path("release-train.json").write_text(
         json.dumps({"cadence": {"exceptions_enabled": False}})
     )
-    if version in {"1.5.1", "2.0.0", "2.1.1"}:
+    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2"}:
         Path("release-train.json").write_bytes(
             (WORKFLOW.parents[2] / "release-train.json").read_bytes()
         )
@@ -533,8 +536,28 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
     assert result["one_time_version_opt_in"] == version
     assert result["source_commit"] == "d" * 40
 
-    if version in {"1.5.1", "2.0.0", "2.1.1"}:
-        assert result["monthly_cap_exception"] is (version == "2.1.1")
+    if version == "2.1.2":
+        assert payload["owner_request_record"]["scope"] == ["JetBrains 2.1.2"]
+        assert (
+            payload["owner_request_record"]["request"]
+            == "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222"
+        )
+        for market in ("openvsx", "vscode-marketplace"):
+            with pytest.raises(ValueError):
+                candidate._exception_environments(
+                    tmp_path,
+                    dict(
+                        channel="vscode",
+                        version=version,
+                        candidate_tag="vscode-v2.1.2",
+                        requesting_actor="zrk222",
+                    ),
+                    dict(payload, environment=market),
+                )
+
+    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2"}:
+        monthly = version in {"2.1.1", "2.1.2"}
+        assert result["monthly_cap_exception"] is monthly
         cooldown = dict(
             release_train_status="valid",
             available=True,
@@ -544,11 +567,14 @@ def test_editor_dispatch_receipt_matches_runtime_policy(
             recent_count=1,
         )
         assert candidate._cadence_admission(cooldown, result)[0]
-        assert candidate._cadence_admission(
-            dict(cooldown, state="rate_limited", recent_count=4), result
-        )[0] is (version == "2.1.1")
+        assert (
+            candidate._cadence_admission(
+                dict(cooldown, state="rate_limited", recent_count=4), result
+            )[0]
+            is monthly
+        )
         for change in (
-            {"monthly_cap_exception": "true" if version == "2.1.1" else True},
+            {"monthly_cap_exception": "true" if monthly else True},
             {"owner_request_record": {}},
             {"environment": "pypi"},
             {"one_time_version_opt_in": "1.5.2"},

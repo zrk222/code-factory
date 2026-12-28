@@ -1316,7 +1316,9 @@ def test_hosted_release_and_editor_versions_are_declared():
         ROOT / "editors" / "intellij" / "build.gradle.kts", r'^version = "([^"]+)"$'
     )
     assert re.fullmatch(r"\d+\.\d+\.\d+", intellij_version)
-    assert intellij_version == vscode["version"]
+    assert intellij_version == "2.1.2"
+    assert f"factoryline-intellij-{intellij_version}.zip" in release_channels
+    assert f"jetbrains-v{intellij_version}" in release_channels
     assert f'version = "{intellij_version}"' in gradle
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"**Code Factory {__version__}**" in readme

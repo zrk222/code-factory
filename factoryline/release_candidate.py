@@ -483,6 +483,7 @@ def _require_cadence_exceptions_enabled(
         "1.5.1": ["VS Code/Open VSX 1.5.1", "JetBrains 1.5.1"],
         "2.0.0": ["VS Code/Open VSX 2.0.0", "JetBrains 2.0.0"],
         "2.1.1": ["VS Code/Open VSX 2.1.1", "JetBrains 2.1.1"],
+        "2.1.2": ["JetBrains 2.1.2"],
         **dict.fromkeys(
             ("0.49.6", "1.3.3", "1.3.4"),
             ["core 0.49.6", "VS Code/Open VSX 1.3.3", "JetBrains 1.3.4"],
@@ -524,6 +525,7 @@ def _require_cadence_exceptions_enabled(
             "1.5.1": "Publish 1.5.1 now with a one-time editor cadence exception",
             "2.0.0": "Publish 2.0.0 now with a one-time editor cadence exception",
             "2.1.1": "Approve v0.56.3 core and 2.1.1 editor cadence exceptions as zrk222",
+            "2.1.2": "Approve JetBrains-only 2.1.2 and its one-time cadence exception as zrk222",
             "0.50.1": "apply to this one",
             "0.51.0": "bypass cadence and publish",
             "0.52.0": "package and release for GH and pypi now",
@@ -572,7 +574,7 @@ def _require_cadence_exceptions_enabled(
             )
     opted_in = value.get("one_time_version_opt_in")
     if enabled:
-        return opted_in if version in {"1.5.1", "2.0.0", "2.1.1"} else None
+        return opted_in if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2"} else None
     approved = {
         ("core", "0.52.0", "v0.52.0", "pypi"),
         ("core", "0.52.1", "v0.52.1", "pypi"),
@@ -606,6 +608,7 @@ def _require_cadence_exceptions_enabled(
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.2", "jetbrains-v2.1.2", "jetbrains-marketplace"),
         ("core", "0.48.2", "v0.48.2", "pypi"),
         ("core", "0.49.5", "v0.49.5", "pypi"),
         ("core", "0.49.6", "v0.49.6", "pypi"),
@@ -638,7 +641,7 @@ def _exception_environments(root: Path, identity: dict, value: dict) -> set[str]
     """Restrict each signed-off editor exception to its publisher and immutable tag."""
     channel, candidate_tag = identity["channel"], identity["candidate_tag"]
     version = identity["version"]
-    if version in {"1.5.1", "2.0.0", "2.1.1"}:
+    if version in {"1.5.1", "2.0.0", "2.1.1", "2.1.2"}:
         expected = (channel, version, candidate_tag, value.get("environment"))
         allowed = _manifest_allowed(root) & {
             ("vscode", version, f"vscode-v{version}", "openvsx"),
@@ -797,6 +800,7 @@ def _cadence_exception_payload(
         ("vscode", "2.1.1", "vscode-v2.1.1", "vscode-marketplace"),
         ("jetbrains", "1.3.6", "jetbrains-v1.3.6", "jetbrains-marketplace"),
         ("jetbrains", "2.1.1", "jetbrains-v2.1.1", "jetbrains-marketplace"),
+        ("jetbrains", "2.1.2", "jetbrains-v2.1.2", "jetbrains-marketplace"),
         ("core", "0.48.2", "v0.48.2", "pypi"),
         ("core", "0.49.5", "v0.49.5", "pypi"),
         ("core", "0.49.6", "v0.49.6", "pypi"),
@@ -955,6 +959,7 @@ def _cadence_admission(
                 ("vscode", "2.1.1", "vscode-v2.1.1"),
                 ("jetbrains", "1.3.6", "jetbrains-v1.3.6"),
                 ("jetbrains", "2.1.1", "jetbrains-v2.1.1"),
+                ("jetbrains", "2.1.2", "jetbrains-v2.1.2"),
                 ("core", "0.48.2", "v0.48.2"),
                 ("core", "0.49.5", "v0.49.5"),
                 ("core", "0.49.6", "v0.49.6"),

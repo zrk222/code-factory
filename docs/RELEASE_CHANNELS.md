@@ -48,7 +48,7 @@ not turn a source merge into release approval.
 | Hugging Face | Static Code Factory Space | Manually dispatch the `huggingface` environment workflow | Green Space workflow and public Space |
 | Zenodo | Versioned source archive under concept DOI | GitHub release integration | Public version record; concept DOI remains stable |
 | VS Code / Open VSX | `factoryline-vscode-2.1.1.vsix` candidate | Upload VS Code through the Microsoft Marketplace website; use the protected publisher workflow for Open VSX | Installable VSIX and public marketplace version |
-| JetBrains | `factoryline-intellij-2.1.1.zip` candidate | Owner-authorized direct upload after required checks and live Marketplace validation; the protected publisher workflow remains available | Compatible ZIP plus an accepted Marketplace upload receipt; public availability still requires moderation |
+| JetBrains | `factoryline-intellij-2.1.2.zip` candidate | Use the protected publisher or an authorized direct upload after the required checks and live Marketplace validation | Verify the uploaded ZIP, approval and public listing separately |
 | Devin | `code-factory-evidence` plugin 2.1.1 | Source-pinned contribution to `CognitionAI/devin-marketplace`, after live plugin tool acceptance | Accepted marketplace contribution and indexed entry; a submitted PR is pending review, not public availability |
 | OpenCode | Native `code-factory-opencode` plugin 2.1.1 | Build a self-contained module and install under `.opencode/plugins/`; publish a registry package only after registry authentication and independent receipt | Project plugin loads and CF/ForgeLine lanes run or report exact limits |
 | Muse | 2.1.1 candidate. Published [Code Factory Build Audit 2.0.2](https://github.com/zrk222/code-factory/releases/download/v0.55.0/code-factory-build-audit-2.0.2.zip) | The plugin ZIP stays on its original release when core updates | Verify the plugin version locally and record Meta moderation independently |
@@ -106,7 +106,7 @@ later on Intel and Apple silicon. Run `factory doctor --strict` with the new
 environment on your PATH. Signed native workers retain their workspace trust
 and authorization requirements.
 
-### Editor and plugin candidates 2.1.1
+### Editor and plugin candidates 2.1.1 and JetBrains 2.1.2
 
 VS Code Marketplace and Open VSX use the same VSIX. JetBrains uses a
 separately verified ZIP. Check the OpenCode tarball against its package
@@ -115,10 +115,10 @@ the session recorder and both LangGraph clients carry the same candidate
 version. Public downloads stay on their released versions until accepted.
 
 The owner approved one-time cadence exceptions for core `v0.56.3` on PyPI
-and editors `vscode-v2.1.1` on Marketplace and Open VSX and
-`jetbrains-v2.1.1` on JetBrains Marketplace. Each channel requires its own
-exact tag, approved commit, protected publisher, review and verification.
-Keep the JetBrains 2.1.0 submission intact while it is under review.
+and `vscode-v2.1.1` on Marketplace and Open VSX. JetBrains already lists
+2.1.1. A separate exception covers only `jetbrains-v2.1.2` for the Live
+watcher and legacy startup changes. Preserve both earlier JetBrains uploads.
+Each channel still requires its exact tag, approved commit, review and verification.
 
 ### Editors 2.0.0
 
