@@ -4457,6 +4457,18 @@ def test_monthly_cap_exception_does_not_apply_to_other_candidates(exception) -> 
     assert check["passed"] is False
     assert blocker["code"] == "E_RELEASE_CADENCE_BLOCKED"
 
+    # Keep the same monthly cap and opt-in flag, changing only candidate identity.
+    approved = dict(
+        exception,
+        channel="vscode",
+        version="1.1.4",
+        candidate_tag="vscode-v1.1.4+build.1",
+    )
+    admitted, check, blocker = candidate._cadence_admission(cadence, approved)
+    assert admitted is True and blocker is None
+    assert check["passed"] is True
+    assert approved["candidate_tag"] in check["evidence"]
+
 
 def test_vscode_cadence_exception_is_bound_to_v114_run_attempt(
     tmp_path: Path, monkeypatch
