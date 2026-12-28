@@ -213,6 +213,78 @@ def _is_loopback(url: str) -> bool:
 
 
 # --------------------------------------------------------------- wiring
+_MCP_PATH = ".factory/mcp.json"
+_IGNORE_PATH = ".factory/.gitignore"
+
+
+def _wire_git(root, *args):
+    from .repo_coordination import git_environment_without_overrides
+
+    result = subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", *args],
+        cwd=root,
+        env=git_environment_without_overrides(),
+        capture_output=True,
+        timeout=8,
+        check=False,
+    )
+    if result.returncode not in (0, 1) or (
+        result.returncode and args[0] != "check-ignore"
+    ):
+        raise ValueError("Cannot confirm Git protection for .factory/mcp.json")
+    return result
+
+
+def _wiring_inputs(root, in_git):
+    from . import PRIVATE_MCP_RULES
+    from .cli_setup_plan import _read
+    from .contract import write_atomic_bytes
+
+    config = _read(root, _MCP_PATH)
+    _read(root, ".factory/red-team-recipe.md")
+    rules = _read(root, _IGNORE_PATH)
+    if in_git:
+        tracked = (
+            _wire_git(
+                root,
+                "ls-files",
+                "-z",
+                "--",
+                ":(icase,literal)" + _MCP_PATH,
+                ":(icase,literal)" + _IGNORE_PATH,
+            )
+            .stdout.lower()
+            .split(b"\0")
+        )
+        if _MCP_PATH.encode() in tracked:
+            raise ValueError(
+                "Refusing tracked .factory/mcp.json. Untrack it and rotate any exposed key."
+            )
+        if _IGNORE_PATH.encode() in tracked:
+            _require_ignored(root)
+            return config
+    if not (rules or b"").endswith(PRIVATE_MCP_RULES):
+        prefix = rules if rules is not None else b"/.gitignore\n"
+        if prefix and not prefix.endswith(b"\n"):
+            prefix += b"\n"
+        write_atomic_bytes(
+            root / _IGNORE_PATH,
+            prefix + PRIVATE_MCP_RULES,
+            force=True,
+            on_exists=FileExistsError,
+        )
+    if in_git:
+        _require_ignored(root)
+    return config
+
+
+def _require_ignored(root, name=_MCP_PATH):
+    if _wire_git(root, "check-ignore", "-q", "--", name).returncode:
+        raise ValueError(
+            "Ignore .factory/mcp.json and .factory/.mcp.json.*.tmp before wiring RED-TEAM."
+        )
+
+
 def wire(
     workspace: Path,
     url: str = DEFAULT_URL,
@@ -225,23 +297,37 @@ def wire(
         raise ValueError(f"workspace missing: {ws}")
     key = resolve_key(key, key_file)
 
-    cfg_path = ws / ".factory" / "mcp.json"
-    cfg = (
-        json.loads(cfg_path.read_text(encoding="utf-8"))
-        if cfg_path.exists()
-        else {"mcpServers": {}}
-    )
+    from .contract import write_atomic_bytes
+
+    cfg_path = ws / _MCP_PATH
+    in_git = any(os.path.lexists(folder / ".git") for folder in (ws, *ws.parents))
+    original = _wiring_inputs(ws, in_git)
+    cfg = json.loads(original) if original is not None else {"mcpServers": {}}
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("mcpServers", {}), dict):
+        raise ValueError("Invalid MCP configuration. Existing file preserved.")
     servers = cfg.setdefault("mcpServers", {})
     servers["red-team"] = {
         "url": url,
         "headers": {"authorization": f"Bearer {key}"},
         "transport": "http",
     }
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    write_atomic_bytes(
+        cfg_path,
+        json.dumps(cfg, indent=2).encode(),
+        force=True,
+        on_exists=FileExistsError,
+        before_write=(lambda tmp: _require_ignored(ws, tmp.relative_to(ws).as_posix()))
+        if in_git
+        else None,
+    )
     _owner_only(cfg_path)
     recipe_path = ws / ".factory" / "red-team-recipe.md"
-    recipe_path.write_text(RECIPE.replace("{url}", url), encoding="utf-8")
+    write_atomic_bytes(
+        recipe_path,
+        RECIPE.replace("{url}", url).encode(),
+        force=True,
+        on_exists=FileExistsError,
+    )
     return {
         "schema": SCHEMA,
         "wired": True,

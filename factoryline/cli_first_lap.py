@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from . import cli_scan_delta, cli_scan_scope
-from .cli_scan_scope import _scan_partition
+from .cli_scan_scope import _scan_partition, unverified_suffixes, verified_worker_paths
 from .repo_coordination import (
     CheckDeadline,
     UnknownCheckBase,
@@ -118,7 +118,7 @@ from .cli_ide import (
     _LABELS as _LABELS,
     _STYLES as _STYLES,
 )
-from . import check_exit_code
+from . import PRIVATE_MCP_PATH, check_exit_code
 from . import compat_sha
 from . import file_sha256
 from .cli_coordination import _display_value
@@ -644,6 +644,17 @@ def _check_scan(scan, staged):
     return row
 
 
+def _checked_language_paths(row, scan):
+    checked = verified_worker_paths(scan)
+    for lane in ("document_checks", "php", "workflow_checks"):
+        checked.update(row.get(lane, {}).get("files", {}))
+    for language in ("javascript", "typescript", "shell"):
+        evidence = row.get(language, {})
+        if evidence.get("state") == "PASS":
+            checked.update(evidence.get("inputs", {}))
+    return checked
+
+
 def _check_static_actions(row, scan, paths=()):
     actions = []
     state = row["static_state"]
@@ -665,12 +676,20 @@ def _check_static_actions(row, scan, paths=()):
 
         actions.append(REPAIR_ACTIONS["database_dialect"])
     elif state == "NO_SOURCES":
-        checked = set(row.get("document_checks", {}).get("files", {}))
-        for language in ("javascript", "typescript"):
-            evidence = row.get(language, {})
-            if evidence.get("state") == "PASS":
-                checked.update(evidence.get("inputs", {}))
-        if paths and set(paths) == set(checked):
+        if paths and set(paths) <= _checked_language_paths(row, scan):
+            return actions
+        from .first_lap import _JS_SUFFIXES, _staged_node_configured
+
+        if (
+            paths
+            and all(Path(p).suffix.lower() in _JS_SUFFIXES for p in paths)
+            and not _staged_node_configured("javascript")
+        ):
+            actions.append(
+                "No Python sources. Set FACTORY_STAGED_NODE to a trusted absolute Node "
+                "executable outside the project and FACTORY_STAGED_NODE_SHA256 to its "
+                "independently verified lowercase SHA-256. Restart the host."
+            )
             return actions
         actions.append(
             f"No Python sources. Offline patterns checked {row['pattern_files']} files. Review language coverage before proceeding."
@@ -694,7 +713,12 @@ def _check_scan_actions(row, scan, paths, policy, *, compiler=None):
     noted = audit_action_refs.record_database_note(row, scan, policy)
     row.pop("javascript", None)
     row.pop("typescript", None)
+    row.pop("shell", None)
+    row.pop("php", None)
+    row.pop("workflow_checks", None)
     other = _non_python_suffixes(paths)
+    if compiler is None and other and scan.get("deep_audit"):
+        other = unverified_suffixes(scan, paths, other)
     review = None
     if compiler and "review-audits.json" in paths:
         from . import review_audits as review
@@ -2624,7 +2648,11 @@ def _scan_staged(args: Any) -> dict:
     changed, rows = _index_changes(raw, skipped=skipped)
     names = set(changed)
     selected = {name for name, _ in rows}
-    generated = sorted(name for name in selected if name.startswith(".factory/"))
+    generated = sorted(
+        name
+        for name in selected
+        if name.startswith(".factory/") or PRIVATE_MCP_PATH.search(name)
+    )
     generated_names = set(generated)
     rows = [row for row in rows if row[0] not in generated_names]
     with TemporaryDirectory(
@@ -2646,6 +2674,18 @@ def _scan_staged(args: Any) -> dict:
                 captured,
                 deps=False,
                 captured={packet["path"]: packet["sha256"] for packet in packets},
+            )
+    for name in sorted(selected):
+        if PRIVATE_MCP_PATH.search(name):
+            integrity["findings"].append(
+                {
+                    "category": "credentials",
+                    "severity": "error",
+                    "code": "PRIVATE_MCP_CONFIG",
+                    "path": name,
+                    "line": 1,
+                    "message": "Remove the local MCP configuration from Git and rotate any exposed keys.",
+                }
             )
     result["text_integrity"] = integrity
     result["commit_scope" if commits else "staged_scope"] = {

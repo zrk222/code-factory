@@ -127,10 +127,11 @@ _LIVE_OPERATION = r"operation-[0-9]{20}-(?:[0-9a-f]{16}-)?[0-9a-f]{32}"
 
 
 def _generated_factory_path(name: str) -> bool:
-    from . import is_governor_output
+    from . import PRIVATE_MCP_PATH, is_governor_output
 
     return (
         is_governor_output(name)
+        or PRIVATE_MCP_PATH.search(name) is not None
         or LIVE_RECEIPT.fullmatch(name) is not None
         or name
         in {
@@ -367,6 +368,7 @@ def _inventory_candidate_file(
 def _local_state_policy(root: Path, name: str) -> bool:
     if not name.endswith("/.gitignore"):
         return False
+    from . import PRIVATE_MCP_RULES
     from .ops_telemetry import (
         LEGACY_LIVE_IGNORE,
         LIVE_IGNORE,
@@ -381,7 +383,11 @@ def _local_state_policy(root: Path, name: str) -> bool:
     if expected is None:
         return False
     with local_file(root, name).open("rb") as stream:
-        actual = stream.read(len(expected) + 1)
+        actual = stream.read(len(expected) + len(PRIVATE_MCP_RULES) + 1)
+        if name == ".factory/.gitignore" and actual.endswith(PRIVATE_MCP_RULES):
+            actual = actual.removesuffix(PRIVATE_MCP_RULES)
+            if actual in (b"/.gitignore\n", b"/setup-state.json\n/.gitignore\n"):
+                return True
         return actual in (expected, legacy)
 
 

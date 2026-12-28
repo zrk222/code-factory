@@ -1782,18 +1782,6 @@ def _staged_source_blobs(root, deadline, paths, scope, predicate, label, *, prio
     return blobs
 
 
-def _staged_ts_blobs(root, deadline, paths, scope):
-    return _staged_source_blobs(
-        root, deadline, paths, scope, _isolated_ts_source, "TypeScript"
-    )
-
-
-def _staged_js_blobs(root, deadline, paths, scope):
-    return _staged_source_blobs(
-        root, deadline, paths, scope, _isolated_js_source, "JavaScript"
-    )
-
-
 def _checked_php(paths, row, scope, compiler, capture, fully_checked):
     """Bind every PHP lint to the literal-policy report and regular index blobs."""
     if not all(map(os.getenv, ("FACTORY_STAGED_PHP", "FACTORY_STAGED_PHP_SHA256"))):
@@ -1801,10 +1789,13 @@ def _checked_php(paths, row, scope, compiler, capture, fully_checked):
     names = [p for p in paths if Path(p).suffix.lower() == ".php"]
     policy = row.get("file_policy", {})
     integrity = row.get("text_integrity", {})
+    # Source integrity and literal-policy totals span all staged source languages.
+    total = sum(f.get("handling") == "literal_policy" for f in policy.get("files", []))
     if (
         not scope
         or not 0 < len(names) <= 32
-        or not fully_checked(row, len(names), "source", "literal_policy")
+        or integrity.get("coverage", {}).get("source", {}).get("matched") != total
+        or not fully_checked(row, total, "source", "literal_policy")
     ):
         return False
     if policy.get("state") != "OBSERVED" or integrity.get("findings") != []:
@@ -1914,35 +1905,43 @@ def _remaining_workflow_gaps(other, paths, row, scan, compiler, policy):
     return other
 
 
-def _staged_language_ready(names, row):
-    if not 0 < len(names) <= 32 or row["omitted"]:
-        return False
-    return row["pattern_state"] == "OK" and row["pattern_files"] >= len(names)
-
-
 def _staged_node_configured(key):
     if key == "typescript":
         return os.getenv("FACTORY_STAGED_TS_LIB")
-    return os.getenv("FACTORY_STAGED_NODE") and os.getenv("FACTORY_STAGED_NODE_SHA256")
+    env = "FACTORY_STAGED_BASH" if key == "shell" else "FACTORY_STAGED_NODE"
+    return os.getenv(env) and os.getenv(env + "_SHA256")
 
 
 def staged_language_gaps(other, paths, row, scan, compiler, policy="block"):
     """Discharge only the matching language check. All other gates remain independent."""
     other = _remaining_workflow_gaps(other, paths, row, scan, compiler, policy)
-    if compiler:
+    if compiler and row.get("omitted") == 0 and row.get("pattern_state") == "OK":
         lanes = (
-            ("typescript", {".ts"}, _staged_ts_blobs, _compile_staged_typescript),
-            ("javascript", _JS_SUFFIXES, _staged_js_blobs, _check_staged_javascript),
+            ("typescript", {".ts"}, _isolated_ts_source, _compile_staged_typescript),
+            ("javascript", _JS_SUFFIXES, _isolated_js_source, _check_staged_javascript),
+            ("shell", {".sh", ".bash"}, None, assembly_process._check_staged_bash),
         )
-        for key, suffixes, capture, check in lanes:
-            if not set(suffixes).intersection(other) or not _staged_node_configured(
-                key
-            ):
+        for key, suffixes, predicate, check in lanes:
+            if set(suffixes).isdisjoint(other) or not _staged_node_configured(key):
                 continue
             names = [p for p in paths if Path(p).suffix.lower() in suffixes]
-            if _staged_language_ready(names, row):
-                blobs = capture(*compiler, names, scan["staged_scope"])
-                row[key] = check(blobs, *compiler)
+            if not scan.get("staged_scope") or not 0 < len(names) <= min(
+                32, row.get("pattern_files", 0)
+            ):
+                continue
+            blobs = _staged_source_blobs(
+                *compiler, names, scan["staged_scope"], predicate, key
+            )
+            result = check(blobs, *compiler)
+            inputs = {p: sha256(b).hexdigest() for p, b in blobs.items()}
+            if (
+                isinstance(result, dict)
+                and type(result.get("checked")) is int
+                and result.get("state") == "PASS"
+                and result["checked"] == len(names) == len(inputs)
+                and result.get("inputs") == inputs
+            ):
+                row[key] = result
                 other = [ext for ext in other if ext not in suffixes]
     if other:
         return [

@@ -8508,3 +8508,171 @@ def test_staged_javascript_checks_every_input(path, digest, accepted):
     lane = {"lane": "scan", "state": "PASS", "javascript": js}
     report = {"schema": "factory.check.v1", "verdict": "PASS", "lanes": [lane]}
     assert _check_passed("factory check", json.dumps(report)) is accepted
+
+
+def test_claude_staged_js_pin_guidance(tmp_path, capsys, monkeypatch):
+    from factoryline.cli_first_lap import _check_static_actions
+
+    monkeypatch.delenv("FACTORY_STAGED_NODE_SHA256", raising=False)
+    row = dict(static_state="NO_SOURCES", full_scan_state="INCOMPLETE", pattern_files=1)
+    actions = _check_static_actions(row, {}, ["app.js"])
+    result = json.dumps(dict(verdict="BLOCK", actions=actions))
+    transcript = _session(
+        tmp_path / "a.jsonl",
+        *_tool("e", "Edit", file_path="app.js"),
+        *_tool(
+            "c", "Bash", result, error=True, command="factory check --staged --json"
+        ),
+    )
+    response = _strict_stop(tmp_path, capsys, monkeypatch, transcript)
+    assert response["decision"] == "block"
+    assert "FACTORY_STAGED_NODE_SHA256" in response["reason"]
+
+
+def test_claude_strict_staged_js_current_inputs(tmp_path, capsys, monkeypatch):
+    import time
+    from factoryline import compat_sha
+    from factoryline.first_lap import _staged_node_result
+    from factoryline.repo_coordination import _check_snapshot
+
+    root = tmp_path / "repo"
+    git = _git_repo(root)
+    files = {"app.js": b"const x=1;", "lib.mjs": b"export const y=2;"}
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    git("add", *files)
+    snapshot = _check_snapshot(root, time.monotonic() + 5, None, False)
+
+    def stop(inputs, error=False, *, shell=False, scan=False):
+        lane = dict(lane="scan", state="PASS", omitted=0, complete=False, audited=0)
+        if inputs:
+            lane["javascript"] = _staged_node_result(
+                inputs, "a" * 64, "isolated-syntax-check"
+            )
+        report = dict(
+            schema="factory.check.v1",
+            verdict="PASS",
+            scope="staged",
+            snapshot=snapshot,
+            lanes=[lane],
+        )
+        report["receipt_sha256"] = compat_sha(report)
+        output = [
+            {"type": "text", "text": "http://127.0.0.1:7890/activity"},
+            {"type": "text", "text": json.dumps(report)},
+        ]
+        edit = (
+            _tool("e", "Bash", command="sed -i s/x/y/ app.js")
+            if shell
+            else _tool("e", "Edit", file_path="app.js")
+        )
+        later = (
+            _tool("s", "Bash", '{"verdict":"PASS"}', command="factory scan --json")
+            if scan
+            else []
+        )
+        transcript = _session(
+            tmp_path / "a.jsonl",
+            *edit,
+            *_tool(
+                "c",
+                "Bash",
+                output,
+                error=error,
+                command="factory-live --root . --host claude -- factory check --staged --strict --json",
+            ),
+            *later,
+        )
+        return _strict_stop(root, capsys, monkeypatch, transcript)
+
+    assert "CF VERIFIED" in stop(files)["systemMessage"]
+    assert "CF VERIFIED" in stop(files, shell=True)["systemMessage"]
+    assert stop(files, scan=True)["decision"] == "block"
+    assert stop(files, shell=True, scan=True)["decision"] == "block"
+    assert stop({}, shell=True)["decision"] == "block"
+    assert stop(files, True)["decision"] == "block"
+    assert stop({})["decision"] == "block"
+    assert stop({"app.js": files["app.js"]})["decision"] == "block"
+    assert stop({**files, "app.js": b"stale"})["decision"] == "block"
+    extra = root / "nested" / "extra.CJS"
+    extra.parent.mkdir()
+    extra.write_bytes(b"const z=1;")
+    assert stop(files)["decision"] == "block"
+    assert stop(files, shell=True)["decision"] == "block"
+    extra.unlink()
+    (root / "lib.mjs").write_bytes(b"export const y=3;")
+    assert stop(files)["decision"] == "block"
+    assert stop(files, shell=True)["decision"] == "block"
+    git("add", "lib.mjs")
+    assert stop(files)["decision"] == "block"
+
+
+def test_claude_js_worktree_rejects_link(tmp_path):
+    from factoryline.cli_agent import _js_worktree_matches
+
+    target = tmp_path / "source"
+    target.write_bytes(b"const x=1;")
+    try:
+        (tmp_path / "app.js").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError):
+        _js_worktree_matches(
+            tmp_path, {"app.js": hashlib.sha256(target.read_bytes()).hexdigest()}
+        )
+
+
+def test_claude_committed_js_requires_prior_current_proof(
+    tmp_path, capsys, monkeypatch
+):
+    import time
+    from factoryline import compat_sha
+    from factoryline.first_lap import _staged_node_result
+    from factoryline.repo_coordination import _check_snapshot
+
+    root = tmp_path / "repo"
+    git = _git_repo(root)
+
+    def stage(name):
+        data = b"const value=1;"
+        (root / name).write_bytes(data)
+        git("add", name)
+        js = _staged_node_result({name: data}, "a" * 64, "isolated-syntax-check")
+        lane = dict(lane="scan", state="PASS", omitted=0, javascript=js)
+        report = dict(
+            schema="factory.check.v1",
+            verdict="PASS",
+            scope="staged",
+            snapshot=_check_snapshot(root, time.monotonic() + 5, None, False),
+            lanes=[lane],
+        )
+        report["receipt_sha256"] = compat_sha(report)
+        return _tool(
+            name, "Bash", json.dumps(report), command="factory check --staged --json"
+        )
+
+    edit = _tool("first", "Edit", file_path="a.js")
+    first = stage("a.js")
+    git("commit", "-qm", "first")
+    second = stage("b.js")
+
+    def stop(*prior):
+        transcript = _session(
+            tmp_path / "s.jsonl",
+            *edit,
+            *prior,
+            *_tool("second", "Edit", file_path="b.js"),
+            *second,
+        )
+        return _strict_stop(root, capsys, monkeypatch, transcript)
+
+    assert "CF VERIFIED" in stop(*first)["systemMessage"]
+    assert stop()["decision"] == "block"
+    assert (
+        stop(*first, *_tool("again", "Edit", file_path="a.js"))["decision"] == "block"
+    )
+    first[1]["message"]["content"][0]["is_error"] = True
+    assert stop(*first)["decision"] == "block"
+    first[1]["message"]["content"][0]["is_error"] = False
+    (root / "a.js").write_bytes(b"const value=2;")
+    assert stop(*first)["decision"] == "block"

@@ -265,8 +265,14 @@ class _KeptScanRows:
             }
             if captured == self.sources and self.unchanged():
                 self._resume()
+                shapes = advisor._return_shapes(root, retained, snapshots)
+                self.stats["_returns"] = shapes
+                if self.clean:
+                    self.clean = self.clean(shapes, snapshots)
+            else:
+                self.clean = None
         except (OSError, ValueError, KeyError, TypeError):
-            self.rows = {}
+            self.rows, self.clean = {}, None
         return self.lookup
 
     def _resume(self):
@@ -385,32 +391,41 @@ def _match_python_scan(memo, stats, reused, matches_test, unchanged):
     saved = _read_python_scan(*memo)
     inputs = stats.get("_prescan")
     if saved:
+        shapes = saved.pop("_returns", {})
         exact = saved["sources"] == memo[2][1]
-        result = saved if exact else advisor._comment_observations(saved, inputs)
+        result = (
+            saved if exact else advisor._comment_observations(saved, inputs, shapes)
+        )
         if result and not unchanged():
             stats.pop("_prescan", None)
             raise ValueError("Python inputs changed during cache verification")
         if result:
             if not exact:
+                stats["_returns"] = shapes
                 _store_python_scan(memo, result, stats)
             stats.update(
                 cache="reused",
                 python_files_reused=len(result["sources"]) - int(not exact),
             )
             return result
-    clean = saved and advisor._local_python_reuse(saved, reused, matches_test, inputs)
+    clean = saved and advisor._local_python_reuse(
+        saved, reused, matches_test, inputs, shapes
+    )
     stats["reuse_rows"] = _KeptScanRows(memo, stats, reused, clean, unchanged).start
     return None
 
 
 def _store_python_scan(memo, result, stats):
     """Store a complete result; its partial rows are then no longer needed."""
+    if shapes := stats.get("_returns"):
+        result = dict(result, _returns=shapes)
     if _save_python_scan(*memo, result):
         stats["cache"] = "stored"
         memo[0].with_name("observations-partial.bin").unlink(missing_ok=True)
 
 
 def _drop_scan_hooks(stats):
+    stats.pop("_returns", None)
     for name in ("reuse_rows", "keep_row", "second_pass", "serial_rows", "_prescan"):
         stats.pop(name, None)
 

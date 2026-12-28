@@ -201,6 +201,10 @@ _GOVERNOR_DATABASES = tuple(
     for suffix in ("", "-wal", "-shm", "-journal")
 )
 GOVERNOR_OUTPUTS = (_GOVERNOR_SESSION, *_GOVERNOR_DATABASES)
+PRIVATE_MCP_PATH = re.compile(
+    r"(?:^|/)\.factory/(?:mcp\.json|\.mcp\.json\.[^/]+\.tmp)\Z", re.I
+)
+PRIVATE_MCP_RULES = b"/mcp.json\n/.mcp.json.*.tmp\n"
 
 
 def is_governor_output(name: str) -> bool:

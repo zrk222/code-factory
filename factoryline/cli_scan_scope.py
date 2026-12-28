@@ -791,6 +791,93 @@ def _polyglot_coverage(scan, error, file_inputs=(), *, bind_local=False):
     return rows
 
 
+def unverified_suffixes(scan, paths, other):
+    """One uncovered path keeps the entire changed suffix open."""
+    verified = verified_worker_paths(scan)
+    groups = {}
+    for path in paths:
+        groups.setdefault(Path(path).suffix.lower() or "(no extension)", set()).add(
+            path
+        )
+    return [ext for ext in other if ext not in groups or not groups[ext] <= verified]
+
+
+def verified_worker_paths(scan):
+    """Recover scoped observations from a verified deep scan, never from display counts."""
+    if not scan.get("deep_audit") or "staged_scope" in scan or "commit_scope" in scan:
+        return set()
+    try:
+        return _verified_native_paths(scan)
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return set()
+
+
+def _verified_native_paths(scan):
+    from .deep_audit_io import digest
+
+    lanes = scan["deep_audit"]["lanes"]
+    results = []
+    for key in ("native_worker_execution", "non_python_security"):
+        (lane,) = [item for item in lanes if item["measurement_id"] == key]
+        if (
+            lane["state"] != "REVIEW_REQUIRED"
+            or lane["measurement_state"] != lane["state"]
+        ):
+            return set()
+        results.append(lane["result"])
+    execution, native = results
+    security = scan["static_security"]
+    sources = native["sources"]
+    paths = _unique_coverage_paths([s["path"] for s in sources])
+    if (
+        not paths
+        or scan.get("static_security_error")
+        or not is_sha256_hex(scan["run_receipt_sha256"])
+        or execution["analysis_complete"] is not True
+        or execution["action_coverage"]["state"] != "VERIFIED"
+        or execution["gaps"] != []
+        or not is_sha256_hex(execution["manifest_sha256"])
+        or not is_sha256_hex(execution["authorization_sha256"])
+        or native["source_current"] is not True
+        or native["verification"] != "SCOPED"
+        or native["remaining_gaps"] != []
+        or native["languages"] != security["languages"]
+        or not (
+            digest(sources)
+            == native["candidate_sha256"]
+            == execution["candidate_sha256"]
+            == security["candidate_sha256"]
+        )
+    ):
+        return set()
+    measured = set()
+    for worker in execution["lanes"]:
+        if worker["family"] == "static":
+            if not (observed := _native_static_paths(worker, paths)):
+                return set()
+            measured.update(observed)
+    # Repeat the inventory/policy/hash join using the signed candidate as input.
+    rows = _polyglot_coverage(scan, None, sources)
+    reported = protocol.worker_coverage_rows(scan["worker_coverage"])
+    if not rows or len(rows) != len(reported):
+        return set()
+    counts = {
+        r["language"]: r["sources"] for r in reported if r["state"] == "REVIEW_REQUIRED"
+    }
+    if any(
+        r["state"] != "REVIEW_REQUIRED" or counts.get(r["language"]) != r["sources"]
+        for r in rows
+    ):
+        return set()
+    covered = {
+        p
+        for g in native["languages"]
+        if g["language"] in counts
+        for p in g["covered_paths"]
+    }
+    return covered if covered <= measured else set()
+
+
 def _language_coverage(name, count, status, group, captured, policy):
     state = status if status in ("NOT_RUN", "BLOCKED") else "INCOMPLETE"
     covered = 0

@@ -5682,7 +5682,7 @@ def test_daily_check_typescript_requires_current_verified_blobs(tmp_path, monkey
 
     def run(blobs, root, deadline):
         calls.append(blobs)
-        return dict(state="PASS", checked=len(blobs))
+        return proc._staged_node_result(blobs, "b" * 64, "isolated-strict-es2022")
 
     monkeypatch.setattr(proc, "_compile_staged_typescript", run)
     monkeypatch.setenv("FACTORY_STAGED_TS_LIB", str(tmp_path.parent))
@@ -6407,6 +6407,268 @@ def test_staged_live_hooks_require_exact_index_schema_and_integrity(tmp_path):
     ):
         gaps, row = verify(original.replace(old, new))
         assert ".json" in gaps[0] and "document_checks" not in row
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_daily_polyglot_requires_verified_native_paths(tmp_path, mixed):
+    """Synthetic worker reports exercise real Git inventory and the native join."""
+    import copy
+    import subprocess
+    from factoryline import cli_first_lap as daily, cli_scan_scope as scope
+    from factoryline.deep_audit_io import inventory_candidate
+    from factoryline.protocol import POLYGLOT_SUFFIXES
+    from factoryline.repo_scan_lanes import _non_python_security_lane
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    files = ["main" + ext for group in POLYGLOT_SUFFIXES.values() for ext in group]
+    paths = files + (["main.py"] if mixed else [])
+    for path in paths:
+        (tmp_path / path).write_bytes(b"# source\n")
+    inventory = inventory_candidate(tmp_path)
+    assert not inventory["gaps"]
+    pin = "a" * 64
+    worker = dict(
+        family="static",
+        state="OBSERVED",
+        gaps=[],
+        obligations=["source-static"],
+        covered_paths=files,
+        report_sha256=pin,
+        coverage_sha256=pin,
+        challenge_sha256=pin,
+    )
+    execution = dict(
+        analysis_complete=True,
+        action_coverage=dict(state="VERIFIED"),
+        gaps=[],
+        candidate_sha256=inventory["candidate_sha256"],
+        manifest_sha256=pin,
+        authorization_sha256=pin,
+        lanes=[worker],
+    )
+    lane = dict(
+        measurement_id="native_worker_execution",
+        state="REVIEW_REQUIRED",
+        measurement_state="REVIEW_REQUIRED",
+        result=execution,
+    )
+    native = _non_python_security_lane(tmp_path, list(POLYGLOT_SUFFIXES), execution)
+    sources = inventory["files"]
+    scan = dict(
+        deep_audit=dict(lanes=[lane, native]),
+        run_receipt_sha256=pin,
+        assessment=dict(
+            files_truncated=False,
+            file_types={k: len(v) for k, v in POLYGLOT_SUFFIXES.items()},
+        ),
+        file_policy=dict(files=copy.deepcopy(sources)),
+        static_security=dict(
+            candidate_sha256=inventory["candidate_sha256"],
+            languages=native["result"]["languages"],
+        ),
+    )
+    scan["worker_coverage"] = scope._polyglot_coverage(scan, None, sources)
+    assert scope.verified_worker_paths(scan) == set(files)
+    other = daily._non_python_suffixes(paths)
+    assert not scope.unverified_suffixes(scan, paths, other)
+    assert scope.unverified_suffixes(
+        scan, paths + ["extra.go", "data.xyz"], other + [".xyz"]
+    ) == [".go", ".xyz"]
+    for target, key, value in (
+        (scan, "staged_scope", {}),
+        (scan, "deep_audit", None),
+        (execution, "analysis_complete", False),
+        (execution, "authorization_sha256", None),
+        (worker, "covered_paths", files[1:]),
+        (worker, "challenge_sha256", ""),
+        (native["result"], "source_current", False),
+        (native["result"], "candidate_sha256", pin),
+        (scan["worker_coverage"][0], "covered", 0),
+        (scan["file_policy"]["files"][0], "sha256", pin),
+    ):
+        with pytest.MonkeyPatch.context() as override:
+            override.setitem(target, key, value)
+            assert not scope.verified_worker_paths(scan), key
+
+
+def test_staged_mixed_language_checks_require_separate_current_results(
+    tmp_path, monkeypatch
+):
+    from factoryline import assembly_process, first_lap, sha256_hex
+    from factoryline.security_sensors.fast_checks import check_staged_text
+
+    blobs = {"a.php": b"<?php exit(1);", "b.js": b"const b = 1;"}
+    files = []
+    for path, raw in blobs.items():
+        (tmp_path / path).write_bytes(raw)
+        files.append(
+            dict(
+                path=path,
+                language="php" if path.endswith(".php") else "javascript",
+                handling="literal_policy",
+                bytes=len(raw),
+                sha256=sha256_hex(raw),
+            )
+        )
+    row = dict(
+        omitted=0,
+        pattern_files=2,
+        pattern_state="OK",
+        text_integrity=check_staged_text(tmp_path, list(blobs), 2),
+        file_policy=dict(
+            state="OBSERVED",
+            files=files,
+            counts={"literal_policy": 2},
+            gaps=0,
+            leads=[],
+        ),
+    )
+    for tool in ("PHP", "NODE"):
+        monkeypatch.setenv("FACTORY_STAGED_" + tool, "operator")
+        monkeypatch.setenv("FACTORY_STAGED_" + tool + "_SHA256", "a" * 64)
+    monkeypatch.setattr(assembly_process, "_lint_staged_php", lambda *_: "a" * 64)
+    monkeypatch.setattr(
+        first_lap,
+        "_staged_source_blobs",
+        lambda root, deadline, names, *_: {p: blobs[p] for p in names},
+    )
+    valid = first_lap._staged_node_result(
+        {"b.js": blobs["b.js"]}, "a" * 64, "isolated-syntax-check"
+    )
+    for change in (
+        {},
+        {"inputs": {}},
+        {"checked": True},
+        {"state": "FAIL"},
+        {"inputs": {"b.js": "b" * 64}},
+    ):
+        monkeypatch.setattr(
+            first_lap,
+            "_check_staged_javascript",
+            lambda *_, result={**valid, **change}: result,
+        )
+        evidence = row.copy()
+        gaps = first_lap.document_and_language_gaps(
+            [".js", ".php"],
+            list(blobs),
+            evidence,
+            "warn",
+            {"staged_scope": {"captured": files}},
+            (tmp_path, 0),
+            None,
+        )
+        assert bool(gaps) == bool(change)
+        assert "php" in evidence and ("javascript" in evidence) == (not change)
+
+
+def test_staged_bash_rejects_untrusted_or_incomplete_checks(tmp_path, monkeypatch):
+    import time
+    from factoryline import assembly_process as proc, sha256_hex
+
+    root = tmp_path / "project"
+    root.mkdir()
+    tool = tmp_path / "bash"
+    tool.write_bytes(b"test")
+    pin = sha256_hex(b"test")
+    monkeypatch.setenv("FACTORY_STAGED_BASH_SHA256", pin)
+    monkeypatch.setenv("FACTORY_STAGED_BASH", str(root / "bash"))
+    calls = []
+
+    def run(cli, args, cwd, **options):
+        calls.append((args, options))
+        assert cwd != root and set(options["env"]) <= {"SystemRoot", "WINDIR"}
+        return dict(ok=True, cleanup_confirmed=True, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(proc, "run_cli_detailed", run)
+
+    def check(raw=b"exit 7\n"):
+        return proc._check_staged_bash({"unit.sh": raw}, root, time.monotonic() + 5)
+
+    with pytest.raises(ValueError, match="outside"):
+        check()
+    monkeypatch.setenv("FACTORY_STAGED_BASH", str(tool))
+    monkeypatch.setenv("FACTORY_STAGED_BASH_SHA256", "a" * 64)
+    with pytest.raises(ValueError, match="pin"):
+        check()
+    monkeypatch.setenv("FACTORY_STAGED_BASH_SHA256", pin)
+    for raw in (b"", b"exit\0", b"x" * 262145):
+        with pytest.raises(ValueError, match="oversized"):
+            check(raw)
+    assert not calls
+    pins = iter((pin, "b" * 64))
+    monkeypatch.setattr(proc, "_file_sha", lambda _: next(pins))
+    with pytest.raises(ValueError, match="identity"):
+        check()
+    assert calls[0][0] == ["--noprofile", "--norc", "--posix", "-n", "-s"]
+    assert calls[0][1]["stdin_bytes"] == b"exit 7\n"
+
+
+def test_staged_bash_real_pinned_index_syntax_only(tmp_path, monkeypatch):
+    import os
+    import time
+    from factoryline import cli_first_lap as daily, sha256_hex
+    from factoryline.repo_coordination import _check_git, _INDEX_DIFF
+
+    if not (
+        os.getenv("FACTORY_STAGED_BASH") and os.getenv("FACTORY_STAGED_BASH_SHA256")
+    ):
+        pytest.skip("requires an explicitly pinned external Bash")
+    _git(tmp_path, "init", "-q")
+    marker = tmp_path / "executed"
+    script = f"echo ran > '{marker.as_posix()}'\nexit 19\n".encode()
+    files = {"a.sh": script, "b.bash": b"declare -a list=(1 2)\nexit 12\n"}
+    for name, raw in files.items():
+        (tmp_path / name).write_bytes(raw)
+    _git(tmp_path, "add", *files)
+    monkeypatch.setenv("BASH_ENV", str(tmp_path / "a.sh"))
+    monkeypatch.setenv("ENV", str(tmp_path / "a.sh"))
+    deadline = time.monotonic() + 20
+    row = dict(
+        static_state="NO_SOURCES",
+        full_scan_state="INCOMPLETE",
+        omitted=0,
+        pattern_state="OK",
+        pattern_files=2,
+        pattern_matches=2,
+        leads=0,
+    )
+    inputs = {name: sha256_hex(raw) for name, raw in files.items()}
+    scope = dict(
+        change_sha256=sha256_hex(_check_git(tmp_path, deadline, *_INDEX_DIFF)),
+        captured=[dict(path=p, sha256=h) for p, h in inputs.items()],
+    )
+
+    def actions(paths):
+        return daily._check_scan_actions(
+            row,
+            {"staged_scope": scope},
+            list(paths),
+            "block",
+            compiler=(tmp_path, deadline),
+        )
+
+    (tmp_path / "b.bash").write_bytes(b"if then\n")
+    assert not actions(files)
+    assert row["shell"] == dict(
+        state="PASS",
+        inputs=inputs,
+        checked=2,
+        bash_sha256=os.environ["FACTORY_STAGED_BASH_SHA256"],
+        profile="bash-syntax-posix-for-sh",
+        worker_credit=False,
+    )
+    assert not marker.exists()
+    assert actions([*files, "unverified.zsh"])
+    _git(tmp_path, "add", "b.bash")
+    with pytest.raises(ValueError, match="snapshot changed"):
+        actions(files)
+    scope["change_sha256"] = sha256_hex(_check_git(tmp_path, deadline, *_INDEX_DIFF))
+    scope["captured"][1]["sha256"] = sha256_hex(b"if then\n")
+    with pytest.raises(ValueError, match="syntax"):
+        actions(files)
+    assert "shell" not in row
+    monkeypatch.delenv("FACTORY_STAGED_BASH_SHA256")
+    assert actions(files)
 
 
 def test_staged_language_gaps_refuse_partial_and_unrequested_coverage(

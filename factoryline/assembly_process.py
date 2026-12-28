@@ -1365,15 +1365,66 @@ def _pinned_staged_node(root, *extra_paths, tool="NODE"):
         for p in (*extra_paths, node)
     ):
         raise ValueError(
-            "Set trusted absolute compiler and Node paths outside the project."
+            f"Set trusted absolute compiler and {'Node' if tool == 'NODE' else tool} paths outside the project."
         )
-    if tool == "PHP" and any(p.is_symlink() for p in (node, *node.parents)):
-        raise ValueError("Use a direct PHP compiler path.")
+    if tool in ("PHP", "BASH") and any(p.is_symlink() for p in (node, *node.parents)):
+        raise ValueError(f"Use a direct {tool} compiler path.")
     node = node.resolve(strict=True)
     pin = os.environ.get(key + "_SHA256")
     if not node.is_file() or not pin or _file_sha(node) != pin:
         raise ValueError(f"Check the trusted {key}_SHA256 pin.")
     return node, pin
+
+
+def _check_staged_bash(blobs, root, deadline):
+    """Parse isolated index bytes only. POSIX mode does not establish portability."""
+    from .repo_coordination import _remaining
+
+    bash, pin = _pinned_staged_node(root, tool="BASH")
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    inputs = {}
+    with tempfile.TemporaryDirectory(prefix="cf-bash-") as folder:
+        for name, raw in blobs.items():
+            suffix = Path(name).suffix.lower()
+            if (
+                suffix not in (".sh", ".bash")
+                or not 0 < len(raw) <= 262144
+                or b"\0" in raw
+            ):
+                raise ValueError("Invalid or oversized staged Bash input.")
+            flags = ["--noprofile", "--norc"]
+            if suffix == ".sh":
+                flags.append("--posix")
+            if inputs and _file_sha(bash) != pin:
+                raise ValueError("Staged Bash executable changed.")
+            result = run_cli_detailed(
+                str(bash),
+                [*flags, "-n", "-s"],
+                Path(folder).resolve(),
+                env=env,
+                stdin_bytes=raw,
+                timeout=min(10, _remaining(deadline)),
+                max_stream_bytes=4096,
+            )
+            if (
+                not result["ok"]
+                or not result["cleanup_confirmed"]
+                or result["stdout"]
+                or result["stderr"]
+                or _file_sha(bash) != pin
+            ):
+                raise ValueError(
+                    f"Staged Bash syntax or identity check failed for {name}."
+                )
+            inputs[name] = sha256_hex(raw)
+    return dict(
+        state="PASS",
+        inputs=inputs,
+        checked=len(inputs),
+        bash_sha256=pin,
+        profile="bash-syntax-posix-for-sh",
+        worker_credit=False,
+    )
 
 
 def _lint_staged_php(raw, root, deadline):

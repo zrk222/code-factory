@@ -24,7 +24,14 @@ from .platform_adapters import (
     governor_host_event,
     run_governor_shadow_hook as _run_governor_shadow_hook,
 )
-from .repo_coordination import _check_dirty
+from .repo_coordination import (
+    _check_digest,
+    _check_dirty,
+    _check_git,
+    _check_snapshot,
+    _staged_blob_digests,
+    workspace_path_without_links,
+)
 from .failure_guidance import (
     _remember_run,
     _repeat_guard,
@@ -203,7 +210,7 @@ def _claims(text: str) -> list[str]:
 def _result_text(block: dict[str, Any]) -> str:
     content = block.get("content")
     if isinstance(content, list):
-        content = " ".join(
+        content = "\n".join(
             str(item.get("text", "")) for item in content if isinstance(item, dict)
         )
     return str(content or "")[-200_000:]
@@ -256,7 +263,7 @@ def _tool_event(use: dict[str, Any], results: dict[str, Any]):
         kind = "audit" if check_name.startswith("factory audit ") else "verify"
         if clean and "|" not in command:
             kind = "clean"
-        if check_name.split()[0] in _CF_CHECK_TOOLS and not (passed or error):
+        if check_name.split()[0] in _CF_CHECK_TOOLS and not passed:
             check_name = _failed_check_label(check_name, output)
         return (kind, check_name, passed and "|" not in command)
     if _edits_nothing(command, _MUTATE):
@@ -299,15 +306,149 @@ def _check_passed(name, output, response=None):
     return cf_verification_passed(name, output)
 
 
-def _session_events(rows: list[dict[str, Any]]) -> list[tuple]:
+_JS_SUFFIXES = (".js", ".mjs", ".cjs")
+
+
+def _js_edits(root, events):
+    """Include shell changes even when the command gives no literal target."""
+    edits = {}
+    shell = False
+    for index, event in enumerate(events):
+        if not _code_edit(event, root):
+            continue
+        shell |= event[1].split()[0] in _SHELL_TOOLS
+        for path in (event[2],) if isinstance(event[2], str) else event[2]:
+            if Path(path).suffix.lower() in _JS_SUFFIXES:
+                with contextlib.suppress(ValueError):
+                    edits[(root / path).relative_to(root).as_posix()] = index
+    if edits or shell:
+        try:
+            status = _check_git(
+                root,
+                time.monotonic() + 5,
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+                "--",
+                *(":(icase)*" + suffix for suffix in _JS_SUFFIXES),
+            )
+            edits.update(
+                (row[3:].decode(), len(events)) for row in status.split(b"\0") if row
+            )
+        except (ValueError, OSError):
+            edits[""] = len(
+                events
+            )  # unreadable scope cannot prove an unidentified edit
+    return edits
+
+
+def _js_worktree_matches(root, inputs):
+    for name, digest in inputs.items():
+        path = workspace_path_without_links(root, Path(name))
+        if not path.is_file() or path.stat().st_size > 262144:
+            return False
+        with path.open("rb") as stream:
+            if hashlib.sha256(stream.read(262145)).hexdigest() != digest:
+                return False
+    return True
+
+
+def _js_receipt(output):
+    report = json.loads(output[output.index("{") :])
+    if report.get("scope") != "staged" or report.get("schema") != "factory.check.v1":
+        raise ValueError("Expected staged check")
+    _check_digest(report, "receipt_sha256")
+    (scan,) = [lane for lane in report["lanes"] if lane.get("lane") == "scan"]
+    js = scan["javascript"]
+    if scan.get("omitted") != 0 or js.get("profile") != "isolated-syntax-check":
+        raise ValueError("Incomplete JavaScript evidence")
+    paths = set(report["snapshot"]["paths"])
+    names = {p for p in paths if Path(p).suffix.lower() in _JS_SUFFIXES}
+    if (
+        len(names) > 32
+        or names != js["inputs"].keys()
+        or (names != paths and scan.get("complete") is not True)
+    ):
+        raise ValueError("Incomplete staged coverage")
+    return report["snapshot"], js["inputs"]
+
+
+def _committed_js(root, missing, edits, checks, head, deadline):
+    """Earlier receipts cover only unchanged, committed bytes after the last edit."""
+    covered = {}
+    for index, output in reversed(checks):
+        with contextlib.suppress(ValueError, TypeError, LookupError, RecursionError):
+            snapshot, inputs = _js_receipt(output)
+            if snapshot["head"] != head:
+                covered.update(
+                    {p: inputs[p] for p in missing & inputs.keys() if edits[p] < index}
+                )
+                missing -= covered.keys()
+        if not missing:
+            break
+    if missing or not _js_worktree_matches(root, covered):
+        return False
+    raw = _check_git(
+        root, deadline, "--literal-pathspecs", "ls-tree", "-z", head, "--", *covered
+    )
+    rows = []
+    for entry in raw.split(b"\0")[:-1]:
+        meta, path = entry.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        if mode in (b"100644", b"100755") and kind == b"blob":
+            rows.append((path.decode(), oid.decode()))
+    hashes = _staged_blob_digests(root, deadline, rows, 262144, 32 * 262144)
+    return covered == {path: hashes[oid] for path, oid in rows}
+
+
+def _current_js_check(root, output, edits, checks):
+    """Bind Claude's staged JS proof to both the index and the edited paths."""
+    with contextlib.suppress(
+        OSError, ValueError, TypeError, LookupError, RecursionError
+    ):
+        reported, inputs = _js_receipt(output)
+        deadline, rows = time.monotonic() + 5, []
+        snapshot = _check_snapshot(root, deadline, None, False, rows)
+        if snapshot != reported:
+            return False
+        missing = edits.keys() - inputs.keys()
+        if missing and not _committed_js(
+            root, missing, edits, checks, snapshot["head"], deadline
+        ):
+            return False
+        selected = [(path, oid) for path, oid in rows if path in inputs]
+        hashes = _staged_blob_digests(root, deadline, selected, 262144, 32 * 262144)
+        return inputs == {
+            path: hashes[oid] for path, oid in selected
+        } and _js_worktree_matches(root, inputs)
+    return False
+
+
+def _session_events(rows: list[dict[str, Any]], root=None) -> list[tuple]:
     blocks = [block for row in rows for block in _blocks(row)]
     results = {
         block.get("tool_use_id"): (block.get("is_error") is True, _result_text(block))
         for block in blocks
         if block["type"] == "tool_result"
     }
-    events = (_tool_event(b, results) for b in blocks if b["type"] == "tool_use")
-    return [event for event in events if event]
+    events, last, checks = [], None, []
+    for block in blocks:
+        if block["type"] != "tool_use" or not (event := _tool_event(block, results)):
+            continue
+        if _cf_check(event) or event[0] == "clean":
+            last = (len(events), results.get(block.get("id"), (True, ""))[1])
+            if event == ("verify", "factory check", True):
+                checks.append(last)
+        events.append(event)
+    if root and last and events[last[0]][2] and (edits := _js_edits(root, events)):
+        kind, name, _ = events[last[0]]
+        if name != "factory check" or not _current_js_check(
+            root, last[1], edits, checks[:-1]
+        ):
+            events[last[0]] = (kind, name, False)
+    return events
 
 
 def _code_edit(event: tuple, root: Path) -> bool:
@@ -407,7 +548,7 @@ def _stop_gate_decision(event: dict[str, Any], strict: bool = False) -> dict[str
         }
     claims = _claims(latest if isinstance(latest, str) else _final_text(rows))
     root = Path(str(event.get("cwd") or ".")).resolve()
-    events = _session_events(rows) if claims or strict else []
+    events = _session_events(rows, root if strict else None) if claims or strict else []
     problem = (_cf_check_problem(events, root) if strict else None) or (
         (_unverified(events, root) or _hollow_survivors(root)) if claims else None
     )
