@@ -1092,6 +1092,41 @@ def test_build_provenance_creates_missing_editable_build_directory(
         assert runpy.run_path(str(target))["SOURCE_COMMIT"] == commit
 
 
+def test_source_manifest_rebuild_preserves_optional_exclusions(tmp_path, monkeypatch):
+    import runpy
+
+    import setuptools
+
+    monkeypatch.setattr(setuptools, "setup", lambda **kwargs: None)
+    hooks = runpy.run_path(str(Path(__file__).resolve().parents[1] / "setup.py"))
+    monkeypatch.chdir(tmp_path)
+    keep = ("docs/evidence/summary.json", "plugins/example/hook.py")
+    drop = (
+        "docs/evidence/recall-evaluation-raw.json",
+        "plugins/example/__pycache__/hook.cpython-311.pyc",
+        "plugins/example/old.pyo",
+        "plugins/example/old.pyd",
+    )
+    for name in keep + drop:
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    Path("MANIFEST.in").write_text("recursive-include docs *.json\ngraft plugins\n")
+    for pass_number in range(2):
+        dist = setuptools.Distribution({"name": "example", "version": "1.0.0"})
+        dist.script_name = "setup.py"
+        command = hooks["egg_info"](dist)
+        command.ensure_finalized()
+        command.run()
+        sources = Path(command.egg_info, "SOURCES.txt").read_text().splitlines()
+        assert set(keep).issubset(sources)
+        assert set(drop).isdisjoint(sources)
+        assert sources == [Path(p).as_posix() for p in command.filelist.files]
+        if pass_number == 0:
+            for name in drop:
+                Path(name).unlink()
+
+
 @pytest.mark.parametrize("skip_build", [False, True])
 def test_wheel_excludes_stale_modules_and_data_without_deleting_caches(
     tmp_path, monkeypatch, skip_build
