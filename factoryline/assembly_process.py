@@ -831,6 +831,7 @@ def _capture(value: bytes | str | None) -> bytes:
 
 
 def proof_child_environment() -> dict[str, str]:
+    """Strip issue controls from proof subprocesses."""
     return {
         key: value
         for key, value in os.environ.items()
@@ -1351,6 +1352,7 @@ def _pinned_staged_node(root, *extra_paths, tool="NODE"):
 
 
 def staged_lane_matches(names, blobs, result):
+    """Match a passing lane to every staged blob."""
     return (
         isinstance(result, dict)
         and type(result.get("checked")) is int
